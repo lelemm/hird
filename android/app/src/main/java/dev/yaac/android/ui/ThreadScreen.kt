@@ -62,7 +62,7 @@ import kotlinx.serialization.json.JsonObject
 fun ThreadScreen(
     shell: JsonElement?, transcript: JsonElement?, composer: JsonElement?, agents: JsonElement?, sidebar: JsonElement?, history: JsonElement?,
     states: TranscriptStates, send: (String, Any?) -> Unit, onBack: () -> Unit, onNeeds: () -> Unit, showBack: Boolean = true,
-    browser: JsonElement? = null, side: SidePaneState? = null, expanded: Boolean = false,
+    browser: JsonElement? = null, side: SidePaneState? = null, expanded: Boolean = false, covered: Boolean = false,
 ) {
     var addingSide by remember { mutableStateOf(false) }
     val c = LocalYaac.current
@@ -215,13 +215,15 @@ fun ThreadScreen(
                 }
             }
             // The request cards on screen, so the hub does not notify them (as WPF reports them).
-            LaunchedEffect(listState, threadId) {
-                snapshotFlow {
-                    listState.layoutInfo.visibleItemsInfo.mapNotNull { info -> visibleRowsById[info.key]?.get("requestLocation").obj() }
-                        .map { mapOf("target" to it["target"].str, "threadId" to it["threadId"].str, "requestId" to it["requestId"].str) }
-                }.distinctUntilChanged().collect { cards -> send("shell.visibleRequests", mapOf("cards" to cards)) }
+            if (!covered) {
+                LaunchedEffect(listState, threadId) {
+                    snapshotFlow {
+                        listState.layoutInfo.visibleItemsInfo.mapNotNull { info -> visibleRowsById[info.key]?.get("requestLocation").obj() }
+                            .map { mapOf("target" to it["target"].str, "threadId" to it["threadId"].str, "requestId" to it["requestId"].str) }
+                    }.distinctUntilChanged().collect { cards -> send("shell.visibleRequests", mapOf("cards" to cards)) }
+                }
+                androidx.compose.runtime.DisposableEffect(threadId) { onDispose { send("shell.visibleRequests", mapOf("cards" to emptyList<Any>())) } }
             }
-            androidx.compose.runtime.DisposableEffect(threadId) { onDispose { send("shell.visibleRequests", mapOf("cards" to emptyList<Any>())) } }
             val focusToken = transcript["focusToken"].scalar
             // Applied once per focus: retried only until its row has arrived (it may be on a page
             // that is still loading), never again afterwards, so later row changes leave the view alone.

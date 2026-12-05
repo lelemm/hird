@@ -391,7 +391,15 @@ pub(crate) fn run(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, card: Option
             }
         }
         Cmd::NextUnseen => {
-            if let Some(k) = cmds::next_unseen(st, &sidebar_order(app), thread.as_ref()) {
+            let next = cmds::next_unseen(st, &sidebar_order(app), thread.as_ref()).or_else(|| {
+                if app.ui.platform != yaac_core::input::Platform::Android { return None; }
+                // Search, filters, and collapsed groups can hide every unseen conversation in the list.
+                st.threads.iter()
+                    .filter(|(key, _)| st.is_unseen(key) && Some(*key) != thread.as_ref())
+                    .max_by_key(|(key, row)| (yaac_core::time::secs(&row.summary.updated_at), *key))
+                    .map(|(key, _)| key.clone())
+            });
+            if let Some(k) = next {
                 actions.push(Action::Open(k));
             }
         }

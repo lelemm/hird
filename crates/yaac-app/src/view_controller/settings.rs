@@ -1289,7 +1289,9 @@ fn keyboard(app: &YaacApp) -> Value {
                 };
                 rows.push(json!({ "id": format!("conflict:{}", d.id), "status": text, "tone": "warning", "actions": actions }));
             }
-            if let Some(note) = chords.iter().find_map(keys::os_note) {
+            if fixed {
+                rows.push(json!({ "id": "note:commander", "detail": "Some input methods receive Ctrl+Space before YAAC." }));
+            } else if let Some(note) = chords.iter().find_map(keys::os_note) {
                 rows.push(json!({ "id": format!("note:{}", d.id), "detail": note }));
             }
         }

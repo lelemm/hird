@@ -245,6 +245,12 @@ mod tests {
         shortcut(&mut app, &ctx, &json!({ "id": "commander" }));
         assert!(app.ui.commander.is_none());
         assert!(!shortcuts(&app).iter().any(|item| item["id"] == "commander"));
+
+        let unseen = threads::notes();
+        app.client.state.view.entry(unseen.clone()).or_default().unseen = true;
+        app.ui.search = "no thread matches this query".into();
+        call(&mut app, "next-unseen", &thread);
+        assert_eq!(selected_thread(&app), Some(&unseen));
     }
 
     #[test]

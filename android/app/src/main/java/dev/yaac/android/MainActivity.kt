@@ -45,6 +45,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -359,7 +363,11 @@ private fun YaacApp(
         val opened = threadId ?: draftKey
         var lastOpened by remember { mutableStateOf(opened) }
         LaunchedEffect(opened) {
-            if (opened != lastOpened && openOnChange && opened != null) { screen = Screen.Thread; openOnChange = false }
+            if (opened != lastOpened && openOnChange && opened != null) {
+                if (screen == Screen.List) listEntryThread = threadId
+                screen = Screen.Thread
+                openOnChange = false
+            }
             lastOpened = opened
         }
         // A navigating command opens what it opens soon, or not at all (Start a thread may first
@@ -385,6 +393,7 @@ private fun YaacApp(
         val settingsView = store.view("settings")
         val settingsMode = settingsView["mode"].text
         val settingsCover = shell["settings"].flag() || settingsMode == "firstRun" || settingsMode == "updateNeeded"
+        val focus = LocalFocusManager.current
         val input = remember(store) { dev.yaac.android.ui.BrowserInput() }
         val inputModifier = input.observe(threadId.takeUnless { settingsCover }, send)
         // Landscape puts the navigation bar (and a cutout) at the side: keep content clear of it.
@@ -395,11 +404,12 @@ private fun YaacApp(
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars.only(sides))
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(sides))) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                val thread: @Composable (Modifier, Boolean, Boolean) -> Unit = { m, compact, expanded ->
-                    Box(m.then(input.threadRegion(threadId.takeUnless { settingsCover }, send))) {
+                val thread: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit = { m, compact, expanded, covered ->
+                    Box(m.then(input.threadRegion(threadId.takeUnless { covered || settingsCover }, send))) {
                         androidx.compose.runtime.CompositionLocalProvider(dev.yaac.android.ui.LocalBrowserInput provides input) {
                             ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
-                                onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded)
+                                onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded,
+                                covered = covered || settingsCover)
                         }
                     }
                 }
@@ -408,19 +418,29 @@ private fun YaacApp(
                     if (wide >= metrics.mediumWidth) {
                         // Medium and expanded width (A04): the list and the thread side by side, as the
                         // desktop does in a narrow window; one hairline between the regions.
-                        if (wide < metrics.expandedWidth && fullListOnMedium) {
+                        val expanded = wide >= metrics.expandedWidth
+                        val listCoversChat = !expanded && fullListOnMedium
+                        if (shell["canBack"].flag() && !listCoversChat) BackHandler { send("shell.back", null) }
+                        val chatSemantics = if (listCoversChat) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
+                        androidx.compose.foundation.layout.Row(Modifier.fillMaxSize().then(chatSemantics)) {
+                            if (expanded) Box(Modifier.width(metrics.expandedListWidth).fillMaxHeight()) {
+                                ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
+                            } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate) {
+                                focus.clearFocus()
+                                fullListOnMedium = true
+                            }
+                            Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
+                            thread(Modifier.weight(1f).fillMaxHeight(), false, expanded, listCoversChat)
+                        }
+                        if (listCoversChat) {
                             val closeList = { fullListOnMedium = false }
                             BackHandler(onBack = closeList)
-                            ListScreen(store.view("sidebar"), shell, navigate, openThread = { closeList() },
-                                onNeeds = { navigate("shell.needs", null); closeList() }, onClose = closeList)
-                        } else {
-                            if (shell["canBack"].flag()) BackHandler { send("shell.back", null) }
-                            androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
-                                if (wide >= metrics.expandedWidth) Box(Modifier.width(metrics.expandedListWidth).fillMaxHeight()) {
-                                    ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
-                                } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate) { fullListOnMedium = true }
-                                Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
-                                thread(Modifier.weight(1f).fillMaxHeight(), false, wide >= metrics.expandedWidth)
+                            // The overlay owns touch across its surface. Keep the chat composed to retain its scroll.
+                            Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                                awaitPointerEventScope { while (true) awaitPointerEvent() }
+                            }) {
+                                ListScreen(store.view("sidebar"), shell, navigate, openThread = { closeList() },
+                                    onNeeds = { navigate("shell.needs", null); closeList() }, onClose = closeList)
                             }
                         }
                     } else when (screen) {
@@ -450,7 +470,7 @@ private fun YaacApp(
                                 if (backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
                                 else send("shell.back", null)
                             }
-                            thread(Modifier.fillMaxSize(), true, false)
+                            thread(Modifier.fillMaxSize(), true, false, false)
                         }
                     }
                 }
