@@ -1009,7 +1009,10 @@ discards an alternative to satisfy the limit.
 
 The hub writes registration-to-asset mappings and manifests to `<data>/cache.sqlite`.
 When introducing the library, the version-3 cache is migrated additively so that last-known
-offline project registrations remain available; subsequent cache resets rebuild mappings from the library.
+offline project registrations remain available; the library records each seeded or authoritative
+target catalog even when empty, and subsequent cache resets rebuild mappings from the library.
+The durable catalog commits before the disposable project rows, so a stale cache cannot resurrect
+a removed registration after a crash.
 Its lazy, size-bounded UI variants are keyed by hub identity, resolved asset key, digest and
 edge. Several registrations share a cached variant. A local
 window opens the cache read-only and recovers missing entries through attach. A remote

@@ -69,8 +69,8 @@ impl Store {
               ALTER TABLE receipts ADD COLUMN created_ms INTEGER NOT NULL DEFAULT 0;
               CREATE TABLE catalog_targets(target TEXT PRIMARY KEY);
               CREATE INDEX receipts_created ON receipts(created_ms);
+              UPDATE receipts SET created_ms=CAST(strftime('%s','now') AS INTEGER)*1000 WHERE created_ms=0;
               PRAGMA user_version=2; COMMIT;").map_err(err)?;
-            conn.execute("UPDATE receipts SET created_ms=?1 WHERE created_ms=0",[now_ms()]).map_err(err)?;
         }
         let row: Option<(String,u64)> = conn.query_row("SELECT snapshot,seq FROM metadata WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
         let (data,seq) = match row { Some((s,n)) => (serde_json::from_str(&s).map_err(err)?,n), None => (Default::default(),0) };
@@ -582,6 +582,81 @@ mod tests {
         s.reconcile(&a,&[]).unwrap();s.reconcile(&b,&[]).unwrap();
         let result=s.read(&HubProjectIconReadParams{icon_key:None,asset_revision:None,staging_id:None,recovered_alternative_id:Some(id),edge:None,offset:0}).unwrap();
         assert_eq!(digest(&STANDARD.decode(result.bytes).unwrap()),alternative.digest);
+    }
+    #[test]
+    fn a_confirmed_empty_catalog_never_reseeds_from_a_stale_cache() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("icons.sqlite");let cachepath=dir.path().join("cache.sqlite");
+        let a=TargetId::new("a");let b=TargetId::new("b");
+        let mut cache=crate::cache::Cache::open(&cachepath).unwrap();
+        let mut s=Store::open(&path).unwrap();
+        cache.replace_projects(&a,&[project("old",None)]).unwrap();
+        s.restore_target(&mut cache,&a).unwrap();
+        assert_eq!(s.projects(&a).len(),1);
+        // Durable removal committed, process stops before disposable cache write.
+        s.reconcile(&a,&[]).unwrap();
+        // A known empty registration list is authoritative even on first restore.
+        s.reconcile(&b,&[]).unwrap();
+        cache.replace_projects(&b,&[project("stale",None)]).unwrap();
+        drop(s);drop(cache);
+        let mut s=Store::open(&path).unwrap();let mut cache=crate::cache::Cache::open(&cachepath).unwrap();
+        assert!(s.has_catalog(&a).unwrap());assert!(s.has_catalog(&b).unwrap());
+        s.restore_target(&mut cache,&a).unwrap();s.restore_target(&mut cache,&b).unwrap();
+        assert!(s.projects(&a).is_empty());assert!(s.projects(&b).is_empty());
+        assert!(cache.projects(&a).unwrap().is_empty());assert!(cache.projects(&b).unwrap().is_empty());
+    }
+    #[test]
+    fn membership_change_requires_current_review_but_keeps_file_and_native_candidates() {
+        let dir=tempfile::tempdir().unwrap();let mut s=Store::open(&dir.path().join("icons.sqlite")).unwrap();
+        let a=TargetId::new("a");let b=TargetId::new("b");let c=TargetId::new("c");
+        s.reconcile(&a,&[project("p",Some("origin"))]).unwrap();
+        let old=expected(&s,&a,"p");let bytes=source([1,2,3,255]);
+        let stage=s.begin(HubProjectIconFileBeginParams{op_id:OpId::new("file"),expected:old.clone(),byte_length:bytes.len() as u64,sha256:digest(&bytes)}).unwrap().staging_id;
+        s.chunk(HubProjectIconFileChunkParams{op_id:OpId::new("chunk"),staging_id:stage.clone(),offset:0,bytes:STANDARD.encode(&bytes)}).unwrap();
+        s.reconcile(&b,&[project("q",Some("origin"))]).unwrap();
+        let changed=expected(&s,&a,"p");assert_ne!(old.membership_revision,changed.membership_revision);
+        s.end(&stage).unwrap();
+        let read=HubProjectIconReadParams{icon_key:None,asset_revision:None,staging_id:Some(stage.clone()),recovered_alternative_id:None,edge:Some(12),offset:0};
+        assert!(s.read(&read).is_ok());
+        assert!(s.use_icon(HubProjectIconUseParams{op_id:OpId::new("stale"),expected:old.clone(),staging_id:Some(stage.clone()),recovered_alternative_id:None}).is_err());
+        s.use_icon(HubProjectIconUseParams{op_id:OpId::new("reviewed"),expected:changed.clone(),staging_id:Some(stage),recovered_alternative_id:None}).unwrap();
+        let native_expected=expected(&s,&a,"p");
+        s.reconcile(&c,&[project("r",Some("origin"))]).unwrap();
+        // Native output arrives after the membership changed; no second paid turn is needed.
+        let (native,_) = s.stage_bytes(native_expected.clone(),source([4,5,6,255])).unwrap();
+        assert!(s.use_icon(HubProjectIconUseParams{op_id:OpId::new("stale-native"),expected:native_expected,staging_id:Some(native.clone()),recovered_alternative_id:None}).is_err());
+        let current=expected(&s,&a,"p");
+        s.use_icon(HubProjectIconUseParams{op_id:OpId::new("reviewed-native"),expected:current,staging_id:Some(native),recovered_alternative_id:None}).unwrap();
+    }
+    #[test]
+    fn generation_scope_and_atomic_generator_receipt_survive_restart() {
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("icons.sqlite");let mut s=Store::open(&path).unwrap();
+        let a=TargetId::new("a");s.reconcile(&a,&[project("p",None)]).unwrap();
+        let expected=expected(&s,&a,"p");let op=OpId::new("gen");
+        s.record_operation(ProjectIconOperation{op_id:op.clone(),state:"starting".into(),staging_id:None,error:None,manifest:None,expected:Some(expected.clone())}).unwrap();
+        let next=s.record_operation(ProjectIconOperation{op_id:op.clone(),state:"generating".into(),staging_id:None,error:None,manifest:None,expected:None}).unwrap();
+        assert_eq!(next.expected,Some(expected.clone()));
+        let set=OpId::new("set");let selection=yaac_protocol::ProjectIconGenerator{target:a,instance:yaac_protocol::InstanceId::new("instance"),backend_id:None,model:yaac_protocol::ModelId::new("model")};
+        s.reserve_external(&set,"hub/projectIcon/setGenerator",&selection).unwrap();
+        s.set_generator(&set,Some(selection.clone())).unwrap();
+        // No finish_external call: the preference transaction already included the success receipt.
+        drop(s);let s=Store::open(&path).unwrap();
+        assert_eq!(s.list().generator,Some(selection));assert_eq!(s.receipt_result(&set).unwrap(),serde_json::json!({}));
+        let recovered=s.status(&op).unwrap();assert_eq!(recovered.state,"outcomeUnknown");assert_eq!(recovered.expected,Some(expected));
+    }
+    #[test]
+    fn interrupted_and_external_receipts_are_bounded_and_age_out() {
+        let dir=tempfile::tempdir().unwrap();let mut s=Store::open(&dir.path().join("icons.sqlite")).unwrap();
+        let input=serde_json::json!({"opId":"existing"});let existing=OpId::new("existing");
+        s.reserve_external(&existing,"method",&input).unwrap();
+        // Fill the remaining allowance with pending receipts (including interrupted operations).
+        s.conn.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1-1) INSERT INTO receipts(id,input,created_ms) SELECT printf('pending-%d',i),'hash',?2 FROM n",params![MAX_RECEIPTS,now_ms()]).unwrap();
+        assert!(!s.reserve_external(&existing,"method",&input).unwrap());
+        assert!(s.reserve_external(&OpId::new("new"),"method",&input).is_err());
+        assert_eq!(s.status(&existing).unwrap().state,"outcomeUnknown");
+        s.conn.execute("UPDATE receipts SET created_ms=0",[]).unwrap();
+        assert!(s.reserve_external(&OpId::new("new"),"method",&input).unwrap());
+        assert!(s.status(&existing).is_none());
     }
     #[test]
     fn generation_receipts_are_hashed_and_cross_method_collisions_fail() {
