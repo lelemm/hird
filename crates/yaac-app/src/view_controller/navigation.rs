@@ -120,10 +120,52 @@ pub(super) fn places(app: &YaacApp, forward: bool) -> Vec<Value> {
         .collect()
 }
 
+/// Touch routes for catalogue actions without an equivalent direct control in Android.
+const ANDROID_TOUCH_COMMANDS: &[commands::Cmd] = &[
+    commands::Cmd::NextUnseen,
+    commands::Cmd::NewInProject,
+    commands::Cmd::CheckLatest,
+    commands::Cmd::ExpandAll,
+    commands::Cmd::CollapseAll,
+    commands::Cmd::CopyMessage,
+];
+
+pub(super) fn android_touch_commands(app: &YaacApp) -> Vec<Value> {
+    commander::with_ctx(app, None, |ctx| ANDROID_TOUCH_COMMANDS.iter().filter_map(|&cmd| {
+        let def = commands::def_of(cmd);
+        let reason = match commands::availability(cmd, ctx) {
+            Avail::Enabled => None,
+            Avail::Disabled(reason) => Some(reason),
+            Avail::Hidden => return None,
+        };
+        let label = if cmd == commands::Cmd::CopyMessage { "Copy last agent message" } else { def.name };
+        Some(json!({ "id": def.id, "label": label, "enabled": reason.is_none(), "detail": reason }))
+    }).collect())
+}
+
+pub(super) fn android_touch_command(app: &mut YaacApp, ctx: &egui::Context, payload: &Value) {
+    if app.ui.platform != yaac_core::input::Platform::Android || app.ui.settings || app.ui.commander.is_some() {
+        return;
+    }
+    let Some(def) = commands::by_id(string(payload, "id")).filter(|d| ANDROID_TOUCH_COMMANDS.contains(&d.cmd)) else {
+        return;
+    };
+    if selected_thread(app).map(|key| key.address()).as_ref().map(|address| address.as_str()) != payload["threadId"].as_str() {
+        return;
+    }
+    if commander::with_ctx(app, None, |c| commands::availability(def.cmd, c)).enabled() {
+        let mut actions = Vec::new();
+        commander::run(app, ctx, def.cmd, None, false, &mut actions);
+        app.apply(actions);
+    }
+}
+
 pub(super) fn shortcuts(app: &YaacApp) -> Vec<Value> {
     use yaac_core::keys::{ChordKey, MouseButton};
-    commands::COMMANDS.iter().filter(|d| d.scope == commands::Scope::Global
-        || matches!(d.cmd, commands::Cmd::NextTerminal | commands::Cmd::PrevTerminal)).flat_map(|d| {
+    commands::COMMANDS.iter().filter(|d| {
+        (d.scope == commands::Scope::Global || matches!(d.cmd, commands::Cmd::NextTerminal | commands::Cmd::PrevTerminal))
+            && !(app.ui.platform == yaac_core::input::Platform::Android && d.cmd == commands::Cmd::Commander)
+    }).flat_map(|d| {
         app.ui.bindings.chords(d.cmd).into_iter().map(move |chord| {
             let in_text = chord.works_in_text();
             let key = match chord.key {
@@ -141,6 +183,9 @@ pub(super) fn shortcut(app: &mut YaacApp, ctx: &egui::Context, payload: &Value) 
     let Some(def) = commands::by_id(string(payload, "id")) else {
         return;
     };
+    if app.ui.platform == yaac_core::input::Platform::Android && def.cmd == commands::Cmd::Commander {
+        return;
+    }
     if payload["terminalFocus"] == true && !app.ui.bindings.works_in_terminal(def.cmd) { return; }
     if def.scope != commands::Scope::Global
         && !(payload["terminalFocus"] == true
@@ -173,6 +218,34 @@ mod tests {
     use super::*;
     use yaac_core::demo::threads;
     use yaac_protocol::{ItemBody, RequestState};
+
+    #[test]
+    fn android_touch_tool_actions_use_the_current_thread_and_keep_commander_keyboard_only() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let thread = threads::fix();
+        app.apply(vec![Action::Open(thread.clone())]);
+        let item = app.client.state.transcripts[&thread].items().iter()
+            .find(|item| item.id.as_str() == "f5").unwrap();
+        let turn = item.turn_id.clone();
+        let actions = android_touch_commands(&app);
+        assert!(actions.iter().any(|a| a["id"] == "expand-all" && a["enabled"] == true));
+        assert!(!actions.iter().any(|a| a["id"] == "commander"));
+
+        let call = |app: &mut YaacApp, id, key: &ThreadKey| {
+            android_touch_command(app, &ctx, &json!({ "id": id, "threadId": key.address() }));
+        };
+        call(&mut app, "collapse-all", &thread);
+        call(&mut app, "expand-all", &threads::index());
+        assert!(!app.ui.worked.is_open(&thread, &turn));
+        call(&mut app, "expand-all", &thread);
+        assert!(app.ui.worked.is_open(&thread, &turn));
+        call(&mut app, "commander", &thread);
+        shortcut(&mut app, &ctx, &json!({ "id": "commander" }));
+        assert!(app.ui.commander.is_none());
+        assert!(!shortcuts(&app).iter().any(|item| item["id"] == "commander"));
+    }
 
     #[test]
     fn native_commander_preserves_input_mode_when_a_filtered_command_reopens() {

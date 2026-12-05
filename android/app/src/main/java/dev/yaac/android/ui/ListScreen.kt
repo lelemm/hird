@@ -80,7 +80,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /** A01: the list (the desktop sidebar), the home screen at compact width. */
 @OptIn(ExperimentalFoundationApi::class, FlowPreview::class)
 @Composable
-fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit, openThread: (String) -> Unit, onNeeds: () -> Unit) {
+fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit, openThread: (String) -> Unit, onNeeds: () -> Unit, onClose: (() -> Unit)? = null) {
     val c = LocalYaac.current
     val type = LocalType.current
     val metrics = LocalMetrics.current
@@ -162,8 +162,9 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             onClear = { rangeMode = false; select(emptyList()) },
             onBulk = { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to selection)) },
             onMove = { moveSheet = true }, onMore = { selectionMenu = true })
-        // Top bar: hub badge · mark · Needs you · search · ⇅ · Commander · New.
+        // Top bar: hub badge · mark · Needs you · search · grouping and order · New.
         else Row(Modifier.fillMaxWidth().heightIn(min = metrics.twoLine.coerceAtLeast(metrics.touch)).padding(start = metrics.m, end = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
+            if (onClose != null) IconButton(YIcon.Back, "Close thread list", size = metrics.actionIcon, onClick = onClose)
             // In the demo, touch and hold the mark for the scenes (WPF's Scenes button).
             var scenes by remember { mutableStateOf(false) }
             val sceneList = shell["scenes"].objects
@@ -179,7 +180,6 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             Spacer(Modifier.width(metrics.xs))
             SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag())
             IconButton(YIcon.Sort, "Grouping and order") { sortSheet = true }
-            IconButton(YIcon.Command, "Commander") { send("commander.open", mapOf("card" to null, "threadId" to null)) }
             val newThread = ActionItem.of(sidebar["newThread"])
             IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = newThread?.enabled == true) { send("sidebar.new", null); openThread("") }
         }
@@ -259,8 +259,16 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     }
 
     if (sortSheet) {
-        val items = ActionItem.list(sidebar["grouping"]) + listOf(ActionItem("", "", false, null, false, null, emptyList(), false)) + ActionItem.list(sidebar["ordering"])
-        ActionSheet("Grouping and order", items, { sortSheet = false }, keepOpenOnCheck = true) { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>())) }
+        val itemSeparator = ActionItem("", "", false, null, false, null, emptyList(), false)
+        val nextUnseen = ActionItem.list(shell["touchCommands"]).firstOrNull { it.id == "next-unseen" }
+        val items = ActionItem.list(sidebar["grouping"]) + itemSeparator + ActionItem.list(sidebar["ordering"]) +
+            if (nextUnseen == null) emptyList() else listOf(itemSeparator, nextUnseen)
+        ActionSheet("Grouping and order", items, { sortSheet = false }, keepOpenOnCheck = true) { a ->
+            if (a.id == nextUnseen?.id) {
+                send("shell.touchCommand", mapOf("id" to a.id, "threadId" to shell["threadId"].text))
+                onClose?.invoke()
+            } else send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>()))
+        }
     }
     if (moveSheet) {
         val targets = sections.mapNotNull { sec ->

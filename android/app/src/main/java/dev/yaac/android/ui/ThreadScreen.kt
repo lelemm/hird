@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -305,15 +306,7 @@ fun ThreadScreen(
 
     Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
         Header(shell, (if (backToAgents != null) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
-            onAddSide = { addingSide = true }.takeIf { canAddSide && expanded },
-            onCommander = {
-                val approval = if (chatVisible && selectedThread == threadId) listState.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { item ->
-                    rowsById[item.key]?.takeIf {
-                        it["kind"].str == "approval" && it["pending"].flag() && it["actionable"].flag(true)
-                    }?.get("actionId").text
-                } else null
-                send("commander.open", mapOf("card" to approval, "threadId" to approval?.let { threadId }))
-            }) { threadMenu = true }
+            onAddSide = { addingSide = true }.takeIf { canAddSide && expanded }) { threadMenu = true }
         // The side pane's tabs (Files, Terminal, Browser) beside the chat, at compact width.
         if (browser != null) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
         Spacer(Modifier.height(4.dp))
@@ -343,6 +336,8 @@ fun ThreadScreen(
         fun places(key: String) = shell[key].objects.map { ActionItem("history:" + (it["steps"].int ?: 0), it["label"].str, true, it["detail"].text, false, null, emptyList(), false) }
         val timelineAvailable = chatVisible && (prompts.size >= metrics.number("timeline", "minEntries", 2f).toInt() ||
             prompts.any { it["boundary"].flag() })
+        val touchCommands = ActionItem.list(shell["touchCommands"])
+        val threadCommands = touchCommands.filter { chatVisible || it.id !in listOf("expand-all", "collapse-all") }
         val nav = listOfNotNull(
             ActionItem("nav.addSide", "Open beside the chat", true, null, false, null, emptyList(), false)
                 .takeIf { canAddSide && !expanded },
@@ -353,7 +348,7 @@ fun ThreadScreen(
             ActionItem("nav.forwardList", "Forward history", places("forward").isNotEmpty(), null, false, null, places("forward"), false),
             ActionItem("", "", false, null, false, null, emptyList(), false),
         )
-        ActionSheet(shell["title"].str, nav + ActionItem.list(selected?.get("actions")), { threadMenu = false }) { a ->
+        ActionSheet(shell["title"].str, nav + threadCommands + ActionItem.list(selected?.get("actions")), { threadMenu = false }) { a ->
             when (a.id) {
                 "nav.addSide" -> {
                     threadMenu = false
@@ -365,8 +360,11 @@ fun ThreadScreen(
                 }
                 "nav.forward" -> send("shell.forward", null)
                 "copyId" -> clipboard.setText(AnnotatedString(selected?.get("copyId").text ?: shell["threadId"].str))
-                else -> if (a.id.startsWith("history:")) send("shell.history", mapOf("steps" to a.id.removePrefix("history:").toInt()))
-                    else send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(shell["threadId"].str)))
+                else -> when {
+                    a.id.startsWith("history:") -> send("shell.history", mapOf("steps" to a.id.removePrefix("history:").toInt()))
+                    a in threadCommands -> send("shell.touchCommand", mapOf("id" to a.id, "threadId" to shell["threadId"].text))
+                    else -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(shell["threadId"].str)))
+                }
             }
         }
     }
@@ -388,7 +386,7 @@ private fun ThreadTranscriptRow(
 }
 
 @Composable
-private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Unit, send: (String, Any?) -> Unit, onTitle: () -> Unit, onAddSide: (() -> Unit)? = null, onCommander: () -> Unit, onMenu: () -> Unit) {
+private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Unit, send: (String, Any?) -> Unit, onTitle: () -> Unit, onAddSide: (() -> Unit)? = null, onMenu: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
     val metrics = LocalMetrics.current
@@ -428,7 +426,6 @@ private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Un
         }
         NeedsButton(shell["needs"].int ?: 0, onNeeds)
         if (onAddSide != null) IconButton(YIcon.CirclePlus, "Open beside the chat", size = metrics.actionIcon, strokeWidth = 1.7f, onClick = onAddSide)
-        IconButton(YIcon.Command, "Commander", size = metrics.actionIcon, onClick = onCommander)
         IconButton(YIcon.More, "Thread menu", size = metrics.actionIcon, strokeWidth = 3f, onClick = onMenu)
     }
     dev.yaac.android.ui.transcript.HeaderBudget(shell, send, Modifier.padding(start = leadingSpace + metrics.xs, end = metrics.s))
@@ -436,8 +433,11 @@ private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Un
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = leadingSpace + metrics.xs, bottom = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             for (l in links) {
                 val id = l["id"].text
-                T(l["label"].str, type.small, if (id == null) c.muted else c.text, maxLines = 1,
-                    modifier = if (id == null) Modifier.padding(end = 5.dp) else Modifier.clip(RoundedCornerShape(4.dp)).clickable { send("sidebar.open", mapOf("id" to id)) }.padding(horizontal = 4.dp, vertical = 2.dp))
+                val label = l["label"].str
+                if (id == null) T(label, type.small, c.muted, modifier = Modifier.padding(end = metrics.xs))
+                else TextAction(label, modifier = Modifier.widthIn(min = metrics.touch), style = type.small) {
+                    send("sidebar.open", mapOf("id" to id))
+                }
             }
         }
     }

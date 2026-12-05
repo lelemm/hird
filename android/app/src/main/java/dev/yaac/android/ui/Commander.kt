@@ -50,6 +50,20 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 
+internal data class FocusedApproval(val threadId: String, val cardId: String)
+
+internal class CommanderApprovalFocus {
+    var approval: FocusedApproval? = null
+        private set
+
+    fun update(card: FocusedApproval, focused: Boolean) {
+        if (focused) approval = card
+        else if (approval == card) approval = null
+    }
+}
+
+internal val LocalCommanderApprovalFocus = androidx.compose.runtime.staticCompositionLocalOf<CommanderApprovalFocus?> { null }
+
 /**
  * The Commander (A22, `shell.commander`): a query field and the controller's rows. Key caps are
  * shown only with a hardware keyboard. `commander.query`, `.pick`, `.back`, `.close`.

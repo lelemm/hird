@@ -1251,9 +1251,10 @@ fn keyboard(app: &YaacApp) -> Value {
     let sections: Vec<_> = keys::Group::ALL.into_iter().map(|group| {
         let mut rows = Vec::new();
         for d in keys::COMMANDS.iter().filter(|d| d.group == group) {
-            let chords = bindings.chords(d.cmd);
+            let fixed = d.cmd == keys::Cmd::Commander;
+            let chords = if fixed { keys::default_chords(d) } else { bindings.chords(d.cmd) };
             let mut actions = Vec::new();
-            let global = d.scope == Scope::Global;
+            let global = d.scope == Scope::Global && !fixed;
             let mut shortcut = json!({ "id": "chord", "type": "shortcut", "value": format_chords(&chords) });
             if global {
                 shortcut["action"] = json!(format!("keys.record/{}", d.id));
@@ -1264,6 +1265,8 @@ fn keyboard(app: &YaacApp) -> Value {
                     args(action("keys.clear", "Clear", !chords.is_empty()), params.clone()),
                     args(with(action("keys.reset", "Reset", bindings.is_changed(d.cmd)), json!({ "detail": reset_description })), params)
                 ]);
+            } else if fixed {
+                shortcut["detail"] = json!("Hardware keyboard");
             } else if let Scope::Local(where_) = d.scope {
                 shortcut["detail"] = json!(where_);
                 shortcut["placeholder"] = json!("—");
@@ -1295,7 +1298,7 @@ fn keyboard(app: &YaacApp) -> Value {
     json!({
         "detail": app.ui.input.pick(
             "Every command is also in the Commander. Click a key to record a new one. Esc cancels and Backspace clears. Keys without Ctrl or Alt act only when no text field has focus.",
-            "Every command is also in the Commander. With a hardware keyboard, tap a key to record a new one. Esc cancels and Backspace clears. Keys without Ctrl or Alt act only when no text field has focus.",
+            "Ctrl+Space opens Commander with a hardware keyboard. Tap an editable chord to record a new one. Esc cancels and Backspace clears. Keys without Ctrl or Alt act only when no text field has focus.",
         ),
         "actions": [action("keys.resetAll", "Reset all", !bindings.overrides.0.is_empty() || !bindings.in_terminal.is_empty())],
         "sections": sections
@@ -2280,9 +2283,11 @@ fn provider_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<Actio
 }
 
 pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
+    let android = app.ui.platform == yaac_core::input::Platform::Android;
+    let fixed = |cmd| android && cmd == keys::Cmd::Commander;
     if let Some(id) = id.strip_prefix("keys.record/") {
         let def = keys::by_id(id)
-            .filter(|d| d.scope == Scope::Global)
+            .filter(|d| d.scope == Scope::Global && !fixed(d.cmd))
             .ok_or("This shortcut is fixed.")?;
         let key = string(values, "key");
         if key.is_empty() {
@@ -2301,17 +2306,21 @@ pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> R
                 &canonical_key(key).ok_or("This key is unavailable.")?,
             ),
         };
+        if android && keys::default_chords(keys::def_of(keys::Cmd::Commander)).contains(&chord) {
+            return Err("Ctrl+Space opens Commander on Android.".into());
+        }
         crate::keyboard::record(app, def.cmd, chord);
         return Ok(());
     }
     match id {
         "keys.inTerminal" => {
             let def = keys::by_id(string(values, "command")).ok_or("Unknown command.")?;
+            if fixed(def.cmd) { return Err("This shortcut is fixed.".into()); }
             app.ui.bindings.set_in_terminal(def.cmd, checked(values)?);
         }
         "keys.clear" | "keys.reset" => {
             let def = keys::by_id(string(values, "command"))
-                .filter(|d| d.scope == Scope::Global)
+                .filter(|d| d.scope == Scope::Global && !fixed(d.cmd))
                 .ok_or("This shortcut is fixed.")?;
             if id == "keys.clear" {
                 app.ui.bindings.clear(def.cmd);

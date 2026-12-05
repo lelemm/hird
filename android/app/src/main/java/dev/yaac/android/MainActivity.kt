@@ -1,6 +1,8 @@
 package dev.yaac.android
 
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -84,6 +86,22 @@ class MainActivity : ComponentActivity() {
     private val displayPreferences by lazy { applicationContext.getSharedPreferences("yaac.display", MODE_PRIVATE) }
     private var keepScreenOn by mutableStateOf(false)
     private var resumed = false
+    private val commanderApprovalFocus = dev.yaac.android.ui.CommanderApprovalFocus()
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val ctl = controller
+        if (ctl != null && ctl.store.stopped == null && !adding.value && !hubsOpen.value &&
+            event.keyCode == KeyEvent.KEYCODE_SPACE && event.hasModifiers(KeyEvent.META_CTRL_ON) &&
+            event.isFromSource(InputDevice.SOURCE_KEYBOARD) && event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val focused = commanderApprovalFocus.approval
+                ctl.send("commander.open", mapOf("keyed" to true, "card" to focused?.cardId, "threadId" to focused?.threadId))
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -135,6 +153,7 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.runtime.CompositionLocalProvider(
                         dev.yaac.android.core.LocalHubKey provides sel.localKey,
                         dev.yaac.android.ui.LocalOpenHubs provides ::openHubs,
+                        dev.yaac.android.ui.LocalCommanderApprovalFocus provides commanderApprovalFocus,
                     ) {
                         YaacApp(ctl.store, { name, payload -> dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload); ctl.send(name, payload) }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
                             keepScreenOn = keepScreenOn, onKeepScreenOnChange = ::changeKeepScreenOn)
@@ -325,6 +344,7 @@ private fun YaacApp(
             }
         }
         var screen by rememberSaveable { mutableStateOf(Screen.List) }
+        var fullListOnMedium by rememberSaveable { mutableStateOf(false) }
         // The compact agent list is an Android destination, independent of controller history.
         var listEntryThread by rememberSaveable { mutableStateOf<String?>(null) }
         val showList = {
@@ -347,7 +367,9 @@ private fun YaacApp(
         LaunchedEffect(openOnChange) { if (openOnChange) { kotlinx.coroutines.delay(20_000); openOnChange = false } }
         val navigate: (String, Any?) -> Unit = { cmd, payload ->
             val starts = cmd == "settings.action" && (payload as? Map<*, *>)?.get("id") == "first.start"
-            if (cmd == "commander.pick" || cmd == "shell.needs" || starts) openOnChange = true
+            val touchId = (payload as? Map<*, *>)?.get("id")
+            val touchNavigates = cmd == "shell.touchCommand" && (touchId == "next-unseen" || touchId == "new-in-project")
+            if (cmd == "commander.pick" || cmd == "shell.needs" || starts || touchNavigates) openOnChange = true
             send(cmd, payload)
         }
         LaunchedEffect(openRequest.value) {
@@ -386,14 +408,20 @@ private fun YaacApp(
                     if (wide >= metrics.mediumWidth) {
                         // Medium and expanded width (A04): the list and the thread side by side, as the
                         // desktop does in a narrow window; one hairline between the regions.
-                        if (shell["canBack"].flag()) BackHandler { send("shell.back", null) }
-                        androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
-                            // Expanded width shows the full list; medium width, the strip (desktop rule).
-                            if (wide >= metrics.expandedWidth) Box(Modifier.width(metrics.expandedListWidth).fillMaxHeight()) {
-                                ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
-                            } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate)
-                            Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
-                            thread(Modifier.weight(1f).fillMaxHeight(), false, wide >= metrics.expandedWidth)
+                        if (wide < metrics.expandedWidth && fullListOnMedium) {
+                            val closeList = { fullListOnMedium = false }
+                            BackHandler(onBack = closeList)
+                            ListScreen(store.view("sidebar"), shell, navigate, openThread = { closeList() },
+                                onNeeds = { navigate("shell.needs", null); closeList() }, onClose = closeList)
+                        } else {
+                            if (shell["canBack"].flag()) BackHandler { send("shell.back", null) }
+                            androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
+                                if (wide >= metrics.expandedWidth) Box(Modifier.width(metrics.expandedListWidth).fillMaxHeight()) {
+                                    ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
+                                } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate) { fullListOnMedium = true }
+                                Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
+                                thread(Modifier.weight(1f).fillMaxHeight(), false, wide >= metrics.expandedWidth)
+                            }
                         }
                     } else when (screen) {
                         Screen.List -> {

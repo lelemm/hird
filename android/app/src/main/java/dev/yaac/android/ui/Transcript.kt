@@ -101,7 +101,7 @@ fun TranscriptRow(row: JsonObject, threadId: String, state: RowState, send: (Map
             kind == "shell" -> ShellRow(row, state, submit)
             kind == "user" -> UserRow(row, state, submit)
             kind == "request" -> GenericTranscriptRow(row, threadId, state, send)
-            isTranscriptCard(kind) -> CardRow(row, state, submit)
+            isTranscriptCard(kind) -> CardRow(row, threadId, state, submit)
             kind in ActivityKinds -> ActivityRow(row, state, submit)
             kind == "handoff" -> HandoffRow(row)
             kind == "compaction" -> T(row["divider"].str, LocalType.current.small, LocalYaac.current.muted)

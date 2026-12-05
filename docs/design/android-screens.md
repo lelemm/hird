@@ -52,7 +52,7 @@ same rules at these widths.
 | Right-click / context-menu key | **Touch and hold** opens the same menu as a bottom sheet, with the same items in the same order and the same separators. A **⋮** on headers gives a second way in, as the desktop's hover dots do. Where a context menu exists, it takes precedence over the tooltip. Elsewhere hold reveals details, or begins text selection in selectable prose. Tap a message for its timestamp. In Related agents hold previews a row (A08), and **⋮** opens its menu. |
 | Ctrl+click, Shift+click, Ctrl+A | A tap on a row's **state mark** (its left 48 dp) adds the row to a **selection** or takes it out (Ctrl+click). Once a selection exists, a tap anywhere on a row toggles it. **Select range** in the selection bar selects every row from the last one selected to the next one tapped (Shift+click). **Select all** in the selection bar is Ctrl+A. With no selection, a tap on the rest of the row opens the thread. |
 | Dragging rows onto a group | Select the row (or rows) and drag the **drag handle** that selected rows show at their right edge onto a group header or its rows. The same outline, the same "Move to api" card, and the same not-allowed reason. |
-| Keyboard shortcuts, the Commander | Every command is in the **Commander**, which has its own icon (the command mark) in both top bars, separate from thread search. With a hardware keyboard, every binding works as on desktop, including Ctrl+Space, and the key caps are shown. Without one, the key caps are hidden. |
+| Keyboard shortcuts, the Commander | **Ctrl+Space** on a hardware keyboard opens the Commander (P599). Menus, Settings and inline controls provide the [touch routes](android-parity.md#commander-and-touch-routes). |
 | Back / forward buttons, mouse buttons, Alt+← / → | The system **Back** gesture goes back through YAAC's history: threads, Settings pages, drafts. **Forward**, and the history lists in both directions, are in the thread's ⋮ menu. |
 | Resizable sidebar, docked panel, composer width, divider | Compact width has no dividers: each region becomes full width. Medium and expanded widths keep the drag handles. |
 | The tray: hide on close, the needs-you badge, Quit | **Keep running in the background** (the same setting, on by default) keeps the attach alive through an Android foreground service. Its ongoing notification is the tray icon: "YAAC · 2 need you". Tapping it opens the app, and it has a **Quit** action, which ends the client, never the hub. The launcher icon carries the same badge. |
@@ -95,10 +95,10 @@ interactions where a mistake is costly get a frame of their own.
 The top bars used throughout:
 
 - **List:** the YAAC mark · the Needs-you button "(!) 2" · the search field (searches threads only)
-  · ⇅ (grouping and order) · the command mark (Commander) · ＋ New.
-- **Thread:** ← · the state mark and title, with the tag and breadcrumb on a second line · the
-  Needs-you button · the command mark · ⋮ (the thread menu, plus Forward, the history lists,
-  Expand all / Collapse all, Previous / Next message).
+  · ⇅ (grouping and order) · ＋ New. At medium width the strip’s **Open thread list** control
+  presents this list with search and grouping.
+- **Thread:** ← · title, state and location · the Needs-you button · ⋮ (the thread menu, including
+  Forward, history, the message timeline and the tool-line controls).
 
 ### A01 — The list
 
@@ -445,8 +445,8 @@ ongoing notification and the launcher badge.
 
 ### A22 — The Commander
 
-*Covers: 64, 65, 66; K01.* Full screen, from the command mark: the search field, *Recent*, then
-the groups. Each row has its name and explanation, or the reason it cannot run now. Key caps
+*Covers: 64, 65, 66; K01.* Open with **Ctrl+Space** on a hardware keyboard. The sheet shows the
+search field, *Recent*, then the groups. Each row has its name and explanation, or the reason it cannot run now. Key caps
 appear only with a hardware keyboard. Steps continue inside it, with Back on an empty field.
 
 **Frames:** A22a the Commander. A22b filtered. A22c a step (models).

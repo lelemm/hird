@@ -1,6 +1,7 @@
 package dev.yaac.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
@@ -24,12 +25,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
@@ -60,7 +63,7 @@ import kotlinx.serialization.json.JsonObject
 
 /** Shared request surface for both thread cards and the same cards reached through Needs you. */
 @Composable
-internal fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Boolean) -> Unit) {
+internal fun CardRow(row: JsonObject, threadId: String, state: RowState, submit: (ActionItem, Boolean) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
     val m = LocalMetrics.current
@@ -79,10 +82,20 @@ internal fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Bool
     val questionReadOnly = kind == "question" && pending && !row["actionable"].flag(true)
     val unsupported = kind == "question" && pending && !questionReadOnly
         && (questions.isEmpty() || questions.any { !supportsRequestQuestion(it) })
+    val approvalFocus = LocalCommanderApprovalFocus.current
+    val focusedCard = row["actionId"].text
+        ?.takeIf { kind == "approval" && pending && row["actionable"].flag(true) }
+        ?.let { FocusedApproval(threadId, it) }
+    val focusModifier = if (approvalFocus != null && focusedCard != null) {
+        DisposableEffect(approvalFocus, focusedCard) {
+            onDispose { approvalFocus.update(focusedCard, false) }
+        }
+        Modifier.onFocusChanged { approvalFocus.update(focusedCard, it.hasFocus) }.focusGroup()
+    } else Modifier
     val tone = approval["edge"].text ?: row["tone"].text
     val edge = if (workflow || kind == "artifact") c.rule else c.tone(tone, c.rule)
     Row(Modifier.fillMaxWidth().padding(vertical = m.s).clip(RoundedCornerShape(m.cardRadius))
-        .background(c.raised).height(IntrinsicSize.Min)) {
+        .background(c.raised).height(IntrinsicSize.Min).then(focusModifier)) {
         Box(Modifier.width(m.hair).fillMaxHeight().background(edge))
         Column(
             Modifier.weight(1f).padding(horizontal = m.cardPadX, vertical = m.cardPadY),
