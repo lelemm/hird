@@ -52,3 +52,56 @@ test("reaper removes stale private scratch and owned output, preserves unrelated
     assert.deepEqual(await fs.readdir(path.join(dir, "generated_images")), []);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+import { ProjectIconExports } from "../src/mesh/project-icons.js";
+import { ProjectIconGeneration } from "../src/session/project-icon-generation.js";
+import { Persistence } from "../src/util/persist.js";
+import { createHash } from "node:crypto";
+import type { ClientSession } from "../src/session/client.js";
+import type { Core } from "../src/session/core.js";
+
+test("icon export verifies digest before publishing paths; corrupt copy is removed", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "icon-export-"));
+  try {
+    const bytes = Buffer.from("fixture PNG bytes");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    for (const valid of [false, true]) {
+      const hub = {
+        isClosed: false, view: { features: { allows: () => true } },
+        async requestHost(method: string) {
+          if (method === "projectIcon/resolve") return {
+            handle: "handle", revision: "revision", variants: [{
+              variant: "original", width: 64, height: 64, size: bytes.length, sha256: valid ? sha256 : "0".repeat(64),
+            }],
+          };
+          assert.equal(method, "projectIcon/read");
+          return { dataBase64: bytes.toString("base64"), more: false };
+        },
+      } as unknown as ClientSession;
+      const result = await new ProjectIconExports().read("caller", hub, () => dir, { size: "original" });
+      assert.equal(result.state, valid ? "done" : "error");
+      if (valid) {
+        const files = result.files as { path: string }[];
+        assert.deepEqual(await fs.readFile(files[0]!.path), bytes);
+      } else assert.deepEqual(await fs.readdir(dir), []);
+    }
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test("target receipt survives restart with uncertain generating outcome", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "icon-receipt-"));
+  try {
+    const operation = { opId: "attempt", stage: "generating" };
+    await fs.writeFile(path.join(dir, "project-icon-generation.json"), JSON.stringify({
+      attempts: { attempt: { operation, inputHash: "fixture", at: Date.now() } }, mutations: {},
+    }));
+    const core = { uploads: { reapProjectIcons() {} } } as unknown as Core;
+    const generation = new ProjectIconGeneration(dir, core, new Persistence(() => {}));
+    try {
+      const result = await generation.methods().get("projectIcon/status")!({} as ClientSession, { opId: "attempt" });
+      assert.match(JSON.stringify(result), /outcomeUnknown/);
+      const stored = JSON.parse(await fs.readFile(path.join(dir, "project-icon-generation.json"), "utf8"));
+      assert.equal(stored.attempts.attempt.operation.stage, "outcomeUnknown");
+    } finally { await generation.close(); }
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});

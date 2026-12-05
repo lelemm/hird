@@ -81,7 +81,7 @@ export class ProjectIconExports {
     if (resolved.errorCode) return { state: "error", errorCode: resolved.errorCode, ...selection };
     if (resolved.monogram !== undefined) return { state: "done", ...selection, kind: "monogram", text: resolved.monogram };
     if (!resolved.handle || !resolved.revision) throw new RpcError("icon_export_failed", "Invalid hub response.");
-    const variants = resolved.variants.filter(v => size === "all" || size === v.variant);
+    const variants = (resolved.variants ?? []).filter(v => size === "all" || size === v.variant);
     if (!variants.length) throw new RpcError("icon_export_failed", "The requested variant was not found.");
     const variantIds = new Set<string>();
     let total = 0;
