@@ -1,8 +1,7 @@
 //! The design tokens: one table for every renderer (docs/07-ui.md#design-tokens).
 //!
-//! egui reads these constants directly; the WPF renderer receives [`metrics`] from the
-//! controller in the shell view and keeps no table of its own. One unit is one egui point
-//! and one WPF device-independent pixel at the 100 % font setting.
+//! egui reads these constants directly. Native renderers receive [`metrics`] in the initial
+//! controller frame. One unit is an egui point or a native device-independent unit at 100 %.
 
 use serde_json::{Value, json};
 
@@ -91,6 +90,46 @@ pub mod text {
     pub const SECTION: Type = Type { size: 16.0, line: 24.0, bold: true };
     pub const TITLE: Type = Type { size: 20.0, line: 28.0, bold: true };
     pub const MONO: Type = Type { size: 13.0, line: 20.0, bold: false };
+}
+
+/// Compact Android metrics and touch targets shared by all Android window sizes.
+pub mod phone {
+    use super::{Type, row, space, text};
+
+    pub const MEDIUM_WIDTH: f32 = 600.0;
+    pub const EXPANDED_WIDTH: f32 = 840.0;
+    pub const EXPANDED_LIST_WIDTH: f32 = 340.0;
+    pub const STARTUP_STATUS_INSET: f32 = 60.0;
+    pub const PR_DESCRIPTION_HEIGHT: f32 = 110.0;
+    pub const FILE_MIN_WIDTH: f32 = 400.0;
+    pub const FILE_MAX_WIDTH: f32 = 2400.0;
+    pub const TOUCH: f32 = 48.0;
+    pub const ONE: f32 = TOUCH;
+    pub const TWO: f32 = row::TWO + space::S;
+    pub const THREE: f32 = row::THREE + space::S;
+    pub const ACTIVITY: f32 = 36.0;
+    pub const CONTROL: f32 = 44.0;
+    pub const ACTION_ICON: f32 = 20.0;
+    pub const SHEET_RADIUS: f32 = space::L;
+    pub const GUTTER: f32 = space::L;
+    pub const CARD_PAD_X: f32 = space::L;
+    pub const CARD_PAD_Y: f32 = space::M;
+    pub const MESSAGE: Type = Type { size: 16.0, line: 24.0, ..text::MESSAGE };
+    /// The editor and its controls keep their existing type in every Android orientation.
+    pub const COMPOSER_MESSAGE: Type = Type { size: 16.0, line: 23.0, ..text::MESSAGE };
+    pub const COMPOSER_UI: Type = Type { line: 19.0, ..text::UI };
+    pub const COMPOSER_MONO: Type = Type { line: 18.0, ..text::MONO };
+    pub const COMPOSER_ACTION_SIZE: f32 = 15.0;
+    pub const COMPOSER_BUTTON_HEIGHT: f32 = 40.0;
+    pub const COMPOSER_ICON_HIT: f32 = 44.0;
+    pub const COMPOSER_BUTTON_PAD_X: f32 = 18.0;
+    pub const COMPOSER_BUTTON_PAD_Y: f32 = 9.0;
+    pub const COMPOSER_MENU_INSET: f32 = 20.0;
+    pub const COMPOSER_MENU_TITLE_GAP: f32 = 10.0;
+    pub const COMPOSER_MENU_CHECK_SLOT: f32 = 28.0;
+    pub const COMPOSER_MENU_CHECK: f32 = 18.0;
+    pub const COMPOSER_CARET: f32 = 10.0;
+    pub const COMPOSER_CARET_GAP: f32 = 3.0;
 }
 
 /// Corner radii.
@@ -422,7 +461,31 @@ fn shadow_json(s: Shadow) -> Value {
 /// The whole table, for a renderer that is not Rust. Revised together with the constants:
 /// a renderer that finds no value for a key keeps its default.
 pub fn metrics() -> Value {
-    json!({
+    let phone = json!({
+        "mediumWidth": phone::MEDIUM_WIDTH, "expandedWidth": phone::EXPANDED_WIDTH,
+        "expandedListWidth": phone::EXPANDED_LIST_WIDTH, "startupStatusInset": phone::STARTUP_STATUS_INSET,
+        "prDescriptionHeight": phone::PR_DESCRIPTION_HEIGHT,
+        "fileMinWidth": phone::FILE_MIN_WIDTH, "fileMaxWidth": phone::FILE_MAX_WIDTH,
+        "touch": phone::TOUCH, "one": phone::ONE,
+        "two": phone::TWO, "three": phone::THREE, "activity": phone::ACTIVITY,
+        "control": phone::CONTROL, "actionIcon": phone::ACTION_ICON,
+        "sheetRadius": phone::SHEET_RADIUS, "chatGutter": phone::GUTTER,
+        "cardPadX": phone::CARD_PAD_X, "cardPadY": phone::CARD_PAD_Y,
+        "message": type_json(phone::MESSAGE),
+        "composerType": {
+            "message": type_json(phone::COMPOSER_MESSAGE),
+            "ui": type_json(phone::COMPOSER_UI), "mono": type_json(phone::COMPOSER_MONO),
+            "actionSize": phone::COMPOSER_ACTION_SIZE,
+        },
+        "composerControls": {
+            "buttonHeight": phone::COMPOSER_BUTTON_HEIGHT, "iconHit": phone::COMPOSER_ICON_HIT,
+            "buttonPadX": phone::COMPOSER_BUTTON_PAD_X, "buttonPadY": phone::COMPOSER_BUTTON_PAD_Y,
+            "menuInset": phone::COMPOSER_MENU_INSET, "menuTitleGap": phone::COMPOSER_MENU_TITLE_GAP,
+            "menuCheckSlot": phone::COMPOSER_MENU_CHECK_SLOT, "menuCheck": phone::COMPOSER_MENU_CHECK,
+            "caret": phone::COMPOSER_CARET, "caretGap": phone::COMPOSER_CARET_GAP,
+        },
+    });
+    let mut metrics = json!({
         "space": {
             "hair": space::HAIR, "xs": space::XS, "itemGapX": space::ITEM_GAP_X, "s": space::S, "m": space::M, "l": space::L,
             "xl": space::XL, "xxl": space::XXL, "panelInset": space::PANEL_INSET,
@@ -527,7 +590,9 @@ pub fn metrics() -> Value {
             "popoverBodyInset": usage::POPOVER_BODY_INSET, "railWidth": usage::RAIL_WIDTH, "rightInset": usage::RIGHT_INSET,
             "segmentRadius": usage::SEGMENT_RADIUS,
         },
-    })
+    });
+    metrics["phone"] = phone;
+    metrics
 }
 
 #[cfg(test)]

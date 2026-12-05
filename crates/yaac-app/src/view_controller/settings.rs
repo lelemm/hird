@@ -249,7 +249,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
                     toggle("notifications.enabled",enabled,prefs.enabled,true),
                     toggle("notifications.questions","Include questions",prefs.include_questions,true),
                     toggle("notifications.sound","Play a sound",prefs.sound,true)]}),
-                json!({"id":"sound","label":"Sound","fields":[{"id":"soundChoice","type":"radio","action":"notifications.choice",
+                json!({"id":"sound","fields":[{"id":"soundChoice","label":"Sound","type":"choice","action":"notifications.choice",
                     "value":prefs.sound_choice,"options":[action("reminder","Reminder",true),action("default","Default",true)]}]})
             ]);
             json!({ "sections": [section("notifications", "Notifications", rows)] })
@@ -268,6 +268,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
             "pageSelector": model::PAGE_SELECTOR_LABEL,
             "pages": Page::ALL.map(|page| json!({ "id": page.label().to_ascii_lowercase(), "label": page.label() })),
             "preferences": native_preferences(app, page),
+            "phoneVoiceLanguage": (app.ui.platform == yaac_core::input::Platform::Android).then(phone_voice_language),
         }),
     )
 }
@@ -441,7 +442,7 @@ fn targets(app: &YaacApp) -> Value {
             Some(d) => format!("{} · {d}", yaac_core::settings::HUB_HERE),
             None => yaac_core::settings::HUB_HERE.to_owned(),
         };
-        local.push(json!({ "id": id, "label": label, "status": status, "detail": detail,
+        local.push(json!({ "id": id, "label": label, "status": status, "detail": detail, "bold": true,
             "actions": [args(toggle("target.enabled", "Enabled", *on, true), json!({ "target": id }))] }));
     }
     sections.push(section("local", yaac_core::settings::HUB_HEADING, local));
@@ -462,7 +463,7 @@ fn targets(app: &YaacApp) -> Value {
                 )
             }));
             let detail = row.daemon.iter().cloned().chain(std::iter::once(row.exe.clone())).collect::<Vec<_>>().join(" · ");
-            json!({ "id": format!("windows:{}", row.id), "label": row.name, "status": row.line, "detail": detail,
+            json!({ "id": format!("windows:{}", row.id), "label": row.name, "status": row.line, "detail": detail, "bold": true,
                 "tone": tone(row.mark), "actions": actions })
         }).collect();
         sections.push(section("windows", model::WINDOWS_HEADING, rows));
@@ -497,7 +498,7 @@ fn targets(app: &YaacApp) -> Value {
             )
         }));
         ssh.push(
-            json!({ "id": format!("ssh:{}", row.id), "label": row.name, "status": row.line,
+            json!({ "id": format!("ssh:{}", row.id), "label": row.name, "status": row.line, "bold": true,
             "detail": row.address, "tone": tone(row.mark), "actions": actions }),
         );
         if app.ui.set.remove_confirm.as_ref() == Some(&row.id) {
@@ -1074,8 +1075,8 @@ fn appearance(app: &YaacApp) -> Value {
         if app.fonts.choices.iter().any(|choice| choice.id == current) { current } else { "default" }
     };
     json!({ "sections": [
-        { "id": "theme", "title": "Theme", "rows": [
-            { "id": "theme", "fields": [{ "id": "theme", "type": "radio", "value": theme, "action": "appearance.theme",
+        { "id": "theme", "rows": [
+            { "id": "theme", "fields": [{ "id": "theme", "label": "Theme", "type": "choice", "value": theme, "action": "appearance.theme",
                 "options": [action("system", "Follow the system", true), action("dark", "Dark", true), action("light", "Light", true), action("custom", "Custom", true)] }] }
         ] },
         { "id": "font", "title": "Font size", "detail": "Scales the whole window; agent prose stays the largest text.", "rows": [
@@ -1162,6 +1163,18 @@ fn window(app: &YaacApp) -> Value {
 /// The option id for "Same as this device" (an empty id would read as no value).
 const SAME_AS_DEVICE_ID: &str = "device";
 
+/// The phone keeps the choice and the device locale locally; both clients use the same labels.
+fn phone_voice_language() -> Value {
+    use yaac_core::voice_language::{CHOICES, SAME_AS_DEVICE};
+    json!({
+        "label": VOICE_LANGUAGE_LABEL,
+        "deviceDefault": SAME_AS_DEVICE,
+        "options": CHOICES.iter().map(|(tag, _)| action(tag, model::preferences::voice_language_label(tag), true)).collect::<Vec<_>>(),
+    })
+}
+
+const VOICE_LANGUAGE_LABEL: &str = "Voice call language";
+
 /// Settings → Window → Voice call language (docs/plan/voice-call.md § Language). The phone keeps
 /// its own choice (ui/Settings.kt), so only the desktop shows this row.
 fn voice_language_row(app: &YaacApp) -> Value {
@@ -1181,7 +1194,7 @@ fn voice_language_row(app: &YaacApp) -> Value {
     json!({
         "id": "voiceLanguage",
         "detail": "The language voice calls speak and dictation listens for. Code identifiers stay as they are.",
-        "fields": [choice("voiceLanguage", "Voice call language", Some(value), "window.voiceLanguage", options)]
+        "fields": [choice("voiceLanguage", VOICE_LANGUAGE_LABEL, Some(value), "window.voiceLanguage", options)]
     })
 }
 
@@ -1238,9 +1251,10 @@ fn keyboard(app: &YaacApp) -> Value {
     let sections: Vec<_> = keys::Group::ALL.into_iter().map(|group| {
         let mut rows = Vec::new();
         for d in keys::COMMANDS.iter().filter(|d| d.group == group) {
-            let chords = bindings.chords(d.cmd);
+            let fixed = d.cmd == keys::Cmd::Commander;
+            let chords = if fixed { keys::default_chords(d) } else { bindings.chords(d.cmd) };
             let mut actions = Vec::new();
-            let global = d.scope == Scope::Global;
+            let global = d.scope == Scope::Global && !fixed;
             let mut shortcut = json!({ "id": "chord", "type": "shortcut", "value": format_chords(&chords) });
             if global {
                 shortcut["action"] = json!(format!("keys.record/{}", d.id));
@@ -1251,6 +1265,8 @@ fn keyboard(app: &YaacApp) -> Value {
                     args(action("keys.clear", "Clear", !chords.is_empty()), params.clone()),
                     args(with(action("keys.reset", "Reset", bindings.is_changed(d.cmd)), json!({ "detail": reset_description })), params)
                 ]);
+            } else if fixed {
+                shortcut["detail"] = json!("Hardware keyboard");
             } else if let Scope::Local(where_) = d.scope {
                 shortcut["detail"] = json!(where_);
                 shortcut["placeholder"] = json!("—");
@@ -1273,7 +1289,9 @@ fn keyboard(app: &YaacApp) -> Value {
                 };
                 rows.push(json!({ "id": format!("conflict:{}", d.id), "status": text, "tone": "warning", "actions": actions }));
             }
-            if let Some(note) = chords.iter().find_map(keys::os_note) {
+            if fixed {
+                rows.push(json!({ "id": "note:commander", "detail": "Some input methods receive Ctrl+Space before YAAC." }));
+            } else if let Some(note) = chords.iter().find_map(keys::os_note) {
                 rows.push(json!({ "id": format!("note:{}", d.id), "detail": note }));
             }
         }
@@ -1282,7 +1300,7 @@ fn keyboard(app: &YaacApp) -> Value {
     json!({
         "detail": app.ui.input.pick(
             "Every command is also in the Commander. Click a key to record a new one. Esc cancels and Backspace clears. Keys without Ctrl or Alt act only when no text field has focus.",
-            "Every command is also in the Commander. With a hardware keyboard, tap a key to record a new one. Esc cancels and Backspace clears. Keys without Ctrl or Alt act only when no text field has focus.",
+            "Ctrl+Space opens Commander with a hardware keyboard. Tap an editable chord to record a new one. Esc cancels and Backspace clears. Keys without Ctrl or Alt act only when no text field has focus.",
         ),
         "actions": [action("keys.resetAll", "Reset all", !bindings.overrides.0.is_empty() || !bindings.in_terminal.is_empty())],
         "sections": sections
@@ -1317,8 +1335,8 @@ fn advanced(app: &YaacApp) -> Value {
         vec![json!({ "id": "empty", "detail": "No targets." })]
     };
     json!({ "sections": [
-        section("send", "Send key", vec![json!({ "id": "send", "fields": [{
-            "id": "sendKey", "type": "radio", "action": "advanced.sendKey",
+        section("send", "", vec![json!({ "id": "send", "fields": [{
+            "id": "sendKey", "label": "Send key", "type": "choice", "action": "advanced.sendKey",
             "value": if app.ui.send_key == SendKey::Enter { "enter" } else { "ctrlEnter" },
             "options": [action("enter", "Enter sends · Shift+Enter is a new line", true),
                 action("ctrlEnter", "Ctrl+Enter sends · Enter is a new line", true)]
@@ -2267,9 +2285,11 @@ fn provider_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<Actio
 }
 
 pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {
+    let android = app.ui.platform == yaac_core::input::Platform::Android;
+    let fixed = |cmd| android && cmd == keys::Cmd::Commander;
     if let Some(id) = id.strip_prefix("keys.record/") {
         let def = keys::by_id(id)
-            .filter(|d| d.scope == Scope::Global)
+            .filter(|d| d.scope == Scope::Global && !fixed(d.cmd))
             .ok_or("This shortcut is fixed.")?;
         let key = string(values, "key");
         if key.is_empty() {
@@ -2288,17 +2308,21 @@ pub(super) fn keyboard_command(app: &mut YaacApp, id: &str, values: &Value) -> R
                 &canonical_key(key).ok_or("This key is unavailable.")?,
             ),
         };
+        if android && keys::default_chords(keys::def_of(keys::Cmd::Commander)).contains(&chord) {
+            return Err("Ctrl+Space opens Commander on Android.".into());
+        }
         crate::keyboard::record(app, def.cmd, chord);
         return Ok(());
     }
     match id {
         "keys.inTerminal" => {
             let def = keys::by_id(string(values, "command")).ok_or("Unknown command.")?;
+            if fixed(def.cmd) { return Err("This shortcut is fixed.".into()); }
             app.ui.bindings.set_in_terminal(def.cmd, checked(values)?);
         }
         "keys.clear" | "keys.reset" => {
             let def = keys::by_id(string(values, "command"))
-                .filter(|d| d.scope == Scope::Global)
+                .filter(|d| d.scope == Scope::Global && !fixed(d.cmd))
                 .ok_or("This shortcut is fixed.")?;
             if id == "keys.clear" {
                 app.ui.bindings.clear(def.cmd);
@@ -2691,10 +2715,25 @@ mod tests {
         assert!(pointer["detail"].as_str().unwrap().contains("Click a key"));
         super::super::dispatch(&mut app, &ctx, &mut None, "shell.inputMode", &json!({ "mode": "touch" })).unwrap();
         let touch = keyboard(&app);
-        assert!(touch["detail"].as_str().unwrap().contains("With a hardware keyboard, tap a key"));
+        assert!(touch["detail"].as_str().unwrap().contains("Ctrl+Space opens Commander with a hardware keyboard"));
         assert_eq!(pointer["sections"], touch["sections"]);
         super::super::dispatch(&mut app, &ctx, &mut None, "shell.inputMode", &json!({ "mode": "pointer" })).unwrap();
         assert_eq!(keyboard(&app), pointer);
+    }
+
+    #[test]
+    fn android_settings_keeps_commander_a_read_only_hardware_chord() {
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let view = keyboard(&app);
+        let commander = view["sections"].as_array().unwrap().iter()
+            .flat_map(|section| section["rows"].as_array().unwrap())
+            .find(|row| row["id"] == "commander").unwrap();
+        assert_eq!(commander["fields"][0]["value"], "Ctrl+Space");
+        assert!(commander["fields"][0]["action"].is_null());
+        assert!(commander["actions"].as_array().unwrap().is_empty());
+        assert!(keyboard_command(&mut app, "keys.clear", &json!({ "command": "commander" })).is_err());
+        assert!(keyboard_command(&mut app, "keys.record/model", &json!({ "key": "Space", "ctrl": true })).is_err());
     }
 
     #[test]

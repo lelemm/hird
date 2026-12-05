@@ -26,6 +26,8 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
+    ("wake-divider-ended", "wake-divider-ended"),
+    ("wake-divider-static", "wake-divider-static"),
     ("timeline-bottom", "timeline"),
     ("timeline-middle", "timeline"),
     ("timeline-short", "timeline"),
@@ -1101,7 +1103,7 @@ fn wake_fixture(app: &mut YaacApp, scene: &str) {
     let due = secs(&"2026-11-20T16:42:00Z".into()).unwrap();
     app.zone = yaac_core::time::Zone::new(0);
     app.clock = crate::app::Clock::Story { base: due - 600, frozen: true };
-    let active = scene != "wake-ended";
+    let active = matches!(scene, "wake-active" | "wake-divider");
     app.client.state.hub.thread_wake = true;
     let summary = &mut app.client.state.threads.get_mut(&key).unwrap().summary;
     if let Some(commands) = &mut summary.running_commands {
@@ -1135,9 +1137,16 @@ fn wake_fixture(app: &mut YaacApp, scene: &str) {
             "kind": "agentMessage", "text": "I’ll check the deployment health and report any errors.",
         })),
     ];
-    if scene == "wake-divider" {
+    if scene.starts_with("wake-divider") {
+        let mut delivery = wake_delivery_item(due);
+        if scene == "wake-divider-static" {
+            if let yaac_protocol::ItemBody::Notice(notice) = &mut delivery.body {
+                notice.details = None;
+            }
+            delivery.id = "m_wake_unavailable_3".into();
+        }
         items.extend([
-            wake_delivery_item(due),
+            delivery,
             item("wake-report", "wake-delivery", serde_json::json!({
                 "kind": "agentMessage", "text": "The first check passed. All instances are healthy and the error rate is steady.",
             })),
@@ -1151,7 +1160,7 @@ fn wake_fixture(app: &mut YaacApp, scene: &str) {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
-    if matches!(id, "wake-active" | "wake-ended" | "wake-divider") {
+    if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
         setup(app, if id == "wake-active" { "143@process" } else { "03" });
         wake_fixture(app, id);
         return;

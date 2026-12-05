@@ -84,12 +84,15 @@ pub fn question_blocked(question: &yaac_protocol::QuestionRequest, answers: &yaa
             (!q.options.is_empty() && !a.selected.is_empty())
                 || ((q.allow_other || q.options.is_empty()) && a.other.as_deref().is_some_and(|s| !s.trim().is_empty()))
         });
-        (!answered).then(|| {
-            let label = q.header.as_deref().unwrap_or(&q.text);
-            let reason = if q.options.is_empty() { "Enter an answer" } else { "Choose an option" };
-            format!("{label} · {reason}")
-        })
+        (!answered).then(|| question_missing_answer(q))
     })
+}
+
+/// The reason the answer button is disabled while this question is incomplete.
+pub fn question_missing_answer(question: &yaac_protocol::Question) -> String {
+    let label = question.header.as_deref().unwrap_or(&question.text);
+    let reason = if question.options.is_empty() { "Enter an answer" } else { "Choose an option" };
+    format!("{label} · {reason}")
 }
 
 /// What a request card shows.

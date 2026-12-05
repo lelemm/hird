@@ -91,7 +91,7 @@ The mechanics that do not exist on a phone map to Android mechanics that do the 
 | Hover | Touch and hold |
 | Right-click | Touch and hold, which opens the menu as a bottom sheet |
 | Ctrl / Shift selection | A tap on the state mark; Select range and Select all |
-| Keyboard, Commander | The Commander has its own icon; with a hardware keyboard, every key binding works as on desktop |
+| Keyboard, Commander (P599) | **Ctrl+Space** on a hardware keyboard opens Commander. [Touch routes](design/android-parity.md#commander-and-touch-routes) use the thread list, menus, cards, composer and Settings. |
 | Back and forward | The system Back gesture; Forward and the history lists in ⋮ |
 | The tray | "Keep running in the background": a foreground service with the ongoing notification "YAAC · N need you" and **Quit** |
 | Sticky toasts | High-importance notifications with the same actions |

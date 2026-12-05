@@ -20,7 +20,11 @@ fn row(app: &YaacApp, row: &AgentRow, now: i64) -> Value {
         let changes = [
             (git.added, "+"), (git.modified, "~"), (git.deleted, "−"),
         ].into_iter().filter(|(n, _)| *n > 0).map(|(n, icon)| format!("{icon}{n}")).collect::<Vec<_>>().join(" ");
-        json!({ "branch": git.branch, "changes": changes, "ahead": git.ahead, "behind": git.behind })
+        json!({
+            "branch": git.branch, "changes": changes,
+            "added": git.added, "modified": git.modified, "deleted": git.deleted,
+            "ahead": git.ahead, "behind": git.behind,
+        })
     });
     let logo = row.kind.as_deref().and_then(crate::logos::for_kind);
     let logo_color = logo
@@ -31,7 +35,8 @@ fn row(app: &YaacApp, row: &AgentRow, now: i64) -> Value {
     let actions = link.map_or_else(Vec::new, |key| sidebar_view::menu(app, key));
     let pill_corner = agents::pill_corner(row);
     json!({
-        "id": row_id(row), "title": row.title, "canOpen": link.is_some(), "self": row.is_self, "provider": row.provider,
+        "id": row_id(row), "copyId": link.map(|key| yaac_core::thread_menu::copy_id(&app.client.state, key)),
+        "title": row.title, "canOpen": link.is_some(), "self": row.is_self, "provider": row.provider,
         "model": row.model, "target": row.target, "origin": row.origin, "subagent": row.subagent,
         "lastAction": row.last_action, "activity": row.activity, "age": row.activity_age(now), "mark": sidebar_view::tone(row.display.mark),
         "markGlyph": yaac_core::design::icon::mark_glyph(row.display.mark),
@@ -75,12 +80,17 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
             let mut rows = Vec::new();
             let mut folded = Vec::new();
             let mut fold_label = None;
+            let mut fold_disclosure = None;
             let docked = docked_clusters.iter().find(|c| c.relation == cluster.relation);
             for entry in docked.into_iter().flat_map(agents::docked_entries) {
                 match entry {
                     DockEntry::Row(r) => rows.push(row_id(r)),
                     DockEntry::Fold { rows, word } => {
                         fold_label = Some(agents::fold_label(rows.len(), word));
+                        fold_disclosure = Some(json!({
+                            "closed": agents::fold_label(rows.len(), "inactive"),
+                            "open": agents::SHOW_FEWER,
+                        }));
                         folded.extend(rows.into_iter().map(row_id));
                     }
                 }
@@ -89,7 +99,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
             json!({
                 "id": id, "label": cluster.relation.heading(), "glyph": cluster.relation.glyph(), "count": count,
                 "rows": cluster.rows.iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
-                "docked": { "rowIds": rows, "foldIds": folded, "foldLabel": fold_label,
+                "docked": { "rowIds": rows, "foldIds": folded, "foldLabel": fold_label, "foldDisclosure": fold_disclosure,
                     "heading": agents::section_heading(cluster.relation, docked_count) },
             })
         })
@@ -151,6 +161,9 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, ctx: Option<&egui::Context
         "canDock": !docked, "canUndock": docked, "canMarkRead": panel.all().chain(&panel.siblings).any(|r| r.display.unseen && r.key.is_some()),
         "groups": groups, "budget": budget,
         "spawnedBy": { "text": spawned_by.text, "link": spawned_by.link, "id": spawned_by.key.as_ref().map(ThreadKey::address), "root": spawned_by.root },
+        "root": panel.root.as_ref().map(|(title, key)| json!({
+            "title": title, "id": key.as_ref().map(ThreadKey::address), "canOpen": key.is_some(),
+        })),
         "labels": { "dock": agents::DOCK, "undock": agents::UNDOCK, "undockTip": agents::UNDOCK_TIP,
             "move": agents::MOVE, "markRead": agents::MARK_READ, "siblings": agents::SIBLINGS,
             "showFewer": agents::SHOW_FEWER },

@@ -10,6 +10,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,7 +44,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -99,8 +109,11 @@ fun StateMark(tone: String?, glyph: String? = null, size: Dp = 16.dp, fast: Bool
 fun NeedsButton(count: Int, onClick: () -> Unit) {
     if (count <= 0) return
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     Row(
-        Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
+        Modifier.clip(RoundedCornerShape(metrics.controlRadius)).clickable(onClickLabel = "Next thread that needs you", onClick = onClick)
+            .heightIn(min = metrics.touch).widthIn(min = metrics.touch).padding(horizontal = metrics.s),
+        horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         T("!", LocalType.current.title, c.failure, weight = FontWeight.Bold)
@@ -111,8 +124,10 @@ fun NeedsButton(count: Int, onClick: () -> Unit) {
 
 @Composable
 fun IconButton(icon: YIcon, description: String, tint: Color = LocalYaac.current.text, size: Dp = 22.dp, enabled: Boolean = true, strokeWidth: Float = 2f, onClick: () -> Unit) {
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
     Box(
-        Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
+        Modifier.size(if (composer) metrics.composerIconHit else metrics.touch).clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClickLabel = description, onClick = onClick)
             // Read by TalkBack (K04), and how tests find the icon.
             .semantics { contentDescription = description }
             .alpha(if (enabled) 1f else 0.4f),
@@ -124,24 +139,39 @@ fun IconButton(icon: YIcon, description: String, tint: Color = LocalYaac.current
 @Composable
 fun PrimaryButton(label: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
+    val indication = remember(c.accentPressed) { PressedFill(c.accentPressed) }
     // Dimmed by colour, not by a layer: a graphics layer around the button failed to draw on the
     // software-rendered emulator.
     val a = if (enabled) 1f else 0.45f
     Box(
-        modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(6.dp)).background(c.accent.copy(alpha = a))
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 18.dp, vertical = 9.dp),
+        modifier.heightIn(min = if (composer) metrics.composerButtonHeight else metrics.touch)
+            .clip(RoundedCornerShape(metrics.controlRadius)).background(c.accent.copy(alpha = a))
+            .clickable(interactionSource = null, indication = indication, enabled = enabled, onClick = onClick).padding(horizontal = if (composer) metrics.composerButtonPadX else metrics.l, vertical = if (composer) metrics.composerButtonPadY else metrics.xs),
         contentAlignment = Alignment.Center,
-    ) { T(label, LocalType.current.ui.copy(fontSize = 15.sp), c.onAccent.copy(alpha = if (enabled) 1f else 0.7f), weight = FontWeight.SemiBold, maxLines = 1) }
+    ) {
+        val style = LocalType.current.ui
+        val ink = if (enabled) c.onAccent else c.onAccent.copy(alpha = 0.7f)
+        T(label, if (composer) LocalType.current.composerAction else style, ink, weight = FontWeight.Bold,
+            maxLines = if (composer) 1 else Int.MAX_VALUE)
+    }
 }
 
 /** A plain text button: no outline, no fill. */
 @Composable
-fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = LocalType.current.ui.copy(fontSize = 15.sp), onClick: () -> Unit) {
+fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = if (LocalComposerChrome.current) LocalType.current.composerAction else LocalType.current.ui, onClick: () -> Unit) {
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
     Box(
-        modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+        modifier.heightIn(min = if (composer) metrics.composerButtonHeight else metrics.touch)
+            .clip(RoundedCornerShape(metrics.controlRadius)).clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = metrics.m, vertical = if (composer) metrics.composerButtonPadY else metrics.xs),
         contentAlignment = Alignment.Center,
-    ) { T(label, style, color.copy(alpha = if (enabled) color.alpha else 0.45f), maxLines = 1) }
+    ) {
+        val ink = if (enabled) color else if (composer) color.copy(alpha = 0.45f) else LocalYaac.current.unavailable
+        T(label, style, ink, maxLines = if (composer) 1 else Int.MAX_VALUE)
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -165,55 +195,187 @@ data class ActionItem(val id: String, val label: String, val enabled: Boolean, v
     }
 }
 
-/** A context menu delivered as a bottom sheet: the same items, order and separators (P375). */
+/** Ordinary menus keep group context and dispatch the original actionable descriptors. */
+internal data class GroupedAction(val item: ActionItem, val depth: Int, val key: String)
+
+internal fun groupedActions(items: List<ActionItem>, flatten: Boolean = true): List<GroupedAction> {
+    fun addGroup(items: List<ActionItem>, group: String, depth: Int): List<GroupedAction> = buildList {
+        val counts = mutableMapOf<String, Int>()
+        for (item in items) {
+            val name = item.id.ifEmpty { item.label }
+            val occurrence = counts.getOrDefault(name, 0)
+            counts[name] = occurrence + 1
+            val key = "$group/${name.length}:$name:$occurrence"
+            add(GroupedAction(item, depth, key))
+            if (flatten) addAll(addGroup(item.children, key, depth + 1))
+        }
+    }
+    return addGroup(items, "", 0)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun YaacSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val c = LocalYaac.current
+    val metrics = LocalMetrics.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.raised, contentColor = c.text, tonalElevation = metrics.zero, scrimColor = c.scrim,
+        shape = RoundedCornerShape(topStart = metrics.sheetRadius, topEnd = metrics.sheetRadius),
+        sheetMaxWidth = metrics.dp("commander", "width", 600f),
+        content = content,
+    )
+}
+
+/** A flat menu with the controller's labels, group context, reasons, checks and order. */
 @Composable
 fun ActionSheet(title: String?, items: List<ActionItem>, onDismiss: () -> Unit, keepOpenOnCheck: Boolean = false, onPick: (ActionItem) -> Unit) {
     val c = LocalYaac.current
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var path by remember { mutableStateOf<List<ActionItem>>(emptyList()) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = c.raised, contentColor = c.text, tonalElevation = 0.dp, scrimColor = Color.Black.copy(alpha = 0.45f)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 12.dp)) {
-            val heading = path.lastOrNull()?.label ?: title
-            if (path.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().clickable { path = path.dropLast(1) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(YIcon.Back, c.muted, size = 18.dp); Spacer(Modifier.width(10.dp)); T(heading ?: "", LocalType.current.heading)
-                }
-            } else if (!heading.isNullOrEmpty()) {
-                T(heading, LocalType.current.heading, modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
+    var path by remember { mutableStateOf<List<String>>(emptyList()) }
+    val levels = remember(items, path) {
+        buildList {
+            var children = items
+            for (id in path) {
+                val item = children.firstOrNull { it.id == id && it.children.isNotEmpty() } ?: break
+                add(item)
+                children = item.children
             }
-            val shown = path.lastOrNull()?.children ?: items
-            for (item in shown) {
-                if (item.separator) { Spacer(Modifier.height(6.dp)); Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(c.rule)); Spacer(Modifier.height(6.dp)); continue }
-                MenuRow(item) {
-                    if (item.children.isNotEmpty()) path = path + item
-                    else { onPick(item); if (!(keepOpenOnCheck && item.checked != null)) onDismiss() }
+        }
+    }
+    val heading = levels.lastOrNull()?.label ?: title
+    val shown = levels.lastOrNull()?.children ?: items
+    val rows = remember(shown, composer) { groupedActions(shown, flatten = !composer) }
+    // A shared leading slot keeps checked choices aligned without indenting ordinary menus.
+    val checked = rows.any { it.item.checked != null }
+    YaacSheet(onDismiss) {
+        LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = metrics.m)) {
+            if (!heading.isNullOrEmpty()) item(key = "heading") {
+                if (levels.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch).clickable(onClickLabel = "Back") {
+                        path = path.take(levels.size - 1)
+                    }.padding(horizontal = metrics.panelInset), verticalAlignment = Alignment.CenterVertically) {
+                        DesignIcon("back", c.muted)
+                        Spacer(Modifier.width(metrics.s))
+                        T(heading, LocalType.current.heading, modifier = Modifier.semantics { heading() })
+                    }
+                } else T(heading, LocalType.current.heading, modifier = Modifier
+                    .padding(horizontal = if (composer) metrics.composerMenuInset else metrics.panelInset, vertical = if (composer) metrics.composerMenuTitleGap else metrics.s)
+                    .semantics { heading() })
+            }
+            items(rows, key = { it.key }) { (item, depth) ->
+                when {
+                    item.children.isNotEmpty() && composer ->
+                        ActionMenuRow(item.copy(enabled = true), checked, depth) { path = path.take(levels.size) + item.id }
+                    item.children.isNotEmpty() -> MenuGroup(item, checked, depth)
+                    item.separator -> Box(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset, vertical = metrics.xs)
+                        .height(metrics.dp("line", "hairline", 1f)).background(c.rule))
+                    else -> ActionMenuRow(item, checked, depth) {
+                        onPick(item)
+                        if (!(keepOpenOnCheck && item.checked != null)) onDismiss()
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MenuGroup(item: ActionItem, checked: Boolean, depth: Int) {
+    val c = LocalYaac.current
+    val metrics = LocalMetrics.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = metrics.dp("menu", "header", 24f))
+            .padding(start = metrics.panelInset + metrics.s * depth.coerceAtMost(3), end = metrics.panelInset, top = metrics.s)
+            .semantics {
+                heading()
+                item.checked?.let { selected = it }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (checked) MenuCheck(item.checked == true)
+        Column {
+            T(item.label, LocalType.current.small, c.text)
+            item.detail?.let { T(it, LocalType.current.small, c.muted) }
+        }
+    }
+}
+
+@Composable
+private fun MenuCheck(checked: Boolean) {
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
+    Box(Modifier.width(if (composer) metrics.composerMenuCheckSlot else metrics.icon + metrics.s)) {
+        if (checked) DesignIcon("check", LocalYaac.current.text, size = if (composer) metrics.composerMenuCheck else metrics.icon)
     }
 }
 
 @Composable
 fun MenuRow(item: ActionItem, onClick: () -> Unit) {
+    ActionMenuRow(item, item.checked != null, 0, onClick)
+}
+
+@Composable
+private fun ActionMenuRow(item: ActionItem, showCheck: Boolean, depth: Int, onClick: () -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
+    val composer = LocalComposerChrome.current
+    val rowHeight = if (composer) metrics.touch else if (item.detail == null) metrics.oneLine else metrics.twoLine
+    val inset = if (composer) metrics.composerMenuInset else metrics.panelInset
+    val pad = if (composer) metrics.s else metrics.xs
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = item.enabled || item.children.isNotEmpty(), onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = maxOf(metrics.touch, rowHeight))
+            .clickable(enabled = item.enabled, onClick = onClick)
+            .semantics { item.checked?.let { selected = it } }
+            .padding(start = inset + metrics.s * depth.coerceAtMost(3), end = inset, top = pad, bottom = pad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(28.dp)) { if (item.checked == true) Icon(YIcon.Check, c.text, size = 18.dp) }
+        if (showCheck || composer) MenuCheck(item.checked == true)
         Column(Modifier.weight(1f)) {
-            T(item.label, LocalType.current.ui.copy(fontSize = 15.sp), if (item.danger) c.failure else c.text, modifier = Modifier.alpha(if (item.enabled || item.children.isNotEmpty()) 1f else 0.5f))
+            val color = when {
+                !item.enabled -> c.unavailable
+                item.danger -> c.failure
+                else -> c.text
+            }
+            val type = LocalType.current.ui
+            T(item.label, if (composer) LocalType.current.composerAction else type, color)
             item.detail?.let { T(it, LocalType.current.small, c.muted) }
         }
-        if (item.children.isNotEmpty()) Icon(YIcon.ChevronRight, c.muted, size = 18.dp)
+    }
+}
+
+/** A selector has one touch target and draws its label and current value in two tones. */
+@Composable
+internal fun SelectorRow(
+    label: String?,
+    value: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    placeholder: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = LocalYaac.current
+    val metrics = LocalMetrics.current
+    val rowHeight = if (label.isNullOrEmpty()) metrics.oneLine else metrics.twoLine
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = maxOf(metrics.touch, rowHeight))
+            .clip(RoundedCornerShape(metrics.controlRadius))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(modifier).padding(vertical = metrics.xs),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (!label.isNullOrEmpty()) T(label, LocalType.current.small, c.muted)
+        T(value, LocalType.current.ui, if (!enabled) c.unavailable else if (placeholder) c.muted else c.text)
     }
 }
 
 /** `shell.dialog`: title, body, fields, submit and cancel (`MainWindow.Overlays`). */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
+    val metrics = LocalMetrics.current
     val c = LocalYaac.current
     val id = data["id"].str
     val instance = data["instance"].str
@@ -226,41 +388,40 @@ fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
     // Full width on a phone: dialogs such as Fork carry long previews (A18).
     Dialog(onDismissRequest = { send("dialog.cancel", mapOf("id" to id, "instance" to instance)) },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 24.dp).clip(RoundedCornerShape(8.dp)).background(c.raised).padding(20.dp).verticalScroll(rememberScrollState())) {
+        Column(Modifier.imePadding().padding(horizontal = metrics.m, vertical = metrics.xl)
+            .widthIn(max = metrics.dp("depth", "dialogForm", 560f)).fillMaxWidth()
+            .clip(RoundedCornerShape(metrics.modalRadius)).background(c.raised)
+            .padding(metrics.panelInset).verticalScroll(rememberScrollState())) {
             T(data["title"].str, LocalType.current.title)
-            data["body"].text?.let { Spacer(Modifier.height(10.dp)); T(it, LocalType.current.ui, c.text) }
+            data["body"].text?.let { Spacer(Modifier.height(metrics.m)); T(it, LocalType.current.ui, c.text) }
             if (id == "pullRequest") PullRequestForm(data, id, instance, values, send)
             for (f in fields) {
                 val fid = f["id"].str
                 val label = f["label"].str
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(metrics.m))
                 when (f["type"].str) {
-                    "check" -> Row(Modifier.fillMaxWidth().clickable { values[fid] = !(values[fid] as? Boolean ?: false) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    "check" -> Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch).clickable { values[fid] = !(values[fid] as? Boolean ?: false) }.padding(vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(20.dp).border(1.5.dp, c.muted, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
                             if (values[fid] == true) Icon(YIcon.Check, c.text, size = 16.dp)
                         }
                         Spacer(Modifier.width(10.dp)); T(label)
                     }
                     "choice" -> {
-                        T(label, LocalType.current.small, c.muted)
-                        for (o in f["options"].objects) {
-                            val oid = o["id"].str
-                            val disabled = o["disabled"].flag()
-                            Row(Modifier.fillMaxWidth().clickable(enabled = !disabled) {
-                                values[fid] = oid
-                                send("dialog.change", mapOf("id" to id, "instance" to instance, "values" to mapOf(fid to oid)))
-                            }.padding(vertical = 8.dp).alpha(if (disabled) 0.5f else 1f), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.width(26.dp)) { if (values[fid] == oid) Icon(YIcon.Check, c.text, size = 16.dp) }
-                                Column { T(o["label"].str); o["detail"].text?.let { T(it, LocalType.current.small, c.muted) } }
-                            }
+                        var open by remember(instance, fid) { mutableStateOf(false) }
+                        val options = f["options"].objects
+                        val current = values[fid] as? String ?: ""
+                        val selected = options.firstOrNull { it["id"].str == current }
+                        SelectorRow(label, selected?.get("label").text ?: current, enabled = options.isNotEmpty()) { open = true }
+                        if (open) ActionSheet(label, options.map { o ->
+                            ActionItem(o["id"].str, o["label"].str, !o["disabled"].flag(), o["detail"].text, false, o["id"].str == current, emptyList(), false)
+                        }, { open = false }) { choice ->
+                            values[fid] = choice.id
+                            send("dialog.change", mapOf("id" to id, "instance" to instance, "values" to mapOf(fid to choice.id)))
                         }
                     }
                     "date" -> {
-                        // The six-row calendar (A02d): a date picker restyled to YAAC tokens.
-                        T(label, LocalType.current.small, c.muted)
-                        var picking by remember { mutableStateOf(false) }
-                        Row(Modifier.padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).background(c.input).clickable { picking = true }.heightIn(min = 44.dp).padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically) { T(values[fid] as? String ?: "", LocalType.current.ui); Spacer(Modifier.width(8.dp)); Icon(YIcon.CaretDown, c.text, size = 11.dp) }
+                        var picking by remember(instance, fid) { mutableStateOf(false) }
+                        SelectorRow(label, values[fid] as? String ?: "") { picking = true }
                         if (picking) DatePick(values[fid] as? String, f["minDate"].text, { picking = false }) { d ->
                             values[fid] = d
                             send("dialog.change", mapOf("id" to id, "instance" to instance, "values" to mapOf(fid to d)))
@@ -268,7 +429,7 @@ fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
                     }
                     else -> {
                         T(label, LocalType.current.small, c.muted)
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(metrics.xs))
                         BasicTextField(
                             values[fid] as? String ?: "", { v ->
                                 values[fid] = v
@@ -276,15 +437,17 @@ fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
                             },
                             textStyle = LocalType.current.ui.copy(color = c.text), cursorBrush = SolidColor(c.text),
                             singleLine = f["type"].str != "multiline",
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(c.input).padding(10.dp).heightIn(min = if (f["type"].str == "multiline") 70.dp else 0.dp),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.controlRadius)).background(c.input)
+                                .heightIn(min = if (f["type"].str == "multiline") metrics.control * 2 else metrics.control)
+                                .padding(horizontal = metrics.m, vertical = metrics.s),
                         )
                     }
                 }
             }
             DialogExtras(data, id, instance, values, send)
-            data["hint"].text?.let { Spacer(Modifier.height(8.dp)); T(it, LocalType.current.small, c.muted) }
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            data["hint"].text?.let { Spacer(Modifier.height(metrics.s)); T(it, LocalType.current.small, c.muted) }
+            Spacer(Modifier.height(metrics.l))
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.s, Alignment.End), itemVerticalAlignment = Alignment.CenterVertically) {
                 val cancel = if (id in setOf("mode", "ultrafast", "pullRequest", "project", "mute", "fork", "quit", "externalLink")) "Cancel" else "Close"
                 val cancelFocus = remember { FocusRequester() }
                 if (id == "externalLink") LaunchedEffect(instance) { cancelFocus.requestFocus() }
@@ -298,13 +461,12 @@ fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
                 val submit = data["submit"].str
                 val blocked = data["submitBlocked"].text
                 if (submit.isNotEmpty()) {
-                    Spacer(Modifier.width(8.dp))
                     PrimaryButton(submit, enabled = blocked == null) {
                         send("dialog.submit", mapOf("id" to id, "instance" to instance, "values" to values.toMap()))
                     }
                 }
             }
-            data["submitBlocked"].text?.let { T(it, LocalType.current.small, c.muted, modifier = Modifier.padding(top = 6.dp)) }
+            data["submitBlocked"].text?.let { T(it, LocalType.current.small, c.muted, modifier = Modifier.padding(top = metrics.xs)) }
         }
     }
 }
@@ -333,6 +495,7 @@ fun parseColor(hex: String?): Color? {
 private fun PullRequestForm(data: JsonObject, id: String, instance: String, values: MutableMap<String, Any?>, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     var revision by remember(instance) { mutableStateOf(0L) }
     var title by remember(instance) { mutableStateOf(data["prTitle"].str) }
     var body by remember(instance) { mutableStateOf(data["description"].str) }
@@ -346,12 +509,10 @@ private fun PullRequestForm(data: JsonObject, id: String, instance: String, valu
     fun edit() { revision += 1; send("dialog.change", mapOf("id" to id, "instance" to instance, "editRevision" to revision, "values" to mapOf("title" to title, "body" to body))) }
     var into by remember { mutableStateOf(false) }
     val branches = data["branches"].objects
-    Spacer(Modifier.height(10.dp))
-    T("Into", type.small, c.muted)
-    Row(Modifier.clip(RoundedCornerShape(6.dp)).background(c.input).clickable(enabled = !data["creating"].flag() && branches.isNotEmpty()) { into = true }.heightIn(min = 44.dp).padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        T(branches.firstOrNull { it["id"].str == data["base"].str }?.get("label").text ?: data["base"].str, type.ui); Spacer(Modifier.width(6.dp)); Icon(YIcon.CaretDown, c.text, size = 11.dp)
-    }
+    Spacer(Modifier.height(metrics.m))
+    val base = data["base"].str
+    SelectorRow("Into", branches.firstOrNull { it["id"].str == base }?.get("label").text ?: base,
+        enabled = !data["creating"].flag() && branches.isNotEmpty()) { into = true }
     if (into) ActionSheet("Into", branches.map { ActionItem(it["id"].str, it["label"].str, true, null, false, it["id"].str == data["base"].str, emptyList(), false) }, { into = false }) {
         send("dialog.change", mapOf("id" to id, "instance" to instance, "values" to mapOf("base" to it.id)))
     }
@@ -359,15 +520,15 @@ private fun PullRequestForm(data: JsonObject, id: String, instance: String, valu
         Quad("Title", title, { v: String -> title = v; edit() }, 1),
         Quad("Description", body, { v: String -> body = v; edit() }, 6),
     )) {
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(metrics.m))
         T(label, type.small, c.muted)
         BasicTextField(value, set, enabled = !busy, singleLine = lines == 1, textStyle = type.ui.copy(color = c.text), cursorBrush = SolidColor(c.text),
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(10.dp).heightIn(min = if (lines > 1) 110.dp else 0.dp))
+            modifier = Modifier.fillMaxWidth().padding(top = metrics.xs).clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).padding(metrics.m).heightIn(min = if (lines > 1) metrics.prDescriptionHeight else metrics.zero))
     }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.clickable(enabled = !data["creating"].flag()) { values["draft"] = !(values["draft"] as? Boolean ?: false) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(top = metrics.s), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = metrics.touch).clickable(enabled = !data["creating"].flag()) { values["draft"] = !(values["draft"] as? Boolean ?: false) }.padding(vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(20.dp).border(1.5.dp, c.muted, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) { if (values["draft"] == true) Icon(YIcon.Check, c.text, size = 16.dp) }
-            Spacer(Modifier.width(8.dp)); T("Draft")
+            Spacer(Modifier.width(metrics.s)); T("Draft")
         }
         Spacer(Modifier.weight(1f))
         TextAction("Ask the agent to write it", data["askBlocked"].text == null) { send("dialog.askAgent", mapOf("id" to id, "instance" to instance)) }
@@ -410,23 +571,24 @@ private fun DatePick(value: String?, minDate: String?, onDismiss: () -> Unit, on
 @Composable
 private fun DialogExtras(data: JsonObject, id: String, instance: String, values: Map<String, Any?>, send: (String, Any?) -> Unit) {
     val c = LocalYaac.current
+    val metrics = LocalMetrics.current
     val type = LocalType.current
     fun act(item: JsonObject) = send("dialog.action", mapOf("id" to id, "instance" to instance, "action" to item["id"].str,
         "path" to item["path"].str, "values" to values.toMap()))
     (data["workers"] as? kotlinx.serialization.json.JsonArray)?.let { workers ->
         var open by remember { mutableStateOf(false) }
         TextAction(if (open) "Hide workers" else "Show workers (${workers.size})", style = type.small) { open = !open }
-        if (open) for (w in workers) T(w.str, type.small, c.muted, modifier = Modifier.padding(start = 12.dp))
+        if (open) for (w in workers) T(w.str, type.small, c.muted, modifier = Modifier.padding(start = metrics.m))
     }
     val aux = data["auxiliaryActions"].objects
     if (aux.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
         for (a in aux) TextAction(a["label"].str, a["enabled"].flag(), style = type.small) { act(a) }
     }
     data["folders"].obj()?.let { folders ->
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(metrics.xs))
         folders["text"].text?.let { T(it, type.small, c.muted) }
         Column(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-            for (e in folders["entries"].objects) Row(Modifier.fillMaxWidth().clickable(enabled = e["enabled"].flag()) { act(e) }.heightIn(min = 40.dp).padding(horizontal = 4.dp),
+            for (e in folders["entries"].objects) Row(Modifier.fillMaxWidth().clickable(enabled = e["enabled"].flag()) { act(e) }.heightIn(min = metrics.touch).padding(horizontal = metrics.xs),
                 verticalAlignment = Alignment.CenterVertically) { T(e["label"].str, type.mono, if (e["enabled"].flag()) c.text else c.muted, maxLines = 1) }
         }
         folders["hint"].text?.let { T(it, type.small, c.muted) }

@@ -139,7 +139,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 | --- | --- |
 | `core/ViewStore.kt` | Frame merging as WPF does it: each view replaces the previous one; the transcript's `rowChanges` patch rows by id and `order` reorders; a transcript without `prompts` keeps the old index. Only changed views are republished, so Compose recomposes only on change. |
 | `core/Transport.kt`, `core/NativeController.kt` | The two transports. |
-| `ui/Theme.kt` | The palette tokens of `Palette.cs` (dark, light, custom from `shell.customPalette`), the bundled fonts, `shell.fontScale`. |
+| `ui/Theme.kt`, `ui/Design.kt` | Resolved `shell.palette`, initial-frame `designMetrics`, Android width groups, bundled fonts, and pressed fills. |
 | `ui/ListScreen.kt` | A01: the list (sidebar frame). |
 | `ui/ThreadScreen.kt`, `ui/Transcript.kt`, `ui/Markdown.kt` | The thread: header, banners, transcript rows, request cards. |
 | `ui/Composer.kt` | The composer, queue, running commands and control row. |
@@ -237,6 +237,12 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
   bindings marked Works in the terminal (`shortcuts` → `shell.shortcut`). The phone shows only the
   side pane's terminals, not the panel under the composer.
 - **Demo scenes.** In the demo, touch and hold the YAAC mark for `shell.scenes`.
+
+## Checking shared metrics
+
+Run `./android/check-design-metrics.sh` from the checkout to check new Kotlin UI lines
+for literal dp and sp values. Pass a revision to compare against a different base. Android
+takes its design metrics from the controller and uses named local values before the first frame.
 
 ## Testing on the emulator
 

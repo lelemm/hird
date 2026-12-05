@@ -140,6 +140,10 @@ pub struct Rect {
 pub const WINDOW_PITCH: f32 = 12.0;
 pub const MORE: &str = "+";
 pub const SCROLL_LABEL: &str = "Scroll message timeline";
+pub const EARLIER_PROMPTS: [&str; 2] = ["earlier prompt", "earlier prompts"];
+pub const LATER_PROMPTS: [&str; 2] = ["later prompt", "later prompts"];
+pub const EARLIER_MARKS: [&str; 2] = ["earlier mark", "earlier marks"];
+pub const LATER_MARKS: [&str; 2] = ["later mark", "later marks"];
 const SCROLL_GUTTER: f32 = 9.0;
 const SCROLL_REST: f32 = 2.0;
 const SCROLL_ACTIVE: f32 = 4.0;
@@ -293,20 +297,19 @@ impl Window {
             let end = (height - top + WINDOW_PITCH / 2.0).min(height - band);
             last.height = last.height.max(end - last.top);
         }
-        let page = |hidden: &[Marker<'_>], y, direction, start| {
+        let page = |hidden: &[Marker<'_>], y, prompt_labels: [&str; 2], mark_labels: [&str; 2], start| {
             if hidden.is_empty() {
                 return None;
             }
             let first_prompt = hidden.iter().find_map(|marker| marker.prompt);
             let last_prompt = hidden.iter().rev().find_map(|marker| marker.prompt);
-            let (count, noun) = first_prompt.zip(last_prompt).map_or((hidden.len(), "mark"),
-                |(first, last)| (last - first + 1, "prompt"));
-            let plural = if count == 1 { "" } else { "s" };
+            let (count, labels) = first_prompt.zip(last_prompt).map_or((hidden.len(), mark_labels),
+                |(first, last)| (last - first + 1, prompt_labels));
             Some(Page { bounds: Rect { x: 0.0, y, width: mark_width, height: band },
-                label: format!("{count} {direction} {noun}{plural}"), start })
+                label: format!("{count} {}", labels[if count == 1 { 0 } else { 1 }]), start })
         };
-        let earlier = page(&markers[..window.start], 0.0, "earlier", window.start.saturating_sub(capacity));
-        let later = page(&markers[window.end..], height - band, "later", window.end.min(last_start));
+        let earlier = page(&markers[..window.start], 0.0, EARLIER_PROMPTS, EARLIER_MARKS, window.start.saturating_sub(capacity));
+        let later = page(&markers[window.end..], height - band, LATER_PROMPTS, LATER_MARKS, window.end.min(last_start));
         let scrollbar = (last_start > 0).then(|| {
             let track = Rect { x: mark_width, y: 0.0, width: SCROLL_GUTTER, height };
             let length = (height * capacity as f32 / count as f32)

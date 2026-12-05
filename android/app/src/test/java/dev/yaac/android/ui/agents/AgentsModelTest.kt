@@ -21,7 +21,7 @@ class AgentsModelTest {
           {"id":"workers","label":"Workers","glyph":"↓","count":2,"rows":[
              {"id":"w1","title":"users","mark":"needsYou","flow":"sending","attention":"approval"},
              {"id":"w2","title":"billing","mark":"done","finished":true,"unseen":true}],
-           "docked":{"rowIds":["w1"],"foldIds":["w2"],"foldLabel":"1 finished","count":2}},
+           "docked":{"rowIds":["w1"],"foldIds":["w2"],"foldLabel":"Show 1 finished agents","foldDisclosure":{"closed":"Show 1 inactive agents","open":"Show fewer"},"count":2}},
           {"id":"contacts","label":"In contact with","glyph":"↔","count":1,"rows":[{"id":"c","title":"ci","flow":"receiving","provider":"Codex","model":"gpt","target":"devbox"}],"docked":{"rowIds":["c"],"foldIds":[],"count":1}}],
         "siblings":[{"id":"self","title":"me","self":true}],
         "root":{"id":"r","title":"Root task","canOpen":true},
@@ -94,7 +94,7 @@ class AgentsModelTest {
         when (it) {
             is SheetEntry.Heading -> "# ${it.label}"
             is SheetEntry.Agent -> it.id
-            is SheetEntry.Fold -> "› ${it.label}${if (it.open) " (open)" else ""}"
+            is SheetEntry.Fold -> it.label
             is SheetEntry.Root -> it.title
             is SheetEntry.Info -> "(${it.text})"
         }
@@ -103,11 +103,11 @@ class AgentsModelTest {
     @Test
     fun theSheetFoldsFinishedWorkersAndPinsSpawnedByAtTheFoot() {
         assertEquals(
-            listOf("# Siblings (1)", "self", "# Workers (2)", "w1", "› 1 finished", "# In contact with (1)", "c", "# Spawned by", "root: Root task", "p"),
+            listOf("# Siblings (1)", "self", "# Workers (2)", "w1", "Show 1 inactive agents", "# In contact with (1)", "c", "# Spawned by", "root: Root task", "p"),
             shape(sheetEntries(three, emptySet())),
         )
         assertEquals(
-            listOf("# Siblings (1)", "self", "# Workers (2)", "w1", "› 1 finished (open)", "w2", "# In contact with (1)", "c", "# Spawned by", "root: Root task", "p"),
+            listOf("# Siblings (1)", "self", "# Workers (2)", "w1", "Show fewer", "w2", "# In contact with (1)", "c", "# Spawned by", "root: Root task", "p"),
             shape(sheetEntries(three, setOf("workers"))),
         )
         assertEquals("workers", foldedGroupOf(three, "w2"))
@@ -126,12 +126,10 @@ class AgentsModelTest {
     fun rowLinesJoinWhatIsPresent() {
         val row = three["groups"].objects[2]["rows"].objects[0]
         assertEquals("Codex · gpt · devbox", rowMeta(row))
-        assertEquals("receiving", rowInfo(row))
         val w = json("""{"markLabel":"needs you","attention":"approval","unseen":true,"readOnly":true,"activity":"editing","age":"2 m"}""") as kotlinx.serialization.json.JsonObject
-        assertEquals("needs you · approval · unread · read-only", rowInfo(w))
-        assertEquals("editing · 2 m", rowActivity(w))
+        assertEquals("approval · editing", rowActivity(w))
         val b = json("""{"mark":"background","markLabel":"background","markTip":"Waiting on 1 background process: npm run dev"}""") as kotlinx.serialization.json.JsonObject
-        assertEquals("background · Waiting on 1 background process: npm run dev", rowInfo(b))
+        assertEquals("Waiting on 1 background process: npm run dev", rowActivity(b))
     }
 
     private val budget = json(

@@ -154,11 +154,18 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
     );
     if let CardState::Automatic { text, detail } = &status {
         // P342: a quiet line, not a card; it opens to the harness's reason and the input.
-        return json!({ "kind": "activity", "mark": "✓", "lead": text, "detail": (!detail.is_empty()).then_some(detail),
+        return json!({ "kind": "activity", "icon": "done", "lead": text, "detail": (!detail.is_empty()).then_some(detail),
             "tone": "muted", "disclosureName": "approval", "copyText": text });
     }
     let pending = matches!(status, CardState::Pending { actionable: true });
     let is_pending = matches!(status, CardState::Pending { .. });
+    let status_icon = match status {
+        CardState::Pending { .. } | CardState::Submitted { .. } => "waiting",
+        CardState::Confirmed { .. } => "done",
+        CardState::Expired => "clock",
+        CardState::OutcomeUnknown => "question",
+        _ => "info",
+    };
     let mut approval = Value::Null;
     let place = yaac_core::copies::answered_where(state, key, request, viewing);
     let (label, tone) = match &status {
@@ -201,8 +208,8 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                     lines.push(json!({"kind":"explanation","label":requests::EXPLANATION_LABEL,"text":explanation}));
                 }
             }
-            if pending {
-                let explaining = a.command_explanation.is_none() && requests::explanation_input(a).is_some()
+            if is_pending {
+                let explaining = pending && a.command_explanation.is_none() && requests::explanation_input(a).is_some()
                     && state.hub.explanations.main.is_some() && transcript.explanations.get(&request.request_id) != Some(&false);
                 for line in requests::approval_lines(a, explaining, requests::started_by_agent(transcript, &item.turn_id)) {
                     lines.push(match line {
@@ -212,6 +219,8 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                         requests::ApprovalLine::Metadata { folder, actor } => json!({"kind":"metadata","folder":folder,"actor":actor}),
                     });
                 }
+            }
+            if pending {
                 for (d, key) in a.decisions.iter().zip(requests::decision_keys(&a.decisions)) {
                     actions.push(json!({
                         "id": format!("approval:{}", d.id), "label": d.label, "enabled": true, "detail": d.description,
@@ -243,16 +252,21 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         }
 
         RequestBody::Question(q) => {
-            if pending {
+            let show_options = pending || is_pending && app.ui.platform == yaac_core::input::Platform::Android;
+            if show_options {
                 questions = q.questions.iter().map(|q| json!({
                     "id": q.id, "header": q.header, "text": q.text, "multiSelect": q.multi_select,
                     "allowOther": q.allow_other || q.options.is_empty(), "secret": q.secret,
+                    "answerLabel": if q.options.is_empty() { requests::QUESTION_TEXT_PLACEHOLDER } else { requests::QUESTION_OTHER_PLACEHOLDER },
+                    "missingAnswer": requests::question_missing_answer(q),
                     "options": q.options.iter().map(|o| json!({ "id": o.label, "label": o.label, "enabled": true,
                         "detail": o.description.as_ref().or(o.preview.as_ref()) })).collect::<Vec<_>>(),
                 })).collect();
+            }
+            if pending {
                 actions.push(json!({ "id": "answerQuestions", "label": "Submit answer", "enabled": true, "primary": true }));
             }
-            let text = if pending {
+            let text = if show_options {
                 String::new()
             } else {
                 q.questions
@@ -332,7 +346,7 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         .map_or_else(|| label.clone(), |place| format!("{label}\n{place}"));
     let answer_elsewhere = (is_pending && !generic_answer && matches!(request.body, RequestBody::Unknown(_)))
         .then_some(public_extension::ANSWER_ELSEWHERE);
-    json!({ "pending": is_pending, "canAnswerHere": generic_answer, "answerElsewhere": answer_elsewhere, "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
+    json!({ "pending": is_pending, "actionable": pending, "statusIcon": status_icon, "canAnswerHere": generic_answer, "answerElsewhere": answer_elsewhere, "approval": approval, "approvalLayout": approval_layout, "requestId": request.request_id, "requestLocation": (request.state == RequestState::Pending).then(|| json!({ "target":key.target,"threadId":key.thread,"requestId":request.request_id })), "kind": kind, "title": title, "text": text, "tone": tone, "status": label,
         "actions": actions, "questions": questions, "fields": fields, "dialog": dialog })
 }
 
@@ -347,6 +361,10 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                         "kind": match t.role { Some(TextRole::Pasted) => "pasted", Some(TextRole::Command) => "command",
                             Some(TextRole::Context) => "detail", _ => "markdown" },
                         "text": t.text, "label": t.label,
+                        "disclosure": (t.role == Some(TextRole::Pasted)).then(|| json!({
+                            "closed": yaac_core::message::pasted_label(yaac_core::message::line_count(&t.text)),
+                            "open": yaac_core::message::HIDE_PASTED,
+                        })),
                     })),
                     InputPart::Image(image) => attachments.push(json!({ "label": image.name.as_deref().unwrap_or(image.upload_id.as_str()),
                         "image": true, "missing": transcript.missing_uploads.contains(&image.upload_id),
@@ -358,6 +376,14 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 }
             }
             let mut row = json!({ "kind": "user", "title": "You", "parts": parts, "attachments": attachments });
+            let context_count = yaac_core::message::context(message).len();
+            if context_count > 0 {
+                row["contextOnly"] = json!(yaac_core::message::context_only(message));
+                row["contextDisclosure"] = json!({
+                    "closed": yaac_core::message::context_label(context_count),
+                    "open": yaac_core::message::HIDE_CONTEXT,
+                });
+            }
             if let Some(p) = transcript.pending_of(&item.id) {
                 let (status, actions) = match &p.state {
                     SendState::Sending => ("Sending…", vec![]),
@@ -388,7 +414,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
         ItemBody::Reasoning(_) => {
             let line = activity::line_of(&app.client.state, map, key, 0, item)?;
             let thought = activity::thought_text(item);
-            json!({ "kind": "activity", "mark": "•", "lead": line.text, "message": thought,
+            json!({ "kind": "activity", "lead": line.text, "message": thought, "icon": line.in_progress.then_some("running"),
                 "defaultExpanded": thought.is_some(), "disclosureName": "thought", "copyText": line.text })
         }
         ItemBody::ToolCall(t) if t.workflow.is_some() && yaac_core::workflow::card(&app.client.state, key, item).is_some() => {
@@ -423,13 +449,13 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let line = agentcall::line(&app.client.state, map, key, Some(transcript), item, call);
             let detail = agentcall::detail(Some(transcript), t, call);
             let failed = item.status == ItemStatus::Failed || call.outcome == Some(AgentCallOutcome::Failed);
-            let mark = if failed { "×" } else { match (&call.kind, &call.outcome) {
-                (AgentCallKind::Message, Some(AgentCallOutcome::Resumed)) | (AgentCallKind::Resume, _) => "↻",
-                (AgentCallKind::Message, _) => "↗",
-                (AgentCallKind::Spawn, _) => "⑂",
-                (AgentCallKind::Wait, Some(AgentCallOutcome::Returned)) if item.status != ItemStatus::InProgress => "↙",
-                (AgentCallKind::Wait, _) => "⌛",
-                _ => "•",
+            let icon = if failed { Some("failed") } else { match (&call.kind, &call.outcome) {
+                (AgentCallKind::Message, Some(AgentCallOutcome::Resumed)) | (AgentCallKind::Resume, _) => Some("refresh"),
+                (AgentCallKind::Message, _) => Some("mesh-out"),
+                (AgentCallKind::Spawn, _) => Some("fork"),
+                (AgentCallKind::Wait, Some(AgentCallOutcome::Returned)) if item.status != ItemStatus::InProgress => Some("mesh-in"),
+                (AgentCallKind::Wait, _) => Some("waiting"),
+                _ => None,
             }};
             let pills: Vec<_> = line.pills.iter().enumerate().map(|(index, pill)| {
                 let mut action = sidebar_view::action(&format!("openCall:{index}"), &pill.label, pill.key.is_some());
@@ -440,20 +466,11 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 action
             }).collect();
             let tail = line.meta.iter().chain(line.status.iter()).cloned().collect::<Vec<_>>().join(" · ");
-            let legacy = app.ui.platform == yaac_core::input::Platform::Android;
-            let mut parts = if legacy {
-                [(activity::RAW_INPUT, detail.raw_input), (activity::RAW_OUTPUT, detail.raw_output)]
-                    .into_iter().filter(|(_, text)| !text.is_empty())
-                    .map(|(label, text)| json!({ "kind": "code", "label": label, "text": text, "expanded": false }))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let mut parts = Vec::new();
             tool_images(app, key, item, t, &mut parts);
-            json!({ "kind": "call", "mark": mark, "lead": line.lead, "after": line.after,
+            json!({ "kind": "call", "icon": icon, "lead": line.lead, "after": line.after,
                 "preview": line.preview, "tail": tail, "pills": pills, "tone": if failed { "error" } else { "muted" },
                 "heading": detail.heading, "message": detail.text, "result": detail.result, "receipt": detail.status,
-                "disclosureLabel": legacy.then_some("Raw call"),
                 "parts": parts, "copyText": line.plain(),
             })
         }
@@ -476,7 +493,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             tool_output_details(t, &mut parts);
             tool_images(app, key, item, t, &mut parts);
             json!({
-                "kind": "tool", "mark": if line.failed { "×" } else { "•" },
+                "kind": "tool", "icon": line.failed.then_some("failed").or(line.in_progress.then_some("running")),
                 "lead": yaac_core::message::one_line(&line.text),
                 "tone": if line.failed { "error" } else { "muted" },
                 "parts": parts,
@@ -488,18 +505,19 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let detail = p.explanation.iter().map(String::as_str).map(str::to_owned)
                 .chain(p.steps.iter().map(|s| format!("{} {}", if s.state == yaac_protocol::PlanStepState::Completed { "✓" } else { "○" }, s.text)))
                 .collect::<Vec<_>>().join("\n");
-            json!({ "kind": "activity", "mark": "•", "lead": line.text, "detail": detail,
+            json!({ "kind": "activity", "lead": line.text, "detail": detail,
                 "disclosureName": "plan", "copyText": line.text })
         }
         ItemBody::Request(r) => card(app, key, key, transcript, item, r),
         ItemBody::Notice(n) if n.notice_kind != yaac_protocol::NoticeKind::BudgetExhausted => {
             let line = yaac_core::activity::line_of(&app.client.state, map, key, 0, item)?;
-            let mark = match line.mark {
-                yaac_core::activity::LineMark::Interrupted => "▪",
-                _ if line.failed => "×",
-                _ => "ⓘ",
+            let icon = match line.mark {
+                yaac_core::activity::LineMark::Interrupted => "stop",
+                _ if line.failed => "error",
+                _ if matches!(n.notice_kind, yaac_protocol::NoticeKind::Warning | yaac_protocol::NoticeKind::RateLimit) => "warning",
+                _ => "info",
             };
-            json!({ "kind": "activity", "mark": mark, "lead": line.text, "detail": activity::notice_detail(n),
+            json!({ "kind": "activity", "icon": icon, "lead": line.text, "detail": activity::notice_detail(n),
                 "tone": if line.failed { "error" } else { "muted" },
                 "disclosureName": "notice", "copyText": line.text })
         }
@@ -524,7 +542,8 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 && let Some(ago) = yaac_core::time::ago(app.now(), &m.message.sent_at) {
                 receipt.push_str(&format!(" · {ago}"));
             }
-            json!({ "kind": "call", "mark": "↗", "heading": "To", "message": m.message.text,
+            json!({ "kind": "call", "icon": if m.receipt.status == ReceiptStatus::Failed { "failed" } else { "mesh-out" },
+                "heading": "To", "message": m.message.text, "copyText": m.message.text,
                 "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, map, &m.to, gone)],
                 "tail": receipt, "receipt": receipt, "tone": if m.receipt.status == ReceiptStatus::Failed { "error" } else { "muted" } })
         }
@@ -535,12 +554,12 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 peer["anchor"] = json!(format!("transcript.agent.{}.from", item.id));
                 json!({ "kind": "task", "text": m.message.text, "taskPeer": peer })
             } else {
-                json!({ "kind": "call", "mark": "↙", "heading": "From", "message": m.message.text,
+                json!({ "kind": "call", "icon": "mesh-in", "heading": "From", "message": m.message.text, "copyText": m.message.text,
                     "receipt": yaac_core::time::ago(app.now(), &m.message.sent_at).map(|ago| format!("Sent {ago}")),
                     "preview": yaac_core::message::one_line(&m.message.text), "pills": [peer_action(app, map, &m.from, false)] })
             }
         }
-        ItemBody::MeshSpawn(m) => json!({ "kind": "call", "mark": "⑂", "lead": "Started", "heading": "Workers",
+        ItemBody::MeshSpawn(m) => json!({ "kind": "call", "icon": "fork", "lead": "Started", "heading": "Workers",
             "pills": m.threads.iter().map(|t| {
                 let mut pill = peer_action(app, map, &t.peer, false);
                 let agent = app.client.state.key_of(&t.peer.address).and_then(|k| yaac_core::agents::row_for(&app.client.state, map, &k, 0));
@@ -548,10 +567,10 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                     agent.as_ref().map(|r| r.activity.as_str()), t.error.as_deref()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
                 pill
             }).collect::<Vec<_>>() }),
-        ItemBody::MeshWait(m) => json!({ "kind": "call", "mark": "⌛", "lead": "Waiting for",
+        ItemBody::MeshWait(m) => json!({ "kind": "call", "icon": "waiting", "lead": "Waiting for",
             "heading": if m.for_messages { "Ends on any message, or when these finish" } else { "Waiting for" },
             "pills": m.targets.iter().map(|t| peer_action(app, map, &t.peer, false)).collect::<Vec<_>>() }),
-        _ => json!({ "kind": "activity", "mark": "•", "lead": item.kind() }),
+        _ => json!({ "kind": "activity", "lead": item.kind() }),
     };
     let complete = item.status != ItemStatus::InProgress;
     if let Some(parts) = row["parts"].as_array_mut() {
@@ -623,7 +642,6 @@ fn tool_output_details(tool: &yaac_protocol::ToolCallItem, parts: &mut Vec<Value
 }
 
 fn raw_tool_view(app: &YaacApp, key: &ThreadKey, item: &Item) -> Option<Value> {
-    if app.ui.platform == yaac_core::input::Platform::Android { return None; }
     let ItemBody::ToolCall(tool) = &item.body else { return None };
     if !activity::has_raw_tool_payload(tool) { return None; }
     let open = app.ui.expansion.raw.contains(&(key.clone(), item.id.clone()));
@@ -637,7 +655,7 @@ fn raw_tool_view(app: &YaacApp, key: &ThreadKey, item: &Item) -> Option<Value> {
     Some(json!({
         "scope": activity::RAW_MENU, "id": activity::RAW_ACTION, "itemId": item.id, "open": open, "parts": parts,
         "truncation": open.then(|| activity::raw_truncation(tool)).flatten(),
-        "menu": [{ "id": activity::RAW_ACTION, "label": if open { activity::HIDE_RAW } else { activity::SHOW_RAW } }],
+        "menu": [sidebar_view::action(activity::RAW_ACTION, if open { activity::HIDE_RAW } else { activity::SHOW_RAW }, true)],
     }))
 }
 
@@ -661,10 +679,11 @@ fn render_file(app: &YaacApp, key: &ThreadKey, item: &Item, line: &ActivityLine,
     let part = line.diff.expect("file activity");
     let (added, removed) = diff::counts(part.added, part.removed);
     let mut row = json!({
-        "id": id, "actionId": item.id, "kind": "tool", "mark": "•", "lead": line.text,
+        "id": id, "actionId": item.id, "kind": "tool", "lead": line.text,
         "added": added, "removed": removed, "activityOpen": line.expanded, "copyText": line.text,
         "activityToggle": sidebar_view::action(&format!("toggleFile:{}", part.file), "Toggle file diff", true),
         "disclosureName": "file diff",
+        "holds": activity::holds(item, line), "stepLabel": activity::step_label("diff", line.expanded),
     });
     if line.expanded && let ItemBody::ToolCall(tool) = &item.body {
         let files = markdown.diffs.get(&item.id, &tool.output);
@@ -714,7 +733,7 @@ fn diff_excerpt(file: &FileDiff, shown: usize) -> (String, usize) {
 
 fn run_row(first: &ItemId, text: &str, failed: bool, open: bool) -> Value {
     json!({ "id": format!("~run:{first}"), "actionId": first, "kind": "activity",
-        "mark": if failed { "×" } else { "›" }, "tone": if failed { "error" } else { "muted" },
+        "icon": failed.then_some("failed"), "tone": if failed { "error" } else { "muted" },
         "lead": text, "disclosureName": "command group", "groupOpen": open, "copyText": text,
         "groupToggle": sidebar_view::action("toggleRun", "Toggle command group", true) })
 }
@@ -726,6 +745,7 @@ struct Projection<'a> {
     transcript: &'a Transcript,
     markdown: &'a mut super::markdown_view::MarkdownView,
     rows: Vec<Value>,
+    step_counts: BTreeMap<TurnId, usize>,
     hidden_runs: Vec<(std::ops::RangeInclusive<usize>, String)>,
 }
 
@@ -747,12 +767,15 @@ impl Projection<'_> {
                     return;
                 };
                 if let Some(line) = line
-                    && activity::holds(item, line).is_some()
+                    && matches!(string(&row, "kind"), "activity" | "call" | "tool")
                     && (row["parts"].as_array().is_some_and(|parts| !parts.is_empty())
                         || row["pills"].as_array().is_some_and(|pills| !pills.is_empty())
-                        || ["detail", "message", "result", "receipt"].iter()
+                        || ["detail", "message", "result", "receipt", "heading"].iter()
                             .any(|field| row[*field].as_str().is_some_and(|text| !text.is_empty())))
                 {
+                    let holds = activity::holds(item, line).unwrap_or_else(|| activity::GENERIC_HOLDS.to_owned());
+                    row["stepLabel"] = json!(activity::step_label(&holds, line.expanded));
+                    row["holds"] = json!(holds);
                     row["activityOpen"] = json!(line.expanded);
                     row["activityToggle"] = sidebar_view::action("toggleActivity", "Toggle details", true);
                 }
@@ -808,15 +831,17 @@ impl Projection<'_> {
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
             Block::Wake { index } => {
                 let item = &items[index];
-                let (label, delivery) = match wake::row(item, self.app.zone) {
-                    Some(wake::Row::Ended { label }) => (label, false),
-                    Some(wake::Row::Delivery { label, .. }) => (label, true),
+                let (kind, label, actions) = match wake::row(item, self.app.zone) {
+                    Some(wake::Row::Ended { label }) => ("wakeOutcome", label, vec![]),
+                    Some(wake::Row::Delivery { label, .. }) => {
+                        let actions = wake::destination(&self.app.client.state, self.key, item)
+                            .map(|_| sidebar_view::action("openWakeSchedule", wake::OPEN_SCHEDULE_HELP, true))
+                            .into_iter().collect::<Vec<_>>();
+                        ("wakeDelivery", label, actions)
+                    }
                     None => return,
                 };
-                let actions = if delivery && wake::destination(&self.app.client.state, self.key, item).is_some() {
-                    vec![sidebar_view::action("openWakeSchedule", wake::OPEN_SCHEDULE_HELP, true)]
-                } else { vec![] };
-                self.push(json!({ "id": item.id, "kind": "wake", "title": label, "actions": actions }), &item.turn_id);
+                self.push(json!({ "id": item.id, "kind": kind, "title": label, "actions": actions }), &item.turn_id);
             }
             Block::Compaction { index, summary } => {
                 let item = &items[index];
@@ -856,9 +881,11 @@ impl Projection<'_> {
             }
             Block::Worked { turn, text, failed, error, expanded } => {
                 if let Some(first) = items.iter().find(|item| item.turn_id == turn) {
+                    let steps = self.step_counts.get(&turn).copied().unwrap_or_default();
+                    let text = turns::worked_label(&text, steps);
                     self.push(json!({ "id": format!("~worked:{turn}"), "actionId": first.id, "kind": "worked",
-                        "mark": "›", "tone": if failed { "error" } else { "muted" }, "lead": text,
-                        "groupError": error, "groupOpen": expanded, "disclosureName": "turn work",
+                        "icon": failed.then_some("failed"), "tone": if failed { "error" } else { "muted" }, "lead": text,
+                        "groupError": error, "groupOpen": expanded, "disclosureName": "turn work", "copyText": text,
                         "groupToggle": sidebar_view::action("toggleWorked", "Toggle turn work", true) }), &turn);
                 }
             }
@@ -866,7 +893,7 @@ impl Projection<'_> {
                 let (added, removed) = yaac_core::diff::counts(totals.added, totals.removed);
                 let text = totals.text();
                 self.push(json!({ "id": format!("~changes:{turn}"), "actionId": items.first(), "kind": "changes",
-                    "mark": "›", "lead": text, "added": added, "removed": removed, "copyText": text,
+                    "lead": text, "added": added, "removed": removed, "copyText": text,
                     "tail": if expanded { "hide all" } else { "show all" },
                     "groupOpen": expanded, "disclosureName": "turn file changes",
                     "groupToggle": sidebar_view::action("toggleTurnChanges", "Toggle turn file changes", true) }), &turn);
@@ -975,14 +1002,26 @@ fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcrip
 
     let prompts = tl::entries(transcript, blocks);
     let markers = tl::markers(transcript, &prompts, blocks);
+    let stamps: Vec<_> = markers.iter().map(|marker| marker.at.map(|at| yaac_core::time::message_time(app.now(), at, app.zone))).collect();
+    let android = app.ui.platform == yaac_core::input::Platform::Android;
+    let entries: Vec<_> = markers.iter().zip(&stamps).map(|(marker, stamp)| {
+        let mut entry = json!({ "id": marker.item, "title": marker.title, "stamp": stamp, "boundary": marker.prompt.is_none() });
+        if android && let Some(item) = transcript.item(marker.item) {
+            entry["rowId"] = json!(row_id(item));
+        }
+        entry
+    }).collect();
+    if android {
+        // Android owns the viewport and input. Send the full chronological index and the
+        // fixed-pitch window spec so scrubbing stays local to the display frame.
+        return json!({ "label": tl::LABEL, "entries": entries, "windowPitch": tl::WINDOW_PITCH,
+            "pageLabels": { "earlierPrompts": tl::EARLIER_PROMPTS, "laterPrompts": tl::LATER_PROMPTS,
+                "earlierMarks": tl::EARLIER_MARKS, "laterMarks": tl::LATER_MARKS } });
+    }
     let bounds = app.ui.timeline.native_viewport;
     let height = bounds.filter(|(width, _)| !yaac_core::shell_layout::reflow_chat(*width))
         .map_or(0.0, |(_, height)| height - 2.0 * tl::END_INSET);
     let layout = tl::marker_layout(&markers, height);
-    let stamps: Vec<_> = markers.iter().map(|marker| marker.at.map(|at| yaac_core::time::message_time(app.now(), at, app.zone))).collect();
-    let entries: Vec<_> = markers.iter().zip(&stamps).map(|(marker, stamp)| {
-        json!({ "id": marker.item, "title": marker.title, "stamp": stamp, "boundary": marker.prompt.is_none() })
-    }).collect();
     let geometry = tl::cells(&layout, height);
     let cells: Vec<_> = geometry.iter().map(|cell| {
         let mut group = vec![json!({ "type": "header", "label": tl::group_title(&markers[cell.prompts.clone()]) })];
@@ -1016,9 +1055,35 @@ fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcrip
 }
 
 const HTML_UNAVAILABLE: &str = "Opening isolated HTML requires a WebView with isolated profile support.";
+const WAKE_STOP_OFFLINE: &str = "Connect to the target to stop scheduled wakes.";
 
 fn android_html_available(app: &YaacApp) -> bool {
     app.browsers.external.as_ref().is_some_and(|host| host.isolated_html)
+}
+
+fn pinned_wake(app: &YaacApp, key: &ThreadKey) -> Option<Value> {
+    let state = &app.client.state;
+    let schedule = wake::sticky(state, key)?;
+    let id = wake::item_id(&schedule.id);
+    let card = wake::card(schedule, app.now(), app.zone);
+    let timing = if card.repaint_after.is_some() && schedule.total > 1 {
+        format!("{} · {} of {}", card.timing, wake::ordinal(schedule), schedule.total)
+    } else {
+        card.timing
+    };
+    let enabled = wake::can_stop(state, key);
+    let mut stop = sidebar_view::action("stopWakeSchedule", wake::STOP, enabled);
+    stop["help"] = json!(wake::STOP_HELP);
+    if !enabled {
+        stop["detail"] = json!(WAKE_STOP_OFFLINE);
+    }
+    let focus_token = app.ui.focus_wake.as_ref()
+        .filter(|(thread, schedule_id)| thread == key && schedule_id == &schedule.id)
+        .map(|_| format!("{}:{id}", app.ui.transcript_focus_serial));
+    let mut row = json!({ "id": id, "kind": "wakeSchedule", "title": card.title,
+        "status": timing, "actions": [stop], "focusToken": focus_token });
+    publish_fallback(&mut row);
+    Some(row)
 }
 
 fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdown_view::MarkdownView, key: &ThreadKey, preview: bool) -> Value {
@@ -1035,12 +1100,12 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         } else {
             activity::blocks(state, map, key, expansion)
         };
-        let blocks = turns::collapse(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
+        let (blocks, step_counts) = turns::collapse_with_step_counts(t, key, &blocks, &app.ui.worked, expansion, work_focus(app, key));
         let blocks = yaac_core::copies::with_copies(state, key, blocks);
         let timeline = (!preview).then(|| project_timeline(app, t, &blocks));
         let mut open_runs = activity::open_runs_for_projection(state, map, key, expansion, show_wakes);
         let mut projection = Projection {
-            app, map, key, transcript: t, markdown, rows: Vec::new(), hidden_runs: Vec::new(),
+            app, map, key, transcript: t, markdown, rows: Vec::new(), step_counts, hidden_runs: Vec::new(),
         };
         for block in blocks {
             projection.block(block, &mut open_runs);
@@ -1082,15 +1147,13 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
             "publishedAt":card.publication_time(app.zone),
             "mermaidSource":app.artifacts.diagrams.get(&id), "status":status, "actions":actions}));
     }
-    let active_wake = show_wakes.then(|| wake::sticky(state, key)).flatten();
-    if let Some(schedule) = active_wake {
-        let card = wake::card(schedule, app.now(), app.zone);
-        let position = card.repaint_after.map(|_| format!(" · {} of {}", wake::ordinal(schedule), schedule.total)).unwrap_or_default();
-        let enabled = wake::can_stop(state, key);
-        let mut stop = sidebar_view::action("stopWakeSchedule", wake::STOP, enabled);
-        if !enabled { stop["detail"] = json!("Connect to the target to stop scheduled wakes."); }
-        rows.push(json!({ "id": wake::item_id(&schedule.id), "kind": "wake",
-            "title": format!("{}{position}", card.title), "status": card.timing, "actions": [stop] }));
+    let pinned_wake = show_wakes.then(|| pinned_wake(app, key)).flatten();
+    if let Some(card) = &pinned_wake
+        && !rows.iter().any(|row| row["id"] == card["id"])
+    {
+        // The generic transcript surface keeps the public card and Stop action
+        // available to a renderer that has not adopted the pinned slot.
+        rows.push(card.clone());
     }
     rows.extend(pinned);
     if app.ui.platform == yaac_core::input::Platform::Android {
@@ -1098,17 +1161,15 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
     }
     if preview {
         let Some(summary) = state.summary(key) else { return Value::Null };
-        return json!({ "threadId": key.address(), "rows": rows, "loading": transcript.is_none_or(|t| !t.is_loaded()),
+        return json!({ "threadId": key.address(), "rows": rows, "pinnedWake": pinned_wake, "loading": transcript.is_none_or(|t| !t.is_loaded()),
             "emptyText": "No messages yet", "previewTitle": summary.title });
     }
-    let active_focus = active_wake.filter(|wake| app.ui.focus_wake.as_ref().is_some_and(|(thread, id)| thread == key && id == &wake.id))
-        .map(|wake| wake::item_id(&wake.id));
-    let focus = if let Some(id) = focus {
+    let focus = focus.and_then(|id| {
         transcript.and_then(|t| t.item(id).map(row_id)).or_else(|| yaac_core::copies::find(state, key, id).map(|c| c.id()))
-    } else { active_focus };
+    });
     let focus_token = focus.as_ref().map(|id| {
-        if app.ui.platform == yaac_core::input::Platform::Android && app.ui.wake_focus_serial != 0 {
-            format!("{}:{id}", app.ui.wake_focus_serial)
+        if app.ui.platform == yaac_core::input::Platform::Android && app.ui.transcript_focus_serial != 0 {
+            format!("{}:{id}", app.ui.transcript_focus_serial)
         } else { id.to_string() }
     });
     let anchor_token = restore.map(|a| format!("{}:{}", a.offset, a.item));
@@ -1121,7 +1182,7 @@ fn conversation(app: &YaacApp, map: &AttentionMap, markdown: &mut super::markdow
         let stamp = p.at.as_ref().and_then(yaac_core::time::secs).map(|at| yaac_core::time::message_time(now, at, app.zone));
         json!({ "id": p.item_id, "title": p.title, "stamp": stamp })
     }).collect::<Vec<_>>());
-    json!({ "threadId": key.address(), "rows": rows, "loading": transcript.is_some_and(|t| !t.is_loaded()),
+    json!({ "threadId": key.address(), "rows": rows, "pinnedWake": pinned_wake, "loading": transcript.is_some_and(|t| !t.is_loaded()),
         "page": page, "prompts": prompts, "timeline": timeline, "historyAway": transcript.is_some_and(|t| t.history_away),
         "latestShortcut": app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom),
         "latestCopy": { "latest": JUMP_LATEST, "bottom": JUMP_BOTTOM, "one": JUMP_ONE, "suffix": JUMP_NEW_SUFFIX },
@@ -1175,6 +1236,8 @@ fn publish_fallback(row: &mut Value) {
         .into_iter().map(|field| &row[field])
         .chain(row["pills"].as_array().into_iter().flatten())
         .chain(row["attachments"].as_array().into_iter().flatten().map(|attachment| &attachment["action"]))
+        .chain(row["parts"].as_array().into_iter().flatten().filter(|part| part["kind"] == "image").map(|part| &part["action"]))
+        .chain(row["rawTool"]["menu"].as_array().into_iter().flatten())
         .filter(|action| !string(action, "id").is_empty() && !string(action, "label").is_empty())
         .cloned().collect::<Vec<_>>();
     if !inline.is_empty() {
@@ -1295,9 +1358,23 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     }
     if name == "transcript.prompt" {
         let id = ItemId::new(string(p, "id"));
-        if app.client.state.transcripts.get(&k).and_then(|t| t.prompts.as_ref())
-            .is_some_and(|prompts| prompts.iter().any(|p| p.item_id == id))
-        {
+        let indexed = app.client.state.transcripts.get(&k).and_then(|t| t.prompts.as_ref())
+            .is_some_and(|prompts| prompts.iter().any(|p| p.item_id == id));
+        let local = !indexed && app.ui.platform == yaac_core::input::Platform::Android
+            && app.client.state.transcripts.get(&k).is_some_and(|t| {
+                if t.item(&id).is_none() {
+                    return false;
+                }
+                let state = &app.client.state;
+                let map = AttentionMap::compute(state);
+                let blocks = activity::blocks_with_wakes(state, &map, &k, &app.ui.expansion);
+                let prompts = yaac_core::timeline::entries(t, &blocks);
+                yaac_core::timeline::markers(t, &prompts, &blocks).iter().any(|marker| marker.item == &id)
+            });
+        if indexed || local {
+            if app.ui.platform == yaac_core::input::Platform::Android {
+                app.ui.transcript_focus_serial += 1;
+            }
             app.ui.focus_wake = None;
             app.ui.focus_card = None;
             app.ui.scroll_to = Some(id.clone());
@@ -1360,7 +1437,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         app.apply(vec![action]);
         if act == "openWakeSchedule" {
             app.ui.focus_card = None;
-            app.ui.wake_focus_serial += 1;
+            app.ui.transcript_focus_serial += 1;
         }
         return Ok(());
     }
@@ -1455,10 +1532,17 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
 
     let action = match act {
         activity::RAW_ACTION => {
-            if app.client.state.transcripts.get(&k).and_then(|t| t.item(&item))
-                .is_some_and(|entry| matches!(&entry.body, ItemBody::ToolCall(tool) if activity::has_raw_tool_payload(tool)))
-            {
-                app.ui.expansion.toggle_raw(&k, &item);
+            if let Some(transcript) = app.client.state.transcripts.get(&k) {
+                // A shell block's display row addresses the user's prompt while its raw
+                // source is the backing command call. Resolve the relationship in Rust.
+                let raw_item = transcript.index_of(&item)
+                    .and_then(|index| yaac_core::shell_block::block(transcript, index))
+                    .and_then(|block| block.call).unwrap_or(item);
+                if transcript.item(&raw_item).is_some_and(|entry|
+                    matches!(&entry.body, ItemBody::ToolCall(tool) if activity::has_raw_tool_payload(tool)))
+                {
+                    app.ui.expansion.toggle_raw(&k, &raw_item);
+                }
             }
             return Ok(());
         }
@@ -1673,6 +1757,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn android_timeline_projects_and_opens_loaded_compaction_boundaries() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "feedback-960-compaction");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projection = view(&app, &map, &mut md);
+        let marks = projection["timeline"]["entries"].as_array().unwrap();
+        let ids: Vec<_> = marks.iter().map(|mark| string(mark, "id")).collect();
+        assert_eq!(ids, ["c-prompt-1", "compact-between", "c-prompt-2", "compact-mid"]);
+        assert_eq!(marks[3]["rowId"], "compact-mid");
+        assert_eq!(marks[3]["boundary"], true);
+
+        command(&mut app, "transcript.prompt", &json!({ "id": "compact-mid" })).unwrap();
+        assert_eq!(view(&app, &map, &mut md)["focusId"], "compact-mid");
+        command(&mut app, "transcript.prompt", &json!({ "id": "c-prompt-1" })).unwrap();
+        let first = view(&app, &map, &mut md);
+        assert_eq!(first["focusId"], "c-prompt-1");
+        command(&mut app, "transcript.prompt", &json!({ "id": "c-prompt-1" })).unwrap();
+        let repeated = view(&app, &map, &mut md);
+        assert_eq!(repeated["focusId"], first["focusId"]);
+        assert_ne!(repeated["focusToken"], first["focusToken"]);
+    }
+
+    #[test]
     fn android_projects_wake_control_without_a_live_turn_and_preserves_delivery_and_outcome() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
@@ -1686,20 +1796,25 @@ mod tests {
         assert!(app.client.state.transcripts[&key].active_turn.is_none());
         let schedule = "wake-schedule:fixture";
         let delivery = "m_wake_fixture_3";
-        let active = rows.iter().find(|row| row["id"] == schedule).unwrap();
-        assert!(string(active, "title").contains("Wake in progress · 1 of 3"));
+        let active = &projected["pinnedWake"];
+        assert_eq!(active["id"], schedule);
+        assert!(rows.iter().any(|row| row == active));
+        assert_eq!(active["fallback"]["summary"], "Wake in progress · 1 of 3");
+        assert_eq!(active["fallback"]["state"], wake::DELAY_FROM_TURN_END);
         assert_eq!(active["actions"][0]["label"], "Stop");
         assert_eq!(active["actions"][0]["enabled"], true);
         let divider = rows.iter().find(|row| row["id"] == delivery).unwrap();
+        assert_eq!(divider["kind"], "wakeDelivery");
         assert!(string(divider, "title").starts_with("Woken by YAAC · 1 of 3"));
         assert_eq!(divider["actions"][0]["id"], "openWakeSchedule");
 
         let jump = json!({ "id": delivery, "action": "openWakeSchedule", "threadId": key.address() });
         command(&mut app, "transcript.action", &jump).unwrap();
         let focused = view(&app, &map, &mut md);
-        assert_eq!(focused["focusId"], schedule);
+        assert!(focused["focusId"].is_null());
+        assert!(focused["pinnedWake"]["focusToken"].is_string());
         command(&mut app, "transcript.action", &jump).unwrap();
-        assert_ne!(view(&app, &map, &mut md)["focusToken"], focused["focusToken"]);
+        assert_ne!(view(&app, &map, &mut md)["pinnedWake"]["focusToken"], focused["pinnedWake"]["focusToken"]);
         let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
         transcript.prompts = serde_json::from_value(json!([{"itemId":"wake-user","title":"Schedule the wake"}])).unwrap();
         command(&mut app, "transcript.prompt", &json!({ "id": "wake-user" })).unwrap();
@@ -1714,12 +1829,89 @@ mod tests {
         let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
         transcript.upsert(crate::screenshot::wake_schedule_item("finished", now), transcript.revision + 1);
         let projected = view(&app, &map, &mut md);
+        assert!(projected["pinnedWake"].is_null());
         let rows = projected["rows"].as_array().unwrap();
         let ended = rows.iter().position(|row| row["id"] == schedule).unwrap();
         let delivery = rows.iter().position(|row| row["id"] == delivery).unwrap();
         assert!(ended < delivery);
+        assert_eq!(rows[ended]["kind"], "wakeOutcome");
         assert_eq!(rows[ended]["title"], "Wake schedule finished · 3 of 3");
         assert_eq!(rows[ended]["actions"], json!([]));
+        command(&mut app, "transcript.action", &jump).unwrap();
+        assert_eq!(view(&app, &map, &mut md)["focusId"], schedule);
+    }
+
+    #[test]
+    fn android_wake_delivery_links_to_an_unloaded_outcome_but_a_legacy_orphan_is_plain() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-divider-ended");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let now = app.now();
+        let delivery = crate::screenshot::wake_delivery_item(now);
+        let mut orphan = delivery.clone();
+        let ItemBody::Notice(notice) = &mut orphan.body else { unreachable!() };
+        notice.details = None;
+        orphan.id = "m_wake_unavailable_3".into();
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.replace_all(vec![delivery.clone(), orphan.clone()], transcript.revision + 1);
+        transcript.older_cursor = Some("history:m_wake_fixture_3".into());
+        transcript.prompts = Some(Vec::new());
+
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projected = view(&app, &map, &mut md);
+        assert!(projected["pinnedWake"].is_null());
+        let rows = projected["rows"].as_array().unwrap();
+        let linked = rows.iter().find(|row| row["id"] == delivery.id.as_str()).unwrap();
+        let plain = rows.iter().find(|row| row["id"] == orphan.id.as_str()).unwrap();
+        assert_eq!(linked["kind"], "wakeDelivery");
+        assert_eq!(linked["actions"][0]["id"], "openWakeSchedule");
+        assert_eq!(plain["kind"], "wakeDelivery");
+        assert_eq!(plain["actions"], json!([]));
+
+        let jump = |id: &ItemId| json!({ "id": id, "action": "openWakeSchedule", "threadId": key.address() });
+        assert!(command(&mut app, "transcript.action", &jump(&orphan.id)).is_err());
+        command(&mut app, "transcript.action", &jump(&delivery.id)).unwrap();
+        assert!(app.demo.as_ref().unwrap().requests().iter().any(|(target, method, params)|
+            target.as_ref() == Some(&key.target) && method == "thread/read" && params["around"] == "wake-schedule:fixture"));
+        let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+        transcript.replace_all(vec![crate::screenshot::wake_schedule_item("finished", now)], transcript.revision + 1);
+        assert_eq!(view(&app, &map, &mut md)["focusId"], "wake-schedule:fixture");
+    }
+
+    #[test]
+    fn android_wake_stop_uses_the_current_schedule_and_waits_for_the_hub() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "wake-active");
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let stop = |id: &str| json!({ "id": id, "action": "stopWakeSchedule", "threadId": key.address() });
+        let id = "wake-schedule:fixture";
+
+        app.client.state.hub.reconnecting = true;
+        let offline = &view(&app, &map, &mut md)["pinnedWake"];
+        assert_eq!(offline["actions"][0]["enabled"], false);
+        assert_eq!(offline["actions"][0]["detail"], WAKE_STOP_OFFLINE);
+        assert!(command(&mut app, "transcript.action", &stop(id)).is_err());
+        app.client.state.hub.reconnecting = false;
+        assert!(command(&mut app, "transcript.action", &stop("wake-schedule:previous")).is_err());
+        command(&mut app, "transcript.action", &stop(id)).unwrap();
+        let requests = app.demo.as_ref().unwrap().requests();
+        let calls: Vec<_> = requests.iter().filter(|(_, method, _)| method == "thread/wakeStop").collect();
+        assert_eq!(calls.len(), 1);
+        let (target, _, params) = calls[0];
+        assert_eq!(target.as_ref(), Some(&key.target));
+        assert_eq!(params["wakeId"], "fixture");
+        assert!(params["opId"].is_string());
+        let waiting = &view(&app, &map, &mut md)["pinnedWake"];
+        assert_eq!(waiting["id"], id);
+        assert_eq!(waiting["title"], "Wake scheduled · in 10 min · 3 times");
+        assert_eq!(waiting["status"], "next 16:42 · 1 of 3");
     }
 
     #[test]
@@ -2151,6 +2343,42 @@ mod tests {
         assert_eq!(row["parts"][4]["kind"], "image");
         assert_eq!(row["parts"][4]["action"]["id"], "openImage:0");
         assert_eq!(row["parts"][4]["request"]["id"], "previewImage:0");
+    }
+
+    #[test]
+    fn android_tool_frame_reveals_raw_only_after_the_menu_action() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = yaac_core::input::Platform::Android;
+        let key = yaac_core::demo::threads::parser();
+        app.apply(vec![Action::Open(key.clone())]);
+        let mut markdown = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        command(&mut app, "transcript.action", &json!({ "id": "parser-1", "action": "toggleWorked" })).unwrap();
+
+        command(&mut app, "transcript.action", &json!({ "id": "parser-3", "action": "toggleRun" })).unwrap();
+
+        let mut raw = |app: &YaacApp| {
+            let frame = view(app, &map, &mut markdown);
+            let rows = frame["rows"].as_array().unwrap();
+            assert!(rows.iter().any(|row| row["kind"] == "worked" && string(row, "lead").contains(" step")));
+            let row = rows.iter().find(|row| row["id"] == "parser-3").unwrap();
+            assert_eq!(row["stepLabel"], "3 lines");
+            assert!(row["fallback"]["actions"].as_array().unwrap()
+                .iter().any(|action| action == &row["rawTool"]["menu"][0]));
+            row["rawTool"].clone()
+        };
+        let initial = raw(&app);
+        assert_eq!(initial["menu"][0]["label"], "Show raw");
+        assert_eq!(initial["menu"][0]["enabled"], true);
+        assert!(initial["parts"].is_null());
+        let action = json!({ "id": initial["itemId"], "action": initial["menu"][0]["id"] });
+        command(&mut app, "transcript.action", &action).unwrap();
+        let open = raw(&app);
+        assert_eq!(open["menu"][0]["label"], "Hide raw");
+        assert!(open["parts"].as_array().unwrap().iter().any(|part| part["text"] == "a.frm\nb.frm\nc.frm"));
+        command(&mut app, "transcript.action", &action).unwrap();
+        assert_eq!(raw(&app), initial);
     }
 
     #[test]

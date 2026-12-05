@@ -32,7 +32,7 @@ internal class BrowserInput {
     private var switch: LayoutCoordinates? = null
 
     fun threadRegion(threadId: String?, send: (String, Any?) -> Unit) = Modifier
-        .onGloballyPositioned { thread = it }
+        .onGloballyPositioned { thread = it.takeIf { threadId != null } }
         .onPreviewKeyEvent { event ->
             if (threadId != null && event.type == KeyEventType.KeyDown)
                 send("shell.browserInteraction", mapOf("threadId" to threadId))

@@ -52,7 +52,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * and Settings at the foot.
  */
 @Composable
-fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit) {
+fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) -> Unit, openList: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
     val startup = StartupFrame.from(shell)
@@ -63,6 +63,7 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
         else T("Y", type.title.copy(fontSize = 20.sp), weight = FontWeight.Bold, modifier = Modifier.padding(6.dp))
         // The selected hub's mark when there are several (P404).
         if (dev.yaac.android.core.YaacRuntime.running.size > 1) Box(Modifier.padding(bottom = 4.dp)) { HubBadge() }
+        IconButton(YIcon.Search, "Open thread list", size = LocalMetrics.current.actionIcon, onClick = openList)
         IconButton(YIcon.Plus, "New", enabled = !startup.readOnly) { send("sidebar.new", null) }
         Row {
             Box(Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = shell["canBack"].flag()) { send("shell.back", null) }.alpha(if (shell["canBack"].flag()) 1f else 0.35f), contentAlignment = Alignment.Center) { Icon(YIcon.Back, c.text, size = 16.dp) }
@@ -96,7 +97,7 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
                 }
             }
         }
-        IconButton(YIcon.Settings, "Settings", enabled = !startup.readOnly, size = 18.dp, strokeWidth = 1.7f) { send("shell.settings", null) }
+        IconButton(YIcon.Settings, "Settings", enabled = !startup.readOnly, size = LocalMetrics.current.actionIcon, strokeWidth = 1.7f) { send("shell.settings", null) }
     }
     card?.let { row ->
         ActionSheet(row["title"].str, listOf(ActionItem("open", "Open", true, listOfNotNull(row["status"].text, row["right"].text, row["line2"]["branch"].text).joinToString(" · "), false, null, emptyList(), false)) +

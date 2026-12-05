@@ -20,15 +20,16 @@ mechanic has no meaning on a phone (hover, right-click, a resizable window, the 
 the Android mechanic that does the same job. That mapping is listed once, below, and every
 screen uses it.
 
-## Visual direction (unchanged)
+## Visual direction
 
 Everything in [screens.md → Visual direction](screens.md#visual-direction) holds: monochrome,
 calm before complete, no outlines, the conversation first, local time, real icons and harness
 logos, the same dark and light tokens, the same contrast rules, and custom themes from the same
-JSON. The type uses the same bundled fonts, at Android sizes: 14 sp for UI, 16 sp for agent
-prose, and the monospace font for code, commands, paths and ids. Material components are used
-only for their mechanics (sheets, the drawer, the predictive back gesture, the IME). They are
-restyled to YAAC's tokens, with no Material accent colour, no elevation tints and no FAB colour.
+JSON. The controller sends the resolved palette, icon codepoints and metrics. The shared bundled
+fonts provide 14 sp UI text, 16 sp prose on compact phones and monospace for code, commands,
+paths and IDs. Medium, expanded and landscape windows use the desktop drawing metrics with
+Android touch targets. A press fills the target with the theme's pressed color. Sheets,
+the drawer, predictive Back and the IME retain native platform behavior.
 The one filled button per screen remains the primary action.
 
 ## Form factors
@@ -51,7 +52,7 @@ same rules at these widths.
 | Right-click / context-menu key | **Touch and hold** opens the same menu as a bottom sheet, with the same items in the same order and the same separators. A **⋮** on headers gives a second way in, as the desktop's hover dots do. Where a context menu exists, it takes precedence over the tooltip. Elsewhere hold reveals details, or begins text selection in selectable prose. Tap a message for its timestamp. In Related agents hold previews a row (A08), and **⋮** opens its menu. |
 | Ctrl+click, Shift+click, Ctrl+A | A tap on a row's **state mark** (its left 48 dp) adds the row to a **selection** or takes it out (Ctrl+click). Once a selection exists, a tap anywhere on a row toggles it. **Select range** in the selection bar selects every row from the last one selected to the next one tapped (Shift+click). **Select all** in the selection bar is Ctrl+A. With no selection, a tap on the rest of the row opens the thread. |
 | Dragging rows onto a group | Select the row (or rows) and drag the **drag handle** that selected rows show at their right edge onto a group header or its rows. The same outline, the same "Move to api" card, and the same not-allowed reason. |
-| Keyboard shortcuts, the Commander | Every command is in the **Commander**, which has its own icon (the command mark) in both top bars, separate from thread search. With a hardware keyboard, every binding works as on desktop, including Ctrl+Space, and the key caps are shown. Without one, the key caps are hidden. |
+| Keyboard shortcuts, the Commander | **Ctrl+Space** on a hardware keyboard opens the Commander (P599). Menus, Settings and inline controls provide the [touch routes](android-parity.md#commander-and-touch-routes). |
 | Back / forward buttons, mouse buttons, Alt+← / → | The system **Back** gesture goes back through YAAC's history: threads, Settings pages, drafts. **Forward**, and the history lists in both directions, are in the thread's ⋮ menu. |
 | Resizable sidebar, docked panel, composer width, divider | Compact width has no dividers: each region becomes full width. Medium and expanded widths keep the drag handles. |
 | The tray: hide on close, the needs-you badge, Quit | **Keep running in the background** (the same setting, on by default) keeps the attach alive through an Android foreground service. Its ongoing notification is the tray icon: "YAAC · 2 need you". Tapping it opens the app, and it has a **Quit** action, which ends the client, never the hub. The launcher icon carries the same badge. |
@@ -71,7 +72,7 @@ same rules at these widths.
 │    ⑂ main  +2 ~1      3     │     │ [queued strip] [running cmds] │
 │ …                           │     │ ┌ composer ──────────────────┐│
 │ ⚙  ⇡4 ⇣1   [limits]         │     │ └ [+]        [Queue] [Send] ┘│
-└─────────────────────────────┘     │ model ▾ effort ▾ ⚡ mode ▾ … │
+└─────────────────────────────┘     │ model ▾ effort ⚡ mode … │
                                     └───────────────────────────────┘
 ```
 
@@ -94,10 +95,10 @@ interactions where a mistake is costly get a frame of their own.
 The top bars used throughout:
 
 - **List:** the YAAC mark · the Needs-you button "(!) 2" · the search field (searches threads only)
-  · ⇅ (grouping and order) · the command mark (Commander) · ＋ New.
-- **Thread:** ← · the state mark and title, with the tag and breadcrumb on a second line · the
-  Needs-you button · the command mark · ⋮ (the thread menu, plus Forward, the history lists,
-  Expand all / Collapse all, Previous / Next message).
+  · ⇅ (grouping and order) · ＋ New. At medium width the strip’s **Open thread list** control
+  presents this list with search and grouping.
+- **Thread:** ← · title, state and location · the Needs-you button · ⋮ (the thread menu, including
+  Forward, history, the message timeline and the tool-line controls).
 
 ### A01 — The list
 
@@ -108,9 +109,9 @@ The top bars used throughout:
   and **Archived · N**, both collapsed. A temporary project is in italics, with a dashed mark and
   its folder path.
 - Two-line rows, exactly as on desktop: the state mark, the title, the PR badge, the relative
-  time; the branch icon, the branch, the git counts, ahead and behind, the worker count. Unseen
-  rows have the cornflower outline, and floated rows sit at the top of their group. Rows are
-  56 dp tall. The open thread keeps its selected tint when you come back to the list.
+  time; the branch icon, the branch, the git counts, ahead and behind, the worker count. An
+  unseen turn gives the row a bold title and a 6 dp dot. Floated rows sit at the top of their
+  group. Compact rows are 56 dp tall. The open thread keeps its selected tint in the list.
 - The ⇅ sheet: Machine / Project / Worktree checkboxes; Last message / A → Z / Z → A; *Keep
   unseen finished threads at the top*; *Keep threads that need you at the top*; Show only running and Show dismissed. Show archived opens the Archived section.
 - "Show older" ends a section, and search offers "Search older threads on *devbox*".
@@ -181,14 +182,16 @@ its row card.
 - The transcript: the user's bubble at the right with the chip `decoder-log.txt`, "Thought for
   4s" and "Ran cargo test -p yaac-protocol — passed" as tight muted lines, the agent's prose, and
   a six-line Rust block with **Copy**.
-- **The approval card**: an amber left edge; "Run command"; the explanation labelled **AI
-  explanation — check the command**; the deterministic danger mark when it applies; "Show command
-  (N lines)"; `/home/dev/yaac`; the harness's reason; the offered decisions as stacked full-width
-  buttons: **Allow once** (filled), Allow for this thread, Deny.
+- **The approval card** has a 2 dp state edge and a semantic icon. It shows up to three command
+  lines with **Copy**. **Show all N lines** opens the full command and **Show fewer lines**
+  restores the excerpt. The card keeps the AI explanation, danger warning, working directory
+  and harness reason visible when present. Decisions are stacked full width with the primary
+  action filled. Question choices have a full-width touch target and a free-text answer grows
+  from one to five lines before it scrolls.
 - **The composer stays usable**: you can type, and **Queue** is the only send button, with the
   hint "Queued until the turn ends".
-- The control row is one line of text selectors that scrolls sideways: `Codex · work ▸
-  gpt-6.2-sol ▾ · high ▾ · ask ▾ · agents: ask ▾ · 38% · Fork`.
+- The control row scrolls sideways. The model keeps its caret. The other controls use their
+  labels and icons.
 
 **Frames:** A05a the screen. A05b the card with the command expanded and the danger mark.
 
@@ -210,11 +213,12 @@ list.
   · done`, `↗ [billing-service · devbox] "…" · delivered`, `⧗ Waiting for [pill] [pill]`,
   `↙ [pill] reported back`), and mesh lines `→ CI integration · delivered`, `← billing-service ·
   Migration merged…`.
-- **The pill** floats on the right edge, the same 44 dp pill: the clusters, the arrows while a
-  message is in flight, the red exclamation on the worker that needs you, the unseen rings,
-  finished agents dimmed, and "more (23) · 4 alive". Dragging it moves it along the edge.
-- **The timeline**: the dash column at the left edge. Touch and hold a dash shows its prompt's
-  first line and time. Tap to jump directly, or open the prompt list when several share a dash.
+- **The pill** sits in a reserved lane on the right edge. It shows relation groups, arrows
+  while a message is in flight, the red exclamation on the worker that needs you, unseen
+  rings, dimmed finished agents, and "more (23) · 4 alive". Scroll the pill when the available
+  height is too short for all its entries.
+- **The timeline** uses dashes in the left gutter. Hold and scrub to preview a prompt, then
+  release on a dash to jump. The thread menu opens the full picker.
 
 **Frames:** A07a the orchestrator. A07b an agent call opened: the pills under **To**, the task in
 full, the receipt, **Result**, **Raw call**. A07c thirty agents, "more" in the pill.
@@ -224,11 +228,12 @@ full, the receipt, **Result**, **Raw call**. A07c thirty agents, "more" in the p
 *Covers: 28, 48, 131, 132; A02–A07, A10; P341, P347, P352.*
 
 - A tap on the pill opens **Related agents** as a sheet at half height (the card). Rows: logo,
-  name, last activity, age, under *Siblings* (the open thread marked **self**), *Workers*, *In
-  contact with*, *Spawned by*. Each row has a ⋮ for the thread menu.
-- Dragging the sheet to full height is **docked**: the full docked rows (state word; logo,
-  branch, git counts, PR badge; provider · model · target; activity and age), the speed bolts,
-  "› 17 finished", and the budget line at the top, with *Spawned by* fixed at the bottom when a parent exists. The
+  name and lowercase state with age on the first line, current activity on the second, and
+  branch, git counts, PR, model and target in the caption line. An unseen row has a bold title
+  and a 6 dp dot. Each row has a separate ⋮ touch target for the thread menu.
+- Dragging the sheet to full height shows the docked form. **Show N inactive agents** reveals
+  the folded workers and **Show fewer** closes them. The budget line stays at the top and
+  *Spawned by* is at the bottom when a parent exists. The
   sheet comes back at the height you left it at (the dock is remembered). **Open root** is
   there when the root's thread is known.
 - **Preview**: touch and hold a row. The sheet drops to half height (from full height too), and
@@ -288,9 +293,10 @@ A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmatio
 
 *Covers: 76, 77, 83, 84, 85, 100–104; D148, D153, D156, D167, D179.*
 
-- `Worked for 26s ›` folds, one of them opened, a failed fold with its error, "Changed 3 files ·
-  show all", "Thought for 4s", an open reasoning row, and a failed command breaking the run with
-  its red cross. Also **Interrupted**.
+- `Worked for 26s · 3 steps` folds, one of them opened, a failed fold with its error,
+  "Changed 3 files · show all", "Thought for 4s", an open reasoning row, and a failed command
+  breaking the run with its red cross. Also **Interrupted**. Tap a step to open or hide its
+  details. Touch and hold for **Copy** and the raw tool data action when available.
 - A user message with **Pasted text · 42 lines** (collapsed, then opened, with its copy
   button), a command chip `/model opus`, and the **Context** disclosure.
 - Notice lines from Claude Code ("Subagent schema-check reported back").
@@ -298,8 +304,11 @@ A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmatio
 - **Selecting text**: long-press starts the system selection, and the handles can be dragged
   across several items. The selection toolbar has **Copy**, which copies across items as the
   desktop does.
-- **A message's time**: a tap on a message shows its time in the line kept under it (the hover
-  time).
+- **A message’s time and source**: a tap shows its time and the shared **Sent from** details
+  when available.
+- **Message timeline**: dashes sit in the gutter with a longer dash for a visible prompt.
+  Hold and scrub to see the prompt and time. Drag into an edge to page, then release on a
+  mark to jump. The thread menu offers the full timeline as a list.
 
 **Frames:** A11a folded turns with one opened. A11b the failed turn. A11c pasted text, command
 and Context, opened. A11d an open tool call, and hidden reasoning. A11e a selection across two
@@ -313,7 +322,8 @@ messages, with the toolbar. A11f the timeline beside a long thread, with a dash 
   Edit opens the message in the composer with **Save** and **Cancel edit**.
 - The collapsible **Running commands** strip: who ran it, the target, the age, **Logs** (a live
   tail), and **Stop**.
-- "3 new messages ↓" above the composer when you have scrolled up.
+- "3 new messages ↓" below the transcript when you have scrolled up. It has its own row so
+  it leaves transcript content and actions unobstructed.
 - The buttons sit on their own row under the field (the desktop's rule below 500 points): **+**
   attach, **Queue** (filled), **Send now** (touch and hold says whether it joins the turn or
   interrupts it), **Stop**. The field grows to five lines, then scrolls.
@@ -376,7 +386,7 @@ only"). The footer line: "Agents keep running when you close this window."
 ### A16 — A new thread
 
 *Covers: 08, 09, 29; D107.* ＋ New opens a draft: "New thread", "Describe what you want done.",
-the draft bar `Project: api — local ▾`, the model sheet as in screen 08, markdown styled as you
+the draft bar `Project: api — local`, the model sheet as in screen 08, markdown styled as you
 type, **Send**. The initial draft has no project or checkout selected. A16a shows the draft after the owner chooses api on local. A group’s New thread can prefill these values. The control row starts with **Project** and **Worktree**, and the project picker
 ends with **New project…**, which opens the create-project sheet with the folder prefilled. Then
 the first message, sent (screen 09).
@@ -435,8 +445,8 @@ ongoing notification and the launcher badge.
 
 ### A22 — The Commander
 
-*Covers: 64, 65, 66; K01.* Full screen, from the command mark: the search field, *Recent*, then
-the groups. Each row has its name and explanation, or the reason it cannot run now. Key caps
+*Covers: 64, 65, 66; K01.* Open with **Ctrl+Space** on a hardware keyboard. The sheet shows the
+search field, *Recent*, then the groups. Each row has its name and explanation, or the reason it cannot run now. Key caps
 appear only with a hardware keyboard. Steps continue inside it, with Back on an empty field.
 
 **Frames:** A22a the Commander. A22b filtered. A22c a step (models).
@@ -446,7 +456,9 @@ appear only with a hardware keyboard. Steps continue inside it, with Back on an 
 *Covers: 12 Files; D01–D05.*
 
 - The **Files** tab: the worktree tree, folders first, with git marks M/A/D/R/U/! and the
-  changed-folder mark. The toolbar has **Show ignored**, **Refresh**, **Collapse all**.
+  changed-folder mark. Folders use open and closed glyphs. Children are indented by one 16 dp
+  step, and empty folders have no toggle. The toolbar has **Show ignored**, **Refresh**, **Collapse all**.
+  The tab-add sheet shows grouped choices, including the available shells, on one page.
 - A **file** tab: read-only, syntax colours, line numbers, the relative path, **Reload**, and the
   binary or oversize notice.
 - A **diff** tab: against HEAD, **unified** or **side by side** (side by side scrolls sideways on
@@ -512,7 +524,11 @@ pinned Chat marked. A25e a JavaScript prompt.
 
 *Covers: 13, 13d, 17, 49, 67, 68; S01–S17, K02.* A list of pages: Targets, Providers,
 Appearance, Window, Terminal, Keyboard, Approvals, Notifications, Skills, Advanced, About. Each
-page opens full screen (side by side at expanded width), and Back returns to the threads.
+page opens from a plain navigation row. On a phone, Back first returns to the list. At expanded
+width, the navigation stays beside the selected page. Page sections use quiet actions, show disabled
+reasons inline, and wrap actions when space runs out. Selectors pair a secondary label with the
+current value and open a single sheet with the choices and current check. **Voice call language**
+appears in the phone's Settings list and uses the phone's locale for **Same as this device**.
 
 - **Targets**: Local; SSH connections (add, edit, enable, disable, remove, retry, and the line
   about Disable / Remove / Revoke); WSL (the master switch, the distros from the hub with
@@ -522,7 +538,7 @@ page opens full screen (side by side at expanded width), and Back returns to the
   instance; harness home with **Change**, and the another-store question; the outside-tools
   switch; **Trust folders**; **Model guidance**, with the editor for **Best used as** and the
   on/off switches.
-- **Appearance**: Follow the system / Dark / Light / Custom, the preview cards, **Import JSON…**,
+- **Appearance**: Follow the system / Dark / Light / Custom, custom theme swatches, **Import JSON…**,
   the normal and code fonts with their samples, **Import font…**, and the interface scale
   (larger / smaller / reset).
 - **Window**: Keep running in the background (the tray setting), and the renderer row, which

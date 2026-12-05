@@ -35,7 +35,7 @@ sealed interface FrameEffect {
  * The views the controller has sent, merged exactly as WPF merges them:
  *
  * - each key under `views` replaces that whole view (`shell`, `sidebar`, `composer`, …);
- * - except `transcript`, whose rows may come as `rowChanges` (`{rows: changed, order?}`): the
+ * - except `transcript` and `transcriptPreview`, whose rows may come as `rowChanges` (`{rows: changed, order?}`): the
  *   changed rows replace those with the same id, and `order`, when present, is the new order
  *   (rows not in it are dropped). A transcript without `prompts` keeps the previous index.
  *
@@ -49,16 +49,13 @@ class FrameUpdate(val views: List<Pair<String, JsonElement?>>, val effects: List
  * Merges frames exactly as WPF does (pure, so it can be tested off-device):
  *
  * - each key under `views` replaces that whole view (`shell`, `sidebar`, `composer`, …);
- * - except `transcript`, whose rows may come as `rowChanges` (`{rows: changed, order?}`): the
+ * - except `transcript` and `transcriptPreview`, whose rows may come as `rowChanges` (`{rows: changed, order?}`): the
  *   changed rows replace those with the same id, and `order`, when present, is the new order
  *   (rows not in it are dropped). A transcript without `prompts` keeps the previous index.
  *   The merged transcript always carries the full `rows`.
  */
 class FrameMerger {
-    private var rows = LinkedHashMap<String, JsonElement>()
-    private var order: List<String> = emptyList()
-    private var prompts: JsonElement? = null
-    private var transcriptThread: String? = null
+    private val transcriptViews = mapOf("transcript" to TranscriptFrame(), "transcriptPreview" to TranscriptFrame())
     private val last = HashMap<String, JsonElement?>()
 
     fun merge(line: String): FrameUpdate? {
@@ -79,10 +76,14 @@ class FrameMerger {
         (frame["terminalReadPaste"] as? JsonObject)?.let { fx += FrameEffect.ReadPaste(it) }
         // The native controller's last frame: `{"stopped": {"error": …}}`.
         val stopped = (frame["stopped"] as? JsonObject)?.let { it["error"].text ?: "" }
+        frame["designMetrics"].obj?.let { design ->
+            if (last.put("designMetrics", design) != design) updates += "designMetrics" to design
+        }
         (frame["views"] as? JsonObject)?.forEach { (name, value) ->
-            val next = when (name) {
-                "transcript" -> transcript(value)
-                "sidebar" -> sidebar(value)
+            val transcriptView = transcriptViews[name]
+            val next = when {
+                name == "sidebar" -> sidebar(value)
+                transcriptView != null -> transcriptView.merge(value)
                 else -> value.takeUnless { it is JsonNull }
             }
             // Unchanged views are dropped here, on the transport's thread, so the UI thread
@@ -134,8 +135,24 @@ class FrameMerger {
         return JsonObject(expanded)
     }
 
-    private fun transcript(view: JsonElement): JsonElement? {
-        val v = view as? JsonObject ?: return null
+}
+
+private class TranscriptFrame {
+    private var rows = LinkedHashMap<String, JsonElement>()
+    private var order: List<String> = emptyList()
+    private var prompts: JsonElement? = null
+    private var timeline: JsonElement? = null
+    private var transcriptThread: String? = null
+
+    fun merge(view: JsonElement): JsonElement? {
+        val v = view as? JsonObject ?: run {
+            rows.clear()
+            order = emptyList()
+            prompts = null
+            timeline = null
+            transcriptThread = null
+            return null
+        }
         val thread = v["threadId"].text
         val changes = v["rowChanges"] as? JsonObject
         if (changes == null || thread != transcriptThread) {
@@ -154,11 +171,13 @@ class FrameMerger {
             }
         }
         if (v.containsKey("prompts") || thread != transcriptThread) prompts = v["prompts"]
+        if (v.containsKey("timeline") || thread != transcriptThread) timeline = v["timeline"]
         transcriptThread = thread
         val merged = LinkedHashMap<String, JsonElement>(v)
         merged.remove("rowChanges")
         merged["rows"] = JsonArray(order.mapNotNull { rows[it] })
         merged["prompts"] = prompts ?: JsonNull
+        merged["timeline"] = timeline ?: JsonNull
         return JsonObject(merged)
     }
 }

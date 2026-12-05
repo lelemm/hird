@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -65,32 +66,24 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElement? = null, logo: Pair<String, Color?>? = null) {
     val composer = view as? JsonObject ?: return
+    CompositionLocalProvider(LocalType provides LocalComposerType.current, LocalComposerChrome provides true) {
+        ComposerContent(composer, send, history, logo)
+    }
+}
+
+@Composable
+private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, history: JsonElement?, logo: Pair<String, Color?>?) {
     val c = LocalYaac.current
     val type = LocalType.current
     val key = composer["key"].str
     val act: (ActionItem) -> Unit = { a -> if (a.enabled) send("composer.action", mapOf("key" to key, "id" to a.id)) }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        for (n in composer["notices"].objects) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                val ink = when {
-                    n["tone"].text == "warning" -> c.warning
-                    n["error"].flag() -> c.failure
-                    else -> c.text
-                }
-                T(n["text"].str, type.small, ink, modifier = Modifier.weight(1f))
-                for (a in ActionItem.list(n["actions"])) TextAction(a.label, a.enabled, style = type.small) { act(a) }
-            }
-        }
+        ComposerNotices(composer, send)
         RunningCommands(composer["runningCommands"].obj(), type, act)
         Queue(composer, act)
 
-        composer["status"].obj()?.let { st ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(6.dp)).background(c.input).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                T(st["text"].str, type.small, modifier = Modifier.weight(1f))
-                for (a in ActionItem.list(st["actions"])) TextAction(a.label, a.enabled, style = type.small) { act(a) }
-            }
-        }
+        ComposerStatusNotice(composer, send)
         composer["ultrafastWarning"].text?.let { T(it, type.small, c["YaacUltrafast"], modifier = Modifier.padding(vertical = 4.dp)) }
         val attachments = composer["attachments"].objects
         if (attachments.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -104,7 +97,6 @@ fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElem
                 for (a in listOfNotNull(project, ActionItem.of(composer["worktree"]))) {
                     Row(Modifier.clip(RoundedCornerShape(5.dp)).clickable(enabled = a.enabled) { if (a.children.isNotEmpty()) open = a else act(a) }.heightIn(min = 40.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         T(a.label, type.ui.copy(fontSize = 15.sp), maxLines = 1)
-                        if (a.children.isNotEmpty()) { Spacer(Modifier.width(3.dp)); Icon(YIcon.CaretDown, c.text, size = 11.dp) }
                     }
                 }
             }
@@ -122,16 +114,11 @@ fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElem
 private fun RunningCommands(strip: JsonObject?, type: YaacType, act: (ActionItem) -> Unit) {
     strip ?: return
     val c = LocalYaac.current
-    val expanded = strip["expanded"].flag()
     Row(Modifier.fillMaxWidth().clickable { act(ActionItem("toggleCommands", "", true, null, false, null, emptyList(), false)) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(if (expanded) YIcon.ChevronDown else YIcon.ChevronRight, c.text, size = 16.dp)
-        Spacer(Modifier.width(8.dp))
-        T(strip["title"].str.trimStart('▾', '▸', ' '), type.ui.copy(fontSize = 15.sp), weight = FontWeight.SemiBold)
+        T(strip["title"].str, type.composerAction, weight = FontWeight.SemiBold)
     }
     for (r in strip["rows"].objects) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(YIcon.Play, c.text, size = 13.dp)
-            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 T(r["label"].str, type.mono.copy(fontSize = 15.sp), maxLines = 1)
                 r["detail"].text?.let { T(it, type.small, c.muted, maxLines = 1) }
@@ -450,7 +437,11 @@ private fun ControlRow(composer: JsonObject, act: (ActionItem) -> Unit, logo: Pa
                     "fork" -> Icon(YIcon.Fork, c.text, size = 17.dp, strokeWidth = 1.7f)
                     else -> T(a.label, type.ui.copy(fontSize = 14.sp), ink, maxLines = 1)
                 }
-                if (a.children.isNotEmpty() && ctl["id"].str == "model") { Spacer(Modifier.width(3.dp)); Icon(YIcon.CaretDown, ink, size = 10.dp) }
+                if (a.children.isNotEmpty() && ctl["id"].str == "model") {
+                    val metrics = LocalMetrics.current
+                    Spacer(Modifier.width(metrics.modelCaretGap))
+                    Icon(YIcon.ModelCaret, ink, size = metrics.modelCaret)
+                }
             }
         }
         composer["contextPercent"].double?.let {
