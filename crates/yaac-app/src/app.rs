@@ -1741,8 +1741,6 @@ impl YaacApp {
     pub(crate) fn open(&mut self, key: &ThreadKey, item: Option<ItemId>) {
         let anchor = item.clone().map(|item| Anchor { item, offset: 0.0 });
         self.open_here(key, item);
-        #[cfg(feature = "hub")]
-        if let Some(hub) = &mut self.hub { hub.startup.changed(); }
         self.ui.history.visit(Place::Thread(key.clone()), anchor);
     }
 
@@ -1794,6 +1792,8 @@ impl YaacApp {
     /// Open a thread without touching the history (Back and Forward use this).
     fn open_here(&mut self, key: &ThreadKey, item: Option<ItemId>) {
         self.client.open(key);
+        #[cfg(feature = "hub")]
+        if let Some(hub) = &mut self.hub { hub.startup.changed(); }
         self.pump_demo();
         self.ui.settings = false;
         self.ui.threads_overlay = false;

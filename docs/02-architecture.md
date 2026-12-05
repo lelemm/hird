@@ -124,6 +124,7 @@ screenshots captured the saved list marked **Updating…**, and every warm trial
 the order of surviving rows when the changed data arrived. Polling the controller output
 measured host observation of the first and settled views. It did not timestamp Compose
 presentation or enumerate intermediate layouts within two seconds.
+[Arch evidence](https://github.com/lelemm/yaac/tree/9240dba3e26d7123965e5c8789f5eb7a575ed4e3/.exp/result/android/startup)
 
 The subsequent compact frame reduced the first saved Android frame in the same fixture
 from 694 kB to 121 kB. The WSL controller and JVM numbers above include that change.
