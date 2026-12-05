@@ -350,7 +350,7 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(m.controlRadius))
                     .background(if (row["highlighted"].flag()) c.selected else Color.Transparent)
                     .then(menu.gesture(canExpand, toggleDetails))
-                    .heightIn(min = if (m.compact || !canExpand && !menu.hasActions) m.activity else m.touch)
+                    .heightIn(min = if (canExpand || menu.hasActions) m.activityTouch else m.activity)
                     .padding(start = if (row["foldRun"].text != null) m.xl else m.hair),
                 horizontalArrangement = Arrangement.spacedBy(m.xs), verticalAlignment = Alignment.CenterVertically,
             ) {

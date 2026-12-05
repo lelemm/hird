@@ -147,7 +147,7 @@ fun PrimaryButton(label: String, enabled: Boolean = true, modifier: Modifier = M
 
 /** A plain text button: no outline, no fill. */
 @Composable
-fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = LocalType.current.ui, onClick: () -> Unit) {
+fun TextAction(label: String, enabled: Boolean = true, color: Color = LocalYaac.current.text, modifier: Modifier = Modifier, style: TextStyle = if (LocalComposerChrome.current) LocalType.current.ui.copy(fontSize = 15.sp) else LocalType.current.ui, onClick: () -> Unit) {
     val metrics = LocalMetrics.current
     val composer = LocalComposerChrome.current
     Box(

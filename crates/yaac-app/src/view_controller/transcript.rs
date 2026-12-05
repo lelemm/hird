@@ -201,8 +201,8 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                     lines.push(json!({"kind":"explanation","label":requests::EXPLANATION_LABEL,"text":explanation}));
                 }
             }
-            if pending {
-                let explaining = a.command_explanation.is_none() && requests::explanation_input(a).is_some()
+            if is_pending {
+                let explaining = pending && a.command_explanation.is_none() && requests::explanation_input(a).is_some()
                     && state.hub.explanations.main.is_some() && transcript.explanations.get(&request.request_id) != Some(&false);
                 for line in requests::approval_lines(a, explaining, requests::started_by_agent(transcript, &item.turn_id)) {
                     lines.push(match line {
@@ -212,6 +212,8 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                         requests::ApprovalLine::Metadata { folder, actor } => json!({"kind":"metadata","folder":folder,"actor":actor}),
                     });
                 }
+            }
+            if pending {
                 for (d, key) in a.decisions.iter().zip(requests::decision_keys(&a.decisions)) {
                     actions.push(json!({
                         "id": format!("approval:{}", d.id), "label": d.label, "enabled": true, "detail": d.description,
@@ -247,6 +249,7 @@ fn card(app: &YaacApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                 questions = q.questions.iter().map(|q| json!({
                     "id": q.id, "header": q.header, "text": q.text, "multiSelect": q.multi_select,
                     "allowOther": q.allow_other || q.options.is_empty(), "secret": q.secret,
+                    "answerLabel": if q.options.is_empty() { requests::QUESTION_TEXT_PLACEHOLDER } else { requests::QUESTION_OTHER_PLACEHOLDER },
                     "options": q.options.iter().map(|o| json!({ "id": o.label, "label": o.label, "enabled": true,
                         "detail": o.description.as_ref().or(o.preview.as_ref()) })).collect::<Vec<_>>(),
                 })).collect();

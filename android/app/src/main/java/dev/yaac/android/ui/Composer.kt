@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +65,13 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElement? = null, logo: Pair<String, Color?>? = null) {
     val composer = view as? JsonObject ?: return
+    CompositionLocalProvider(LocalType provides LocalComposerType.current, LocalComposerChrome provides true) {
+        ComposerContent(composer, send, history, logo)
+    }
+}
+
+@Composable
+private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, history: JsonElement?, logo: Pair<String, Color?>?) {
     val c = LocalYaac.current
     val type = LocalType.current
     val key = composer["key"].str

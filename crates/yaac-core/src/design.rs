@@ -109,6 +109,10 @@ pub mod phone {
     pub const CARD_PAD_X: f32 = space::L;
     pub const CARD_PAD_Y: f32 = space::M;
     pub const MESSAGE: Type = Type { size: 16.0, line: 24.0, ..text::MESSAGE };
+    /// The editor and its controls keep their existing type in every Android orientation.
+    pub const COMPOSER_MESSAGE: Type = Type { size: 16.0, line: 23.0, ..text::MESSAGE };
+    pub const COMPOSER_UI: Type = Type { line: 19.0, ..text::UI };
+    pub const COMPOSER_MONO: Type = Type { line: 18.0, ..text::MONO };
 }
 
 /// Corner radii.
@@ -447,6 +451,10 @@ pub fn metrics() -> Value {
         "sheetRadius": phone::SHEET_RADIUS, "chatGutter": phone::GUTTER,
         "cardPadX": phone::CARD_PAD_X, "cardPadY": phone::CARD_PAD_Y,
         "message": type_json(phone::MESSAGE),
+        "composerType": {
+            "message": type_json(phone::COMPOSER_MESSAGE),
+            "ui": type_json(phone::COMPOSER_UI), "mono": type_json(phone::COMPOSER_MONO),
+        },
     });
     let mut metrics = json!({
         "space": {

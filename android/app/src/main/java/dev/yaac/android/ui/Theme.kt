@@ -144,7 +144,7 @@ val UiFont = FontFamily(
 val MonoFont = FontFamily(Font(R.font.yaac_mono, FontWeight.Normal))
 
 @Immutable
-class YaacType(scale: Float, design: JsonElement? = null, compact: Boolean = true) {
+class YaacType(scale: Float, design: JsonElement? = null, compact: Boolean = true, composer: Boolean = false) {
     private fun style(value: JsonElement?, size: Int, line: Int, scale: Float,
         family: FontFamily = UiFont, bold: Boolean = false) = TextStyle(
         fontFamily = family,
@@ -154,18 +154,25 @@ class YaacType(scale: Float, design: JsonElement? = null, compact: Boolean = tru
     )
 
     private val type = design["type"]
-    val ui = style(type["ui"], 14, 20, scale)
+    private val composerType = design["phone"]["composerType"]
+    val ui = if (composer) style(composerType["ui"], 14, 19, scale)
+        else style(type["ui"], 14, 20, scale)
     val small = style(type["caption"], 12, 16, scale)
-    val prose = if (compact) style(design["phone"]["message"], 16, 24, scale)
-        else style(type["message"], 15, 22, scale)
+    val prose = when {
+        composer -> style(composerType["message"], 16, 23, scale)
+        compact -> style(design["phone"]["message"], 16, 24, scale)
+        else -> style(type["message"], 15, 22, scale)
+    }
     val rowTitle = style(type["rowTitle"], 14, 20, scale, bold = true)
     val title = style(type["title"], 20, 28, scale, bold = true)
     val heading = style(type["section"], 16, 24, scale, bold = true)
-    val mono = style(type["mono"], 13, 20, scale, MonoFont)
+    val mono = if (composer) style(composerType["mono"], 13, 18, scale, MonoFont)
+        else style(type["mono"], 13, 20, scale, MonoFont)
     val monoSmall = style(type["caption"], 12, 16, scale, MonoFont)
 }
 
 val LocalType = staticCompositionLocalOf { YaacType(1f) }
+internal val LocalComposerType = staticCompositionLocalOf { YaacType(1f, composer = true) }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -179,6 +186,7 @@ fun YaacTheme(shell: JsonElement?, design: JsonElement? = null, content: @Compos
     val mediumWidth = design["phone"]["mediumWidth"].double ?: 600.0
     val compact = config.screenWidthDp < mediumWidth && config.orientation != Configuration.ORIENTATION_LANDSCAPE
     val type = remember(scale, design, compact) { YaacType(scale, design, compact) }
+    val composerType = remember(scale, design) { YaacType(scale, design, composer = true) }
     val metrics = remember(design, compact) { YaacMetrics(design, compact) }
     val indication = remember(colors) { PressedFill(colors.pressed) }
     // Material components are used only for their mechanics; every colour is a YAAC token,
@@ -203,6 +211,7 @@ fun YaacTheme(shell: JsonElement?, design: JsonElement? = null, content: @Compos
         CompositionLocalProvider(
             LocalYaac provides colors,
             LocalType provides type,
+            LocalComposerType provides composerType,
             LocalMetrics provides metrics,
             LocalIndication provides indication,
             LocalRippleConfiguration provides null,
