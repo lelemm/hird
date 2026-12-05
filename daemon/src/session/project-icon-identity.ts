@@ -6,11 +6,21 @@ import type { ProjectIconRepoIdentity } from "../protocol/generated/types.js";
 /** Conservative identity; only fixed-login documented GitHub forms cross transports. */
 export function iconOrigin(raw: string): string | null {
   const scp = /^git@github\.com:([^/].*)$/i.exec(raw);
-  if (scp) raw = "ssh://git@github.com/" + scp[1];
+  if (scp) {
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(scp[1]!)) return null;
+    raw = "ssh://git@github.com/" + scp[1];
+  }
+  // WHATWG URL resolves literal and percent-encoded dot segments and treats
+  // backslashes as separators for special schemes. A remote server may not.
+  // Reject unsupported spellings instead of collapsing distinct repositories.
+  const parts = /^[a-z]+:\/\/[^/]+(\/[^?#]*)$/i.exec(raw);
+  if (!parts || /[\\\s\x00-\x1f\x7f]/.test(raw) ||
+      /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(parts[1]!) ||
+      /%/.test(parts[1]!)) return null;
   let url: URL;
   try { url = new URL(raw); } catch { return null; }
   const host = url.hostname.toLowerCase();
-  if (!host || url.search || url.hash || !url.pathname.startsWith("/") || url.pathname === "/") return null;
+  if (url.pathname !== parts[1] || !host || url.search || url.hash || !url.pathname.startsWith("/") || url.pathname === "/") return null;
   if (host === "github.com" && (url.protocol === "https:" && !url.port || url.protocol === "ssh:" && (!url.port || url.port === "22") && url.username === "git")) {
     const name = url.pathname.replace(/\/$/, "").replace(/\.git$/, "");
     if (/^\/[^/]+\/[^/]+$/.test(name)) return "github.com" + name;

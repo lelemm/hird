@@ -49,3 +49,18 @@ test("repository identity distinguishes folders, effective fetch remotes and mis
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("ambiguous server paths cannot collapse distinct repository identities", () => {
+  for (const url of [
+    "ssh://alice@git.example.com/a/../repo",
+    "ssh://alice@git.example.com/a/%2e%2E/repo",
+    "ssh://alice@git.example.com/a/./repo",
+    "https://git.example.com/a/.%2e/repo",
+    "https://git.example.com/a%2frepo",
+    "https://github.com/Org/../Repo",
+    "git@github.com:Org\\Repo",
+    "git@github.com:Org/../Repo",
+    "git@github.com:Org/Repo/extra",
+  ]) assert.equal(iconOrigin(url), null, url);
+  assert.equal(iconOrigin("ssh://alice@git.example.com/a/repo"), "ssh://alice@git.example.com/a/repo");
+});
