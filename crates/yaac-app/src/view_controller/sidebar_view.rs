@@ -383,6 +383,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
         .flat_map(|s| s.visible_rows().iter().map(|r| r.key.clone()))
         .collect();
     let picked = app.ui.list_sel.in_order(&order);
+    let stale = app.startup_stale();
     let desktop = app.ui.platform != yaac_core::input::Platform::Android;
     let group = |s: &Section, rail: bool| {
         let header = s.header.as_ref().map(|h| {
@@ -491,12 +492,13 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                 .map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()));
             let badge = pull_requests::badge(state, &r.key);
             json!({
-                "id": r.key.address(), "copyId": yaac_core::thread_menu::copy_id(state, &r.key),
+                "id": r.key.address(), "copyId": (!stale).then(|| yaac_core::thread_menu::copy_id(state, &r.key)),
                 "title": r.title, "right": right, "status": display.mark.word(),
                 "tone": tone(display.mark), "detail": detail(state, &r.key, &display),
                 "selected": r.selected, "unseen": display.unseen, "readOnly": display.read_only,
-                "muted": r.muted, "fast": display.fast, "ultrafast": display.ultrafast, "draggable": moving::can_drag(grouping) && moving::blocked(state, &r.key).is_none(),
-                "actions": menu(app, &r.key), "line2": line2, "badge": badge,
+                "muted": r.muted, "fast": display.fast, "ultrafast": display.ultrafast,
+                "draggable": !stale && moving::can_drag(grouping) && moving::blocked(state, &r.key).is_none(),
+                "actions": (!stale).then(|| menu(app, &r.key)), "line2": line2, "badge": badge,
                 "providerName": provider.map(|p| &p.display_name),
                 "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
             })
@@ -862,6 +864,31 @@ pub(super) fn usage_surface(payload: &Value) -> Option<[f32; 4]> {
         height: point(&anchor["height"])?,
     };
     Some(yaac_core::sidebar::usage_surface(window, anchor, point(&payload["contentHeight"])?, payload["compact"] == true))
+}
+
+/// The initial saved view may include hundreds of rows. Refer to each inline provider
+/// logo once when crossing JNI; the renderer expands the references before publishing.
+pub(super) fn startup_compact(view: &mut Value) {
+    let mut sources = Vec::<String>::new();
+    let mut intern = |logo: &mut Value| {
+        let Value::String(source) = logo else { return };
+        let index = sources.iter().position(|candidate| candidate == source).unwrap_or_else(|| {
+            sources.push(std::mem::take(source));
+            sources.len() - 1
+        });
+        *logo = json!(index);
+    };
+    for field in ["sections", "railSections"] {
+        for section in view[field].as_array_mut().into_iter().flatten() {
+            for row in section["rows"].as_array_mut().into_iter().flatten() {
+                if let Some(logo) = row.get_mut("logo") { intern(logo); }
+                if let Some(logo) = row.get_mut("line2").and_then(|line| line.get_mut("logo")) {
+                    intern(logo);
+                }
+            }
+        }
+    }
+    if !sources.is_empty() { view["startupLogos"] = json!(sources); }
 }
 
 /// Reuse unchanged section objects at the startup handoff. Ordinary frames and older

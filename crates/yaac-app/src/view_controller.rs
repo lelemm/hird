@@ -451,6 +451,11 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 let view = if composer_history_loading { Value::Null } else { json!(app.ui.composer_history.as_ref()) };
                 changes.insert("composerMessageHistory".into(), view);
             }
+            if current.get("shell").is_some_and(|shell| shell["startupStale"] == true)
+                && let Some(view) = changes.get_mut("sidebar")
+            {
+                sidebar_view::startup_compact(view);
+            }
             if previous.get("shell").is_some_and(|shell| shell["startupStale"] == true)
                 && current.get("shell").is_some_and(|shell| shell["startupStale"] == false)
                 && let Some(view) = changes.get_mut("sidebar")

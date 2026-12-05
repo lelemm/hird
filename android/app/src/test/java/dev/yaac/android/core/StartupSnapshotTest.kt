@@ -43,6 +43,16 @@ class StartupSnapshotTest {
         assertEquals("desk/c", current["sections"].list.last()["rows"].list.single()["id"].text)
     }
 
+    @Test fun cachedFullListAndRailReuseTheSameLogoSource() {
+        val sidebar = FrameMerger().merge("""{"views":{"sidebar":{"startupLogos":["provider-logo"],
+            "sections":[{"rows":[{"id":"a","line2":{"logo":0}}]}],
+            "railSections":[{"rows":[{"id":"a","logo":0}]}]
+        }}}""")!!.views.toMap()["sidebar"]
+        assertEquals("provider-logo", sidebar["sections"].list.single()["rows"].list.single()["line2"]["logo"].text)
+        assertEquals("provider-logo", sidebar["railSections"].list.single()["rows"].list.single()["logo"].text)
+        assertFalse(sidebar["startupLogos"] != null)
+    }
+
     @Test fun aClickFromTheCachedFrameCarriesItsOriginAfterTheFreshFrame() {
         val stale = controllerCommand("sidebar.rowAction", JsonNull, staleFrame = true)
         val fresh = controllerCommand("sidebar.rowAction", JsonNull, staleFrame = false)

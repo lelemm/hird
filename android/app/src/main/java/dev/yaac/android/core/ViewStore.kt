@@ -95,6 +95,7 @@ class FrameMerger {
 
     private fun sidebar(view: JsonElement): JsonElement? {
         val value = view as? JsonObject ?: return null
+        (value["startupLogos"] as? JsonArray)?.let { return expandStartupLogos(value, it) }
         val patches = value["sectionChanges"] as? JsonObject ?: return value
         val previous = last["sidebar"]
         val merged = LinkedHashMap(value)
@@ -106,6 +107,31 @@ class FrameMerger {
             merged[field] = JsonArray(order.mapNotNull(sections::get))
         }
         return JsonObject(merged)
+    }
+
+    private fun expandStartupLogos(sidebar: JsonObject, sources: JsonArray): JsonObject {
+        fun expand(row: JsonObject): JsonObject {
+            val index = row["logo"].int ?: return row
+            val source = sources.getOrNull(index) ?: return row
+            return JsonObject(row + ("logo" to source))
+        }
+        val expanded = LinkedHashMap(sidebar)
+        expanded.remove("startupLogos")
+        for (field in listOf("sections", "railSections")) {
+            val sections = sidebar[field] as? JsonArray ?: continue
+            expanded[field] = JsonArray(sections.map { section ->
+                val group = section as? JsonObject ?: return@map section
+                val rows = group["rows"] as? JsonArray ?: return@map group
+                val restored = JsonArray(rows.map row@{ row ->
+                    val item = row as? JsonObject ?: return@row row
+                    val line = item["line2"] as? JsonObject
+                    val full = expand(item)
+                    if (line != null) JsonObject(full + ("line2" to expand(line))) else full
+                })
+                JsonObject(group + ("rows" to restored))
+            })
+        }
+        return JsonObject(expanded)
     }
 
     private fun transcript(view: JsonElement): JsonElement? {
