@@ -103,12 +103,17 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     for (target,name) in targets {
         let reason=offline(app,&target);
         ui.add_space(space::L);
-        ui.horizontal(|ui| {
-            heading(ui,&p,name.as_str(),text::SECTION,&format!("settings.projects.target.{target}"));
-            if button(ui,&p,"Add project…",&format!("settings.projects.add.{target}"),reason) {
-                flow.edit=Some(Edit {target:target.clone(),kind:EditKind::Add,name:String::new(),folder:String::new(),browse:None,pending:None,error:None});
-            }
-        });
+        // Heading reserves the complete row; put the action inside it instead of appending
+        // another widget to a full-width heading (which expanded the scroll column each time).
+        let (rect,_)=ui.allocate_exact_size(vec2(ui.available_width(),32.),Sense::hover());
+        let add_width=(crate::ux_side::width(ui,"Add project…",crate::ux::font(text::UI))+24.).min(rect.width());
+        let add=rect.with_min_x(rect.right()-add_width);
+        let title=rect.with_max_x((add.left()-space::S).max(rect.left()));
+        let painted=super::single_line(ui,title,&name,text::SECTION,p.text,false);
+        crate::ux_side::record_visible(ui,format!("settings.projects.target.{target}"),crate::anchors::Anchor{visual:title,hit:None,text:Some(painted)});
+        if quiet_setting_action(ui,&p,add,&format!("settings.projects.add.{target}"),"Add project…","Add project…",reason) {
+            flow.edit=Some(Edit {target:target.clone(),kind:EditKind::Add,name:String::new(),folder:String::new(),browse:None,pending:None,error:None});
+        }
         let projects:Vec<_>=app.client.state.projects.iter().filter(|pr|pr.target==target).cloned().collect();
         if projects.is_empty() { ui.label(egui::RichText::new("No projects").color(p.text2)); }
         for project in projects {
@@ -252,10 +257,14 @@ fn row(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,project:&Project,re
 
     let y=if narrow {rect.top()+48.} else {rect.top()+8.};
     let x=if narrow {rect.left()+40.} else {rect.right()-actions_width};
-    let mut controls=ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(x,y),pos2(rect.right()-60.,y+32.))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let icon_width=crate::ux_side::width(ui,"Change icon…",crate::ux::font(text::UI))+24.;
+    let more_x=x+icon_width+space::S;
+    let controls_layout=egui::Layout::left_to_right(egui::Align::Center);
+    let mut controls=ui.new_child(egui::UiBuilder::new().id_salt("icon-control")
+        .max_rect(Rect::from_min_size(pos2(x,y),vec2(icon_width,32.))).layout(controls_layout));
     let label=if has_icon {"Change icon…"} else {"Icon…"};
     controls.add_enabled_ui(icon_reason.is_none(),|ui| {
-        ui.menu_button(label,|ui| {
+        let response=ui.menu_button(label,|ui| {
             if !shared.is_empty() {ui.label(format!("Shared with {}",shared.join(", ")));}
             if ui.button("Choose file…").clicked() {start_picker(ui,flow,&project.id);ui.close();}
             let choices=icons::generator_choices(&app.client.state);
@@ -267,19 +276,23 @@ fn row(ui:&mut Ui,app:&mut YaacApp,p:&Palette,flow:&mut Flow,project:&Project,re
                 ui.close();
             }
         }).response.on_disabled_hover_text(icon_reason.unwrap_or(""));
+        crate::ux_side::record_visible(ui,format!("settings.projects.icon.{}",project.id),crate::anchors::Anchor{visual:response.rect,hit:Some(response.rect),text:None});
     });
-    controls.add_enabled_ui(reason.is_none(),|ui| {
-        ui.menu_button("⋯",|ui| {
+    let mut more=ui.new_child(egui::UiBuilder::new().id_salt("more-control")
+        .max_rect(Rect::from_min_size(pos2(more_x,y),vec2(32.,32.))).layout(controls_layout));
+    more.add_enabled_ui(reason.is_none(),|ui| {
+        let response=ui.menu_button("⋯",|ui| {
             if ui.button("Rename…").clicked() {flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Rename(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),browse:None,pending:None,error:None});ui.close();}
             if ui.add_enabled(project.change_folder_supported,egui::Button::new("Change folder…")).on_disabled_hover_text("This target does not support changing the folder").clicked() {
                 flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Folder(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),browse:None,pending:None,error:None});ui.close();
             }
             if ui.button("Remove project…").clicked() {flow.confirmation=Some(Confirm::Project(project.clone()));ui.close();}
         }).response.on_disabled_hover_text(reason.unwrap_or(""));
+        crate::ux_side::record_visible(ui,format!("settings.projects.more.{}",project.id),crate::anchors::Anchor{visual:response.rect,hit:Some(response.rect),text:None});
     });
     if let Some(on)=project.discovery {
         let name=format!("Discover threads in {}",project.name);
-        if preference_toggle(ui,p,&name,&format!("settings.projects.discovery.{}",project.id),rect.right(),y,on,reason,None).clicked() {app.client.set_project_discovery(&project.id,!on);}
+        if preference_toggle(ui,p,&name,&format!("settings.projects.discovery.{}",project.id),rect.right(),y+16.,on,reason,None).clicked() {app.client.set_project_discovery(&project.id,!on);}
     }
     let alternatives:Vec<_>=icons::binding(&app.client.state,&project.id).and_then(|b|
         app.client.state.project_icons.as_ref().map(|s|s.alternatives.iter().filter(|a|a.icon_key==b.icon_key).cloned().collect())).unwrap_or_default();
@@ -434,6 +447,37 @@ fn confirm(ui:&mut Ui,app:&mut YaacApp,flow:&mut Flow) {
                 match c {Confirm::Project(p)=>app.client.delete_project(&p.id),Confirm::Icon(_,expected)=>app.project_icons.remove(&mut app.client,&expected),Confirm::Alternative(id,_)=>app.project_icons.dismiss_alternative(&mut app.client,&id)}
             }
             flow.confirmation=None;break
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn project_actions_stay_in_the_column_at_wide_and_narrow_widths() {
+        use egui::{Rect,Pos2,vec2};
+        use yaac_core::settings::Page;
+        for width in [1200.,390.] {
+            let ctx=egui::Context::default();
+            let mut app=crate::app::tests::demo_app(&ctx);
+            app.ui.settings=true;
+            app.ui.settings_page=Page::Projects;
+            crate::project_icons::demo_fixture(&mut app);
+            crate::anchors::enable(true);
+            for _ in 0..2 {
+                crate::anchors::clear(&ctx);
+                let screen=Rect::from_min_size(Pos2::ZERO,vec2(width,1000.));
+                let _=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ui|app.paint_window(ui));
+            }
+            let anchors=crate::anchors::snapshot(&ctx);
+            for prefix in ["settings.projects.add.","settings.projects.icon.","settings.projects.more.","settings.projects.discovery."] {
+                let rects:Vec<_>=anchors.iter().filter(|(id,_)|id.starts_with(prefix)).map(|(_,a)|a.visual).collect();
+                assert!(rects.len()>=2,"{width}: missing multiple {prefix} anchors");
+                for rect in &rects {
+                    assert!(rect.left()>=0. && rect.right()<=width,"{width}: {prefix} {rect:?} is outside the viewport");
+                    assert!((rect.left()-rects[0].left()).abs()<1.,"{width}: {prefix} columns drift: {rects:?}");
+                }
+            }
         }
     }
 }
