@@ -370,7 +370,7 @@ impl Core {
                 Err(err(ErrorCode::PolicyDenied, "Icon export requires a caller on this negotiated target.")));
             return;
         }
-        let targets: Vec<_> = self.targets.keys().cloned().collect();
+        let targets: HashSet<_> = self.targets.keys().cloned().collect();
         let source = source.clone();
         self.worker.submit(move |s| {
             let outcome = (|| {
@@ -388,13 +388,12 @@ impl Core {
                 if selector.id.is_some() == selector.name.is_some() || selector.id.is_some() && selector.target.is_none() {
                     return Err(err(ErrorCode::InvalidParams, "Select a project by target and id, or exact name with optional target."));
                 }
-                for target in targets {
-                    if selector.target.as_ref().is_some_and(|t| t != &target) { continue; }
-                    for project in s.cache.projects(&target).map_err(|e| err(ErrorCode::InternalError, e.to_string()))? {
-                        if selector.id.as_ref().is_some_and(|id| id != &project.id)
-                            || selector.name.as_ref().is_some_and(|name| folded(name) != folded(&project.name)) { continue; }
-                        matches.push(ProjectIconMatch { target: target.clone(), id: project.id, name: project.name });
-                    }
+                for b in &catalog.bindings {
+                    let target = &b.registration.target;
+                    if !targets.contains(target) || selector.target.as_ref().is_some_and(|t| t != target)
+                        || selector.id.as_ref().is_some_and(|id| id != &b.registration.project_id)
+                        || selector.name.as_ref().is_some_and(|name| folded(name) != folded(&b.project_name)) { continue; }
+                    matches.push(ProjectIconMatch { target: target.clone(), id: b.registration.project_id.clone(), name: b.project_name.clone() });
                 }
                 matches.sort_by(|a, b| (&a.target, &a.id).cmp(&(&b.target, &b.id)));
                 resolve(&catalog, &p, matches, Instant::now())
@@ -541,7 +540,7 @@ mod tests {
         catalog.states.insert("shared".into(), a::ProjectIconState::Set { manifest });
         for m in matches {
             catalog.bindings.push(a::ProjectIconBinding { registration: a::ProjectRegistrationKey {
-                target: m.target.clone(), project_id: m.id.clone() }, icon_key: "shared".into(),
+                target: m.target.clone(), project_id: m.id.clone() }, project_name: m.name.clone(), icon_key: "shared".into(),
                 binding_revision: "bind".into(), membership_revision: "members".into() });
         }
         catalog
