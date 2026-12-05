@@ -21,6 +21,8 @@ export interface StdioMcpOptions {
   version: string;
   instructions: string;
   tools: ToolDef[];
+  /** Runtime availability may narrow the advertised inventory. */
+  listTools?: () => Promise<ToolDef[]>;
   call: (call: MeshToolCall) => Promise<MeshToolResult>;
   /** The input ended (the harness closed the server). */
   onClose?: () => void;
@@ -70,7 +72,11 @@ export function serveStdioMcp(o: StdioMcpOptions): void {
         if (isRequest) reply(m.id!, {});
         return;
       case "tools/list":
-        if (isRequest) reply(m.id!, { tools: o.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) });
+        if (isRequest) {
+          const list = (tools: ToolDef[]) => reply(m.id!, { tools: tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) });
+          if (o.listTools) void o.listTools().then(list, () => list(o.tools.filter(t => t.name !== "read_project_icon")));
+          else list(o.tools);
+        }
         return;
       case "tools/call": {
         if (!isRequest) return;

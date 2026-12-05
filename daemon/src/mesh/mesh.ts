@@ -65,7 +65,7 @@ import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transact
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { ProjectIconExports } from "./project-icons.js";
-import { identityBlock, type IdentityParent, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
+import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
 const HUB_READ_TIMEOUT_MS = 20_000;
@@ -593,7 +593,7 @@ export class Mesh implements CoreMeshHooks {
         draft.setRow("tickets", t, { ...rec, native });
       }),
       call,
-      inProcessServer: () => createMeshServer(call),
+      inProcessServer: () => createMeshServer(call, "1", () => this.iconReadAvailable()),
       stdio: () => {
         const cmd = this.bridgeCommand();
         return {
@@ -630,10 +630,16 @@ export class Mesh implements CoreMeshHooks {
     return this.track(work.catch((error) => ({ text: (error as Error).message, isError: true })));
   }
 
+  private iconReadAvailable(): boolean {
+    return !!this.hub && !this.hub.isClosed && this.hub.view.features.allows("projectIconRead");
+  }
+
   private async runTicketedCall(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
     try {
       const rec = this.store.state.tickets[ticket];
       if (!rec) throw new ToolError("This yaac tool attachment is not recognised by yaacd.");
+      // The MCP startup inventory may be requested before the ticket has a native thread id.
+      if (call.tool === PROJECT_ICON_FEATURE_QUERY) return { text: this.iconReadAvailable() ? "yes" : "no", isError: false };
       // A ticket is bound before the first turn; a call can only come from inside a turn. Allow
       // a moment for the thread's record to appear (the first turn may call at once).
       let rt: ThreadRuntime | undefined;

@@ -33,7 +33,7 @@ import { RpcError } from "../../protocol/rpc.js";
 import { hookGroupId } from "../hook-notices.js";
 import { utf8Head } from "../../session/items.js";
 import { Emitter } from "../../util/emitter.js";
-import { PROJECT_ICON_SOURCE, imageGenerationBackend, generateProjectIcon } from "./project-icon.js";
+import { PROJECT_ICON_SOURCE, imageGenerationBackend, generateProjectIcon, reapProjectIconOutput } from "./project-icon.js";
 import { EXPLANATION_SOURCE, disabledMcpServers, explainCommand } from "./explanation.js";
 import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation } from "./voice.js";
 import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCallEvents, VoiceCallOptions } from "../../voice/types.js";
@@ -968,6 +968,7 @@ export class CodexProvider implements HarnessProvider {
     this.realtime = await conn.request("thread/realtime/listVoices", {}, 4_000).then(() => true, () => false);
     const { models, complete } = await this.listModels(conn);
     if (complete || models.length > 0) this.models = complete ? models : this.models.length > 0 ? this.models : models;
+    if (home) await reapProjectIconOutput(home, this.ctx.stateDir);
     const imageBackend = status === "ready" && home ? await imageGenerationBackend(conn) : undefined;
     const caps: Capability[] = [
       "troubleshoot",
