@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.serialization.json.JsonObject
 
 class RequestCardTest {
     @Test fun readsControllerPreviewAndBothDisclosureLabels() {
@@ -38,5 +39,21 @@ class RequestCardTest {
         )
 
         assertFalse(supportsRequestQuestion(question))
+    }
+    @Test fun submitWaitsForEachRequiredAnswer() {
+        val row = FrameJson.parseToJsonElement(
+            """{"questions":[{"id":"choice","options":["Option"],"missingAnswer":"Choose one"},
+                {"id":"text","options":[],"missingAnswer":"Enter text"}]}""",
+        ) as JsonObject
+        val state = RowState()
+        val actions = listOf(localNoticeAction("answerQuestions", "Submit answer"))
+
+        assertEquals("Choose one", questionActions(actions, row, state).single().detail)
+        state.selected["choice"] = setOf("Option")
+        assertEquals("Enter text", questionActions(actions, row, state).single().detail)
+        state.other["text"] = "  "
+        assertFalse(questionActions(actions, row, state).single().enabled)
+        state.other["text"] = "A reply"
+        assertTrue(questionActions(actions, row, state).single().enabled)
     }
 }

@@ -1002,10 +1002,6 @@ fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcrip
 
     let prompts = tl::entries(transcript, blocks);
     let markers = tl::markers(transcript, &prompts, blocks);
-    let bounds = app.ui.timeline.native_viewport;
-    let height = bounds.filter(|(width, _)| !yaac_core::shell_layout::reflow_chat(*width))
-        .map_or(0.0, |(_, height)| height - 2.0 * tl::END_INSET);
-    let layout = tl::marker_layout(&markers, height);
     let stamps: Vec<_> = markers.iter().map(|marker| marker.at.map(|at| yaac_core::time::message_time(app.now(), at, app.zone))).collect();
     let android = app.ui.platform == yaac_core::input::Platform::Android;
     let entries: Vec<_> = markers.iter().zip(&stamps).map(|(marker, stamp)| {
@@ -1022,6 +1018,10 @@ fn project_timeline(app: &YaacApp, transcript: &yaac_core::transcript::Transcrip
             "pageLabels": { "earlierPrompts": tl::EARLIER_PROMPTS, "laterPrompts": tl::LATER_PROMPTS,
                 "earlierMarks": tl::EARLIER_MARKS, "laterMarks": tl::LATER_MARKS } });
     }
+    let bounds = app.ui.timeline.native_viewport;
+    let height = bounds.filter(|(width, _)| !yaac_core::shell_layout::reflow_chat(*width))
+        .map_or(0.0, |(_, height)| height - 2.0 * tl::END_INSET);
+    let layout = tl::marker_layout(&markers, height);
     let geometry = tl::cells(&layout, height);
     let cells: Vec<_> = geometry.iter().map(|cell| {
         let mut group = vec![json!({ "type": "header", "label": tl::group_title(&markers[cell.prompts.clone()]) })];
