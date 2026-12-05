@@ -183,3 +183,16 @@ git -C deps/nested remote get-url --push origin               → https://push.e
 The fixture used `url.https://github.com/.insteadOf=fake:` and
 `url.https://push.example/.pushInsteadOf=fake:`. It used no network.
 [Git remote documentation](https://git-scm.com/docs/git-remote#Documentation/git-remote.txt-emget-urlem)
+
+## Arch schema verification (2026-12-05)
+
+The installed CLI reports Codex 0.172.0, the installed app-server binary 0.174.0,
+and Claude Code 2.1.332. Both Codex binaries emitted experimental schemas into
+an isolated worktree. Their thread-start surfaces include ephemeral, environments,
+dynamicTools, selectedCapabilityRoots, runtimeWorkspaceRoots, and
+allowProviderModelFallback. The response includes instructionSources,
+runtimeWorkspaceRoots and the sandbox policy (readOnly with networkAccess);
+provider capability/list RPC schemas are present. Claude help confirms
+no-session-persistence, strict-mcp-config and tools. No live daemon connection,
+turn or provider request was made. This verifies schema shape, not whether a
+particular account or configured backend honors the helper overrides.

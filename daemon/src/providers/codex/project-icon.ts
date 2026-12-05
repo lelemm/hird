@@ -69,7 +69,17 @@ export async function reapProjectIconOutput(home: string, stateDir: string): Pro
   const files = await fs.readdir(stateDir).catch(() => []);
   for (const name of files) {
     const match = /^icon-cleanup-([a-zA-Z0-9_-]{1,128})\.json$/.exec(name);
-    if (!match) continue;
+    if (!match) {
+      // A crash before thread/start returns has no thread id and cannot have sent
+      // a turn. Only its private scratch directory can remain.
+      if (/^icon-[a-zA-Z0-9]+$/.test(name)) {
+        const scratch = path.join(stateDir, name);
+        const stat = await fs.lstat(scratch).catch(() => undefined);
+        if (stat?.isDirectory() && now - stat.mtimeMs > 30 * 60_000)
+          await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+      }
+      continue;
+    }
     const receipt = path.join(stateDir, name);
     try {
       const stat = await fs.lstat(receipt);
@@ -122,7 +132,7 @@ export async function generateProjectIcon(conn: CodexConnection, home: string, s
     const config = await disabledMcpServers(conn, cwd);
     signal.throwIfAborted();
     const response = await conn.request("thread/start", {
-      cwd, model, modelProvider: backendId, ephemeral: true, environments: [], dynamicTools: [],
+      cwd, model, modelProvider: backendId, allowProviderModelFallback: false, ephemeral: true, environments: [], dynamicTools: [],
       runtimeWorkspaceRoots: [cwd], selectedCapabilityRoots: [], threadSource: PROJECT_ICON_SOURCE,
       approvalPolicy: "never", sandbox: "read-only",
       baseInstructions: "Use the native image generation tool once. Use no other tool.",
@@ -149,8 +159,8 @@ export async function generateProjectIcon(conn: CodexConnection, home: string, s
     remember(threadId);
     if (response.thread.ephemeral !== true || response.thread.path || response.model !== model || response.modelProvider !== backendId ||
         response.cwd !== cwd || response.sandbox?.type !== "readOnly" || response.sandbox.networkAccess !== false ||
-        response.approvalPolicy !== "never" || response.runtimeWorkspaceRoots?.some(root => root !== cwd) ||
-        response.instructionSources?.some(source => !path.resolve(source).startsWith(cwd + path.sep)))
+        response.approvalPolicy !== "never" || !Array.isArray(response.runtimeWorkspaceRoots) || response.runtimeWorkspaceRoots.some(root => root !== cwd) ||
+        !Array.isArray(response.instructionSources) || response.instructionSources.length !== 0)
       throw new RpcError("image_generation_tool_unavailable", "The selected native backend did not honor the private helper settings.");
     const output = await outputRoot(home, threadId);
     const preexisting = await fs.lstat(output).then(() => true, e => {
@@ -162,6 +172,7 @@ export async function generateProjectIcon(conn: CodexConnection, home: string, s
     writeJsonDurable(cleanupReceipt, { home, cwd });
     signal.throwIfAborted();
     let bytes: Buffer | undefined, unavailable = false, failure: unknown;
+    let imageCount = 0;
     let pending = Promise.resolve();
     let settle!: () => void;
     const completion = new Promise<void>(r => { settle = r; });
@@ -170,6 +181,10 @@ export async function generateProjectIcon(conn: CodexConnection, home: string, s
       const event = params as { threadId?: string; turn?: Turn; item?: { type: string; status?: string; savedPath?: string; text?: string } };
       if (event?.threadId !== threadId) return;
       if (method === "turn/started") turnId = event.turn?.id;
+      if (method === "item/started" && event.item?.type === "imageGeneration" && ++imageCount > 1) {
+        failure = new RpcError("image_generation_failed", "The helper attempted multiple image calls.");
+        settle();
+      }
       if (method === "item/started" && event.item &&
           !["userMessage", "agentMessage", "reasoning", "imageGeneration"].includes(event.item.type)) {
         failure = new RpcError("image_generation_failed", "The helper attempted to use an unrelated tool.");
@@ -197,6 +212,7 @@ export async function generateProjectIcon(conn: CodexConnection, home: string, s
     await pending;
     signal.throwIfAborted();
     if (!finished) throw failure ?? new RpcError("outcome_unknown", "Native generation was interrupted or disconnected.");
+    if (failure) throw failure;
     if (bytes) return bytes;
     if (unavailable) throw new RpcError("image_generation_tool_unavailable", "The selected model has no image generation tool.");
     throw failure ?? new RpcError("image_generation_missing_result", "The turn completed without a native image.");
