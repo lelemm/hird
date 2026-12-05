@@ -9,6 +9,7 @@ mod inbox;
 mod notifications;
 mod limits;
 mod preview;
+mod project_icon_generation;
 mod retention;
 mod retention_views;
 mod ssh;
@@ -129,6 +130,7 @@ pub(crate) enum CoreEvent {
     ReplyAndNotify { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>, notify: Message },
     /// A catalog response to the originating target.
     CatalogTarget { source: TargetId, generation: u64, id: RpcId, outcome: Result<Value, ErrorObject> },
+    IconGeneration(project_icon_generation::Event),
     /// Send to every attached window.
     Broadcast(Message),
     /// A `mesh/relay` is stored (or recognised as a duplicate).
@@ -272,6 +274,7 @@ enum Pending {
     UploadEnd { handle: String },
     UploadCancel { handle: String },
     UploadPreview(upload_preview::PreviewRead),
+    IconGeneration(project_icon_generation::Ask),
     Terminal { client: ClientKey, id: RpcId, terminal: Option<String> },
     /// A `voice/*` request from a window (or the hub's own cancel).
     Voice { client: ClientKey, id: RpcId, ask: voice::VoiceAsk },
@@ -593,6 +596,7 @@ pub(crate) struct Core {
     uploads: HashMap<String, uploads::Upload>,
     upload_seq: u64,
     upload_preview_slots: Arc<tokio::sync::Semaphore>,
+    icon_runtime: project_icon_generation::Runtime,
     terminals: terminal::Relays,
     voice: voice::Relays,
     voice_calls: voice_call::Calls,
@@ -750,6 +754,7 @@ impl Core {
             upload_seq: 0,
             upload_preview_slots: Arc::new(tokio::sync::Semaphore::new(upload_preview::CONCURRENT_PREVIEWS)),
             terminals: Default::default(),
+            icon_runtime: Default::default(),
             voice: Default::default(),
             voice_calls: Default::default(),
             attach_tunnels: Default::default(),
@@ -902,6 +907,7 @@ impl Core {
                 self.respond_peer(&source, generation, id, names::CATALOG_SKILLS, outcome);
             }
             CoreEvent::Broadcast(message) => self.broadcast(&message),
+            CoreEvent::IconGeneration(event) => self.icon_event(event),
             CoreEvent::RelayAccepted { source, generation, peer_id, message, accepted, in_flight } => {
                 self.in_flight = in_flight;
                 self.on_relay_accepted(&source, generation, peer_id, message, accepted);
@@ -1167,6 +1173,8 @@ impl Core {
             }
         }
         match method {
+            "hub/projectIcon/generate" => self.icon_generate(client, id, params),
+            "hub/projectIcon/setGenerator" => self.icon_set_generator(client, id, params),
             ext::names::LOCAL_RETIRE => {
                 if remote {
                     return Some(Err(hub_err(ext::codes::REMOTE_NOT_ALLOWED, "This hub can only be removed from its own computer.")));
@@ -2317,6 +2325,7 @@ impl Core {
             self.terminals.streams.remove(stream);
         }
         self.preview_disconnected(id);
+        self.icon_disconnected(id);
         self.attach_tunnels_target_gone(id);
         self.voice_target_closed(id);
         self.voice_call_target_closed(id);
@@ -2343,6 +2352,7 @@ impl Core {
                     self.worker.submit(move |s| s.drafts.op_uncertain(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
                 }
                 Pending::UploadPreview(read) => self.close_preview_read(read),
+                Pending::IconGeneration(_) => {}, // status is read on reconnect, never retry the turn
                 Pending::Terminal { client, id, .. } => self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "target disconnected before answering terminal request"))),
                 Pending::Voice { ask: voice::VoiceAsk::Quiet, .. } => {}
                 Pending::Voice { client, id, ask: voice::VoiceAsk::Start(_) } => {
@@ -2526,6 +2536,7 @@ impl Core {
         }
         self.refresh_target(id);
         self.inbox_on_ready(id);
+        self.icon_reconnected(id);
         self.send_rosters();
         self.reconcile_interrupted_families();
         // The relay: deliver what waited for this target, and hand back receipts owed to it.
@@ -2841,6 +2852,7 @@ impl Core {
             Pending::UploadEnd { handle } => self.on_upload_ended(id, &handle, outcome),
             Pending::UploadCancel { handle } => self.on_upload_cancelled(&handle),
             Pending::UploadPreview(read) => self.on_preview_chunk(id, read, outcome),
+            Pending::IconGeneration(ask) => self.icon_generation_response(id, ask, outcome),
             Pending::Terminal { client, id: rid, terminal } => self.terminal_response(id, client, rid, method, terminal, outcome),
             Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, &ask, outcome),
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
@@ -2913,6 +2925,7 @@ impl Core {
     fn on_inbound(&mut self, id: &TargetId, inbound: Inbound) {
         match inbound {
             Inbound::ThreadEvent(event) => self.on_thread_event(id, event),
+            Inbound::ProjectIconProgress(p) => self.icon_progress(id, p),
             Inbound::ThreadUpdated { thread, token } => {
                 self.note_state(id, &thread);
                 self.tokens.insert(id.clone(), token.clone());
@@ -3689,6 +3702,8 @@ impl Core {
             }
             PeerRequest::ThemeCall(params) => self.route_theme(source, generation, peer_id, params),
             PeerRequest::BrowserCall(params) => self.route_browser(source, generation, peer_id, params),
+            PeerRequest::ProjectIconResolve(p) => self.icon_resolve(source, generation, peer_id, p),
+            PeerRequest::ProjectIconRead(p) => self.icon_read(source, generation, peer_id, p),
             PeerRequest::Other { .. } => {} // the session already answered method_not_found
         }
     }
@@ -4177,6 +4192,7 @@ impl Core {
         }
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);
+        self.icon_tick(now);
         self.expire_mesh_queries(now);
         self.expire_family_forecasts(now);
         self.poll_family_read_back(now);
