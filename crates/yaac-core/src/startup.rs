@@ -29,6 +29,8 @@ pub struct Snapshot {
     targets: Vec<(TargetEntry, Vec<ProviderDescriptor>)>,
     threads: Vec<(TargetId, ThreadSummary, ViewPref)>,
     projects: Vec<Project>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub project_icons: Option<yaac_protocol::attach::HubProjectIconListResult>,
     selected: Option<Address>,
     tail: Option<Vec<Item>>,
     pub prefs: Vec<(String, Value)>,
@@ -153,6 +155,10 @@ impl Snapshot {
         Self {
             version: VERSION, scope, hub_id: state.hub.hub_id.clone(),
             host_name: state.hub.host_name.clone(), targets, threads, projects: state.projects.clone(),
+            project_icons: state.project_icons.clone().map(|mut v| {
+                v.operations.clear();
+                v
+            }),
             selected: selected.map(ThreadKey::address), tail, prefs, order, chat,
             needs: crate::sidebar::needs_you(state, &attention, now).len(),
         }
@@ -202,6 +208,7 @@ impl Snapshot {
             state.view.insert(ThreadKey::new(target.clone(), summary.id.clone()), view.clone());
         }
         state.projects.clone_from(&self.projects);
+        state.project_icons.clone_from(&self.project_icons);
         if let Some(key) = self.selected().filter(|key| state.threads.contains_key(key)) {
             let mut transcript = Transcript::new();
             transcript.replace_all(self.tail.clone().unwrap_or_default(), 1);

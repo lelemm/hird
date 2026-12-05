@@ -315,7 +315,7 @@ impl ProjectIcons {
     fn read_chunk(value: Value, bytes: &mut Vec<u8>, limit: usize) -> Result<bool,String> {
         let total = value.get("total").and_then(Value::as_u64).ok_or("Missing icon size")? as usize;
         let raw = STANDARD.decode(value.get("bytes").and_then(Value::as_str).ok_or("Missing icon bytes")?).map_err(|e| e.to_string())?;
-        if raw.is_empty() || raw.len() > CHUNK || total > limit || bytes.len() + raw.len() > total {
+        if raw.is_empty() || raw.len() > CHUNK || total != limit || bytes.len() + raw.len() > total {
             return Err("Invalid icon chunk".into());
         }
         bytes.extend(raw);
@@ -385,11 +385,14 @@ impl ProjectIcons {
         if let Some(mut read) = self.read.take() {
             if let Some(result) = client.take_project_icon_response(read.request.clone()) {
                 changed = true;
+                let lost=result.as_ref().err().is_some_and(|e|e.starts_with("Outcome unknown:"));
                 match result.and_then(|v| Self::read_chunk(v, &mut read.bytes, read.length)) {
-                    Ok(false) => { read.request = Self::read_request(client, &read.key, read.bytes.len()); self.read = Some(read); }
+                    Ok(false) if attached => { read.request = Self::read_request(client, &read.key, read.bytes.len()); self.read = Some(read); }
+                    Ok(false) => {self.wanted.lock().unwrap().push_front((read.key,read.digest,read.length));}
                     Ok(true) if read.bytes.len()==read.length => {
                         self.verify=Some(Verify::Saved {key:read.key,digest:read.digest,work:hash_async(read.bytes)});
                     }
+                    _ if lost => {},
                     _ => { if self.failed.len() >= 64 { self.failed.clear(); } self.failed.insert(read.key, ()); }
                 }
             } else { self.read = Some(read); }
@@ -511,13 +514,14 @@ impl ProjectIcons {
             }
         }
         if let Some(mut g) = self.generation.take() {
+            let mut definitive_failure=false;
             if let Some(req) = g.request.clone() {
                 if let Some(result) = client.take_project_icon_response(req) {
                     changed = true;
                     g.request = None;
                     match result {
                         Err(err) if err.starts_with("Outcome unknown:") => { g.reconcile=true; g.status="Reconciling…".into(); }
-                        Err(err) => { g.reconcile=false; self.error=Some(err); }
+                        Err(err) => { g.reconcile=false; self.error=Some(err); definitive_failure=true; }
                         Ok(value) if g.reconcile => {
                             g.reconcile=false;
                             match serde_json::from_value::<Option<ProjectIconOperation>>(value) {
@@ -527,7 +531,7 @@ impl ProjectIcons {
                                         snapshot.operations.push(op);
                                     }
                                 }
-                                _ => self.error=Some("Outcome unknown: generation receipt unavailable. Do not retry automatically.".into()),
+                                _ => {self.error=Some("Outcome unknown: generation receipt unavailable. Do not retry automatically.".into());definitive_failure=true;},
                             }
                         }
                         Ok(_) => {}
@@ -540,6 +544,7 @@ impl ProjectIcons {
             }
             let receipt = client.state.project_icons.as_ref().and_then(|v| v.operations.iter().find(|op|op.op_id == g.op_id));
             match receipt {
+                _ if definitive_failure => {changed=true;},
                 Some(op) if op.state == "ready" => {
                     if let (Some(staging), Some(manifest)) = (&op.staging_id,&op.manifest) {
                         self.preview = Some(Preview {project:g.project,expected:g.expected,staging_id:staging.clone(),manifest:manifest.clone(),recovered_alternative_id:None,variants:HashMap::new(),expires_at:lease()});
@@ -559,12 +564,14 @@ impl ProjectIcons {
                 if let Some(result) = client.take_project_icon_response(request.clone()) {
                     changed = true;
                     let Some(variant) = p.manifest.variants.iter().find(|v| v.edge == Some(edge)) else { return changed };
+                    let lost=result.as_ref().err().is_some_and(|e|e.starts_with("Outcome unknown:"));
                     match result.and_then(|v| Self::read_chunk(v, &mut bytes, variant.byte_length as usize)) {
                         Ok(true) if bytes.len() == variant.byte_length as usize => { self.verify=Some(Verify::Preview{edge,revision:p.manifest.asset_revision.clone(),digest:variant.sha256.clone(),work:hash_async(bytes)}); }
-                        Ok(false) => {
+                        Ok(false) if attached => {
                             let request = client.project_icon_request("hub/projectIcon/read", &json!({"stagingId":if p.recovered_alternative_id.is_none() {Some(&p.staging_id)} else {None},"recoveredAlternativeId":p.recovered_alternative_id,"edge":edge,"offset":bytes.len()}));
                             self.preview_read = Some((edge, request, bytes));
                         }
+                        _ if lost || !attached => {},
                         _ => { self.error = Some("The icon preview could not be loaded".into()); p.variants.insert(edge, Vec::new()); }
                     }
                 } else { self.preview_read = Some((edge, request, bytes)); }
@@ -678,6 +685,20 @@ pub fn paint_project(ui: &egui::Ui, app: &crate::app::YaacApp, rect: egui::Rect,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chunks_enforce_manifest_size_and_bounds() {
+        let mut verified=Vec::new();
+        let first=json!({"bytes":STANDARD.encode(vec![1;CHUNK]),"total":CHUNK+2});
+        assert!(!ProjectIcons::read_chunk(first,&mut verified,CHUNK+2).unwrap());
+        let bad_total=json!({"bytes":STANDARD.encode([2]),"total":CHUNK+1});
+        assert!(ProjectIcons::read_chunk(bad_total,&mut verified,CHUNK+2).is_err());
+        assert_eq!(verified.len(),CHUNK);
+        let end=json!({"bytes":STANDARD.encode([2,3]),"total":CHUNK+2});
+        assert!(ProjectIcons::read_chunk(end,&mut verified,CHUNK+2).unwrap());
+        let too_large=json!({"bytes":STANDARD.encode(vec![0;CHUNK+1]),"total":CHUNK+1});
+        assert!(ProjectIcons::read_chunk(too_large,&mut Vec::new(),CHUNK+1).is_err());
+    }
+
     #[test]
     fn graphemes_and_edges() {
         assert_eq!(monogram("  hello"),"H");
