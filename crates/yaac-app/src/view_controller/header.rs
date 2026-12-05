@@ -168,3 +168,26 @@ pub(super) fn command(app: &mut YaacApp, p: &Value) {
         app.apply(vec![action]);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn android_legacy_project_breadcrumb_has_a_slot_before_the_branch() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = yaac_core::input::Platform::Android;
+    let key = app.client.state.threads.keys()
+        .find(|key| app.client.state.project_of(key).is_some())
+        .expect("demo thread with a project").clone();
+    app.client.state.selection = Selection::Thread(key.clone());
+    let summary = &mut app.client.state.threads.get_mut(&key).unwrap().summary;
+    summary.project = None;
+    summary.branch = Some("legacy-branch".into());
+    summary.worktree = None;
+    let project = app.client.state.project_of(&key).expect("project resolved by folder");
+    let name = project.name.clone();
+    let map = AttentionMap::compute(&app.client.state);
+    let projected = fields(&app, &map);
+    assert_eq!(projected["locationParts"][1], json!(name));
+    assert_eq!(projected["locationParts"][2], json!("legacy-branch"));
+    assert_eq!(projected["projectIcon"]["name"], json!(name));
+}
