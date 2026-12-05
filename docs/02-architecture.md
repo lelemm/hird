@@ -1008,6 +1008,8 @@ against its projected net cost. Reconciling identities reuses existing blobs and
 discards an alternative to satisfy the limit.
 
 The hub writes registration-to-asset mappings and manifests to `<data>/cache.sqlite`.
+When introducing the library, the version-3 cache is migrated additively so that last-known
+offline project registrations remain available; subsequent cache resets rebuild mappings from the library.
 Its lazy, size-bounded UI variants are keyed by hub identity, resolved asset key, digest and
 edge. Several registrations share a cached variant. A local
 window opens the cache read-only and recovers missing entries through attach. A remote

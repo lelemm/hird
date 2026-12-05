@@ -242,7 +242,9 @@ impl Store {
     pub(crate) fn stage_source(&mut self,expected:ProjectIconExpectation,bytes:Vec<u8>)->Result<String,String> {
         let id=self.begin(HubProjectIconFileBeginParams{op_id:OpId::new("internal"),expected,byte_length:bytes.len() as u64,sha256:digest(&bytes)})?.staging_id;
         let result=(|| {
-            for (i,chunk) in bytes.chunks(CHUNK).enumerate(){self.chunk(HubProjectIconFileChunkParams{op_id:OpId::new("internal"),staging_id:id.clone(),offset:(i*CHUNK) as u64,bytes:STANDARD.encode(chunk)})?;}
+            let candidate=self.candidates.get_mut(&id).ok_or("Candidate expired.")?;
+            candidate.file.write_all(&bytes).map_err(err)?;
+            candidate.received=bytes.len() as u64;
             Ok(id.clone())
         })();
         if result.is_err(){self.candidates.remove(&id);}
@@ -342,10 +344,6 @@ impl Store {
         let state=if error.is_some(){"failed"}else if staging_id.as_ref().is_some_and(|s| !self.candidates.get(s).is_some_and(|c|c.expires>Instant::now())){"expired"}else if result.is_some(){"succeeded"}else{"outcomeUnknown"};
         Some(ProjectIconOperation{op_id:id.clone(),state:state.into(),staging_id,error,manifest})
     }
-    pub(crate) fn begin_operation(&mut self,id:&OpId)->Result<bool,String>{
-        if self.status(id).is_some(){return Ok(false);}
-        self.save_operation(ProjectIconOperation{op_id:id.clone(),state:"accepted".into(),staging_id:None,error:None,manifest:None})?;Ok(true)
-    }
     pub(crate) fn record_operation(&mut self,op:ProjectIconOperation)->Result<(),String>{self.save_operation(op)}
     pub(crate) fn save_operation(&mut self,op:ProjectIconOperation)->Result<(),String>{
         let mut next=self.data.clone();
@@ -354,7 +352,6 @@ impl Store {
         self.commit(next,&[])
     }
     pub(crate) fn set_generator(&mut self,generator:Option<yaac_protocol::ProjectIconGenerator>)->Result<(),String>{let mut next=self.data.clone();next.generator=generator;self.commit(next,&[])}
-    pub(crate) fn generator(&self)->Option<yaac_protocol::ProjectIconGenerator>{self.data.generator.clone()}
 
     pub(crate) fn request(&mut self,method:&str,value:Value)->Result<Value,String>{
         use yaac_protocol::attach::names::*;
@@ -521,6 +518,49 @@ mod tests {
         s.reconcile(&a,&[]).unwrap();s.reconcile(&b,&[]).unwrap();
         let result=s.read(&HubProjectIconReadParams{icon_key:None,asset_revision:None,staging_id:None,recovered_alternative_id:Some(id),edge:None,offset:0}).unwrap();
         assert_eq!(digest(&STANDARD.decode(result.bytes).unwrap()),alternative.digest);
+    }
+    #[test]
+    fn generation_receipts_are_hashed_and_cross_method_collisions_fail() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("icons.sqlite");let id=OpId::new("generate");
+        let input=serde_json::json!({"description":"private description","opId":"generate"});
+        let mut s=Store::open(&path).unwrap();
+        assert!(s.reserve_external(&id,"hub/projectIcon/generate",&input).unwrap());
+        assert!(!s.reserve_external(&id,"hub/projectIcon/generate",&input).unwrap());
+        assert!(s.reserve_external(&id,"hub/projectIcon/setGenerator",&input).is_err());
+        assert!(s.reserve_external(&id,"hub/projectIcon/generate",&serde_json::json!({"description":"changed"})).is_err());
+        let hash:String=s.conn.query_row("SELECT input FROM receipts WHERE id='generate'",[],|r|r.get(0)).unwrap();
+        assert_eq!(hash.len(),64);assert!(!hash.contains("private"));
+        drop(s);let mut s=Store::open(&path).unwrap();
+        assert!(!s.reserve_external(&id,"hub/projectIcon/generate",&input).unwrap());
+        assert_eq!(s.status(&id).unwrap().state,"outcomeUnknown");
+    }
+    #[test]
+    fn ready_status_and_list_expire_before_sweep() {
+        let dir=tempfile::tempdir().unwrap();let mut s=Store::open(&dir.path().join("icons.sqlite")).unwrap();
+        let a=TargetId::new("a");s.reconcile(&a,&[project("p",None)]).unwrap();
+        let (id,manifest)=s.stage_bytes(expected(&s,&a,"p"),source([1,2,3,255])).unwrap();
+        let op=OpId::new("generated");
+        s.record_operation(ProjectIconOperation{op_id:op.clone(),state:"ready".into(),staging_id:Some(id.clone()),manifest:Some(manifest),error:None}).unwrap();
+        s.candidates.get_mut(&id).unwrap().expires=Instant::now()-Duration::from_secs(1);
+        assert_eq!(s.status(&op).unwrap().state,"expired");
+        assert_eq!(s.list().operations[0].state,"expired");
+        assert!(s.expire_candidates());assert!(!s.candidates.contains_key(&id));
+    }
+    #[test]
+    fn transfer_snapshot_preserves_committed_art_and_receipts_but_not_candidates() {
+        let dir=tempfile::tempdir().unwrap();let dest=tempfile::tempdir().unwrap();
+        let path=dir.path().join("icons.sqlite");let mut s=Store::open(&path).unwrap();
+        let target=TargetId::new("a");s.reconcile(&target,&[project("p",Some("origin"))]).unwrap();
+        let exp=expected(&s,&target,"p");let m=set(&mut s,exp,[1,2,3,255]);
+        let (stage,_) = s.stage_bytes(expected(&s,&target,"p"),source([8,9,10,255])).unwrap();
+        let receipt=OpId::new("generation");
+        s.reserve_external(&receipt,"hub/projectIcon/generate",&serde_json::json!({"opId":"generation"})).unwrap();
+        let copied=dest.path().join("icons.sqlite");s.snapshot_into(&copied).unwrap();
+        let mut t=Store::open(&copied).unwrap();let b=t.list().bindings[0].clone();
+        let read=t.read(&HubProjectIconReadParams{icon_key:Some(b.icon_key.clone()),asset_revision:Some(t.list().states[&b.icon_key].asset_revision().into()),staging_id:None,recovered_alternative_id:None,edge:None,offset:0}).unwrap();
+        assert_eq!(digest(&STANDARD.decode(read.bytes).unwrap()),m.digest);
+        assert!(!t.candidates.contains_key(&stage));assert_eq!(t.status(&receipt).unwrap().state,"outcomeUnknown");
     }
     #[test]
     fn receipts_reject_changed_payload_and_survive_restart() {
