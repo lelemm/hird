@@ -178,6 +178,16 @@ impl Import {
     }
 }
 
+/// A theme name is a label, not a path. Avoid Windows device names too.
+fn export_filename(name: &str) -> String {
+    let name = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(*prefix)
+            .is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")));
+    if reserved { format!("_{name}.json") } else { format!("{name}.json") }
+}
+
 impl YaacApp {
     pub(crate) fn export_theme(&mut self, name: &str) -> Result<(), String> {
         if self.theme_import.exporting() || self.theme_import.importing() {
@@ -188,17 +198,24 @@ impl YaacApp {
         self.theme_import.export = Some(rx);
         self.theme_import.error = None;
         let ctx = self.ctx.clone();
+        #[cfg(test)]
+        let probe = crate::platform::test_hooks();
         std::thread::spawn(move || {
-            let result = (|| {
+            let save = || {
                 let bytes = theme.export_json()?;
-                // A theme name is a label, not a path.
-                let name = theme.name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+                let name = export_filename(&theme.name);
                 crate::platform::save_with(
-                    &format!("{name}.json"),
+                    &name,
                     Some(crate::platform::Filter { name: "YAAC theme", extensions: &["json"] }),
                     |path| std::fs::write(path, &bytes),
                 ).map_err(|e| e.to_string())
-            })();
+            };
+            #[cfg(test)]
+            let result = if let Some(probe) = probe {
+                crate::platform::with_test_hooks(probe, save)
+            } else { save() };
+            #[cfg(not(test))]
+            let result = save();
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -481,5 +498,59 @@ mod tests {
             assert!(Theme::parse(s.as_bytes()).is_err());
         }
         assert!(Theme::parse(&vec![b' '; MAX_BYTES + 1]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    struct SaveProbe {
+        expected: Theme,
+        answer: Result<bool, &'static str>,
+    }
+
+    impl crate::platform::PlatformHooks for SaveProbe {
+        fn save_file(&self, name: &str, filter: Option<crate::platform::Filter<'_>>, staged: &std::path::Path) -> std::io::Result<bool> {
+            assert_eq!(name, "Harbor.json");
+            assert_eq!(filter.unwrap().extensions, &["json"]);
+            let saved = std::fs::read(staged).unwrap();
+            assert_eq!(Theme::parse(&saved).unwrap(), self.expected);
+            self.answer.map_err(std::io::Error::other)
+        }
+    }
+
+    #[test]
+    fn export_of_an_unselected_theme_keeps_library_and_releases_busy_state() {
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        let theme = Theme::parse(br##"{"name":"Harbor","base":"light","colors":{"bg":"#abcdef"}}"##).unwrap();
+        let other = Theme::parse(br#"{"name":"Other","colors":{}}"#).unwrap();
+        let catalog = Arc::make_mut(&mut app.ui.themes);
+        catalog.import(other, false).unwrap();
+        catalog.import(theme.clone(), false).unwrap();
+        let before = app.ui.themes.clone();
+        for answer in [Ok(true), Ok(false), Err("save failed")] {
+            let probe = Arc::new(SaveProbe { expected: theme.clone(), answer });
+            crate::platform::with_test_hooks(probe, || app.export_theme("Harbor")).unwrap();
+            assert!(app.theme_import.exporting());
+            assert!(app.export_theme("Harbor").is_err());
+            // Wait only in the test, then hand the result back to ordinary upkeep.
+            let result = app.theme_import.export.take().unwrap().recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            let (tx, rx) = mpsc::channel();
+            tx.send(result).unwrap();
+            app.theme_import.export = Some(rx);
+            app.theme_upkeep();
+            assert!(!app.theme_import.exporting());
+            assert_eq!(app.theme_import.error.as_deref(), answer.err());
+            assert_eq!(app.ui.themes, before);
+        }
+    }
+
+    #[test]
+    fn export_filename_is_a_safe_label() {
+        assert_eq!(export_filename("Harbor"), "Harbor.json");
+        assert_eq!(export_filename("A/B"), "A_B.json");
+        assert_eq!(export_filename("CON"), "_CON.json");
+        assert_eq!(export_filename("lpt1.v2"), "_lpt1.v2.json");
     }
 }

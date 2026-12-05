@@ -75,7 +75,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let reason = app
         .theme_import
         .importing() || app.theme_import.exporting();
-    let reason = reason.then_some(model::THEME_IMPORT_BUSY);
+    let reason = reason.then_some("A theme file operation is already in progress.");
     if quiet_action(
         ui,
         &p,
@@ -96,7 +96,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         }
         let busy = (app.theme_import.importing() || app.theme_import.exporting())
             .then_some("A theme file dialog is already open.");
-        if quiet_action(ui, &p, export, &format!("settings.row.theme.{}.export", theme.name),
+        if quiet_action(ui, &p, export, &format!("settings.action.exportTheme.{}", theme.name),
             model::EXPORT_THEME, &format!("Export theme {}", theme.name), busy) {
             if let Err(error) = app.export_theme(&theme.name) {
                 app.theme_import.error = Some(error);
