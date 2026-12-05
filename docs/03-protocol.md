@@ -950,7 +950,15 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
 The optional `ThreadSummary.runningCommands` field carries the live process ids, command
 text, observation time and stop capability for the owning thread. An optional `controller`
 names the same-target thread whose writer permission governs a harness subagent's command.
-The list is refreshed from the harness after a daemon restart. The window derives a parent's
+The latest observation is saved with the thread runtime, independently of its active turn.
+The inventory and its applied ingress position are replaced durably together, so replay cannot
+restore an older observation over a newer one or lose an ending between ingress and runtime.
+After a daemon restart or handover, remembered owners (including idle threads) are queried
+through the provider adapter, along with the harness’s loaded-thread inventory. Until confirmed,
+remembered commands cannot be stopped. A provider unavailable during startup is reconciled
+when its verified store becomes available; replacing an adapter preserves the observations.
+A failed inventory read is not an ending; confirmed
+absences remove the commands and leave a transcript notice for commands that ended across the gap. The window derives a parent's
 cross-target list from the worker links in its indexes.
 
 `yaacd` keeps its own index of every thread on the target and a change counter. The sync token

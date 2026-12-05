@@ -2088,6 +2088,22 @@ test("orphans: a process a previous yaacd started is its own, not another progra
   }
 });
 
+test("orphans: remember the shell owners of an idle process until its exit is verified", async () => {
+  const procs = new FakeProcs();
+  procs.table.set(1234, "9001");
+  const r = orphanRig([{ pid: 1234, start: "9001", native: ORPHAN, turnId: null }], procs);
+  try {
+    const child = "subagent";
+    await r.provider.recoverCommands([{ thread: ORPHAN }, { thread: child, controller: ORPHAN }]);
+    assert.equal(r.events.some(e => e.type === "runningCommands"), false);
+    procs.table.delete(1234);
+    await until(() => r.events.filter(e => e.type === "runningCommands" && e.commands.length === 0).length === 2, "the old process to end");
+    assert.deepEqual(r.events.flatMap(e => e.type === "runningCommands" ? [e.thread] : []).sort(), [ORPHAN, child].sort());
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
 test("orphans: a pid reused by another process (a different start time) is not taken as ours", async () => {
   const procs = new FakeProcs();
   procs.table.set(1234, "5555"); // the pid now belongs to something that started later

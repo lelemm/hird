@@ -512,6 +512,7 @@ export class ClaudeProvider implements HarnessProvider {
   private readonly children: ChildrenFile;
   /** Processes a previous yaacd started that still run (P385), by thread. */
   private readonly orphans = new Map<NativeId, Orphan>();
+  private readonly orphanCommandOwners = new Map<NativeId, Set<NativeId>>();
   private scanSnapshot: { id: string; threads: NativeThreadInfo[] } | null = null;
   private disposed = false;
   private disposing = false;
@@ -2470,6 +2471,10 @@ export class ClaudeProvider implements HarnessProvider {
       if (!this.orphanCurrent(o) || identity.state === "alive") return;
       // It has exited: what it saved is imported; the thread is ours again.
       this.orphans.delete(native);
+      for (const owner of this.orphanCommandOwners.get(native) ?? []) {
+        this.emit({ type: "runningCommands", thread: owner, commands: [] });
+      }
+      this.orphanCommandOwners.delete(native);
       this.children.remove(o.entry.pid);
       if (identity.reason === "absent") this.ownPids.set(o.entry.pid, Date.now()); // its registry entry can linger
       this.agentsCache = null;
@@ -2933,6 +2938,21 @@ export class ClaudeProvider implements HarnessProvider {
     if (this.options.voiceAccessToken) return this.options.voiceAccessToken();
     await this.cli?.authStatus().catch(() => null);
     return claudeAccessToken(this.options.env);
+  }
+
+  async recoverCommands(owners: { thread: NativeId; controller?: NativeId }[]): Promise<void> {
+    // SDK-local tasks belong to the old query, not to a resumable session.
+    // An adopted query may still be alive; retain the last (non-stoppable)
+    // observation until its process has positively exited.
+    for (const { thread, controller = thread } of owners) {
+      if (this.orphans.has(controller)) {
+        const watched = this.orphanCommandOwners.get(controller) ?? new Set();
+        watched.add(thread);
+        this.orphanCommandOwners.set(controller, watched);
+      } else if (!this.live.has(controller)) {
+        this.emit({ type: "runningCommands", thread, commands: [] });
+      }
+    }
   }
 
   async dispose(): Promise<void> {

@@ -120,6 +120,16 @@ harness reports them, verified against Claude Code 2.1.332 and Codex 0.172.0:
   `command`, …), polled every 2 s for loaded threads. The 0.172.0 schema has no
   notification for a terminal's end.
 
+The successor daemon restores the previous inventory from runtime storage and reconciles it
+through the adapter, even for idle threads, before publishing its index. Codex queries
+remembered owners directly as well as loaded threads, without starting a turn or restarting
+its daemon; stable process-run identities allow the successor to distinguish live commands
+from those that disappeared. A command that ended across the gap gets a transcript notice.
+Claude Code’s local SDK query owns its Bash tasks; a clean handover closes that query and
+records the interruption (D160). No attach-to-local-task API is exposed to a new SDK query.
+An orphan query that survived a crash retains the last command observation, without a
+stop handle, until the existing process-identity watch confirms its exit.
+
 ## Pull requests
 
 A thread in a git checkout has the pull requests of its **branch** (D119). They are worked

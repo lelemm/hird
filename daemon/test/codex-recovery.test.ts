@@ -8,7 +8,9 @@ import type { Item } from "../src/protocol/generated/types.js";
 import { codexProviderFactory, type CodexProvider } from "../src/providers/codex/index.js";
 import type { CodexConnection } from "../src/providers/codex/rpc.js";
 import { Persistence } from "../src/util/persist.js";
-import { FakeCodex } from "./fixtures/codex/fake-codex.js";
+import { FakeCodex, rpcError } from "./fixtures/codex/fake-codex.js";
+import { IngressLog } from "../src/providers/ingress-log.js";
+import type { ProviderEvent } from "../src/providers/types.js";
 import type { ProviderIngress } from "../src/providers/ingress.js";
 import { client, opId, readAll, startDaemon, text, tmpHome, until } from "./helpers.js";
 
@@ -836,4 +838,146 @@ test("held Codex observations and lost native history recover the same final jou
   const unpressured = await run();
   assert.deepEqual(unpressured, { item: { id: "generated-item", status: "completed", text: "final item body" }, resolution: ["resolved"], origin: "user", turn: "completed" });
   for (const boundary of boundaries) assert.deepEqual(await run(boundary), unpressured, boundary);
+});
+
+test("idle background commands are recovered from the same app-server across handover", async () => {
+  const home = tmpHome("cx-command-handover-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let c: Awaited<ReturnType<typeof client>> | undefined;
+  const live = { itemId: "live", processId: "101", command: "npm run dev" };
+  const ends = { itemId: "ends", processId: "102", command: "sleep 10" };
+  let inventory = [live, ends];
+  let discover = true;
+  let unavailable = false;
+  try {
+    backend(fake, home, path.join(home, "store"), "idle");
+    fake.handlers.set("thread/loaded/list", () => ({ data: discover ? [native] : [], nextCursor: null }));
+    fake.handlers.set("thread/backgroundTerminals/list", p => {
+      assert.equal(p.threadId, native);
+      return unavailable ? rpcError(-32603, "temporarily unavailable") : { data: inventory, nextCursor: null };
+    });
+    d = await startDaemon(home, options);
+    c = await client(d);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+    fake.push({ method: "turn/completed", params: { threadId: native, turn: { id: turn, status: "completed" } } });
+    const summary = () => d!.core.summaryOf(d!.core.thread(threadId)!);
+    await until(() => summary().runningCommands?.length === 2 && !summary().turnActive);
+    const id = summary().runningCommands!.find(cmd => cmd.command === live.command)!.id;
+    await c.close(); c = undefined;
+    await d.stop("handover now"); d = undefined;
+
+    // The old app-server survives, but loaded discovery cannot be relied on
+    // to report every previously observed owner to its new client.
+    discover = false;
+    inventory = [live];
+    unavailable = true;
+    d = await startDaemon(home, options);
+    assert.equal(summary().runningCommands?.length, 2, "failed reads do not erase observations");
+    unavailable = false;
+    await until(() => summary().runningCommands?.length === 1 && summary().runningCommands![0]!.canStop);
+    assert.equal(summary().runningCommands![0]!.id, id);
+    assert.equal(summary().state, "idle");
+    assert.equal(summary().turnActive, false);
+    c = await client(d);
+    const lookup = await c.request("thread/lookup", { id: threadId });
+    assert.deepEqual(lookup.threads[0].runningCommands, summary().runningCommands);
+    assert.ok(d.core.thread(threadId)!.journal!.entries().some(({ event }) => event.type === "itemCompleted"
+      && event.item.kind === "notice" && event.item.text.includes(ends.command) && event.item.text.includes("no longer running")));
+    // A provider that was unavailable at startup must still reconcile the remembered
+    // idle owner when its matching store becomes ready; loaded discovery is still empty.
+    const store = d.core.thread(threadId)!.record.storeKey!;
+    await c.close(); c = undefined;
+    await d.stop("second handover"); d = undefined;
+    fake.handlers.set("initialize", () => rpcError(-32603, "temporarily unavailable"));
+    d = await startDaemon(home, options);
+    assert.equal(summary().runningCommands?.[0]?.canStop, false);
+    backend(fake, home, path.join(home, "store"), "idle");
+    c = await client(d);
+    await c.request("provider/refresh", { instance: instance.id });
+    await until(() => summary().runningCommands?.[0]?.canStop === true);
+    assert.equal(summary().runningCommands?.[0]?.id, id);
+
+    // A same-store provider replacement must not forget the remembered owner.
+    await c.request("providerInstance/update", { opId: opId(), id: instance.id, name: "new adapter" });
+    await until(() => summary().runningCommands?.[0]?.canStop === true);
+    assert.equal(summary().runningCommands?.[0]?.id, id);
+    await c.close(); c = undefined;
+    await d.stop("third handover"); d = undefined;
+
+    // Crash boundary: an empty inventory was admitted durably but not yet
+    // applied to the runtime. Replay must still journal the ending exactly once.
+    inventory = [];
+    const log = await IngressLog.open<ProviderEvent>(home, () => {});
+    const source = { instance: instance.id, store, generation: "recovery-fixture" };
+    const at = new Date().toISOString();
+    await log.beginCoverage(source, at);
+    await log.append({ source: { ...source, ordinal: 1 }, observedAt: at,
+      fact: { type: "runningCommands", thread: native, commands: [] } });
+    await log.endCoverage(source, false);
+    assert.equal(await log.close(), true);
+    d = await startDaemon(home, options);
+    assert.equal(summary().runningCommands, undefined);
+    const notices = () => d!.core.thread(threadId)!.journal!.entries().filter(({ event }) => event.type === "itemCompleted"
+      && event.item.kind === "notice" && event.item.id === `notice:command-ended:${id}`);
+    assert.equal(notices().length, 1);
+    await d.stop("verify replay is idempotent"); d = undefined;
+    d = await startDaemon(home, options);
+    assert.equal(notices().length, 1);
+    assert.equal(summary().runningCommands, undefined);
+    assert.equal(fake.requests("turn/start").length, 1);
+    assert.equal(fake.requests("thread/backgroundTerminals/terminate").length, 0);
+  } finally {
+    await c?.close();
+    await d?.stop("test cleanup");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an upgrade recovers an idle background owner from the old launch journal", async () => {
+  const home = tmpHome("cx-command-legacy-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let c: Awaited<ReturnType<typeof client>> | undefined;
+  const terminal = { itemId: "legacy-command", processId: "987", command: "sleep 100" };
+  let discover = true;
+  try {
+    backend(fake, home, path.join(home, "store"), "idle");
+    fake.handlers.set("thread/loaded/list", () => ({ data: discover ? [native] : [], nextCursor: null }));
+    fake.handlers.set("thread/backgroundTerminals/list", () => ({ data: [terminal], nextCursor: null }));
+    d = await startDaemon(home, options);
+    c = await client(d);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+    fake.push({ method: "item/started", params: { threadId: native, turnId: turn,
+      item: { id: terminal.itemId, type: "commandExecution", command: terminal.command } } });
+    fake.push({ method: "turn/completed", params: { threadId: native, turn: { id: turn, status: "completed" } } });
+    const rt = d.core.thread(threadId)!;
+    await until(() => !rt.activeTurn && rt.runningCommands.length === 1 && rt.journal!.entries().some(({ event }) =>
+      event.type === "itemCompleted" && event.item.kind === "notice" && event.item.id.startsWith("notice:command:")));
+    const runtime = path.join(rt.dir, "runtime.json");
+    await c.close(); c = undefined;
+    await d.stop("legacy handover"); d = undefined;
+    // Prior versions did not save these fields, only a durable launch notice.
+    const saved = JSON.parse(fs.readFileSync(runtime, "utf8"));
+    delete saved.runningCommands;
+    delete saved.commandInventoryPosition;
+    delete saved.commandController;
+    fs.writeFileSync(runtime, JSON.stringify(saved));
+    discover = false;
+    d = await startDaemon(home, options);
+    c = await client(d);
+    const lookup = await c.request("thread/lookup", { id: threadId });
+    assert.equal(lookup.threads[0].state, "idle");
+    assert.equal(lookup.threads[0].runningCommands[0].command, terminal.command);
+    assert.equal(lookup.threads[0].runningCommands[0].canStop, true);
+    assert.equal(fake.requests("turn/start").length, 1);
+  } finally {
+    await c?.close();
+    await d?.stop("test cleanup");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
