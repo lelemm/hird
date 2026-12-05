@@ -133,10 +133,10 @@ Each checkbox is a Windows interaction or observable state for the Android scree
 
 ## Commander, keyboard and accessibility
 
-- [x] **K01** Commander recent/grouped catalog, search names/descriptions/aliases, disabled reasons, key caps, second-step pickers, Back, dismiss or launch existing dialog. [07-ui.md § keyboard](../07-ui.md#keyboard) · Mockup frame A22a, A22b, A22c — Android: Commander with query and pick (A22a)
-- [x] **K02** Settings Keyboard record chord, conflict Replace/Cancel, clear/reset individual, reset all, fixed context-only keys, Works in terminal per command. [07-ui.md § keyboard](../07-ui.md#keyboard) · Mockup frame A27e — Android: Keyboard page with chord recording on a hardware keyboard (A28-keyboard)
+- [x] **K01** Commander recent/grouped catalog, search names/descriptions/aliases, disabled reasons, key caps, second-step pickers, Back, dismiss or launch existing dialog. [07-ui.md § keyboard](../07-ui.md#keyboard) · Mockup frame A22a, A22b, A22c — Android: open Commander with Ctrl+Space on a hardware keyboard, then use the query and steps (P599)
+- [x] **K02** Settings Keyboard record chord, conflict Replace/Cancel, clear/reset individual, reset all, fixed context-only keys, Works in terminal per command. [07-ui.md § keyboard](../07-ui.md#keyboard) · Mockup frame A27e — Android: Keyboard page with chord recording for editable bindings (A28-keyboard). Ctrl+Space is fixed for Commander (P599).
 - [x] **K03** **Desktop** Physical shortcuts and focus traversal; preserve editing shortcuts and IME. Announce new requests without stealing focus, approval keys only act on focused card. [07-ui.md § keyboard](../07-ui.md#keyboard) · Mockup frame A09a, A11e, A27e — Android: not needed on Android: physical shortcuts and focus traversal; every command is in the Commander, notifications announce requests
-- [x] **K04** Command navigation restores composer focus where writable. Focused terminal captures unassigned shortcuts. Expose semantic names/states and both theme contrasts. [07-ui.md § keyboard](../07-ui.md#keyboard) · Mockup frame A22c, A24a — Android: verified: icon buttons carry content descriptions (found by the accessibility tree: Commander, Open beside the chat, …)
+- [x] **K04** Command navigation restores composer focus where writable. Focused terminal captures unassigned shortcuts. Expose semantic names/states and both theme contrasts. [07-ui.md § keyboard](../07-ui.md#keyboard) · Mockup frame A22c, A24a — Android: icon buttons carry content descriptions such as Back to the list, Open beside the chat and Thread menu
 
 ## Side pane and preview
 
