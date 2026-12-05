@@ -48,7 +48,12 @@ import kotlinx.serialization.json.JsonObject
  * itself and streams it with `composer.voiceAudio`. The words land in the field through the
  * controller's `insert`, at the caret; nothing is ever sent by itself.
  */
-class VoiceUi(private val key: String, private val send: (String, Any?) -> Unit, private val language: () -> String? = { null }) {
+class VoiceUi(private val key: String, send: (String, Any?) -> Unit, private val language: () -> String? = { null }) {
+    @Volatile private var send = send
+
+    internal fun updateSender(send: (String, Any?) -> Unit) {
+        this.send = send
+    }
     var recorder: VoiceRecorder? = null
     var level by mutableFloatStateOf(0f)
     /** A failure on this phone (permission, microphone) in words; the controller has its own. */

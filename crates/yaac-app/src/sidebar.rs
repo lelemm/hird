@@ -1002,6 +1002,8 @@ fn footer(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, rect: Rect, actions: &
 
 /// The footer's right control, ending at `room`'s right edge (its content at width − 20); it
 /// shrinks to the hub mark and the tightest bar when the whole does not fit.
+pub(crate) const SAVED_VIEW_STATUS: &str = "Showing saved threads while updating";
+
 fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
@@ -1017,7 +1019,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
     let painted = ux_side::usage_cluster(ui, &p, rect, st, &usage, hub, &plan);
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", painted);
     let resp = if app.startup_stale() {
-        resp.on_disabled_hover_text("Showing saved threads while updating")
+        resp.on_disabled_hover_text(SAVED_VIEW_STATUS)
     } else {
         resp.on_hover_text(STATUS_LABEL)
     };

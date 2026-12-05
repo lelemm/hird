@@ -173,6 +173,9 @@ class ViewStore {
     private val views = HashMap<String, androidx.compose.runtime.MutableState<JsonElement?>>()
     private val main = Handler(Looper.getMainLooper())
     private val merger = FrameMerger()
+    // The audio thread sends commands too. Publish the immutable origin with the shell.
+    @Volatile internal var startupFrame = StartupFrame.from(null)
+        private set
     private data class LocalEdit(val key: String?, val textKey: String?, val revision: Long, val text: String) {
         fun matches(view: JsonElement?) = key == view["key"].text && textKey == view["textKey"].text
             && revision == view["textRevision"].long
@@ -222,6 +225,7 @@ class ViewStore {
             for ((name, value) in update.views) {
                 if (name == "composer" && localEdit?.matches(value) == false) localEdit = null
                 slot(name).value = value
+                if (name == "shell") startupFrame = StartupFrame.from(value)
             }
             update.stopped?.let { stopped = it; status = null }
             update.effects.forEach(effects)
@@ -287,7 +291,7 @@ class Controller(private val transport: FrameTransport, val store: ViewStore) {
 
     internal fun sendBrowser(command: String, payload: org.json.JSONObject) {
         if (!stopped) {
-            val frame = StartupFrame.from(store.view("shell"))
+            val frame = store.startupFrame
             val body = FrameJson.parseToJsonElement(payload.toString())
             transport.send(controllerCommand(command, body, frame.readOnly, frame.revision))
         }
@@ -296,7 +300,7 @@ class Controller(private val transport: FrameTransport, val store: ViewStore) {
     internal fun send(command: String, payload: Any? = null, origin: StartupFrame? = null) {
         if (android.util.Log.isLoggable("yaac-cmd", android.util.Log.DEBUG)) android.util.Log.d("yaac-cmd", command)
         val body = toJson(payload)
-        val current = StartupFrame.from(store.view("shell"))
+        val current = store.startupFrame
         val frame = origin ?: current
         val stale = frame.readOnly || current.readOnly
         if (command == "composer.edit" && !stale) store.rememberComposerEdit(body)

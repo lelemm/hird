@@ -267,6 +267,22 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     crate::sidebar::header_menu(app, s, h, &resp, true, actions);
 }
 
+fn status_mark(stale: bool, hub: yaac_core::sidebar::HubFooter) -> (char, &'static str) {
+    if stale {
+        (icon::REFRESH, crate::sidebar::SAVED_VIEW_STATUS)
+    } else {
+        (if hub.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, hub.rail_help())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_saved_strip_has_its_own_status_mark_and_description() {
+    let offline = yaac_core::sidebar::HubFooter { reachable: false, up: 0, down: 1 };
+    assert_eq!(status_mark(true, offline), (icon::REFRESH, crate::sidebar::SAVED_VIEW_STATUS));
+    assert_eq!(status_mark(false, offline).0, icon::DISCONNECTED);
+}
+
 /// The foot's Usage and hub button: one bar per provider (its glyph over it), then the hub
 /// mark, ending at `bottom`; it opens the footer's popover. Returns its top.
 fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel, usage: &[ux_side::Usage<'_>], cx: f32, bottom: f32, body: Option<Rect>, actions: &mut Vec<Action>) -> f32 {
@@ -276,7 +292,9 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel
     let half = yaac_core::design::usage::RAIL_WIDTH / 2.0;
     let rect = Rect::from_min_max(pos2(cx - half, bottom - h), pos2(cx + half, bottom));
     let resp = ui.interact(rect, egui::Id::unique("strip-status"), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, yaac_core::sidebar::STATUS_LABEL));
+    let stale = app.startup_stale();
+    let label = if stale { crate::sidebar::SAVED_VIEW_STATUS } else { yaac_core::sidebar::STATUS_LABEL };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !stale, label));
     let popup_id = egui::Popup::default_response_id(&resp);
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let st = ux_side::or(ux_side::state(&resp, "sidebar.footer.status"), Interaction { open, ..Interaction::default() });
@@ -293,12 +311,13 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel
         y += USAGE_H;
     }
     let f = yaac_core::sidebar::hub_footer(&app.client.state);
-    ux::glyph(painter, pos2(cx, y + CELL / 2.0), row::ICON, if f.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, if f.reachable { p.text2 } else { p.failed });
+    let (mark, help) = status_mark(stale, f);
+    ux::glyph(painter, pos2(cx, y + CELL / 2.0), row::ICON, mark, if stale || f.reachable { p.text2 } else { p.failed });
     if st.focused {
         ux::focus_ring(painter, rect, p.focus);
     }
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", ux::Painted { visual: rect, hit: rect, text: None });
-    let resp = resp.on_hover_text(f.rail_help());
+    let resp = if stale { resp.on_disabled_hover_text(help) } else { resp.on_hover_text(help) };
     let demo = crate::sidebar::show_status_popover(ui, app, panel, &resp, body, actions);
     if demo {
         crate::sidebar::open_demo(ui.ctx(), app);

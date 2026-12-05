@@ -23,6 +23,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -343,6 +344,7 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
     val voice = composer["voice"].obj()
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val voiceUi = remember(key) { VoiceUi(key, send) { dev.yaac.android.core.VoiceLanguage.current(appContext) } }
+    SideEffect { voiceUi.updateSender(send) }
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         // + attaches; touch and hold offers Paste, which goes through the controller (a large
         // paste then offers Attach as file, as on desktop).

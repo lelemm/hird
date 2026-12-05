@@ -4,6 +4,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VoiceTapTest {
+    @Test fun theSameComposerUsesTheNewDispatcherAfterStartupHandoff() {
+        val cached = mutableListOf<String>()
+        val fresh = mutableListOf<Pair<String, Any?>>()
+        val voice = VoiceUi("thread:desk/chat", { command, _ -> cached.add(command) })
+        voice.updateSender { command, payload -> fresh.add(command to payload) }
+        voice.stop()
+
+        assertEquals(emptyList<String>(), cached)
+        assertEquals(listOf("composer.voiceStop" to mapOf("key" to "thread:desk/chat")), fresh)
+    }
+
     @Test fun a_tap_starts_when_idle_or_after_an_error() {
         assertEquals(VoiceTap.Start, voiceTap("idle", recording = false))
         assertEquals(VoiceTap.Start, voiceTap("error", recording = false))
