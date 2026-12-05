@@ -584,6 +584,11 @@ A request item is always in exactly one of these states:
 | `expired` | No longer answerable: the turn ended, was interrupted, or the agent's process stopped. The question text remains in the transcript. |
 | `unknown` | `yaacd` cannot tell whether the answer reached the harness (a crash between sending and confirmation). Shown as such; never re-sent automatically. |
 
+A verified ordinary native turn ending expires its still-pending requests, including
+questions and forms. Recovered questions and forms, saved mesh answers, and the
+existing deletion protections retain their recovery rules. An explicit Stop to
+dismiss settles as `dismissed` after the durable turn ending, not as `expired`.
+
 ### Tool approvals in a never-ask mode (P342)
 
 A harness can still ask for a tool approval while the thread is in its never-ask mode — Claude

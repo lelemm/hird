@@ -504,9 +504,9 @@ export class ThreadRuntime {
       this.requestLedgerRevision = Math.max(this.requestLedgerRevision, record.ledgerRevision ?? 0);
       // Keep live objects used by the original request's waiter.
       if (record.requestId === pendingId || this.requests.has(record.requestId)) continue;
-      if (recovering && record.state === "pending" && record.requestKind === "question") {
-        if (record.meshQuestion) record.recoveredPending = true;
-        else record.recoveredQuestion ??= {};
+      if (recovering && record.state === "pending") {
+        if (record.requestKind === "form" || record.meshQuestion) record.recoveredPending = true;
+        else if (record.requestKind === "question") record.recoveredQuestion ??= {};
       }
       this.requests.set(record.requestId, record);
     }

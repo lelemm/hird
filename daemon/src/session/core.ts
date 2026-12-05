@@ -7457,9 +7457,10 @@ export class Core {
       }
       // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
       if (r.requestKind === "meshPermission") continue;
-      if (r.state === "pending" && this.isQuestion(r)) {
+      if (r.state === "pending" && r.dismissStop) continue; // settle the explicit dismissal after the durable turn ending
+      if (r.state === "pending" && (r.recoveredQuestion || (this.isQuestion(r) && r.recoveredPending))) {
+        // Recovered requests remain visible until the user can settle them.
         if (r.recoveredQuestion) r.recoveredQuestion.detached = true;
-        // A provider can separately withdraw a request. A turn ending is not a user dismissal.
       }
       else if (r.state === "pending" && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
         await this.setRequestState(rt, r, "expired", null);

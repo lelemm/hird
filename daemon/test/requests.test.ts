@@ -10,7 +10,7 @@ import { execFile } from "node:child_process";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { client, fakeOf, FAKE, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, text } from "./helpers.js";
+import { client, fakeOf, FAKE, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, TestClient, text } from "./helpers.js";
 import type { Item, RequestResponse, ThreadLookupResult, ThreadReadResult, ThreadSubscribeResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { incomingBytes, Persistence } from "../src/util/persist.js";
 
@@ -88,7 +88,13 @@ for (const testCase of [
     const home = tmpHome();
     let daemon = await startDaemon(home);
     let sender = await client(daemon);
-    let fresh = await client(daemon, "c_trim_reader");
+    const featureReader = async () => {
+      const reader = await TestClient.connect(daemon.socketPath);
+      const hello = await reader.initialize("c_trim_reader", "test-host", false, ["requestDismiss"]);
+      assert.ok(hello.features.includes("requestDismiss"));
+      return reader;
+    };
+    let fresh = await featureReader();
     const readFile = fs.readFileSync;
     t.after(async () => {
       fs.readFileSync = readFile;
@@ -106,6 +112,10 @@ for (const testCase of [
     const opening = journal.entries().find(({ event }) => event.type === "itemStarted" && event.item.id === request.itemId);
     assert.ok(opening?.event.type === "itemStarted");
     const original = opening.event.item;
+    assert.equal(original.kind, "request");
+    const { dismissible, dismissStopsTurn, ...legacyOriginal } = original;
+    assert.equal(dismissible, false);
+    assert.equal(dismissStopsTurn, undefined);
     assert.equal(rt.activeTurn, turnId);
     assert.equal(rt.projection, null);
     if (legacyLedger) {
@@ -125,6 +135,8 @@ for (const testCase of [
     assert.ok(!journal.entries().some(({ seq }) => seq === opening.seq));
     assert.equal(rt.activeTurn, turnId);
     const checkCard = async () => {
+      const legacy = (await readAll(sender, threadId)).flatMap(page => page.items);
+      assert.deepEqual(legacy.filter(item => item.id === request.itemId), [legacyOriginal]);
       const all = (await readAll(fresh, threadId)).flatMap(page => page.items);
       assert.deepEqual(all.filter(item => item.id === request.itemId), [original]);
       const latest = await fresh.request<ThreadReadResult>("thread/read", { threadId, maxItems: 1 });
@@ -160,7 +172,7 @@ for (const testCase of [
     }
     daemon = await startDaemon(home, { env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
     sender = await client(daemon);
-    fresh = await client(daemon, "c_trim_reader");
+    fresh = await featureReader();
     assert.equal(daemon.core.thread(threadId)?.requestLedgerUnknown, blockLedger);
     if (legacyLedger || (fault !== "none" && blockLedger)) {
       const history = (await readAll(fresh, threadId)).flatMap(page => page.items);
@@ -586,10 +598,16 @@ test("resolved by another YAAC client (on a turn no client drives)", async () =>
   await daemon.stop("test");
 });
 
-test("expired: the harness dropped it, or the turn was interrupted", async () => {
+test("expired: the harness dropped it, or the turn was interrupted", async (t) => {
   const home = tmpHome();
   const daemon = await startDaemon(home);
-  const c = await client(daemon);
+  const c = await TestClient.connect(daemon.socketPath);
+  await c.initialize("c_test", "test-host", false, ["requestDismiss"]);
+  t.after(async () => {
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
   const t1 = await startThread(c, "/fake expire 100\n/fake approve make deploy");
   await c.request("thread/subscribe", { threadId: t1.threadId, epoch: 1, afterSeq: 0 });
   await c.waitEvent((e) => e.threadId === t1.threadId && (e.event as any).state === "expired", "expiry by the harness");
@@ -597,16 +615,28 @@ test("expired: the harness dropped it, or the turn was interrupted", async () =>
   const t2 = await startThread(c, "/fake ask Continue? | yes | no");
   await c.request("thread/subscribe", { threadId: t2.threadId, epoch: 1, afterSeq: 0 });
   await c.waitEvent((e) => e.threadId === t2.threadId && e.event.type === "itemStarted" && (e.event as any).item.kind === "request", "question");
+  const rt = daemon.core.thread(t2.threadId)!;
+  fakeOf(daemon).events.emit({ type: "requestRaised", thread: rt.record.native, turnId: t2.turnId,
+    requestId: "interrupted-form", request: { requestKind: "form", message: "A form", schema: {} } });
+  await until(() => rt.requests.has("interrupted-form"));
   await c.request("turn/interrupt", { threadId: t2.threadId, turnId: t2.turnId });
   const done = await waitTurnDone(c, t2.threadId, t2.turnId);
   assert.equal((done.event as any).status, "interrupted");
   const items = (await readAll(c, t2.threadId)).flatMap((p) => p.items);
-  const q = requests(items)[0];
+  const q = requests(items).find(item => item.requestKind === "question");
+  const form = requests(items).find(item => item.requestId === "interrupted-form");
+  assert.equal(form?.state, "expired");
+  assert.equal(form.dismissible, undefined);
   assert.equal(q.state, "expired");
+  assert.equal(q.dismissible, undefined, "an expired question has no dismissal action");
   assert.equal(q.questions[0].text, "Continue?", "the question text remains in the transcript");
   assert.equal(daemon.busy().pendingRequests, 0);
-  await c.close();
-  await daemon.stop("test");
+  await until(async () => {
+    const { changed } = await c.request<ThreadSyncResult>("thread/sync", {});
+    const row = changed?.find(row => row.id === t2.threadId);
+    return row && row.state !== "needsAttention";
+  }, "the interrupted thread to leave Needs you");
+  await assert.rejects(c.request("request/dismiss", { opId: opId(), threadId: t2.threadId, requestId: q.requestId }), { code: "request_not_pending" });
 });
 
 test("unknown: yaacd stopped between handing over an answer and its confirmation", async () => {
