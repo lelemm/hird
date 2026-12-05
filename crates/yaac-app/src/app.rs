@@ -7370,6 +7370,9 @@ pub(crate) mod tests {
         activate(&mut app, "dismiss");
         activate(&mut app, "dismissConfirm");
         assert_eq!(dismissals(&app), 1);
+        // Headless window_frame paints only; production logic pumps the attached journal before paint.
+        app.pump_demo();
+        window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
         assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.card.r-dismiss"));
     }
 
