@@ -1274,6 +1274,7 @@ pub(crate) struct YaacApp {
     /// The in-app updater (D136): the title row's update item and Components' release row.
     pub updater: crate::updater::Updater,
     pub troubleshoot: crate::troubleshoot::Troubleshoot,
+    pub project_icons: crate::project_icons::ProjectIcons,
     pub catalog_settings: crate::catalog_settings::Settings,
     #[cfg(feature = "desktop")]
     pub(crate) desktop_call: crate::desktop_call::DesktopCall,
@@ -1675,6 +1676,7 @@ impl YaacApp {
             browser_agent: Default::default(),
             updater: launch.updater,
             troubleshoot: Default::default(),
+            project_icons: Default::default(),
             catalog_settings: Default::default(),
             voice: Default::default(),
             voice_call: Default::default(),
@@ -2573,6 +2575,7 @@ impl YaacApp {
                 Action::ClearCache => {
                     self.clear_startup();
                     self.client.clear_cache();
+                    self.project_icons.clear_cache();
                 }
                 Action::SelectHub(index) => {
                     #[cfg(feature = "hub")]
@@ -3698,6 +3701,8 @@ impl eframe::App for YaacApp {
         }
         self.client.enable_opening_history();
         self.upkeep(ctx);
+        crate::project_icons::queue_menu_icons(ctx,self);
+        if self.project_icons.tick(&mut self.client) { ctx.request_repaint(); }
         if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.client.set_visible_requests(Vec::new());
         }
@@ -7644,7 +7649,7 @@ pub(crate) mod tests {
         let draft = app.client.state.new_threads[0].id;
         let project = Project {
             id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
-            target: key.target.clone(), folder: target_folder.into(), discovery: None,
+            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None,
             repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
         };
         app.client.state.projects.push(project.clone());

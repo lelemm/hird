@@ -18,7 +18,7 @@ import type { Socket } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
-import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_NAMES } from "./tools.js";
+import { SERVER_INSTRUCTIONS, SERVER_NAME, meshTools, TOOL_NAMES } from "./tools.js";
 
 import { BRIDGE_DISCONNECTED, BRIDGE_MAGIC, readable } from "./link.js";
 
@@ -27,11 +27,11 @@ export { BRIDGE_MAGIC, readable };
 export type ToolCaller = (call: MeshToolCall) => Promise<MeshToolResult>;
 
 /** A fresh `yaac` MCP server whose tool calls go to `call`. */
-export function createMeshServer(call: ToolCaller, version = "1"): McpServer {
+export function createMeshServer(call: ToolCaller, version = "1", iconAvailable = () => false): McpServer {
   const mcp = new McpServer({ name: SERVER_NAME, version }, { instructions: SERVER_INSTRUCTIONS });
   const server = mcp.server;
   server.registerCapabilities({ tools: {} });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: meshTools(iconAvailable()).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) }));
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const name = req.params.name;
     if (!TOOL_NAMES.has(name)) return { content: [{ type: "text" as const, text: `There is no yaac tool named ${name}.` }], isError: true };

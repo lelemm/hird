@@ -64,7 +64,8 @@ import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type Root
 import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
-import { identityBlock, type IdentityParent, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
+import { ProjectIconExports } from "./project-icons.js";
+import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
 const HUB_READ_TIMEOUT_MS = 20_000;
@@ -216,6 +217,7 @@ function looksLikeId(q: string): boolean {
 export class Mesh implements CoreMeshHooks {
   readonly store: TransactionalMeshStore;
   private hub: ClientSession | null = null;
+  private readonly projectIconExports = new ProjectIconExports();
   private readonly catalog = new Catalog(async (id, timeoutMs = 10_000) => {
     const hub = this.hub;
     if (!hub || hub.isClosed) throw new RpcError("not_initialized", "The hub is not reachable.");
@@ -591,7 +593,7 @@ export class Mesh implements CoreMeshHooks {
         draft.setRow("tickets", t, { ...rec, native });
       }),
       call,
-      inProcessServer: () => createMeshServer(call),
+      inProcessServer: () => createMeshServer(call, "1", () => this.iconReadAvailable()),
       stdio: () => {
         const cmd = this.bridgeCommand();
         return {
@@ -628,10 +630,16 @@ export class Mesh implements CoreMeshHooks {
     return this.track(work.catch((error) => ({ text: (error as Error).message, isError: true })));
   }
 
+  private iconReadAvailable(): boolean {
+    return !!this.hub && !this.hub.isClosed && this.hub.view.features.allows("projectIconRead");
+  }
+
   private async runTicketedCall(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
     try {
       const rec = this.store.state.tickets[ticket];
       if (!rec) throw new ToolError("This yaac tool attachment is not recognised by yaacd.");
+      // The MCP startup inventory may be requested before the ticket has a native thread id.
+      if (call.tool === PROJECT_ICON_FEATURE_QUERY) return { text: this.iconReadAvailable() ? "yes" : "no", isError: false };
       // A ticket is bound before the first turn; a call can only come from inside a turn. Allow
       // a moment for the thread's record to appear (the first turn may call at once).
       let rt: ThreadRuntime | undefined;
@@ -690,6 +698,11 @@ export class Mesh implements CoreMeshHooks {
           // The in-process consumer gets the result before we acknowledge it.
           setImmediate(result.handoff.acknowledge);
           return reply;
+        }
+        case "read_project_icon": {
+          const result = await this.projectIconExports.read(this.addressOf(rt.id), this.hub,
+            () => this.core.uploads.threadDir(rt.uploadsKey), a);
+          return { text: JSON.stringify(result), isError: result.state === "error" };
         }
         case "list_skills": {
           const skills = await this.catalog.list();

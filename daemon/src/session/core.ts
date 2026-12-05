@@ -110,6 +110,7 @@ import { ThreadIndex, type Holder, type IndexCheckpoint } from "./thread-index.j
 import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision, type OutputTrack, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
+import { iconRepoIdentity } from "./project-icon-identity.js";
 import { expandHomeAlias, normaliseRemote } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
@@ -1544,10 +1545,15 @@ export class Core {
   private async refreshProjectRepos(): Promise<void> {
     let changed = false;
     for (const p of this.projects.list()) {
-      if (!fs.existsSync(p.folder)) continue;
+      if (!fs.existsSync(p.folder)) {
+        if (await this.projects.setIconIdentity(p.id, { state: "unavailable" }, p.folder)) changed = true;
+        continue;
+      }
+      this.repoLookups.delete(p.folder);
       const repo = await this.repoOf(p.folder);
       if (this.admissionStopped) return;
-      if (await this.projects.setRepo(p.id, repo)) changed = true;
+      if (await this.projects.setRepo(p.id, repo, p.folder)) changed = true;
+      if (await this.projects.setIconIdentity(p.id, await iconRepoIdentity(this.git, p.folder), p.folder)) changed = true;
     }
     if (changed && !this.admissionStopped) this.projectsChanged();
   }
@@ -1559,6 +1565,7 @@ export class Core {
   }
 
   listProjects(): { projects: Project[] } {
+    void this.refreshProjectRepos().catch(error => this.opts.log(`could not refresh project repositories: ${error}`));
     return { projects: this.projects.list() };
   }
 
@@ -1581,8 +1588,25 @@ export class Core {
         const origin = await this.git(folder, ["config", "--get", "remote.origin.url"]);
         if (origin.ok && origin.out.trim()) key = normaliseRemote(origin.out.trim());
       }
-      const project = await this.projects.create(folder, p.name.trim(), repo, key);
+      const project = await this.projects.create(folder, p.name.trim(), repo, key, await iconRepoIdentity(this.git, folder));
       this.projectsChanged();
+      return { project };
+    });
+  }
+
+  async projectChangeFolder(p: { opId: string; projectId: string; folder: string }): Promise<{ project: Project }> {
+    return this.ops.run("project/changeFolder", p.opId, async () => {
+      const requested = typeof p.folder === "string" ? expandHomeAlias(p.folder) : "";
+      if (!path.isAbsolute(requested)) throw notActed("invalid_params", "folder must be an absolute path on this target");
+      const folder = path.resolve(requested);
+      if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw notActed("invalid_params", "folder must exist on this target");
+      this.projects.require(p.projectId);
+      this.repoLookups.delete(folder);
+      const repo = await this.repoOf(folder, true);
+      const origin = repo ? await this.git(folder, ["config", "--get", "remote.origin.url"]) : null;
+      const project = await this.projects.changeFolder(p.projectId, folder, repo, origin?.ok ? normaliseRemote(origin.out.trim()) : null, await iconRepoIdentity(this.git, folder));
+      this.projectsChanged();
+      this.refreshDiscovery();
       return { project };
     });
   }

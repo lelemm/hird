@@ -33,6 +33,7 @@ import { RpcError } from "../../protocol/rpc.js";
 import { hookGroupId } from "../hook-notices.js";
 import { utf8Head } from "../../session/items.js";
 import { Emitter } from "../../util/emitter.js";
+import { PROJECT_ICON_SOURCE, imageGenerationBackend, generateProjectIcon, reapProjectIconOutput } from "./project-icon.js";
 import { EXPLANATION_SOURCE, disabledMcpServers, explainCommand } from "./explanation.js";
 import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation } from "./voice.js";
 import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCallEvents, VoiceCallOptions } from "../../voice/types.js";
@@ -967,6 +968,8 @@ export class CodexProvider implements HarnessProvider {
     this.realtime = await conn.request("thread/realtime/listVoices", {}, 4_000).then(() => true, () => false);
     const { models, complete } = await this.listModels(conn);
     if (complete || models.length > 0) this.models = complete ? models : this.models.length > 0 ? this.models : models;
+    if (home) await reapProjectIconOutput(home, this.ctx.stateDir);
+    const imageBackend = status === "ready" && home ? await imageGenerationBackend(conn) : undefined;
     const caps: Capability[] = [
       "troubleshoot",
       "threadList",
@@ -1012,6 +1015,7 @@ export class CodexProvider implements HarnessProvider {
     // `thread/shellCommand` (P344, codex-cli 0.170.0 and 0.172.0).
     if (this.offersShellCommand()) caps.push("userShellCommand");
     if (models.some((m) => m.capabilities?.some((c) => c.capability === "imageInput" && c.support !== "unsupported"))) caps.push("imageInput");
+    if (imageBackend) caps.push("imageGeneration");
     if (this.meshAttached) caps.push("meshTools");
     // Transcription serves every composer on every target, not only Codex threads (P392).
     if (this.voiceUsable()) caps.push("transcription");
@@ -1029,6 +1033,7 @@ export class CodexProvider implements HarnessProvider {
       status,
       statusMessage,
       capabilities: caps,
+      ...(imageBackend ? { imageGenerationBackend: imageBackend } : {}),
       models,
       modelsComplete: complete,
       modes: CODEX_MODES.map(modeInfo),
@@ -1272,8 +1277,17 @@ export class CodexProvider implements HarnessProvider {
 
   // ── Turns ────────────────────────────────────────────────────────────────────────────────
 
+  async generateProjectIcon(model: string, backendId: string | undefined, description: string, signal: AbortSignal): Promise<Buffer> {
+    const conn = await this.ensure();
+    const backend = await imageGenerationBackend(conn);
+    if (!backend || backend !== backendId || !this.init?.codexHome)
+      throw new RpcError("image_generation_tool_unavailable", "The selected native image generation backend is unavailable.");
+    return generateProjectIcon(conn, this.init.codexHome, this.ctx.stateDir, model, backend, description,
+      id => this.rememberExplanationThread(id), signal);
+  }
+
   private isExplanationThread(thread: Thread): boolean {
-    return thread.threadSource === EXPLANATION_SOURCE || thread.threadSource === VOICE_SOURCE || this.explanationThreads.has(thread.id) ||
+    return thread.threadSource === PROJECT_ICON_SOURCE || thread.threadSource === EXPLANATION_SOURCE || thread.threadSource === VOICE_SOURCE || this.explanationThreads.has(thread.id) ||
       (thread.ephemeral === true && (thread.cwd === this.ctx.stateDir || thread.cwd === this.troubleshootCwd));
   }
 

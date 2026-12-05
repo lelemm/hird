@@ -264,7 +264,7 @@ How the owner's four examples map onto them:
 **Confirmed (owner, 2026-12-03), P488.** `read_project_icon` is read-only and can read
 any project the hub knows. It defaults to the caller's registered project, accepts an
 exact name or id for another project, and copies the files to the caller's target. The default delivery is the original with a
-set of PNG sizes. In the first phase the consuming project packages ICO, ICNS and its
+set of PNG sizes. The consuming project packages ICO, ICNS and its
 platform-specific resources from that artwork (P491).
 
 **Proposed (P488).** The optional `project` selector is a stable `{ target, id }` or a

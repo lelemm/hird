@@ -59,6 +59,7 @@ impl Sender {
             {
                 &self.terminal
             }
+            Message::Request { method,.. } if matches!(method.as_str(),yaac_protocol::attach::names::PROJECT_ICON_FILE_CHUNK | yaac_protocol::attach::names::PROJECT_ICON_READ) => &self.bulk,
             Message::Request { method, params, .. }
                 if method == yaac_protocol::attach::names::REQUEST
                     && params["method"]

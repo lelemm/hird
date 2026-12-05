@@ -346,6 +346,8 @@ fn project(id: &str, name: &str, folder: &str, discovery: Option<ProjectDiscover
         cross_target_key: None,
         created_at: time::timestamp(STORY_NOW - 86_400),
         discovery,
+        icon_repo_identity: None,
+        folder_missing: None,
     }
 }
 

@@ -11,6 +11,9 @@ open_enum! {
     pub enum Capability fallback Unknown {
         /// Target accepts integrator channels and exposes a dialog inbox.
         Channels = "channels",
+        ImageGeneration = "imageGeneration",
+        ProjectIconGenerate = "projectIconGenerate",
+        ProjectIconRead = "projectIconRead",
         /// This target supports loopback web previews.
         PortForward = "portForward",
         /// This target's `yaacd` supports the `hubHost/*` hub transfer methods.
@@ -60,6 +63,7 @@ open_enum! {
         ThreadArchive = "threadArchive",
         /// The hub and daemon can review and reserve a verified thread family together.
         MessageSource = "messageSource",
+        ProjectChangeFolder = "projectChangeFolder",
         ThreadWake = "threadWake",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.

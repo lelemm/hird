@@ -21,7 +21,7 @@ export const GIT_TIMEOUT_MS = 10_000;
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 export interface GitRunner {
-  (cwd: string, args: string[]): Promise<{ ok: boolean; out: string; missing?: boolean }>;
+  (cwd: string, args: string[]): Promise<{ ok: boolean; out: string; missing?: boolean; failure?: string; stderr?: string }>;
 }
 
 /** Runs git with no prompts, no optional locks (never takes the index lock), plain paths. */
@@ -29,7 +29,7 @@ export function gitRunner(env: NodeJS.ProcessEnv, timeoutMs = GIT_TIMEOUT_MS): G
   const childEnv: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
   const once = async (cwd: string, args: string[]) => {
     const r = await run("git", ["-C", cwd, "-c", "core.quotepath=off", ...args], { env: childEnv, timeoutMs });
-    return { ok: r.code === 0, out: r.stdout, missing: r.failure === "ENOENT" };
+    return { ok: r.code === 0, out: r.stdout, missing: r.failure === "ENOENT", failure: r.failure, stderr: r.stderr };
   };
   return once;
 }

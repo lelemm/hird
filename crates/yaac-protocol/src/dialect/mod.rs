@@ -330,11 +330,14 @@ pub struct FeatureSet {
     missing_thread_family_delete: bool,
     missing_message_source: bool,
     missing_thread_wake: bool,
+    missing_project_change_folder: bool,
+    missing_project_icon_generate: bool,
+    missing_project_icon_read: bool,
 }
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_icon_generate: false, missing_project_icon_read: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -353,6 +356,9 @@ impl FeatureSet {
         self.missing_channels = !features.contains(&Capability::Channels);
         self.missing_thread_family_retention = !features.contains(&Capability::ThreadFamilyRetention);
         self.missing_thread_wake = !features.contains(&Capability::ThreadWake);
+        self.missing_project_change_folder = !features.contains(&Capability::ProjectChangeFolder);
+        self.missing_project_icon_generate = !features.contains(&Capability::ProjectIconGenerate);
+        self.missing_project_icon_read = !features.contains(&Capability::ProjectIconRead);
         self.missing_message_source = !features.contains(&Capability::MessageSource);
         self.missing_thread_family_delete = !features.contains(&Capability::ThreadFamilyDelete);
         self
@@ -364,6 +370,7 @@ impl FeatureSet {
             self.missing_port_forward = true;
         }
         if method.starts_with("terminal/") { self.missing_terminal = true; }
+        if method == crate::methods::names::PROJECT_ICON_GENERATE { self.missing_project_icon_generate = true; }
         if method.starts_with("voice/") { self.missing_transcription = true; }
         if method.starts_with("hubHost/") { self.missing_hub_host = true; }
         if method.starts_with("inbox/") { self.missing_channels = true; }
@@ -400,6 +407,9 @@ impl FeatureSet {
             || self.missing_channels && *capability == Capability::Channels
             || self.missing_thread_family_retention && *capability == Capability::ThreadFamilyRetention
             || self.missing_thread_wake && *capability == Capability::ThreadWake
+            || self.missing_project_change_folder && *capability == Capability::ProjectChangeFolder
+            || self.missing_project_icon_generate && matches!(capability, Capability::ProjectIconGenerate | Capability::ImageGeneration)
+            || self.missing_project_icon_read && *capability == Capability::ProjectIconRead
             || self.missing_message_source && *capability == Capability::MessageSource
             || self.missing_thread_family_delete && *capability == Capability::ThreadFamilyDelete
             || (self.missing_voice_call || self.missing_voice_call_language) && *capability == Capability::VoiceCallLanguage)
@@ -430,6 +440,7 @@ pub enum Inbound {
     StreamCredit(StreamCreditParams),
     /// `project/updated`: every project on the target.
     ProjectUpdated(ProjectListResult),
+    ProjectIconProgress(crate::ProjectIconProgressParams),
     /// A notification this build does not know. Ignore it (forward compatibility).
     Other {
         /// Method.
@@ -456,6 +467,8 @@ pub enum PeerRequest {
     MeshQuery(MeshQueryParams),
     /// `mesh/usage`.
     MeshUsage(MeshUsageParams),
+    ProjectIconResolve(crate::ProjectIconResolveParams),
+    ProjectIconRead(crate::ProjectIconReadParams),
     /// A request this build does not know: answer `method_not_found`.
     Other {
         /// Method.

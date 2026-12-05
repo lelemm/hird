@@ -12,6 +12,9 @@
 //!
 //! This is deliberately minimal; the hub and window packages refine it.
 
+pub mod project_icons;
+pub use project_icons::*;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -178,6 +181,18 @@ pub enum NotificationSound { Reminder, Default }
 
 /// Every attach method name.
 pub mod names {
+    pub const PROJECT_ICON_LIST: &str = "hub/projectIcon/list";
+    pub const PROJECT_ICON_CHANGED: &str = "hub/projectIcon/changed";
+    pub const PROJECT_ICON_FILE_BEGIN: &str = "hub/projectIcon/fileBegin";
+    pub const PROJECT_ICON_FILE_CHUNK: &str = "hub/projectIcon/fileChunk";
+    pub const PROJECT_ICON_FILE_END: &str = "hub/projectIcon/fileEnd";
+    pub const PROJECT_ICON_USE: &str = "hub/projectIcon/use";
+    pub const PROJECT_ICON_REMOVE: &str = "hub/projectIcon/remove";
+    pub const PROJECT_ICON_DISMISS_ALTERNATIVE: &str = "hub/projectIcon/dismissAlternative";
+    pub const PROJECT_ICON_CANCEL: &str = "hub/projectIcon/cancel";
+    pub const PROJECT_ICON_STATUS: &str = "hub/projectIcon/status";
+    pub const PROJECT_ICON_READ: &str = "hub/projectIcon/read";
+
     /// Window → hub: every target's inbox ([`super::InboxListResult`]).
     pub const INBOX_LIST: &str = "hub/inbox/list";
     /// Hub → window notification: one target's whole inbox changed ([`super::TargetInbox`]).

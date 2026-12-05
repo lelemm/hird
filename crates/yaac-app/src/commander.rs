@@ -839,7 +839,18 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             // Filter after the edit so the results and Enter both see this frame's query.
             let (rows, leading_check) = level_rows(app, &c);
             let view = view::view(step, &rows, &app.ui.bindings, leading_check);
-            let entries = menu_entries(&view);
+            let mut entries = menu_entries(&view);
+            if let Some(thread)=app.client.state.selected_thread() {
+                for (entry,source) in entries.iter_mut().skip(1).zip(&view.entries) {
+                    if let (ux_side::Entry::Item(row),Entry::Item{index,..})=(entry,source)
+                        && let Some(Row::Step(item))=rows.get(*index)
+                        && let StepValue::MoveTo(dest)=&item.value
+                        && let Some(project)=app.client.state.projects.iter().find(|p|p.target==thread.target&&p.wire_id==dest.project)
+                    {
+                        row.project_icon=Some(crate::project_icons::menu_icon(ctx,app,project));
+                    }
+                }
+            }
             let (enabled, _) = ux_side::menu_choices(&entries);
             if let Some(cmd) = c.cursor_at.take() {
                 let id = cmds::def_of(cmd).id;

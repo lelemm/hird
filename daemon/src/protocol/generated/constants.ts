@@ -87,6 +87,7 @@ import type {
   MeshUsageResult,
   ModelBestUseSetParams,
   PreviewPortsResult,
+  ProjectChangeFolderParams,
   ProjectCreateParams,
   ProjectDeleteParams,
   ProjectListParams,
@@ -324,6 +325,7 @@ export const METHODS = {
   PROJECT_LIST: "project/list",
   PROJECT_CREATE: "project/create",
   PROJECT_RENAME: "project/rename",
+  PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
   PROJECT_DELETE: "project/delete",
   MESH_RELAY: "mesh/relay",
@@ -626,6 +628,8 @@ export interface RequestMap {
   /** Rename a project. */
   "project/rename": { params: ProjectRenameParams; result: ProjectResult };
   /** Turn thread discovery off or on for one project (P428). */
+  "project/changeFolder": { params: ProjectChangeFolderParams; result: ProjectResult };
+  /**  */
   "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
@@ -835,6 +839,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "project/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "project/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

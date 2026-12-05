@@ -24,6 +24,10 @@ pub struct Project {
     /// Normalised `origin` remote URL of that repository, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cross_target_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_repo_identity: Option<ProjectIconRepoIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_missing: Option<bool>,
     /// Creation time.
     pub created_at: Timestamp,
     /// Whether `yaacd` discovers conversations YAAC did not start in this project (P428).
@@ -115,4 +119,21 @@ pub struct ProjectSetDiscoveryParams {
 pub struct ProjectResult {
     /// The project after the change.
     pub project: Project,
+}
+
+/// Repository identity for icon sharing, unrelated to sidebar grouping.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ProjectIconRepoIdentity {
+    Known { origin: String, relative_folder: String },
+    Absent,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectChangeFolderParams {
+    pub op_id: OpId,
+    pub project_id: ProjectId,
+    pub folder: TargetPath,
 }

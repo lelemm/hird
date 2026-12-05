@@ -61,6 +61,7 @@ pub(super) fn decode_notification(d: &Dialect, method: &str, params: Value) -> R
         names::PROVIDER_UPDATED => Inbound::ProviderUpdated(decode("provider/updated", params)?),
         names::TUNNEL_CLOSE => Inbound::TunnelClose(decode("tunnel/close", params)?),
         names::STREAM_CREDIT => Inbound::StreamCredit(decode("stream/credit", params)?),
+        names::PROJECT_ICON_PROGRESS => Inbound::ProjectIconProgress(decode("projectIcon/progress", params)?),
         names::PROJECT_UPDATED => Inbound::ProjectUpdated(decode("project/updated", params)?),
         other => Inbound::Other { method: other.to_owned(), params },
     })
@@ -82,6 +83,8 @@ pub(super) fn decode_peer_request(_: &Dialect, method: &str, params: Value) -> R
         names::THEME_CALL => PeerRequest::ThemeCall(decode("theme/call", params)?),
         names::BROWSER_CALL => PeerRequest::BrowserCall(decode("browser/call", params)?),
         names::MESH_QUERY => PeerRequest::MeshQuery(decode("mesh/query", params)?),
+        names::PROJECT_ICON_RESOLVE => PeerRequest::ProjectIconResolve(decode("projectIcon/resolve", params)?),
+        names::PROJECT_ICON_READ => PeerRequest::ProjectIconRead(decode("projectIcon/read", params)?),
         names::MESH_USAGE => PeerRequest::MeshUsage(decode("mesh/usage", params)?),
         other => PeerRequest::Other { method: other.to_owned(), params },
     })

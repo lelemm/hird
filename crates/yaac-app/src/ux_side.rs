@@ -595,6 +595,7 @@ pub(crate) fn caption_label(ui: &Ui, p: &Palette, rect: Rect, label: &str) -> Pa
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GroupHead<'a> {
     pub name: &'a str,
+    pub project_icon: bool,
     pub count: usize,
     pub toggles: bool,
     /// Open: its rows show (the count is then not written).
@@ -710,7 +711,8 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
     let count = (h.toggles && !h.expanded && h.count > 0).then(|| format!(" · {}", h.count));
     let count_w = count.as_ref().map_or(0.0, |c| width(ui, c, cap.clone()));
     let mark_w = if h.temporary { space::XS + META_GLYPH } else { 0.0 };
-    let nr = put(painter, elided(ui, h.name, &cap, p.text2, right - a.text_x - count_w - mark_w), a.text_x, a.line_top, lh, p.text2);
+    let name_x = a.text_x + if h.project_icon { 24.0 } else { 0.0 };
+    let nr = put(painter, elided(ui, h.name, &cap, p.text2, right - name_x - count_w - mark_w), name_x, a.line_top, lh, p.text2);
     let mut x = nr.right();
     // The label's text box: the name and its count as drawn (the temporary mark is not text).
     let mut label = nr;
@@ -776,6 +778,7 @@ pub(crate) enum Entry {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MenuRow {
     pub label: String,
+    pub project_icon: Option<crate::project_icons::MenuIcon>,
     /// A caption at the end: a shortcut, a note.
     pub trailing: Option<String>,
     /// Shortcut exposed to assistive technology, when the trailing caption is a binding.
@@ -1329,11 +1332,16 @@ fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, chec
     } else {
         p.text
     };
-    let title = menu_text(ui, &m.label, font(text::UI), c, end - a.text_x);
-    let title_clip = rect.with_max_x(end.max(a.text_x));
-    let t = put(&painter.with_clip_rect(painter.clip_rect().intersect(title_clip)), title, a.text_x, top, lh, c).intersect(title_clip);
+    let name_x = if let Some(icon)=&m.project_icon {
+        let r=Rect::from_min_size(pos2(a.text_x,top+(lh-16.)/2.),vec2(16.,16.));
+        crate::project_icons::paint_menu_icon(ui,p,r,icon);
+        a.text_x+24.
+    } else { a.text_x };
+    let title = menu_text(ui, &m.label, font(text::UI), c, end - name_x);
+    let title_clip = rect.with_max_x(end.max(name_x));
+    let t = put(&painter.with_clip_rect(painter.clip_rect().intersect(title_clip)), title, name_x, top, lh, c).intersect(title_clip);
     if let Some(d) = &m.detail {
-        put(painter, elided(ui, d, &font(text::CAPTION), ink2(p, st), a.right - a.text_x), a.text_x, top + lh, text::CAPTION.line, ink2(p, st));
+        put(painter, elided(ui, d, &font(text::CAPTION), ink2(p, st), a.right - name_x), name_x, top + lh, text::CAPTION.line, ink2(p, st));
     }
     if st.focused && !st.disabled {
         ux::focus_ring(painter, rect, p.focus);
