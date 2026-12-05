@@ -172,6 +172,29 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         ui.label(egui::RichText::new(error).color(p.needs));
     }
 
+    let receipts=app.project_icons.recoveries(&app.client);
+    if !receipts.is_empty() {
+        heading(ui,&p,"Previous icon generation attempts",text::SECTION,"settings.projects.attempts");
+        for receipt in receipts {
+            ui.push_id(receipt.op_id.as_str(),|ui| {
+                ui.label(egui::RichText::new(&receipt.project).strong());
+                ui.label(&receipt.status);
+                ui.horizontal_wrapped(|ui| {
+                    let busy=app.project_icons.busy() || app.project_icons.preview.is_some();
+                    if receipt.reviewable && button(ui,&p,"Open attempt…",&format!("settings.projects.attempt.open.{}",receipt.op_id),busy.then_some("Finish the open icon operation first")) {
+                        app.project_icons.recover_generation(&mut app.client,&receipt.op_id);
+                    }
+                    if receipt.cancellable && button(ui,&p,"Cancel attempt",&format!("settings.projects.attempt.cancel.{}",receipt.op_id),app.project_icons.busy().then_some("Finish the open icon operation first")) {
+                        app.project_icons.cancel_recovered(&mut app.client,&receipt.op_id);
+                    }
+                    if receipt.uncertain && button(ui,&p,"Acknowledge",&format!("settings.projects.attempt.ack.{}",receipt.op_id),None) {
+                        app.project_icons.dismiss_recovery(&receipt.op_id);
+                    }
+                });
+            });
+        }
+    }
+
     let orphan:Vec<_>=app.client.state.project_icons.as_ref().into_iter().flat_map(|s|s.alternatives.iter())
         .filter(|a|!app.client.state.project_icons.as_ref().unwrap().bindings.iter().any(|b|b.icon_key==a.icon_key)).cloned().collect();
     if !orphan.is_empty() {

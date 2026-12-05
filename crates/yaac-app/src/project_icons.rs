@@ -1,6 +1,6 @@
 //! Project artwork on the window side. Only descriptors and bounded attach chunks cross the
 //! attach stream; the hub authoritatively owns revisions and all mutations.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -125,6 +125,7 @@ pub struct ProjectIcons {
     mutation_status: bool,
     mutation_clears_preview: bool,
     pub generation: Option<Generation>,
+    dismissed_recoveries: HashSet<yaac_protocol::OpId>,
 }
 
 pub struct Generation {
@@ -134,6 +135,43 @@ pub struct Generation {
     pub status: String,
     request: Option<RpcId>,
     reconcile: bool,
+}
+
+/// An attempt persisted by the hub. Its original expectation is authoritative until the
+/// user reviews any changed sharing scope; operation IDs are never replayed as mutations.
+#[derive(Clone, Debug)]
+pub struct Recovery {
+    pub op_id: yaac_protocol::OpId,
+    pub project: String,
+    pub project_id: Option<String>,
+    pub status: String,
+    pub reviewable: bool,
+    pub cancellable: bool,
+    pub uncertain: bool,
+}
+fn generation_active(state:&str)->bool {
+    matches!(state,"starting"|"generating"|"preparing")
+}
+fn generation_label(state:&str)->&str {
+    match state {
+        "starting"=>"Starting…",
+        "generating"=>"Generating image…",
+        "preparing"=>"Preparing preview…",
+        "ready"=>"Ready to review",
+        "outcomeUnknown"=>"Outcome unknown — this attempt was not retried",
+        _=>state,
+    }
+}
+fn project_for_expectation<'a>(state:&'a AppState,expected:&ProjectIconExpectation)->Option<&'a yaac_core::projects::Project> {
+    state.projects.iter().find(|p|p.target==expected.registration.target && p.wire_id==expected.registration.project_id.as_str())
+}
+fn same_asset(current:&ProjectIconExpectation,original:&ProjectIconExpectation)->bool {
+    current.registration==original.registration && current.binding_revision==original.binding_revision && current.asset_revision==original.asset_revision
+}
+fn matching_project<'a>(state:&'a AppState,expected:&ProjectIconExpectation)->Option<&'a yaac_core::projects::Project> {
+    let project=project_for_expectation(state,expected)?;
+    let current=expectation(state,&project.id)?;
+    same_asset(&current,expected).then_some(project)
 }
 
 pub fn saved_generator(state:&AppState)->Option<yaac_protocol::ProjectIconGenerator>{
@@ -255,6 +293,9 @@ impl ProjectIcons {
     pub fn begin_generate(&mut self, client: &mut Client, project: &str, generator: &yaac_protocol::ProjectIconGenerator, description: &str) {
         if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
         if self.busy() || description.trim().is_empty() || description.trim().chars().count()>2000 { return }
+        if self.recoveries(client).iter().any(|r|r.project_id.as_deref()==Some(project) && r.cancellable) {
+            self.error=Some("Open or cancel the previous generation attempt first".into());return
+        }
         if !generator_choices(&client.state).iter().any(|(g,_)|g == generator) { self.error = Some("Choose an available generator".into()); return }
         let Some(expected) = expectation(&client.state, project) else { return };
         let op = client.op_id();
@@ -265,21 +306,76 @@ impl ProjectIcons {
         self.generation = Some(Generation {project:project.into(),expected,op_id:op,status:"Starting…".into(),request:Some(request),reconcile:false});
     }
 
-    pub fn cancel_generation(&mut self, client: &mut Client) {
-        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
-        if self.mutation_op.is_some(){return}
-        let Some(g) = &self.generation else { return };
-        let op = client.op_id();
+    /// Outstanding generation receipts are shown for a fresh or reattached window. Completed
+    /// non-generation operations are not listed; a terminal uncertain generation remains visible.
+    pub fn recoveries(&self,client:&Client)->Vec<Recovery> {
+        if !client.state.hub.attached {return Vec::new()}
+        let state=&client.state;
+        let Some(snapshot)=state.project_icons.as_ref() else{return Vec::new()};
+        snapshot.operations.iter().rev().filter_map(|op| {
+            let expected=op.expected.as_ref()?;
+            if self.dismissed_recoveries.contains(&op.op_id) ||
+                self.generation.as_ref().is_some_and(|g|g.op_id==op.op_id) ||
+                self.preview.as_ref().is_some_and(|p|op.staging_id.as_ref()==Some(&p.staging_id)) {return None}
+            let active=generation_active(&op.state);
+            let ready=op.state=="ready";
+            let uncertain=op.state=="outcomeUnknown";
+            if !active && !ready && !uncertain {return None}
+            let valid=matching_project(state,expected).is_some();
+            let project=project_for_expectation(state,expected)
+                .map(|p|format!("{} on {}",p.name,state.target_name(&p.target)))
+                .unwrap_or_else(||format!("Removed project on {}",state.target_name(&expected.registration.target)));
+            let mut status=generation_label(&op.state).to_owned();
+            if let Some(error)=&op.error {status.push_str(&format!(" · {error}"));}
+            if !valid && !uncertain {status.push_str(" · The project or saved icon changed");}
+            Some(Recovery {op_id:op.op_id.clone(),project,project_id:project_for_expectation(state,expected).map(|p|p.id.clone()),status,
+                reviewable:valid && (active || (ready && op.manifest.is_some() && op.staging_id.is_some())),
+                cancellable:valid && (active||ready),uncertain})
+        }).collect()
+    }
+
+    /// Reopen monitoring or review a recorded candidate. Query its status before consuming
+    /// an old ready snapshot (the lease may have expired while no window was open).
+    pub fn recover_generation(&mut self,client:&mut Client,id:&yaac_protocol::OpId) {
+        if self.busy() || self.preview.is_some() {return}
+        if !self.recoveries(client).iter().any(|r|&r.op_id==id && r.reviewable) {return}
+        let Some(expected)=client.state.project_icons.as_ref().and_then(|s|s.operations.iter().find(|o|&o.op_id==id)).and_then(|o|o.expected.clone()) else{return};
+        let Some(project)=matching_project(&client.state,&expected).map(|p|p.id.clone()) else{return};
+        let request=client.project_icon_request("hub/projectIcon/status",&json!({"opId":id}));
+        self.error=None;
+        self.generation=Some(Generation{project,expected,op_id:id.clone(),status:"Checking saved attempt…".into(),request:Some(request),reconcile:true});
+    }
+
+    pub fn cancel_recovered(&mut self,client:&mut Client,id:&yaac_protocol::OpId) {
+        if self.busy() {return}
+        if !self.recoveries(client).iter().any(|r|&r.op_id==id && r.cancellable) {return}
+        self.send_cancel_attempt(client,id);
+    }
+
+    /// Acknowledgement is window-local: the durable hub receipt is not removed or replayed.
+    pub fn dismiss_recovery(&mut self,id:&yaac_protocol::OpId) {
+        self.dismissed_recoveries.insert(id.clone());
+    }
+
+    fn send_cancel_attempt(&mut self,client:&mut Client,id:&yaac_protocol::OpId) {
+        let op=client.op_id();
         self.mutation_op=Some(op.clone());
         self.mutation_status=false;
         self.mutation_clears_preview=false;
-        self.mutation = Some(client.project_icon_request("hub/projectIcon/cancel",&json!({"opId":op,"attemptId":g.op_id})));
+        self.mutation=Some(client.project_icon_request("hub/projectIcon/cancel",&json!({"opId":op,"attemptId":id})));
+    }
+
+    pub fn cancel_generation(&mut self, client: &mut Client) {
+        if !client.state.hub.attached {self.error=Some("Connect to the hub first".into());return}
+        if self.mutation_op.is_some(){return}
+        let Some(id)=self.generation.as_ref().map(|g|g.op_id.clone()) else{return};
+        self.send_cancel_attempt(client,&id);
     }
 
     pub fn refresh_scope(&mut self, client:&Client) -> bool {
         let Some(p)=self.preview.as_mut() else{return false};
         let Some(current)=expectation(&client.state,&p.project) else{return false};
-        if current.binding_revision!=p.expected.binding_revision || current.asset_revision!=p.expected.asset_revision {return false}
+        if !same_asset(&current,&p.expected) {return false}
         p.expected=current;
         self.error=None;
         true
@@ -556,7 +652,16 @@ impl ProjectIcons {
                                         snapshot.operations.push(op);
                                     }
                                 }
-                                _ => {self.error=Some("Outcome unknown: generation receipt unavailable. Do not retry automatically.".into());definitive_failure=true;},
+                                _ => {
+                                    let message="Outcome unknown: generation receipt unavailable. Do not retry automatically.";
+                                    self.error=Some(message.into());
+                                    if let Some(op)=client.state.project_icons.as_mut().and_then(|s|s.operations.iter_mut().find(|o|o.op_id==g.op_id)) {
+                                        op.state="outcomeUnknown".into();
+                                        op.staging_id=None; op.manifest=None;
+                                        op.error=Some(message.into());
+                                    }
+                                    definitive_failure=true;
+                                },
                             }
                         }
                         Ok(_) => {}
@@ -570,8 +675,11 @@ impl ProjectIcons {
             let receipt = client.state.project_icons.as_ref().and_then(|v| v.operations.iter().find(|op|op.op_id == g.op_id));
             match receipt {
                 _ if definitive_failure => {changed=true;},
+                _ if g.reconcile => {self.generation=Some(g);},
                 Some(op) if op.state == "ready" => {
-                    if let (Some(staging), Some(manifest)) = (&op.staging_id,&op.manifest) {
+                    if matching_project(&client.state,&g.expected).is_none() {
+                        self.error=Some("The project binding or saved icon changed. This candidate cannot be used.".into());
+                    } else if let (Some(staging), Some(manifest)) = (&op.staging_id,&op.manifest) {
                         self.preview = Some(Preview {project:g.project,expected:g.expected,staging_id:staging.clone(),manifest:manifest.clone(),recovered_alternative_id:None,variants:HashMap::new(),expires_at:lease()});
                     } else { self.error = Some("The generation completed without a preview".into()); }
                     changed = true;
@@ -579,7 +687,7 @@ impl ProjectIcons {
                 Some(op) if ["failed","cancelled","expired","outcomeUnknown"].contains(&op.state.as_str()) => {
                     self.error = op.error.clone().or_else(||Some(op.state.clone())); changed=true;
                 }
-                Some(op) => { if g.status != op.state { g.status = op.state.clone(); changed = true; } self.generation=Some(g); }
+                Some(op) => { let label=generation_label(&op.state); if g.status != label { g.status = label.to_owned(); changed = true; } self.generation=Some(g); }
                 None if !g.reconcile && g.request.is_none() && self.error.is_some() => { changed=true; }
                 None => { self.generation=Some(g); }
             }
@@ -710,6 +818,64 @@ pub fn paint_project(ui: &egui::Ui, app: &crate::app::YaacApp, rect: egui::Rect,
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn recovery_fixture()->(ProjectIcons,Client,ProjectIconExpectation) {
+        let (mut client,_)=crate::app::demo_client(yaac_core::demo::Scenario::Fleet);
+        let p=client.state.projects.first().expect("fleet projects");
+        let registration=ProjectRegistrationKey {target:p.target.clone(),project_id:yaac_protocol::ProjectId::new(p.wire_id.clone())};
+        let expected=ProjectIconExpectation {registration:registration.clone(),binding_revision:"binding".into(),membership_revision:"members".into(),asset_revision:"asset".into()};
+        let mut snapshot=HubProjectIconListResult::default();
+        snapshot.bindings.push(ProjectIconBinding {registration,project_name:p.name.clone(),project:None,icon_key:"fixture".into(),binding_revision:expected.binding_revision.clone(),membership_revision:expected.membership_revision.clone()});
+        snapshot.states.insert("fixture".into(),ProjectIconState::NeverSet{asset_revision:expected.asset_revision.clone()});
+        for (id,state) in [("running","generating"),("ready","ready"),("unknown","outcomeUnknown"),("cancelled","cancelled")] {
+            snapshot.operations.push(ProjectIconOperation {
+                op_id:yaac_protocol::OpId::new(id),state:state.into(),error:None,expected:Some(expected.clone()),
+                staging_id:(state=="ready").then(||"fixture-staging".into()),
+                manifest:(state=="ready").then(||ProjectIconManifest{asset_revision:"candidate".into(),digest:"candidate".into(),has_transparency:true,variants:Vec::new()}),
+            });
+        }
+        client.state.project_icons=Some(snapshot);
+        let icons=ProjectIcons{hub:client.state.hub.hub_id.clone(),attached:true,..Default::default()};
+        (icons,client,expected)
+    }
+
+    #[test]
+    fn fresh_window_lists_running_ready_and_uncertain_receipts() {
+        let (mut icons,mut client,expected)=recovery_fixture();
+        let rows=icons.recoveries(&client);
+        assert_eq!(rows.len(),3);
+        assert!(rows.iter().find(|r|r.op_id.as_str()=="running").is_some_and(|r|r.reviewable&&r.cancellable&&!r.uncertain));
+        assert!(rows.iter().find(|r|r.op_id.as_str()=="ready").is_some_and(|r|r.reviewable&&r.cancellable));
+        assert!(rows.iter().find(|r|r.op_id.as_str()=="unknown").is_some_and(|r|r.uncertain&&!r.reviewable&&!r.cancellable));
+        icons.dismiss_recovery(&yaac_protocol::OpId::new("unknown"));
+        assert_eq!(icons.recoveries(&client).len(),2);
+        assert!(icons.generation.is_none() && icons.preview.is_none());
+        icons.recover_generation(&mut client,&yaac_protocol::OpId::new("ready"));
+        assert!(icons.preview.is_none()); // the old list is not evidence of a current lease
+        let g=icons.generation.as_ref().expect("explicit status query");
+        assert_eq!(g.expected,expected);
+        assert!(g.reconcile && g.request.is_some());
+        icons.tick(&mut client); // no response consumed yet, and stale ready list must not open a preview
+        assert!(icons.preview.is_none());
+    }
+
+    #[test]
+    fn recovered_preview_can_review_changed_membership_but_not_changed_asset() {
+        let (mut icons,mut client,expected)=recovery_fixture();
+        let snapshot=client.state.project_icons.as_mut().unwrap();
+        snapshot.bindings[0].membership_revision="members-new".into();
+        assert!(icons.recoveries(&client).iter().any(|r|r.op_id.as_str()=="ready"&&r.reviewable));
+        let project=matching_project(&client.state,&expected).unwrap().id.clone();
+        let manifest=client.state.project_icons.as_ref().unwrap().operations.iter().find(|o|o.state=="ready").unwrap().manifest.clone().unwrap();
+        icons.preview=Some(Preview{project:project.clone(),expected:expected.clone(),staging_id:"fixture-staging".into(),manifest,recovered_alternative_id:None,variants:HashMap::new(),expires_at:None});
+        assert_ne!(expectation(&client.state,&project).unwrap(),expected);
+        assert!(icons.refresh_scope(&client));
+        assert_eq!(icons.preview.as_ref().unwrap().expected.membership_revision,"members-new");
+        client.state.project_icons.as_mut().unwrap().states.insert("fixture".into(),ProjectIconState::Cleared{asset_revision:"changed".into()});
+        assert!(!icons.refresh_scope(&client));
+        icons.preview=None;
+        assert!(icons.recoveries(&client).iter().all(|r|!r.reviewable&&!r.cancellable));
+    }
+
     #[test]
     fn chunks_enforce_manifest_size_and_bounds() {
         let mut verified=Vec::new();
