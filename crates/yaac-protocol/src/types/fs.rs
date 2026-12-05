@@ -278,6 +278,8 @@ pub struct FsReadBytesParams {
     pub path: TargetPath,
     pub offset: u64,
 }
+
+/// A bounded binary file page with the full file size and revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FsReadBytesResult {

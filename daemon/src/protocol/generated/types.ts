@@ -2029,6 +2029,9 @@ export interface FsReadBytesParams {
   root: TargetPath;
 }
 
+/**
+ * A bounded binary file page with the full file size and revision.
+ */
 export interface FsReadBytesResult {
   bytes: string;
   etag: string;
