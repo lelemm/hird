@@ -62,9 +62,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlin.math.roundToInt
 
-/** Fallback for call sites without LocalMetrics. */
-val TimelineGutter = 16.dp
-
 internal data class TimelineFrame(
     val index: TimelineIndex,
     val geometry: TimelineGeometry,

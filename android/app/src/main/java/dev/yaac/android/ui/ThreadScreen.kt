@@ -72,6 +72,7 @@ fun ThreadScreen(
     var visibleApproval by remember { mutableStateOf<String?>(null) }
     val c = LocalYaac.current
     val type = LocalType.current
+    val metrics = LocalMetrics.current
     var agentsOpen by remember { mutableStateOf(false) }
     var agentsAtHidden by remember { mutableStateOf(false) }
     var threadMenu by remember { mutableStateOf(false) }
@@ -116,22 +117,26 @@ fun ThreadScreen(
         }
     }
     val listState = remember(threadId) { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = maxOf(0, rows.size - 1)) }
+    val timeline = transcript["timeline"]
+    val prompts = (timeline["entries"] as? kotlinx.serialization.json.JsonArray)?.objects
+        ?: transcript["prompts"].objects
+    val timelineState = dev.yaac.android.ui.transcript.rememberTimelineState(threadId)
+    val sideVisible = browser != null && side != null && !showsChat(browser, side)
+    val chatVisible = !sideVisible || expanded && !browser["fullScreen"].flag()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     // The open visit's "Unread from here" clear, for the composer below the transcript.
     val unreadClear = remember(threadId) { arrayOf<() -> Unit>({}) }
 
     val chat: @Composable ColumnScope.() -> Unit = {
-        val prompts = transcript["prompts"].objects
-        val timelineState = dev.yaac.android.ui.transcript.rememberTimelineState()
         val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
         // A prompt picked on the timeline: jumped to as soon as its row is loaded (it may be on an older page).
         var pendingJump by remember(threadId) { mutableStateOf<String?>(null) }
-        val currentPrompts by androidx.compose.runtime.rememberUpdatedState(prompts)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().timelineGestures(timelineState, { currentPrompts }, { id ->
+        val jumpToPrompt: (String) -> Unit = { id ->
             pendingJump = id
             send("transcript.prompt", mapOf("id" to id, "threadId" to threadId))
-        }) { strong ->
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().timelineGestures(timelineState, { prompts }, jumpToPrompt) { strong ->
             haptics.performHapticFeedback(if (strong) androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress else androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
         }) {
             val height = maxHeight
@@ -142,9 +147,13 @@ fun ThreadScreen(
             if (rows.isEmpty()) {
                 T(if (transcript["loading"].flag()) "Loading…" else transcript["emptyText"].str, type.ui, c.muted, modifier = Modifier.align(Alignment.Center))
             }
-            // The timeline (A11f) is hidden: hold a finger at the left edge to scrub it.
             // One selection over the whole transcript, so it runs across rows (T05).
-            androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(start = dev.yaac.android.ui.transcript.TimelineGutter, end = if (agents["visible"].flag() && agents["pill"]["rowIds"].list.isNotEmpty()) 54.dp else 14.dp, top = 4.dp, bottom = 12.dp)) {
+            androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(
+                start = metrics.gutter,
+                end = if (agents["visible"].flag() && agents["pill"]["rowIds"].list.isNotEmpty())
+                    metrics.dp("agentsPill", "width", 44f) + metrics.s else metrics.gutter,
+                top = metrics.xs, bottom = metrics.m,
+            )) {
                 itemsIndexed(rows, key = { index, row -> row["id"].text ?: "~row:$index" }, contentType = { _, row -> row["kind"].str }) { _, row ->
                     // "Unread from here": drawn inside the row's item, so row indices stay the list's.
                     if (unread.dividerBefore == row["id"].str) Column {
@@ -153,7 +162,9 @@ fun ThreadScreen(
                     } else ThreadTranscriptRow(row, threadId, states, send)
                 }
             } }
-            dev.yaac.android.ui.transcript.TimelineOverlay(timelineState, prompts)
+            dev.yaac.android.ui.transcript.TimelineOverlay(timelineState, prompts, timeline, listState,
+                hasOlderPage = transcript["page"]["older"].text != null, historyAway = transcript["historyAway"].flag(),
+                onPick = jumpToPrompt)
             // Follow the end while it is in view; page older and newer history at the edges.
             val atEnd by remember(listState) { derivedStateOf { !listState.canScrollForward } }
             // Only the user's own scrolling changes whether the end is followed; new rows do not.
@@ -209,19 +220,21 @@ fun ThreadScreen(
             // Applied once per focus: retried only until its row has arrived (it may be on a page
             // that is still loading), never again afterwards, so later row changes leave the view alone.
             var appliedFocus by remember(threadId) { mutableStateOf<String?>(null) }
-            LaunchedEffect(focusToken, rows.size) {
+            LaunchedEffect(focusToken, rows) {
                 val token = focusToken ?: return@LaunchedEffect
                 if (token == appliedFocus) return@LaunchedEffect
                 // The focus that the unread marker's own jump causes is the marker's to apply.
                 if (unread.jumping) { appliedFocus = token; return@LaunchedEffect }
                 val id = transcript["focusId"].text ?: return@LaunchedEffect
                 val i = rows.indexOfFirst { it["id"].str == id || it["actionId"].str == id }
-                if (i >= 0) { appliedFocus = token; follow = false; listState.animateScrollToItem(i) }
-            }
-            LaunchedEffect(pendingJump, rows.size) {
-                val id = pendingJump ?: return@LaunchedEffect
-                val i = rows.indexOfFirst { it["id"].str == id }
-                if (i >= 0) { follow = false; listState.scrollToItem(i); pendingJump = null }
+                if (i >= 0) {
+                    appliedFocus = token
+                    follow = false
+                    if (pendingJump == id || pendingJump == rows[i]["actionId"].text) {
+                        pendingJump = null
+                        listState.scrollToItem(i)
+                    } else listState.animateScrollToItem(i)
+                }
             }
             if (!atEnd && !follow && rows.isNotEmpty()) {
                 Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).clip(RoundedCornerShape(16.dp)).background(c.raised)
@@ -264,7 +277,6 @@ fun ThreadScreen(
         // The side pane's tabs (Files, Terminal, Browser) beside the chat, at compact width.
         if (browser != null) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
         Spacer(Modifier.height(4.dp))
-        val sideVisible = browser != null && side != null && !showsChat(browser, side)
         when {
             sideVisible && expanded && !browser["fullScreen"].flag() ->
                 SideSplit(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f)) {
@@ -285,7 +297,11 @@ fun ThreadScreen(
     if (threadMenu) {
         val selected = sidebar["sections"].objects.flatMap { it["rows"].objects }.firstOrNull { it["id"].str == shell["threadId"].str }
         fun places(key: String) = shell[key].objects.map { ActionItem("history:" + (it["steps"].int ?: 0), it["label"].str, true, it["detail"].text, false, null, emptyList(), false) }
-        val nav = listOf(
+        val timelineAvailable = chatVisible && (prompts.size >= metrics.number("timeline", "minEntries", 2f).toInt() ||
+            prompts.any { it["boundary"].flag() })
+        val nav = listOfNotNull(
+            ActionItem("nav.timeline", timeline["label"].text ?: "Message timeline", true, null, false, null, emptyList(), false)
+                .takeIf { timelineAvailable },
             ActionItem("nav.forward", "Forward", shell["canForward"].flag(), null, false, null, emptyList(), false),
             ActionItem("nav.backList", "Back history", places("back").isNotEmpty(), null, false, null, places("back"), false),
             ActionItem("nav.forwardList", "Forward history", places("forward").isNotEmpty(), null, false, null, places("forward"), false),
@@ -293,6 +309,10 @@ fun ThreadScreen(
         )
         ActionSheet(shell["title"].str, nav + ActionItem.list(selected?.get("actions")), { threadMenu = false }) { a ->
             when (a.id) {
+                "nav.timeline" -> {
+                    threadMenu = false
+                    timelineState.pickerOpen = true
+                }
                 "nav.forward" -> send("shell.forward", null)
                 "copyId" -> clipboard.setText(AnnotatedString(selected?.get("copyId").text ?: shell["threadId"].str))
                 else -> if (a.id.startsWith("history:")) send("shell.history", mapOf("steps" to a.id.removePrefix("history:").toInt()))

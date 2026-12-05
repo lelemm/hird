@@ -305,6 +305,9 @@ A10d the budget notice. A10e the bypass confirmation. A10f the scope confirmatio
   desktop does.
 - **A message’s time and source**: a tap shows its time and the shared **Sent from** details
   when available.
+- **Message timeline**: dashes sit in the gutter with a longer dash for a visible prompt.
+  Hold and scrub to see the prompt and time. Drag into an edge to page, then release on a
+  mark to jump. The thread menu offers the full timeline as a list.
 
 **Frames:** A11a folded turns with one opened. A11b the failed turn. A11c pasted text, command
 and Context, opened. A11d an open tool call, and hidden reasoning. A11e a selection across two
