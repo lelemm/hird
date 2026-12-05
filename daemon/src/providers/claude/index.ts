@@ -196,7 +196,7 @@ interface Pending {
   /** The turn it belongs to; "" for one bound to no turn (it outlives turns, D162). */
   turnId: TurnId;
   request: RaisedRequest;
-  answer(response: RequestResponse): void;
+  answer(response: RequestResponse | null): void;
   expire(): void;
 }
 
@@ -2001,6 +2001,19 @@ export class ClaudeProvider implements HarnessProvider {
   hasPendingRequest(thread: NativeId, requestId: string): boolean {
     const live = this.live.get(thread) ?? this.live.get(parseSubagentNative(thread)?.sessionId ?? "");
     return live?.requests.get(requestId)?.thread === thread;
+  }
+
+  questionDecline(thread: NativeId, requestId: string): (() => void) | undefined {
+    const live = this.live.get(thread) ?? this.live.get(parseSubagentNative(thread)?.sessionId ?? "");
+    const pending = live?.requests.get(requestId);
+    if (!pending || pending.thread !== thread
+      || (pending.request.requestKind !== "question" && pending.request.requestKind !== "form")) return undefined;
+    return () => {
+      if (live?.requests.get(requestId) !== pending) throw new Error("The original Claude Code request closed.");
+      if (this.ingressSource && !this.ingressSource.canAnswer()) throw new Error("Claude Code input storage is behind.");
+      // AskUserQuestion maps null to tool denial; elicitation maps it to cancel.
+      pending.answer(null);
+    };
   }
 
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {

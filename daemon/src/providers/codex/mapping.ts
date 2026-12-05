@@ -467,6 +467,7 @@ export interface MappedRequest {
   blocking: boolean;
   /** Turns a YAAC answer into the JSON the server request expects. */
   encode(answer: RequestResponse): unknown;
+  decline?(): unknown;
 }
 
 function decisionFor(raw: unknown): { id: string; kind: DecisionKind; label: string; description?: string } | null {
@@ -666,6 +667,7 @@ export function mapServerRequest(method: string, params: unknown): MappedRequest
         turnId,
         blocking: true,
         request: { requestKind: "form", message, schema, source: str(p.serverName) },
+        decline: () => ({ action: "decline", content: null, _meta: null }),
         encode: (a) => {
           if (a.requestKind !== "form") throw new Error(`${method}: expected a form answer`);
           return { action: "accept", content: a.values ?? {}, _meta: null };

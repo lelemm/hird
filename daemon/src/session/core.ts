@@ -58,6 +58,7 @@ import type {
   TurnOrigin,
   TurnStartParams,
   TurnStartResult,
+  RequestDismissParams,
   RequestRespondParams,
   TurnSteerParams,
   TurnInterruptParams,
@@ -347,7 +348,7 @@ function controlFor(holder: Holder, clientKey: string): { control: ThreadSummary
   return { control: "free", controlHolder: null };
 }
 
-const NOW_WHILE_ASKING = "the agent is waiting for an answer to its question or approval; a message can only be queued now (answering the card is what moves it on)";
+const NOW_WHILE_ASKING = "an approval or other request is waiting; a message can only be queued now";
 
 /** The journal's last turn that started and did not end, if any. */
 function openTurnOf(entries: readonly JournalEntry[]): { turnId: TurnId; origin: TurnOrigin | null } | null {
@@ -495,6 +496,7 @@ export class Core {
   private readonly retentionAdmissions = new Map<string, number>();
   private readonly legacyRetention = new Set<string>();
   private readonly legacyNativeDeletes = new Set<string>();
+  private readonly dismissingQuestions = new WeakSet<RequestRecord>();
   private readonly questionWaiters = new Map<RequestRecord, (result: MeshQuestionAnswer | null) => void>();
   private readonly acknowledgedQuestionAnswers = new WeakSet<RequestRecord>();
   private readonly meshAnswerWork = new WeakMap<RequestRecord, Promise<string | null>>();
@@ -798,6 +800,7 @@ export class Core {
   private async reconcileAfterRestart(): Promise<void> {
     for (const rt of this.threads.values()) {
       const journal = rt.openJournal(this.opts.journal, false);
+      await this.recoverQuestionDismissals(rt);
       // The journal can know a running turn the runtime file lost: a crash of the whole
       // machine loses what had not reached the disk yet. Its last turn started and not ended.
       if (!rt.activeTurn) {
@@ -831,6 +834,21 @@ export class Core {
       }
       const endings = new Set(journal.entries().flatMap(({ event }) =>
         event.type === "turnCompleted" ? [event.turnId] : []));
+      // An old saved mesh answer can outlive the runtime and the opening turn's
+      // journal prefix. Only a definitive provider result, not the absent local
+      // runner, proves that its call cannot reconnect.
+      const stranded = !turn ? [...rt.requests.values()].filter(r => r.state === "pending" && r.turnId
+        && r.meshQuestion?.answerIntent && !r.providerRequestGone && !endings.has(r.turnId)) : [];
+      if (stranded.length && (await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS)) === null && !rt.activeTurn) {
+        for (const r of stranded) {
+          await this.editRequests(rt, async () => {
+            if (r.state !== "pending" || rt.activeTurn) return;
+            const next: RequestRecord = { ...r, providerRequestGone: true };
+            await this.saveObservedRequest(rt, next);
+            Object.assign(r, next);
+          });
+        }
+      }
       if (turn && rt.activeTurn === turn && running !== turn && !ended) {
         this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
@@ -880,11 +898,11 @@ export class Core {
         }
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") await this.setRequestState(rt, r, "unknown", null);
-        else if (r.state === "pending" && r.requestKind === "question") {
+        else if (r.state === "pending" && this.isQuestion(r)) {
           // The turn ending during downtime does not answer its question.
-          r.recoveredQuestion ??= {};
+          if (r.requestKind === "question") r.recoveredQuestion ??= {};
           const turnEnded = (ended && r.turnId === turn) || endings.has(r.turnId);
-          if (turnEnded) r.recoveredQuestion.detached = true;
+          if (turnEnded && r.recoveredQuestion) r.recoveredQuestion.detached = true;
         }
         // An idle turn probe cannot settle a request recovered from staging.
         else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
@@ -2557,6 +2575,8 @@ export class Core {
           const item = p.get(r.itemId) as (Item & { state?: string; resolution?: unknown }) | undefined;
           if (item && item.kind === "request") {
             item.state = r.state;
+            if (r.state === "pending" && this.isQuestion(r)) item.dismissible = !!this.questionDismissal(rt, r);
+            else delete item.dismissible;
             if (r.resolution) item.resolution = r.resolution;
             else delete item.resolution;
           }
@@ -3559,7 +3579,7 @@ export class Core {
         const entry = await this.enqueueUser(rt, parts, overrides, driver, p.opId);
         return { turnId: "", outcome: "queued" as TurnStartOutcome, queueId: entry.queueId };
       }
-      if (rt.pendingRequestCount() > 0) throw notActed("awaiting_user", NOW_WHILE_ASKING);
+      if (this.composerBlockedByRequest(rt)) throw notActed("awaiting_user", NOW_WHILE_ASKING);
       return this.deliverNow(rt, parts, overrides, driver, "user", { opId: p.opId });
     });
   }
@@ -3641,7 +3661,9 @@ export class Core {
       const known = threadId ? this.threads.get(threadId) : undefined;
       for (const rt of known ? [known] : this.threads.values()) {
         for (const request of rt.requests.values()) {
-          if (request.meshQuestion?.answerOp === opId) return { ok: true, result: {} };
+          if (request.meshQuestion?.answerOp === opId) return request.state === "dismissed"
+            ? { ok: false, error: rpc("request_not_pending", "You dismissed this question. The saved answer will not be sent.", { opId, threadId: rt.id }).toObject() }
+            : { ok: true, result: {} };
           if (request.meshQuestion?.answerIntent?.opId === opId) {
             const waiting = await this.deliverMeshAnswer(rt, request);
             if (!waiting) return { ok: true, result: {} };
@@ -3832,7 +3854,7 @@ export class Core {
           this.checkWriter(rt, client, true);
           const queued = this.queuedEntry(rt, p.queueId);
           if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
-          if (rt.pendingRequestCount() > 0) throw notActed("awaiting_user", NOW_WHILE_ASKING);
+          if (this.composerBlockedByRequest(rt)) throw notActed("awaiting_user", NOW_WHILE_ASKING);
           if (queued.shellCommand && (rt.activeTurn || rt.dispatching || rt.claimed)) {
             throw notActed("turn_in_progress", "a shell command runs when the running turn ends; it stays queued");
           }
@@ -3840,7 +3862,7 @@ export class Core {
         });
         await this.mesh?.humanInput?.(rt);
         this.checkWriter(rt, client, true);
-        if (rt.pendingRequestCount()) throw notActed("awaiting_user", NOW_WHILE_ASKING);
+        if (this.composerBlockedByRequest(rt)) throw notActed("awaiting_user", NOW_WHILE_ASKING);
         if (rt.record.hold) await this.releaseHold(rt, false);
         const overrides = { model: entry.model ?? null, effort: entry.effort ?? null, mode: this.queuedMode(rt, entry), fast: entry.fast ?? null, ultrafast: entry.ultrafast ?? null };
         const driver: Driver = { key: client.key, host: client.host, ...(entry.driver?.source ? { source: entry.driver.source } : {}) };
@@ -3892,13 +3914,14 @@ export class Core {
     if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
     const provider = this.provider(rt);
     const turn = rt.activeTurn;
+    const requestBlocks = () => origin === "user" ? this.composerBlockedByRequest(rt) : rt.pendingRequestCount() > 0;
     if (turn && (await this.canSteer(rt))) {
-      if (rt.claimed || rt.activeTurn !== turn || rt.pendingRequestCount() > 0) throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
+      if (rt.claimed || rt.activeTurn !== turn || requestBlocks()) throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
       const input = await this.buildInput(rt.uploadsKey, parts, origin, true);
-      if (rt.claimed || rt.activeTurn !== turn || rt.pendingRequestCount() > 0) throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
+      if (rt.claimed || rt.activeTurn !== turn || requestBlocks()) throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
       if (extra.mesh) input.mesh = extra.mesh;
       await extra.beforeStart?.();
-      if (rt.claimed || rt.activeTurn !== turn || rt.pendingRequestCount() > 0
+      if (rt.claimed || rt.activeTurn !== turn || requestBlocks()
         || (origin === "mesh" && (rt.dispatchHeld || rt.deleted || rt.external.external))) {
         throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
       }
@@ -4030,12 +4053,12 @@ export class Core {
   private async runQueued(rt: ThreadRuntime): Promise<void> {
     const entry = await this.editQueue(rt, async () => {
       const next = rt.userQueue[0];
-      if (!next || !rt.canDispatch() || rt.queuePaused || rt.queueLedgerUnknown || this.admissionStopped || rt.pendingRequestCount()
+      if (!next || !rt.canDispatch() || rt.queuePaused || rt.queueLedgerUnknown || this.admissionStopped || this.composerBlockedByRequest(rt)
         || this.answerHandoffPending(rt, next) || this.retentionFencesThread(rt.id)) return;
       return this.markQueueDispatch(rt, next);
     });
     if (!entry) return;
-    if (!rt.canDispatch() || this.admissionStopped || rt.pendingRequestCount() || this.retentionFencesThread(rt.id)) {
+    if (!rt.canDispatch() || this.admissionStopped || this.composerBlockedByRequest(rt) || this.retentionFencesThread(rt.id)) {
       await this.restoreQueued(rt, entry, false);
       return;
     }
@@ -4047,7 +4070,7 @@ export class Core {
       ...(entry.opId ? { opId: entry.opId } : {}),
       ...(entry.shellCommand ? { shellCommand: entry.shellCommand } : {}),
       beforeStart: async () => {
-        if (this.admissionStopped || rt.dispatchHeld || rt.deleted || rt.pendingRequestCount() || this.retentionFencesThread(rt.id)) {
+        if (this.admissionStopped || rt.dispatchHeld || rt.deleted || this.composerBlockedByRequest(rt) || this.retentionFencesThread(rt.id)) {
           throw notActed("thread_in_use", "The thread is no longer available to send the queued message.");
         }
       },
@@ -4251,7 +4274,7 @@ export class Core {
       return;
     }
     if (rt.userQueue.length > 0 && !rt.queuePaused) {
-      if (!rt.pendingRequestCount() && !this.answerHandoffPending(rt, rt.userQueue[0]!)) this.dispatchQueued(rt);
+      if (!this.composerBlockedByRequest(rt) && !this.answerHandoffPending(rt, rt.userQueue[0]!)) this.dispatchQueued(rt);
       return;
     }
     if (rt.queue.length === 0) return;
@@ -4614,7 +4637,7 @@ export class Core {
     if (signal?.aborted) return null;
     const question = rec.meshQuestion;
     if (!question) throw rpc("request_not_found", "This is not a YAAC question.");
-    if (rec.state === "expired") return Promise.resolve(null);
+    if (rec.state === "expired" || rec.state === "dismissed") return Promise.resolve(null);
     if (question.detached) {
       const message = rec.state === "resolved"
         ? "The user answered after the tool call ended. Their answer is sent as their next message."
@@ -4636,11 +4659,14 @@ export class Core {
         resolve(result);
       };
       const abort = () => {
-        if (signal?.reason === BRIDGE_DISCONNECTED) finish(null);
-        else this.trackProviderEvent(`detaching question ${pending.requestId}`,
-          this.endMeshQuestion(rt, pending, false).then(() => this.resumeMeshAnswers(rt)));
+        if (signal?.reason === BRIDGE_DISCONNECTED) {
+          finish(null);
+          this.trackProviderEvent("updating a disconnected question", this.editRequests(rt, () => this.publishQuestionDismissibility(rt, pending)));
+        } else this.trackProviderEvent(`detaching question ${pending.requestId}`,
+          this.endMeshQuestion(rt, pending, false, true).then(() => this.resumeMeshAnswers(rt)));
       };
       this.questionWaiters.set(pending, finish);
+      this.trackProviderEvent("updating a reattached question", this.editRequests(rt, () => this.publishQuestionDismissibility(rt, pending)));
       signal?.addEventListener("abort", abort, { once: true });
       if (question.answerIntent) this.resumeMeshAnswers(rt);
     });
@@ -4671,6 +4697,8 @@ export class Core {
     return {
       id: rec.itemId, turnId: rec.turnId, kind: "request", status: "inProgress", startedAt: openedAt,
       requestId: rec.requestId, requestKind: "question", state: rec.state, blocking: true, ...body,
+      // The tool waiter is installed only after the opening is durable.
+      ...(rec.state === "pending" ? { dismissible: false } : {}),
     };
   }
 
@@ -4678,15 +4706,19 @@ export class Core {
     return this.appendDurable(rt, { type: "itemStarted", item: this.meshQuestionItem(rec) }, prerequisite);
   }
 
-  private async endMeshQuestion(rt: ThreadRuntime, rec: RequestRecord, interrupted: boolean): Promise<void> {
+  private async endMeshQuestion(rt: ThreadRuntime, rec: RequestRecord, interrupted: boolean, toolClosed = false): Promise<void> {
     if (rec.state !== "pending" || !rec.meshQuestion) return;
     if (interrupted && !rec.meshQuestion.answerIntent) await this.setRequestState(rt, rec, "expired", null);
-    else if (!rec.meshQuestion.detached) {
+    else if (!rec.meshQuestion.detached || (toolClosed && !rec.providerRequestGone)) {
       await this.editRequests(rt, async () => {
         if (rec.state !== "pending" || !rec.meshQuestion) return;
-        const meshQuestion = { ...rec.meshQuestion, detached: true };
-        await rt.saveRequests({ ...rec, meshQuestion });
-        rec.meshQuestion = meshQuestion;
+        const next: RequestRecord = {
+          ...rec, meshQuestion: { ...rec.meshQuestion, detached: true },
+          ...(toolClosed ? { providerRequestGone: true } : {}),
+        };
+        await rt.saveRequests(next);
+        Object.assign(rec, next);
+        if (toolClosed) await this.publishQuestionDismissibility(rt, rec);
       });
     }
     this.questionWaiters.get(rec)?.(null);
@@ -4703,7 +4735,7 @@ export class Core {
   private resumeMeshAnswers(rt: ThreadRuntime): void {
     if (this.closingRequestStorage) return;
     for (const rec of rt.requests.values()) {
-      if (rec.state !== "pending" || !rec.meshQuestion?.answerIntent) continue;
+      if (rec.state !== "pending" || !rec.meshQuestion?.answerIntent || this.dismissingQuestions.has(rec)) continue;
       this.trackProviderEvent("delivering a saved mesh answer", this.deliverMeshAnswer(rt, rec).then(waiting => {
         if (waiting) this.notePendingMeshAnswer(rt, rec, waiting);
       }));
@@ -4741,6 +4773,7 @@ export class Core {
     const question = rec.meshQuestion;
     const intent = question?.answerIntent;
     if (rec.state === "resolved") return null;
+    if (this.dismissingQuestions.has(rec)) return "The question is being dismissed.";
     const answer = intent?.resolution.answer;
     if (!question || !intent || !answer || rec.state !== "pending") return "The question is no longer pending.";
     const saved = "Your answer is saved, and the question is still pending.";
@@ -5281,7 +5314,7 @@ export class Core {
       if (mustBePending && rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
       // Decide using the state after all earlier request writes finished. In particular, a
       // transport error parked behind a confirmed answer cannot undo that answer.
-      if (rec.state === "resolved" || rec.state === state) return;
+      if (rec.state === "resolved" || rec.state === "dismissed" || rec.state === state) return;
       if ((state === "pending" || state === "unknown") && (rec.state !== "submitted" || this.requestConfirmations.has(rec))) return;
       if (state === "expired" && ((rec.state !== "pending" && rec.state !== "submitted") || rec.meshQuestion?.answerIntent)) return;
       const next = { ...rec, ...changes, state, resolution: resolution ?? undefined };
@@ -5371,6 +5404,7 @@ export class Core {
           }
         } else if (!this.requestWrites.has(rt)) {
           rt.retryRequestLedger();
+          await this.recoverQuestionDismissals(rt);
           if (rt.queueLedgerUnknown) await this.editQueue(rt, async () => { rt.loadQueue(); });
         }
         if (!repair.pending && !rt.requestLedgerUnknown && !rt.hasSpilledRequests && !rt.queueLedgerUnknown) {
@@ -5386,6 +5420,124 @@ export class Core {
     })().finally(() => {
       this.requestStorageWork = undefined;
       this.scheduleRequestStorageRetry();
+    });
+  }
+
+  private isQuestion(rec: RequestRecord): boolean {
+    return rec.requestKind === "question" || rec.requestKind === "form";
+  }
+
+  private composerBlockedByRequest(rt: ThreadRuntime): boolean {
+    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r));
+  }
+
+  /** No negative lookup of an unhydrated provider session proves a lost request. */
+  private questionDismissal(rt: ThreadRuntime, rec: RequestRecord): (() => void) | null {
+    if (rec.state !== "pending" || !this.isQuestion(rec)) return null;
+    const provider = !this.storeAway(rt) && !this.nativeDeleteUnavailable(rt)
+      ? this.registry.get(rt.record.instance)?.provider : undefined;
+    const decline = provider?.questionDecline?.(rt.record.native, rec.requestId);
+    if (decline) return decline;
+    if (rec.meshQuestion && !rec.meshQuestion.detached && rt.activeTurn === rec.turnId) {
+      const waiter = this.questionWaiters.get(rec);
+      if (waiter) return () => this.questionWaiters.get(rec)?.(null);
+    }
+    if (provider?.hasPendingRequest?.(rt.record.native, rec.requestId)) return null;
+    const removed = rt.record.nativeDeleteInterrupted === "removed" || rt.record.nativeDeleteInterrupted === "reported";
+    if (rec.providerRequestGone || rec.recoveredQuestion?.detached || removed) return () => { /* local only */ };
+    if (!rec.turnId) return null;
+    const entries = this.journalOf(rt).entries();
+    const opened = entries.findIndex(({ event }) => event.type === "itemStarted" && event.item.id === rec.itemId);
+    const ended = entries.some(({ event }) => event.type === "turnCompleted" && event.turnId === rec.turnId);
+    // A later top-level turn proves that a YAAC tool bound to the old turn
+    // cannot reconnect, even if that turn's completion did not reach the log.
+    const superseded = rec.meshQuestion && opened >= 0 && rt.activeTurn !== rec.turnId
+      && entries.some(({ event }, at) => at > opened && event.type === "turnStarted" && event.turnId !== rec.turnId);
+    return ended || superseded ? () => { /* local only */ } : null;
+  }
+
+  private dismissedQuestion(rec: RequestRecord, resolution: RequestResolution): RequestRecord {
+    const q = rec.meshQuestion;
+    const next: RequestRecord = { ...rec, state: "dismissed", resolution, submittedBy: undefined };
+    if (q) next.meshQuestion = { ...q, answerIntent: undefined, answerOp: q.answerIntent?.opId, followupOp: undefined };
+    return next;
+  }
+
+  /** The journal is the decision of record if a crash preceded the ledger rewrite.
+   * Never replay the provider decline: there is no durable acknowledgement of its delivery. */
+  private async recoverQuestionDismissals(rt: ThreadRuntime): Promise<void> {
+    for (const { event } of this.journalOf(rt).entries()) {
+      const change = event.type === "requestChanged" ? event
+        : event.type === "itemCompleted" && event.item.kind === "request" ? event.item : null;
+      if (change?.state !== "dismissed" || !change.resolution) continue;
+      const rec = rt.requests.get(change.requestId);
+      if (rec?.state !== "pending" || !this.isQuestion(rec)) continue;
+      const next = this.dismissedQuestion(rec, change.resolution);
+      // Called by storage recovery itself, so do not wait for another recovery
+      // pass from inside this one.
+      await rt.saveRequests(next);
+      Object.assign(rec, next);
+    }
+  }
+
+  async requestDismiss(client: ClientLink, p: RequestDismissParams): Promise<void> {
+    await this.ops.run("request/dismiss", p.opId, async () => {
+      const rt = await this.findThread(p.threadId);
+      if (!rt || rt.deleted) throw notActed("thread_not_found", "This thread is no longer available.");
+      // Mirror request/respond: a worker question is controlled by whoever may write to its parent.
+      const writer = this.subagentReadOnly(rt) ? this.subagentParent(rt) : rt;
+      if (writer) await this.refreshExternal(writer);
+      let decline!: () => void;
+      await this.editRequests(rt, async () => {
+        if (writer) this.checkWriter(writer, client, true, true);
+        if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) {
+          throw notActed("pending_work_unknown", "YAAC is recovering the saved request. Try again after storage recovers.");
+        }
+        const rec = rt.requests.get(p.requestId);
+        if (!rec || !this.isQuestion(rec) || rec.state !== "pending") {
+          throw notActed("request_not_pending", "This question or form is no longer pending.");
+        }
+        const available = this.questionDismissal(rt, rec);
+        if (!available) throw notActed("capability_missing", "The original question may still be active but YAAC cannot decline it there.");
+        if (rec.meshQuestion?.answerIntent && (this.meshAnswerWork.has(rec) || rt.queueLedgerUnknown
+          || rt.userQueue.some(entry => entry.queueId === `q_${rec.requestId}`))) {
+          throw notActed("question_pending", "YAAC is checking the saved answer's handoff. No dismissal was sent.");
+        }
+        const intent = rec.meshQuestion?.answerIntent;
+        if (intent?.liveOffered && (this.acknowledgedQuestionAnswers.has(rec) || hasQuestionReceipt(this.opts.home, {
+          thread: threadDirName(rt.id), answer: sha256Hex(JSON.stringify([rec.requestId, intent.opId])),
+        }))) throw notActed("request_not_pending", "The original tool already acknowledged the saved answer.");
+        const resolution: RequestResolution = { by: "client", at: nowIso(), clientId: client.key, ...(client.host ? { clientHost: client.host } : {}) };
+        const next = this.dismissedQuestion(rec, resolution);
+        const journal = this.journalOf(rt);
+        const journalItem = journal.itemStateAt(rec.itemId, journal.headSeq);
+        const opening = journalItem ?? this.requestCardFromLedger(rec);
+        if (opening?.kind !== "request") throw notActed("pending_work_unknown", "YAAC could not read the saved question.");
+        const event: ThreadEvent = !journalItem || journal.hasRetainedRequest(rec.itemId)
+          ? { type: "itemCompleted", item: { ...opening, state: "dismissed", status: "completed", dismissible: undefined, resolution } }
+          : { type: "requestChanged", requestId: rec.requestId, itemId: rec.itemId, state: "dismissed", resolution };
+        this.dismissingQuestions.add(rec);
+        try {
+          await this.appendDurable(rt, event, undefined, undefined, async () => {
+            await this.saveObservedRequest(rt, next);
+            Object.assign(rec, next);
+          });
+        } catch {
+          throw rpc("outcome_unknown", "YAAC could not verify that the dismissal was recorded. It will not send it again.", { opId: p.opId, threadId: rt.id });
+        } finally {
+          this.dismissingQuestions.delete(rec);
+        }
+        decline = available;
+      });
+      this.updateIndex(rt);
+      this.activity.emit();
+      if (!rt.pendingRequestCount()) this.mesh?.holdReleased?.(rt);
+      if (rt.canDispatch()) this.afterIdle(rt);
+      try { decline(); }
+      catch {
+        throw rpc("outcome_unknown", "Your dismissal was recorded. YAAC could not confirm delivery to the harness and will not send it again.", { opId: p.opId, threadId: rt.id });
+      }
+      return {};
     });
   }
 
@@ -5966,7 +6118,7 @@ export class Core {
       blockers.push({ code: "pending_work_unknown", detail: "YAAC could not reconcile this thread's pending-work ledger." });
     }
     if (this.arrivingRequests.has(rt) || this.providerIngress?.hasPendingRequest(rt.record.instance, rt.record.storeKey, rt.record.native)
-      || [...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
+      || [...rt.requests.values()].some(({ state }) => state !== "resolved" && state !== "expired" && state !== "dismissed")
       || this.channels.threadHasPending(rt.id)) {
       blockers.push({ code: "awaiting_user", detail: "This thread has a request waiting for you or still being settled." });
     }
@@ -6979,7 +7131,7 @@ export class Core {
         return this.recordProviderRequest(rt, ev, admission, binding).then(() => ev.persisted?.());
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
-        if (!rec || rec.state === "resolved") {
+        if (!rec || rec.state === "resolved" || rec.state === "dismissed") {
           if (rec && admission?.ingress?.replay) return this.recoverIngressRequestChange(rt, rec, admission);
           ev.persisted?.();
           return;
@@ -7005,7 +7157,14 @@ export class Core {
       case "requestExpired": {
         const rec = rt.requests.get(ev.requestId);
         if (rec) this.approvalTimings.delete(rec);
-        if (rec?.state === "pending" && rec.recoveredQuestion) {
+        if (rec?.state === "pending" && (rec.recoveredQuestion || (this.isQuestion(rec) && rec.recoveredPending))) {
+          await this.editRequests(rt, async () => {
+            if (rec.state !== "pending") return;
+            const next: RequestRecord = { ...rec, providerRequestGone: true };
+            await this.saveObservedRequest(rt, next);
+            Object.assign(rec, next);
+            await this.publishQuestionDismissibility(rt, rec);
+          });
           ev.persisted?.();
           return;
         }
@@ -7106,12 +7265,18 @@ export class Core {
           await this.saveObservedRequest(rt, rec);
         }
       }
-      await this.appendDurable(rt, { type: "itemStarted", item: this.raisedRequestItem(rec) }, undefined, undefined, undefined, admission);
+      const item = this.raisedRequestItem(rec);
+      if (item.kind === "request" && rec.state === "pending" && this.isQuestion(rec)) {
+        item.dismissible = !!this.questionDismissal(rt, rec);
+      }
+      await this.appendDurable(rt, { type: "itemStarted", item }, undefined, undefined, undefined, admission);
       rt.requests.set(rec.requestId, rec);
       return { auto };
     });
     if (!recorded) {
-      if (admission?.ingress?.replay) await this.recoverIngressRequestStart(rt, rt.requests.get(rec.requestId)!, admission);
+      const current = rt.requests.get(rec.requestId)!;
+      if (admission?.ingress?.replay) await this.recoverIngressRequestStart(rt, current, admission);
+      await this.editRequests(rt, () => this.publishQuestionDismissibility(rt, current));
       return;
     }
     if (recorded.auto) this.approveAutomatically(rt, rec, recorded.auto.answer, source);
@@ -7146,6 +7311,17 @@ export class Core {
     });
   }
 
+  private async publishQuestionDismissibility(rt: ThreadRuntime, rec: RequestRecord): Promise<void> {
+    if (rec.state !== "pending" || !this.isQuestion(rec)) return;
+    const journal = this.journalOf(rt);
+    const item = journal.itemStateAt(rec.itemId, journal.headSeq);
+    const dismissible = !!this.questionDismissal(rt, rec);
+    if (item?.kind !== "request" || item.dismissible === dismissible) return;
+    await this.appendDurable(rt, {
+      type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state: "pending", dismissible,
+    });
+  }
+
   private async completeTurn(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "turnCompleted" }>, admission?: InputAdmission): Promise<void> {
     const at = rt.turnOrigin === "mesh" ? new Date().toISOString() : ev.at ?? nowIso();
     const stop = this.stopTimings.get(rt);
@@ -7162,7 +7338,10 @@ export class Core {
       }
       // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
       if (r.requestKind === "meshPermission") continue;
-      if (r.state === "pending" && r.recoveredQuestion) r.recoveredQuestion.detached = true;
+      if (r.state === "pending" && this.isQuestion(r)) {
+        if (r.recoveredQuestion) r.recoveredQuestion.detached = true;
+        // A provider can separately withdraw a request. A turn ending is not a user dismissal.
+      }
       else if (r.state === "pending" && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
         await this.setRequestState(rt, r, "expired", null);
       }
@@ -7179,6 +7358,11 @@ export class Core {
     if (ev.usage) done.usage = ev.usage;
     await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
     ev.persisted?.();
+    for (const rec of rt.requests.values()) {
+      if (rec.turnId === ev.turnId && rec.state === "pending" && this.isQuestion(rec)) {
+        await this.editRequests(rt, () => this.publishQuestionDismissibility(rt, rec));
+      }
+    }
     await this.mesh?.turnFinishing(rt, ev.turnId, status, ev.error ?? null);
     const hadDriver = !!rt.driver;
     if (rt.activeTurn === ev.turnId) {

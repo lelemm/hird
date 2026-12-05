@@ -1852,9 +1852,15 @@ export class CodexProvider implements HarnessProvider {
     if (existing) {
       if (existing.finishing) return;
       // The same request re-sent after a reconnect or a new subscription: same request, new id.
+      const reconnected = existing.gen !== this.gen;
       existing.rpcId = r.id;
       existing.gen = this.gen;
       existing.mapped = mapped;
+      if (reconnected && mapped.decline) {
+        const state = this.state(mapped.threadId);
+        this.emit({ type: "requestRaised", thread: mapped.threadId, turnId: mapped.turnId || state.ownTurn || state.foreignTurn || "",
+          requestId, request: mapped.request, blocking: mapped.blocking, mode: state.mode });
+      }
       return;
     }
     this.requests.set(requestId, { requestId, rpcId: r.id, gen: this.gen, mapped, answered: null });
@@ -1869,6 +1875,22 @@ export class CodexProvider implements HarnessProvider {
   hasPendingRequest(thread: NativeId, requestId: string): boolean {
     const live = this.requests.get(requestId);
     return live?.mapped.threadId === thread && live.gen === this.gen;
+  }
+
+  questionDecline(thread: NativeId, requestId: string): (() => void) | undefined {
+    const live = this.requests.get(requestId);
+    const conn = this.conn;
+    if (!live || live.finishing || live.mapped.threadId !== thread || live.gen !== this.gen
+      || !conn?.isOpen || !live.mapped.decline) return undefined;
+    const { rpcId, mapped } = live;
+    return () => {
+      if (this.conn !== conn || !conn.isOpen || this.requests.get(requestId) !== live
+        || live.finishing || live.rpcId !== rpcId || live.mapped !== mapped) {
+        throw new Error("The original Codex request closed or changed.");
+      }
+      if (this.ingressSource && !this.ingressSource.canAnswer()) throw new Error("Codex input storage is behind.");
+      conn.reply(rpcId, mapped.decline!());
+    };
   }
 
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {

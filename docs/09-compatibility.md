@@ -67,6 +67,12 @@ verifies the scope before making a native retention call. No build or provider k
 substitutes for either verification. Hub and window support for the review is
 advertised separately on `hub/hello`.
 
+`requestDismiss` is negotiated in `initialize`. The target only includes the
+per-item dismissal availability for peers that opt in. The hub does not route
+`request/dismiss` to a target that did not advertise it. Earlier windows
+ignore the optional availability and can show the new terminal state
+generically.
+
 ### The frozen core
 
 A small part of the protocol can never change, because it is what makes negotiation and upgrade

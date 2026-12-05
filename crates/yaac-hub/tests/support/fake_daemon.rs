@@ -99,6 +99,7 @@ struct State {
     rate_limits: Vec<Value>,
     rate_limit_asks: Vec<bool>,
     request_answers: Vec<yaac_protocol::RequestRespondParams>,
+    request_dismissals: Vec<yaac_protocol::RequestDismissParams>,
     /// The target inbox (`inbox/list`), and every `inbox/respond` received (P418).
     inbox: Vec<yaac_protocol::RequestItem>,
     channels: Vec<yaac_protocol::ChannelRegisteredParams>,
@@ -464,6 +465,10 @@ impl FakeDaemon {
     /// Every `inbox/respond` received.
     pub fn inbox_answers(&self) -> Vec<yaac_protocol::InboxRespondParams> {
         self.lock().inbox_answers.clone()
+    }
+
+    pub fn request_dismissals(&self) -> Vec<yaac_protocol::RequestDismissParams> {
+        self.lock().request_dismissals.clone()
     }
 
     pub fn request_answers(&self) -> Vec<yaac_protocol::RequestRespondParams> {
@@ -1192,6 +1197,11 @@ impl FakeDaemon {
                 ));
                 Ok(json!({}))
             }
+            names::REQUEST_DISMISS => {
+                s.request_dismissals
+                    .push(serde_json::from_value(params).map_err(bad)?);
+                Ok(json!({}))
+            }
             names::REQUEST_RESPOND => {
                 s.request_answers
                     .push(serde_json::from_value(params).map_err(bad)?);
@@ -1288,6 +1298,17 @@ fn apply(items: &mut Vec<Item>, event: &ThreadEvent) {
     match event {
         ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e) => upsert(items, &e.item),
         ThreadEvent::ItemUpdated(ItemUpdatedEvent { item, .. }) => upsert(items, item),
+        ThreadEvent::RequestChanged(e) => {
+            if let Some(item) = items.iter_mut().find(|i| i.id == e.item_id)
+                && let ItemBody::Request(request) = &mut item.body
+            {
+                request.state = e.state.clone();
+                request.resolution = e.resolution.clone();
+                if e.dismissible.is_some() || e.state != yaac_protocol::RequestState::Pending {
+                    request.dismissible = e.dismissible;
+                }
+            }
+        }
         ThreadEvent::ItemDelta(d) => {
             if let Some(Item {
                 body: ItemBody::AgentMessage(m),

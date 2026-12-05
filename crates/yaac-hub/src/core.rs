@@ -3557,6 +3557,11 @@ impl Core {
         {
             return Some(Err(file_view_missing()));
         }
+        if method == names::REQUEST_DISMISS
+            && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::RequestDismiss))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support dismissing questions.")));
+        }
         if method == names::THREAD_WAKE_STOP
             && !conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::ThreadWake))
         {

@@ -376,6 +376,7 @@ export class ServerConnection implements ConnectionView {
     const threadFamilyRetention = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyRetention");
     const threadFamilyDelete = threadFamilyRetention && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadFamilyDelete");
     this.dialect.setThreadFamilyRetention(threadFamilyRetention, threadFamilyDelete);
+    this.dialect.requestDismiss = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("requestDismiss");
     this.dialect.threadWake = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadWake");
     if (client.name === "yaac" && client.id
       && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("messageSource")) {
@@ -392,6 +393,7 @@ export class ServerConnection implements ConnectionView {
     if (threadFamilyDelete) capabilities.push("threadFamilyDelete");
     if (this.dialect.messageSourceClient) capabilities.push("messageSource");
     if (this.dialect.threadWake) capabilities.push("threadWake");
+    if (this.dialect.requestDismiss) capabilities.push("requestDismiss");
     const result = {
       protocol: negotiated.answer(),
       ...(p.messageChunks === true ? { messageChunks: true } : {}),

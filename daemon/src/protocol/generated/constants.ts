@@ -107,6 +107,7 @@ import type {
   ProviderRateLimitsResult,
   ProviderRefreshParams,
   ProviderUpdatedParams,
+  RequestDismissParams,
   RequestRespondParams,
   SkillsListParams,
   SkillsListResult,
@@ -286,6 +287,7 @@ export const METHODS = {
   TURN_QUEUE_CANCEL: "turn/queueCancel",
   TURN_QUEUE_PROMOTE: "turn/queuePromote",
   APPROVAL_EXPLAIN: "approval/explain",
+  REQUEST_DISMISS: "request/dismiss",
   REQUEST_RESPOND: "request/respond",
   INBOX_LIST: "inbox/list",
   INBOX_RESPOND: "inbox/respond",
@@ -550,6 +552,8 @@ export interface RequestMap {
   /** Explain a proposed tool action without changing the approval. */
   "approval/explain": { params: ApprovalExplainParams; result: ApprovalExplainResult };
   /** Answer a pending approval, question, or form. */
+  "request/dismiss": { params: RequestDismissParams; result: Empty };
+  /**  */
   "request/respond": { params: RequestRespondParams; result: Empty };
   /** List the target-level dialog inbox and active channels. */
   "inbox/list": { params: Empty; result: InboxListResult };
@@ -797,6 +801,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "turn/queueCancel": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/queuePromote": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "approval/explain": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "request/dismiss": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "request/respond": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "inbox/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "inbox/respond": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

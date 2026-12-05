@@ -237,6 +237,8 @@ export interface RequestRecord {
   /** An unsettled request was staged or admitted during Delete. An idle
    * startup probe cannot settle it. */
   recoveredPending?: true;
+  /** The provider explicitly ended the original request, not just a disconnected lookup. */
+  providerRequestGone?: true;
   submittedBy?: Driver | null;
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
@@ -250,9 +252,11 @@ export interface MeshPermissionDecision {
   resolution: RequestResolution;
 }
 
-const requestStateOrder: Record<RequestState, number> = { pending: 0, submitted: 1, unknown: 2, expired: 3, resolved: 4 };
+const requestStateOrder: Record<RequestState, number> = { pending: 0, submitted: 1, unknown: 2, expired: 3, resolved: 4, dismissed: 5 };
 
 function mergeRequestRecords(previous: RequestRecord, incoming: RequestRecord): RequestRecord {
+  if (previous.state === "dismissed") return previous;
+  if (incoming.state === "dismissed") return incoming;
   if (previous.state === "resolved" && incoming.state !== "resolved") return previous;
   if (incoming.state === "resolved" && previous.state !== "resolved") return incoming;
   const previousOrder = requestStateOrder[previous.state];

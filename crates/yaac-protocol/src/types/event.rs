@@ -153,6 +153,9 @@ pub struct ItemUpdatedEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestChangedEvent {
+    /// Whether the daemon can dismiss this question; omitted for older peers and other requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissible: Option<bool>,
     /// The request item.
     pub item_id: ItemId,
     /// The request.

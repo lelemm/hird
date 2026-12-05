@@ -69,6 +69,7 @@ function advanceRequestCheckpoint(rows: Map<string, RequestCheckpoint>, { event,
     rows.set(id, { seq, item: card });
   } else if (previous && event.type === "requestChanged") {
     const item = { ...previous.item, state };
+    if (event.dismissible !== undefined) item.dismissible = event.dismissible;
     if (event.resolution === undefined) delete item.resolution;
     else item.resolution = event.resolution;
     rows.set(id, { seq, item });
@@ -861,6 +862,9 @@ export class Journal {
       else if (e.event.type === "requestChanged" && state) {
         const s = state as unknown as Record<string, unknown>;
         s.state = ev.state;
+        if (ev.dismissible !== undefined) s.dismissible = ev.dismissible;
+        else if (ev.state !== "pending") delete s.dismissible;
+        if (ev.state === "dismissed") s.status = "completed";
         if (ev.resolution !== undefined) s.resolution = ev.resolution;
         else delete s.resolution;
       }

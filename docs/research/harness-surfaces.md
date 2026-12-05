@@ -1308,3 +1308,21 @@ messages through the result. For the tool hooks, emit a Bash tool use that runs
 The [continuation fixture](../../daemon/test/fixtures/claude/hooks-continuation-2.1.332.json)
 records the successful SessionStart stop request followed by a successful model result,
 and nine successive Stop blocks with the same reason and distinct invocation UUIDs.
+
+
+## Dismissing questions and forms (verified 2026-12-05)
+
+- Ran `app-server generate-ts` on the installed Codex CLI 0.172.0 and on the
+  managed app-server executable 0.174.0. `McpServerElicitationRequestResponse`
+  supports `action: "decline"` with null content and metadata. In contrast,
+  `ToolRequestUserInputResponse` describes an answers map only, with no native
+  decline/cancel variant. YAAC does not synthesize an empty answer, interrupt the
+  whole turn, or assume a JSON-RPC error is a user decline for that request.
+- Checked installed Claude Code 2.1.332 and the repo's pinned
+  `@anthropic-ai/claude-agent-sdk` declarations: the tool permission result can
+  deny `AskUserQuestion`, the bypass-mode `PreToolUse` hook can return a denial,
+  and the elicitation handler accepts `action: "cancel"`. The adapter uses the
+  existing per-request reject paths without terminating the query.
+- YAAC's own live mesh question returns a cancelled tool result. When the daemon
+  has positive evidence that the asking request is gone, there is no provider
+  handoff. In either case the decision is recorded under [P600](../decisions.md).

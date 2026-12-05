@@ -440,6 +440,8 @@ catalogue! {
         ApprovalExplain = "approval/explain" as APPROVAL_EXPLAIN:
             t::ApprovalExplainParams => t::ApprovalExplainResult, HostToDaemon, request Control, response Control;
         /// Answer a pending approval, question, or form.
+        RequestDismiss = "request/dismiss" as REQUEST_DISMISS:
+            t::RequestDismissParams => t::Empty, HostToDaemon, request Control, response Control, op;
         RequestRespond = "request/respond" as REQUEST_RESPOND:
             t::RequestRespondParams => t::Empty, HostToDaemon, request Control, response Control, op;
 

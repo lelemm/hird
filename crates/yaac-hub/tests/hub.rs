@@ -702,6 +702,7 @@ fn secret_answers_are_never_written_to_the_cache() {
         started_at: None,
         completed_at: None,
         body: ItemBody::Request(RequestItem {
+            dismissible: None,
             request_id: RequestId::new("q1"),
             blocking: true,
             state: RequestState::Resolved,
@@ -751,4 +752,50 @@ fn confirmed_modes_reach_online_and_reconnected_workers() {
     assert_eq!(second.mode_changes()[0].op_id.as_str(), "change-worker");
     assert_eq!(first.mode_changes()[0].thread_id.as_str(), "root");
     hub.shutdown();
+}
+
+#[test]
+fn question_dismissal_routes_once_to_a_capable_target_and_reaches_other_windows() {
+    let home = Home::new();
+    let current = FakeDaemon::new("current");
+    let old = FakeDaemon::new("old");
+    current.set_features(vec![yaac_protocol::Capability::RequestDismiss]);
+    home.fakes.add(&current);
+    home.fakes.add(&old);
+    current.add_thread("t1");
+    old.add_thread("t1");
+    let hub = home.start();
+    let c = hub.client();
+    let other = hub.client();
+    let target = c.add_target("current").id;
+    let older = c.add_target("old").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.wait_status(&older, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    other.subscribe(&target, "t1");
+    let item = serde_json::from_value(json!({
+        "id": "request:q1", "turnId": "turn1", "status": "inProgress", "kind": "request",
+        "requestId": "q1", "requestKind": "question", "state": "pending", "blocking": true,
+        "dismissible": true, "questions": [{"id": "q", "text": "Volume?"}]
+    })).unwrap();
+    current.emit("t1", yaac_protocol::ThreadEvent::ItemStarted(yaac_protocol::ItemEvent { item }));
+    let params = json!({ "threadId": "t1", "requestId": "q1", "opId": "dismiss-q1" });
+    let refused = c.routed(&older, "request/dismiss", params.clone()).unwrap_err();
+    assert_eq!(refused.code, yaac_protocol::rpc::ErrorCode::CapabilityMissing);
+    assert!(old.request_dismissals().is_empty());
+    c.routed(&target, "request/dismiss", params).unwrap();
+    assert_eq!(current.request_dismissals().len(), 1);
+    assert_eq!(current.request_dismissals()[0].op_id.as_str(), "dismiss-q1");
+
+    let changed = serde_json::from_value(json!({
+        "requestId": "q1", "itemId": "request:q1", "state": "dismissed",
+        "resolution": {"by": "client", "clientId": "user"}
+    })).unwrap();
+    let seq = current.emit("t1", yaac_protocol::ThreadEvent::RequestChanged(changed));
+    wait_until("dismissal reaches the second window through the committed cache", || {
+        thread_events(&other.drain()).iter().any(|(thread, at)| thread == "t1" && *at == seq)
+    });
+    let response = c.routed(&target, "thread/read", json!({ "threadId": "t1" })).unwrap();
+    assert!(response["items"].as_array().unwrap().iter().any(|item| item["state"] == "dismissed"));
+    assert_eq!(current.request_dismissals().len(), 1);
 }
