@@ -296,7 +296,7 @@ the full list with search, grouping, project menus and pull-request badges.
 | Check for the latest, Continue (budget), Expand/Collapse all tool lines, Copy message | Use **Thread menu → Check for the latest**, **Expand all tool lines**, **Collapse all tool lines**, or **Copy last agent message**. The read-only/unknown request and budget surfaces also provide recovery and Continue where available. |
 | Focus composer, Send/Queue, Send now, New line, Stop, Attach, Paste, Model, Effort, Mode, Agents, Fast | Tap the field or composer controls. The Android keyboard inserts a new line; its selection menu pastes. |
 | Allow once, Allow for this thread, Deny, Answer the question | Use the request card’s decisions or answer form, including requests reached from Needs you. |
-| Open PR, Create PR, Copy PR link | Tap the branch’s PR badge in the list for Open / Copy link, or use the thread or row menu to create a PR when eligible. |
+| Open PR, Create PR, Copy PR link | Tap a PR badge in the thread list to open it. Touch and hold the badge for **Copy link**. Use the thread or row menu to create a PR when eligible. |
 | Toggle sidebar, Cycle full-screen tabs, Dock agents | Open the full list in the strip or return to the list on phone. Tap Chat or a side tab to switch, and tap the Related agents pill to open its sheet. |
 | Grouping, Discovered sessions, Order, Unseen first, Needs first, Running only, Show dismissed, Show archived | Open the list’s **Grouping and order** sheet, the project’s discovered-session action, or the Archived group. |
 | Copy selection | Touch and hold text, select the range, then use the Android selection toolbar’s **Copy**. |
