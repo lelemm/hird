@@ -4,7 +4,7 @@
 use super::{Core, CoreEvent, ClientKey, Pending, RpcId, Value, err, parse, to_value, new_id};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use yaac_protocol::attach as a;
 use yaac_protocol::methods::{self, names};
@@ -31,6 +31,7 @@ pub(super) struct Runtime {
     handles: HashMap<String, Handle>,
     next_sweep: Option<Instant>,
     normalizing: bool,
+    prepare_queue: VecDeque<(OpId,a::ProjectIconExpectation,Vec<u8>)>,
     export_reads: HashMap<TargetId,u64>,
 }
 
@@ -107,7 +108,7 @@ impl Core {
         if !self.icon_feature(&p.generator.target, Capability::ProjectIconGenerate) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "The selected target is not connected with icon generation support.")));
         }
-        if self.icon_runtime.attempts.len() + self.icon_runtime.accepting.len() >= MAX_ATTEMPTS {
+        if self.icon_runtime.attempts.len() + self.icon_runtime.accepting.len() + self.icon_runtime.prepare_queue.len() + usize::from(self.icon_runtime.normalizing) >= MAX_ATTEMPTS {
             return Some(Err(err(ErrorCode::LimitExceeded, "Too many icon generations are in progress.")));
         }
         if self.icon_runtime.attempts.values().any(|a| a.target == p.generator.target) {
@@ -209,10 +210,12 @@ impl Core {
                         }
                     }
                 });
+                self.icon_next_prepare();
             }
             Event::PrepareDuplicate{client,id,outcome}=>{
                 self.icon_runtime.normalizing=false;
                 self.reply(client,id,outcome.map_err(store_error));
+                self.icon_next_prepare();
             }
             Event::Accepted { client, id, request, outcome } => {
                 let op = request.op_id.clone();
@@ -366,16 +369,24 @@ impl Core {
     fn icon_prepare(&mut self, source: &TargetId, op: OpId, bytes: Vec<u8>) {
         self.icon_release(source, &op);
         let Some(attempt) = self.icon_runtime.attempts.remove(&op) else { return };
-        if self.icon_runtime.normalizing {
-            self.icon_record(operation(op,"failed",None,Some("Another icon was being prepared.".into())));
-            return;
-        }
+        // Native output can cost allowance: do not discard it just because a
+        // different file is being normalized. The attempt cap also bounds queued
+        // source buffers; only one full-size raster is decoded at a time.
+        self.icon_runtime.prepare_queue.push_back((op,attempt.expected,bytes));
+        self.icon_next_prepare();
+    }
+
+    fn icon_next_prepare(&mut self) {
+        if self.icon_runtime.normalizing {return;}
+        let Some((op,expected,bytes))=self.icon_runtime.prepare_queue.pop_front() else{return;};
         self.icon_runtime.normalizing=true;
         self.worker.submit(move |s| {
-            let (staging,input)=match s.project_icons.stage_source(attempt.expected,bytes) {
+            let (staging,input)=if !s.project_icons.status(&op).is_some_and(|p|active(&p.state)) {
+                (String::new(),Err("Generation no longer active.".into()))
+            } else {match s.project_icons.stage_source(expected,bytes) {
                 Ok(staging)=>{let input=s.project_icons.prepare_input(&staging);(staging,input)}
                 Err(e)=>(String::new(),Err(e)),
-            };
+            }};
             Some(CoreEvent::IconGeneration(Event::PrepareInput{owner:PrepareOwner::Generation(op),staging,input}))
         });
     }
@@ -398,6 +409,7 @@ impl Core {
     }
     fn icon_cancel_reserved(&mut self,client:ClientKey,id:&RpcId,op_id:OpId,attempt:OpId) {
         // Invalidate before asking the target. A late result is always discarded.
+        self.icon_runtime.prepare_queue.retain(|(op,_,_)|op!=&attempt);
         if self.icon_runtime.accepting.contains(&attempt) { self.icon_runtime.cancel_accepting.insert(attempt.clone()); }
         self.icon_forget_pending(&attempt);
         if let Some(a) = self.icon_runtime.attempts.remove(&attempt) {
@@ -482,6 +494,8 @@ impl Core {
             self.icon_release(&target, &op);
             self.icon_finish(op, "outcomeUnknown", Some("Generation interrupted by hub move.".into()));
         }
+        let queued:Vec<_>=self.icon_runtime.prepare_queue.drain(..).map(|(op,_,_)|op).collect();
+        for op in queued {self.icon_record(operation(op,"outcomeUnknown",None,Some("Generation interrupted by hub move.".into())));}
         self.icon_runtime.handles.clear();
         self.icon_runtime.export_reads.clear();
     }
