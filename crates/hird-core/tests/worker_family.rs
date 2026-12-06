@@ -107,6 +107,22 @@ fn a_worker_whose_parent_is_archived_stays_under_that_parent() {
 }
 
 #[test]
+fn a_top_level_thread_with_a_stale_self_root_has_no_worker_banner() {
+    let (mut c, _) = common::boot();
+    let key = threads::orchestrator();
+    let summary = &mut c.state.threads.get_mut(&key).unwrap().summary;
+    assert!(!worker_family::is_worker(summary));
+    summary.root = Some(hird_protocol::Address::new(
+        &hird_protocol::TargetId::new("old-target"),
+        &summary.id,
+    ));
+    assert!(c.state.key_of(c.state.summary(&key).unwrap().root.as_ref().unwrap()).is_none());
+
+    let view = header(&c.state, &AttentionMap::compute(&c.state), &key).unwrap();
+    assert!(!view.banners.iter().any(|banner| matches!(banner, Banner::WorkerFamily(_))));
+}
+
+#[test]
 fn opening_a_worker_with_missing_ancestry_preserves_its_history_and_skips_the_budget_request() {
     let (mut c, hub) = common::boot();
     let worker = threads::users();

@@ -158,7 +158,7 @@ pub fn protected(
 
 /// Explain why the normal parent or root controls may be absent when reviewing a worker.
 pub fn notice(state: &AppState, key: &ThreadKey) -> Option<&'static str> {
-    let summary = state.summary(key)?;
+    let summary = state.summary(key).filter(|summary| is_worker(summary))?;
     let (_, ancestry) = Ancestors::default().of(state, summary);
     if ancestry == Ancestry::Archived {
         return Some(
