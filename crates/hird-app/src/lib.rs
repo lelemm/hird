@@ -32,6 +32,8 @@ pub mod install;
 #[cfg(feature = "hub")]
 mod yaac_import;
 #[cfg(feature = "hub")]
+mod yaac_restore;
+#[cfg(feature = "hub")]
 mod local_hub;
 #[cfg(feature = "hub")]
 mod ssh_hub;

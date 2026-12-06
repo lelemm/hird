@@ -194,6 +194,13 @@ async function main(): Promise<void> {
       await importYaac(defaultHome(), args[0]!);
       return;
     }
+    case "restore-yaac-home": {
+      if (args.length !== 1) throw new Error("usage: hirdd restore-yaac-home <YAAC daemon directory>");
+      const { defaultHome } = await import("./session/daemon.js");
+      const { restoreYaacHome } = await import("./session/yaac-import.js");
+      await restoreYaacHome(defaultHome(), args[0]!);
+      return;
+    }
     case "restore": {
       const fence = args.length === 1 && args[0] === "--fence";
       const formatOne = args.length === 3 && args[0] === "--format-1" && args[1] === "--preserved-home";

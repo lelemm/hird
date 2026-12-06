@@ -3,6 +3,17 @@
 **Confirmed** (P372, P373, P375, P403, P405, P406, P445, P452). Post-MVP ([01](01-overview.md#mvp-scope)).
 Full Windows parity (P374) remains **Proposed**.
 
+## Connecting after YAAC
+
+The HIRD app has its own Android storage. Restore or set up HIRD on the hub
+computer first, then enter that hub's Tailscale address on the first connection
+screen. Existing conversations are available through the restored hub.
+
+You can also select a YAAC or HIRD `hubs.json` backup with **Import saved
+hub addresses**. Review the addresses before connecting. The import copies
+addresses and labels into new Android entries. Phone-local drafts and settings
+remain in YAAC. A local-only desktop entry without a network address is skipped.
+
 ## Questions and forms (P600)
 
 Android shows the same **Don't answer** action, reason when unavailable,

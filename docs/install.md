@@ -1,5 +1,25 @@
 # Installing HIRD
 
+## Restore a YAAC profile
+
+On the first HIRD desktop launch, **Restore from YAAC** appears when there is a
+YAAC profile on this computer and HIRD has room for a copy. Finish active work
+and stop the YAAC hub first. A local YAAC daemon must also stop cleanly and seal
+its journals before its profile can be copied. Select **Copy YAAC profile** to
+copy the hub settings, saved routes, data, and the sealed local daemon profile.
+HIRD keeps its own renderer state. YAAC's data, installation and service
+registrations are kept. HIRD refuses to overwrite a separate HIRD profile.
+
+Run `hird restore-yaac` under the hub owner's account to do the same copy on a
+headless host. For a hub in WSL, run it **in that distribution**. If it has a
+Windows interop target, install HIRD on the Windows side first and set
+`HIRD_WINDOWS_INTEROP_EXE` to the installed Windows executable's absolute WSL
+path. Restore each remote daemon on its own host from a sealed copy before
+connecting it. Keep the YAAC hub stopped when starting the restored hub on the
+same endpoint, and verify the routes and targets in HIRD.
+
+For Android, see [Connecting after YAAC](14-android.md#connecting-after-yaac).
+
 ## Linux desktop on Arch
 
 Download `hird-linux-x86_64.tar.gz` from the same release as the hub, and that release's

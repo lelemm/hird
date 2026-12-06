@@ -151,6 +151,9 @@ class MainActivity : ComponentActivity() {
                     val first = sel == null
                     ConnectScreen(if (first) HirdRuntime.hubs.current?.address ?: Connection.lastHub(this) else null, adding = !first || HirdRuntime.hubs.hubs.isNotEmpty(),
                         onConnect = { address, label -> addHub(address, label) },
+                        onImport = if (first && HirdRuntime.hubs.hubs.isEmpty()) ({ preview ->
+                            HirdRuntime.importHubAddresses(applicationContext, preview)
+                        }) else null,
                         onDemo = if (first) ({ connectDemo() }) else null,
                         onHubs = if (first && HirdRuntime.hubs.hubs.isNotEmpty()) ({ Connection.saveMode(this, "hub"); HirdRuntime.startHubs(applicationContext) }) else null,
                         onCancel = if (!first) ({ adding.value = false }) else null)

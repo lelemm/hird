@@ -463,6 +463,12 @@ pub fn bridge_script() -> String {
 pub fn wsl_bridge_script() -> String {
     format!(
         r#"{DISTRO_DATA_DIR}
+if [ -z "${{HIRD_RUNTIME_DIR:-}}${{XDG_RUNTIME_DIR:-}}" ]; then
+  runtime="/run/user/$(id -u)"
+  if [ -S "$runtime/hird/hub.sock" ]; then
+    export XDG_RUNTIME_DIR="$runtime"
+  fi
+fi
 if systemctl is-enabled --quiet {SERVICE_UNIT} 2>/dev/null && ! systemctl is-active --quiet {SERVICE_UNIT} 2>/dev/null; then
   systemctl start --no-block --no-ask-password {SERVICE_UNIT} >/dev/null 2>&1
 fi
@@ -672,8 +678,16 @@ pub(crate) fn rewrite_settings(settings: &Settings, dest: &TargetId, destination
     (out, files)
 }
 
-/// A consistent copy of an open SQLite database into `dest` (`VACUUM INTO`): what the
-/// transfer stages on the new machine.
+/// Copy a SQLite store, including committed WAL content, without writing to the source.
+pub fn snapshot_file(src: &Path, dest: &Path) -> Result<(), String> {
+    use rusqlite::OpenFlags;
+    let conn = rusqlite::Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|e| format!("cannot open {}: {e}", src.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    vacuum_into(&conn, dest)
+}
+
+/// A consistent copy of an open SQLite database into `dest`, as used for hub transfer.
 pub(crate) fn vacuum_into(conn: &rusqlite::Connection, dest: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(dest);
     let text = dest.to_str().ok_or("the staging path is not valid text")?;

@@ -154,6 +154,15 @@ object HirdRuntime {
         return next.current
     }
 
+    /** First-run address import; never replaces a running or previously saved configuration. */
+    fun importHubAddresses(context: Context, preview: HubAddressBackup.Preview): Boolean {
+        if (hubs.hubs.isNotEmpty() || running.isNotEmpty() || preview.list.hubs.isEmpty()) return false
+        save(context, preview.list)
+        Connection.saveMode(context, "hub")
+        startHubs(context)
+        return true
+    }
+
     /**
      * Renames a saved hub ([label] empty: the hub's own name). Saved with the list; the name
      * follows everywhere it is shown (badge, lists, notifications), the attach is not touched.

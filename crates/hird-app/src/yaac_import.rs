@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CONFIG: &[&str] = &["local-hub.json", "hubs.json", "display.json", "hub.json"];
-const DATA: &[&str] = &[
+pub(super) const CONFIG: &[&str] = &["local-hub.json", "hubs.json", "display.json", "hub.json"];
+pub(super) const DATA: &[&str] = &[
     "cache.sqlite",
     "relay.sqlite",
     "drafts.sqlite",
@@ -21,7 +21,7 @@ const DATA: &[&str] = &[
     "remote-hubs",
 ];
 
-fn regular(path: &Path) -> io::Result<fs::Metadata> {
+pub(super) fn regular(path: &Path) -> io::Result<fs::Metadata> {
     let meta = path.symlink_metadata()?;
     #[cfg(windows)]
     let link = std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0;
@@ -68,6 +68,13 @@ fn materialize(source: &Path, target: &Path, relative: &Path) -> io::Result<()> 
     let mut temp = tempfile::NamedTempFile::new_in(dest.parent().unwrap())?;
     if relative == Path::new("hub.json") {
         let mut json: serde_json::Value = serde_json::from_reader(fs::File::open(source)?)?;
+        if let Some(records) = json["ssh"].as_array_mut() {
+            for entry in records {
+                if let Some(kind) = entry.pointer_mut("/record/kind") && *kind == "installedByYaac" {
+                    *kind = "installedByHird".into();
+                }
+            }
+        }
         if let Some(targets) = json["targets"].as_array_mut() {
             for target in targets {
                 let transport = &mut target["transport"];
@@ -98,6 +105,11 @@ fn materialize(source: &Path, target: &Path, relative: &Path) -> io::Result<()> 
 }
 
 pub(crate) fn import(paths: &HubPaths, archive: &Path) -> io::Result<()> {
+    import_profile(paths, archive, false)
+}
+
+// The desktop creates its renderer record before showing the restore offer.
+pub(crate) fn import_profile(paths: &HubPaths, archive: &Path, keep_display: bool) -> io::Result<()> {
     let archive = archive.canonicalize()?;
     if archive.file_name() != Some("hub".as_ref()) {
         return Err(io::Error::other(
@@ -119,6 +131,9 @@ pub(crate) fn import(paths: &HubPaths, archive: &Path) -> io::Result<()> {
             }
         }
         for name in allowed {
+            if keep_display && section == "config" && *name == "display.json" {
+                continue;
+            }
             let rel = Path::new(name);
             if src
                 .join(rel)
@@ -162,6 +177,9 @@ pub(crate) fn import(paths: &HubPaths, archive: &Path) -> io::Result<()> {
     } else {
         for (allowed, target) in [(CONFIG, &paths.config_dir), (DATA, &paths.data_dir)] {
             for name in allowed {
+                if keep_display && *name == "display.json" {
+                    continue;
+                }
                 let dest = target.join(name);
                 match dest.symlink_metadata() {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => (),

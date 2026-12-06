@@ -1,5 +1,7 @@
 package dev.hird.android.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,9 +38,14 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hird.android.core.Connection
+import dev.hird.android.core.HubAddressBackup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The first launch, and Add a hub (P404): the hub to attach to over Tailscale, with an optional
@@ -46,7 +54,8 @@ import dev.hird.android.core.Connection
  */
 @Composable
 fun ConnectScreen(prefill: String?, adding: Boolean, onConnect: (address: String, label: String?) -> Unit,
-                  onDemo: (() -> Unit)? = null, onHubs: (() -> Unit)? = null, onCancel: (() -> Unit)? = null) {
+                  onDemo: (() -> Unit)? = null, onHubs: (() -> Unit)? = null, onCancel: (() -> Unit)? = null,
+                  onImport: ((HubAddressBackup.Preview) -> Boolean)? = null) {
     val c = LocalHird.current
     val type = LocalType.current
     var host by rememberSaveable { mutableStateOf(prefill?.removeSuffix(":${Connection.DEFAULT_PORT}") ?: "") }
@@ -64,6 +73,11 @@ fun ConnectScreen(prefill: String?, adding: Boolean, onConnect: (address: String
         T("Turn on Settings → Android on the PC first. The phone must be on the same Tailscale account." +
             if (adding) " Every hub you add stays attached; the badge beside HIRD switches between them." else "",
             type.ui.copy(fontSize = 15.sp), c.muted)
+        if (onImport != null) {
+            Spacer(Modifier.height(16.dp))
+            T("Coming from YAAC?", type.heading)
+            T("HIRD is a separate app. Your old phone settings and drafts are not copied. Set up or restore your HIRD hub on its computer first, then enter that hub's Tailscale address below. Conversations are stored on the hub and targets, not moved by this phone.", type.ui, c.muted)
+        }
         Spacer(Modifier.height(20.dp))
         T("Hub", type.small, c.muted)
         Spacer(Modifier.height(4.dp))
@@ -86,6 +100,63 @@ fun ConnectScreen(prefill: String?, adding: Boolean, onConnect: (address: String
             onDemo?.let { TextAction("Try the demo", onClick = it) }
             onHubs?.let { TextAction("Use my hubs", onClick = it) }
             onCancel?.let { TextAction("Cancel", onClick = it) }
+        }
+        if (onImport != null) {
+            Spacer(Modifier.height(20.dp))
+            ImportHubAddresses(onImport)
+        }
+    }
+}
+
+@Composable
+private fun ImportHubAddresses(onImport: (HubAddressBackup.Preview) -> Boolean) {
+    val c = LocalHird.current
+    val type = LocalType.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var preview by remember { mutableStateOf<HubAddressBackup.Preview?>(null) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            preview = null
+            error = null
+            reading = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use(HubAddressBackup::read)
+                            ?: throw IllegalArgumentException("Could not open the backup.")
+                    }
+                }
+                reading = false
+                result.onSuccess { preview = it }
+                    .onFailure { error = "Could not import hub addresses. " +
+                        (if (it is IllegalArgumentException && it !is kotlinx.serialization.SerializationException)
+                            it.message.orEmpty() else "Choose a readable YAAC or HIRD hubs.json file.") }
+            }
+        }
+    }
+    T("Have a saved hubs.json file?", type.heading)
+    T("Import only saved addresses and labels from a YAAC or HIRD backup you trust. No passwords, hub data or phone drafts are imported. Addresses must point to your HIRD hub(s).", type.ui, c.muted)
+    if (reading) T("Reading backup…", type.small, c.muted)
+    else if (preview == null) TextAction("Choose hubs.json…") { picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+    error?.let { T(it, type.small, c.failure) }
+    preview?.let { pending ->
+        Spacer(Modifier.height(8.dp))
+        T("Review addresses before connecting", type.heading)
+        pending.list.hubs.forEach { h ->
+            T(h.label?.let { "$it · ${h.address}" } ?: h.address, type.ui)
+        }
+        if (pending.skipped > 0) T("${pending.skipped} entries without usable addresses or duplicates were skipped.", type.small, c.muted)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton("Import and connect") {
+                if (!onImport(pending)) {
+                    preview = null
+                    error = "Setup has already changed. Use your saved hubs instead."
+                }
+            }
+            TextAction("Cancel") { preview = null }
         }
     }
 }

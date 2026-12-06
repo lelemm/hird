@@ -956,10 +956,11 @@ pub(crate) const RECLAIM_AFTER: std::time::Duration = std::time::Duration::from_
 #[cfg(feature = "hub")]
 pub(crate) struct DeskHubs {
     pub saved: hubs::SavedHubs,
+    pub(crate) yaac_restore: Option<crate::yaac_restore::Offer>,
     build_probes: Option<std::sync::mpsc::Receiver<(String, String)>>,
     next_build_probe: Option<std::time::Instant>,
     /// This PC's hub: its files, the binary, the login entry.
-    local: AttachConfig,
+    pub(crate) local: AttachConfig,
     /// This PC's hub moved away (its tombstone, or a `hub/moved` the window followed).
     pub moved_here: Option<hird_hub::paths::MovedTombstone>,
     startup_move: Option<String>,
@@ -1020,7 +1021,11 @@ impl DeskHubs {
                 startup_move = Some(format!("Switched to {destination} after {old} moved."));
             }
         }
-        Self { saved, build_probes: None, next_build_probe: None, local, moved_here, startup_move, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
+        let yaac_restore = crate::yaac_restore::Offer::detect(&local.paths);
+        if yaac_restore.is_some() {
+            saved.start_empty();
+        }
+        Self { saved, yaac_restore, build_probes: None, next_build_probe: None, local, moved_here, startup_move, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
             local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None, local_update: None }
     }
 
@@ -1028,7 +1033,7 @@ impl DeskHubs {
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = hird_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None, client_hostname: None, startup_dir: None };
-        Self { saved, build_probes: None, next_build_probe: None, local, moved_here: None, startup_move: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
+        Self { saved, yaac_restore: None, build_probes: None, next_build_probe: None, local, moved_here: None, startup_move: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
             local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None, local_update: None }
     }
 

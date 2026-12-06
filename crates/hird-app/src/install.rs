@@ -61,6 +61,12 @@ pub fn dispatch(args: &[String], build: &str) -> Option<ExitCode> {
                 },
             _ => ExitCode::from(2),
         },
+        "restore-yaac" if rest.is_empty() => {
+            match AttachConfig::from_env().and_then(|config| crate::yaac_restore::restore_local(&config)) {
+                Ok(()) => { println!("Copied the YAAC profile to HIRD."); ExitCode::SUCCESS }
+                Err(e) => { eprintln!("hird restore-yaac: {e}"); ExitCode::FAILURE }
+            }
+        },
         "import-yaac" => match rest {
             [dir] => match paths().and_then(|paths| crate::yaac_import::import(&paths, Path::new(dir)).map_err(|e| {
                 eprintln!("hird import-yaac: {e}"); ExitCode::FAILURE

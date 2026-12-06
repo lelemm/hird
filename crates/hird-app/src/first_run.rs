@@ -155,6 +155,21 @@ fn card<R>(ui: &mut egui::Ui, p: &crate::theme::Palette, width: f32, add: impl F
 /// Linux, and a window whose last hub was removed.
 #[cfg(feature = "hub")]
 pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
+    if let Some(desk) = &mut app.desk_hubs
+        && let Some(offer) = &mut desk.yaac_restore
+    {
+        ui.add_space(24.0);
+        let complete = ui.vertical_centered(|ui| offer.show(ui, &desk.local)).inner;
+        if complete {
+            app.desk_hubs = Some(crate::app::DeskHubs::new(desk.local.clone()));
+            app.attach_selected_hub();
+            return;
+        }
+        if offer.copying() {
+            return;
+        }
+        ui.add_space(12.0);
+    }
     use crate::app::local_choice::copy;
     let p = app.p;
     let avail = ui.available_size();
