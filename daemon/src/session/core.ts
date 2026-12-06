@@ -584,7 +584,7 @@ export class Core {
       broadcast: (method, params) => this.broadcast(method, params),
       activity: () => setImmediate(() => this.activity.emit()),
       log: opts.log,
-    }, opts.persistence);
+    }, opts.persistence, this.uploads);
     syncDirectory(opts.home);
     this.projects = new ProjectStore(path.join(opts.home, "projects.json"), opts.persistence);
     this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log, opts.persistence);

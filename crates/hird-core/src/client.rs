@@ -212,6 +212,10 @@ enum Call {
     StartTarget(TargetId),
     /// `hub/upload/start` for one attempt of one chip.
     UploadStart { draft: DraftRef, id: u64, attempt: u32 },
+    DialogFileStart(crate::dialogs::FileKey, u64),
+    DialogFileBlobBegin(crate::dialogs::FileKey, u64, Vec<String>),
+    DialogFileBlobAppend(crate::dialogs::FileKey, u64),
+    DialogFileBlobEnd(crate::dialogs::FileKey, u64, String),
     /// `hub/drafts/blob/begin`: the chunks wait here for the blob id.
     BlobBegin { draft: DraftRef, id: u64, chunks: Vec<String> },
     /// `hub/drafts/blob/append` (only a failure matters).
@@ -708,6 +712,10 @@ impl Client {
         self.voice_finish(Some(error.message.clone()));
         self.voice_call_finish(Some(error.message));
         self.orphans.clear();
+        for file in self.state.dialog_files.values_mut().filter(|f| f.upload_id.is_none()) {
+            file.error = Some("Connection lost; choose the file again.".into());
+            file.handle = None;
+        }
         self.browser_calls.clear();
         self.theme_calls.clear();
         self.tunnel_streams.clear();
@@ -1725,6 +1733,7 @@ impl Client {
                 self.mode_reply(batch, root, &key, offline, false);
             }
             Call::Respond { key, request_id, .. } => {
+                self.clear_dialog_request(&key.target, &request_id);
                 if let Some(answer) = self.state.transcripts.get_mut(&key).and_then(|t| t.local_answers.get_mut(&request_id)) {
                     answer.saved_op = None;
                 }
@@ -1753,7 +1762,7 @@ impl Client {
             Call::SshRecords => self.on_ssh_records(&result),
             Call::WslDistros => self.on_wsl_distros(result),
             Call::Inboxes => self.on_inboxes(result),
-            Call::InboxRespond { .. } => {}
+            Call::InboxRespond { target, request_id } => self.clear_dialog_request(&target, &request_id),
             Call::InboxCheck(target) => self.on_inbox_check(&target, result),
             Call::TurnStart { key, draft, op } => {
                 self.echo_answered(&key, &op, &result);
@@ -1772,6 +1781,10 @@ impl Client {
             Call::CommandStop { .. } | Call::WorkflowStop { .. } => {}
             Call::Queue { key, queue_id, .. } => self.on_queue_result(&key, &queue_id),
             Call::UploadStart { draft, id, attempt } => self.on_upload_started(&draft, id, attempt, &result),
+            Call::DialogFileStart(key, attempt) => self.dialog_file_started(key, attempt, &result),
+            Call::DialogFileBlobBegin(key, attempt, chunks) => self.dialog_file_blob_begun(key, attempt, chunks, &result),
+            Call::DialogFileBlobAppend(..) => {},
+            Call::DialogFileBlobEnd(key, attempt, blob) => self.dialog_file_upload(key, attempt, json!({"blobId": blob})),
             Call::BlobBegin { draft, id, chunks } => self.on_blob_begun(&draft, id, chunks, &result),
             Call::BlobAppend { .. } => {}
             Call::BlobEnd { draft, id } => self.on_blob_ended(&draft, id, &result),
@@ -2364,6 +2377,14 @@ impl Client {
                 self.moved_one(batch, &key, outcome);
             }
             Call::UploadStart { draft, id, attempt } => self.upload_failed(&draft, id, attempt, error),
+            Call::DialogFileStart(key, attempt) | Call::DialogFileBlobBegin(key, attempt, _) | Call::DialogFileBlobAppend(key, attempt) | Call::DialogFileBlobEnd(key, attempt, _) => {
+                if let Some(file) = self.state.dialog_files.get_mut(&key).filter(|f| f.attempt == attempt) {
+                    file.error = Some(error.message.clone());
+                    if !self.state.hub.reconnecting && let Some(blob) = file.blob_id.take() {
+                        self.request(crate::attachments::names::BLOB_DELETE, json!({"blobId":blob}), Call::Ignore);
+                    }
+                }
+            },
             Call::BlobBegin { draft, id, .. } | Call::BlobAppend { draft, id } | Call::BlobEnd { draft, id } => {
                 self.upload_failed(&draft, id, u32::MAX, error);
             }
@@ -2768,6 +2789,12 @@ impl Client {
                 if !stale_epoch {
                     match &ev.event {
                         ThreadEvent::TurnCompleted(event) => self.load.stop.confirm(&key, &event.turn_id),
+                        ThreadEvent::ItemUpdated(event) => {
+                            if let ItemBody::Request(r) = &event.item.body
+                                && matches!(r.state, RequestState::Resolved | RequestState::Expired) {
+                                self.clear_dialog_request(&target, &r.request_id);
+                            }
+                        }
                         ThreadEvent::RequestChanged(event) if event.state == RequestState::Resolved => {
                             self.load.approval.confirm(&key, &event.request_id);
                         }

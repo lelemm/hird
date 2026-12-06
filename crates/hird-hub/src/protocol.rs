@@ -755,6 +755,9 @@ pub struct UploadStartParams {
     /// PNG, JPEG, GIF, WebP and PDF by content). The target sniffs again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_type: Option<String>,
+    /// A file chosen for a pending external dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<hird_protocol::DialogUploadScope>,
 }
 
 /// `hub/upload/start` result: the hub's handle for this upload. Errors found later (the file

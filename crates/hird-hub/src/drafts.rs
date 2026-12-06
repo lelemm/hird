@@ -125,12 +125,49 @@ impl std::fmt::Debug for OpenBlob {
     }
 }
 
+/// Volatile dialog stages use the existing bounded blob messages, but are never
+/// rows or files in the durable draft store. A budget stays charged while an
+/// upload worker owns the bytes, even after taking the stage out of the map.
+const DIALOG_STAGE_FILE: u64 = 64 * 1024 * 1024;
+const DIALOG_STAGE_TOTAL: u64 = 128 * 1024 * 1024;
+const DIALOG_STAGE_COUNT: u64 = 64;
+
+#[derive(Debug, Default)]
+struct DialogStageBudget {
+    bytes: std::sync::atomic::AtomicU64,
+    count: std::sync::atomic::AtomicU64,
+}
+
+pub(crate) struct DialogStage {
+    pub meta: DraftBlob,
+    pub bytes: Vec<u8>,
+    expires: std::time::Instant,
+    complete: bool,
+    budget: std::sync::Arc<DialogStageBudget>,
+}
+
+impl std::fmt::Debug for DialogStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DialogStage").field("size", &self.meta.size).finish_non_exhaustive()
+    }
+}
+
+impl Drop for DialogStage {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.budget.bytes.fetch_sub(self.meta.size, Relaxed);
+        self.budget.count.fetch_sub(1, Relaxed);
+    }
+}
+
 /// The draft store.
 #[derive(Debug)]
 pub struct DraftStore {
     conn: Connection,
     blob_dir: PathBuf,
     open_blobs: HashMap<String, OpenBlob>,
+    dialog_stages: HashMap<String, DialogStage>,
+    dialog_budget: std::sync::Arc<DialogStageBudget>,
 }
 
 fn now_ms() -> i64 {
@@ -144,7 +181,7 @@ impl DraftStore {
     pub fn open(path: &Path) -> Result<Self, DraftsError> {
         let conn = migrate::open(path, "drafts", MIGRATIONS)?;
         let blob_dir = path.parent().unwrap_or_else(|| Path::new(".")).join("draft-blobs");
-        let mut store = Self { conn, blob_dir, open_blobs: HashMap::new() };
+        let mut store = Self { conn, blob_dir, open_blobs: HashMap::new(), dialog_stages: HashMap::new(), dialog_budget: Default::default() };
         store.sweep_blobs()?;
         Ok(store)
     }
@@ -411,6 +448,7 @@ impl DraftStore {
     /// Reclaim old bytes even if the hub stays running,
     /// keeping blobs that are currently feeding a target upload.
     pub(crate) fn expire_device_blobs(&mut self, uploading: &HashSet<String>) -> Result<(), DraftsError> {
+        self.dialog_stages.retain(|_, stage| stage.expires > std::time::Instant::now());
         let cutoff = now_ms() - DEVICE_BLOB_MAX_AGE_MS;
         let expired: Vec<String> = {
             let mut stmt = self.conn.prepare(
@@ -439,6 +477,26 @@ impl DraftStore {
         if name.trim().is_empty() {
             return Err(refuse("invalid_params", "a blob needs a name"));
         }
+        if draft.starts_with("device/dialog/") {
+            use std::sync::atomic::Ordering::Relaxed;
+            self.dialog_stages.retain(|_, stage| stage.expires > std::time::Instant::now());
+            if size > DIALOG_STAGE_FILE || size + self.dialog_budget.bytes.load(Relaxed) > DIALOG_STAGE_TOTAL
+                || self.dialog_budget.count.load(Relaxed) >= DIALOG_STAGE_COUNT {
+                return Err(refuse("limit_exceeded", "Dialog staging is limited to 64 MiB per file, 128 MiB and 64 files together."));
+            }
+            let id = crate::settings::new_id("dialog_blob");
+            self.dialog_budget.bytes.fetch_add(size, Relaxed);
+            self.dialog_budget.count.fetch_add(1, Relaxed);
+            let stage = DialogStage {
+                meta: DraftBlob { blob_id: id.clone(), draft: draft.to_owned(), name: name.to_owned(),
+                    media_type: media_type.map(str::to_owned), size, sha256: Sha256Hex::new("") },
+                bytes: Vec::with_capacity(size as usize),
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
+                complete: false, budget: self.dialog_budget.clone(),
+            };
+            self.dialog_stages.insert(id.clone(), stage);
+            return Ok(id);
+        }
         crate::paths::ensure_private_dir(&self.blob_dir)?;
         let id = crate::settings::new_id("b");
         let file = std::fs::OpenOptions::new().write(true).create_new(true).open(self.blob_file(&id, true))?;
@@ -452,6 +510,14 @@ impl DraftStore {
 
     /// Appends the next chunk. Chunks must arrive in order and not pass the declared size.
     pub fn blob_append(&mut self, id: &str, offset: u64, bytes: &[u8]) -> Result<u64, DraftsError> {
+        if let Some(stage) = self.dialog_stages.get_mut(id) {
+            if stage.expires <= std::time::Instant::now() || stage.complete || offset != stage.bytes.len() as u64
+                || bytes.len() as u64 > stage.meta.size.saturating_sub(offset) {
+                return Err(refuse("invalid_params", "Invalid or expired dialog staging chunk."));
+            }
+            stage.bytes.extend_from_slice(bytes);
+            return Ok(stage.bytes.len() as u64);
+        }
         let blob = self.open_blobs.get_mut(id).ok_or_else(|| refuse("blob_not_found", format!("no blob {id} is being written")))?;
         if offset != blob.written {
             return Err(refuse("invalid_params", format!("expected the chunk at offset {}, got {offset}", blob.written)));
@@ -467,6 +533,17 @@ impl DraftStore {
 
     /// Finishes a blob: every declared byte has arrived. It is durable from here on.
     pub fn blob_end(&mut self, id: &str) -> Result<DraftBlob, DraftsError> {
+        if self.dialog_stages.contains_key(id) {
+            let valid = self.dialog_stages.get(id).is_some_and(|s| !s.complete && s.expires > std::time::Instant::now() && s.bytes.len() as u64 == s.meta.size);
+            if !valid {
+                self.dialog_stages.remove(id);
+                return Err(refuse("invalid_params", "Incomplete or expired dialog staging upload."));
+            }
+            let stage = self.dialog_stages.get_mut(id).unwrap();
+            stage.meta.sha256 = Sha256Hex::new(hex(&Sha256::digest(&stage.bytes)));
+            stage.complete = true;
+            return Ok(stage.meta.clone());
+        }
         let blob = self.open_blobs.remove(id).ok_or_else(|| refuse("blob_not_found", format!("no blob {id} is being written")))?;
         if blob.written != blob.size {
             let _ = self.blob_delete(id);
@@ -478,6 +555,15 @@ impl DraftStore {
         std::fs::rename(self.blob_file(id, true), self.blob_file(id, false))?;
         self.conn.execute("UPDATE draft_blobs SET complete = 1, sha256 = ?2 WHERE blob_id = ?1", params![id, sha])?;
         self.blob(id)?.map(|(b, _)| b).ok_or_else(|| refuse("blob_not_found", format!("no blob {id}")))
+    }
+
+    /// Take a complete volatile stage only for its matching request. The stage's
+    /// budget is released when the last worker reference is dropped.
+    pub(crate) fn take_dialog_stage(&mut self, id: &str, scope_prefix: &str) -> Option<DialogStage> {
+        if !self.dialog_stages.get(id).is_some_and(|s| s.complete && s.expires > std::time::Instant::now() && s.meta.draft.starts_with(scope_prefix)) {
+            return None;
+        }
+        self.dialog_stages.remove(id)
     }
 
     /// A complete blob and its file.
@@ -508,6 +594,7 @@ impl DraftStore {
 
     /// Forgets a blob (finished or not) and removes its file.
     pub fn blob_delete(&mut self, id: &str) -> Result<(), DraftsError> {
+        if id.starts_with("dialog_blob") { self.dialog_stages.remove(id); return Ok(()); }
         self.open_blobs.remove(id);
         self.conn.execute("DELETE FROM draft_blobs WHERE blob_id = ?1", params![id])?;
         self.remove_blob_files(id)?;
@@ -604,6 +691,32 @@ fn view_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialog_stages_are_volatile_scoped_and_release_budget_with_last_owner() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = DraftStore::open(&dir.path().join("drafts.sqlite")).unwrap();
+        let scope = "device/dialog/target/dialog-one/4:file/";
+        let id = db.blob_begin(&format!("{scope}attempt"), "file", None, 3, 64 * 1024 * 1024).unwrap();
+        db.blob_append(&id, 0, b"abc").unwrap();
+        let info = db.blob_end(&id).unwrap();
+        assert_eq!(info.size, 3);
+        assert!(db.blob(&id).unwrap().is_none());
+        assert!(db.blobs(None).unwrap().is_empty());
+        assert!(!db.blob_dir().exists(), "dialog stages never create a disk blob");
+        assert!(db.take_dialog_stage(&id, "device/dialog/target/dialog-two/4:file/").is_none());
+        let stage = db.take_dialog_stage(&id, scope).unwrap();
+        assert_eq!(stage.bytes, b"abc");
+        assert_eq!(db.dialog_budget.bytes.load(Relaxed), 3);
+        assert!(db.take_dialog_stage(&id, scope).is_none());
+        drop(stage);
+        assert_eq!(db.dialog_budget.bytes.load(Relaxed), 0);
+        let pending = db.blob_begin(&format!("{scope}pending"), "file", None, 9, 64 * 1024 * 1024).unwrap();
+        db.dialog_stages.get_mut(&pending).unwrap().expires = std::time::Instant::now();
+        db.expire_device_blobs(&HashSet::new()).unwrap();
+        assert_eq!(db.dialog_budget.bytes.load(Relaxed), 0);
+    }
 
     #[test]
     fn device_blob_sweep_expires_old_files_without_removing_desktop_or_active_uploads() {

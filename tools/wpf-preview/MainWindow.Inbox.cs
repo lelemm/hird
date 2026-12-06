@@ -213,7 +213,12 @@ public partial class MainWindow
                     case "embedded":
                         if (!inboxDrafts.TryGetValue(key, out var values))
                             inboxDrafts[key] = values = new(StringComparer.Ordinal);
-                        element = inboxLayout ??= new DialogLayoutView(values, this);
+                        if (inboxLayout is null)
+                        {
+                            inboxLayout = new DialogLayoutView(values, this);
+                            inboxLayout.FileAction += action => SendInboxAction(action);
+                        }
+                        element = inboxLayout;
                         break;
                     case "prose":
                         element = DialogText(string.Concat(block.Value("spans").Elements().Select(span => Text(span, "text"))));

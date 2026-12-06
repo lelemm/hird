@@ -255,6 +255,7 @@ open_union! {
         Table(DialogTable) = "table",
         Progress(DialogProgress) = "progress",
         TextInput(DialogTextInput) = "textInput",
+        FileInput(DialogInput) = "fileInput",
         Number(DialogNumber) = "number",
         Checkbox(DialogCheckbox) = "checkbox",
         Toggle(DialogCheckbox) = "toggle",

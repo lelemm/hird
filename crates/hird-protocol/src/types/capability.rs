@@ -11,6 +11,8 @@ open_enum! {
     pub enum Capability fallback Unknown {
         /// Target accepts integrator channels and exposes a dialog inbox.
         Channels = "channels",
+        /// Dialog file inputs with request-scoped uploads.
+        DialogFiles = "dialogFiles",
         ImageGeneration = "imageGeneration",
         ProjectIconGenerate = "projectIconGenerate",
         ProjectIconRead = "projectIconRead",

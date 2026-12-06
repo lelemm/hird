@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { DialogOpenParams, DialogOpenResult, DialogResultParams, InboxListResult, InboxUpdatedParams, RequestItem, ThreadReadResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
+import type { DialogOpenParams, DialogOpenResult, DialogResultParams, DialogStatusResult, InboxListResult, InboxUpdatedParams, RequestItem, ThreadReadResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { fakeProviderFactory } from "../src/providers/fake/index.js";
 import type { ProviderFactory } from "../src/providers/types.js";
 import { decodeMessage, type Message } from "../src/protocol/rpc.js";
@@ -446,4 +446,198 @@ test("hirdd channel registers over stdio and receives a dialog result", async (t
   bridge.stdin.end();
   await once(bridge, "exit");
   await host.close();
+});
+
+interface OfferedFile {
+  fileId: string;
+  name: string;
+  size: number;
+  sha256: string;
+  available: boolean;
+  stream?: { host: string; port: number; token: string; expiresAt: string };
+}
+
+async function receiveFile(stream: NonNullable<OfferedFile["stream"]>, token = stream.token): Promise<Buffer> {
+  const socket = connect({host: stream.host, port: stream.port});
+  const chunks: Buffer[] = [];
+  return new Promise((resolve, reject) => {
+    socket.on("error", reject);
+    socket.on("connect", () => socket.write(token + "\n"));
+    socket.on("data", chunk => chunks.push(chunk));
+    socket.on("end", () => resolve(Buffer.concat(chunks)));
+    socket.on("close", () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+test("dialog files stay in RAM, scoped to the answer, and stream once to an authenticated loopback peer", async (t) => {
+  const { home, host, daemon } = await setup(t);
+  const { socket, peer } = await direct(channelPathFor(home));
+  t.after(() => socket.destroy());
+  await peer.call("channel/register", {name:"Files"});
+  const layout = {type:"column",children:[
+    {type:"fileInput", id:"document", required:true, default:"/etc/passwd"},
+    {type:"button",id:"send",label:"Send"},
+    {type:"button",id:"later",label:"Cancel",submit:false},
+  ]};
+  const open = async (requestId:string) => {
+    await peer.call("dialog/open",{requestId,title:"Pick",layout});
+    return (await host.request<InboxListResult>("inbox/list")).requests.at(-1)!.requestId;
+  };
+  const id = await open("file");
+  const other = await open("other");
+  const payload = Buffer.from("unique volatile file bytes");
+  const sha256 = (await import("node:crypto")).createHash("sha256").update(payload).digest("hex");
+  const upload = async (requestId?: string) => {
+    const r = await host.request<{uploadId:string;stream:number;exists:boolean}>("upload/begin",{
+      name:"../../report.bin",size:payload.length,sha256,
+      ...(requestId ? {dialog:{requestId,inputId:"document"}} : {}),
+    });
+    if (!r.exists) { host.sendData(r.stream,payload); await host.request("upload/end",{uploadId:r.uploadId}); }
+    return r.uploadId;
+  };
+  assert.equal(JSON.stringify(await host.request("inbox/list")).includes("/etc/passwd"),false);
+  await assert.rejects(host.request("upload/begin",{name:"unsafe",size:0,sha256,dialog:{requestId:id,inputId:"send"}}),failedWith("invalid_params"));
+  const selected = await upload(id);
+  const cancelled = await upload(other);
+  // No file is written at any point, even before the answer.
+  assert.equal(filesContain(home,payload.toString()),false);
+  assert.equal(daemon.core.uploads.dialogFiles.size,payload.length*2);
+  assert.equal((await host.request<{present:boolean}>("upload/read",{uploadId:selected,offset:0,maxBytes:100})).present,false);
+  const normal = await upload();
+  await assert.rejects(host.request("inbox/respond",{opId:opId(),requestId:id,response:respond("send",{document:normal})}),failedWith("invalid_params"));
+  await assert.rejects(host.request("inbox/respond",{opId:opId(),requestId:id,response:respond("send",{document:cancelled})}),failedWith("invalid_params"));
+  await assert.rejects(host.request("inbox/respond",{opId:opId(),requestId:id,response:respond("later",{document:selected})}),failedWith("invalid_params"));
+  await host.request("inbox/respond",{opId:opId(),requestId:other,response:cancel});
+  assert.equal(daemon.core.uploads.meta(cancelled),null);
+  const removed = await upload(id);
+  await host.request("upload/cancel",{uploadId:removed});
+  assert.equal(daemon.core.uploads.meta(removed),null);
+  assert.equal((await peer.call<DialogStatusResult>("dialog/status",{requestId:"file"})).state,"pending");
+  await host.request("inbox/respond",{opId:opId(),requestId:id,response:respond("send",{document:selected})});
+  const result = await until(() => peer.results().find(r => r.requestId === "file"));
+  const offer = result.values?.document as OfferedFile;
+  assert.equal(offer.name,"report.bin");
+  assert.equal(offer.size,payload.length);
+  assert.equal(offer.sha256,sha256);
+  assert.equal(offer.available,true);
+  assert.equal(offer.stream?.host,"127.0.0.1");
+  const stream = offer.stream!;
+  assert.equal(filesContain(home,stream.token),false,"credential is never persisted");
+  const stranger = await direct(channelPathFor(home));
+  t.after(() => stranger.socket.destroy());
+  await stranger.peer.call("channel/register",{name:"Other"});
+  await assert.rejects(stranger.peer.call("dialog/status",{requestId:"file"}),failedWith("request_not_found"));
+  const invalid = await receiveFile(stream,"0".repeat(64));
+  assert.equal(invalid.length,0);
+  assert.equal(daemon.core.uploads.dialogFiles.size,payload.length);
+  await host.request("upload/cancel",{uploadId:selected});
+  assert.deepEqual(await receiveFile(stream),payload);
+  await until(() => daemon.core.uploads.dialogFiles.size === 0);
+  await assert.rejects(receiveFile(stream));
+  const status = await peer.call<DialogStatusResult>("dialog/status",{requestId:"file"});
+  assert.equal((status.values?.document as OfferedFile).available,false);
+  assert.equal((status.values?.document as OfferedFile).stream,undefined);
+  assert.equal((await host.request<{present:boolean}>("upload/read",{uploadId:normal,offset:0,maxBytes:100})).present,true);
+});
+
+test("dialog TCP offers and unauthenticated sockets expire, and failure after authentication consumes the file", async (t) => {
+  const { DialogFiles } = await import("../src/session/dialog-files.js");
+  const store = new DialogFiles(500,150,25,100);
+  t.after(() => store.close());
+  const meta = {uploadId:"u_dialog_test",sha256:"0".repeat(64),size:4,name:"test",mediaType:null,dialog:{requestId:"dialog-r",inputId:"f"}};
+  store.put(meta,Buffer.from("test"));
+  await store.offer(meta.uploadId);
+  const stream = store.stream(meta.uploadId)!;
+  const unauth = connect({host:stream.host,port:stream.port});
+  await once(unauth,"connect");
+  await once(unauth,"close");
+  assert.equal(store.size,4,"no credential cannot consume a file");
+  await until(() => store.size === 0,"expired offer");
+  await assert.rejects(receiveFile(stream));
+  const large = Buffer.alloc(4*1024*1024,7);
+  store.put({...meta,size:large.length},large);
+  await store.offer(meta.uploadId);
+  const second = store.stream(meta.uploadId)!;
+  const client = connect({host:second.host,port:second.port});
+  await once(client,"connect");
+  client.write(second.token+"\n");
+  await until(() => !store.stream(meta.uploadId),"token claimed");
+  client.destroy();
+  await until(() => store.size === 0,"failed authenticated transfer released RAM");
+  await assert.rejects(receiveFile(second));
+});
+
+test("a stalled authenticated reader releases the volatile buffer on the write deadline", async (t) => {
+  const { DialogFiles } = await import("../src/session/dialog-files.js");
+  const store = new DialogFiles(1000,1000,50,120);
+  t.after(() => store.close());
+  const bytes = Buffer.alloc(16*1024*1024,3);
+  const meta = {uploadId:"u_dialog_stalled",sha256:"0".repeat(64),size:bytes.length,name:"test",mediaType:null,
+    dialog:{requestId:"dialog-r",inputId:"file"}};
+  store.put(meta,bytes);
+  await store.offer(meta.uploadId);
+  const stream = store.stream(meta.uploadId)!;
+  const socket = connect({host:stream.host,port:stream.port});
+  t.after(() => socket.destroy());
+  socket.on("error",()=>{});
+  await once(socket,"connect");
+  socket.pause();
+  socket.write(stream.token+"\n");
+  await until(() => store.stream(meta.uploadId) === undefined, "valid token consumed");
+  await until(() => store.size === 0, "write deadline releases buffer");
+  await assert.rejects(receiveFile(stream));
+});
+
+test("dialog RAM reservations enforce per-file and total limits without creating temp files", async (t) => {
+  const { UploadStore } = await import("../src/session/uploads.js");
+  const { DIALOG_FILE_MAX } = await import("../src/session/dialog-files.js");
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home,{recursive:true,force:true}));
+  const store = new UploadStore(home,"test");
+  t.after(() => store.closeDialogFiles());
+  const owner = {};
+  const params = {name:"a.bin",size:DIALOG_FILE_MAX,sha256:"0".repeat(64),dialog:{requestId:"dialog-x",inputId:"file"}};
+  assert.throws(() => store.begin({...params,size:DIALOG_FILE_MAX+1},owner),/64 MiB/);
+  const a = store.begin(params,owner);
+  const b = store.begin(params,owner);
+  assert.throws(() => store.begin({...params,size:1},owner),/128 MiB/);
+  assert.equal(fs.existsSync(store.root),false);
+  store.cancel(a.uploadId,owner);
+  const c = store.begin({...params,size:1},owner);
+  store.cancel(b.uploadId,owner);
+  store.cancel(c.uploadId,owner);
+});
+
+test("a daemon restart preserves the decision but never resurrects file bytes or credentials", async (t) => {
+  const { home, daemon, host } = await setup(t);
+  const { socket, peer } = await direct(channelPathFor(home));
+  const {channelId} = await peer.call<{channelId:string}>("channel/register",{name:"Volatile"});
+  await peer.call("dialog/open",{requestId:"f",title:"Pick",layout:{type:"column",children:[
+    {type:"fileInput",id:"file",required:true},{type:"button",id:"ok",label:"Send"},
+  ]}});
+  const requestId = (await host.request<InboxListResult>("inbox/list")).requests[0]!.requestId;
+  const bytes = Buffer.from("volatile bytes");
+  const sha256 = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
+  const upload = await host.request<{uploadId:string;stream:number}>("upload/begin",{
+    name:"data.txt",size:bytes.length,sha256,dialog:{requestId,inputId:"file"},
+  });
+  host.sendData(upload.stream,bytes);
+  await host.request("upload/end",{uploadId:upload.uploadId});
+  await host.request("inbox/respond",{opId:opId(),requestId,response:respond("ok",{file:upload.uploadId})});
+  const file = (await until(() => peer.results()[0])).values?.file as OfferedFile;
+  socket.end();
+  await daemon.stop("test restart");
+  await assert.rejects(receiveFile(file.stream!));
+  const restarted = await startDaemon(home);
+  try {
+    const resumed = await direct(channelPathFor(home));
+    await resumed.peer.call("channel/register",{name:"Volatile",resume:channelId});
+    const result = await resumed.peer.call<DialogStatusResult>("dialog/status",{requestId:"f"});
+    assert.equal(result.state,"answered");
+    const offered = result.values?.file as OfferedFile;
+    assert.equal(offered.available,false);
+    assert.equal(offered.stream,undefined);
+    assert.equal(restarted.core.uploads.dialogFiles.size,0);
+    resumed.socket.end();
+  } finally { await restarted.stop("test"); }
 });

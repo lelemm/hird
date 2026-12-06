@@ -864,6 +864,11 @@ public sealed partial class TranscriptRowView : UserControl
                     return;
                 row.Send(new { id = row.ActionId, action = $"dialog:{button}", threadId = row.ThreadId, values = dialog.Values });
             };
+            dialog.FileAction += action =>
+            {
+                if (row is null || !ReferenceEquals(bound, row)) return;
+                row.Send(new { id = row.ActionId, action, threadId = row.ThreadId });
+            };
             dialogHost.Children.Add(dialog);
         }
         SetLabel((TextBlock)dialogHost.Children[0], data.Value("source").Text(), TranscriptColors.Muted);

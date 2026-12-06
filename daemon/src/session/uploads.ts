@@ -9,6 +9,7 @@
 // one it does not own, that others can read, or that is a link. Bytes arrive on a data
 // stream under credit; credit is returned only once bytes are on disk.
 
+import { DialogFiles, DIALOG_FILE_MAX, DIALOG_FILES_MAX, DIALOG_FILE_COUNT } from "./dialog-files.js";
 import { artifactFormat } from "./artifact-format.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -34,13 +35,16 @@ export interface UploadMeta {
   size: number;
   name: string;
   mediaType: string | null;
+  dialog?: UploadBeginParams["dialog"];
 }
 
 interface Partial {
   meta: UploadMeta;
   stream: number;
-  file: string;
-  fd: number;
+  file?: string;
+  fd?: number;
+  bytes?: Buffer;
+  expiry?: NodeJS.Timeout;
   received: number;
   hash: Hash;
   window: ReceiveWindow;
@@ -86,6 +90,7 @@ export function ensurePrivateDir(dir: string): void {
 
 export class UploadStore {
   readonly root: string;
+  readonly dialogFiles = new DialogFiles();
   private partials = new Map<string, Partial>();
   private byStream = new Map<number, Partial>();
   private readonly publishedBlobs = new Map<string, string>();
@@ -159,7 +164,7 @@ export class UploadStore {
   }
 
   begin(params: UploadBeginParams, owner: object): UploadBeginResult {
-    this.prepare();
+    if (!params.dialog) this.prepare();
     if (typeof params.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(params.sha256)) {
       throw new RpcError("invalid_params", "sha256 must be 64 lowercase hex digits");
     }
@@ -169,16 +174,24 @@ export class UploadStore {
     if (params.size > UPLOAD_MAX_FILE) {
       throw new RpcError("limit_exceeded", `files are limited to ${UPLOAD_MAX_FILE} bytes on this target`);
     }
-    const uploadId = randomId("u_", 12);
+    if (params.dialog) {
+      const partials = [...this.partials.values()].filter(p => p.meta.dialog);
+      const reserved = partials.reduce((sum, p) => sum + p.meta.size, 0);
+      if (params.size > DIALOG_FILE_MAX || reserved + this.dialogFiles.size + params.size > DIALOG_FILES_MAX ||
+          partials.length + this.dialogFiles.count >= DIALOG_FILE_COUNT)
+        throw new RpcError("limit_exceeded", "Dialog files are limited to 64 MiB each, 128 MiB and 64 files together.");
+    }
+    const uploadId = randomId(params.dialog ? "u_dialog_" : "u_", 12);
     const meta: UploadMeta = {
       uploadId,
       sha256: params.sha256,
       size: params.size,
       name: sanitiseName(params.name),
       mediaType: params.mediaType ?? null,
+      ...(params.dialog ? { dialog: params.dialog } : {}),
     };
     const blob = this.blobPath(params.sha256);
-    if (this.blobStat(blob)) {
+    if (!meta.dialog && this.blobStat(blob)) {
       this.publishUpload(blob, meta);
       return { uploadId, exists: true };
     }
@@ -194,18 +207,23 @@ export class UploadStore {
       );
     }
     const stream = this.allocateStream();
-    const file = path.join(this.root, "partial", uploadId);
-    const fd = fs.openSync(file, "w", 0o600);
+    const file = meta.dialog ? undefined : path.join(this.root, "partial", uploadId);
+    const fd = file ? fs.openSync(file, "w", 0o600) : undefined;
     const partial: Partial = {
       meta,
       stream,
       file,
       fd,
+      ...(meta.dialog ? {bytes: Buffer.allocUnsafe(meta.size)} : {}),
       received: 0,
       hash: createHash("sha256"),
       window: new ReceiveWindow(stream, UPLOAD_WINDOW),
       owner,
     };
+    if (meta.dialog) {
+      partial.expiry = setTimeout(() => this.cancel(uploadId, owner), 10 * 60_000);
+      partial.expiry.unref();
+    }
     this.partials.set(uploadId, partial);
     this.byStream.set(stream, partial);
     return { uploadId, exists: false, stream, credit: partial.window.initialCredit() };
@@ -215,16 +233,17 @@ export class UploadStore {
   onData(stream: number, bytes: Buffer, owner: object, grant: (stream: number, bytes: number) => void): void {
     const p = this.byStream.get(stream);
     if (!p || p.owner !== owner) return; // may cross a cancel
-    this.persistence.assertWritable("upload stream");
+    if (!p.meta.dialog) this.persistence.assertWritable("upload stream");
     p.window.onReceived(bytes.length);
     if (p.received + bytes.length > p.meta.size) {
       p.received += bytes.length; // remembered as a mismatch; nothing more is written
     } else {
       try {
-        writeCompleteSync(p.fd, bytes, p.file);
+        if (p.bytes) bytes.copy(p.bytes, p.received);
+        else writeCompleteSync(p.fd!, bytes, p.file!);
       } catch (error) {
         this.drop(p);
-        try { fs.rmSync(p.file, { force: true }); } catch { /* retain the original failure */ }
+        try { if (p.file) fs.rmSync(p.file, { force: true }); } catch { /* retain the original failure */ }
         throw error;
       }
       p.hash.update(bytes);
@@ -237,11 +256,11 @@ export class UploadStore {
   end(uploadId: string, owner: object): UploadEndResult {
     const p = this.partials.get(uploadId);
     if (!p || p.owner !== owner) throw new RpcError("upload_not_found", `no upload ${uploadId} in progress`);
-    this.persistence.assertWritable("upload publication");
+    if (!p.meta.dialog) this.persistence.assertWritable("upload publication");
     this.drop(p);
     const digest = p.hash.digest("hex");
     if (p.received !== p.meta.size || digest !== p.meta.sha256) {
-      fs.rmSync(p.file, { force: true });
+      if (p.file) fs.rmSync(p.file, { force: true });
       throw new RpcError(
         "upload_mismatch",
         p.received !== p.meta.size
@@ -250,8 +269,13 @@ export class UploadStore {
         { received: p.received, expected: p.meta.size },
       );
     }
+    if (p.bytes) {
+      p.meta.mediaType = sniffMediaType(p.bytes.subarray(0,16)) ?? p.meta.mediaType;
+      this.dialogFiles.put(p.meta, p.bytes);
+      return { uploadId, size: p.meta.size };
+    }
     const head = Buffer.alloc(16);
-    const fd = fs.openSync(p.file, "r");
+    const fd = fs.openSync(p.file!, "r");
     try {
       fs.readSync(fd, head, 0, 16, 0);
     } finally {
@@ -259,7 +283,7 @@ export class UploadStore {
     }
     p.meta.mediaType = sniffMediaType(head) ?? p.meta.mediaType;
     const blob = this.blobPath(p.meta.sha256);
-    fs.renameSync(p.file, blob);
+    fs.renameSync(p.file!, blob);
     this.publishUpload(blob, p.meta, true);
     return { uploadId, size: p.meta.size };
   }
@@ -317,16 +341,17 @@ export class UploadStore {
   cancel(uploadId: string, owner: object): void {
     const p = this.partials.get(uploadId);
     if (!p || p.owner !== owner) return;
-    this.persistence.assertWritable("upload cancellation");
+    if (!p.meta.dialog) this.persistence.assertWritable("upload cancellation");
     this.drop(p);
-    fs.rmSync(p.file, { force: true });
+    if (p.file) fs.rmSync(p.file, { force: true });
   }
 
   private drop(p: Partial): void {
     this.partials.delete(p.meta.uploadId);
     this.byStream.delete(p.stream);
+    if (p.expiry) clearTimeout(p.expiry);
     try {
-      fs.closeSync(p.fd);
+      if (p.fd !== undefined) fs.closeSync(p.fd);
     } catch {
       /* closed */
     }
@@ -338,6 +363,7 @@ export class UploadStore {
   }
 
   meta(uploadId: string): UploadMeta | null {
+    if (uploadId.startsWith("u_dialog_")) return this.dialogFiles.meta(uploadId);
     if (!/^u_[A-Za-z0-9_-]+$/.test(uploadId)) return null;
     const file = this.metaPath(uploadId);
     const record = recoveryJson<UploadMeta>(file);
@@ -350,7 +376,7 @@ export class UploadStore {
 
   present(uploadId: string): boolean {
     const m = this.meta(uploadId);
-    return !!m && !!this.blobStat(this.blobPath(m.sha256));
+    return !!m && (!!m.dialog || !!this.blobStat(this.blobPath(m.sha256)));
   }
 
   /** A generation output has its own leased file, not a shared attachment blob. */
@@ -419,6 +445,7 @@ export class UploadStore {
   }
 
   read(uploadId: string, offset: number, maxBytes: number): UploadReadResult {
+    if (uploadId.startsWith("u_dialog_")) return { present: false };
     if (uploadId.startsWith("icon_")) return this.readProjectIcon(uploadId, offset, maxBytes);
     const m = this.meta(uploadId);
     const blob = m ? this.blobPath(m.sha256) : null;
@@ -440,6 +467,20 @@ export class UploadStore {
     return { present: true, size, mediaType: m.mediaType, dataBase64: buf.toString("base64"), more: start + n < size };
   }
 
+  discardDialogFile(uploadId: string): void { this.dialogFiles.discard(uploadId); }
+
+  discardDialog(requestId: string, keep: ReadonlySet<string> = new Set()): void {
+    for (const p of [...this.partials.values()]) {
+      if (p.meta.dialog?.requestId === requestId) this.cancel(p.meta.uploadId, p.owner);
+    }
+    this.dialogFiles.discardRequest(requestId, keep);
+  }
+
+  closeDialogFiles(): void {
+    for (const p of [...this.partials.values()]) if (p.meta.dialog) this.cancel(p.meta.uploadId, p.owner);
+    this.dialogFiles.close();
+  }
+
   /** Links an upload into a thread's folder under its own name; returns the path the agent sees. */
   /** A thread's attachment folder, created (empty until something is attached). */
   threadDir(threadKey: string): string {
@@ -453,6 +494,7 @@ export class UploadStore {
     const dir = this.threadDir(threadKey);
     const m = this.meta(uploadId);
     if (!m) throw new RpcError("upload_not_found", `no upload ${uploadId} on this target`);
+    if (m.dialog) throw new RpcError("upload_not_found", "This upload belongs to an external dialog.");
     const blob = this.blobPath(m.sha256);
     const stat = this.blobStat(blob);
     if (!stat) throw new RpcError("upload_not_found", `${m.name} is no longer on the target; attach it again`);

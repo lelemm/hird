@@ -32,6 +32,7 @@ pub fn children(node: &DialogNode) -> &[DialogNode] {
 pub fn input(node: &DialogNode) -> Option<&DialogInput> {
     Some(match node {
         DialogNode::TextInput(n) => &n.input,
+        DialogNode::FileInput(n) => n,
         DialogNode::Number(n) => &n.input,
         DialogNode::Checkbox(n) | DialogNode::Toggle(n) => &n.input,
         DialogNode::Select(n) | DialogNode::Radio(n) => &n.input,

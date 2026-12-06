@@ -151,7 +151,7 @@ internal fun CardRow(row: JsonObject, threadId: String, state: RowState, submit:
                 if (unsupported) T(row["answerElsewhere"].text ?: AnswerElsewhere, type.small, c.muted)
             } else DisableSelection { Questions(row, state); Fields(row, state) }
             row["dialog"].obj()?.let { d ->
-                DialogLayout(d, state.dialog) { id ->
+                DialogLayout(d, state.dialog, { action -> submit(localNoticeAction(action, action), false) }) { id ->
                     submit(localNoticeAction("dialog:$id", id), true)
                 }
             }

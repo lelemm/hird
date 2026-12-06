@@ -339,9 +339,90 @@ impl Client {
         self.start_upload(d, id);
     }
 
+    /// Start a dialog file after a native picker returns. The hub's normal upload
+    /// stream carries the bytes; only the request-scoped reference enters the answer.
+    pub fn select_dialog_file(&mut self, key: crate::dialogs::FileKey, name: String, path: Option<String>, bytes: Option<(u64, Vec<String>)>) {
+        self.clear_dialog_file(&key);
+        let attempt = self.next_attachment();
+        self.state.dialog_files.insert(key.clone(), crate::dialogs::SelectedFile { attempt, name: name.clone(), handle: None, blob_id: None, upload_id: None, error: None });
+        if let Some(path) = path {
+            self.dialog_file_upload(key, attempt, json!({"path":path}));
+        } else if let Some((size, chunks)) = bytes {
+            self.request(names::BLOB_BEGIN, json!({"draft":format!("device/dialog/{}/{}/{}:{}/{}", key.0, key.1, key.2.len(), key.2, attempt), "name":name, "size":size}), Call::DialogFileBlobBegin(key, attempt, chunks));
+        }
+    }
+
+    pub fn clear_dialog_file(&mut self, key: &crate::dialogs::FileKey) {
+        if let Some(file) = self.state.dialog_files.remove(key) {
+            if let Some(handle) = file.handle {
+                self.request(names::UPLOAD_CANCEL, json!({"handle":handle}), Call::Ignore);
+            }
+            if let Some(upload_id) = file.upload_id {
+                self.routed(&key.0, hird_protocol::methods::names::UPLOAD_CANCEL, json!({"uploadId":upload_id}), Call::Ignore);
+            }
+            if let Some(blob) = file.blob_id {
+                self.request(names::BLOB_DELETE, json!({"blobId":blob}), Call::Ignore);
+            }
+        }
+    }
+
+    pub(super) fn clear_dialog_request(&mut self, target: &TargetId, request: &hird_protocol::RequestId) {
+        let keys: Vec<_> = self.state.dialog_files.keys().filter(|(t, r, _)| t == target && r == request).cloned().collect();
+        for key in keys { self.clear_dialog_file(&key); }
+    }
+
+    pub(super) fn dialog_file_upload(&mut self, key: crate::dialogs::FileKey, attempt: u64, mut params: Value) {
+        let Some(file) = self.state.dialog_files.get(&key).filter(|f| f.attempt == attempt && f.error.is_none()) else { return };
+        params["target"] = json!(key.0);
+        params["dialog"] = json!({"requestId":key.1,"inputId":key.2});
+        params["name"] = json!(file.name);
+        self.request(names::UPLOAD_START, params, Call::DialogFileStart(key, attempt));
+    }
+
+    pub(super) fn dialog_file_blob_begun(&mut self, key: crate::dialogs::FileKey, attempt: u64, chunks: Vec<String>, result: &Value) {
+        let Some(blob) = result["blobId"].as_str() else { return };
+        if !self.state.dialog_files.get(&key).is_some_and(|f| f.attempt == attempt) {
+            self.request(names::BLOB_DELETE, json!({"blobId":blob}), Call::Ignore);
+            return;
+        }
+        self.state.dialog_files.get_mut(&key).unwrap().blob_id = Some(blob.to_owned());
+        let mut offset = 0u64;
+        for chunk in chunks {
+            let len = decoded_len(&chunk);
+            self.request(names::BLOB_APPEND, json!({"blobId":blob,"offset":offset,"dataBase64":chunk}), Call::DialogFileBlobAppend(key.clone(), attempt));
+            offset += len;
+        }
+        self.request(names::BLOB_END, json!({"blobId":blob}), Call::DialogFileBlobEnd(key, attempt, blob.to_owned()));
+    }
+
+    pub(super) fn dialog_file_started(&mut self, key: crate::dialogs::FileKey, attempt: u64, result: &Value) {
+        let Some(handle) = result["handle"].as_str() else { return };
+        if let Some(file) = self.state.dialog_files.get_mut(&key).filter(|f| f.attempt == attempt) {
+            file.handle = Some(handle.to_owned());
+            let early: Vec<_> = self.orphans.iter().filter(|(h, _)| h == handle).map(|(_, v)| v.clone()).collect();
+            self.orphans.retain(|(h, _)| h != handle);
+            for n in early {
+                self.on_upload_note(n["method"].as_str().unwrap_or_default(), &n["params"]);
+            }
+        } else {
+            self.request(names::UPLOAD_CANCEL, json!({"handle":handle}), Call::Ignore);
+        }
+    }
+
     /// `hub/upload/progress` and `hub/upload/done`, sent to every window: matched by handle.
     pub(super) fn on_upload_note(&mut self, method: &str, params: &Value) {
         let Some(handle) = params.get("handle").and_then(Value::as_str).map(str::to_owned) else { return };
+        if let Some(file) = self.state.dialog_files.values_mut().find(|f| f.handle.as_ref() == Some(&handle)) {
+            if method == names::UPLOAD_DONE {
+                file.handle = None;
+                file.upload_id = params["uploadId"].as_str().map(str::to_owned);
+                file.error = params["error"]["message"].as_str().map(str::to_owned);
+                if let Some(blob) = file.blob_id.take() {
+                    self.request(names::BLOB_DELETE, json!({"blobId":blob}), Call::Ignore);
+                }
+            }
+            return;
+        }
         let Some((d, id)) = self.find_handle(&handle) else {
             // Another window's upload, or an answer still on its way: keep it a while.
             if self.orphans.len() >= ORPHANS {

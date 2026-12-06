@@ -133,3 +133,22 @@ fn a_reconnect_rereads_the_inbox() {
     fake.raise_inbox(dialog("d2"));
     wait_until("both after reconnect", || inbox(&c).targets.iter().any(|t| t.requests.len() == 2));
 }
+
+#[test]
+fn dialog_files_require_a_target_that_advertises_scoped_uploads() {
+    let home = Home::new();
+    let old = FakeDaemon::new("old");
+    old.set_features(vec![Capability::Channels]);
+    home.fakes.add(&old);
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("old").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    let source = home.dir.path().join("selected.txt");
+    std::fs::write(&source, b"selected bytes").unwrap();
+    let result = c.call(hird_hub::protocol::names::UPLOAD_START, json!({
+        "target":target, "path":source, "dialog":{"requestId":"dialog-test","inputId":"document"}
+    }));
+    assert_eq!(result.unwrap_err().code, hird_protocol::rpc::ErrorCode::CapabilityMissing);
+    assert_eq!(std::fs::read(source).unwrap(), b"selected bytes");
+}

@@ -320,14 +320,14 @@ internal sealed class TranscriptActivity : StackPanel
             return label;
         }
 
-        var icon = new System.Windows.Shapes.Path
+        var markPath = new System.Windows.Shapes.Path
         {
             Data = geometry, Stroke = ink, StrokeThickness = symbol == "×" ? 1.4 : 1.2,
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
             StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false,
         };
         var box = new Canvas { Width = 12, Height = 12, IsHitTestVisible = false };
-        box.Children.Add(icon);
+        box.Children.Add(markPath);
         return box;
     }
 

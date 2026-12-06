@@ -923,7 +923,12 @@ fn dialog_body(
     let draft_key = (key.target.clone(), key.thread.clone(), r.request_id.clone());
     let draft = v.ui.dialog_drafts.entry(draft_key).or_insert_with(|| hird_core::dialogs::DialogDraft::new(&d.layout));
     let mut answer = None;
-    if let Some(button) = crate::dialog_ui::layout(ui, &p, d, draft, r.request_id.as_str()) {
+    hird_core::dialogs::sync_files(draft, &d.layout, v.state, &key.target, &r.request_id);
+    let (button, file_action) = crate::dialog_ui::layout(ui, &p, d, draft, r.request_id.as_str());
+    if let Some((id, pick)) = file_action {
+        actions.push(Action::DialogFile((key.target.clone(), r.request_id.clone(), id), pick));
+    }
+    if let Some(button) = button {
         answer = crate::dialog_ui::press(d, draft, &button);
     }
     ui.add_space(6.0);

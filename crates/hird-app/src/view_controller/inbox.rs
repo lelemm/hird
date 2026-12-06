@@ -26,6 +26,25 @@ pub(super) fn frame(d: &DialogRequest, target_name: &str, draft: Option<&DialogD
     })
 }
 
+pub(super) fn files_frame(state: &hird_core::state::AppState, target: &TargetId, request: &RequestId, frame: &mut Value) {
+    let mut files = serde_json::Map::new();
+    for ((t, r, id), file) in &state.dialog_files {
+        if t == target && r == request {
+            files.insert(id.clone(), json!({"name":file.name,"ready":file.upload_id.is_some(),"error":file.error}));
+        }
+    }
+    frame["files"] = Value::Object(files);
+}
+
+pub(super) fn file_action(app: &mut HirdApp, target: TargetId, request: RequestId, layout: &DialogNode, act: &str) -> bool {
+    let Some((verb, input)) = act.split_once(':') else { return false };
+    if !matches!(verb, "dialogFilePick" | "dialogFileRemove") { return false; }
+    if hird_protocol::dialog_tree::nodes(layout).iter().any(|n| matches!(n, DialogNode::FileInput(i) if i.id == input && i.disabled != Some(true))) {
+        app.apply(vec![Action::DialogFile((target, request, input.to_owned()), verb == "dialogFilePick")]);
+    }
+    true
+}
+
 /// The answer for a renderer's `dialog:<button>` (with `values`) or `dialogDismiss`; problems
 /// are kept on the draft for the next frame.
 pub(super) fn answer(app: &mut HirdApp, key: (TargetId, ThreadId, RequestId), d: &DialogRequest, action: &str, p: &Value) -> Result<DialogAnswer, String> {
@@ -35,6 +54,7 @@ pub(super) fn answer(app: &mut HirdApp, key: (TargetId, ThreadId, RequestId), d:
     }
     let Some(button) = action.strip_prefix("dialog:") else { return Err("Unknown dialog action".into()) };
     let mut draft = DialogDraft::from_wire(&d.layout, &p["values"]);
+    dialogs::sync_files(&mut draft, &d.layout, &app.client.state, &key.0, &key.2);
     match dialogs::answer(&d.layout, &draft, button) {
         Ok(a) => {
             app.ui.dialog_drafts.remove(&key);
@@ -142,12 +162,11 @@ pub(super) fn view(app: &HirdApp) -> Value {
     let target_name = state.target_name(target);
     let draft = app.ui.dialog_drafts.get(&key);
     let mut v = frame(d, &target_name, draft, pending);
+    files_frame(state, target, request_id, &mut v);
     decorate_layout(&d.layout, &mut v["layout"]);
-    let defaults;
-    let draft = match draft {
-        Some(draft) => draft,
-        None => { defaults = DialogDraft::new(&d.layout); &defaults }
-    };
+    let mut draft = draft.cloned().unwrap_or_else(|| DialogDraft::new(&d.layout));
+    dialogs::sync_files(&mut draft, &d.layout, state, target, request_id);
+    let draft = &draft;
     let mut problems = dialogs::value_problems(&d.layout, draft);
     problems.extend(draft.problems.clone());
     v["problems"] = json!(problems);
@@ -289,6 +308,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             if request.state != RequestState::Pending {
                 return Ok(());
             }
+            if file_action(app, target.clone(), request_id.clone(), &d.layout, act) { return Ok(()); }
             let key = (target.clone(), ThreadId::new(INBOX_THREAD), request_id.clone());
             let answer = answer(app, key, &d, act, p)?;
             if answer.cancelled {
