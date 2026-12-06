@@ -676,6 +676,7 @@ pub(crate) enum Action {
     RespondInbox { target: TargetId, request: RequestId, answer: hird_protocol::DialogAnswer },
     /// Ask a target what became of an inbox dialog whose answer may not have arrived.
     CheckInbox(TargetId),
+    DialogFile(hird_core::dialogs::FileKey, bool),
     DismissQuestionAsk(ThreadKey, RequestId),
     DismissQuestionCancel(ThreadKey, RequestId),
     DismissQuestionConfirm { viewing: ThreadKey, key: ThreadKey, request: RequestId, stop_turn_id: Option<hird_protocol::TurnId> },
@@ -1270,6 +1271,7 @@ pub(crate) struct HirdApp {
     pub ssh: Box<dyn SshSetupBackend>,
     /// The file picker, the clipboard, and thumbnails, on worker threads.
     pub files: crate::files::Files,
+    dialog_picker: Option<(hird_core::dialogs::FileKey, std::sync::mpsc::Receiver<Result<Option<(String, Option<String>, Option<(u64, Vec<String>)>)>, String>>)>,
     pub artifacts: crate::artifacts::Artifacts,
     pub fonts: crate::fonts::Fonts,
     pub images: crate::images::Images,
@@ -1672,6 +1674,7 @@ impl HirdApp {
             started: std::time::Instant::now(),
             shots: launch.shots,
             files: crate::files::Files::new(&cc.egui_ctx),
+            dialog_picker: None,
             artifacts: Default::default(),
             fonts: Default::default(),
             images: crate::images::Images::new(&cc.egui_ctx),
@@ -2241,6 +2244,10 @@ impl HirdApp {
                     self.ui.dialog_drafts.remove(&(target, hird_protocol::ThreadId::new(hird_protocol::attach::INBOX_THREAD), request));
                 }
                 Action::CheckInbox(target) => self.client.check_inbox(&target),
+                Action::DialogFile(key, pick) => {
+                    if pick { self.pick_dialog_file(key); }
+                    else { self.client.clear_dialog_file(&key); }
+                },
                 Action::Send(k) => self.send_composer_message(&k, false),
                 Action::SendNow(k) => self.send_composer_message(&k, true),
                 Action::QueueEdit(k, q) => {
@@ -3423,10 +3430,77 @@ impl HirdApp {
     }
 
     /// Apply what the file workers finished. Returns whether anything arrived.
+    fn dialog_file_pending(&self, key: &hird_core::dialogs::FileKey) -> bool {
+        let pending = |r: &hird_protocol::RequestItem| {
+            r.request_id == key.1 && r.state == hird_protocol::RequestState::Pending &&
+                hird_core::dialogs::of(r).is_some_and(|d| hird_protocol::dialog_tree::nodes(&d.layout).iter().any(|n|
+                    matches!(n, hird_protocol::DialogNode::FileInput(i) if i.id == key.2 && i.disabled != Some(true))))
+        };
+        self.client.state.inbox.request(&key.0, &key.1).is_some_and(|r| pending(&r)) ||
+            self.client.state.transcripts.iter().filter(|(k, _)| k.target == key.0 && self.client.state.may_answer(k)).any(|(_, t)|
+                t.items().iter().any(|i| matches!(&i.body, hird_protocol::ItemBody::Request(r) if pending(r))))
+    }
+
+    fn pick_dialog_file(&mut self, key: hird_core::dialogs::FileKey) {
+        if self.dialog_picker.is_some() || !self.dialog_file_pending(&key) { return; }
+        let pick = crate::platform::file_picker(Some("Choose a file for the dialog"), None);
+        let local_hub = self.hub_reads_paths();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.dialog_picker = Some((key, rx));
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let Some(path) = pick() else { return Ok(None) };
+                let name = path.file_name().ok_or("Choose a regular file")?.to_string_lossy().into_owned();
+                if local_hub {
+                    return Ok(Some((name, Some(path.to_string_lossy().into_owned()), None)));
+                }
+                use std::io::Read as _;
+                use base64::Engine as _;
+                // Android's native picker returns an app-cache copy of a content URI.
+                // Delete that copy after encoding, including on errors. Desktop paths
+                // are the user's originals and must never be deleted.
+                #[cfg(target_os = "android")]
+                let _temporary = tempfile::TempPath::from_path(path.clone());
+                let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+                if !file.metadata().map_err(|e| e.to_string())?.is_file() { return Err("Choose a regular file".into()); }
+                let mut bytes = Vec::new();
+                file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                if bytes.len() > 64 * 1024 * 1024 { return Err("Files on this device are limited to 64 MiB".into()); }
+                let chunks = bytes.chunks(hird_core::attachments::BLOB_CHUNK_MAX).map(|c| base64::engine::general_purpose::STANDARD.encode(c)).collect();
+                Ok(Some((name, None, Some((bytes.len() as u64, chunks)))))
+            })();
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    fn pump_dialog_picker(&mut self) -> bool {
+        let Some((_, rx)) = &self.dialog_picker else { return false };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("File picker closed unexpectedly.".into()),
+        };
+        let (key, _) = self.dialog_picker.take().unwrap();
+        if self.dialog_file_pending(&key) {
+            match result {
+                Ok(Some((name, path, bytes))) => self.client.select_dialog_file(key, name, path, bytes),
+                Ok(None) => {},
+                Err(error) => {
+                    self.client.clear_dialog_file(&key);
+                    self.client.state.dialog_files.insert(key, hird_core::dialogs::SelectedFile { attempt: 0, name: "File".into(), handle: None, blob_id: None, upload_id: None, error: Some(error) });
+                }
+            }
+        }
+        true
+    }
+
     fn pump_files(&mut self) -> bool {
         use crate::files::{Clip, Outcome};
+        let picker_changed = self.pump_dialog_picker();
         let outcomes = self.files.poll();
-        let any = !outcomes.is_empty();
+        let any = picker_changed || !outcomes.is_empty();
         for o in outcomes {
             match o {
                 Outcome::Picked(d, paths) => {

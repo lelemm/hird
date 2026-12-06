@@ -23,10 +23,43 @@ use crate::requests::SECRET_MASK;
 /// The line an unknown node shows.
 pub const NEWER_HIRD: &str = "This part of the dialog needs a newer HIRD";
 
+/// Window-local identity for a selected file, independent of the request's thread placement.
+pub type FileKey = (TargetId, RequestId, String);
+
+#[derive(Clone, Debug)]
+pub struct SelectedFile {
+    pub attempt: u64,
+    pub name: String,
+    pub handle: Option<String>,
+    pub blob_id: Option<String>,
+    pub upload_id: Option<String>,
+    pub error: Option<String>,
+}
+
+pub fn sync_files(draft: &mut DialogDraft, layout: &DialogNode, state: &crate::state::AppState, target: &TargetId, request: &RequestId) {
+    for node in dialog_tree::nodes(layout) {
+        if let DialogNode::FileInput(input) = node {
+            let file = state.dialog_files.get(&(target.clone(), request.clone(), input.id.clone()));
+            if let Some(f) = file { draft.file_names.insert(input.id.clone(), f.name.clone()); } else { draft.file_names.remove(&input.id); }
+            let value = match file {
+                Some(f) if f.upload_id.is_none() => DraftValue::FilePending(f.error.clone().unwrap_or_else(|| "Uploading file…".into())),
+                _ => DraftValue::Choice(file.and_then(|f| f.upload_id.clone())),
+            };
+            if draft.values.get(&input.id) != Some(&value) {
+                draft.set(&input.id, value);
+            }
+            if let Some(error) = file.and_then(|f| f.error.as_ref()) {
+                draft.problems.insert(input.id.clone(), error.clone());
+            }
+        }
+    }
+}
+
 /// What the user has entered so far in one dialog, by input id.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DialogDraft {
     pub values: BTreeMap<String, DraftValue>,
+    pub file_names: BTreeMap<String, String>,
     /// The problems of the last submit attempt, by input id (`""` for the dialog as a whole).
     pub problems: BTreeMap<String, String>,
 }
@@ -39,6 +72,7 @@ pub enum DraftValue {
     Bool(bool),
     Choice(Option<String>),
     Many(BTreeSet<String>),
+    FilePending(String),
 }
 
 fn number_text(n: &Number) -> String {
@@ -52,6 +86,7 @@ impl DialogDraft {
         for node in dialog_tree::nodes(layout) {
             let Some(i) = input(node) else { continue };
             let v = match node {
+                DialogNode::FileInput(_) => DraftValue::Choice(None),
                 DialogNode::TextInput(t) => DraftValue::Text(if is_secret(node) { String::new() } else { t.default.clone().unwrap_or_default() }),
                 DialogNode::Number(n) => DraftValue::Text(n.default.as_ref().map(number_text).unwrap_or_default()),
                 DialogNode::Slider(s) => DraftValue::Text(number_text(s.default.as_ref().unwrap_or(&s.min))),
@@ -65,7 +100,7 @@ impl DialogDraft {
             };
             values.insert(i.id.clone(), v);
         }
-        Self { values, problems: BTreeMap::new() }
+        Self { values, file_names: BTreeMap::new(), problems: BTreeMap::new() }
     }
 
     /// The text of a text, number, slider or date input.
@@ -248,6 +283,10 @@ fn wire_value(node: &DialogNode, draft: &DialogDraft) -> Result<Option<Value>, S
     let Some(i) = input(node) else { return Ok(None) };
     let id = i.id.as_str();
     Ok(match node {
+        DialogNode::FileInput(_) => {
+            if let Some(DraftValue::FilePending(problem)) = draft.values.get(id) { return Err(problem.clone()); }
+            draft.choice(id).map(|id| Value::String(id.to_owned()))
+        },
         DialogNode::TextInput(t) => {
             let s = draft.text(id);
             if t.max_length.is_some_and(|m| s.chars().count() > m as usize) {
@@ -327,6 +366,11 @@ fn check(layout: &DialogNode, draft: &DialogDraft, button: &str) -> Result<Dialo
         }
         let Some(i) = input(node) else { continue };
         if i.disabled == Some(true) {
+            continue;
+        }
+        // A non-submit action (e.g. Cancel) does not release a file unless that
+        // button explicitly requires this input.
+        if matches!(node, DialogNode::FileInput(_)) && !submit && !requires.contains(i.id.as_str()) {
             continue;
         }
         match wire_value(node, draft) {
@@ -467,6 +511,7 @@ pub fn summary(d: &DialogRequest, a: &DialogAnswer) -> String {
         }
         let Some(v) = a.values.get(&i.id) else { continue };
         let shown = match (node, v) {
+            (DialogNode::FileInput(_), _) => "File selected".to_owned(),
             (DialogNode::Select(s) | DialogNode::Radio(s), Value::String(c)) => s.options.iter().find(|o| &o.value == c).map_or_else(|| c.clone(), |o| o.label.clone()),
             (DialogNode::MultiSelect(m), Value::Array(list)) => list
                 .iter()
@@ -607,6 +652,36 @@ mod tests {
 
     fn request(layout: DialogNode, open: bool) -> DialogRequest {
         DialogRequest { title: "Deploy".into(), layout, source: DialogSource { channel_id: "c1".into(), name: "deployer".into() }, channel_open: open }
+    }
+
+    #[test]
+    fn dialog_file_requires_the_controller_owned_completed_selection() {
+        let layout: DialogNode = serde_json::from_value(json!({"type":"column","children":[
+            {"type":"fileInput","id":"document","required":true,"default":"/private/file"},
+            {"type":"button","id":"send","label":"Send"},
+            {"type":"button","id":"later","label":"Cancel","submit":false}
+        ]})).unwrap();
+        let target = TargetId::new("local");
+        let request_id = RequestId::new("dialog-one");
+        let key = (target.clone(), request_id.clone(), "document".to_owned());
+        let mut draft = DialogDraft::from_wire(&layout, &json!({"document":"u_dialog_forged"}));
+        assert!(answer(&layout, &draft, "send").is_err());
+        assert!(!draft.edit_from_wire(&layout, "document", &json!("u_dialog_forged")));
+        let mut state = crate::state::AppState::default();
+        state.dialog_files.insert(key.clone(), SelectedFile {
+            attempt: 1, name: "report.pdf".into(), handle: Some("hu_1".into()),
+            blob_id: None, upload_id: None, error: None,
+        });
+        sync_files(&mut draft, &layout, &state, &target, &request_id);
+        assert!(answer(&layout, &draft, "send").is_err());
+        state.dialog_files.get_mut(&key).unwrap().upload_id = Some("u_dialog_ready".into());
+        sync_files(&mut draft, &layout, &state, &target, &request_id);
+        let a = answer(&layout, &draft, "send").unwrap();
+        assert_eq!(a.values["document"], "u_dialog_ready");
+        assert!(answer(&layout, &draft, "later").unwrap().values.is_empty());
+        assert!(!summary(&request(layout.clone(), true), &a).contains("u_dialog_ready"));
+        sync_files(&mut draft, &layout, &state, &target, &RequestId::new("dialog-other"));
+        assert!(answer(&layout, &draft, "send").is_err());
     }
 
     #[test]

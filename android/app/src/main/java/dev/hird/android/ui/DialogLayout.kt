@@ -61,7 +61,7 @@ import kotlinx.serialization.json.JsonObject
  * muted line, never a crash.
  */
 @Composable
-fun DialogLayout(dialog: JsonObject, values: SnapshotStateMap<String, Any?>, onPress: (String) -> Unit) {
+fun DialogLayout(dialog: JsonObject, values: SnapshotStateMap<String, Any?>, onFile: (String) -> Unit, onPress: (String) -> Unit) {
     val c = LocalHird.current
     val metrics = LocalMetrics.current
     val layout = dialog["layout"]
@@ -74,7 +74,7 @@ fun DialogLayout(dialog: JsonObject, values: SnapshotStateMap<String, Any?>, onP
     dialog["gone"].text?.let { T(it, LocalType.current.small, c.warning) }
     problems[""].text?.let { T(it, LocalType.current.small, c.failure) }
     Spacer(Modifier.height(metrics.xs))
-    Node(layout, values, enabled, problems, newer, onPress, 0)
+    Node(layout, values, enabled, problems, newer, dialog["files"], onFile, onPress, 0)
 }
 
 @Composable
@@ -124,7 +124,7 @@ private fun Choice(label: String, detail: String?, checked: Boolean, multi: Bool
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Node(e: JsonElement?, values: SnapshotStateMap<String, Any?>, enabled: Boolean, problems: JsonElement?, newer: String, onPress: (String) -> Unit, depth: Int) {
+private fun Node(e: JsonElement?, values: SnapshotStateMap<String, Any?>, enabled: Boolean, problems: JsonElement?, newer: String, files: JsonElement?, onFile: (String) -> Unit, onPress: (String) -> Unit, depth: Int) {
     val n = e as? JsonObject ?: return
     if (depth > 16) return
     val c = LocalHird.current
@@ -134,13 +134,13 @@ private fun Node(e: JsonElement?, values: SnapshotStateMap<String, Any?>, enable
     val metrics = LocalMetrics.current
     val gap = n["gap"].double?.coerceIn(0.0, 64.0)?.dp ?: metrics.s
     when (n["type"].str) {
-        "column" -> Column(verticalArrangement = Arrangement.spacedBy(gap)) { for (child in n["children"].list) Node(child, values, on, problems, newer, onPress, depth + 1) }
+        "column" -> Column(verticalArrangement = Arrangement.spacedBy(gap)) { for (child in n["children"].list) Node(child, values, on, problems, newer, files, onFile, onPress, depth + 1) }
         "row" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(gap), verticalArrangement = Arrangement.spacedBy(metrics.xs), itemVerticalAlignment = Alignment.CenterVertically) {
-            for (child in n["children"].list) Node(child, values, on, problems, newer, onPress, depth + 1)
+            for (child in n["children"].list) Node(child, values, on, problems, newer, files, onFile, onPress, depth + 1)
         }
         "group" -> Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(metrics.controlRadius)).background(c.panel).padding(metrics.m)) {
             n["label"].text?.let { T(it, type.ui, weight = FontWeight.SemiBold) }
-            for (child in n["children"].list) Node(child, values, on, problems, newer, onPress, depth + 1)
+            for (child in n["children"].list) Node(child, values, on, problems, newer, files, onFile, onPress, depth + 1)
         }
         "divider" -> Box(Modifier.fillMaxWidth().padding(vertical = metrics.xs).height(metrics.dp("line", "hairline", 1f)).background(c.rule))
         "text" -> {
@@ -166,6 +166,17 @@ private fun Node(e: JsonElement?, values: SnapshotStateMap<String, Any?>, enable
             val v = n["value"].double
             if (v != null) LinearProgressIndicator(progress = { v.toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        "fileInput" -> {
+            Header(n)
+            val file = files[id]
+            TextAction(file["name"].text ?: "Choose file…", on) { onFile("dialogFilePick:$id") }
+            if (file["name"].text != null) {
+                val message = file["error"].text ?: if (file["ready"].flag()) "Ready to send" else "Uploading file…"
+                T(message, type.small, if (file["error"].text != null) c.failure else c.muted)
+                TextAction("Remove file", on) { onFile("dialogFileRemove:$id") }
+            }
+            Footer(n, problems)
         }
         "textInput" -> {
             Header(n)
@@ -268,7 +279,7 @@ fun InboxDialogSheet(data: JsonObject, send: (String, Any?) -> Unit) {
                 T(data["title"].str, LocalType.current.title, modifier = Modifier.weight(1f))
                 IconButton(YIcon.Close, "Close", onClick = close)
             }
-            if (pending) DialogLayout(data, values) { act("dialog:$it") }
+            if (pending) DialogLayout(data, values, act) { act("dialog:$it") }
             else {
                 data["source"].text?.let { T(it, LocalType.current.small, c.muted) }
                 data["status"].text?.let { Spacer(Modifier.height(metrics.s)); T(it, LocalType.current.ui, c.tone(data["tone"].text, c.muted)) }

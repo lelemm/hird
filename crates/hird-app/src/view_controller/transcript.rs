@@ -321,7 +321,9 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
         }
         RequestBody::Dialog(d) => {
             let draft = app.ui.dialog_drafts.get(&(key.target.clone(), key.thread.clone(), request.request_id.clone()));
-            dialog = Some(super::inbox::frame(d, &state.target_name(&key.target), draft, pending));
+            let mut frame = super::inbox::frame(d, &state.target_name(&key.target), draft, pending);
+            super::inbox::files_frame(state, &key.target, &request.request_id, &mut frame);
+            dialog = Some(frame);
             if pending {
                 actions.push(json!({ "id": "dialogDismiss", "label": "Dismiss", "enabled": true }));
             }
@@ -1512,7 +1514,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             app.apply(vec![Action::OpenAt(copy.worker, Some(copy.item))]);
             return Ok(());
         }
-        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !public_extension::is_action(act) {
+        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
             return unavailable(app);
         }
         (copy.worker, copy.item)
@@ -1741,6 +1743,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             }
             if let RequestBody::Dialog(d) = &r.body {
                 let (d, request) = (d.clone(), r.request_id.clone());
+                if super::inbox::file_action(app, k.target.clone(), request.clone(), &d.layout, id) { return Ok(()); }
                 let a = super::inbox::answer(app, (k.target.clone(), k.thread.clone(), request.clone()), &d, id, p)?;
                 let summary = hird_core::dialogs::summary(&d, &a);
                 app.apply(vec![Action::Respond { viewing, key: k, request, response: hird_core::dialogs::response(a), summary }]);

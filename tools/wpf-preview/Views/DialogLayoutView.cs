@@ -55,6 +55,7 @@ internal sealed partial class DialogLayoutView : StackPanel
 
     /// <summary>A button of the layout was pressed: its id, with <see cref="Values"/> to send.</summary>
     public event Action<string>? Pressed;
+    public event Action<string>? FileAction;
 
     public IReadOnlyDictionary<string, object?> Values => values;
 
@@ -63,7 +64,7 @@ internal sealed partial class DialogLayoutView : StackPanel
     {
         if (hosted)
         {
-            var signature = string.Join('', new[] { "layout", "fields", "enabled", "newerHird" }
+            var signature = string.Join('', new[] { "layout", "fields", "enabled", "newerHird", "files" }
                 .Select(key => dialog.Value(key) is { ValueKind: not JsonValueKind.Undefined } value ? value.GetRawText() : ""));
             if (signature == hostedSignature)
             {
@@ -313,6 +314,26 @@ internal sealed partial class DialogLayoutView : StackPanel
                 if (double.TryParse(node.Value("value").Scalar(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) bar.Value = Math.Clamp(v, 0, 1);
                 else bar.IsIndeterminate = true;
                 into.Add(bar);
+                break;
+            }
+            case "fileInput":
+            {
+                Header(node, into);
+                var file = shown.Value("files").Value(id);
+                var name = file.Value("name").OptionalText();
+                var pick = new Button { Content = name ?? "Choose file…", IsEnabled = On(node) };
+                pick.Click += (_, _) => FileAction?.Invoke("dialogFilePick:" + id);
+                HostInput(pick, id);
+                into.Add(pick);
+                if (name is not null)
+                {
+                    var status = file.Value("error").OptionalText() ?? (file.Value("ready").Flag() ? "Ready to send" : "Uploading file…");
+                    into.Add(new TextBlock { Text = status });
+                    var remove = new Button { Content = "Remove file", IsEnabled = On(node) };
+                    remove.Click += (_, _) => FileAction?.Invoke("dialogFileRemove:" + id);
+                    into.Add(remove);
+                }
+                Footer(node, into);
                 break;
             }
             case "textInput":

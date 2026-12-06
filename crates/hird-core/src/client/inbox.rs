@@ -45,7 +45,14 @@ impl Client {
 
     pub(super) fn on_inbox_changed(&mut self, params: Value) {
         if let Ok(inbox) = serde_json::from_value::<TargetInbox>(params) {
+            // Pending inboxes removed from the authoritative snapshot were settled
+            // elsewhere. Their controller-only file selections must not survive.
+            let settled: Vec<_> = self.state.dialog_files.keys().filter(|(t, r, _)| {
+                t == &inbox.target && self.state.inbox.request(t, r).is_some() &&
+                    !inbox.requests.iter().any(|item| &item.request_id == r)
+            }).cloned().collect();
             self.state.inbox.replace(inbox);
+            for key in settled { self.clear_dialog_file(&key); }
         }
     }
 

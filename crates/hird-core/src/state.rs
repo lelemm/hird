@@ -535,6 +535,7 @@ pub struct AppState {
     pub threads: BTreeMap<ThreadKey, ThreadRecord>,
     /// Every target's dialog inbox and this window's answers to it (P418).
     pub inbox: crate::dialogs::Inboxes,
+    pub dialog_files: BTreeMap<crate::dialogs::FileKey, crate::dialogs::SelectedFile>,
     /// Hints per thread.
     pub hints: BTreeMap<ThreadKey, Hints>,
     /// Transcripts held in memory: the open thread plus a small least-recently-used set.

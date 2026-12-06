@@ -36,6 +36,7 @@ const schemas = {
   list: z.object({ items: z.array(z.string()) }),
   table: z.object({ columns: z.array(z.string()), rows: z.array(z.array(z.string())) }),
   progress: z.object({ value: z.number().min(0).max(1).optional() }),
+  fileInput: z.object(input),
   textInput: z.object({ ...input, default: text, placeholder: text, multiline: boolean, secret: boolean, maxLength: z.number().int().nonnegative().max(DIALOG_BYTES).optional() }),
   number: z.object({ ...input, ...bounds }),
   checkbox: z.object({ ...input, default: boolean }),
@@ -95,6 +96,8 @@ function urlHasProtocol(src: string, ...protocols: string[]): boolean {
 
 function validValue(node: InputNode, value: unknown): boolean {
   switch (node.type) {
+    case "fileInput":
+      return typeof value === "string" && /^u_[A-Za-z0-9_-]+$/.test(value);
     case "textInput":
       return typeof value === "string" && (node.maxLength === undefined || [...value].length <= node.maxLength);
     case "number":
@@ -130,7 +133,7 @@ function checkInput(node: InputNode): void {
   if ("options" in node && new Set(node.options.map((option) => option.value)).size !== node.options.length) {
     invalid(`Input "${node.id}" has duplicate option values.`);
   }
-  if (node.default !== undefined && !validValue(node, node.default)) invalid(`Input "${node.id}" has an invalid default.`);
+  if ("default" in node && node.default !== undefined && !validValue(node, node.default)) invalid(`Input "${node.id}" has an invalid default.`);
 }
 
 type Layout = { node: DialogNode; inputs: Map<string, AnyInput>; buttons: Map<string, Button>; imageBytes: number };
@@ -228,7 +231,8 @@ export function parseAnswer(raw: unknown, node: DialogNode): { answer: DialogAns
   for (const [id, value] of Object.entries(values)) {
     const field = inputs.get(id);
     if (!field || field.disabled || field.unknown || !validValue(field, value)) invalid(`Input "${id}" has an invalid value.`);
-    if (!(field.type === "textInput" && field.secret)) publicValues.push([id, value] as const);
+    if (field.type === "fileInput" && button.submit === false && !required.has(id)) invalid(`Button does not submit file input "${id}".`);
+    if (field.type !== "fileInput" && !(field.type === "textInput" && field.secret)) publicValues.push([id, value] as const);
   }
   if (Buffer.byteLength(JSON.stringify(values)) > DIALOG_BYTES) limit("Dialog answers may use at most 256 KiB.");
   return { answer: accepted, recorded: { ...accepted, values: Object.fromEntries(publicValues) } };

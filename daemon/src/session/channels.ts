@@ -20,6 +20,7 @@ import { ensureDir, nowIso, randomId } from "../util/fsx.js";
 import type { Persistence } from "../util/persist.js";
 import { recoveryJson, RecoveryError } from "../util/recovery.js";
 import type { ClientLink } from "./core.js";
+import type { UploadStore } from "./uploads.js";
 import { CHANNEL_LINE_BYTES, parse, parseAnswer, parseOpen, registration, withdrawal } from "./dialog-layout.js";
 
 type Dialog = Extract<RequestItem, { requestKind: "dialog" }>;
@@ -90,7 +91,7 @@ export class Channels {
   private readonly pending = new Map<string, DialogRecord>();
   private pendingBytes = 0;
 
-  constructor(home: string, private readonly hooks: ChannelHooks, private readonly persistence: Persistence) {
+  constructor(home: string, private readonly hooks: ChannelHooks, private readonly persistence: Persistence, private readonly uploads?: UploadStore) {
     this.dir = path.join(home, "dialogs");
     ensureDir(this.dir, 0o700);
   }
@@ -253,6 +254,34 @@ export class Channels {
     });
   }
 
+  /** Called only on the authenticated hub connection, never on the integrator socket. */
+  validateUploadScope(raw: unknown): { requestId: string; inputId: string } {
+    if (!isObject(raw) || typeof raw.requestId !== "string" || typeof raw.inputId !== "string")
+      throw new RpcError("invalid_params", "Invalid dialog file scope.");
+    const record = this.pending.get(raw.requestId);
+    if (!record) throw new RpcError("request_not_pending", "This dialog is no longer pending.");
+    const node = this.fileInputs(record.item.layout).find(n => n.id === raw.inputId && !n.disabled);
+    if (!node) throw new RpcError("invalid_params", "This dialog has no enabled file input with that ID.");
+    return { requestId: raw.requestId, inputId: raw.inputId };
+  }
+
+  discardPendingUpload(uploadId: string): Promise<void> {
+    return this.run(() => {
+      const scope = this.uploads?.meta(uploadId)?.dialog;
+      if (!scope) return;
+      const record = this.pending.get(scope.requestId);
+      if (record && this.fileInputs(record.item.layout).some(n => n.id === scope.inputId && !n.disabled)) {
+        this.uploads?.discardDialogFile(uploadId);
+      }
+    });
+  }
+
+  private fileInputs(layout: unknown): Array<{ id: string; disabled?: boolean }> {
+    if (!isObject(layout)) return [];
+    if (layout.type === "fileInput" && typeof layout.id === "string") return [{ id: layout.id, disabled: layout.disabled === true }];
+    return Array.isArray(layout.children) ? layout.children.flatMap(n => this.fileInputs(n)) : [];
+  }
+
   respond(threadId: string | undefined, requestId: unknown, raw: unknown, client: ClientLink): Promise<void> {
     return this.run(() => this.respondNow(threadId, requestId, raw, client));
   }
@@ -270,10 +299,25 @@ export class Channels {
       answer: { ...recorded, requestKind: "dialog" },
     };
     const values = recorded.values ?? {};
-    const secrets = Object.fromEntries(Object.entries(answer.values ?? {}).filter(([id]) => !Object.hasOwn(values, id)));
+    const fileIds = new Set(this.fileInputs(record.item.layout).map(n => n.id));
+    const files = Object.entries(answer.values ?? {}).filter(([id]) => fileIds.has(id));
+    // Verify every reference before offering any bytes. A normal upload or one
+    // picked for another request/field can never be substituted.
+    for (const [id, uploadId] of files) {
+      const meta = typeof uploadId === "string" ? this.uploads?.meta(uploadId) : null;
+      if (!meta || meta.dialog?.requestId !== record.item.requestId || meta.dialog.inputId !== id || !this.uploads!.present(meta.uploadId))
+        throw new RpcError("invalid_params", "The selected file is unavailable or belongs to another dialog input.");
+    }
+    // Only create loopback listeners for explicitly submitted references. No credential is written to disk.
+    for (const [, uploadId] of files) await this.uploads!.dialogFiles.offer(uploadId as string);
+    const deliveredFiles = Object.fromEntries(files.map(([id, uploadId]) => {
+      const meta = this.uploads!.meta(uploadId as string)!;
+      return [id, { fileId: meta.uploadId, name: meta.name, size: meta.size, sha256: meta.sha256 }];
+    }));
+    const secrets = Object.fromEntries(Object.entries(answer.values ?? {}).filter(([id]) => !fileIds.has(id) && !Object.hasOwn(values, id)));
     const result: DialogResultParams = answer.cancelled
       ? { requestId: record.integratorId, outcome: "cancelled" }
-      : { requestId: record.integratorId, outcome: "answered", action: answer.action, values };
+      : { requestId: record.integratorId, outcome: "answered", action: answer.action, values: { ...values, ...deliveredFiles } };
     await this.finish(record, result, resolution, secrets);
   }
 
@@ -296,6 +340,7 @@ export class Channels {
       },
     }, false);
     const id = record.item.requestId;
+    if (this.fileInputs(record.item.layout).length) this.cleanupFiles(id, result);
     if (Object.keys(secrets).length) this.secrets.set(id, secrets);
     const channelId = record.item.source.channelId;
     this.identities.get(channelId)!.outbox.add(id);
@@ -303,10 +348,22 @@ export class Channels {
     if (live) this.flushResults(live);
   }
 
+  private cleanupFiles(id: string, result: DialogResultParams): void {
+    const keep = new Set(Object.values(result.values ?? {}).flatMap(v => isObject(v) && typeof v.fileId === "string" ? [v.fileId] : []));
+    try { this.uploads?.discardDialog(id, keep); }
+    catch { this.hooks.log("Could not clean up a dialog's temporary files."); }
+  }
+
   private takeResult(id: string, result: DialogResultParams): DialogResultParams {
     const secrets = this.secrets.get(id);
     this.secrets.delete(id);
-    return secrets ? { ...result, values: { ...result.values, ...secrets } } : result;
+    const values = Object.fromEntries(Object.entries(result.values ?? {}).map(([key, value]) => {
+      if (!isObject(value) || typeof value.fileId !== "string") return [key, value];
+      const scope = this.uploads?.meta(value.fileId)?.dialog;
+      const stream = scope?.requestId === id && scope.inputId === key ? this.uploads?.dialogFiles.stream(value.fileId) : undefined;
+      return [key, { ...value, available: !!stream, ...(stream ? { stream } : {}) }];
+    }));
+    return secrets || result.values ? { ...result, values: { ...values, ...secrets } } : result;
   }
 
   private flushResults(channel: Channel): void {
@@ -442,6 +499,7 @@ export class Channels {
 
   stopAdmission(): void {
     this.stopping = true;
+    this.uploads?.closeDialogFiles();
   }
 
   async drain(): Promise<void> {

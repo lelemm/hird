@@ -389,7 +389,7 @@ export class ServerConnection implements ConnectionView {
     if (terminal && !terminal.unavailableReason) capabilities.push("terminal");
     capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage");
     if (this.host.hubHostSupported?.()) capabilities.push("hubHost", "hubHostRoutes");
-    if (this.host.channelsSupported?.()) capabilities.push("channels");
+    if (this.host.channelsSupported?.()) capabilities.push("channels", "dialogFiles");
     if (threadFamilyRetention) capabilities.push("threadFamilyRetention");
     if (threadFamilyDelete) capabilities.push("threadFamilyDelete");
     if (this.dialect.messageSourceClient) capabilities.push("messageSource");

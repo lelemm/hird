@@ -4,7 +4,15 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Sha256Hex, StreamId, UploadId};
+use super::{RequestId, Sha256Hex, StreamId, UploadId};
+
+/// Restricts an upload to one pending external dialog input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogUploadScope {
+    pub request_id: RequestId,
+    pub input_id: String,
+}
 
 /// `upload/begin`: declare a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -19,6 +27,8 @@ pub struct UploadBeginParams {
     pub media_type: Option<String>,
     /// Full SHA-256 of the content.
     pub sha256: Sha256Hex,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<DialogUploadScope>,
 }
 
 /// `upload/begin` result.

@@ -33,6 +33,7 @@ struct Walk<'a> {
     /// In the dialog host: its buttons are the host's action row, not drawn in the tree.
     hosted: bool,
     pressed: Option<String>,
+    file_action: Option<(String, bool)>,
     /// The controls drawn, in order, with what the host needs to know of each (its Tab order,
     /// its rules for Enter and the opening focus, their names).
     focus: Vec<EmbeddedControl>,
@@ -65,22 +66,23 @@ impl Walk<'_> {
 }
 
 /// Draws the dialog's layout (in a request card); returns the id of the button pressed.
-pub(crate) fn layout(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut DialogDraft, salt: &str) -> Option<String> {
-    layout_in(ui, p, d, draft, salt, false).0
+pub(crate) fn layout(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut DialogDraft, salt: &str) -> (Option<String>, Option<(String, bool)>) {
+    let (button, _, file) = layout_in(ui, p, d, draft, salt, false);
+    (button, file)
 }
 
 /// Draws the layout; `hosted`, its buttons are left to the dialog host. Returns the button
 /// pressed and the controls drawn, in order.
-fn layout_in(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut DialogDraft, salt: &str, hosted: bool) -> (Option<String>, Vec<EmbeddedControl>) {
+fn layout_in(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut DialogDraft, salt: &str, hosted: bool) -> (Option<String>, Vec<EmbeddedControl>, Option<(String, bool)>) {
     let live = dialogs::value_problems(&d.layout, draft);
     let anchor = hosted.then(|| format!("dialog.{INBOX_ID}"));
-    let mut w = Walk { p, enabled: dialogs::answerable(d), hosted, pressed: None, focus: Vec::new(), live, anchor };
+    let mut w = Walk { p, enabled: dialogs::answerable(d), hosted, pressed: None, file_action: None, focus: Vec::new(), live, anchor };
     ui.spacing_mut().item_spacing = vec2(space::S, depth::DIALOG_GROUP_GAP);
     if let Some(problem) = draft.problems.get("").cloned() {
         status(ui, p, Some(&DialogTextTone::Error), &problem);
     }
     ui.push_id(("dialog", salt), |ui| node(ui, &mut w, &d.layout, draft));
-    (w.pressed, w.focus)
+    (w.pressed, w.focus, w.file_action)
 }
 
 fn number(n: Option<&serde_json::Number>) -> Option<f32> {
@@ -265,6 +267,20 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
         }
         DialogNode::Table(t) => table(ui, p, &t.columns, &t.rows),
         DialogNode::Progress(pr) => progress(ui, p, pr.value.as_ref().and_then(serde_json::Number::as_f64)),
+        DialogNode::FileInput(input) => {
+            labelled(ui, w, n, draft, |ui, w, draft| {
+                let enabled = on(w, input);
+                let label = draft.file_names.get(&input.id).map_or("Choose file…", String::as_str);
+                let response = ui.add_enabled(enabled, egui::Button::new(label));
+                w.note(ui, &response, EmbedKind::Choice, &name_of(n), Some(&input.id));
+                if response.clicked() { w.file_action = Some((input.id.clone(), true)); }
+                if draft.file_names.contains_key(&input.id) {
+                    let remove = ui.add_enabled(enabled, egui::Button::new("Remove file"));
+                    w.note(ui, &remove, EmbedKind::Choice, "Remove file", None);
+                    if remove.clicked() { w.file_action = Some((input.id.clone(), false)); }
+                }
+            });
+        }
         DialogNode::TextInput(t) => {
             let secret = dialog_tree::is_secret(n);
             let hint = inbox_layout::hint(n);
@@ -634,16 +650,22 @@ pub(crate) fn inbox_modal(ctx: &egui::Context, app: &mut HirdApp, actions: &mut 
     let target_name = app.client.state.target_name(&target);
     let key = (target.clone(), hird_protocol::ThreadId::new(hird_protocol::attach::INBOX_THREAD), request_id.clone());
     let mut draft = app.ui.dialog_drafts.remove(&key).unwrap_or_else(|| DialogDraft::new(&d.layout));
+    dialogs::sync_files(&mut draft, &d.layout, &app.client.state, &target, &request_id);
     let summary = app.client.state.inbox.local_summary(&target, &request_id).map(str::to_owned);
     let source_line = dialogs::source_line(&d, &target_name);
     let view = inbox_view(&d, &draft, &request.state, &source_line, summary.as_deref(), &target_name);
     let mut pressed = None;
+    let mut file_action = None;
     let mut draw = |ui: &mut Ui, _name: &str| {
-        let (b, focus) = layout_in(ui, &p, &d, &mut draft, request_id.as_str(), true);
+        let (b, focus, file) = layout_in(ui, &p, &d, &mut draft, request_id.as_str(), true);
         pressed = pressed.take().or(b);
+        file_action = file_action.take().or(file);
         focus
     };
     let events = ux_dialog::show_with(ctx, &p, &view, Some(&mut draw));
+    if let Some((id, pick)) = file_action {
+        actions.push(Action::DialogFile((target.clone(), request_id.clone(), id), pick));
+    }
     let mut keep = true;
     let pending = request.state == RequestState::Pending;
     for e in events {

@@ -79,15 +79,25 @@ pub(crate) struct Hashed {
     media_type: Option<String>,
 }
 
+/// A regular durable draft blob or a one-use, RAM-only dialog stage.
+#[derive(Debug)]
+pub(crate) enum UploadSource {
+    Path(PathBuf, String, Option<String>),
+    Memory(crate::drafts::DialogStage),
+}
+
 /// One upload the hub is carrying out.
 #[derive(Debug)]
 pub(super) struct Upload {
     seq: u64,
+    created: Instant,
     handle: String,
     target: TargetId,
     draft: Option<String>,
+    dialog: Option<hird_protocol::DialogUploadScope>,
     pub(super) blob_id: Option<String>,
     path: Option<PathBuf>,
+    memory: Option<Arc<crate::drafts::DialogStage>>,
     name: String,
     media_type: Option<String>,
     /// The window chose the media type; sniffing does not override it.
@@ -203,6 +213,9 @@ impl Core {
         if !t.conn.as_ref().is_some_and(|c| c.ready) {
             return Err(err(ErrorCode::TargetOffline, format!("{} is not connected; the attachment is uploaded when it is", t.def.name)));
         }
+        if p.dialog.is_some() && !t.conn.as_ref().and_then(|c| c.session.features()).is_some_and(|f| f.allows(&hird_protocol::Capability::DialogFiles)) {
+            return Err(err(ErrorCode::CapabilityMissing, "The target does not support dialog file uploads"));
+        }
         let path = match (&p.path, &p.blob_id) {
             (Some(path), None) => {
                 let path = PathBuf::from(path);
@@ -227,11 +240,14 @@ impl Core {
         let name = p.name.clone().filter(|n| !n.trim().is_empty()).or_else(|| path.as_deref().map(display_name)).unwrap_or_default();
         let upload = Upload {
             seq,
+            created: Instant::now(),
             handle: handle.clone(),
             target: p.target.clone(),
             draft: p.draft.clone(),
+            dialog: p.dialog.clone(),
             blob_id: p.blob_id.clone(),
             path: path.clone(),
+            memory: None,
             name,
             media_type_given: p.media_type.is_some(),
             media_type: p.media_type.clone(),
@@ -254,11 +270,17 @@ impl Core {
             (Some(_), _) => self.upload_hash(&handle),
             (None, Some(blob)) => {
                 let h = handle.clone();
+                let scope = p.dialog.as_ref().map(|d| format!("device/dialog/{}/{}/{}:{}/", p.target, d.request_id, d.input_id.len(), d.input_id));
                 self.worker.submit(move |s| {
-                    let result = match s.drafts.blob(&blob) {
-                        Ok(Some((b, file))) => Ok((file, b.name, b.media_type)),
-                        Ok(None) => Err(hub_err(ext::codes::BLOB_NOT_FOUND, format!("no stored attachment {blob}; attach it again"))),
-                        Err(e) => Err(err(ErrorCode::InternalError, e.to_string())),
+                    let result = if let Some(prefix) = scope {
+                        s.drafts.take_dialog_stage(&blob, &prefix).map(UploadSource::Memory)
+                            .ok_or_else(|| hub_err(ext::codes::BLOB_NOT_FOUND, "The dialog staging file expired or belongs to another request."))
+                    } else {
+                        match s.drafts.blob(&blob) {
+                            Ok(Some((b, file))) => Ok(UploadSource::Path(file, b.name, b.media_type)),
+                            Ok(None) => Err(hub_err(ext::codes::BLOB_NOT_FOUND, format!("no stored attachment {blob}; attach it again"))),
+                            Err(e) => Err(err(ErrorCode::InternalError, e.to_string())),
+                        }
                     };
                     Some(CoreEvent::UploadSource { handle: h, result })
                 });
@@ -302,16 +324,24 @@ impl Core {
         to_value(&UploadListResult { uploads: uploads.into_iter().map(|u| self.progress_of(u)).collect() })
     }
 
+    pub(super) fn expire_dialog_uploads(&mut self, now: Instant) {
+        let expired: Vec<_> = self.uploads.values().filter(|u| u.dialog.is_some() && now.duration_since(u.created) >= Duration::from_secs(600))
+            .map(|u| u.handle.clone()).collect();
+        for handle in expired {
+            self.upload_abort(&handle, err(ErrorCode::LimitExceeded, "The dialog upload expired; choose the file again."));
+        }
+    }
+
     pub(super) fn uploads_active(&self) -> usize {
         self.uploads.len()
     }
 
     // ── Pool and store completions ───────────────────────────────────────────────────
 
-    pub(super) fn on_upload_source(&mut self, handle: &str, result: Result<(PathBuf, String, Option<String>), ErrorObject>) {
+    pub(super) fn on_upload_source(&mut self, handle: &str, result: Result<UploadSource, ErrorObject>) {
         let Some(u) = self.uploads.get_mut(handle) else { return };
         match result {
-            Ok((path, name, media_type)) => {
+            Ok(UploadSource::Path(path, name, media_type)) => {
                 u.path = Some(path);
                 if u.name.is_empty() {
                     u.name = name;
@@ -321,6 +351,13 @@ impl Core {
                 }
                 self.upload_hash(handle);
             }
+            Ok(UploadSource::Memory(stage)) => {
+                if u.name.is_empty() { u.name = stage.meta.name.clone(); }
+                if !u.media_type_given { u.media_type = stage.meta.media_type.clone(); }
+                let hashed = Hashed { size: stage.meta.size, sha256: stage.meta.sha256.to_string(), media_type: sniff(&stage.bytes).map(str::to_owned) };
+                u.memory = Some(Arc::new(stage));
+                self.on_upload_hashed(handle, Ok(hashed));
+            }
             Err(e) => self.upload_finish(handle, Err(e)),
         }
     }
@@ -328,7 +365,8 @@ impl Core {
     fn upload_hash(&mut self, handle: &str) {
         let Some(u) = self.uploads.get(handle) else { return };
         let Some(path) = u.path.clone() else { return };
-        let (h, stop, max) = (handle.to_owned(), u.stop.clone(), self.cfg.uploads.max_file);
+        let max = if u.dialog.is_some() { self.cfg.uploads.max_file.min(64 * 1024 * 1024) } else { self.cfg.uploads.max_file };
+        let (h, stop) = (handle.to_owned(), u.stop.clone());
         self.pool.submit(move || {
             let result = hash_file(&path, max, &stop);
             Some(CoreEvent::UploadHashed { handle: h, result })
@@ -429,10 +467,14 @@ impl Core {
     pub(super) fn on_upload_ended(&mut self, id: &TargetId, handle: &str, outcome: Result<Value, ErrorObject>) {
         let result = outcome.and_then(|w| self.decode_typed::<UploadEnd>(id, w));
         let Some(u) = self.uploads.get(handle) else { return };
+        let (cancelled_by_user, dialog, name) = (u.cancelled, u.dialog.is_some(), u.name.clone());
+        if cancelled_by_user && dialog && let Ok(r) = &result {
+            self.send::<methods::UploadCancel>(id, &UploadCancelParams { upload_id: r.upload_id.clone() }, Pending::Ignore);
+        }
         let outcome = match result {
-            _ if u.cancelled => Err(cancelled()),
+            _ if cancelled_by_user => Err(cancelled()),
             Ok(_) => Ok(false),
-            Err(e) if e.code == ErrorCode::UploadMismatch => Err(ErrorObject { message: changed(&u.name).message, ..e }),
+            Err(e) if e.code == ErrorCode::UploadMismatch => Err(ErrorObject { message: changed(&name).message, ..e }),
             Err(e) => Err(e),
         };
         self.upload_finish(handle, outcome);
@@ -475,6 +517,7 @@ impl Core {
             let Some(u) = self.uploads.get(&next) else { return };
             let params = UploadBeginParams {
                 name: u.name.clone(),
+                dialog: u.dialog.clone(),
                 size: u.size,
                 media_type: u.media_type.clone(),
                 sha256: u.sha256.clone().unwrap_or_else(|| Sha256Hex::new("")),
@@ -521,9 +564,16 @@ impl Core {
                 } else if conn.session.scheduler().pending_data(stream).unwrap_or(0) < READ_LOW {
                     u.reading = true;
                     let (h, offset, len) = (handle.clone(), u.read_offset, READ_CHUNK.min(u.size - u.read_offset));
-                    let Some(path) = u.path.clone() else { continue };
+                    let path = u.path.clone();
+                    let memory = u.memory.clone();
                     self.pool.submit(move || {
-                        let result = read_chunk(&path, offset, len);
+                        let result = if let Some(stage) = memory {
+                            Ok(stage.bytes[offset as usize..(offset + len) as usize].to_vec())
+                        } else if let Some(path) = path {
+                            read_chunk(&path, offset, len)
+                        } else {
+                            Err(hub_err(ext::codes::BLOB_NOT_FOUND, "The upload source is gone."))
+                        };
                         Some(CoreEvent::UploadChunk { handle: h, offset, result })
                     });
                 }

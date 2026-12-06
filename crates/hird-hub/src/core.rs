@@ -174,7 +174,7 @@ pub(crate) enum CoreEvent {
     /// SIGINT / SIGTERM.
     Signal,
     /// An upload's draft blob was looked up: its file, name, and media type.
-    UploadSource { handle: String, result: Result<(std::path::PathBuf, String, Option<String>), ErrorObject> },
+    UploadSource { handle: String, result: Result<uploads::UploadSource, ErrorObject> },
     /// A pool worker hashed an upload's file.
     UploadHashed { handle: String, result: Result<uploads::Hashed, ErrorObject> },
     /// An SSH setup task reported something (`hub/ssh/*`).
@@ -4363,6 +4363,7 @@ impl Core {
         // Bound the cache and expire device draft blobs.
         if now.duration_since(self.last_evict) >= Duration::from_secs(60) {
             self.last_evict = now;
+            self.expire_dialog_uploads(now);
             let expired_at = now_ms();
             self.retention.prune_expired_views(expired_at);
             let expire_views = self.transfer.as_ref().is_none_or(|t| !t.snapshot_started)

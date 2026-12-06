@@ -386,12 +386,18 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.PREVIEW_PORTS:
         return { ports: await discoverPorts() };
       case METHODS.UPLOAD_BEGIN:
+        if (p.dialog !== undefined) p.dialog = core.channels.validateUploadScope(p.dialog);
         return core.uploads.begin(p as never, this);
       case METHODS.UPLOAD_END:
         return core.uploads.end(str(p, "uploadId"), this);
-      case METHODS.UPLOAD_CANCEL:
-        core.uploads.cancel(str(p, "uploadId"), this);
+      case METHODS.UPLOAD_CANCEL: {
+        const uploadId = str(p, "uploadId");
+        core.uploads.cancel(uploadId, this);
+        // Removing a selected file before submission also discards its completed
+        // spool. A settled dialog's file is exclusively the channel's to ACK.
+        if (uploadId.startsWith("u_dialog_")) await core.channels.discardPendingUpload(uploadId);
         return {};
+      }
       case METHODS.UPLOAD_READ: {
         if (typeof p.maxBytes !== "number") throw new RpcError("invalid_params", "maxBytes is required");
         return core.uploads.read(str(p, "uploadId"), typeof p.offset === "number" ? p.offset : 0, p.maxBytes);

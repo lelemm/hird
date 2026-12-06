@@ -327,6 +327,7 @@ pub struct FeatureSet {
     missing_voice_call_language: bool,
     missing_hub_host: bool,
     missing_channels: bool,
+    missing_dialog_files: bool,
     missing_thread_family_retention: bool,
     missing_thread_family_delete: bool,
     missing_message_source: bool,
@@ -339,7 +340,7 @@ pub struct FeatureSet {
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -357,6 +358,7 @@ impl FeatureSet {
         self.missing_voice_call_language = !features.contains(&Capability::VoiceCallLanguage);
         self.missing_hub_host = !features.contains(&Capability::HubHost);
         self.missing_channels = !features.contains(&Capability::Channels);
+        self.missing_dialog_files = !features.contains(&Capability::DialogFiles);
         self.missing_thread_family_retention = !features.contains(&Capability::ThreadFamilyRetention);
         self.missing_request_dismiss = !features.contains(&Capability::RequestDismiss);
         self.missing_thread_wake = !features.contains(&Capability::ThreadWake);
@@ -410,6 +412,7 @@ impl FeatureSet {
             || self.missing_voice_call && *capability == Capability::VoiceCall
             || self.missing_hub_host && *capability == Capability::HubHost
             || self.missing_channels && *capability == Capability::Channels
+            || self.missing_dialog_files && *capability == Capability::DialogFiles
             || self.missing_thread_family_retention && *capability == Capability::ThreadFamilyRetention
             || self.missing_request_dismiss && *capability == Capability::RequestDismiss
             || self.missing_thread_wake && *capability == Capability::ThreadWake

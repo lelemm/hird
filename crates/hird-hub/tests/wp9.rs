@@ -555,3 +555,68 @@ fn a_drafts_clipboard_image_survives_a_hub_restart_and_follows_a_retarget() {
     drop(c);
     hub.shutdown();
 }
+
+#[cfg(unix)]
+#[test]
+fn remote_dialog_file_stages_in_hub_ram_and_reaches_integrator_tcp_once() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let Some(rig) = Rig::new(&["alpha"]) else { return };
+    let hub = rig.home.start_with(rig.config());
+    let c = hub.client();
+    let target = connect(&c, "alpha");
+    let channel_path = rig.homes["alpha"].join(".hird/run/channel.sock");
+    let mut channel = std::os::unix::net::UnixStream::connect(channel_path).expect("channel socket");
+    channel.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut reader = BufReader::new(channel.try_clone().unwrap());
+    let mut receive = || {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("channel message");
+        serde_json::from_str::<Value>(&line).expect("JSON channel response")
+    };
+    writeln!(channel, "{}", json!({"jsonrpc":"2.0","id":1,"method":"channel/register","params":{"name":"Test"}})).unwrap();
+    assert!(receive()["result"]["channelId"].is_string());
+    writeln!(channel, "{}", json!({"jsonrpc":"2.0","id":2,"method":"dialog/open","params":{
+        "requestId":"choose","title":"Choose file","layout":{"type":"column","children":[
+            {"type":"fileInput","id":"file","required":true},{"type":"button","id":"send","label":"Send"}
+        ]}
+    }})).unwrap();
+    assert_eq!(receive()["result"]["accepted"],true);
+    let mut request = None;
+    wait_until("the dialog is visible in the hub inbox", || {
+        let inbox = c.call(attach::names::INBOX_LIST,json!({})).unwrap();
+        request = inbox["targets"].as_array().and_then(|targets| targets.iter().find(|t| t["target"] == target.as_str()))
+            .and_then(|t| t["requests"].as_array()).and_then(|r| r.first()).and_then(|r| r["requestId"].as_str()).map(str::to_owned);
+        request.is_some()
+    });
+    let request = request.unwrap();
+    let bytes = b"volatile remote file";
+    let blob = c.call(ext::BLOB_BEGIN,json!({"draft":format!("device/dialog/{target}/{request}/4:file/1"),"name":"file.txt","size":bytes.len()})).unwrap();
+    let blob = blob["blobId"].as_str().unwrap();
+    for chunk in BlobAppendParams::chunks(blob,bytes) {
+        c.call(ext::BLOB_APPEND,serde_json::to_value(chunk).unwrap()).unwrap();
+    }
+    c.call(ext::BLOB_END,json!({"blobId":blob})).unwrap();
+    assert!(c.call(ext::BLOB_LIST,json!({})).unwrap()["blobs"].as_array().unwrap().is_empty());
+    let handle = start(&c,json!({"target":target,"blobId":blob,"dialog":{"requestId":request,"inputId":"file"}}));
+    let done = Seen::default().done(&c,&handle);
+    assert!(done.get("error").is_none(),"{done}");
+    assert!(!rig.temps["alpha"].read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("hird-")), "dialog upload must never create the ordinary target upload directory");
+    c.routed(&target,"inbox/respond",json!({"opId":"dialog-op","requestId":request,"response":{
+        "requestKind":"dialog","action":"send","values":{"file":done["uploadId"]}
+    }})).unwrap();
+    let result = receive();
+    assert_eq!(result["method"],"dialog/result");
+    let offer = &result["params"]["values"]["file"]["stream"];
+    assert_eq!(offer["host"],"127.0.0.1");
+    let address = ("127.0.0.1",offer["port"].as_u64().unwrap() as u16);
+    let mut tcp = std::net::TcpStream::connect(address).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    writeln!(tcp,"{}",offer["token"].as_str().unwrap()).unwrap();
+    let mut received = Vec::new();
+    tcp.read_to_end(&mut received).unwrap();
+    assert_eq!(received,bytes);
+    assert!(std::net::TcpStream::connect(address).is_err());
+    drop(channel);
+    drop(c);
+    hub.shutdown();
+}

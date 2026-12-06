@@ -98,6 +98,7 @@ input choices, and button placement when it opens the dialog.
 | `table` | `columns`, `rows` (strings) |
 | `progress` | `value?` (0–1, indeterminate when absent) |
 | `textInput` | `default?`, `placeholder?`, `multiline?`, `secret?`, `maxLength?` |
+| `fileInput` | Native single-file selection (no default); see [File inputs](#file-inputs-proposed--owner-requested) |
 | `number` | `default?`, `min?`, `max?`, `step?` |
 | `checkbox`, `toggle`, `date` | `default?` (boolean or YYYY-MM-DD for dates) |
 | `select`, `radio` | `options`, `default?` (choice value), `placeholder?` |
@@ -200,3 +201,73 @@ inbox dialog with a routed `inbox/respond` (`hub/request`) and a thread dialog w
 `request/respond`, as any request. The reminder feed (`hub/notifications/requests`) lists inbox
 dialogs with `kind: "Dialog"` and `location.threadId: "~inbox"`
 (`attach::INBOX_THREAD`).
+
+## File inputs (Proposed — owner requested)
+
+An integrator can include a single-file input in its layout, for example
+`{ "type": "fileInput", "id": "document", "label": "Choose a document", "required": true }`.
+Usual input properties apply; it has no default or path property. A native picker opened by
+the user selects one file. The input shows the file's name, upload state and a remove action.
+The integrator gets neither the original device path nor bytes via the channel before the user
+answers. Required fields need a completed upload; a selected file still uploading or failed
+blocks submission until it completes or is removed. A non-submit action releases no file unless
+its own `requires` explicitly names that input.
+
+The window uses the existing attachment transport. On the hub machine it reads the chosen
+path; on a remote device the bounded blob messages stage bytes **only in hub RAM**, under a
+reserved dialog staging key, never in its durable draft files or SQLite. The hub takes a
+complete stage once for its matching request and input, and workers send it on the target connection.
+On Android the platform document picker may supply a short-lived app-cache copy of a content
+URI; the window deletes that copy after reading it, never the original document.
+The hub attaches `dialog: { requestId, inputId }` to `upload/begin`, where the request ID
+is daemon-assigned, not the integrator ID. The target must advertise `dialogFiles`; old
+renderers treat the input as unknown and cannot submit an unsupported required field.
+HIRD's ordinary file uploads are unchanged. Dialog uploads use the same credited data
+frames and digest validation, but scoped bytes live exclusively in RAM on the daemon.
+Files for another request, input or ordinary attachment cannot be substituted.
+
+Each dialog file is limited to 64 MiB. On both hub and daemon, dialog staging is capped
+at 128 MiB and 64 files together, counting unfinished transfers. Staged bytes expire after
+10 minutes; a removed input, a cancellation or withdrawal frees its bytes. Dialog decisions
+remain durable, but the bytes are deliberately volatile: a daemon or hub restart loses an
+unfinished file, and the user can choose it again.
+
+### Delivering the file
+
+For an answered file input, `dialog/result` (or `dialog/status` on the same channel) contains
+a small descriptor instead of any file bytes:
+
+```json
+{
+  "fileId": "u_dialog_…",
+  "name": "report.pdf",
+  "size": 12345,
+  "sha256": "…",
+  "available": true,
+  "stream": {
+    "host": "127.0.0.1",
+    "port": 54321,
+    "token": "…",
+    "expiresAt": "2026-12-06T12:00:00.000Z"
+  }
+}
+```
+
+The integrator runs on the daemon's machine. Connect to the ephemeral TCP port on loopback
+and write the exact token (64 lowercase hexadecimal characters) followed by a newline.
+After authenticating, the server sends the raw file bytes, then closes the connection. There
+is no framing or base64 on this socket. Verify the declared size and SHA-256 in the receiving
+application before using or saving the file. Tokens are random 256-bit credentials, only
+released on the registered channel that owns the answer, never stored in a journal or cache.
+Unauthenticated and invalid attempts get no bytes and do not consume the offer.
+
+This local delivery socket does not open another SSH or target connection: the existing
+hub-to-daemon connection carries the upload, and only the local integrator connects to the
+loopback endpoint. The first authenticated connection consumes the offer. The daemon closes
+the listener at once and frees its RAM after writing the binary stream or if that connection
+fails. No retry or acknowledgement is needed or possible. A second connection cannot
+retrieve any bytes. An unclaimed offer expires after two minutes; authentication must arrive
+within five seconds, and writing is bounded by 15 seconds of inactivity and two minutes
+total. The buffer and listener are then freed. The dialog's regular result remains durable
+with metadata only; after consumption, expiration or restart status reports
+`available: false` and omits `stream`. A new dialog is needed for another delivery.
