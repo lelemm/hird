@@ -229,27 +229,37 @@ fun ThreadScreen(
             // Follow the end while it is in view; page older and newer history at the edges.
             // Only the user's own scrolling changes whether the end is followed; new rows do not.
             val currentRows by androidx.compose.runtime.rememberUpdatedState(rows)
-            val dragged = remember(listState) { booleanArrayOf(false) }
+            var dragged by remember(listState) { mutableStateOf(false) }
             LaunchedEffect(listState) {
-                listState.interactionSource.interactions.collect { if (it is androidx.compose.foundation.interaction.DragInteraction.Start) dragged[0] = true }
+                listState.interactionSource.interactions.collect {
+                    if (it is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                        dragged = true
+                        follow = false
+                    }
+                }
             }
             LaunchedEffect(listState) {
                 snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-                    if (scrolling) return@collect
+                    if (scrolling || !dragged) return@collect
+                    dragged = false
+                    // Initial layout and programmatic scrolling do not change the user's intent.
+                    // In particular the last message may be taller than the viewport on open.
                     follow = !listState.canScrollForward
-                    // The user scrolled past the divider to the end: it has done its job for this
-                    // visit. (Following the end as rows stream in does not count.)
-                    val byUser = dragged[0]
-                    dragged[0] = false
                     val before = unread.dividerBefore
-                    if (byUser && follow && before != null && currentRows.indexOfFirst { it["id"].str == before } < listState.firstVisibleItemIndex) unread.clear()
+                    if (follow && before != null && currentRows.indexOfFirst { it["id"].str == before } < listState.firstVisibleItemIndex) unread.clear()
                 }
             }
             dev.hird.android.ui.transcript.KeepAnchor(transcript, rows, listState, follow, { follow = false }, send, hold = unread.busy, discard = unread.tookPlace) // T02
             val lastKey = rows.lastOrNull()?.hashCode()
-            LaunchedEffect(threadId, rows.size, lastKey, unread.busy, historyAway) {
-                if (follow && !historyAway && !unread.busy && rows.isNotEmpty()) {
-                    listState.scrollToItem(rows.size - 1, Int.MAX_VALUE / 2)
+            LaunchedEffect(threadId, rows.size, lastKey, unread.busy, historyAway, follow) {
+                if (!follow || historyAway || unread.busy || rows.isEmpty()) return@LaunchedEffect
+                // Follow layout changes too. The same last row can grow when its content
+                // finishes rendering, or when the composer changes the available height.
+                snapshotFlow {
+                    follow && !dragged && !listState.isScrollInProgress &&
+                        listState.layoutInfo.totalItemsCount == rows.size && listState.canScrollForward
+                }.collect { shouldScroll ->
+                    if (shouldScroll) listState.scrollToItem(rows.lastIndex, Int.MAX_VALUE / 2)
                 }
             }
             val first by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex } }

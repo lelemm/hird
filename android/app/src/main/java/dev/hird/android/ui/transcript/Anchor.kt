@@ -140,12 +140,14 @@ fun KeepAnchor(transcript: JsonElement?, rows: List<JsonObject>, listState: Lazy
     }
 
     LaunchedEffect(listState, threadId) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+        snapshotFlow {
+            Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, currentFollow to historyAway)
+        }
             .debounce(250)
-            .collect { (index, offset) ->
+            .collect { (index, offset, mode) ->
                 val row = currentRows.getOrNull(index)
                 top[0] = row?.get("id").text
-                reporter.report(threadId, currentFollow, historyAway, row, offset / density)?.let { send("transcript.anchor", it) }
+                reporter.report(threadId, mode.first, mode.second, row, offset / density)?.let { send("transcript.anchor", it) }
             }
     }
 }
