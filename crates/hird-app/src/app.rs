@@ -8326,23 +8326,31 @@ pub(crate) mod tests {
 
         let t = app.client.state.transcripts.get_mut(&key).unwrap();
         t.replace_all(Vec::new(), t.revision + 1);
-        let frame = |app: &mut HirdApp, second: i64| {
+        t.position = None;
+        let draw = |app: &mut HirdApp, second: i64| {
             app.clock = Clock::Story { base: now + second, frozen: true };
             app.ui.geom.clear();
             window_frame(&ctx, app, egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1876.0, 1006.0))),
                 ..Default::default()
             });
-            let anchors = crate::anchors::snapshot(&ctx);
+            crate::anchors::snapshot(&ctx)
+        };
+        let frame = |app: &mut HirdApp, second: i64| {
+            let anchors = draw(app, second);
             let transcript = anchors["thread.transcript"].visual;
             let strip = anchors["composer.commands.toggle"].visual;
             let g = app.ui.geom.last().expect("the transcript is drawn");
             (transcript, strip, g.clone())
         };
 
-        // Show the empty view with two live jobs, then load the history in one update.
+        // While the history is cold, the opening state occupies the transcript pane.
+        // The running command strip already lays out before the first history arrives.
         for _ in 0..4 {
-            frame(&mut app, 0);
+            let opening = draw(&mut app, 0);
+            assert!(!opening.contains_key("thread.transcript"));
+            assert!(opening.contains_key("composer.commands.toggle"));
+            assert!(app.ui.geom.is_empty());
         }
         let history = (0..60).map(|n| Item {
             id: format!("reply-{n}").into(),
@@ -8356,6 +8364,9 @@ pub(crate) mod tests {
         }).collect();
         let t = app.client.state.transcripts.get_mut(&key).unwrap();
         t.replace_all(history, t.revision + 1);
+        t.position = Some(hird_protocol::JournalPosition {
+            epoch: hird_protocol::Epoch(1), seq: hird_protocol::Seq(60),
+        });
         let loaded = frame(&mut app, 0);
         for _ in 0..4 {
             assert_eq!(frame(&mut app, 0), loaded);
