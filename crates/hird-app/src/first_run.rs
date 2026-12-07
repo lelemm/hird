@@ -251,45 +251,72 @@ pub(crate) fn update_needed(
     update: Option<&crate::updater::Caption>, actions: &mut Vec<Action>,
 ) -> Option<crate::updater::CaptionAction> {
     use crate::{updater::CaptionAction, ux, ux_side};
+    use hird_core::design::{radius, space, text};
     use hird_core::design::sheet::ButtonVariant::{Primary, Quiet};
     use hird_core::first_run::{INCOMPATIBLE_HUBS, INCOMPATIBLE_RESTART, INCOMPATIBLE_TITLE};
-    let palette = app.p;
-    let p = &palette;
+    const MAX_WIDTH: f32 = 620.0;
+
+    let p = app.p.on_panel();
     let mut action = None;
-    let r = ui.max_rect();
-    ui.painter().rect_filled(r, 0.0, p.bg);
-    ui.add_space(r.height() * 0.3);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new(INCOMPATIBLE_TITLE).font(theme::bold(size::TITLE + 4.0)));
-        ui.add_space(8.0);
-        ui.label(message);
-        ui.add_space(4.0);
-        if let Some(update) = update {
-            match update.action {
-                Some(button) => {
-                    let label = match button {
-                        CaptionAction::Download => update.tooltip.as_str(),
-                        CaptionAction::Install => INCOMPATIBLE_RESTART,
-                    };
-                    let b = ux::ButtonText { variant: Primary, label, hint: None };
-                    let update = ux::button(ui, p, &b, true).on_hover_text(&update.tooltip);
-                    ux_side::record_visible(ui, "first.incompatible.update", ux::Painted::same(update.rect));
-                    if update.clicked() {
-                        action = Some(button);
+    let viewport = ui.max_rect();
+    ui.painter().rect_filled(viewport, 0.0, app.p.bg);
+    // The update surface is a compact task, not a wide settings page. Keep the text
+    // readable and the controls together even on an ultrawide monitor.
+    egui::ScrollArea::vertical().id_salt("update-needed").auto_shrink([false, false]).show(ui, |ui| {
+        let room = ui.available_width();
+        let gutter = space::L.min(room / 4.0);
+        let width = (room - 2.0 * gutter).clamp(0.0, MAX_WIDTH);
+        let pad = space::L.min(width / 4.0) as i8;
+        ui.add_space((viewport.height() * 0.18).clamp(space::S, 120.0));
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(((room - width) / 2.0).max(0.0));
+            let card = egui::Frame::NONE
+                .fill(p.panel)
+                .stroke(egui::Stroke::new(hird_core::design::line::HAIRLINE, p.border))
+                .corner_radius(radius::CARD)
+                .inner_margin(Margin::same(pad))
+                .show(ui, |ui| ui.vertical(|ui| {
+                    ui.set_width((width - 2.0 * f32::from(pad) - 2.0).max(0.0));
+                    ui.spacing_mut().item_spacing.y = space::S;
+                    ui.label(RichText::new(INCOMPATIBLE_TITLE).font(theme::bold(size::TITLE + 4.0)).color(p.text));
+                    ui.add_space(space::XS);
+                    ui.add(egui::Label::new(RichText::new(message).font(ux::font(text::UI)).color(p.text2)).wrap());
+                    if let Some(update) = update {
+                        ui.add_space(space::M);
+                        ui.separator();
+                        ui.add(egui::Label::new(RichText::new(&update.tooltip).font(ux::font(text::UI)).color(p.text)).wrap());
+                        if update.action.is_none() {
+                            let (track, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), space::XS), egui::Sense::hover());
+                            ui.painter().rect_filled(track, radius::CONTROL, p.pressed);
+                            ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * update.progress.clamp(0.0, 1.0) as f32), radius::CONTROL, p.primary);
+                        }
                     }
-                }
-                None => { ui.label(widgets::secondary(&update.tooltip, p)); }
-            }
-        }
-        #[cfg(feature = "hub")]
-        crate::settings::pc_update_section(ui, app, actions);
-        let b = ux::ButtonText { variant: Quiet, label: INCOMPATIBLE_HUBS, hint: None };
-        let hubs = ux::button(ui, p, &b, true);
-        ux_side::record_visible(ui, "first.incompatible.hubs", ux::Painted::same(hubs.rect));
-        if hubs.clicked() {
-            actions.push(Action::SettingsPage(Page::Hubs));
-        }
-        ui.add_space(4.0);
+                    #[cfg(feature = "hub")]
+                    crate::settings::pc_update_section(ui, app, actions);
+                    ui.add_space(space::M);
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = space::S;
+                        if let Some(update) = update && let Some(button) = update.action {
+                            let label = match button {
+                                CaptionAction::Download => "Download update",
+                                CaptionAction::Install => INCOMPATIBLE_RESTART,
+                            };
+                            let b = ux::ButtonText { variant: Primary, label, hint: None };
+                            let response = ux::button(ui, &p, &b, true).on_hover_text(&update.tooltip);
+                            ux_side::record_visible(ui, "first.incompatible.update", ux::Painted::same(response.rect));
+                            if response.clicked() { action = Some(button); }
+                        }
+                        let b = ux::ButtonText { variant: Quiet, label: INCOMPATIBLE_HUBS, hint: None };
+                        let hubs = ux::button(ui, &p, &b, true);
+                        ux_side::record_visible(ui, "first.incompatible.hubs", ux::Painted::same(hubs.rect));
+                        if hubs.clicked() { actions.push(Action::SettingsPage(Page::Hubs)); }
+                    });
+                }));
+            ux_side::record_visible(ui, "first.incompatible.card", ux::Painted::same(card.response.rect));
+        });
+        ui.add_space(space::L);
     });
     action
 }
@@ -299,6 +326,36 @@ mod tests {
     use super::*;
     use crate::updater::{Caption, CaptionAction};
     use egui::{Event, PointerButton, RawInput};
+
+    #[test]
+    fn update_card_is_bounded_centered_and_keeps_actions_together() {
+        for (width, height) in [(360.0, 520.0), (1280.0, 720.0), (3440.0, 1440.0)] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::tests::demo_app(&ctx);
+            let caption = Caption { tooltip: "Update HIRD (this window) to build 1017".into(),
+                action: Some(CaptionAction::Download), progress: 0.0 };
+            crate::anchors::enable(true);
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
+                    ..Default::default()
+                }, |ui| {
+                    update_needed(ui, &mut app, "The hub on this computer is a different HIRD build. Update either this window or the hub so they match.",
+                        Some(&caption), &mut Vec::new());
+                });
+                out.textures_delta.clear();
+            }
+            let anchors = crate::anchors::snapshot(&ctx);
+            let card = anchors["first.incompatible.card"].visual;
+            assert!(card.width() <= 622.0, "{card:?}");
+            assert!((card.center().x - width / 2.0).abs() < 16.0, "{card:?}");
+            assert!(card.left() >= 0.0 && card.right() <= width);
+            for control in ["first.incompatible.update", "first.incompatible.hubs"] {
+                let hit = anchors.get(control).unwrap_or_else(|| panic!("{control} missing at {width} × {height}; card {card:?}")).hit.unwrap();
+                assert!(card.contains_rect(hit), "{control} {hit:?} outside {card:?}");
+            }
+        }
+    }
 
     #[test]
     fn shell_incompatible_window_requests_update_or_opens_hubs() {

@@ -46,6 +46,10 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
 
    This holds with one hub or many. With several hubs on different builds, the UI goes to the
    **newest** hub's build, never older than any hub. Each older hub then falls under rule 1.
+   On desktop the blocking update page keeps the message, progress, update controls and
+   saved-hub navigation in a centered, width-limited card. Long messages wrap and the card
+   remains scrollable in a short window. The layout does not change update eligibility or
+   the selected release.
 4. **Everything is on the same build, and GitHub has a newer release.** The UI offers
    **Update HIRD** to that release. After it restarts it is newer than its hubs, so rule 1
    offers each hub's update, one click each, with a confirmation if agents are running.
