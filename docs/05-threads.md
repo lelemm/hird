@@ -1293,3 +1293,10 @@ hub's cache or the target journal. [Startup snapshot](02-architecture.md#startup
 Unsent composer text, its attachments, and the receipts of operations still in flight are
 **user data, not cache**. They live in a separate store with its own schema migrations. "Clear
 cache" does not touch them, and a cache schema change does not drop them.
+
+### Settled threads
+
+A settled thread is retained in the discovery index and carries a hub-owned persistent
+view flag. Settlement neither archives nor changes the native conversation. It may be
+reversed with Unsettle and does not change the thread’s activity or ownership. See
+[sidebar](07-ui.md#sidebar) for placement and [auto settle](07-ui.md#auto-settle-on-pr-merge).

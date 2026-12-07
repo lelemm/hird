@@ -298,3 +298,9 @@ and turn Stop shows *Stopping…* before the controller processes either command
 controller echoes the local stop token so stale frames cannot re-enable the buttons.
 The voice call changes to its ended phase locally and queues its end command without
 waiting for the hub.
+
+### Settled threads
+
+Android shares the hub’s Settle / Unsettle flag, per-header counted Settled disclosure
+(without chevrons), and Archive all / Delete all confirmation flows. The hub setting
+**Auto settle on PR merge** is shared with desktop. See [sidebar](07-ui.md#sidebar).

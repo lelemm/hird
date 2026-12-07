@@ -504,14 +504,20 @@ fn display_of(v: &RowView) -> ThreadDisplay {
 /// title (bold only while unread) · the fork glyph · the unread dot in its own slot · the
 /// mesh arrow and the state word · the trailing text (`⋯` in its place on hover or focus).
 pub(crate) fn view_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, v: &RowView, depth: u32) -> RowPainted {
+    view_row_with_action(ui, p, rect, st, v, depth, 0.0)
+}
+
+/// Leave room for an extra title-line action without moving the meta line or the row's fill.
+pub(crate) fn view_row_with_action(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, v: &RowView, depth: u32, reserve: f32) -> RowPainted {
     let painter = ui.painter();
     let st = Interaction { unread: v.unread || st.unread, ..st };
     ux::row_back(painter, p, rect, st);
     let a = ux::anatomy(rect, true, depth);
     thread_mark(painter, p, a.lead.center(), &display_of(v), st.disabled);
     let lh = text::ROW_TITLE.line;
-    let (slot, more) = trailing(ui, p, rect, a.right, a.line_top, lh, &v.trailing, v.menu, st);
-    let mut end = if slot.width() > 0.0 { slot.left() - row::GAP } else { a.right };
+    let right = a.right - reserve;
+    let (slot, more) = trailing(ui, p, rect, right, a.line_top, lh, &v.trailing, v.menu, st);
+    let mut end = if slot.width() > 0.0 { slot.left() - row::GAP } else { right };
     if let Some(s) = &v.state {
         let c = match s.tone {
             Some(m) if !st.disabled => p.mark(m),

@@ -6,6 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -203,7 +206,8 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                         ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) },
                             onHold = if (startup.readOnly) null else { { rowMenu = row } },
                             prAction = { action, number -> send("pr.action", mapOf("id" to row["id"].str, "action" to action, "number" to number)) },
-                            prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row })
+                            prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
+                            settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str))) })
                     }
                 }
                 ActionItem.of(sidebar["searchMore"])?.let { more ->
@@ -253,7 +257,20 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                     val rows = section["rows"].objects
                     val sessions = section["sessions"]
                     val captionAt = sessions["captionAt"].int
+                    val settled = section["settled"].obj()
+                    val settledAt = settled?.get("captionAt").int ?: rows.size
+                    // A nested, counted disclosure, not another sticky group.
+                    if (settled != null && settledAt == 0) item("settled:$sid") {
+                        SettledHeader(settled, !startup.readOnly,
+                            onToggle = { ActionItem.of(settled["toggle"])?.let { sectionAction(sid, it) } },
+                            onHold = { headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to settled)) })
+                    }
                     items(rows.size, key = { "row:" + rows[it]["id"].str }) { index ->
+                        if (settled != null && index == settledAt && index > 0) {
+                            SettledHeader(settled, !startup.readOnly,
+                                onToggle = { ActionItem.of(settled["toggle"])?.let { sectionAction(sid, it) } },
+                                onHold = { headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to settled)) })
+                        }
                         val row = rows[index]
                         val rid = row["id"].str
                         if (index == captionAt) sessions["caption"].text?.let {
@@ -266,8 +283,14 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                                 onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
                                 onHold = if (startup.readOnly) null else { { rowMenu = row } },
                                 prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
-                                prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row })
+                                prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
+                            settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(row["id"].str))) })
                         }
+                    }
+                    if (settled != null && settledAt == rows.size && rows.isNotEmpty()) item("settled:$sid") {
+                        SettledHeader(settled, !startup.readOnly,
+                            onToggle = { ActionItem.of(settled["toggle"])?.let { sectionAction(sid, it) } },
+                            onHold = { headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to settled)) })
                     }
                     items(section["older"].objects, key = { "older:$sid:" + it["id"].str }) { older ->
                         androidx.compose.runtime.key(startup) {
@@ -359,6 +382,25 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     }
     prOthers?.let { row -> ThreadPrSheet(row, showOthers = true, send) { prOthers = null } }
     prMenu?.let { row -> ThreadPrSheet(row, showOthers = false, send) { prMenu = null } }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SettledHeader(header: JsonObject, enabled: Boolean, onToggle: () -> Unit, onHold: () -> Unit) {
+    val metrics = LocalMetrics.current
+    val type = LocalType.current
+    val c = LocalHird.current
+    Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch).padding(start = metrics.panelInset),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f).heightIn(min = metrics.touch).combinedClickable(enabled = enabled, role = Role.Button,
+            onClick = { if (header["toggle"]["enabled"].flag()) onToggle() }, onLongClickLabel = "Settled actions", onLongClick = onHold).semantics { stateDescription = if (header["open"].flag()) "Expanded" else "Collapsed" }, contentAlignment = Alignment.CenterStart) {
+            T(header["label"].str, type.small, c.muted)
+        }
+        Box(Modifier.widthIn(min = metrics.touch).heightIn(min = metrics.touch).clickable(enabled = enabled,
+            onClickLabel = "Settled actions", role = Role.Button, onClick = onHold), contentAlignment = Alignment.Center) {
+            T("⋯", type.ui, c.muted)
+        }
+    }
 }
 
 private fun groupMenuTitle(header: JsonObject?): String =
@@ -503,7 +545,7 @@ internal fun ListStateMark(tone: String?, fast: Boolean = false, ultrafast: Bool
 }
 
 @Composable
-private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHandler? = null, onOpen: () -> Unit, onHold: (() -> Unit)?, prAction: (String, Int?) -> Unit, prOthers: () -> Unit, prMenu: () -> Unit) {
+private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHandler? = null, onOpen: () -> Unit, onHold: (() -> Unit)?, prAction: (String, Int?) -> Unit, prOthers: () -> Unit, prMenu: () -> Unit, settleAction: ((ActionItem) -> Unit)? = null) {
     val c = LocalHird.current
     val type = LocalType.current
     val open = row["selected"].flag()
@@ -513,7 +555,10 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     val line2 = row["line2"].obj()
     val metrics = LocalMetrics.current
     val shape = RoundedCornerShape(metrics.controlRadius)
-    var m = Modifier.fillMaxWidth().padding(horizontal = metrics.xs).clip(shape)
+    val hover = remember { MutableInteractionSource() }
+    val hovered by hover.collectIsHoveredAsState()
+    val settle = ActionItem.list(row["actions"]).firstOrNull { it.enabled && it.id in setOf("settle", "unsettle") }
+    var m = Modifier.fillMaxWidth().hoverable(hover).padding(start = if (row["settled"].flag()) metrics.s + metrics.xs else metrics.xs, end = metrics.xs).clip(shape)
     if (selected) m = m.background(c.selection) else if (open) m = m.background(c.selected)
     val hasMark = selected || tone in setOf("running", "needs", "needsYou", "waiting", "background", "paused", "done", "failed", "offline", "off")
 
@@ -523,7 +568,7 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     Row(
         m.tapAndHold(onOpen, onHold)
             .semantics {
-                val status = listOfNotNull(row["status"].text, detail, "Unseen activity".takeIf { unseen }, "Selected".takeIf { selected }).distinct()
+                val status = listOfNotNull(row["status"].text, detail, "Settled".takeIf { row["settled"].flag() }, "Unseen activity".takeIf { unseen }, "Selected".takeIf { selected }).distinct()
                 if (status.isNotEmpty()) stateDescription = status.joinToString(" · ")
             }
             .height(IntrinsicSize.Min).heightIn(min = rowHeight.coerceAtLeast(metrics.touch)).padding(end = metrics.s),
@@ -581,6 +626,9 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                     }
                 }
             }
+        }
+        if (!selected && hovered && settle != null && settleAction != null) {
+            ListIconAction(if (settle.id == "settle") "check" else "return", settle.label) { settleAction(settle) }
         }
         // Selected rows carry a drag handle at the right edge (A03): drag onto a group to move.
         if (selected && drag != null && row["draggable"].flag(true)) {

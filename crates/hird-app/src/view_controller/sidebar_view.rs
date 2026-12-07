@@ -14,6 +14,8 @@ const MENU_ACTIONS: &[(MenuAction, &str)] = &[
     (MenuAction::TakeOver, "takeOver"),
     (MenuAction::Move, "move"),
     (MenuAction::Pin, "pin"),
+    (MenuAction::Settle, "settle"),
+    (MenuAction::Unsettle, "unsettle"),
     (MenuAction::Unpin, "unpin"),
     (MenuAction::Mute, "mute"),
     (MenuAction::Unmute, "unmute"),
@@ -101,6 +103,41 @@ fn search_rows(app: &HirdApp, map: &AttentionMap, find: &hird_core::state::FindS
             "badge": pull_requests::badge(state, key),
         }))
     }).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn settled_disclosure_is_folded_searchable_and_has_scoped_actions() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let key = hird_core::demo::threads::fix();
+    app.client.state.view.entry(key.clone()).or_default().settled = true;
+    let group_id = sidebar::section_of(&app.client.state, app.ui.grouping, &key).unwrap();
+    let snapshot = |app: &HirdApp| {
+        view(app, &AttentionMap::compute(&app.client.state), 0)["sections"].as_array().unwrap().iter()
+            .find(|s| s["id"] == group_id).unwrap().clone()
+    };
+    let folded = snapshot(&app);
+    assert_eq!(folded["settled"]["open"], false);
+    assert!(folded["rows"].as_array().unwrap().iter().all(|r| r["id"].as_str() != Some(key.address().as_str())));
+    let archive = folded["settled"]["actions"].as_array().unwrap().iter()
+        .find(|a| a["id"].as_str().unwrap().starts_with("section.settledArchive@")).unwrap();
+    assert!(matches!(section_action(&mut app, "section.settledArchive", &json!({"sectionId":group_id,"action":archive["id"]})),
+        Some(Action::OpenBulkArchive(keys)) if keys == vec![key.clone()]));
+    command(&mut app, &ctx, "sidebar.action", &json!({"action":"section.settledToggle","sectionId":group_id})).unwrap();
+    let expanded = snapshot(&app);
+    assert_eq!(expanded["settled"]["open"], true);
+    let row = expanded["rows"].as_array().unwrap().iter().find(|r| r["id"].as_str() == Some(key.address().as_str())).unwrap();
+    assert!(row["actions"].as_array().unwrap().iter().any(|a| a["id"] == "unsettle"));
+    command(&mut app, &ctx, "sidebar.action", &json!({"action":"section.settledToggle","sectionId":group_id})).unwrap();
+    let title = app.client.state.summary(&key).unwrap().title.clone();
+    command(&mut app, &ctx, "sidebar.search", &json!({"text": title})).unwrap();
+    let searched = snapshot(&app);
+    assert_eq!(searched["settled"]["open"], true);
+    assert!(searched["rows"].as_array().unwrap().iter().any(|r| r["id"].as_str() == Some(key.address().as_str())));
+    assert!(!app.ui.settled_open.contains(&group_id));
+    command(&mut app, &ctx, "sidebar.action", &json!({"action":"unsettle","ids":[key.address()]})).unwrap();
+    assert!(!app.client.state.is_settled(&key));
 }
 
 #[cfg(test)]
@@ -444,6 +481,9 @@ fn section_revision(state: &hird_core::state::AppState, section: &Section) -> St
     let mut keys = section.action_keys();
     keys.sort_unstable();
     keys.hash(&mut hash);
+    let mut settled = section.settled_rows.iter().map(|r| &r.key).collect::<Vec<_>>();
+    settled.sort_unstable();
+    settled.hash(&mut hash);
     section.header.as_ref().and_then(|h| state.header_discovery(h))
         .map(|(_, enabled, project)| (enabled, project)).hash(&mut hash);
     format!("{:016x}", hash.finish())
@@ -451,7 +491,7 @@ fn section_revision(state: &hird_core::state::AppState, section: &Section) -> St
 
 fn section_action_needs_revision(id: &str) -> bool {
     matches!(id, "section.dismissAll" | "section.archiveAll" | "section.deleteAll" | "section.keepAll"
-        | "section.muteAll" | "section.discovery.enable" | "section.discovery.disable")
+        | "section.settledArchive" | "section.settledDelete" | "section.muteAll" | "section.discovery.enable" | "section.discovery.disable")
 }
 
 pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> Value {
@@ -463,7 +503,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
     let sections = sections(app, map);
     let order: Vec<_> = sections
         .iter()
-        .flat_map(|s| s.visible_rows().iter().map(|r| r.key.clone()))
+        .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app,s,&app.ui.search))).map(|r| r.key.clone()))
         .collect();
     let picked = app.ui.list_sel.in_order(&order);
     let stale = app.startup_stale();
@@ -565,7 +605,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "inlineHeader": desktop && !rail, "targetLabel": metrics.target, "sessionToggle": session_toggle,
             })
         });
-        let rows: Vec<_> = s.visible_rows().iter().map(|r| {
+        let rows: Vec<_> = s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app,s,if rail { "" } else { &app.ui.search }))).map(|r| {
             let right = match &r.right {
                 RowRight::Age(s) | RowRight::Until(s) => s.clone(),
                 RowRight::WorkerFlags(flags) => (*flags).to_owned(),
@@ -596,7 +636,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "title": r.title, "right": right, "status": display.mark.word(),
                 "tone": tone(display.mark), "detail": detail(state, &r.key, &display),
                 "selected": r.selected, "unseen": display.unseen, "readOnly": display.read_only,
-                "muted": r.muted, "fast": display.fast, "ultrafast": display.ultrafast,
+                "muted": r.muted, "settled": state.is_settled(&r.key), "fast": display.fast, "ultrafast": display.ultrafast,
                 "draggable": !stale && moving::can_drag(grouping) && moving::blocked(state, &r.key).is_none(),
                 "actions": (!stale).then(|| menu(app, &r.key)), "line2": line2, "badge": badge,
                 "providerName": provider.map(|p| &p.display_name),
@@ -633,8 +673,17 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         let empty_group = !desktop && s.kind == SectionKind::Group && s.count == 0 && !s.collapsed
             && s.discovery.is_none() && older.is_empty()
             && s.header.as_ref().is_some_and(|h| !h.temporary && h.connection.is_none() && !h.retry && !h.older_daemon);
+        let settled = (!s.collapsed && !s.settled_rows.is_empty()).then(|| {
+            let revision = section_revision(state, s);
+            let bulk_id = |id: &str| format!("{id}@{revision}");
+            json!({"label": format!("Settled · {}", s.settled_rows.len()),
+                "captionAt": s.visible_rows().len(), "open": crate::sidebar::settled_open(app,s, if rail { "" } else { &app.ui.search }),
+                "toggle": action("section.settledToggle", "Settled", !stale && app.ui.search.trim().is_empty()),
+                "actions": [action(&bulk_id("section.settledArchive"), &format!("Archive all ({})…", s.settled_rows.len()), !stale),
+                    json!({"id": bulk_id("section.settledDelete"), "label": format!("Delete all ({})…", s.settled_rows.len()), "enabled": !stale, "danger": true})]})
+        });
         json!({ "id": s.id, "header": header, "rows": rows, "collapsed": s.collapsed, "drop": drop,
-            "sessions": sessions, "older": older, "emptyGroup": empty_group })
+            "sessions": sessions, "settled": settled, "older": older, "emptyGroup": empty_group })
     };
     let groups: Vec<_> = sections.iter().map(|s| group(s, false)).collect();
     let rail_groups = crate::sidebar::sections_for_query(app, map, now, "").iter()
@@ -691,17 +740,19 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
 
 fn selection(app: &HirdApp, p: &Value) -> Vec<ThreadKey> {
     let state = &app.client.state;
-    let visible = sections(app, &AttentionMap::compute(state));
     let ids: std::collections::BTreeSet<_> = p["ids"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    visible
+    if let Some(find) = hub_find(app) {
+        return find.results.iter().filter(|key| ids.contains(key.address().as_str())).cloned().collect();
+    }
+    sections(app, &AttentionMap::compute(state))
         .into_iter()
         .filter(|section| !section.collapsed)
-        .flat_map(|section| section.rows)
+        .flat_map(|section| { let open = crate::sidebar::settled_visible(app, &section, &app.ui.search); section.rows.into_iter().chain(section.settled_rows.into_iter().filter(move |_| open)) })
         .filter_map(|row| ids.contains(row.key.address().as_str()).then_some(row.key))
         .collect()
 }
@@ -813,7 +864,7 @@ pub(super) fn command(
         }
         s if s.starts_with("section.olderOpen:") || s.starts_with("section.olderPin:") =>
             section_action(app, s, p),
-        "section.toggle"
+        "section.settledToggle" | "section.settledArchive" | "section.settledDelete" | "section.toggle"
         | "section.sessions"
         | "section.olderFetch"
         | "section.drop"
@@ -868,6 +919,13 @@ fn section_action(app: &mut HirdApp, id: &str, p: &Value) -> Option<Action> {
         return None;
     }
     match id {
+        "section.settledToggle" if !section.settled_rows.is_empty() && query.trim().is_empty() => {
+            crate::sidebar::toggle_settled(app, &section);
+        }
+        "section.settledArchive" | "section.settledDelete" if !section.settled_rows.is_empty() => {
+            let keys = section.settled_rows.into_iter().map(|r| r.key).collect();
+            return Some(if id == "section.settledArchive" { Action::OpenBulkArchive(keys) } else { Action::OpenBulkDelete(keys) });
+        }
         "section.sessions" | "section.discovered" if section.discovery.as_ref().is_some_and(|d| d.count > 0) => {
             crate::sidebar::toggle_discovered_sessions(app, &section);
         }

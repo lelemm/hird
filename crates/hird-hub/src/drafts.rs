@@ -78,6 +78,8 @@ const MIGRATIONS: &[&str] = &[
     // 6: skills owned by this user, retained across cache clears.
     "CREATE TABLE catalog_skills (id TEXT PRIMARY KEY, info TEXT NOT NULL, files TEXT NOT NULL);",
     "ALTER TABLE thread_view ADD COLUMN kept_as_thread INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE thread_view ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE pr_merge_baseline (target_id TEXT NOT NULL, thread_id TEXT NOT NULL, branch_key TEXT NOT NULL, epoch TEXT NOT NULL, observations TEXT NOT NULL, PRIMARY KEY(target_id, thread_id, branch_key));",
 ];
 
 const DEVICE_BLOB_MAX_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
@@ -334,7 +336,7 @@ impl DraftStore {
 
     /// Every thread's view preferences.
     pub fn views(&self) -> Result<Vec<ThreadView>, DraftsError> {
-        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread FROM thread_view ORDER BY target_id, thread_id")?;
+        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled FROM thread_view ORDER BY target_id, thread_id")?;
         let rows = stmt.query_map([], view_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -343,7 +345,7 @@ impl DraftStore {
         let found = self
             .conn
             .query_row(
-                "SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread FROM thread_view WHERE target_id = ?1 AND thread_id = ?2",
+                "SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled FROM thread_view WHERE target_id = ?1 AND thread_id = ?2",
                 params![target.as_str(), thread.as_str()],
                 view_row,
             )
@@ -356,8 +358,8 @@ impl DraftStore {
             self.conn.execute("DELETE FROM thread_view WHERE target_id = ?1 AND thread_id = ?2", params![v.target.as_str(), v.thread_id.as_str()])?;
         } else {
             self.conn.execute(
-                "INSERT OR REPLACE INTO thread_view (target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![v.target.as_str(), v.thread_id.as_str(), i64::from(v.pinned), i64::from(v.muted), v.muted_until, i64::from(v.dismissed), i64::from(v.unseen), i64::from(v.kept_as_thread), now_ms()],
+                "INSERT OR REPLACE INTO thread_view (target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![v.target.as_str(), v.thread_id.as_str(), i64::from(v.pinned), i64::from(v.muted), v.muted_until, i64::from(v.dismissed), i64::from(v.unseen), i64::from(v.kept_as_thread), i64::from(v.settled), now_ms()],
             )?;
         }
         Ok(())
@@ -378,6 +380,9 @@ impl DraftStore {
             if let Some(x) = p.unseen {
                 v.unseen = x;
             }
+            if let Some(x) = p.settled {
+                v.settled = x;
+            }
             if let Some(x) = p.kept_as_thread {
                 v.kept_as_thread = x;
             }
@@ -397,14 +402,55 @@ impl DraftStore {
         Ok(out)
     }
 
+    /// Record successful observations and settle in the same transaction, so a restart
+    /// cannot replay a merge the user has already manually unsettled.
+    pub(crate) fn observe_prs(&mut self, target: &TargetId, thread: &ThreadId, epoch: &str,
+        result: &hird_protocol::ForgePrsResult) -> Result<Option<ThreadView>, DraftsError> {
+        use hird_protocol::{ForgeCapability, PrState};
+        let (Some(repo), Some(branch)) = (&result.access.repo, &result.branch) else { return Ok(None) };
+        if result.error.is_some() || result.at.is_none() || !result.access.capabilities.contains(&ForgeCapability::PrList)
+            || result.default_branch.as_ref() == Some(branch) { return Ok(None); }
+        let key = serde_json::json!([repo.host, repo.slug, branch]).to_string();
+        let tx = self.conn.unchecked_transaction()?;
+        let old: Option<String> = self.conn.query_row(
+            "SELECT observations FROM pr_merge_baseline WHERE target_id=?1 AND thread_id=?2 AND branch_key=?3 AND epoch=?4",
+            params![target.as_str(), thread.as_str(), key, epoch], |row| row.get(0)).optional()?;
+        // Keep observations even when the forge's bounded list omits an older PR.
+        let mut seen: std::collections::BTreeMap<u64, PrState> = old
+            .as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        let mut merged = false;
+        for pr in &result.prs {
+            if matches!(pr.state, PrState::Unknown(_)) { continue; }
+            let previous = seen.get(&pr.number);
+            if previous == Some(&PrState::Merged) { continue; }
+            merged |= pr.state == PrState::Merged && previous.is_some();
+            seen.insert(pr.number, pr.state.clone());
+        }
+        self.conn.execute("INSERT OR REPLACE INTO pr_merge_baseline(target_id,thread_id,branch_key,epoch,observations) VALUES (?1,?2,?3,?4,?5)",
+            params![target.as_str(),thread.as_str(),key,epoch,serde_json::to_string(&seen).expect("PR states serialize")])?;
+        let mut changed = None;
+        if merged {
+            let mut view = self.view(target, thread)?;
+            if !view.settled {
+                view.settled = true;
+                self.write_view(&view)?;
+                changed = Some(view);
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
     /// A thread is gone from its target: its pin, mute, and unseen mark go. A dismissal stays
     /// — a thread trimmed by the target's discovery caps may come back and must stay hidden.
     pub fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) -> Result<Option<ThreadView>, DraftsError> {
+        self.conn.execute("DELETE FROM pr_merge_baseline WHERE target_id=?1 AND thread_id=?2", params![target.as_str(), thread.as_str()])?;
         let mut v = self.view(target, thread)?;
-        if v.is_empty() || !(v.pinned || v.muted || v.unseen) {
+        if v.is_empty() || !(v.pinned || v.muted || v.unseen || v.settled) {
             return Ok(None);
         }
         v.pinned = false;
+        v.settled = false;
         v.muted = false;
         v.unseen = false;
         v.muted_until = None;
@@ -415,6 +461,7 @@ impl DraftStore {
     /// A target was removed: every entry of it goes.
     pub fn view_remove_target(&mut self, target: &TargetId) -> Result<(), DraftsError> {
         self.conn.execute("DELETE FROM pending_modes WHERE target = ?1", [target.as_str()])?;
+        self.conn.execute("DELETE FROM pr_merge_baseline WHERE target_id = ?1", [target.as_str()])?;
         self.conn.execute("DELETE FROM thread_view WHERE target_id = ?1", params![target.as_str()])?;
         Ok(())
     }
@@ -685,12 +732,77 @@ fn view_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadView> {
         dismissed: r.get::<_, i64>(5)? != 0,
         unseen: r.get::<_, i64>(6)? != 0,
         kept_as_thread: r.get::<_, i64>(7)? != 0,
+        settled: r.get::<_, i64>(8)? != 0,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settled_preferences_survive_restart_and_preserve_pin_and_mute() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drafts.db");
+        let mut db = DraftStore::open(&path).unwrap();
+        let mut patch = ViewSetParams { target: TargetId::new("remote"), thread_id: ThreadId::new("thread"),
+            settled: Some(true), pinned: Some(true), muted: Some(true), ..Default::default() };
+        let view = db.set_views(&[patch.clone()]).unwrap().pop().unwrap();
+        assert!(view.settled && view.pinned && view.muted && view.keeps());
+        drop(db);
+        let mut db = DraftStore::open(&path).unwrap();
+        assert_eq!(db.views().unwrap(), vec![view]);
+        patch.settled = Some(false);
+        patch.pinned = None;
+        patch.muted = None;
+        let view = db.set_views(&[patch.clone()]).unwrap().pop().unwrap();
+        assert!(!view.settled && view.pinned && view.muted);
+        patch.settled = Some(true);
+        patch.pinned = Some(false);
+        patch.muted = Some(false);
+        let view = db.set_views(&[patch.clone()]).unwrap().pop().unwrap();
+        assert!(view.keeps() && !view.is_empty());
+        patch.settled = Some(false);
+        db.set_views(&[patch]).unwrap();
+        assert!(db.views().unwrap().is_empty());
+    }
+
+    #[test]
+    fn merge_baseline_is_durable_and_does_not_repeat_after_unsettle() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drafts.db");
+        let target = TargetId::new("t");
+        let thread = ThreadId::new("one");
+        let mut result: hird_protocol::ForgePrsResult = serde_json::from_value(serde_json::json!({
+            "root": "/repo", "branch": "feature", "defaultBranch": "main", "at": "2026-12-07T12:00:00Z",
+            "access": {"repo": {"kind": "github", "host": "github.com", "slug": "a/b", "webUrl": "https://github.com/a/b"}, "capabilities": ["prList"]},
+            "prs": [{"number": 1, "title": "old", "state": "merged", "url":"https://github.com/a/b/pull/1", "head":"feature", "base":"main"},
+                    {"number": 2, "title": "new", "state": "open", "url":"https://github.com/a/b/pull/2", "head":"feature", "base":"main"}]
+        })).unwrap();
+        let mut db = DraftStore::open(&path).unwrap();
+        assert!(db.observe_prs(&target, &thread, "epoch", &result).unwrap().is_none());
+        drop(db);
+        let mut db = DraftStore::open(&path).unwrap();
+        result.prs[1].state = hird_protocol::PrState::Merged;
+        result.error = Some("offline".into());
+        assert!(db.observe_prs(&target, &thread, "epoch", &result).unwrap().is_none());
+        result.error = None;
+        assert!(db.observe_prs(&target, &thread, "epoch", &result).unwrap().unwrap().settled);
+        let patch = ViewSetParams { target: target.clone(), thread_id: thread.clone(), settled: Some(false), ..Default::default() };
+        db.set_views(&[patch]).unwrap();
+        drop(db);
+        let mut db = DraftStore::open(&path).unwrap();
+        assert!(db.observe_prs(&target, &thread, "epoch", &result).unwrap().is_none());
+        assert!(db.observe_prs(&target, &thread, "new-epoch", &result).unwrap().is_none());
+        assert!(!db.view(&target, &thread).unwrap().settled);
+        let mut another = result.prs[1].clone();
+        another.number = 3;
+        another.state = hird_protocol::PrState::Open;
+        result.prs.push(another);
+        assert!(db.observe_prs(&target, &thread, "new-epoch", &result).unwrap().is_none());
+        result.prs[2].state = hird_protocol::PrState::Merged;
+        assert!(db.observe_prs(&target, &thread, "new-epoch", &result).unwrap().unwrap().settled);
+    }
 
     #[test]
     fn dialog_stages_are_volatile_scoped_and_release_budget_with_last_owner() {

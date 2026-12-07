@@ -209,7 +209,7 @@ pub fn older_lines(state: &AppState, section: &Section, query: &str) -> Option<(
     let unsupported = older_unsupported(state, &scope);
     let paused = header.project.as_deref().and_then(|id| state.project(id))
         .is_some_and(|project| project.discovery == Some(false));
-    let discovered_folder = header.temporary && section.visible_rows().iter().any(|row| {
+    let discovered_folder = header.temporary && section.visible_rows().iter().chain(&section.settled_rows).any(|row| {
         state.summary(&row.key).is_some_and(|summary| summary.origin_kind != OriginKind::Hird)
     });
     let discovered_sessions = section.count > 0
@@ -373,6 +373,7 @@ fn heading(id: &str, title: &str, kind: SectionKind, count: usize, open: bool) -
         }),
         collapsed: !open,
         rows: Vec::new(),
+        settled_rows: Vec::new(),
         count,
         discovery: None,
     }
@@ -413,7 +414,7 @@ fn split_group(
             hidden.push(row);
         }
     }
-    section.count = ordinary.len();
+    section.count = ordinary.len() + section.settled_rows.len();
     apply_fold(&mut section, folded);
     let reveal = prefs.revealed_sections.contains(&session_key(&section));
     section.rows = ordinary
@@ -474,7 +475,7 @@ pub fn project(
             .filter_map(|section| {
                 section
                     .rows
-                    .iter()
+                    .iter().chain(&section.settled_rows)
                     .any(|row| visibility.external(row))
                     .then_some(section.header.as_ref()?.folder.as_ref()?)
                     .cloned()
@@ -491,6 +492,7 @@ pub fn project(
                     let base: &mut Section = &mut merged[at];
                     base.count += section.count;
                     base.rows.extend(section.rows);
+                    base.settled_rows.extend(section.settled_rows);
                     continue;
                 }
                 by_folder.insert((target.clone(), folder.clone()), merged.len());
@@ -503,6 +505,7 @@ pub fn project(
             merged.push(section);
         }
         for at in by_folder.into_values() {
+            merged[at].settled_rows.sort_by(|a, b| crate::sidebar::row_order(state, attention, ordering, &a.key, &b.key));
             merged[at].rows.sort_by(|a, b| {
                 crate::sidebar::row_order(state, attention, ordering, &a.key, &b.key)
             });
@@ -549,6 +552,7 @@ pub fn project(
             .as_ref()
             .is_some_and(|header| header.temporary);
         if is_temporary
+            && section.settled_rows.is_empty()
             && section
                 .rows
                 .iter()
@@ -564,7 +568,7 @@ pub fn project(
         } else if !section.collapsed && section.discovery.as_ref().is_some_and(|d| d.revealed) {
             section.rows.extend(hidden);
         }
-        if section.header.is_some() || !section.rows.is_empty() {
+        if section.header.is_some() || !section.rows.is_empty() || !section.settled_rows.is_empty() {
             normal.push(section);
         }
     }

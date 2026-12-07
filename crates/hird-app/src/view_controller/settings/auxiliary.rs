@@ -58,6 +58,10 @@ pub(super) fn advanced(app: &HirdApp) -> Value {
     let send = selector_row("sendKey", shared::SEND_KEY, Some(source.send_key_caption),
         "sendKey", "advanced.sendKey", source.send_key);
     let mut hub = vec![toggle_row("hubAlways", "advanced.always", &source.always)];
+    hub.push(toggle_row("autoSettle", "advanced.autoSettle", &shared::Toggle {
+        name: "Auto settle on PR merge", caption: "Automatically settle threads on new pull request merges. Does not change existing merged threads.",
+        on: app.client.state.hub.auto_settle_on_pr_merge, disabled: None,
+    }));
     if let Some(error) = source.last_error {
         hub.push(json!({ "id": "error", "status": error, "tone": "error" }));
     }

@@ -187,6 +187,7 @@ struct Inner {
     catalog_fixture: Option<Vec<hird_protocol::CatalogSkill>>,
     hello_fixture: Option<attach::HelloResult>,
     always: bool,
+    auto_settle_on_pr_merge: bool,
     notifications: hird_protocol::attach::NotificationSettings,
     /// The request feed (`hub/notifications/subscribe`), once a client asked for it, and the
     /// requests opened from it (seen).
@@ -273,7 +274,7 @@ impl DemoHub {
             Scenario::Fleet => Fleet::standard(now),
             Scenario::Fresh => Fleet::fresh(now),
         };
-        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
+        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
     }
 
     /// Seed the editable catalogue used by Settings review scenes.
@@ -721,7 +722,7 @@ impl Inner {
                     .iter()
                     .map(|(k, v)| {
                         json!({
-                            "target": k.target, "threadId": k.thread, "pinned": v.pinned, "muted": v.muted,
+                            "target": k.target, "threadId": k.thread, "pinned": v.pinned, "settled": v.settled, "muted": v.muted,
                             "mutedUntil": v.muted_until.map(crate::time::format_rfc3339), "dismissed": v.dismissed,
                             "unseen": v.unseen,
                         })
@@ -770,7 +771,10 @@ impl Inner {
                 if let Some(a) = params.get("always").and_then(Value::as_bool) {
                     self.always = a;
                 }
-                self.ready.push_back(result(id, json!({ "settings": { "always": self.always, "explanations": self.explanations, "notifications":self.notifications, "idleExitSecs": 300 } })));
+                if let Some(a) = params.get("autoSettleOnPrMerge").and_then(Value::as_bool) {
+                    self.auto_settle_on_pr_merge = a;
+                }
+                self.ready.push_back(result(id, json!({ "settings": { "always": self.always, "autoSettleOnPrMerge": self.auto_settle_on_pr_merge, "explanations": self.explanations, "notifications":self.notifications, "idleExitSecs": 300 } })));
             }
             attach::names::CATALOG_SKILLS if self.catalog_fixture.is_some() => {
                 let skills = self.catalog_fixture.as_ref().unwrap();
@@ -886,6 +890,9 @@ impl Inner {
             let v = self.fleet.view.entry(key).or_default();
             if let Some(x) = params.get("pinned").and_then(Value::as_bool) {
                 v.pinned = x;
+            }
+            if let Some(x) = params.get("settled").and_then(Value::as_bool) {
+                v.settled = x;
             }
             if let Some(x) = params.get("muted").and_then(Value::as_bool) {
                 v.muted = x;

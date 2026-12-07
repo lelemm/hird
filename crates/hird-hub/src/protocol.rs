@@ -396,6 +396,9 @@ pub struct SettingsUpdateParams {
     /// Allow the Android client over Tailscale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale_attach: Option<bool>,
+    /// Automatically settle threads after observing a newly merged pull request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_settle_on_pr_merge: Option<bool>,
 }
 
 /// `hub/settings/get` and `hub/settings/update` result.
@@ -612,17 +615,20 @@ pub struct ThreadView {
     /// Keep an idle orphan in the ordinary thread list with its attribution intact.
     #[serde(default)]
     pub kept_as_thread: bool,
+    /// Settled by the user or merge monitor; independent of pin and mute.
+    #[serde(default)]
+    pub settled: bool,
 }
 
 impl ThreadView {
     /// Whether the entry says anything (an empty one is removed).
     pub fn is_empty(&self) -> bool {
-        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && self.muted_until.is_none()
+        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && !self.settled && self.muted_until.is_none()
     }
 
     /// Kept by the user: the target's discovery caps must not cut it (`thread/keep`).
     pub fn keeps(&self) -> bool {
-        self.pinned || self.muted || self.kept_as_thread
+        self.pinned || self.muted || self.kept_as_thread || self.settled
     }
 }
 
@@ -660,6 +666,9 @@ pub struct ViewSetParams {
     /// Change an idle orphan's visibility without altering its historical attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_as_thread: Option<bool>,
+    /// Settle or unsettle without changing the other preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
 }
 
 /// `hub/view/set` result.

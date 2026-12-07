@@ -704,6 +704,24 @@ impl Cache {
         Ok(out)
     }
 
+    /// Next eligible checkout in a stable round-robin order. Only read a single id;
+    /// do not load every cached conversation on the periodic PR polling path.
+    pub(crate) fn settle_candidate(&self, target: &TargetId, after: Option<&ThreadId>) -> Result<Option<ThreadId>, CacheError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT thread_id FROM threads WHERE target_id=?1 AND (?2 IS NULL OR thread_id>?2)
+             AND COALESCE(json_extract(summary,'$.archived'),0)=0
+             AND json_extract(summary,'$.unavailable') IS NULL
+             AND COALESCE(json_extract(summary,'$.git.removed'),0)=0
+             AND json_extract(summary,'$.git.branch') IS NOT NULL
+             ORDER BY thread_id LIMIT 1")?;
+        let next = stmt.query_row(params![target.as_str(), after.map(ThreadId::as_str)],
+            |row| row.get::<_, String>(0)).optional()?;
+        let next = if next.is_none() && after.is_some() {
+            stmt.query_row(params![target.as_str(), Option::<&str>::None], |row| row.get::<_, String>(0)).optional()?
+        } else { next };
+        Ok(next.map(ThreadId::new))
+    }
+
     /// One summary from the cached index.
     pub fn thread_summary(&self, target: &TargetId, thread: &ThreadId) -> Result<Option<ThreadSummary>, CacheError> {
         let summary = self.conn.query_row(

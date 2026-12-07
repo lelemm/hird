@@ -304,3 +304,33 @@ fn sidebar_discovery_preferences_round_trip_through_ui_state() {
         })
     );
 }
+
+#[test]
+fn settled_rows_keep_their_group_and_override_pin_and_mute() {
+    let mut s = state();
+    let pin = ThreadKey::new("lab", "api-pinned");
+    let mute = ThreadKey::new("lab", "api-muted");
+    let only = ThreadKey::new("lab", "legacy-idle");
+    for key in [&pin, &mute, &only] {
+        s.view.entry(key.clone()).or_default().settled = true;
+    }
+    let sections = draw(&s, Grouping::default(), &Prefs::default(), &BTreeSet::new());
+    let api = sections.iter().find(|sec| sec.settled_rows.iter().any(|r| r.key == pin)).unwrap();
+    assert!(api.settled_rows.iter().any(|r| r.key == mute));
+    assert!(api.action_keys().contains(&pin));
+    assert!(api.action_keys().contains(&mute));
+    let legacy = sections.iter().find(|sec| sec.settled_rows.iter().any(|r| r.key == only)).unwrap();
+    assert!(legacy.rows.is_empty());
+    assert!(legacy.header.is_some());
+    assert!(!hird_core::row_view::header(legacy, true).unwrap().folded);
+    assert!(s.is_pinned(&pin) && s.is_muted(&mute, 0));
+    assert!(!shown(&sections).contains(&"api-pinned"));
+    let map = AttentionMap::compute(&s);
+    let search = sidebar::sections(&s, &map, Grouping::default(), Ordering::default(), "api-muted", Open::default(), 0, time::Zone::UTC);
+    assert_eq!(search.iter().flat_map(|sec| &sec.settled_rows).map(|r| &r.key).collect::<Vec<_>>(), vec![&mute]);
+    s.view.get_mut(&pin).unwrap().settled = false;
+    assert!(draw(&s, Grouping::default(), &Prefs::default(), &BTreeSet::new()).iter().any(|sec| sec.kind == sidebar::SectionKind::Pinned && sec.rows.iter().any(|r| r.key == pin)));
+    s.threads.get_mut(&only).unwrap().summary.archived = true;
+    let archived = sidebar::sections(&s, &AttentionMap::compute(&s), Grouping::default(), Ordering::default(), "", Open { archived: true, ..Default::default() }, 0, time::Zone::UTC);
+    assert!(archived.iter().any(|sec| sec.kind == sidebar::SectionKind::Archived && sec.rows.iter().any(|r| r.key == only)));
+}

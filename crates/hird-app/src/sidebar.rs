@@ -29,6 +29,8 @@ enum Line<'a> {
     Head(&'a Section),
     Discovered(&'a Section),
     Row(&'a Section, usize),
+    Settled(&'a Section),
+    SettledRow(&'a Section, usize),
     Older(&'a Section, OlderScope, OlderLine),
 }
 
@@ -157,6 +159,21 @@ pub(crate) fn sections_for_query(app: &HirdApp, map: &AttentionMap, now: i64, qu
     );
     if query.trim().is_empty() { app.apply_startup_order(&mut sections); }
     sections
+}
+
+pub(crate) fn settled_open(app: &HirdApp, section: &Section, query: &str) -> bool {
+    !query.trim().is_empty() || app.ui.settled_open.contains(&section.id)
+}
+
+pub(crate) fn settled_visible(app: &HirdApp, section: &Section, query: &str) -> bool {
+    !section.collapsed && settled_open(app, section, query)
+}
+
+pub(crate) fn toggle_settled(app: &mut HirdApp, section: &Section) {
+    if !app.ui.settled_open.remove(&section.id) {
+        app.ui.settled_open.insert(section.id.clone());
+    }
+    app.ctx.request_repaint();
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
@@ -524,7 +541,7 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
             && (matches!(app.ui.menu, Some(Menu::Context(_) | Menu::Selection(_) | Menu::Header(_))) || pointer.is_some_and(|pt| app.ui.list_rect.is_some_and(|r| r.contains(pt)))));
     let secs = app.ui.steady.apply(fresh, hold);
     // The multi-selection (D138) keeps only rows still listed, in the order they are shown.
-    let order: Vec<hird_core::ThreadKey> = secs.iter().flat_map(|s| s.visible_rows().iter().map(|r| r.key.clone())).collect();
+    let order: Vec<hird_core::ThreadKey> = secs.iter().flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| settled_visible(app, s, &app.ui.search))).map(|r| r.key.clone())).collect();
     app.ui.list_sel.retain_listed(&order);
     list_keys(ui.ctx(), app, &order);
     app.ui.list_order = order;
@@ -550,6 +567,17 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
             let h = if row.line2.is_some() { ROW2 } else { ROW };
             lines.push((y, h, Line::Row(s, r)));
             y += h;
+        }
+        if !s.collapsed && !s.settled_rows.is_empty() {
+            lines.push((y, HEAD, Line::Settled(s)));
+            y += HEAD;
+            if settled_visible(app, s, &app.ui.search) {
+                for (r, row) in s.settled_rows.iter().enumerate() {
+                    let h = if row.line2.is_some() { ROW2 } else { ROW };
+                    lines.push((y, h, Line::SettledRow(s, r)));
+                    y += h;
+                }
+            }
         }
         if let Some((scope, older)) = sidebar_discovery::older_lines(&app.client.state, s, &app.ui.search)
             && older_scopes.insert(scope.clone())
@@ -613,7 +641,7 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
                 }
                 let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
                 let id = match line {
-                    Line::Head(s) | Line::Discovered(s) | Line::Row(s, _) | Line::Older(s, ..) => &s.id,
+                    Line::Head(s) | Line::Discovered(s) | Line::Row(s, _) | Line::Settled(s) | Line::SettledRow(s, _) | Line::Older(s, ..) => &s.id,
                 };
                 // Where each section is, for dropping dragged rows on it (D144).
                 match app.ui.drop_zones.last_mut() {
@@ -634,6 +662,8 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
                             ux_side::passive(Painted { visual: rect, hit: rect, text: Some(text_rect) }));
                     }
                     Line::Row(s, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
+                    Line::Settled(s) => settled_header(ui, app, s, rect, actions),
+                    Line::SettledRow(s, r) => thread_row(ui, app, s, &s.settled_rows[*r], rect, selected.as_ref(), now, actions, 1),
                     Line::Older(s, scope, line) => older_line(ui, app, s, scope, line, rect, actions),
                 }
             }
@@ -942,7 +972,7 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
             let w = ui.available_width();
             let caption = |ui: &mut egui::Ui, s: &str, c: egui::Color32| {
                 let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
-                ux_side::caption_label(ui, &app.p, r, s);
+                ux_side::caption_label(ui, &p, r, s);
                 let _ = c;
             };
             if let Some(e) = &f.error {
@@ -962,6 +992,7 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
                 if resp.clicked() {
                     actions.push(Action::Open(key.clone()));
                 }
+                row_menu(ui, app, key, &resp, app.now(), "sidebar.thread", "side", actions);
             }
             if f.results.is_empty() && !f.loading && f.error.is_none() {
                 caption(ui, "No thread matches.", p.text2);
@@ -1733,6 +1764,8 @@ pub(crate) fn run_menu_action(app: &mut HirdApp, ctx: &egui::Context, key: &hird
         MenuAction::Fork => actions.push(Action::OpenFork(k)),
         MenuAction::TakeOver => actions.push(Action::TakeOver(k)),
         MenuAction::Move => actions.push(Action::OpenMove(vec![k], None)),
+        MenuAction::Settle => actions.push(Action::SetSettled(k, true)),
+        MenuAction::Unsettle => actions.push(Action::SetSettled(k, false)),
         MenuAction::Pin => actions.push(Action::SetPinned(k, true)),
         MenuAction::Unpin => actions.push(Action::SetPinned(k, false)),
         MenuAction::Mute => actions.push(Action::OpenMute(k, false)),
@@ -1775,8 +1808,12 @@ pub(crate) fn create_project_for(app: &HirdApp, target: &hird_protocol::TargetId
 
 #[allow(clippy::too_many_arguments, reason = "a row is drawn from all of these")]
 pub(crate) fn row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, r: usize, rect: Rect, selected: Option<&hird_core::ThreadKey>, now: i64, actions: &mut Vec<Action>) {
+    thread_row(ui, app, s, &s.rows[r], rect, selected, now, actions, 0);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row: &hird_core::sidebar::ThreadRow, rect: Rect, selected: Option<&ThreadKey>, now: i64, actions: &mut Vec<Action>, depth: u32) {
     let p = app.p;
-    let row = &s.rows[r];
     let id = egui::Id::unique(("row", s.id.as_str(), row.key.to_string()));
     // A row can be dragged to another group (D144) while the grouping has a project or
     // worktree level; an archived one cannot move.
@@ -1803,7 +1840,11 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, r: usize, r
     app.ui.pr_visible.push(row.key.clone());
     let badge = hird_core::pr::badge_of(&app.client.state, &row.key);
     let view = hird_core::row_view::sidebar_row(&app.client.state, s, row);
-    let painted = ux_side::view_row(ui, &p, rect, st, &view, 0);
+    let hot = st.hovered || st.focused || ui.rect_contains_pointer(rect) || ui.memory(|m| m.has_focus(id.with("settle")));
+    st.hovered |= ui.rect_contains_pointer(rect);
+    let settle = hot.then(|| thread_menu(&app.client.state, &row.key, now).into_iter().filter_map(|entry| entry.item().map(|item| (item.action, item.enabled))).find(|(action, enabled)| *enabled && matches!(action, MenuAction::Settle | MenuAction::Unsettle))).flatten();
+    let settle_hit = settle.map(|_| Rect::from_min_size(pos2(rect.right() - row::ICON_HIT, rect.top()), vec2(row::ICON_HIT, ROW)));
+    let painted = ux_side::view_row_with_action(ui, &p, rect, st, &view, depth, settle_hit.map_or(0.0, |_| row::ICON_HIT));
     ux_side::record_visible(ui, anchor, painted.row);
     mark_tip(ui, &app.client.state, &row.key, &row.display, painted.lead);
     let key = row.key.clone();
@@ -1816,7 +1857,20 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, r: usize, r
     }
     // `⋯` in the trailing slot (hover or focus): the row's menu, as a right-click would.
     let more = ui.interact(painted.more, id.with("more"), Sense::click());
-    if more.clicked() {
+    let settled_clicked = if let Some((hit, (action, _))) = settle_hit.zip(settle) {
+        let label = if action == MenuAction::Settle { "Settle" } else { "Unsettle" };
+        let response = ui.interact(hit, id.with("settle"), Sense::click()).on_hover_text(label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let anchor = format!("sidebar.row.{}.settle", row.key);
+        let painted = ux_side::icon_action(ui.painter(), &p, hit, ux_side::state(&response, &anchor),
+            if action == MenuAction::Settle { icon::CHECK } else { icon::RETURN });
+        ux_side::record_visible(ui, anchor, painted);
+        if response.clicked() { actions.push(Action::SetSettled(key.clone(), action == MenuAction::Settle)); }
+        response.clicked()
+    } else { false };
+    if settled_clicked {
+        // Explicit action does not open or select the row.
+    } else if more.clicked() {
         ux_side::set_menu_anchor(ui.ctx(), painted.more);
         ux_side::set_menu_owner(Some("side"));
         let menu = if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&key) { Menu::Selection(key.clone()) } else { Menu::Context(key.clone()) };
@@ -1847,6 +1901,60 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, r: usize, r
     } else {
         row_menu(ui, app, &key, &resp, now, "sidebar.thread", "side", actions);
     }
+}
+
+pub(crate) fn settled_header(ui: &mut egui::Ui, app: &mut HirdApp, section: &Section, rect: Rect, actions: &mut Vec<Action>) {
+    let anchor = format!("sidebar.group.{}.settled", section.id);
+    let open = settled_open(app, section, &app.ui.search);
+    let label = format!("Settled · {}", section.settled_rows.len());
+    let compact = rect.width() < 100.0;
+    let more_hit = Rect::from_min_size(pos2(rect.right() - row::ICON_HIT, rect.top()), vec2(row::ICON_HIT, ROW));
+    let response = ui.interact(if compact { rect } else { rect.with_max_x(more_hit.left()) }, egui::Id::unique(&anchor), Sense::click()).on_hover_text(&label);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
+    #[cfg(feature = "desktop")]
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(open));
+    let st = ux_side::state(&response, &anchor);
+    ux::row_back(ui.painter(), &app.p, rect, st);
+    ux::row_front(ui.painter(), &app.p, rect, st);
+    let text_rect = if compact {
+        ux::glyph(ui.painter(), rect.center(), row::ICON, icon::CHECK, app.p.text2);
+        rect
+    } else {
+        ui.painter().text(pos2(ux::anatomy(rect, true, 0).text_x, rect.center().y),
+            egui::Align2::LEFT_CENTER, &label, ux::font(text::CAPTION), app.p.text2)
+    };
+    ux_side::record_visible(ui, &anchor, Painted { visual: rect, hit: response.rect, text: Some(text_rect) });
+    if response.clicked() && app.ui.search.trim().is_empty() { toggle_settled(app, section); }
+    let more_anchor = format!("{anchor}.more");
+    let more = if compact { response.clone() } else { ui.interact(more_hit, egui::Id::unique(&more_anchor), Sense::click()).on_hover_text("Settled actions") };
+    if !compact && (ui.rect_contains_pointer(rect) || more.has_focus()) {
+        let painted = ux_side::icon_action(ui.painter(), &app.p, more_hit, ux_side::state(&more, &more_anchor), icon::MORE);
+        ux_side::record_visible(ui, more_anchor, painted);
+    }
+    let menu = Menu::Header(anchor.clone());
+    if !compact { more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Settled actions")); }
+    if (!compact && more.clicked()) || response.secondary_clicked() || (response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))) {
+        ux_side::set_menu_anchor(ui.ctx(), more_hit);
+        app.ui.toggle_menu(menu.clone());
+    }
+    let mut opened = app.ui.menu == Some(menu.clone());
+    let entries = [Entry::Item(MenuRow::new(format!("Archive all ({})…", section.settled_rows.len())).id("settled.archive")),
+        Entry::Item(MenuRow { danger: true, ..MenuRow::new(format!("Delete all ({})…", section.settled_rows.len())).id("settled.delete") })];
+    if opened {
+        let mut picked = None;
+        ux_side::placed(ux_side::popup(egui::Popup::from_response(&response)), ux_side::menu_anchor(ui.ctx(), more_hit))
+            .kind(egui::PopupKind::Menu).open_bool(&mut opened)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+            .show_surface("sidebar", |ui| {
+                picked = ux_side::menu_body(ui, &app.p, egui::Id::unique((&anchor, "menu")), &entries, 200.0, more.id);
+            });
+        if let Some(choice) = picked {
+            let keys = section.settled_rows.iter().map(|r| r.key.clone()).collect();
+            actions.push(if choice == 0 { Action::OpenBulkArchive(keys) } else { Action::OpenBulkDelete(keys) });
+            opened = false;
+        }
+    }
+    if !opened && app.ui.menu == Some(menu) { app.ui.menu = None; }
 }
 
 /// The background mark's detail on hover (P439): how many processes, and the command when

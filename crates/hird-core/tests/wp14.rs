@@ -32,13 +32,13 @@ fn the_thread_menu_has_the_owners_order() {
     let k = threads::billing();
     assert_eq!(
         labels(&thread_menu(&c.state, &k, NOW)),
-        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Pin", "Mute…", "Archive…", " · ", "Delete… [danger]"]
+        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Pin", "Mute…", "Archive…", " · ", "Delete… [danger]"]
     );
     // The pinned orchestrator: Unpin where Pin was; it is running, so Delete waits.
     let o = threads::orchestrator();
     assert_eq!(
         labels(&thread_menu(&c.state, &o, NOW)),
-        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Unpin", "Mute…", "Archive…", " · ", "Delete… [danger] [off]"]
+        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Unpin", "Mute…", "Archive…", " · ", "Delete… [danger] [off]"]
     );
     let del = thread_menu(&c.state, &o, NOW).into_iter().filter_map(|e| e.item().cloned()).find(|i| i.action == MenuAction::Delete).unwrap();
     assert_eq!(del.reason, Some("Stop the running turn first"));
@@ -51,7 +51,7 @@ fn muted_archived_and_capability_less_threads() {
     c.set_muted(&k, true);
     assert_eq!(
         labels(&thread_menu(&c.state, &k, NOW)),
-        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Pin", "Unmute", "Change mute…", "Archive…", " · ", "Delete… [danger]"]
+        ["Copy thread ID", "Rename", " · ", "Fork", "Move…", "Settle", "Pin", "Unmute", "Change mute…", "Archive…", " · ", "Delete… [danger]"]
     );
     c.archive(&k);
     assert!(!c.state.summary(&k).unwrap().archived);
@@ -397,4 +397,34 @@ fn a_failed_turn_has_the_same_unseen_display_and_read_actions_as_done() {
     c.open(&key);
     common::settle(&mut c, &hub);
     assert!(!c.state.is_unseen(&key));
+}
+
+#[test]
+fn settling_is_a_view_patch_and_does_not_clear_existing_flags() {
+    let (mut c, hub) = boot();
+    let key = threads::orchestrator();
+    c.set_muted(&key, true);
+    c.set_settled(&key, true);
+    settle(&mut c, &hub);
+    assert!(c.state.is_settled(&key));
+    assert!(c.state.is_pinned(&key));
+    assert!(c.state.is_muted(&key, NOW));
+    assert!(labels(&thread_menu(&c.state, &key, NOW)).iter().any(|label| label == "Unsettle"));
+    c.set_settled(&key, false);
+    settle(&mut c, &hub);
+    assert!(!c.state.is_settled(&key));
+    assert!(c.state.is_pinned(&key) && c.state.is_muted(&key, NOW));
+    assert!(!c.state.hub.auto_settle_on_pr_merge);
+    c.set_auto_settle_on_pr_merge(true);
+    settle(&mut c, &hub);
+    assert!(c.state.hub.auto_settle_on_pr_merge);
+
+    // Native archive changes placement but does not reset the independent flag.
+    let idle = threads::billing();
+    c.set_settled(&idle, true);
+    settle(&mut c, &hub);
+    c.archive(&idle);
+    settle(&mut c, &hub);
+    assert!(c.state.summary(&idle).unwrap().archived && c.state.is_settled(&idle));
+    assert!(!labels(&thread_menu(&c.state, &idle, NOW)).iter().any(|label| label == "Unsettle"));
 }

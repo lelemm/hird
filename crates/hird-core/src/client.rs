@@ -1682,6 +1682,7 @@ impl Client {
             Call::HubSettings => {
                 self.state.hub.explanations = result.pointer("/settings/explanations").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
                 self.state.hub.notifications = result.pointer("/settings/notifications").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                self.state.hub.auto_settle_on_pr_merge = result.pointer("/settings/autoSettleOnPrMerge").and_then(Value::as_bool).unwrap_or(false);
                 self.state.hub.always = result.get("settings").and_then(|s| s.get("always")).and_then(Value::as_bool);
                 self.state.hub.tailscale_attach = result.pointer("/settings/tailscaleAttach").and_then(Value::as_bool);
                 if let Some(status) = result.get("tailscale") {
@@ -3314,7 +3315,7 @@ impl Client {
 
     fn deleted(&mut self, key: &ThreadKey) {
         if self.state.view.get(key).is_some_and(|v| *v != crate::state::ViewPref::default()) {
-            let all_off = crate::state::ViewPatch { pinned: Some(false), muted: Some(false), muted_until: Some(None), dismissed: Some(false), unseen: Some(false) };
+            let all_off = crate::state::ViewPatch { pinned: Some(false), settled: Some(false), muted: Some(false), muted_until: Some(None), dismissed: Some(false), unseen: Some(false) };
             self.set_view(key, all_off);
         }
         self.state.view.remove(key);
@@ -4025,6 +4026,10 @@ impl Client {
             v.pinned = p;
             params["pinned"] = json!(p);
         }
+        if let Some(settled) = patch.settled {
+            v.settled = settled;
+            params["settled"] = json!(settled);
+        }
         if let Some(m) = patch.muted {
             v.muted = m;
             params["muted"] = json!(m);
@@ -4045,6 +4050,11 @@ impl Client {
             params["unseen"] = json!(u);
         }
         params
+    }
+
+    /// Settle or unsettle without changing the underlying pin or mute.
+    pub fn set_settled(&mut self, key: &ThreadKey, settled: bool) {
+        self.set_view(key, crate::state::ViewPatch { settled: Some(settled), ..Default::default() });
     }
 
     /// Mute (with no end, or until a moment) or unmute a thread.
@@ -4892,6 +4902,12 @@ impl Client {
     pub fn set_always(&mut self, always: bool) {
         self.state.hub.always = Some(always);
         self.request(hub_names::SETTINGS_UPDATE, json!({ "always": always }), Call::HubSettings);
+    }
+
+    /// Automatically settle threads when their pull request newly merges.
+    pub fn set_auto_settle_on_pr_merge(&mut self, enabled: bool) {
+        self.state.hub.auto_settle_on_pr_merge = enabled;
+        self.request(hub_names::SETTINGS_UPDATE, json!({ "autoSettleOnPrMerge": enabled }), Call::HubSettings);
     }
 
     /// "Allow the Android client over Tailscale": the hub also accepts attaches on this host's

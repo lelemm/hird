@@ -161,6 +161,8 @@ pub(crate) enum CoreEvent {
     MeshIndexReady { source: TargetId, generation: u64, peer_id: RpcId, query: hird_protocol::MeshQuery, threads: Vec<(TargetId, hird_protocol::ThreadSummary)>, labels: Vec<(TargetId, crate::mesh::TargetLabels)>, unanswered: Vec<TargetId> },
     /// The relay changed; how much is still in flight.
     InFlight(u64),
+    /// A bounded batch of eligible PR-monitor candidates.
+    SettleCandidates { epoch: String, candidates: Vec<Key> },
     /// View preferences changed in the durable store (D92): tell the windows, answer the
     /// window that asked (`one`: `hub/view/set`, else `hub/view/setMany`), and tell the
     /// targets which threads are kept.
@@ -256,6 +258,7 @@ struct Client {
 #[derive(Debug)]
 enum Pending {
     Ping(Instant),
+    SettlePrs { thread: ThreadId, epoch: String, deadline: Instant },
     Mode { op: OpId, thread: ThreadId },
     Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming> },
     Open { thread: ThreadId, serial: u64, flow: Box<OpenThreadFlow> },
@@ -587,6 +590,8 @@ pub(crate) struct Core {
     ack_checkpoint_pending: bool,
     ack_checkpoints_withheld: u64,
     last_evict: Instant,
+    last_settle_poll: Option<Instant>,
+    settle_cursor: HashMap<TargetId, ThreadId>,
     last_notice_sweep: Instant,
     finder: Pager,
     /// `thread/lookup`s fanned out to targets, waiting for their answers.
@@ -745,6 +750,8 @@ impl Core {
             ack_checkpoint_pending: false,
             ack_checkpoints_withheld: 0,
             last_evict: Instant::now(),
+            last_settle_poll: None,
+            settle_cursor: HashMap::new(),
             last_notice_sweep: Instant::now(),
             finder: Pager::default(),
             lookups: HashMap::new(),
@@ -1008,6 +1015,7 @@ impl Core {
                 self.flush(&target);
             }
             CoreEvent::InFlight(n) => self.in_flight = n,
+            CoreEvent::SettleCandidates { epoch, candidates } => self.settle_candidates(epoch, candidates),
             CoreEvent::ViewsChanged { reply, views } => self.on_views_changed(reply, views),
             CoreEvent::ShutdownReady { client, id } => {
                 self.shutdown_pending = false;
@@ -1530,6 +1538,14 @@ impl Core {
                 let previous = self.settings.hub.clone();
                 if let Some(settings) = &p.explanations { self.settings.hub.explanations = settings.clone(); }
                 if let Some(settings) = p.notifications { self.settings.hub.notifications = settings; }
+                if let Some(on) = p.auto_settle_on_pr_merge {
+                    if on != self.settings.hub.auto_settle_on_pr_merge {
+                        self.settings.hub.auto_settle_on_pr_merge = on;
+                        self.settings.hub.auto_settle_epoch = on.then(|| new_id("settle"));
+                        self.last_settle_poll = None;
+                        self.settle_cursor.clear();
+                    }
+                }
                 if let Some(always) = p.always {
                     self.settings.hub.always = always;
                 }
@@ -2865,6 +2881,7 @@ impl Core {
             outcome
         };
         match pending {
+            Pending::SettlePrs { thread, epoch, .. } => self.settle_prs_answered(id, thread, epoch, outcome),
             Pending::FamilyForecast { serial, root, parent } => {
                 self.family_forecast_answered(serial, root, parent, outcome);
             }
@@ -4312,9 +4329,81 @@ impl Core {
         }
     }
 
+    fn settle_epoch(&self) -> Option<String> {
+        self.settings.hub.auto_settle_on_pr_merge.then(|| self.settings.hub.auto_settle_epoch.clone()
+            .unwrap_or_else(|| "initial".to_owned()))
+    }
+
+    /// One bounded read per ready target at a time, independently of attached windows.
+    /// The target's forge cache coalesces repeated branch requests and handles rate limits.
+    fn poll_settle_prs(&mut self, now: Instant) {
+        let Some(epoch) = self.settle_epoch() else { return };
+        if self.transfer_quiesced() || self.last_settle_poll.is_some_and(|t| now.duration_since(t) < Duration::from_secs(5)) { return; }
+        self.last_settle_poll = Some(now);
+        let mut ready = Vec::new();
+        for (target, state) in &mut self.targets {
+            if let Some(conn) = state.conn.as_mut().filter(|c| c.ready) {
+                conn.pending.retain(|_, request| !matches!(request, Pending::SettlePrs { deadline, .. } if now >= *deadline));
+                if !conn.pending.values().any(|p| matches!(p, Pending::SettlePrs { .. })) {
+                    ready.push(target.clone());
+                }
+            }
+        }
+        if ready.is_empty() { return; }
+        let cursors = self.settle_cursor.clone();
+        self.worker.submit(move |s| {
+            let mut candidates = Vec::new();
+            for target in ready {
+                match s.cache.settle_candidate(&target, cursors.get(&target)) {
+                    Ok(Some(thread)) => candidates.push((target, thread)),
+                    Ok(None) => {},
+                    Err(e) => return Some(CoreEvent::StoreError(e.to_string())),
+                }
+            }
+            Some(CoreEvent::SettleCandidates { epoch, candidates })
+        });
+    }
+
+    fn settle_candidates(&mut self, epoch: String, candidates: Vec<Key>) {
+        if self.settle_epoch().as_deref() != Some(&epoch) || self.transfer_quiesced() { return; }
+        for (target, thread) in candidates {
+            self.settle_cursor.insert(target.clone(), thread.clone());
+            if self.retention.contains(&(target.clone(), thread.clone())) { continue; }
+            if self.targets.get(&target).and_then(|t| t.conn.as_ref()).is_some_and(|c|
+                c.pending.values().any(|p| matches!(p, Pending::SettlePrs { .. }))) { continue; }
+            if self.send::<methods::ForgePrs>(&target, &hird_protocol::ForgePrsParams { thread_id: thread.clone(), refresh: false },
+                Pending::SettlePrs { thread, epoch: epoch.clone(), deadline: Instant::now() + Duration::from_secs(120) }) {
+                self.flush(&target);
+            }
+        }
+    }
+
+    fn settle_prs_answered(&mut self, target: &TargetId, thread: ThreadId, epoch: String, outcome: Result<Value, ErrorObject>) {
+        if self.settle_epoch().as_deref() != Some(&epoch) || self.transfer_quiesced()
+            || self.retention.contains(&(target.clone(), thread.clone())) { return; }
+        let Ok(result) = outcome.and_then(|value| parse::<hird_protocol::ForgePrsResult>(value)) else { return };
+        let target = target.clone();
+        self.worker.submit(move |s| {
+            let outcome = (|| {
+                let summary = s.cache.thread_summary(&target, &thread).map_err(|e| e.to_string())?;
+                // Never apply an answer for a branch the thread has since left.
+                if !summary.is_some_and(|t| !t.archived && t.unavailable.is_none()
+                    && t.git.as_ref().is_some_and(|g| !g.removed && g.branch == result.branch)
+                    && t.repo.as_ref().is_none_or(|r| r.root == result.root)) { return Ok(None); }
+                s.drafts.observe_prs(&target, &thread, &epoch, &result).map_err(|e| e.to_string())
+            })();
+            match outcome {
+                Ok(Some(view)) => Some(CoreEvent::ViewsChanged { reply: None, views: vec![view] }),
+                Ok(None) => None,
+                Err(e) => Some(CoreEvent::StoreError(e)),
+            }
+        });
+    }
+
     pub(crate) fn tick(&mut self) {
         let now = Instant::now();
         self.poll_platform_update_report(now);
+        self.poll_settle_prs(now);
         self.notifications.flush(now, self.settings.hub.notifications,
             |loc| self.clients.values().any(|c| c.visible_requests.as_ref().is_some_and(|v| v.contains(loc))),
             self.cfg.notifier.as_deref(), &self.tx);

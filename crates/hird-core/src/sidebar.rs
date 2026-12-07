@@ -261,6 +261,8 @@ pub struct Section {
     pub collapsed: bool,
     /// Rows in display order. Discovery may hold some of the eligible keys separately.
     pub rows: Vec<ThreadRow>,
+    /// Settled rows, a separately collapsible subgroup within this section.
+    pub settled_rows: Vec<ThreadRow>,
     /// Rows it holds, collapsed or not.
     pub count: usize,
     /// The split between ordinary and discovered sessions, when this group uses it.
@@ -278,7 +280,7 @@ impl Section {
 
     pub fn action_keys(&self) -> Vec<ThreadKey> {
         self.discovery.as_ref().map_or_else(
-            || self.rows.iter().map(|row| row.key.clone()).collect(),
+            || self.rows.iter().chain(&self.settled_rows).map(|row| row.key.clone()).collect(),
             |discovery| discovery.action_keys.clone(),
         )
     }
@@ -605,11 +607,11 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         }
         // A blocked thread is never hidden: a muted (or dismissed) one that needs the user is
         // listed in its group until answered.
-        if state.is_muted(key, now) && !retain && map.of(key).is_none() {
+        if !state.is_settled(key) && state.is_muted(key, now) && !retain && map.of(key).is_none() {
             muted.push(key.clone());
             continue;
         }
-        if state.is_pinned(key) {
+        if !state.is_settled(key) && state.is_pinned(key) {
             pinned.push(key.clone());
             continue;
         }
@@ -627,6 +629,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             collapsed: false,
             count: rows.len(),
             discovery: None,
+            settled_rows: Vec::new(),
             rows,
         });
     }
@@ -661,8 +664,8 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     groups.sort_by(|a, b| latest(&b.1.1).cmp(&latest(&a.1.1)).then_with(|| a.0.cmp(&b.0)));
     for (id, (header, mut keys)) in groups {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
-        let rows: Vec<ThreadRow> = keys.iter().map(|k| row(k, age(k), true)).collect();
-        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), discovery: None, rows });
+        let (settled_rows, rows): (Vec<_>, Vec<_>) = keys.iter().map(|k| row(k, age(k), true)).partition(|r| state.is_settled(&r.key) && !state.summary(&r.key).is_some_and(|s| s.archived));
+        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len() + settled_rows.len(), discovery: None, rows, settled_rows });
     }
     let worker_section = |kind, id, name: String, mut keys: Vec<ThreadKey>| {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
@@ -684,6 +687,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             count,
             rows,
             discovery: None,
+            settled_rows: Vec::new(),
         }
     };
     if !protected_workers.is_empty() {
@@ -727,6 +731,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             },
             count,
             discovery: None,
+            settled_rows: Vec::new(),
         });
     }
     if !archived.is_empty() {
@@ -740,6 +745,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             rows: if open.archived { archived.iter().map(|k| row(k, age(k), false)).collect() } else { Vec::new() },
             count,
             discovery: None,
+            settled_rows: Vec::new(),
         });
     }
     out
@@ -849,9 +855,10 @@ impl Steady {
                 } else {
                     s.rows.sort_by_key(|r| rank(&r.key));
                 }
+                s.settled_rows.sort_by_key(|r| rank(&r.key));
             }
         }
-        self.shown = fresh.iter().map(|s| (s.id.clone(), s.rows.iter().map(|r| r.key.clone()).collect())).collect();
+        self.shown = fresh.iter().map(|s| (s.id.clone(), s.rows.iter().chain(&s.settled_rows).map(|r| r.key.clone()).collect())).collect();
         fresh
     }
 }

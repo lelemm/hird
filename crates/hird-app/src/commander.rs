@@ -206,7 +206,7 @@ pub(crate) fn sidebar_order(app: &HirdApp) -> Vec<hird_core::ThreadKey> {
     let map = hird_core::attention::AttentionMap::compute(&app.client.state);
     crate::sidebar::window_sections(app, &map, app.now())
         .into_iter()
-        .flat_map(|s| s.visible_rows().iter().map(|r| r.key.clone()).collect::<Vec<_>>())
+        .flat_map(|s| s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app, &s, &app.ui.search))).map(|r| r.key.clone()).collect::<Vec<_>>())
         .collect()
 }
 

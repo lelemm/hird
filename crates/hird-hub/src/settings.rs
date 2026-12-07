@@ -52,6 +52,12 @@ pub struct HubSettings {
     /// client over Tailscale"). Off by default.
     #[serde(default)]
     pub tailscale_attach: bool,
+    /// Automatically settle after a newly observed PR merge; off by default.
+    #[serde(default)]
+    pub auto_settle_on_pr_merge: bool,
+    /// Durable observation generation, replaced each time monitoring is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_settle_epoch: Option<String>,
     /// Fields this build does not know.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -70,7 +76,7 @@ fn default_idle_exit_secs() -> u64 {
 
 impl Default for HubSettings {
     fn default() -> Self {
-        Self { always: true, idle_exit_secs: DEFAULT_IDLE_EXIT_SECS, explanations: Default::default(), notifications: Default::default(), tailscale_attach: false, extra: Map::new() }
+        Self { always: true, idle_exit_secs: DEFAULT_IDLE_EXIT_SECS, explanations: Default::default(), notifications: Default::default(), tailscale_attach: false, auto_settle_on_pr_merge: false, auto_settle_epoch: None, extra: Map::new() }
     }
 }
 

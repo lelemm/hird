@@ -311,6 +311,8 @@ pub struct HubState {
     pub thread_family_retention: bool,
     /// The hub can coordinate native Delete and keep orphan threads.
     pub thread_family_delete: bool,
+    /// The hub automatically settles threads when a newly observed PR merges.
+    pub auto_settle_on_pr_merge: bool,
     pub thread_wake: bool,
     /// The hub supports durable sending-device stamps.
     pub message_source: bool,
@@ -602,7 +604,7 @@ pub struct AppState {
     pub focus_item: Option<(ThreadKey, ItemId)>,
     /// Bounded transcript cache size (open thread excluded).
     pub transcript_capacity: usize,
-    /// View preferences per thread — pin, mute, dismiss — kept by the hub on this computer
+    /// View preferences per thread — pin, settle, mute, dismiss — kept by the hub on this computer
     /// (D92; filled from `hub/view/get`, see the SEAM in `client::hub_names`). Never read from
     /// the thread summary.
     pub view: BTreeMap<ThreadKey, ViewPref>,
@@ -622,6 +624,9 @@ pub struct AppState {
 pub struct ViewPref {
     /// Pinned to the top of the list.
     pub pinned: bool,
+    /// Settled, independent of pin and mute.
+    #[serde(default)]
+    pub settled: bool,
     /// Muted.
     pub muted: bool,
     /// Muted until this moment (seconds since the epoch); `None` with `muted`: no end.
@@ -639,6 +644,8 @@ pub struct ViewPref {
 pub struct ViewPatch {
     /// Pin or unpin.
     pub pinned: Option<bool>,
+    /// Settle or unsettle.
+    pub settled: Option<bool>,
     /// Mute or unmute.
     pub muted: Option<bool>,
     /// Set (or clear, with `Some(None)`) the end of a mute.
@@ -1012,6 +1019,11 @@ impl AppState {
         self.view.get(key).is_some_and(|v| v.pinned)
     }
 
+    /// Whether a thread is settled.
+    pub fn is_settled(&self, key: &ThreadKey) -> bool {
+        self.view.get(key).is_some_and(|v| v.settled)
+    }
+
     /// Whether a thread's last turn ended while no window showed it (D114).
     pub fn is_unseen(&self, key: &ThreadKey) -> bool {
         self.view.get(key).is_some_and(|v| v.unseen)
@@ -1023,7 +1035,7 @@ impl AppState {
     }
 
     /// Merge `hub/view/get`'s result or a `hub/view/changed` notification:
-    /// `{ "threads": [ { target, threadId, pinned?, muted?, mutedUntil?, dismissed? } ] }`.
+    /// `{ "threads": [ { target, threadId, pinned?, settled?, muted?, mutedUntil?, dismissed? } ] }`.
     pub fn apply_view(&mut self, v: &serde_json::Value) {
         let Some(list) = v.get("views").or_else(|| v.get("threads")).and_then(serde_json::Value::as_array) else { return };
         for t in list {
@@ -1035,6 +1047,9 @@ impl AppState {
             let b = |k: &str| t.get(k).and_then(serde_json::Value::as_bool);
             if let Some(x) = b("pinned") {
                 e.pinned = x;
+            }
+            if let Some(x) = b("settled") {
+                e.settled = x;
             }
             if let Some(x) = b("muted") {
                 e.muted = x;

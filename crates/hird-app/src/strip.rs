@@ -134,7 +134,18 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
                 if s.header.is_some() {
                     label(ui, app, s, list.width(), actions);
                 }
-                for r in s.visible_rows() {
+                let expanded = crate::sidebar::settled_visible(app, s, "");
+                let mut rows = s.visible_rows().iter().map(Some).collect::<Vec<_>>();
+                if !s.collapsed && !s.settled_rows.is_empty() {
+                    rows.push(None);
+                    if expanded { rows.extend(s.settled_rows.iter().map(Some)); }
+                }
+                for r in rows {
+                    let Some(r) = r else {
+                        let (rect, _) = ui.allocate_exact_size(vec2(list.width(), CELL), Sense::hover());
+                        crate::sidebar::settled_header(ui, app, s, rect, actions);
+                        continue;
+                    };
                     let (outer, _) = ui.allocate_exact_size(vec2(list.width(), CELL), Sense::hover());
                     let resp = ux::interact(ui, outer, ui.scope_id().with(("strip-thread", &r.key)), Sense::click());
                     let c = Rect::from_center_size(outer.center(), vec2(CELL, CELL));
@@ -386,15 +397,15 @@ fn hover_card(ui: &mut egui::Ui, app: &mut HirdApp, secs: &[Section], hovered: O
         ctx.request_repaint();
         return;
     }
-    let Some((si, ri)) = secs.iter().enumerate().find_map(|(si, s)| s.rows.iter().position(|r| r.key == key).map(|ri| (si, ri))) else { return };
+    let Some((section, row)) = secs.iter().find_map(|s| s.rows.iter().chain(&s.settled_rows).find(|r| r.key == key).map(|r| (s,r))) else { return };
     let p = app.p;
     let shown = egui::Area::new(egui::Id::unique("strip-card")).order(egui::Order::Foreground).fixed_pos(card.min).show(&ctx, |ui| {
         ux_side::surface_frame(&p, menu_pad()).show(ui, |ui| {
             let w = CARD_W - menu_pad() * 2.0;
             ui.set_width(w);
-            let h = if secs[si].rows[ri].line2.is_some() { row::TWO } else { row::ONE };
+            let h = if row.line2.is_some() { row::TWO } else { row::ONE };
             let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-            crate::sidebar::row(ui, app, &secs[si], ri, r, None, now, actions);
+            crate::sidebar::thread_row(ui, app, section, row, r, None, now, actions, 0);
         });
     });
     crate::anchors::surface(&ctx, shown.response.layer_id, "sidebar.rail-preview", "sidebar", shown.response.rect, crate::anchors::OverlayPolicy::Transient);

@@ -106,6 +106,7 @@ pub(crate) struct UiState {
     pub visible_requests: Vec<hird_protocol::attach::RequestLocation>,
     pub grouping: Grouping,
     pub collapsed_groups: BTreeSet<String>,
+    pub settled_open: BTreeSet<String>,
     pub sidebar_discovery: hird_core::sidebar_discovery::Prefs,
     pub search: String,
     pub muted_open: bool,
@@ -400,6 +401,7 @@ impl UiState {
             visible_requests: Vec::new(),
             grouping: Grouping::default(),
             collapsed_groups: BTreeSet::new(),
+            settled_open: BTreeSet::new(),
             sidebar_discovery: Default::default(),
             search: String::new(),
             muted_open: false,
@@ -756,6 +758,7 @@ pub(crate) enum Action {
     /// A project header's thread discovery off (false) or on again (true), P428: project id.
     ProjectDiscovery(String, bool),
     SetPinned(ThreadKey, bool),
+    SetSettled(ThreadKey, bool),
     CreateProject(CreateProject),
     DraftProject(u64, String),
     DraftWorktree(u64, String),
@@ -2493,6 +2496,7 @@ impl HirdApp {
                 Action::Dismiss(k, d) => self.client.set_dismissed(&k, d),
                 Action::ProjectDiscovery(id, on) => self.client.set_project_discovery(&id, on),
                 Action::SetPinned(k, v) => self.client.set_pinned(&k, v),
+                Action::SetSettled(k, v) => self.client.set_settled(&k, v),
                 Action::CreateProject(cp) => {
                     // The draft (if any) is put in the project once the target created it.
                     self.client.create_project(&cp.target, cp.folder.trim(), &cp.name, cp.for_draft);
@@ -10649,6 +10653,28 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&ci), "Rename for CI integration");
+    }
+
+    #[test]
+    fn sidebar_hover_settle_action_does_not_open_the_thread() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::billing();
+        app.client.state.threads.get_mut(&key).unwrap().summary.spawned_by = None;
+        let opened = threads::fix();
+        app.open(&opened, None);
+        shell_draw_fixture(&mut app, &ctx);
+        if !app.ui.list_rows.iter().any(|(k, _)| k == &key) {
+            app.ui.sidebar_to_end = true;
+            shell_draw_fixture(&mut app, &ctx);
+        }
+        let rect = app.ui.list_rows.iter().find(|(k, _)| k == &key).unwrap().1;
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(rect.center())]);
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, &format!("sidebar.row.{key}.settle"));
+        assert!(app.client.state.is_settled(&key));
+        assert_eq!(app.client.state.selected_thread(), Some(&opened));
     }
 
     #[test]

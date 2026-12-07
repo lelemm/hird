@@ -44,6 +44,10 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>
     if toggle_row(ui, &p, "hubAlways", &view.always) {
         actions.push(Action::SetAlways(!view.always.on));
     }
+    let settle = Toggle { name: "Auto settle on PR merge", caption: "Automatically settle threads on new pull request merges. Does not change existing merged threads.", on: app.client.state.hub.auto_settle_on_pr_merge, disabled: None };
+    if toggle_row(ui, &p, "autoSettle", &settle) {
+        app.client.set_auto_settle_on_pr_merge(!settle.on);
+    }
     #[cfg(feature = "hub")]
     let wsl_error = app.wsl_update_line().filter(|_| app.wsl_update_failed());
     #[cfg(not(feature = "hub"))]

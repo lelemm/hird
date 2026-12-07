@@ -1368,6 +1368,8 @@ fn advanced(app: &HirdApp) -> Value {
                 "actions": [with(toggle("advanced.always", "Start the hub at login and keep it running", state.hub.always.unwrap_or(true), app.remote_pc().is_none()),
                     json!({ "detail": if app.remote_pc().is_some() { "Set on the PC." } else { "" } }))]
             }),
+            json!({"id":"autoSettle", "detail":"Automatically settle threads on new pull request merges. Does not change existing merged threads.",
+                "actions":[toggle("advanced.autoSettle", "Auto settle on PR merge", state.hub.auto_settle_on_pr_merge, true)]}),
             json!({ "id": "error", "status": state.hub.last_error, "tone": "error" })
         ].into_iter().chain(update_rows(app)).chain(wsl_update_rows(app)).chain(reclaim_rows(app)).chain(transfer_rows(app)).collect()),
         section("cache", "Cache", vec![json!({
@@ -2114,6 +2116,10 @@ pub(super) fn command(
             let mut models = app.client.state.hub.explanations.clone();
             if slot == "main" { models.main = value; } else { models.fallback = value; }
             app.client.set_explanations(models);
+            return Ok(());
+        }
+        "advanced.autoSettle" => {
+            app.client.set_auto_settle_on_pr_merge(checked(values)?);
             return Ok(());
         }
         "advanced.sendKey" => {
