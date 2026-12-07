@@ -1215,10 +1215,11 @@ The largest measured rollout was 43,111 bytes. During archive the maximum
 positive between-call changes per category were 1,916,928 bytes of databases
 and 249,856 bytes of WAL. Checkpoints could grow the database without shrinking
 the still-allocated WAL. The guarded archive/restore uses the measured layout
-and combined allocation as an eligibility envelope. It reserves 1 MiB per
-member plus 9 MiB per distinct database store for checkpoint growth, four
-times the combined between-call peaks rounded up. Larger databases, alternate SQLite layouts, relocated rollout stores
-and unverifiable volumes require new calibration. A direct verified singleton remains exempt from the size guard.
+and observes the existing allocation as a baseline. It reserves 1 MiB per
+member plus 9 MiB per distinct database store for checkpoint growth, four times the combined between-call peaks rounded up. The initial
+fixture size is not an eligibility ceiling for reversible archive/restore.
+Alternate SQLite layouts, relocated rollout stores and unverifiable volumes
+remain blocked. A direct verified singleton remains exempt from the size guard.
 In the Claude native local layout, the archive marker was a 60-byte
 `<session>/archived.json` file with one 4 KiB allocation. The 16 KiB allowance
 covers this layout, with space checked again after the call.
@@ -1247,9 +1248,12 @@ still required because the sample does not bound larger or different stores.
 The production adapter smoke checks reopened those local formats in separate
 disposable stores. The Codex adapter passed inventory, space checks, archive
 and restore for two members. The reopened 321-member sample exceeded the
-measured envelope once its logging and database allocation changed and the
-space check refused it. The Claude adapter saw an old unfinished child as
-unknown despite an empty matching-store external census. Adding an explicit
+then-enforced measured envelope once its logging and database allocation
+changed and the space check refused it. That absolute archive/restore ceiling
+was removed on 2026-12-07 after it also refused an idle production family with
+eight completed workers and sufficient disk space. Known layouts still require
+verified volumes, available headroom and per-step and cumulative growth checks.
+The Claude adapter saw an old unfinished child as unknown despite an empty matching-store external census. Adding an explicit
 terminal marker admitted the same scope, and archive and restore both read
 back for the same parent and child.
 

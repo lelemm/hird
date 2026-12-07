@@ -114,7 +114,7 @@ impl Core {
         let result = if self.retention.deleting(key) {
             result.map(|mut value| {
                 value["control"] = serde_json::json!("external");
-                value["controlHolder"] = serde_json::json!("Family Delete review");
+                value["controlHolder"] = serde_json::json!("Delete review");
                 value["takeOverBlocked"] = serde_json::json!("This history is read-only while Delete is under review.");
                 value
             })

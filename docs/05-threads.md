@@ -326,10 +326,15 @@ active or unknown state blocks. The supported native loaded-session listing
 does not distinguish a cached session with no subscriber from an idle session
 another native client has subscribed to.
 
+The review dialog shows **Checking dependencies** while verifying eligible threads,
+then shows the confirmation or the specific blocker.
+
 For **P550** (Confirmed by the owner, 2026-12-03), a family or bulk archive checks the store and journal
 volumes before each native step. Only a direct manual action on one verified singleton is exempt. Stores
-outside the harness's measured write envelope and unidentified required volumes
-block the plan. After a call the target checks both the step and cumulative
+with an unverified layout or unidentified required volumes block the plan.
+For Codex archive and restore, existing allocation is measured as the baseline,
+not capped at the size of the calibration fixture. Native Delete retains its
+separately calibrated eligibility envelope. After a call the target checks both the step and cumulative
 store growth against the allowances. Results report observed growth and explain
 that the native files may need compaction to shrink.
 

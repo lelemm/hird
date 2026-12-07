@@ -64,20 +64,20 @@ impl FamilyArchiveReview {
             _ => "Archive",
         };
         let title = if self.bulk {
-            format!("{verb} selected families?")
+            format!("{verb} selected threads?")
         } else {
             format!("{verb} “{}”?", self.root_title)
         };
         let blocked_title = if self.bulk {
-            format!("Cannot {} the selected families yet", verb.to_lowercase())
+            format!("Cannot {} the selected threads yet", verb.to_lowercase())
         } else {
             format!("Cannot {} {} yet", verb.to_lowercase(), self.root_title)
         };
         let review = match &self.result {
             None => {
                 return ReviewDialog {
-                    title: "Checking the family".into(),
-                    groups: vec![vec!["Checking the family…".into()]],
+                    title: "Checking dependencies".into(),
+                    groups: Vec::new(),
                     confirm: None,
                 };
             }
@@ -189,9 +189,9 @@ impl FamilyArchiveReport {
     pub fn title(&self) -> &'static str {
         if self.result.as_ref().is_some_and(|result| result.members.iter().any(|member| matches!(member.disposition,
             hird_protocol::ThreadFamilyDisposition::Deleted | hird_protocol::ThreadFamilyDisposition::Partial))) {
-            "Family Delete"
+            "Delete results"
         } else {
-            "Family archive and restore"
+            "Archive and restore results"
         }
     }
 
@@ -248,7 +248,7 @@ impl FamilyArchiveReport {
         if result.status == hird_protocol::ThreadFamilyStatus::NeedsReconciliation {
             let has_residuals = result.members.iter().any(|member| member.disposition == hird_protocol::ThreadFamilyDisposition::Partial);
             lines.push(if has_residuals {
-                "The remaining native files need review. HIRD kept the family protected."
+                "The remaining native files need review. HIRD kept the affected threads protected."
             } else {
                 "The hub will check the outcome when the participant is reachable. It will not repeat the native action."
             }.into());
@@ -278,6 +278,30 @@ mod tests {
         Address, TargetId, ThreadFamilyDisposition, ThreadFamilyMemberResult, ThreadFamilyStatus,
         ThreadId,
     };
+
+    #[test]
+    fn dependency_check_reports_progress_and_errors_without_family_jargon() {
+        let mut review = FamilyArchiveReview {
+            request_id: 1,
+            selection: ThreadFamilyForecastParams {
+                root: Address::new(&TargetId::new("local"), &ThreadId::new("root")),
+                action: ThreadFamilyAction::Archive,
+            },
+            root_title: "Example".into(),
+            bulk: true,
+            result: None,
+        };
+        let pending = review.dialog(|_| "Local".into());
+        assert_eq!(pending.title, "Checking dependencies");
+        assert!(pending.groups.is_empty());
+        assert_eq!(pending.confirm, None);
+
+        review.result = Some(Err("A worker is still running.".into()));
+        let error = review.dialog(|_| "Local".into());
+        assert_eq!(error.title, "Cannot archive the selected threads yet");
+        assert_eq!(error.body(), "A worker is still running.");
+        assert_eq!(error.confirm, None);
+    }
 
     #[test]
     fn family_archive_does_not_display_wsl_measurement_metadata() {

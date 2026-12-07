@@ -115,7 +115,7 @@ fn wpf_bulk_archive_requires_family_capability() {
     let ids = keys.iter().map(ThreadKey::address).collect::<Vec<_>>();
     command(&mut app, &ctx, "sidebar.action", &json!({ "action": "bulk.archive", "ids": ids })).unwrap();
     let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
-    assert_eq!(review.title, "Cannot archive the selected families yet");
+    assert_eq!(review.title, "Cannot archive the selected threads yet");
     assert_eq!(review.confirm, None);
     assert!(review.body().contains("Update the hub"));
     super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "familyArchiveBlocked" })).unwrap();

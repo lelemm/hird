@@ -85,9 +85,7 @@ export function sampleArchiveSpace(location: string, perMember: number): Archive
 // Calibrated with the app-server's local SQLite layout and 321 disposable
 // sessions. Use metadata only. See docs/research/harness-surfaces.md.
 const CODEX_DATABASES = ["goals_1.sqlite", "logs_2.sqlite", "memories_1.sqlite", "queue_1.sqlite", "state_5.sqlite", "thread_history_1.sqlite"];
-const CODEX_DATABASE_CEILING = 3_145_728 + 12_349_440 + 196_608;
-
-// The serial 320-session app-server Delete run had a higher WAL peak.
+// Keep the separately calibrated, irreversible Delete eligibility envelope.
 const CODEX_DELETE_DATABASE_CEILING = 2_961_408 + 13_135_872 + 196_608;
 
 export function sampleCodexArchiveSpace(directory: string, deleting = false): ArchiveSpaceSample {
@@ -112,7 +110,11 @@ export function sampleCodexArchiveSpace(directory: string, deleting = false): Ar
     if (name === database) expected.delete(database);
     sample.allocated += allocatedBytes(metadata);
   }
-  if (expected.size || sample.allocated > (deleting ? CODEX_DELETE_DATABASE_CEILING : CODEX_DATABASE_CEILING)) {
+  // For reversible archive/restore, the existing allocation is the baseline,
+  // not additional write headroom. A populated store can be far larger than
+  // the disposable calibration fixture. The reservation still checks free
+  // space and enforces both per-step and cumulative growth.
+  if (expected.size || (deleting && sample.allocated > CODEX_DELETE_DATABASE_CEILING)) {
     throw new RpcError("archive_store_uncalibrated", "The Codex store is outside the measured archive envelope.");
   }
   sample.checkpointBudget = 9 * MIB;

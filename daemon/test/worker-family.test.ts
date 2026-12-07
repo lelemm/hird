@@ -43,7 +43,7 @@ test("WSL retention samples only guest volumes and uses the larger reserve with 
   assert.doesNotThrow(() => assertArchiveSpace({ ...sample, available: 5 * gib }, 1024));
 });
 
-test("the Codex archive allowance requires a calibrated database layout and bounded allocation", (t) => {
+test("Codex archive and restore measure existing large stores without rejecting their allocation", (t) => {
   const home = tmpHome("hird-retention-calibration-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const group = ["goals_1.sqlite", "logs_2.sqlite", "memories_1.sqlite", "queue_1.sqlite", "state_5.sqlite", "thread_history_1.sqlite"];
@@ -54,8 +54,20 @@ test("the Codex archive allowance requires a calibrated database layout and boun
   const wal = path.join(home, "state_5.sqlite-wal");
   fs.closeSync(fs.openSync(wal, "w"));
   fs.truncateSync(wal, 32 * 1024 ** 2);
-  assert.throws(() => sampleCodexArchiveSpace(home), { code: "archive_store_uncalibrated" });
+  fs.truncateSync(path.join(home, "thread_history_1.sqlite"), 327 * 1024 ** 2);
+  const large = sampleCodexArchiveSpace(home);
+  assert.ok(large.allocated >= 359 * 1024 ** 2, "existing database and WAL count toward the baseline");
+  assert.equal(large.perMember, measured.perMember);
+  assert.equal(large.checkpointBudget, measured.checkpointBudget);
+  const budget = large.perMember * 9 + large.checkpointBudget!;
+  const reserve = archiveReserveFloor(large.capacity, large.guestOnly);
+  assert.doesNotThrow(() => assertArchiveSpace({ ...large, available: reserve + budget }, budget));
+  assert.throws(() => assertArchiveSpace({ ...large, available: reserve + budget - 1 }, budget), { code: "retention_headroom" });
+  assert.throws(() => sampleCodexArchiveSpace(home, true), { code: "archive_store_uncalibrated" }, "Delete keeps its separate eligibility envelope");
   fs.unlinkSync(wal);
+  fs.unlinkSync(path.join(home, "goals_1.sqlite"));
+  assert.throws(() => sampleCodexArchiveSpace(home), { code: "archive_store_uncalibrated" }, "missing expected database still blocks");
+  fs.writeFileSync(path.join(home, "goals_1.sqlite"), "fixture");
   fs.writeFileSync(path.join(home, "unmeasured_1.sqlite"), "uncalibrated");
   assert.throws(() => sampleCodexArchiveSpace(home), { code: "archive_store_uncalibrated" });
 });
