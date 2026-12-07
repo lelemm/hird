@@ -567,6 +567,37 @@ test("a streamed turn with thinking and a tool call becomes reasoning, text, and
   await r.provider.dispose();
 });
 
+test("Claude complete history scan translates once and preserves results across page boundaries", async () => {
+  const r = rig();
+  try {
+    const fixture = JSON.parse(fs.readFileSync(path.join(FIXTURES, "turn-bash-question.json"), "utf8")) as { history: SessionMessage[] };
+    // Put a long prefix before recorded tool calls and responses.
+    const prefix = Array.from({ length: 199 }, (_, i) => ({
+      type: "user", uuid: `prefix-${i}`, message: { role: "user", content: `Message ${i}` },
+    })) as SessionMessage[];
+    let reads = 0;
+    r.sdk.getSessionMessages = async () => {
+      reads++;
+      return structuredClone([...prefix, ...fixture.history]);
+    };
+    const old: Item[] = [];
+    let cursor: string | null | undefined;
+    do {
+      const page = await r.provider.readThread("history", { cursor });
+      old.push(...page.items);
+      cursor = page.cursor;
+    } while (cursor);
+    assert.ok(reads > 1);
+    reads = 0;
+    const current: Item[] = [];
+    for await (const page of r.provider.historyPages("history")) current.push(...page);
+    assert.equal(reads, 1);
+    assert.deepEqual(current, old);
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
 test("Claude Read image results match between live events and paged history", async () => {
   const uploads = new UploadStore(tmp("hird-claude-images-"));
   let writes = 0;
@@ -617,6 +648,11 @@ test("Claude Read image results match between live events and paged history", as
     assert.equal(historical?.output, live.output);
     assert.equal(writes, 2);
     assert.equal(uploads.read(live.images![0]!.uploadId, 0, 1024).dataBase64, data);
+    const scanned: Item[] = [];
+    for await (const page of r.provider.historyPages(thread)) scanned.push(...page);
+    assert.deepEqual(scanned.find(item => item.id === "pixel"), historical);
+    assert.equal(writes, 3);
+
   } finally {
     await r.provider.dispose();
   }

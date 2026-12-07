@@ -1139,7 +1139,23 @@ and record.
 Each target connection keeps a ready set of subscriptions with unsent events. The pump
 visits them in round-robin order and retains new wakes while its writer is backpressured.
 
+Full native-history scans for transcript reconstruction and handoff rendering share
+one admission slot per daemon. They do not share the live provider event or interactive
+control queues. Providers that expose item paging use that paging; Codex falls back to
+a full read only when its RPC explicitly reports method-not-found. Transient failures
+do not initiate an unbounded full read. Claude's SDK pages messages, not HIRD items.
+The full scan reads and translates one native snapshot, preserving cross-message tool
+results and turn identities, then restores display metadata in batches of 200. This
+avoids rereading and mapping the entire session for every item page. The snapshot and
+projection still require memory proportional to the conversation; they are not a
+bounded projection cache. Large tool-output previews encode only a bounded prefix;
+the existing full-output persistence barriers are unchanged.
+
 Run `hirdd load` on a target to print its latest sample with the current downgrade status.
+The latest sample also reports the daemon's used and allocated V8 heap, external and
+array-buffer bytes, active and queued history scans, their queue and execution
+durations, and counts of loaded projections and their items. These are counts, not
+a measurement of the byte size of all projections.
 The command reads the current durable stop marker and checks that the daemon has released
 the state directory. For a format-2 store it gives the migration time and path to the
 verified format-1 copy. The sample counts new mesh puts since migration. The

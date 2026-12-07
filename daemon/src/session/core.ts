@@ -1,4 +1,5 @@
 import { recordCount, recordTime } from "../util/load.js";
+import { HistoryReader } from "./history-reader.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { incomingBytes, StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
@@ -447,6 +448,7 @@ type MeshQuestionAnswer = {
 };
 
 export class Core {
+  private readonly historyReader = new HistoryReader();
   private readonly btw = new BtwBroker();
   private readonly btwPromotions = new Map<string, Set<string>>();
   private admissionStopped = false;
@@ -2559,14 +2561,8 @@ export class Core {
           const provider = inst?.provider;
           // Not from another store than the thread's (P10, P300): what the journal has is shown.
           if (provider && (inst.descriptor.capabilities ?? []).includes("threadRead") && !this.storeAway(rt)) {
-            let cursor: string | null | undefined = null;
             try {
-              for (let i = 0; i < 100000; i++) {
-                const page = await provider.readThread(rt.record.native, { cursor });
-                base.push(...page.items);
-                cursor = page.cursor;
-                if (!cursor) break;
-              }
+              await this.historyReader.readInto(provider, rt.record.native, base);
             } catch (e) {
               this.opts.log(`reading history of ${rt.id} failed: ${(e as Error).message}`);
             }
@@ -6232,14 +6228,8 @@ ${plan.markdown}` : p.feedback!;
     const inst = this.registry.get(src.record.instance)!;
     const provider = inst.provider!;
     const items: Item[] = [];
-    let cursor: string | null | undefined = null;
     try {
-      for (let i = 0; i < 100000; i++) {
-        const page = await provider.readThread(src.record.native, { cursor });
-        items.push(...page.items);
-        cursor = page.cursor;
-        if (!cursor) break;
-      }
+      await this.historyReader.readInto(provider, src.record.native, items);
     } catch (e) {
       throw rpc("provider_unavailable", `${inst.descriptor.displayName} could not read the thread's history: ${(e as Error).message}`);
     }
@@ -8291,6 +8281,16 @@ ${plan.markdown}` : p.feedback!;
       });
     }
     return { sections };
+  }
+
+  historyLoad(): string[] {
+    let projections = 0;
+    let items = 0;
+    for (const rt of this.threads.values()) {
+      if (rt.projection) { projections++; items += rt.projection.length; }
+    }
+    const { active, queued } = this.historyReader.load;
+    return [`history scans active=${active} queued=${queued}; projections=${projections} items=${items}`];
   }
 
   providerIngressLoad(): string[] {

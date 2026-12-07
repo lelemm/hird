@@ -1080,6 +1080,34 @@ export class ClaudeProvider implements HarnessProvider {
     };
   }
 
+  /** The SDK returns messages, whereas our cursors count translated items. Translating
+   * independent message pages loses cross-page tool results and turn identity. For a complete
+   * scan, read and translate one native snapshot, then restore display metadata in batches. */
+  private async historySnapshot(thread: NativeId): Promise<Item[]> {
+    if (this.disposing) throw new Error("the Claude Code provider is stopping");
+    const sdk = await this.sdk();
+    const sub = parseSubagentNative(thread);
+    const messages = sub ? await sdk.getSubagentMessages(sub.sessionId, sub.agentId) : await sdk.getSessionMessages(thread);
+    if (this.disposing) throw new Error("the Claude Code provider is stopping");
+    return historyItems(
+      messages,
+      this.settings[sub?.sessionId ?? thread]?.cwd ?? null,
+      { subagent: !!sub, storeImage: this.options.storeToolImage },
+    );
+  }
+
+  async *historyPages(thread: NativeId): AsyncIterable<Item[]> {
+    const sub = parseSubagentNative(thread);
+    const items = await this.historySnapshot(thread);
+    for (let start = 0; start < items.length; start += 200) {
+      if (this.disposing) throw new Error("the Claude Code provider is stopping");
+      const page = items.slice(start, start + 200);
+      yield sub ? page : await this.restoreWorkflows(thread, page);
+      // Let interactive I/O run between pages.
+      if (start + 200 < items.length) await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+
   async readThread(thread: NativeId, page: PageRequest): Promise<ItemPage> {
     if (this.disposing) throw new Error("the Claude Code provider is stopping");
     const sdk = await this.sdk();

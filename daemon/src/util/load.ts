@@ -95,7 +95,8 @@ export function monitorLoad(log: (line: string) => void, dump: (lines: string[])
     const consumed = process.cpuUsage(cpu);
     cpu = process.cpuUsage();
     const nextPageFaults = process.resourceUsage().majorPageFault;
-    resources = `event loop utilisation=${(used * 100).toFixed(1)}% user CPU ms=${(consumed.user / 1000).toFixed(1)} system CPU ms=${(consumed.system / 1000).toFixed(1)} RSS bytes=${process.memoryUsage.rss()} major page faults=${nextPageFaults - pageFaults}`;
+    const memory = process.memoryUsage();
+    resources = `event loop utilisation=${(used * 100).toFixed(1)}% user CPU ms=${(consumed.user / 1000).toFixed(1)} system CPU ms=${(consumed.system / 1000).toFixed(1)} RSS bytes=${memory.rss} heap used bytes=${memory.heapUsed} heap total bytes=${memory.heapTotal} external bytes=${memory.external} array buffers bytes=${memory.arrayBuffers} major page faults=${nextPageFaults - pageFaults}`;
     pageFaults = nextPageFaults;
     const top = [...times].filter(([name]) => name.startsWith("sync fsync ")).map(([name, metric]) => {
       const elapsed = metric.totalMs - (disk.get(name) ?? 0);

@@ -496,6 +496,10 @@ export interface HarnessProvider {
   workerSessionId?(native: NativeId): Promise<string>;
   /** One page of a conversation's stored history, oldest first. */
   readThread(thread: NativeId, page: PageRequest): Promise<ItemPage>;
+  /** Optional single-snapshot scan when the native store requires whole-history translation.
+   * Each yielded page belongs to this scan only; callers must consume or close the iterator. */
+  historyPages?(thread: NativeId): AsyncIterable<Item[]>;
+
 
   /** Creates a conversation and sends its first message, as one operation. */
   startThread(params: StartThreadParams, input: ProviderInput): Promise<{ thread: NativeId; turn: TurnId }>;

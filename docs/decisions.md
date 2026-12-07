@@ -200,6 +200,19 @@ All dated entries are from 2026-11-20.
 | D67 | The hub stores its cache, drafts, and relay queue in **SQLite, compiled into the binary** (confirmed after the reasons were explained; was P17). | Owner |
 | D59 | **In a chat, what the user and the agent say to each other stands out most.** Tool calls, conversation between workers, and the like are muted and collapsed by default into a short description. | Owner |
 
+## Target footprint follow-up (Proposed)
+
+- Serialize full native-history scans, avoid repetitive Claude SDK reads, and permit
+  Codex's full-history fallback only after an explicit method-not-found. Keep the
+  native store authoritative and leave the existing durable journal overlay intact.
+- Evaluate further native components independently before selecting a daemon
+  architecture. Any newly shipped executable must be part of the same exact build
+  as its daemon, with architecture-specific manifest size and SHA-256, verified
+  installation through the existing target connection, compatible fallback and
+  activation at the existing safe handover. No separate user install or forced
+  restart of a busy target. This is a release requirement, not an implementation
+  of a native bridge.
+
 ## Scaling decisions
 
 **Confirmed (owner, 2026-12-03).**

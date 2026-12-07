@@ -795,6 +795,21 @@ test("codex: live index changes from broadcast notifications", async () => {
   }
 });
 
+test("codex: transient history failures do not trigger an unbounded full read", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    const before = r.fake.requests("thread/read").length;
+    for (const code of [-32603, -32602, -32000]) {
+      r.fake.handlers.set("thread/items/list", () => rpcError(code, "temporarily unavailable"));
+      await assert.rejects(r.provider.readThread(THREAD_ID, {}), /temporarily unavailable/);
+    }
+    assert.equal(r.fake.requests("thread/read").length, before);
+  } finally {
+    await r.done();
+  }
+});
+
 test("codex: history from thread/items/list, oldest first, paged; unknown items are kept", async () => {
   const fx = fixture<any>("fork.json");
   const r = await rig();

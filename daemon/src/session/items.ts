@@ -33,8 +33,12 @@ export function eventItemId(event: ThreadEvent): string | null {
 
 /** Cuts a UTF-8 string to at most `max` bytes, on a character boundary. */
 export function utf8Head(text: string, max: number): string {
-  const buf = Buffer.from(text, "utf8");
-  if (buf.length <= max) return text;
+  if (max <= 0) return "";
+  // Every UTF-16 code unit needs at least one UTF-8 byte. Include one
+  // extra unit so an astral character at the cut is encoded as a pair.
+  // Don't allocate an encoded copy of a potentially enormous tool result.
+  if (text.length <= max && Buffer.byteLength(text, "utf8") <= max) return text;
+  const buf = Buffer.from(text.slice(0, max + 1), "utf8");
   let end = max;
   while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
   return buf.subarray(0, end).toString("utf8");

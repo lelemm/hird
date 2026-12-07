@@ -1240,8 +1240,8 @@ export class CodexProvider implements HarnessProvider {
       })) as Paged<ThreadItemEntry>;
       return { items: (res.data ?? []).flatMap(e => this.historyItem(e.item, e.turnId, "completed")), cursor: res.nextCursor ?? null };
     } catch (e) {
-      if (page.cursor) throw e;
-      // Older history without item paging: one full read.
+      if (page.cursor || !(e instanceof CodexRpcError) || e.code !== -32601) throw e;
+      // Only an explicit method-not-found proves this server lacks item paging.
       const r = (await conn.request("thread/read", { threadId: thread, includeTurns: true })) as { thread: Thread };
       const items: Item[] = [];
       for (const turn of r.thread.turns ?? []) for (const raw of turn.items ?? []) {

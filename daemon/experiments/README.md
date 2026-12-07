@@ -34,3 +34,54 @@ listener. The handover uses a private local socket and stops the successor after
 node --no-turbofan daemon/experiments/journal-start.mjs "$PWD/daemon/dist/test-build" current 1803 2
 node --no-turbofan daemon/experiments/journal-start.mjs "$PWD/daemon/dist/test-build" current 1803 2 handover
 ```
+
+## Native-history scan and bounded UTF-8 output preview
+
+These probes use the compiled test tree and synthetic input only. The history probe
+uses the installed Claude Agent SDK to read a temporary JSONL store; it never
+starts Claude Code. Legacy mode reproduces the previous loop over 200 translated
+items, current mode uses one snapshot. The result digest must match; the worker
+variant also includes the SDK's cross-thread structured clone costs. Linux probes
+reset their own VmHWM before measuring to avoid measuring inherited RSS high-water
+marks. Run sequentially in clean processes, not during compilation or other probes.
+
+```sh
+cd daemon && node node_modules/typescript/bin/tsc -p tsconfig.test.json && cd ..
+for mode in legacy current current legacy legacy current; do
+  node --expose-gc daemon/experiments/history-scan.mjs "$mode" 1000
+done
+for mode in legacy current current legacy legacy current; do
+  WORKER=1 node --expose-gc daemon/experiments/history-scan.mjs "$mode" 1000
+done
+for mode in legacy current current legacy legacy current; do
+  node --expose-gc daemon/experiments/output-head.mjs "$mode"
+done
+```
+
+### Local history results (2026-12-07)
+
+Node 22.23.5, Claude Agent SDK 0.3.329, Linux x86-64. Three independent runs
+per variant, median, 1,000 turns / 3,000 projected items / 15,778,326 bytes
+stored. Approximately 1 in 10 turns has a large synthetic tool result.
+
+| Scenario | SDK calls | CPU ms | Wall ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Legacy, same store | 15 | 1876 | 1344 | 295.5 |
+| Current, same store | 1 | 192 | 137 | 140.9 |
+| Legacy, separate store worker | 15 | 2690 | 1856 | 434.8 |
+| Current, separate store worker | 1 | 443 | 350 | 216.6 |
+
+All runs produced the same SHA-256 over every translated item. These figures
+measure the native-history scan, not the entire daemon, journal overlay, disk
+spool publication, MCP process footprint, or production hub. The synthetic store
+fits comfortably in the OS cache; do not interpret file bytes as physical I/O.
+The full native Claude snapshot remains proportional to history size. No
+native executable is added by this change and no release format changes.
+
+The tool-output-head probe used 134,217,727 input bytes and a 16,384-byte
+preview. Over three isolated runs per mode, the median additional peak RSS
+was 128.6 MiB with the whole-output encoding and 0.4 MiB with bounded
+encoding. Median operation wall time decreased from 29.37 ms to 0.071 ms.
+All preview strings matched exactly; the correctness test separately covers
+UTF-8 boundaries and unpaired surrogates. This is the preview operation only,
+not full receipt, hashing, spool writes or decoding of that output.
