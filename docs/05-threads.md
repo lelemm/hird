@@ -272,6 +272,9 @@ and apply the family when the hub and participating targets support the action.
 The rule covers the parent and all verified descendants,
 including harness subagents. The confirmation names the worker count. A running or
 waiting member, or a question or approval that needs the user, blocks the family.
+Unread passive mesh notifications (such as a completed worker report) alone do not
+block Archive or Restore. They remain in the mailbox and history; Delete keeps the
+stronger pending-record guard.
 A reference in a fork is not an ownership edge. Restoring the parent restores the
 whole reviewed family, including separately archived workers (P514). If a participant
 cannot be coordinated, show it and leave the family unchanged (P515).

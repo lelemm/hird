@@ -34,7 +34,10 @@ each such choice is listed in [pending.md](pending.md) for review.
 Archive, restore and delete follow verified worker relationships (P498). The durable
 spawn ledger and the target's native subagent relationships define ownership. Peers and
 fork references remain separate. Workers holding live or pending work remain visible and
-block the family mutation. For Archive and Restore, the coordinating hub verifies each
+block the family mutation. Passive notices, including completed-turn reports, cannot
+wake an agent and do not block Archive or Restore; they remain in the durable mailbox.
+Messages, results, waking report reminders and unsettled work still block. Delete
+continues to protect all accepted mailbox records. For Archive and Restore, the coordinating hub verifies each
 remote ownership edge with the participating target. Unknown or cross-hub membership
 blocks the operation. While a reservation is held, the hub and target prevent new work
 from entering the family and retain work already accepted for delivery. If observations

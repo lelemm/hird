@@ -37,6 +37,7 @@ import type {
   RequestResponse,
   SpawnedThread,
   StopResult,
+  ThreadFamilyAction,
   ThreadHold,
   ThreadState,
   ThreadSummary,
@@ -3169,12 +3170,14 @@ export class Mesh implements CoreMeshHooks {
     return parent ? this.normalise(parent) : null;
   }
 
-  retentionBlocker(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): string | null {
+  retentionBlocker(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>, action: ThreadFamilyAction): string | null {
     if (this.waiters.has(rt.id) || this.dispatches.has(rt.id) || this.nowInFlight.has(rt.id)) {
       return "This worker has mesh work in progress.";
     }
-    if (this.store.inbox(rt.id, ["pending", "dispatching", "offered", "outcomeUnknown"]).length
-      || unsettledSenders.has(rt.id)) {
+    // Passive notices stay durable and readable after Archive or Restore. They cannot wake a thread.
+    // Delete still protects every accepted mailbox record, including notices.
+    if (this.store.inbox(rt.id, ["pending", "dispatching", "offered", "outcomeUnknown"])
+      .some(record => action === "delete" || wakes(record.message)) || unsettledSenders.has(rt.id)) {
       return "This worker has accepted mesh work that has not been settled.";
     }
     return null;

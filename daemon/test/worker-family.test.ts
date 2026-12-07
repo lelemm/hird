@@ -246,7 +246,7 @@ test("target reservation archives and restores the verified native family once",
   });
   const ready = await host.request<{ features?: string[] }>("initialize", {
     protocol: { min: 1, max: 1 }, client: { name: "hird-test", version: "0.0.0" },
-    clientFeatures: ["threadFamilyRetention"],
+    clientFeatures: ["threadFamilyRetention", "threadFamilyDelete"],
   });
   assert.ok(ready.features?.includes("threadFamilyRetention"));
   const started = await startThread(host, "/fake subagent Explore | Native child | Finished.");
@@ -263,6 +263,23 @@ test("target reservation archives and restores the verified native family once",
   const fake = fakeOf(daemon);
   const parentNative = daemon.core.thread(started.threadId)!.record.native;
   const childNative = daemon.core.thread(child.id)!.record.native;
+  // An unread completion report is a durable, passive notice, exactly as in a completed mesh family.
+  const reportId = "m_turn_report_family_fixture";
+  const reminderId = "m_report_reminder_family_fixture";
+  const report = {
+    id: reportId, kind: "notice" as const, from: childAddress, to: family, root: family,
+    seq: 1, sentAt: new Date().toISOString(), text: "Native child finished its turn (completed).",
+  };
+  await daemon.mesh.store.edit(draft => {
+    draft.put({ message: report, inbox: true, outbox: false, inState: "pending", recipient: started.threadId, storedAt: Date.now() });
+    draft.put({ message: { ...report, id: reminderId, seq: 2 }, inbox: true, outbox: false,
+      inState: "pending", recipient: started.threadId, storedAt: Date.now() });
+  });
+  const blocked = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: family, action: "archive" });
+  assert.ok(blocked.members.flatMap(m => m.blockers).some(b => b.code === "queued_work"), "a waking report reminder remains work");
+  await daemon.mesh.store.edit(draft => draft.update(reminderId, { inState: "consumed" }));
+  const deletion = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: family, action: "delete" });
+  assert.ok(deletion.members.flatMap(m => m.blockers).some(b => b.code === "queued_work"), "Delete still protects the unread report");
   const archiveEffects: string[] = [];
   const restoreEffects: string[] = [];
   const archive = fake.archive.bind(fake);
@@ -294,6 +311,8 @@ test("target reservation archives and restores the verified native family once",
     for (const id of [started.threadId, child.id]) assert.equal(final.changed?.find((r) => r.id === id)?.archived ?? false, desired);
   }
   assert.deepEqual(archiveEffects, [childNative, parentNative]);
+  assert.equal(daemon.mesh.store.get(reportId)?.inState, "pending", "archive and restore do not consume or discard the report");
+  assert.equal(daemon.mesh.store.get(reportId)?.message.text, report.text);
   assert.deepEqual(restoreEffects, [childNative, parentNative]);
 });
 

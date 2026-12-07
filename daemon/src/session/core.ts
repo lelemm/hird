@@ -40,6 +40,7 @@ import type {
   RequestResponse,
   ThreadEffective,
   ThreadEvent,
+  ThreadFamilyAction,
   ThreadFamilyForecastParams,
   ThreadFamilyForecastResult,
   ThreadFamilyMember,
@@ -268,7 +269,7 @@ export interface CoreMeshHooks {
   /** Verified ownership, independent of display-only native parent attribution. */
   retentionParent?(rt: ThreadRuntime): string | null;
   /** Work already accepted by the mesh that would be affected by retention. */
-  retentionBlocker?(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): string | null;
+  retentionBlocker?(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>, action: ThreadFamilyAction): string | null;
   retentionUnsettledSenders?(): ReadonlySet<string>;
   standaloneDeleteBlocker?(): string | null;
   deleteAdmissionBlocker?(addresses: readonly string[]): string | null;
@@ -6316,7 +6317,7 @@ export class Core {
     }
   }
 
-  private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): Array<{ code: string; detail: string }> {
+  private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>, action: ThreadFamilyAction = "delete"): Array<{ code: string; detail: string }> {
     const blockers: Array<{ code: string; detail: string }> = [];
     if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt) || this.requestWrites.has(rt) || this.queueWrites.has(rt)) {
       blockers.push({ code: "pending_work_unknown", detail: "HIRD could not reconcile this thread's pending-work ledger." });
@@ -6331,14 +6332,14 @@ export class Core {
       blockers.push({ code: "turn_in_progress", detail: "This thread is running." });
     }
     if (rt.queue.length || rt.userQueue.length) blockers.push({ code: "queued_work", detail: "This thread has queued work." });
-    const meshReason = this.mesh?.retentionBlocker?.(rt, unsettledSenders);
+    const meshReason = this.mesh?.retentionBlocker?.(rt, unsettledSenders, action);
     if (meshReason) blockers.push({ code: "queued_work", detail: meshReason });
     return blockers;
   }
 
-  private assertRetentionWorkSettled(rt: ThreadRuntime): void {
+  private assertRetentionWorkSettled(rt: ThreadRuntime, action: ThreadFamilyAction = "delete"): void {
     const unsettled = this.mesh?.retentionUnsettledSenders?.() ?? new Set<string>();
-    const blocker = this.retentionWorkBlockers(rt, unsettled)[0];
+    const blocker = this.retentionWorkBlockers(rt, unsettled, action)[0];
     if (blocker) throw notActed(blocker.code, blocker.detail);
   }
 
@@ -6354,11 +6355,11 @@ export class Core {
     if (queued) throw notActed("queued_work", queued);
   }
 
-  private async withLegacyRetention<T>(rt: ThreadRuntime, work: () => Promise<T>, nativeDelete = false): Promise<T> {
+  private async withLegacyRetention<T>(rt: ThreadRuntime, action: ThreadFamilyAction, work: () => Promise<T>, nativeDelete = false): Promise<T> {
     if (this.retentionFencesThread(rt.id) || (this.retentionAdmissions.get(rt.id) ?? 0) > 1) {
       throw notActed("thread_in_use", "This thread is already being changed.");
     }
-    this.assertRetentionWorkSettled(rt);
+    this.assertRetentionWorkSettled(rt, action);
     if (nativeDelete) {
       this.assertStandaloneDeleteAdmission(rt);
       this.legacyNativeDeletes.add(rt.id);
@@ -6609,7 +6610,7 @@ export class Core {
     for (const [address, runtime] of locals) {
       const member = members.get(address)!;
       member.blockers = [
-        ...this.retentionWorkBlockers(runtime, unsettledSenders).map((blocker) => ({ address, ...blocker })),
+        ...this.retentionWorkBlockers(runtime, unsettledSenders, p.action).map((blocker) => ({ address, ...blocker })),
         ...member.blockers,
       ];
     }
@@ -6650,13 +6651,13 @@ export class Core {
     await this.ops.run("thread/archive", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
-      return this.withLegacyRetention(rt, async () => {
+      return this.withLegacyRetention(rt, "archive", async () => {
         await this.requireRetentionSingleton(rt, "archive");
         const provider = await this.gated(rt, "threadArchive", "archive");
-        this.assertRetentionWorkSettled(rt);
+        this.assertRetentionWorkSettled(rt, "archive");
         await provider.archive!(rt.record.native);
         let stopReason: string | undefined;
-        try { this.assertRetentionWorkSettled(rt); }
+        try { this.assertRetentionWorkSettled(rt, "archive"); }
         catch (error) { stopReason = (error as Error).message; }
         rt.record.archived = true;
         rt.record.userArchived = true;
@@ -6674,7 +6675,7 @@ export class Core {
     await this.ops.run("thread/unarchive", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
-      return this.withLegacyRetention(rt, async () => {
+      return this.withLegacyRetention(rt, "restore", async () => {
         await this.requireRetentionSingleton(rt, "restore");
         const away = this.storeAway(rt);
         if (away) throw notActed("provider_unavailable", away);
@@ -6683,7 +6684,7 @@ export class Core {
         if (!provider || typeof provider.unarchive !== "function" || !(inst!.descriptor.capabilities ?? []).includes("threadArchive")) {
           throw notActed("capability_missing", "this thread's provider cannot unarchive threads");
         }
-        this.assertRetentionWorkSettled(rt);
+        this.assertRetentionWorkSettled(rt, "restore");
         await provider.unarchive(rt.record.native);
         rt.record.archived = false;
         rt.record.userArchived = false;
@@ -6771,7 +6772,7 @@ export class Core {
     await this.ops.run("thread/delete", p.opId, async () => {
       const rt = await this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
-      return this.withLegacyRetention(rt, async () => {
+      return this.withLegacyRetention(rt, "delete", async () => {
         await this.refreshExternal(rt);
         this.checkWriter(rt, client, true);
         let verifyNativeRemoval: (() => void) | undefined;
