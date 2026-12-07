@@ -64,6 +64,42 @@ test("a raised request blocks Delete from carrier admission through destination 
   }
 });
 
+test("provider ingress recovers persisted plan proposals and subsequent terminal facts", async () => {
+  const home = tmpHome("ingress-plan-replay-");
+  const log = await IngressLog.open<import("../src/providers/types.js").ProviderEvent>(home, () => {});
+  const proposal = { type: "planProposed", thread: "thread", turnId: "turn", nativeId: "plan",
+    markdown: "# Proposal" } as const;
+  const terminal = { type: "turnCompleted", thread: "thread", turnId: "turn", status: "completed" } as const;
+  // Simulate a previous daemon that persisted the proposal but could not apply it.
+  await log.append({ ...fact(1), fact: proposal });
+  await log.append({ ...fact(2), fact: terminal });
+  assert.ok(await log.close());
+  const applied: { fact: import("../src/providers/types.js").ProviderEvent; live: boolean }[] = [];
+  const ingress = await ProviderIngress.open(home, async ({ fact }, live) => {
+    applied.push({ fact, live });
+  }, () => {}, () => {});
+  const source = await ingress.source("provider", "store");
+  try {
+    await ingress.settleAdmitted();
+    assert.deepEqual(applied, [{ fact: proposal, live: false }, { fact: terminal, live: false }]);
+    // Claude proposals can also carry the native request ID. The next live terminal
+    // observation must still be applied, with its persistence callback confirmed.
+    const liveProposal = { ...proposal, requestId: "plan-exit" };
+    const confirmed = new Promise<void>((resolve, reject) => {
+      assert.equal(source.offer({ ...liveProposal, persisted: error => error ? reject(error) : resolve() }), true);
+    });
+    assert.equal(source.offer(terminal), true);
+    await confirmed;
+    await ingress.settleAdmitted();
+    assert.deepEqual(applied.slice(2), [{ fact: liveProposal, live: true }, { fact: terminal, live: true }]);
+    assert.ok(await ingress.close());
+  } finally {
+    await source.close(true);
+    await ingress.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("provider ingress makes an ordered prefix readable only after the batch barrier", async () => {
   const home = tmpHome("ingress-batch-");
   let release!: () => void;

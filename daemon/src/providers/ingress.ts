@@ -53,6 +53,9 @@ function validFact(fact: unknown): fact is ProviderEvent {
       return typeof fact.turnId === "string";
     case "turnCompleted":
       return typeof fact.turnId === "string" && typeof fact.status === "string";
+    case "planProposed":
+      return typeof fact.turnId === "string" && typeof fact.nativeId === "string"
+        && typeof fact.markdown === "string" && (fact.requestId === undefined || typeof fact.requestId === "string");
     case "itemStarted":
     case "itemUpdated":
     case "itemCompleted":
