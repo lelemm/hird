@@ -101,6 +101,36 @@ test("the stdio bridge waits beyond its ordinary deadline for a legacy handover"
   await c.close();
 });
 
+test("a detached daemon crash is recorded after its original bridge exits", { skip: process.platform === "win32" }, async (t) => {
+  const home = tmpHome("hirdd-detached-crash-");
+  fs.mkdirSync(path.join(home, "tmp"));
+  const bridge = StdioClient.spawn(home);
+  const pidFile = path.join(home, "run", "hirdd.pid");
+  let killed = false;
+  t.after(async () => {
+    if (!bridge.exited) await bridge.close();
+    if (!killed && fs.existsSync(pidFile)) {
+      process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGTERM");
+      await until(() => !fs.existsSync(pidFile), "test daemon claim release");
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  await bridge.request("initialize", init);
+  const pid = Number(fs.readFileSync(pidFile, "utf8"));
+  assert.ok(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid);
+  await bridge.close();
+  process.kill(pid, "SIGKILL");
+  killed = true;
+  const log = path.join(home, "logs", "hirdd-crashes.log");
+  const record = await until(() => {
+    if (!fs.existsSync(log)) return;
+    const line = fs.readFileSync(log, "utf8");
+    if (line.endsWith("\n")) return JSON.parse(line);
+  }, "crash record");
+  assert.equal(record.pid, pid);
+  assert.equal(record.signal, "SIGKILL");
+});
+
 test("hirdd connect over stdio: starts the daemon, initializes, and completes a turn", async (t) => {
   assert.ok(fs.existsSync(BUNDLE), "npm run build first");
   const home = tmpHome("hirdd-e2e-");

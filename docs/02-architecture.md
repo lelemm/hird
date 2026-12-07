@@ -203,6 +203,19 @@ the window and the hub before an upgrade. Setup restores a wanted local hub with
 launch enabled through the per-user `Run` value `HIRD hub`. A fresh install leaves the
 local hub off until the user enables it ([Installing HIRD](install.md)).
 
+### Diagnosing target daemon crashes
+
+A `hirdd connect` bridge starts the daemon under a small detached watcher. The watcher
+outlives the original bridge, continues draining the daemon's stderr and records an unexpected
+exit without restarting it. The next bridge connects or starts a daemon as usual. On the
+affected target, check `~/.hird/logs/hirdd-crashes.log` (under `HIRD_HOME` if overridden).
+Each JSON line records the time, build, PID, exit code or signal, and up to 24 KiB of stderr.
+The log is private to the user and rotates at 512 KiB with one backup (`.1`). Clean exits
+and handled startup refusals don't count as crashes. An explicit `hirdd serve` without a bridge
+also records uncaught JavaScript exceptions, but needs its own service supervisor for native
+crashes or signals. If WSL or the entire machine stops, the watcher may stop with it and
+cannot record that exit.
+
 ### Attaching over Tailscale
 
 The [Android client](14-android.md) and [desktop window](07-ui.md#several-hubs-on-desktop)

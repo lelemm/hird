@@ -37,12 +37,19 @@ async function serve(args: string[]): Promise<void> {
   const { Daemon, DEFAULT_IDLE_TIMEOUT_MS, defaultHome } = await import("./session/daemon.js");
   const { AlreadyServing } = await import("./session/server.js");
   const env = process.env;
+  const home = defaultHome(env);
+  if (!args.includes("--supervised")) {
+    const { logCrash } = await import("./util/crash-log.js");
+    process.on("uncaughtExceptionMonitor", (error, origin) => {
+      logCrash(home, { build: BUILD, pid: process.pid, origin, detail: error.stack ?? String(error) });
+    });
+  }
   const idleRaw = flag(args, "--idle-timeout") ?? env.HIRD_IDLE_TIMEOUT_MS;
   const idleTimeoutMs = idleRaw !== undefined && /^\d+$/.test(idleRaw) ? Number(idleRaw) : DEFAULT_IDLE_TIMEOUT_MS;
   let daemon: import("./session/daemon.js").Daemon;
   try {
     daemon = await Daemon.start({
-      home: defaultHome(env),
+      home,
       build: BUILD,
       env,
       idleTimeoutMs,
@@ -89,8 +96,8 @@ async function connect(channel?: { name: string; description?: string }): Promis
     .find((line) => line.startsWith(STARTUP_BLOCKED))?.slice(STARTUP_BLOCKED.length);
   let sock = await dial(socket);
   if (!sock) {
-    // Nothing is serving: start the daemon, detached, so it outlives this bridge.
-    const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, "serve"], {
+    // Detach the watcher and daemon together so both outlive this bridge.
+    const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, "watch-serve"], {
       detached: true,
       windowsHide: true,
       stdio: ["ignore", "ignore", "pipe"],
@@ -163,6 +170,23 @@ async function main(): Promise<void> {
     case "serve":
       await serve(args);
       return;
+    case "watch-serve": {
+      const { defaultHome } = await import("./util/home.js");
+      const { watchServingChild } = await import("./util/crash-log.js");
+      // The startup progress pipe belongs to a disposable connect/channel command.
+      let pipeAvailable = true;
+      process.stderr.on("error", () => { pipeAvailable = false; });
+      process.exitCode = await watchServingChild({
+        executable: process.execPath,
+        args: [...process.execArgv, process.argv[1]!, "serve", "--supervised"],
+        home: defaultHome(),
+        build: BUILD,
+        startupBlocked: STARTUP_BLOCKED,
+        startupMessages: [STARTUP_BLOCKED, STARTUP_SEALING, STARTUP_PREVIOUS_WRITER],
+        forward: (line) => { if (pipeAvailable) process.stderr.write(line + "\n"); },
+      });
+      return;
+    }
     case "connect":
       await connect();
       return;

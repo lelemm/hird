@@ -73,6 +73,28 @@ that hub. A newer window offers **Update HIRD on this computer** (rule 1). The w
 updater ([P436](#updating-on-linux-p436)) updates the same three paths in place. It keeps the
 absolute `Exec` line, so the two ways of updating can be mixed.
 
+### Microphone and web preview
+
+On Arch, HIRD uses ALSA for microphone capture. If it picks the wrong input and you use
+PipeWire, point the launcher at an ALSA config that selects PipeWire. Create
+`~/.config/hird/alsa-pipewire.conf` with these lines (check that the included files exist):
+
+```text
+</usr/share/alsa/alsa.conf>
+</usr/share/alsa/alsa.conf.d/99-pipewire-default.conf>
+```
+
+In `~/.local/share/applications/hird.desktop`, set `Exec` to
+`env ALSA_CONFIG_PATH=/absolute/path/to/alsa-pipewire.conf /absolute/path/to/hird`.
+Fuzzel uses this entry. In-app updates keep the existing `Exec` line; if you reinstall
+from the tarball, check it again.
+
+Web preview needs the HIRD CEF adapter, not just Chromium's libraries or the old YAAC
+adapter. The preview helper uses native Wayland in a Wayland session. Stage it with `scripts/build-preview-runtime.sh linux64 <directory>` from the
+matching HIRD source. Use a sibling `cef/` directory next to the binary, or set
+`HIRD_CEF_DIR` to the staged directory in the launcher. See
+[CEF setup](../crates/hird-preview/README.md#dev-run-on-linux-x64).
+
 ### Remove
 
 ```sh

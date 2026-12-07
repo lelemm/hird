@@ -433,6 +433,11 @@ fn run_host(
     }
     #[cfg(target_os = "linux")]
     {
+        // CEF defaults to X11 even when the window was launched by a Wayland compositor.
+        // Select the native backend for the helper so preview does not depend on XWayland.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
+            command.arg("--ozone-platform=wayland");
+        }
         let paths = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
         let mut libs = vec![dir.clone()];
         libs.extend(std::env::split_paths(&paths).filter(|p| !p.as_os_str().is_empty()));

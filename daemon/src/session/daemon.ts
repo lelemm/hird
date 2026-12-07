@@ -136,9 +136,7 @@ export function readStartupError(home: string): string | undefined {
   return recoveryBytes(startupErrorPath(home))?.toString("utf8").trim();
 }
 
-export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
-  return path.resolve(env.HIRD_HOME ?? path.join(os.homedir(), ".hird"));
-}
+export { defaultHome } from "../util/home.js";
 
 export async function importYaac(home: string, source: string): Promise<void> {
   const state = readStopState(path.join(source, "state.json"));
