@@ -1698,10 +1698,55 @@ fn speed_action(ui: &mut egui::Ui, p: &Palette, speed: hird_core::controls::Fast
     resp.on_hover_text(label)
 }
 
+/// The same document icon as Android, painted in the bundled icon font rather than
+/// relying on a Unicode symbol in the user's text font.
+fn plan_action(ui: &mut egui::Ui, p: &Palette, active: bool, awaiting: bool, can_toggle: bool, next_turn: bool) -> egui::Response {
+    use hird_core::design::{icon, radius, row};
+    let enabled = awaiting || can_toggle;
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::Vec2::splat(row::ICON_HIT),
+        if enabled { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    let label = if awaiting { "Review latest plan" } else if active { "Turn Plan Mode off" } else { "Turn Plan Mode on" };
+    resp.widget_info(|| {
+        if awaiting {
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+        } else {
+            egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, active, label)
+        }
+    });
+    let st = crate::ux::interaction(&resp);
+    let fill = match (st.pressed, st.hovered, active) {
+        (true, _, _) => Some(p.pressed),
+        (_, true, true) => Some(p.selected_hover),
+        (_, true, false) if enabled => Some(p.hover),
+        (_, _, true) => Some(p.selected),
+        _ => None,
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, radius::CONTROL, fill);
+    }
+    let ink = if awaiting { p.needs } else if !enabled { p.unavailable } else if active { p.primary }
+        else if st.hovered { p.text } else { p.text2 };
+    let glyph = crate::ux::glyph(ui.painter(), rect.center(), row::ICON, icon::FILE, ink);
+    if awaiting {
+        ui.painter().circle_filled(rect.center() + egui::vec2(9.0, -7.0), 2.0, p.needs);
+    }
+    if enabled && st.focused {
+        crate::ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    crate::ux_side::record_visible(ui, "composer.controls.plan", crate::anchors::Anchor {
+        visual: rect, hit: enabled.then_some(rect), text: Some(glyph),
+    });
+    resp.on_hover_text(if awaiting { label.to_owned() } else if !enabled {
+        "Plan Mode cannot be changed while this thread is read-only or disconnected.".into()
+    } else if next_turn { format!("{label} · applies to the next message") } else { label.to_owned() })
+}
+
 /// The control row (spec-shell §5): under the composer, its first label on the composer's
-/// text edge; model · effort · speed · mode · agents (S1 selectors, 8 apart; speed an icon
-/// action) · 16 · the context meter · 16 · Fork · the terminal. It wraps to a second row
-/// when it does not fit.
+/// text edge; model · effort · plan · speed · mode · agents (S1 selectors, 8 apart; plan
+/// and speed are icon actions) · 16 · the context meter · 16 · Fork · the terminal. It wraps
+/// to a second row when it does not fit.
 fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &Target, actions: &mut Vec<Action>) {
     use hird_core::design::{space, text as tx};
     let p = app.p;
@@ -1785,9 +1830,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &
         if let Target::Thread(key) = target && app.client.plan_supported(key) {
             let plan = crate::planning::composer(app, key);
             let awaiting = plan["awaiting"] == true;
-            let button = egui::Button::selectable(plan["enabled"] == true, if awaiting { "☷ •" } else { "☷" });
-            let hint = if awaiting { "Review latest plan" } else if plan["nextTurn"] == true { "Plan mode for the next message" } else { "Plan mode" };
-            if ui.add_enabled(awaiting || plan["canToggle"] == true, button).on_hover_text(hint).clicked() {
+            if plan_action(ui, &p, plan["enabled"] == true, awaiting, plan["canToggle"] == true, plan["nextTurn"] == true).clicked() {
                 let command = if awaiting { "planning.open" } else { "planning.toggle" };
                 crate::planning::command(app, key, command, &serde_json::Value::Null);
             }
@@ -2161,6 +2204,48 @@ mod tests {
     use egui::{Event, RawInput};
 
     use super::*;
+
+    #[test]
+    fn plan_mode_draws_the_bundled_document_icon_next_to_effort_when_supported() {
+        use hird_core::design::icon;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let k = hird_core::demo::threads::users();
+        app.open(&k, None);
+        for _ in 0..6 { app.pump_demo(); }
+        crate::anchors::enable(true);
+        let render = |app: &mut HirdApp| {
+            crate::anchors::forget(&ctx, "composer.controls");
+            let ControlRowView::Row(row) = thread_row(&app.client.state, &k) else {
+                panic!("the demo thread has composer controls");
+            };
+            let mut out = ctx.run_ui(RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 200.0))),
+                ..Default::default()
+            }, |ui| {
+                control_row(ui, app, &row, &Target::Thread(k.clone()), &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            out
+        };
+        render(&mut app);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("composer.controls.plan"));
+
+        let effective = app.client.state.transcripts.get_mut(&k).unwrap().effective.as_mut().unwrap();
+        effective.capabilities.push(hird_protocol::Capability::PlanMode);
+        let out = render(&mut app);
+        let anchors = crate::anchors::snapshot(&ctx);
+        let effort = anchors["composer.controls.effort"].visual;
+        let plan = anchors["composer.controls.plan"];
+        assert!(plan.visual.left() >= effort.right());
+        assert!((plan.visual.center().y - effort.center().y).abs() < 1.0);
+        let expected = icon::FILE.to_string();
+        assert!(out.shapes.iter().any(|shape| matches!(
+            &shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == expected
+                && text.galley.job.sections[0].format.font_id.family == egui::FontFamily::Name(theme::ICONS.into())
+        )));
+    }
 
     fn key(k: Key, modifiers: Modifiers) -> Event {
         Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers }

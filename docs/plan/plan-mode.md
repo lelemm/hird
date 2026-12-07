@@ -8,7 +8,8 @@ and GPT-6.2-Astra workers. The provider checks below are release gates, not supp
 - **Enter or leave Plan.** Put a Plan control beside Effort only when the current
   thread advertises the optional `planMode` capability. Off, on, and awaiting a plan
   decision are distinguishable by label and icon, not only by color. Show an explanation
-  when writing is not allowed or a change applies to the next turn. On Android use a
+  when writing is not allowed or a change applies to the next turn. egui and Android use
+  the document icon from the bundled icon font. On Android use a
   48 dp touch target and an explicit TalkBack label.
 - **Read a completed plan.** Keep a floating **Plan · vN** button in the same visual
   family as the workers pill. Keep it clear of Send and the jump-to-latest button.
