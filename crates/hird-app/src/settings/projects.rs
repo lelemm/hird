@@ -322,14 +322,31 @@ fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,actions:&mut Vec<A
     if !cancel && !ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) {flow.edit=Some(e);}
 }
 
+// Keep the gate and the renderer on the same visibility predicate. An unregistered
+// dialog is treated as closed after every pass, invalidating its opening and input.
+fn icon_project<'a>(app: &'a HirdApp, flow: &Flow) -> Option<&'a Project> {
+    if flow.icon_closed || flow.confirmation.is_some() { return None; }
+    let id = app.project_icons.preview.as_ref().map(|p| &p.project)
+        .or_else(|| app.project_icons.generation.as_ref().map(|g| &g.project))
+        .or(flow.icon_project.as_ref())?;
+    app.client.state.project(id)
+}
+
+pub(super) fn requested_dialog(app: &HirdApp) -> Option<&'static str> {
+    let flow = app.ctx.data(|d| d.get_temp::<Flow>(Id::new("settings-projects-flow")))?;
+    if flow.confirmation.is_some() {
+        Some("settings-project-confirm")
+    } else if icon_project(app, &flow).is_some() {
+        Some("settings-project-icon")
+    } else {
+        None
+    }
+}
+
 fn icon_dialog(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow) {
     use hird_core::dialog_view::{Control, Value, Selector, MenuEntry, ListView};
-    if flow.icon_closed || flow.confirmation.is_some() {return}
-    let project=app.project_icons.preview.as_ref().map(|p|p.project.clone())
-        .or_else(||app.project_icons.generation.as_ref().map(|g|g.project.clone()))
-        .or_else(||flow.icon_project.clone());
-    let Some(id)=project else{return};
-    let Some(project)=app.client.state.project(&id).cloned() else{return};
+    let Some(project) = icon_project(app, flow).cloned() else { return };
+    let id = project.id.clone();
     let mut v=DialogView::new("settings-project-icon",format!("Icon for {}",project.name),DialogWidth::Form);
     v.body.push(Block::fact("Target",app.client.state.target_name(&project.target)));
     let shared=icons::members(&app.client.state,&id);
@@ -459,6 +476,48 @@ fn confirm(ui:&mut Ui,app:&mut HirdApp,flow:&mut Flow) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_modals_keep_their_opening_and_accept_escape() {
+        use super::*;
+        use hird_core::settings::Page;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Projects;
+        icons::demo_fixture(&mut app);
+        demo_icon_dialog(&mut app, false);
+        let frame = |app: &mut HirdApp, events| {
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1200., 1000.));
+            crate::app::tests::window_frame(&ctx, app, egui::RawInput {
+                screen_rect: Some(screen), events, ..Default::default()
+            });
+        };
+        for dialog in ["settings-project-icon", "settings-project-confirm"] {
+            if dialog == "settings-project-confirm" {
+                let project = app.client.state.projects[0].clone();
+                ctx.data_mut(|d| {
+                    d.get_temp_mut_or_default::<Flow>(Id::new("settings-projects-flow"))
+                        .confirmation = Some(Confirm::Project(project));
+                });
+            }
+            assert!(app.requested_dialogs().iter().any(|id| id == dialog));
+            frame(&mut app, vec![]);
+            let opening = crate::ux_dialog::top_open(&ctx).expect("dialog stays open");
+            assert_eq!(opening.0, dialog);
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+                assert_eq!(crate::ux_dialog::top_open(&ctx), Some(opening.clone()));
+            }
+            frame(&mut app, [true, false].into_iter().map(|pressed| egui::Event::Key {
+                key: egui::Key::Escape, physical_key: None, pressed,
+                repeat: false, modifiers: egui::Modifiers::NONE,
+            }).collect());
+            assert!(!app.requested_dialogs().iter().any(|id| id == dialog));
+            frame(&mut app, vec![]);
+            assert!(crate::ux_dialog::top_open(&ctx).is_none());
+        }
+    }
+
     #[test]
     fn project_actions_stay_in_the_column_at_wide_and_narrow_widths() {
         use egui::{Rect,Pos2,vec2};

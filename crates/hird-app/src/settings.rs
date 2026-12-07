@@ -164,6 +164,9 @@ pub(crate) fn requested_dialogs(app: &HirdApp) -> impl Iterator<Item = String> {
     let surface = app.surface();
     let page = (surface == Surface::Settings).then_some(ui.settings_page);
     let mut dialogs = Vec::new();
+    if page == Some(Page::Projects) {
+        dialogs.extend(projects::requested_dialog(app));
+    }
     if page == Some(Page::Keyboard) && ui.set.keys.conflict.is_some() {
         dialogs.push("keyboardConflict");
     }
