@@ -838,8 +838,10 @@ for (const cut of ["before", "after"] as const) {
     const response: RequestResponse = { requestKind: "question", answers: { q1: { selected: ["A"] } } };
     const answer = () => host.request("request/respond", { threadId, opId: opId(), requestId, response });
     if (cut === "before") {
-      // The fake's in-memory request handler exits with hirdd. Model the
-      // independent harness still holding the request under the same id.
+      // The durable pending item is not proof that the native harness can
+      // receive its answer. Re-advertise the same live request in the fixture.
+      await assert.rejects(answer(), { code: "provider_unavailable", message: /not made this question available/ });
+      fake.hasPendingRequest = (thread, id) => thread === native && id === requestId;
       const forwarded: unknown[] = [];
       fake.respond = async (thread, id, supplied) => {
         forwarded.push([thread, id, supplied]);
