@@ -100,6 +100,9 @@ and `daemons` (each `{id, name, status, canUpdateNow, requiresConfirmation, conf
 `requiresConfirmation` holds only while turns run on the target, and `confirm` is then the
 `{title, text}` to ask with, saying how many turns **Update now** interrupts).
 The existing hub progress row and update commands carry the request outcome and confirmation.
+A successful hub update remains in Settings for inspection. On Android, the automatic
+update overlay excludes completed successes with no new offer, while real offers,
+in-progress updates and failures stay visible.
 `hub/update/request {build, opId}` is the same frozen request after hello on every route, including
 when hello reports a mismatch. Unsupported hosts return a reason.
 

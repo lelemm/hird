@@ -77,6 +77,23 @@ class UpdateCardsTest {
         val card = UpdateCards.cards(offers, hubs).single() as Card.Hub
         assertEquals("error", card.row!!["tone"].text)
         assertTrue(card.row!!["actions"].objects.isEmpty())
+        assertEquals(listOf(card), UpdateCards.overlayCards(listOf(card)))
+    }
+
+    @Test
+    fun a_completed_hub_update_is_history_not_an_update_prompt() {
+        val succeeded = ""","pcUpdate":{"id":"pc","label":"HIRD on work","status":"Windows and the WSL hub are up to date.","updateOutcome":"succeeded"}"""
+        val hubs = listOf(HubShell("h1", "work", shell("0.1.0+1017", succeeded)))
+        val offers = json("""{"ui":null,"hubs":[{"id":"h1","build":"0.1.0+1017","relation":"equal","offer":null}]}""")
+        val cards = UpdateCards.cards(offers, hubs)
+        val history = cards.single() as Card.Hub
+        assertEquals(false, history.offered)
+        assertTrue(UpdateCards.overlayCards(cards).isEmpty())
+        assertEquals("Windows and the WSL hub are up to date.", history.row!!["status"].text)
+
+        // A late coordinator offer must not resurrect an update to the build already installed.
+        val stale = json("""{"ui":null,"hubs":[{"id":"h1","build":"0.1.0+1016","relation":"hubBehind","offer":"0.1.0+1017"}]}""")
+        assertTrue(UpdateCards.overlayCards(UpdateCards.cards(stale, hubs)).isEmpty())
     }
 
     @Test

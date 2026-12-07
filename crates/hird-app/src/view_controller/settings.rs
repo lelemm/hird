@@ -1698,7 +1698,9 @@ pub(super) fn host_update_row(app: &HirdApp) -> Option<Value> {
 fn host_update_view(pc: &str, own: &str, hub: &hird_core::state::HubState) -> Option<Value> {
     use hird_core::state::HostUpdatePhase as P;
     let offered = hird_core::update::offers_host_update(own, hub.build.as_deref());
-    let update = hub.host_update.as_ref().filter(|u| u.requested_here || matches!(u.phase, P::Failed(_) | P::Succeeded(_)));
+    let update = hub.host_update.as_ref()
+        .filter(|u| u.requested_here || matches!(u.phase, P::Failed(_) | P::Succeeded(_)))
+        .filter(|u| !offered || u.build == own || !matches!(u.phase, P::Succeeded(_)));
     if !offered && update.is_none() {
         return None;
     }
@@ -1724,7 +1726,10 @@ fn host_update_view(pc: &str, own: &str, hub: &hird_core::state::HubState) -> Op
         Some(P::Installing) => row["status"] = json!(format!("{pc} is installing HIRD {own} and restarting its hub.")),
         Some(P::Restarting) => row["status"] = json!(format!("{pc} is updating… This device reconnects when it is back.")),
         Some(P::Other(phase)) => row["status"] = json!(format!("{pc}: {phase}")),
-        Some(P::Succeeded(message)) => row["status"] = json!(message),
+        Some(P::Succeeded(message)) => {
+            row["status"] = json!(message);
+            row["updateOutcome"] = json!("succeeded");
+        }
         Some(P::Failed(why)) => {
             row["status"] = json!(why);
             row["tone"] = json!("error");
@@ -3046,6 +3051,18 @@ mod tests {
         let view = host_update_view("desk", phone, &state).unwrap();
         assert_eq!(view["rows"][0]["tone"], "error");
         assert_eq!(view["rows"][0]["actions"][0]["id"], "pc.update");
+
+        // A successful update is retained in Settings, but it is no longer an offer.
+        state.build = Some(phone.into());
+        state.host_update.as_mut().unwrap().phase = HostUpdatePhase::Succeeded("Both are up to date.".into());
+        let view = host_update_view("desk", phone, &state).unwrap();
+        assert_eq!(view["rows"][0]["status"], "Both are up to date.");
+        assert_eq!(view["rows"][0]["updateOutcome"], "succeeded");
+        assert!(view["rows"][0]["actions"].is_null());
+
+        let next = host_update_view("desk", "0.1.0+1070", &state).unwrap();
+        assert_eq!(next["rows"][0]["actions"][0]["id"], "pc.update");
+        assert!(next["rows"][0]["updateOutcome"].is_null());
     }
 
     #[test]

@@ -34,7 +34,7 @@ object UpdateCards {
          * its action (with its confirmation) or the step it is at. While it is null, the hub has
          * not attached yet and the card says so with no button.
          */
-        data class Hub(val key: String, val name: String, val hubBuild: String?, val build: String, val row: JsonObject?) : Card
+        data class Hub(val key: String, val name: String, val hubBuild: String?, val build: String, val row: JsonObject?, val offered: Boolean = true) : Card
         /**
          * hirdd on [target] (on hub [name]) will update when idle; **Update now** when
          * [canUpdateNow], asking first with [confirm] when it would interrupt turns.
@@ -74,6 +74,9 @@ object UpdateCards {
             val key = h["id"].text ?: continue
             val build = h["offer"].text ?: continue
             val hub = byKey[key] ?: continue
+            val current = BuildLabel.parse(hub.build)
+            val target = BuildLabel.parse(build)
+            if (current?.number != null && target?.number != null && !Updates.isNewer(target, current)) continue
             offered += key
             out += Card.Hub(key, hub.name, h["build"].text ?: hub.build, build, hub.shell["hub"]["pcUpdate"].obj)
         }
@@ -83,7 +86,7 @@ object UpdateCards {
             if (hub.key in offered) continue
             val row = hub.shell["hub"]["pcUpdate"].obj ?: continue
             if (row["status"].text == null) continue
-            out += Card.Hub(hub.key, hub.name, hub.build, row["label"].text ?: "", row)
+            out += Card.Hub(hub.key, hub.name, hub.build, row["label"].text ?: "", row, offered = false)
         }
         for (hub in hubs) for (d in hub.shell["updates"]["daemons"].objects) {
             val id = d["id"].text ?: continue
@@ -92,6 +95,11 @@ object UpdateCards {
                 d["confirm"].obj?.let { ActionConfirm(it["title"].str, it["text"].str, "Update now") })
         }
         return out
+    }
+
+    /** Successful operations remain visible in Settings, not as a new update prompt over the list. */
+    fun overlayCards(cards: List<Card>): List<Card> = cards.filterNot {
+        it is Card.Hub && !it.offered && it.row["updateOutcome"].text == "succeeded"
     }
 
     /** A stable key of what is offered, so **Later** hides these cards until something changes. */

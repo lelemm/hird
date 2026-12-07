@@ -86,7 +86,7 @@ private var installWhenReady by mutableStateOf(false)
 fun UpdateCardsOverlay(modifier: Modifier = Modifier, visible: Boolean = true) {
     CheckLatestOnce()
     PhoneInstallOnReady()
-    val cards = rememberUpdateCards()
+    val cards = UpdateCards.overlayCards(rememberUpdateCards())
     val busy = AppUpdates.state !is State.Idle
     val signature = UpdateCards.signature(cards)
     var hidden by rememberSaveable { mutableStateOf<String?>(null) }
@@ -159,7 +159,7 @@ private fun UpdateCardList(cards: List<Card>, phoneCardAlways: Boolean) {
         val rt = HirdRuntime.running[card.key] ?: continue
         val drafts = remember(card.key) { mutableStateMapOf<String, String>() }
         Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-            T("Update HIRD on ${card.name}", type.ui)
+            if (card.offered) T("Update HIRD on ${card.name}", type.ui)
             val row = card.row
             // The hub controller's own row: the button with its confirmation, then each step
             // the hub reports, or the reason it refused (an unsupported host says why).
