@@ -1237,6 +1237,8 @@ The ingress writer syncs its own files independently of the session journal. Bot
 same storage volume. The applied cursor advances after destination barriers and permits
 reclaiming the covered segments. `hirdd load` reports reserved bytes, committed and
 applied positions, and possible history gaps.
+Native plan proposals are persisted and replayed through this same ingress path before
+reclaiming their covered records; a restart preserves both the proposal and the turn ending.
 The provider registry captures the emitting adapter and its store before admitting an
 observation. Queued and buffered observations keep that binding across a provider
 reconfiguration. A pending request belongs to the store that raised it.

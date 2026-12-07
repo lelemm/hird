@@ -6,6 +6,7 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import { test } from "node:test";
 import { ProviderIngress } from "../src/providers/ingress.js";
+import type { ProviderEvent } from "../src/providers/types.js";
 import { IngressLog, IngressRecordTooLarge } from "../src/providers/ingress-log.js";
 import { DEFAULT_JOURNAL_OPTIONS, Journal } from "../src/session/journal.js";
 import type { ThreadEvent } from "../src/protocol/generated/types.js";
@@ -163,6 +164,40 @@ test("provider ingress replays its durable suffix and can continue after reclaim
     await log.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("a persisted Plan proposal and the later turn completions replay without fencing ingress", async () => {
+  const home = tmpHome("ingress-plan-replay-");
+  const events: ProviderEvent[] = [
+    { type: "turnStarted", thread: "original", turnId: "turn" },
+    { type: "planProposed", thread: "original", turnId: "turn", nativeId: "plan", markdown: "# Preserved plan" },
+    { type: "turnCompleted", thread: "original", turnId: "turn", status: "completed" },
+    { type: "turnStarted", thread: "fork", turnId: "fork-turn" },
+    { type: "planProposed", thread: "fork", turnId: "fork-turn", nativeId: "fork-plan", markdown: "# Fork plan", requestId: "request" },
+    { type: "turnCompleted", thread: "fork", turnId: "fork-turn", status: "completed" },
+  ];
+  const seen: ProviderEvent[] = [];
+  try {
+    const log = await IngressLog.open<ProviderEvent>(home, () => {});
+    try {
+      for (const [index, event] of events.entries()) {
+        await log.append({ ...fact(index + 1), fact: event });
+      }
+      await log.checkpoint(1); // Previous daemon stopped immediately before the proposal.
+    } finally { assert.ok(await log.close()); }
+
+    const ingress = await ProviderIngress.open(home, async ({ fact }, live) => {
+      assert.equal(live, false);
+      seen.push(fact);
+    }, () => {}, () => {});
+    try {
+      await ingress.settleAdmitted();
+      assert.deepEqual(seen, events.slice(1));
+    } finally { assert.ok(await ingress.close()); }
+    const reopened = await IngressLog.open<ProviderEvent>(home, () => {});
+    try { assert.equal(reopened.progress.applied, events.length); }
+    finally { await reopened.close(); }
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
 test("an oversized observation streams through a dedicated segment in source order", async () => {
