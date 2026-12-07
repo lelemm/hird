@@ -433,6 +433,7 @@ pub struct Client {
     pub plans: HashMap<ThreadKey, hird_protocol::ThreadPlansResult>,
     pub plan_text: HashMap<(ThreadKey, u32), String>,
     plan_watch: Option<(ThreadKey, u32, bool, usize)>,
+    plan_reads_waiting: HashSet<(ThreadKey, u32)>,
     resubscribe_after_read: HashSet<ThreadKey>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
@@ -604,6 +605,7 @@ impl Client {
             plans: HashMap::new(),
             plan_text: HashMap::new(),
             plan_watch: None,
+            plan_reads_waiting: HashSet::new(),
             preview_replies: Vec::new(),
             troubleshoot_reply: None,
             catalog_reply: None,
@@ -690,6 +692,7 @@ impl Client {
         }
         self.link = Box::new(crate::link::DetachedLink);
         self.state.hub.attached = false;
+        self.plan_watch = None;
         self.browser_input = None;
         self.browser_revocations.extend(self.browser_hosts.keys().cloned());
         self.browser_hosts.clear();
@@ -791,14 +794,24 @@ impl Client {
             .is_some_and(|e| e.capabilities.contains(&hird_protocol::Capability::PlanMode))
     }
 
+    fn plan_target_connected(&self, key: &ThreadKey) -> bool {
+        self.state.hub.attached && !self.state.hub.reconnecting
+            && self.state.target(&key.target).is_some_and(|t| t.connected())
+    }
+
     pub fn list_plans(&mut self, key: &ThreadKey) {
-        if self.state.hub.reconnecting || self.pending.values().any(|c| matches!(c, Call::Plans(k) if k == key)) { return; }
+        if !self.plan_target_connected(key) || self.pending.values().any(|c| matches!(c, Call::Plans(k) if k == key)) { return; }
         self.routed(&key.target, m::THREAD_PLANS_LIST, json!({ "threadId": key.thread }), Call::Plans(key.clone()));
     }
 
     pub fn read_plan(&mut self, key: &ThreadKey, revision: u32) {
         if self.plan_text.contains_key(&(key.clone(), revision))
             || self.pending.values().any(|c| matches!(c, Call::PlanRead(k, r) if k == key && *r == revision)) { return; }
+        if !self.plan_target_connected(key) {
+            self.plan_reads_waiting.insert((key.clone(), revision));
+            return;
+        }
+        self.plan_reads_waiting.remove(&(key.clone(), revision));
         self.routed(&key.target, m::THREAD_PLAN_READ, json!({ "threadId": key.thread, "revision": revision }), Call::PlanRead(key.clone(), revision));
     }
 
@@ -817,7 +830,7 @@ impl Client {
     }
 
     fn pump_planning(&mut self) -> bool {
-        let next = self.state.selected_thread().filter(|k| self.state.hub.attached && !self.state.hub.reconnecting && self.plan_supported(k))
+        let next = self.state.selected_thread().filter(|k| self.plan_target_connected(k) && self.plan_supported(k))
             .and_then(|k| self.state.transcripts.get(k).map(|t| {
                 let rev = t.items().iter().rev().find_map(|i| match &i.body {
                     ItemBody::ProposedPlan(p) => Some(p.revision), _ => None,
@@ -1757,6 +1770,7 @@ impl Client {
             }
             Call::PlanRead(key, revision) => {
                 if let Ok(plan) = serde_json::from_value::<hird_protocol::ThreadPlanReadResult>(result) {
+                    self.plan_reads_waiting.remove(&(key.clone(), revision));
                     self.plan_text.insert((key, revision), plan.markdown);
                 }
             }
@@ -2377,7 +2391,19 @@ impl Client {
                 }
             }
             Call::Btw(id,op,generation) => self.btw_result(id,op,generation,Err(error)),
-            Call::Plans(key) | Call::PlanRead(key, _) | Call::PlanAction(key) =>
+            // Metadata is refreshed passively for the selected thread, even outside Plan
+            // mode. A read failure is not a failed user operation. Keep the cached revisions
+            // and do not invalidate the watch here: a daemon still marked Connected can be
+            // draining, and retrying every pump would hammer that daemon.
+            Call::Plans(_) => {}
+            Call::PlanRead(key, revision) if error.code == ErrorCode::TargetOffline
+                || error.code == ErrorCode::OutcomeUnknown
+                || !self.plan_target_connected(&key)
+                || (error.code == ErrorCode::InternalError && error.message == "hirdd is stopping") =>
+            {
+                self.plan_reads_waiting.insert((key, revision));
+            }
+            Call::PlanRead(key, _) | Call::PlanAction(key) =>
                 self.error(Some(key), format!("Plan: {}", error.message)),
             Call::WorkflowStop { key, .. } => {
                 let message = if error.code == ErrorCode::OutcomeUnknown {
@@ -2794,6 +2820,9 @@ impl Client {
                 let id = p.id.clone();
                 let now_connected = p.state.status == attach::ConnectionStatus::Connected;
                 self.state.apply_target_state(p);
+                if was != Some(now_connected) && self.plan_watch.as_ref().is_some_and(|(key, ..)| key.target == id) {
+                    self.plan_watch = None;
+                }
                 self.sync_target_notices();
                 if now_connected && was == Some(false) {
                     // A page requested before this reconnect cannot mark its replacement
@@ -2949,6 +2978,12 @@ impl Client {
 
     fn load_target(&mut self, target: &TargetId) {
         if self.state.target(target).is_some_and(|record| record.connected()) {
+            // Retry only content reads interrupted by the previous connection, never Plan
+            // decisions/toggles. This hook runs after a successful hello or target reconnect.
+            let waiting: Vec<_> = self.plan_reads_waiting.iter().filter(|(key, _)| &key.target == target).cloned().collect();
+            for (key, revision) in waiting {
+                self.read_plan(&key, revision);
+            }
             self.routed(target, m::DISCOVERY_CAPS, json!({}), Call::SessionDiscovery { target: target.clone(), write: false });
         }
         self.routed(target, m::PROVIDER_LIST, json!({}), Call::Providers(target.clone()));
@@ -5687,6 +5722,54 @@ mod history_tests {
         assert!(client2.state.transcripts[&key].is_loaded());
         client2.open(&key);
         assert_eq!(subscribes(&mut client2, &key), 0);
+    }
+
+    #[test]
+    fn passive_plan_reads_are_quiet_and_reconnect_refreshes_once_but_actions_report_errors() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.pending.clear();
+        client.state.hub.attached = true;
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id":"wsl", "name":"Ubuntu", "enabled":true, "transport":{"kind":"local"}, "state":{"status":"connected"}}
+        ])).unwrap());
+        let key = ThreadKey::new("wsl", "thread");
+        let mut transcript = Transcript::new();
+        transcript.effective = Some(serde_json::from_value(json!({
+            "capabilities":["planMode"], "imageInput":"unknown"
+        })).unwrap());
+        client.state.transcripts.insert(key.clone(), transcript);
+        client.state.selection = Selection::Thread(key.clone());
+
+        let stopping = ErrorObject::new(ErrorCode::InternalError, "hirdd is stopping");
+        let offline = ErrorObject::new(ErrorCode::TargetOffline, "the target is not connected");
+        assert!(client.pump_planning());
+        let list_id = client.pending.iter().find(|(_, call)| matches!(call, Call::Plans(k) if k == &key)).unwrap().0.clone();
+        let list = client.pending.remove(&list_id).unwrap();
+        client.on_error(list, &stopping);
+        client.on_error(Call::Plans(key.clone()), &offline);
+        assert!(client.errors.is_empty(), "background refreshes must not raise chat errors");
+        assert!(!client.pump_planning(), "do not hammer a daemon still marked connected");
+
+        client.on_notification(attach::names::TARGET_STATE, json!({
+            "id":"wsl","enabled":true,"state":{"status":"connecting"}
+        }));
+        assert!(!client.pump_planning());
+        client.list_plans(&key);
+        client.read_plan(&key, 2);
+        assert!(client.plan_reads_waiting.contains(&(key.clone(), 2)));
+        assert!(!client.pending.values().any(|c| matches!(c, Call::Plans(_) | Call::PlanRead(..))));
+        client.on_notification(attach::names::TARGET_STATE, json!({
+            "id":"wsl","enabled":true,"state":{"status":"connected"}
+        }));
+        assert!(client.pump_planning());
+        assert!(!client.pump_planning(), "one metadata refresh on reconnection");
+        assert_eq!(client.pending.values().filter(|c| matches!(c, Call::Plans(_))).count(), 1);
+        assert_eq!(client.pending.values().filter(|c| matches!(c, Call::PlanRead(..))).count(), 1);
+        assert!(!client.errors.iter().any(|err| err.text.starts_with("Plan:")));
+
+        client.on_error(Call::PlanAction(key.clone()), &stopping);
+        assert!(client.errors.iter().any(|err| err.key.as_ref() == Some(&key) && err.text == "Plan: hirdd is stopping"));
+        assert!(!client.pending.values().any(|c| matches!(c, Call::PlanAction(_))), "never retry writes");
     }
 
     #[test]

@@ -11,6 +11,9 @@ and GPT-6.2-Astra workers. The provider checks below are release gates, not supp
   when writing is not allowed or a change applies to the next turn. egui and Android use
   the document icon from the bundled icon font. On Android use a
   48 dp touch target and an explicit TalkBack label.
+  Passive refresh failures never add Plan errors to the chat. While the target or hub is
+  offline, preserve cached revisions and resume reads after reconnect; an explicit failed
+  Plan change or decision still tells the user and is never retried automatically.
 - **Start in Plan.** On a new thread, select a project and a harness with
   `planModeOnStart`. The same Plan icon appears beside Effort. Turn it on before
   sending to start the conversation and run the first prompt in native Plan as one
