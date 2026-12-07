@@ -167,3 +167,26 @@ fn skills_are_listed_per_instance_and_folder_and_sent_with_the_message() {
     // A project skill's path follows the folder asked about.
     assert!(list.iter().find(|s| s.name == "review").unwrap().path.starts_with(&comp.scope.cwd));
 }
+
+#[test]
+fn btw_is_pickable_before_a_skill_list_is_available() {
+    use hird_core::skills::{Composer, Entry, PickerState, SkillCaps, SkillScopeKey, Status, View};
+    use hird_protocol::{InstanceId, TargetId};
+    let scope = SkillScopeKey { target: TargetId::new("t"), instance: InstanceId::new("i"), cwd: "/work".into() };
+    let mut composer = Composer {
+        scope, caps: SkillCaps { skills: true, inline: true }, provider: "Test".into(),
+        builtins: vec![Entry::builtin("btw", "Private question")],
+    };
+    let state = hird_core::state::AppState::default();
+    for skill_list in [true, false] {
+        composer.caps.skills = skill_list;
+        let View::Open { active, rows, status, want, .. } = hird_core::skills::view(&state, &composer, "/BT", 3, &PickerState::default()) else {
+            panic!("a built-in must open the slash menu");
+        };
+        assert_eq!(status, Status::Rows);
+        assert_eq!(want.is_some(), skill_list);
+        assert_eq!(rows[0].name, "btw");
+        let edit = hird_core::skills::apply("/BT", &active, &rows[0], composer.caps);
+        assert_eq!(edit.text, "/btw ");
+    }
+}

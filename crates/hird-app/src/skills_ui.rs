@@ -94,7 +94,7 @@ pub(crate) fn show(ui: &mut egui::Ui, picker: &mut Picker, id: egui::Id, comp: &
     let origin = ui.min_rect().left_top();
     match skills::view(state, comp, text, cursor, &picker.state) {
         View::Closed => {
-            if picker.state.dismissed.is_some() && !matches!(skills::detect(text, cursor, comp.caps, &comp.provider), skills::Detection::Open(_)) {
+            if picker.state.dismissed.is_some() && !matches!(comp.detect(text, cursor), skills::Detection::Open(_)) {
                 picker.state = PickerState::default();
             }
             picker.last = None;
@@ -223,7 +223,7 @@ impl WpfSkills {
     /// Esc: closes the picker for the trigger the caret is in.
     pub(crate) fn dismiss(&mut self, key: &str, text: &str, comp: &Composer) {
         let Some(cursor) = self.cursor(key, text) else { return };
-        if let skills::Detection::Open(a) = skills::detect(text, cursor, comp.caps, &comp.provider) {
+        if let skills::Detection::Open(a) = comp.detect(text, cursor) {
             self.state.dismiss(&a);
         }
     }
@@ -232,7 +232,7 @@ impl WpfSkills {
     /// asked for when the picker needs it. Returns what to ask for (`skills/list`).
     pub(crate) fn settle(&mut self, key: &str, text: &str, comp: &Composer, state: &hird_core::state::AppState) -> Option<skills::SkillScopeKey> {
         let cursor = self.cursor(key, text)?;
-        if self.state.dismissed.is_some() && !matches!(skills::detect(text, cursor, comp.caps, &comp.provider), skills::Detection::Open(_)) {
+        if self.state.dismissed.is_some() && !matches!(comp.detect(text, cursor), skills::Detection::Open(_)) {
             self.state = PickerState::default();
         }
         match skills::view(state, comp, text, cursor, &self.state) {

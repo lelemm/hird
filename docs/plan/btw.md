@@ -7,11 +7,13 @@ a claim that the slash command is available.
 ## Interaction
 
 `/btw <question>` opens a **BTW · read-only · not saved** tab belonging to the
-source chat over the normal side-pane strip. The tab has its own composer,
-follow-ups and Stop. On compact Android it takes the chat area and Back
-returns to the source; on expanded Android and egui it can sit beside chat.
-The header shows the source and the context cutoff, and offers **Promote to
-Thread** and Close. Sending while a BTW turn is running can stop and send
+source chat. **/btw** is offered in the composer's slash menu when the thread
+supports side chat, even while the provider's skills load. A new BTW opens
+selected in the full-screen tab strip, with **Chat** pinned beside it. Focus
+moves to the BTW composer. The egui tab uses ordinary chat bubbles, Markdown
+and a bottom composer with follow-ups and Stop. On compact Android, Back
+returns to the source. The header identifies the source and offers **Promote to
+Thread**; close the session with its tab. Sending while a BTW turn is running can stop and send
 explicitly; it never stops or steers the origin. No uploads, shell commands from
 the composer or writable tools. Keep the origin's draft intact, including when
 the command is cancelled, and do not add the slash command to its history.
@@ -96,6 +98,11 @@ without seeing the later origin turn; the next origin turn did not see either
 side prompt. Unsubscribe succeeded, and no side prompt marker was found in
 the temporary state directory. This proves the integration path, not that all
 harness tools are disabled. The boundary is model context, not enforcement.
+HIRD injects a bounded recent text history from completed turns into a fresh
+ephemeral Codex session. Files, images, and other non-text inputs are not
+loaded; omission markers describe them without including their paths or bytes.
+If the history exceeds the window, the oldest text is omitted with a marker.
+The cutoff and sandbox checks still apply.
 Use child-scoped events and `turn/interrupt`; do not forward the literal slash
 command as normal origin input.
 

@@ -316,6 +316,14 @@ pub struct Composer {
     pub builtins: Vec<Entry>,
 }
 
+impl Composer {
+    /// Built-in slash commands work independently of a provider's skill catalog.
+    pub fn detect(&self, text: &str, cursor: usize) -> Detection {
+        let caps = SkillCaps { skills: self.caps.skills || !self.builtins.is_empty(), ..self.caps };
+        detect(text, cursor, caps, &self.provider)
+    }
+}
+
 /// The skills context of a started thread, from its effective capabilities (the instance's when
 /// they are not loaded yet).
 pub fn for_thread(state: &AppState, key: &ThreadKey) -> Option<Composer> {
@@ -326,7 +334,13 @@ pub fn for_thread(state: &AppState, key: &ThreadKey) -> Option<Composer> {
         None => &provider.capabilities,
     };
     let caps = SkillCaps::of(all);
-    let builtins = if has_capability(all, &Capability::Compact) { vec![Entry::compact()] } else { Vec::new() };
+    let mut builtins = Vec::new();
+    if has_capability(all, &Capability::SideChat) {
+        builtins.push(Entry::builtin("btw", "Ask a private side question without changing this chat"));
+    }
+    if has_capability(all, &Capability::Compact) {
+        builtins.push(Entry::compact());
+    }
     Some(Composer {
         scope: SkillScopeKey { target: key.target.clone(), instance: summary.instance.clone(), cwd: summary.cwd.as_str().to_owned() },
         caps,
@@ -445,22 +459,23 @@ pub enum View {
 /// The picker for `text` with the cursor at byte `cursor`. Pure: it asks for the list through
 /// `want` (the window sends `skills/list`, then draws again).
 pub fn view(state: &AppState, comp: &Composer, text: &str, cursor: usize, ps: &PickerState) -> View {
-    match detect(text, cursor, comp.caps, &comp.provider) {
+    match comp.detect(text, cursor) {
         Detection::None => View::Closed,
         Detection::Unsupported(tip) => View::Tooltip(tip),
         Detection::Open(active) => {
             if ps.dismissed == Some(active.start) {
                 return View::Closed;
             }
-            let (skills, status, want): (&[SkillInfo], Option<Status>, Option<SkillScopeKey>) = match state.skills.get(&comp.scope) {
-                None => (&[], Some(Status::Loading), Some(comp.scope.clone())),
-                Some(SkillsState::Loading) => (&[], Some(Status::Loading), None),
-                Some(SkillsState::Failed(e)) => (&[], Some(Status::Failed(e.clone())), None),
-                Some(SkillsState::Ready(list)) => (list, None, None),
+            let (skills, status, want): (&[SkillInfo], Option<Status>, Option<SkillScopeKey>) = match (comp.caps.skills, state.skills.get(&comp.scope)) {
+                (false, _) => (&[], None, None),
+                (true, None) => (&[], Some(Status::Loading), Some(comp.scope.clone())),
+                (true, Some(SkillsState::Loading)) => (&[], Some(Status::Loading), None),
+                (true, Some(SkillsState::Failed(e))) => (&[], Some(Status::Failed(e.clone())), None),
+                (true, Some(SkillsState::Ready(list))) => (list, None, None),
             };
             // Catalog skills can be selected with either trigger. The selection inserts the
             // same explicit ID for every harness, without asking it to resolve a native name.
-            let mut shared = if status.is_none() && active.trigger == Trigger::Slash {
+            let mut shared = if active.trigger == Trigger::Slash {
                 comp.builtins.clone()
             } else {
                 Vec::new()

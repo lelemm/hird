@@ -1697,10 +1697,13 @@ test("Codex side chat fixes the context, isolates turn controls and suppresses p
     r.fake.handlers.set("config/read", () => ({ config: { mcp_servers: { writer: {} } } }));
     r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend" } }));
     const context = [{ id: TURN_ID, status: "completed", itemsView: "full", items: [
-      { type: "userMessage", content: [{ type: "text", text: "source question" }] },
+      { type: "userMessage", content: [{ type: "text", text: "source question" }, { type: "localImage", path: "/private/source.png" }] },
       { type: "agentMessage", text: "source answer" },
     ] }, { id: "later", status: "inProgress", itemsView: "full", items: [{ type: "agentMessage", text: "excluded" }] }];
-    r.fake.handlers.set("thread/turns/list", () => ({ data: context }));
+    r.fake.handlers.set("thread/turns/list", p => {
+      assert.equal(p.sortDirection, "desc");
+      return { data: context.slice().reverse() };
+    });
     r.fake.handlers.set("thread/start", p => {
       assert.equal(p.ephemeral, true);
       assert.deepEqual(p.environments, []);
@@ -1715,7 +1718,7 @@ test("Codex side chat fixes the context, isolates turn controls and suppresses p
     });
     r.fake.handlers.set("thread/inject_items", p => {
       assert.deepEqual(p.items, [
-        { type: "message", role: "user", content: [{ type: "input_text", text: "source question" }] },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "source question\n[Attachment or non-text source input omitted.]" }] },
         { type: "message", role: "assistant", content: [{ type: "output_text", text: "source answer" }] },
       ]);
       return {};
@@ -1763,7 +1766,7 @@ test("Codex side chat fixes the context, isolates turn controls and suppresses p
   } finally { await r.done(); }
 });
 
-test("Codex refuses incomplete or oversized side-chat context and checks confinement before injecting history", async () => {
+test("Codex refuses incomplete side-chat context, retains recent text and verifies isolation before injecting", async () => {
   const r = await rig({}, { userAgent: "codex/0.172.0 (fixture)", codexHome: "/fixture" });
   const cut = { atTurn: TURN_ID, cwd: r.dir, model: "fixture" };
   const open = () => r.provider.openSideChat(THREAD_ID, cut);
@@ -1771,14 +1774,15 @@ test("Codex refuses incomplete or oversized side-chat context and checks confine
     r.fake.handlers.set("configRequirements/read", () => ({ requirements: null }));
     r.fake.handlers.set("hooks/list", () => ({ data: [{ hooks: [], errors: [], warnings: [] }] }));
     r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend" } }));
+    r.fake.handlers.set("mcpServerStatus/list", () => ({ data: [] }));
     const turn = { id: TURN_ID, status: "completed", itemsView: "summary", items: [{ type: "agentMessage", text: "x" }] };
     r.fake.handlers.set("thread/turns/list", () => ({ data: [turn] }));
     await assert.rejects(open(), /complete history/);
     turn.itemsView = "full";
-    turn.items[0]!.text = "x".repeat(256 * 1024);
-    await assert.rejects(open(), /context limit/);
     assert.equal(r.fake.requests("thread/start").length, 0);
-    turn.items[0]!.text = "small";
+    turn.items[0]!.text = "old".repeat(80_000);
+    turn.items.push({ type: "agentMessage", text: "z".repeat(256 * 1024) },
+      { type: "agentMessage", text: "recent".repeat(20_000) });
     r.fake.handlers.set("thread/start", p => ({
       thread: { id: "private", threadSource: p.threadSource, ephemeral: true, path: null, environments: ["host"] },
       model: p.model, modelProvider: p.modelProvider, cwd: p.cwd, sandbox: { type: "readOnly", networkAccess: false },
@@ -1789,5 +1793,18 @@ test("Codex refuses incomplete or oversized side-chat context and checks confine
     assert.equal(r.fake.requests("thread/inject_items").length, 0);
     assert.equal(r.fake.requests("turn/start").length, 0);
     assert.deepEqual(r.fake.requests("thread/unsubscribe").map(m => m.params.threadId), ["private"]);
+    r.fake.handlers.set("thread/start", p => ({
+      thread: { id: "private-safe", threadSource: p.threadSource, ephemeral: true, path: null, environments: [] },
+      model: p.model, modelProvider: p.modelProvider, cwd: p.cwd, sandbox: { type: "readOnly", networkAccess: false },
+      approvalPolicy: "never", instructionSources: [],
+    }));
+    r.fake.handlers.set("thread/inject_items", p => {
+      const texts = p.items.map((i: {content: {text: string}[]}) => i.content[0]!.text);
+      assert.deepEqual(texts, ["[Earlier source messages omitted to fit the side-chat context window.]",
+        "[Oversized source item omitted.]", "recent".repeat(20_000)]);
+      return {};
+    });
+    const session = await open();
+    await session.close();
   } finally { await r.done(); }
 });

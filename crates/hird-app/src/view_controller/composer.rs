@@ -1069,7 +1069,7 @@ mod tests {
         app.client.state.transcripts.get_mut(&key).unwrap().effective.as_mut().unwrap().capabilities.push(hird_protocol::Capability::SideChat);
         let history=app.ui.composer_history.clone();
         let turn=app.client.state.transcripts[&key].active_turn.clone();
-        edit(&mut app,"composer.edit","/btw private question",21);
+        edit(&mut app,"composer.edit","/BTW private question",21);
         app.apply(vec![Action::Send(key.clone())]);
         assert_eq!(app.client.state.drafts[&key].text,"Original unsent message");
         assert_eq!(app.ui.composer_history,history);
@@ -1078,6 +1078,9 @@ mod tests {
         assert_eq!(tab["draft"],"private question");
         assert!(tab["id"].as_str().is_some_and(|v|v.len()>=32));
         assert!(tab.get("owner").is_none());
+        let area = &app.browsers.areas[&key];
+        assert!(area.tabs_full_screen(), "Chat shares the full-screen strip");
+        assert!(!area.chat, "the new BTW is the selected tab");
         let other=threads::orchestrator();
         assert!(crate::btw::view(&app,&other).is_null());
     }

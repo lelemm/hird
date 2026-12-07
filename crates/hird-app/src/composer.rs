@@ -96,7 +96,7 @@ pub(crate) enum Submit {
 /// The text box. Returns what Enter (not Shift+Enter, never during an input-method
 /// composition) asked.
 #[allow(clippy::too_many_arguments, reason = "one call site per composer; a struct would only rename the arguments")]
-fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &str, p: &Palette, composing: &mut bool, enabled: bool, focus: &mut bool, send_key: SendKey) -> Submit {
+pub(crate) fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &str, p: &Palette, composing: &mut bool, enabled: bool, focus: &mut bool, send_key: SendKey) -> Submit {
     track_ime(ui, composing);
     let focused = ui.memory(|m| m.has_focus(id));
     let newline = match send_key {
@@ -253,7 +253,7 @@ fn file_text_box(ui: &mut egui::Ui, app: &mut HirdApp, draft: &DraftRef, text: &
             visual: rect, hit: enabled.then_some(rect), text: None,
         });
     }
-    let private = matches!(draft,DraftRef::Thread(k) if crate::btw::armed(app,k)) || text.starts_with("/btw ");
+    let private = matches!(draft,DraftRef::Thread(k) if crate::btw::armed(app,k)) || crate::btw::has_question_prefix(text);
     let active = !private && enabled && enabled_picker && !app.ui.ime_composing && (ui.memory(|m| m.has_focus(id))
         || (picker.token.is_some() && ui.input(|i| i.pointer.any_down() || i.pointer.any_released())));
     let token = active.then(|| caret_token(ui, id, text)).flatten();

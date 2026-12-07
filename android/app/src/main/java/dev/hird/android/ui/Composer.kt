@@ -235,7 +235,7 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
     val provisional = if (shell || voice == null || voice["state"].str !in setOf("starting", "listening", "stopping")) null
         else Provisional.of(value.text, value.selection.min, voice["partial"].text)
     val shellView = composer["shell"].obj()
-    if (!composer["btwCommand"].flag() && !value.text.startsWith("/btw ")) {
+    if (!composer["btwCommand"].flag() && !value.text.startsWith("/btw ", ignoreCase = true)) {
         SkillPicker(composer, key, value, send, setText)
         FilePicker(composer, key, value, focused, send, setText)
     }

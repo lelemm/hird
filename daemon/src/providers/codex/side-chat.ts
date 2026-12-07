@@ -36,41 +36,60 @@ async function verifyHooks(conn: CodexConnection, params: { cwds: string[] } | {
 async function historyAt(conn: CodexConnection, threadId: string, cutoff: string) {
   const items: HistoryMessage[] = [];
   let size = 0;
+  let reachedCutoff = false;
+  const notice = "[Earlier source messages omitted to fit the side-chat context window.]";
+  const limit = CONTEXT_LIMIT - Buffer.byteLength(notice) - 64;
+  const finish = (truncated: boolean) => {
+    items.reverse();
+    if (truncated) items.unshift({ type: "message", role: "user", content: [{ type: "input_text", text: notice }] });
+    return items;
+  };
   const cursors = new Set<string>();
   let cursor: string | null = null;
   do {
     const page: Paged<Turn & { itemsView?: string }> = await conn.request("thread/turns/list", {
-      threadId, cursor, sortDirection: "asc", itemsView: "full", limit: 8,
+      threadId, cursor, sortDirection: "desc", itemsView: "full", limit: 8,
     }) as Paged<Turn & { itemsView?: string }>;
     for (const turn of page.data) {
+      if (!reachedCutoff) {
+        if (turn.id !== cutoff) continue;
+        if (turn.status !== "completed") throw new SideChatRefused("The source turn has not completed.");
+        reachedCutoff = true;
+      }
       if (turn.itemsView !== "full" || !Array.isArray(turn.items))
         throw new SideChatRefused("Codex did not provide the complete history through this turn.");
-      for (const item of turn.items) {
+      // Turns are ordered newest first, but the items inside each turn are chronological.
+      for (const item of turn.items.slice().reverse()) {
         let content: string;
         if (item.type === "userMessage") {
-          const parts = item.content as Array<{ type: string; text?: string }>;
-          if (!Array.isArray(parts) || parts.some(p => p.type !== "text" || typeof p.text !== "string"))
-            throw new SideChatRefused("This conversation includes input that a text-only side chat cannot carry.");
-          content = parts.map(p => p.text).join("\n");
+          const parts = item.content as Array<{ type: string; text?: string }> | undefined;
+          if (!Array.isArray(parts)) throw new SideChatRefused("Codex did not provide the complete history through this turn.");
+          content = parts.map(part => part.type === "text" && typeof part.text === "string"
+            ? part.text : "[Attachment or non-text source input omitted.]").join("\n");
         } else if (item.type === "agentMessage" && typeof item.text === "string") content = item.text;
         else {
-          // Preserve native tool events, plans, reasoning summaries and attribution as historical data.
+          // Historic tool events are data, not live tools. Never copy paths or bytes from
+          // structured media into the text-only session.
           content = JSON.stringify(item);
-          if (/data:image\/|"(?:imageUrl|image_url|imageData|audioData)"\s*:/.test(content))
-            throw new SideChatRefused("This conversation includes media that a text-only side chat cannot carry.");
+          if (/data:(?:image|audio)\/|"(?:imageUrl|image_url|imageData|audioData)"\s*:|"type":"(?:localImage|image|input_image|output_image|audio|input_audio|output_audio)"/.test(content)) {
+            content = "[Non-text source output omitted.]";
+          }
         }
-        size += Buffer.byteLength(content) + 64;
-        if (size > CONTEXT_LIMIT) throw new SideChatRefused("The source history exceeds the Codex side-chat context limit.");
+        if (Buffer.byteLength(content) + 64 > limit) {
+          content = "[Oversized source item omitted.]";
+        }
+        const cost = Buffer.byteLength(content) + 64;
+        if (size + cost > limit) return finish(true);
+        size += cost;
         const role = item.type === "userMessage" ? "user" : "assistant";
         items.push({ type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text: content }] });
       }
-      if (turn.id === cutoff && turn.status === "completed") return items;
-      if (turn.id === cutoff) throw new SideChatRefused("The source turn has not completed.");
     }
     cursor = page.nextCursor ?? null;
-    if (cursor && cursors.has(cursor)) break;
+    if (cursor && cursors.has(cursor)) throw new SideChatRefused("Codex did not provide the complete history through this turn.");
     if (cursor) cursors.add(cursor);
   } while (cursor);
+  if (reachedCutoff) return finish(false);
   throw new SideChatRefused("Codex could not locate the completed source turn.");
 }
 
