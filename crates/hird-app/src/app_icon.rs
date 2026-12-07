@@ -39,10 +39,34 @@ pub(crate) fn badged(size: u32) -> Vec<u8> {
             let alpha = dot * 255.0 + under * (1.0 - dot);
             for c in 0..3 {
                 let base = f32::from(out[i + c]);
-                out[i + c] = (RED[c] * dot + base * (1.0 - dot)).round() as u8;
+                // Return straight RGBA, including at antialiased edges over transparency.
+                out[i + c] = if alpha > 0.0 {
+                    ((RED[c] * dot * 255.0 + base * under * (1.0 - dot)) / alpha).round().clamp(0.0, 255.0) as u8
+                } else { 0 };
             }
             out[i + 3] = alpha.round().clamp(0.0, 255.0) as u8;
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn application_icon_is_only_the_transparent_monogram_at_every_size() {
+        for size in [16u32, 24, 32, 48, 64, 256] {
+            let pixels = rgba(size);
+            assert_eq!(pixels.len(), (size * size * 4) as usize);
+            let alpha = |x: u32, y: u32| pixels[((y * size + x) * 4 + 3) as usize];
+            for (x, y) in [(0, 0), (0, size - 1), (size - 1, 0), (size - 1, size - 1), (size / 2, size / 8)] {
+                assert_eq!(alpha(x, y), 0, "{size}px corner or open monogram space");
+            }
+            assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] == 255));
+            assert!(pixels.chunks_exact(4).any(|pixel| (0..255).contains(&pixel[3])));
+            let badge = badged(size);
+            assert_eq!(badge[3], 0, "notification badge does not add a background");
+        }
+    }
 }

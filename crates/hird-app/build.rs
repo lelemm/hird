@@ -11,6 +11,7 @@ mod app_icon;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/app_icon.rs");
+    println!("cargo:rerun-if-changed=assets/icon");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=WINDRES");
     build_id();
@@ -147,7 +148,7 @@ fn icon_file() -> Result<Vec<u8>, String> {
     Ok(f)
 }
 
-/// A BITMAPINFOHEADER image: BGRA rows bottom-up, then an all-zero AND mask.
+/// A BITMAPINFOHEADER image: BGRA rows bottom-up, followed by a transparency AND mask.
 fn bmp(size: u32) -> Vec<u8> {
     let rgba = app_icon::rgba(size);
     let mask_row = size.div_ceil(32) * 4;
@@ -166,7 +167,17 @@ fn bmp(size: u32) -> Vec<u8> {
             b.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
         }
     }
-    b.resize(b.len() + (mask_row * size) as usize, 0);
+    // Older icon consumers use the AND mask instead of alpha. Fully transparent
+    // pixels must be masked out there as well, not drawn as opaque black.
+    let mask_start = b.len();
+    b.resize(mask_start + (mask_row * size) as usize, 0);
+    for y in 0..size as usize {
+        for x in 0..size as usize {
+            if rgba[((size as usize - 1 - y) * size as usize + x) * 4 + 3] == 0 {
+                b[mask_start + y * mask_row as usize + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
     b
 }
 
