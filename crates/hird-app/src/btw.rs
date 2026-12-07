@@ -172,7 +172,7 @@ pub(crate) fn command(app: &mut HirdApp, k: &ThreadKey, cmd: &str, p: &Value) {
 /// separate editor and selection so this tab never touches the source draft.
 pub(crate) fn draw(ui: &mut egui::Ui, app: &mut HirdApp, k: &ThreadKey, id: &str) {
     use crate::{composer::{self, Submit}, markdown, seltext::SelCx, theme, widgets};
-    use hird_core::{design::{radius, space, text}, selection::Unit};
+    use hird_core::{design::{line, radius, space, text}, prefs::SendKey, selection::Unit};
 
     let title = app.client.state.summary(k).map(|s| s.title.clone())
         .unwrap_or_else(|| k.address().to_string());
@@ -180,6 +180,10 @@ pub(crate) fn draw(ui: &mut egui::Ui, app: &mut HirdApp, k: &ThreadKey, id: &str
     let p = app.p;
     let width = app.ui.chat_width;
     let send_key = app.ui.send_key;
+    let (send_hint, interrupt_hint) = match send_key {
+        SendKey::Enter => ("Enter", "Ctrl+Enter"),
+        SendKey::CtrlEnter => ("Ctrl+Enter", "Ctrl+Shift+Enter"),
+    };
     let editing = !s.busy() && !s.expired && !s.uncertain;
     let mut command_name = None;
 
@@ -231,22 +235,26 @@ pub(crate) fn draw(ui: &mut egui::Ui, app: &mut HirdApp, k: &ThreadKey, id: &str
                     ui.add_space(space::XS);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if s.running() {
-                            if ui.add_enabled_ui(!s.busy(), |ui| widgets::plain(ui, &p, "Stop", None)).inner.clicked() {
+                            if composer::composer_action(ui, &p, "btw.stop", false, "Stop", None, !s.busy()).clicked() {
                                 command_name = Some("btw.stop");
                             }
                             let can_interrupt = editing && !s.draft.trim().is_empty();
-                            if ui.add_enabled_ui(can_interrupt, |ui| widgets::plain(ui, &p, "Stop and send", None))
-                                .inner.clicked() || can_interrupt && submit == Submit::SendNow
+                            if composer::composer_action(ui, &p, "btw.stopAndSend", false, "Stop and send", Some(interrupt_hint), can_interrupt)
+                                .clicked() || can_interrupt && submit == Submit::SendNow
                             {
                                 command_name = Some("btw.stopAndSend");
                             }
-                        } else if ui.add_enabled_ui(s.can_send(), |ui| widgets::primary(ui, &p, "Send", None))
-                            .inner.clicked() || s.can_send() && submit != Submit::None
+                        } else if composer::composer_action(ui, &p, "btw.send", true, "Send", Some(send_hint), s.can_send())
+                            .clicked() || s.can_send() && submit != Submit::None
                         {
                             command_name = Some("btw.send");
                         }
                     });
                 });
+            if ui.memory(|memory| memory.has_focus(editor_id)) {
+                ui.painter().rect_stroke(editor_frame.response.rect, radius::CARD,
+                    egui::Stroke::new(line::FOCUS, p.focus), egui::StrokeKind::Inside);
+            }
             crate::ux_side::record_visible(ui, "btw.composer", crate::anchors::Anchor {
                 visual: editor_frame.response.rect, hit: None, text: None,
             });

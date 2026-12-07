@@ -1046,7 +1046,7 @@ fn composer_button(ui: &mut egui::Ui, p: &Palette, primary: bool, label: &str, h
     crate::ux::button_elided(ui, p, &text, enabled)
 }
 
-fn composer_action(ui: &mut egui::Ui, p: &Palette, id: &str, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
+pub(crate) fn composer_action(ui: &mut egui::Ui, p: &Palette, id: &str, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
     let response = composer_button(ui, p, primary, label, hint, enabled);
     crate::ux_side::record_visible(ui, format!("composer.{id}"), crate::anchors::Anchor {
         visual: response.rect, hit: enabled.then_some(response.rect), text: None,
