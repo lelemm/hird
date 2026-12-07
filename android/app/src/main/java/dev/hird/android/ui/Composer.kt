@@ -455,15 +455,16 @@ private fun ControlRow(composer: JsonObject, act: (ActionItem) -> Unit, logo: Pa
         val active = plan["enabled"].flag()
         val waiting = plan["awaiting"].flag()
         val talkback = when {
-            waiting -> "Review the plan"
             active -> "Turn Plan off"
             else -> "Turn Plan on"
         } + if (plan["nextTurn"].flag()) "; applies to the next turn" else ""
         Box(Modifier.size(48.dp).clip(RoundedCornerShape(6.dp))
-            .clickable(enabled = waiting || plan["canToggle"].flag(true), onClickLabel = talkback) {
-                send(if (waiting) "planning.open" else "planning.toggle", null)
+            .clickable(enabled = plan["canToggle"].flag(), onClickLabel = talkback) {
+                send("planning.toggle", null)
             }.semantics { contentDescription = talkback }, contentAlignment = Alignment.Center) {
-            Icon(YIcon.File, if (waiting) c.warning else if (active) c.accent else c.muted, size = 18.dp)
+            Icon(YIcon.File, if (active) c.accent else c.muted, size = 18.dp)
+            if (waiting) Box(Modifier.align(Alignment.TopEnd).padding(10.dp).size(4.dp)
+                .clip(RoundedCornerShape(50)).background(c.warning))
         }
     }
     androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp),

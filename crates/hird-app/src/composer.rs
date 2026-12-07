@@ -1702,18 +1702,14 @@ fn speed_action(ui: &mut egui::Ui, p: &Palette, speed: hird_core::controls::Fast
 /// relying on a Unicode symbol in the user's text font.
 fn plan_action(ui: &mut egui::Ui, p: &Palette, active: bool, awaiting: bool, can_toggle: bool, next_turn: bool) -> egui::Response {
     use hird_core::design::{icon, radius, row};
-    let enabled = awaiting || can_toggle;
+    let enabled = can_toggle;
     let (rect, resp) = ui.allocate_exact_size(
         egui::Vec2::splat(row::ICON_HIT),
         if enabled { egui::Sense::click() } else { egui::Sense::hover() },
     );
-    let label = if awaiting { "Review latest plan" } else if active { "Turn Plan Mode off" } else { "Turn Plan Mode on" };
+    let label = if active { "Turn Plan Mode off" } else { "Turn Plan Mode on" };
     resp.widget_info(|| {
-        if awaiting {
-            egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
-        } else {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, active, label)
-        }
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, active, label)
     });
     let st = crate::ux::interaction(&resp);
     let fill = match (st.pressed, st.hovered, active) {
@@ -1726,7 +1722,7 @@ fn plan_action(ui: &mut egui::Ui, p: &Palette, active: bool, awaiting: bool, can
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, radius::CONTROL, fill);
     }
-    let ink = if awaiting { p.needs } else if !enabled { p.unavailable } else if active { p.primary }
+    let ink = if !enabled { p.unavailable } else if active { p.primary }
         else if st.hovered { p.text } else { p.text2 };
     let glyph = crate::ux::glyph(ui.painter(), rect.center(), row::ICON, icon::FILE, ink);
     if awaiting {
@@ -1738,7 +1734,7 @@ fn plan_action(ui: &mut egui::Ui, p: &Palette, active: bool, awaiting: bool, can
     crate::ux_side::record_visible(ui, "composer.controls.plan", crate::anchors::Anchor {
         visual: rect, hit: enabled.then_some(rect), text: Some(glyph),
     });
-    resp.on_hover_text(if awaiting { label.to_owned() } else if !enabled {
+    resp.on_hover_text(if !enabled {
         "Plan Mode cannot be changed while this thread is read-only or disconnected.".into()
     } else if next_turn { format!("{label} · applies to the next message") } else { label.to_owned() })
 }
@@ -1831,8 +1827,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &
             let plan = crate::planning::composer(app, key);
             let awaiting = plan["awaiting"] == true;
             if plan_action(ui, &p, plan["enabled"] == true, awaiting, plan["canToggle"] == true, plan["nextTurn"] == true).clicked() {
-                let command = if awaiting { "planning.open" } else { "planning.toggle" };
-                crate::planning::command(app, key, command, &serde_json::Value::Null);
+                crate::planning::command(app, key, "planning.toggle", &serde_json::Value::Null);
             }
         }
         if let Target::Draft(id) = target {
@@ -2224,13 +2219,14 @@ mod tests {
         app.open(&k, None);
         for _ in 0..6 { app.pump_demo(); }
         crate::anchors::enable(true);
-        let render = |app: &mut HirdApp| {
+        let render = |app: &mut HirdApp, events: Vec<Event>| {
             crate::anchors::forget(&ctx, "composer.controls");
             let ControlRowView::Row(row) = thread_row(&app.client.state, &k) else {
                 panic!("the demo thread has composer controls");
             };
             let mut out = ctx.run_ui(RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 200.0))),
+                events,
                 ..Default::default()
             }, |ui| {
                 control_row(ui, app, &row, &Target::Thread(k.clone()), &mut Vec::new());
@@ -2238,12 +2234,12 @@ mod tests {
             out.textures_delta.clear();
             out
         };
-        render(&mut app);
+        render(&mut app, vec![]);
         assert!(!crate::anchors::snapshot(&ctx).contains_key("composer.controls.plan"));
 
         let effective = app.client.state.transcripts.get_mut(&k).unwrap().effective.as_mut().unwrap();
         effective.capabilities.push(hird_protocol::Capability::PlanMode);
-        let out = render(&mut app);
+        let out = render(&mut app, vec![]);
         let anchors = crate::anchors::snapshot(&ctx);
         let effort = anchors["composer.controls.effort"].visual;
         let plan = anchors["composer.controls.plan"];
@@ -2255,6 +2251,23 @@ mod tests {
             egui::Shape::Text(text) if text.galley.text() == expected
                 && text.galley.job.sections[0].format.font_id.family == egui::FontFamily::Name(theme::ICONS.into())
         )));
+
+        // A completed proposal must not hijack the mode toggle into opening the review tab.
+        app.client.plans.insert(k.clone(), serde_json::from_value(serde_json::json!({
+            "enabled": true, "nextTurn": true,
+            "revisions": [{"revision": 1, "turnId": "plan-turn", "status": "proposed", "at": "2026-12-07T00:00:00Z"}]
+        })).unwrap());
+        assert_eq!(crate::planning::composer(&app, &k)["awaiting"], true);
+        assert_eq!(crate::planning::composer(&app, &k)["canToggle"], true);
+        render(&mut app, vec![]);
+        let pos = plan.hit.unwrap().center();
+        render(&mut app, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            render(&mut app, vec![Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert!(!crate::planning::active(&app, &k), "Plan toggle must not open the review pane");
     }
 
     #[test]

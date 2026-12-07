@@ -25,6 +25,14 @@ test("planning stores native proposals across restart, separates versions, and i
     await c.request("turn/start", { threadId, opId: opId(), input: text("/fake propose-plan # First plan") });
     await idle();
     assert.deepEqual((await list()).revisions.map(x => x.revision), [1]);
+    // The user can leave Plan without implementing the pending proposal.
+    await c.request("thread/plan/set", { threadId, opId: opId(), enabled: false });
+    assert.equal((await list()).enabled, false);
+    await c.request("turn/start", { threadId, opId: opId(), input: text("/fake propose-plan # Not in Plan") });
+    await idle();
+    assert.deepEqual((await list()).revisions.map(x => x.revision), [1]);
+    await c.request("thread/plan/set", { threadId, opId: opId(), enabled: true });
+    assert.equal((await list()).enabled, true);
     await c.request("thread/plan/decide", { threadId, opId: opId(), revision: 1, implement: false, feedback: "/fake propose-plan # Revised plan" });
     await idle();
     const revisions = (await list()).revisions;

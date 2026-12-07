@@ -7,7 +7,10 @@ and GPT-6.2-Astra workers. The provider checks below are release gates, not supp
 
 - **Enter or leave Plan.** Put a Plan control beside Effort only when the current
   thread advertises the optional `planMode` capability. Off, on, and awaiting a plan
-  decision are distinguishable by label and icon, not only by color. Show an explanation
+  decision are distinguishable by label and icon, not only by color. The Plan control
+  always toggles the mode, even when a proposed plan awaits review; the separate
+  Plan · vN button opens the revision. Leaving Plan does not implement a proposal or
+  discard its history. Native pending requests still require their own response. Show an explanation
   when writing is not allowed or a change applies to the next turn. egui and Android use
   the document icon from the bundled icon font. On Android use a
   48 dp touch target and an explicit TalkBack label.

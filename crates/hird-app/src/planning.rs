@@ -263,6 +263,11 @@ pub(crate) fn command(app: &mut HirdApp, k: &ThreadKey, cmd: &str, payload: &Val
                 .get(k)
                 .and_then(|p| p.enabled)
                 .unwrap_or(false);
+            if enabled {
+                // Leaving Plan also leaves the revision-feedback composer, but preserves its
+                // draft text so the next message is not accidentally sent as a Plan decision.
+                p.feedback = None;
+            }
             app.client.set_plan(k, !enabled);
         }
         "planning.cancelChanges" => p.feedback = None,
