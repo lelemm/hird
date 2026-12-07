@@ -38,6 +38,7 @@ public partial class MainWindow
         dockWidth = panes.GetProperty("dockWidth").GetDouble();
         if (panes.TryGetProperty("chatWidth", out var chatWidth))
             preferredChatWidth = chatWidth.ValueKind == JsonValueKind.Number ? chatWidth.GetDouble() : null;
+        chatAlignedLeft = Text(panes, "chatAlignment") == "left";
         paneSizingReady = true;
         UpdatePaneLayout();
         ApplyChatWidth(BrowserChat.ActualWidth);

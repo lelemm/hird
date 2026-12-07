@@ -194,7 +194,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
     }
     let header = selected.as_ref().and_then(|key| hird_core::header::header(&app.client.state, map, key));
     let margin = if app.ui.chat_gutter { shell::PILL_GUTTER.max(space::CHAT_GUTTER) } else { space::CHAT_GUTTER };
-    let column = crate::thread::column_with(below(text_region), app.ui.chat_width, margin);
+    let column = crate::thread::column_with(below(text_region), app.ui.chat_width, app.ui.chat_alignment, margin);
     let title_limit = compact_rect.map_or(title_limit, |r| r.left() - space::S)
         .min(if let Some(dock) = chat_dock {
             dock.left() - space::S

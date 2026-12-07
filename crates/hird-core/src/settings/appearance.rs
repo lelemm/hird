@@ -13,6 +13,16 @@ pub const FONT_SIZE_DEFAULT: f32 = 13.5;
 pub const FONT_DEFAULT_ID: &str = "default";
 
 pub const THEME_NAME: &str = "Theme";
+pub const CHAT_ALIGNMENT_NAME: &str = "Chat alignment";
+pub const CHAT_ALIGNMENT_CAPTION: &str = "Positions the conversation and composer inside the chat pane.";
+
+pub fn chat_alignment(value: crate::shell_layout::ChatAlignment) -> Choice {
+    use crate::shell_layout::ChatAlignment;
+    let options = [ChoiceOption::new(ChatAlignment::Centered.id(), "Centered"),
+        ChoiceOption::new(ChatAlignment::Left.id(), "Left aligned")];
+    let label = options[usize::from(value == ChatAlignment::Left)].label.clone();
+    Choice::new(value.id(), label, options.into())
+}
 pub const FONT_SIZE_NAME: &str = "Font size";
 pub const FONT_SIZE_CAPTION: &str = "Scales the whole window.";
 pub const EXPORT_THEME: &str = "Export theme…";

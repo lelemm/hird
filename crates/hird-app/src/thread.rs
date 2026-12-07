@@ -9,7 +9,7 @@ use hird_core::agentcall::{CallLine, InlineAgent, InlineName};
 use hird_core::activity::{ActivityLine, Block, LineMark, blocks_with_wakes as blocks, thought_text};
 use hird_core::diff::{FileDiff, LineKind};
 use hird_core::selection::Unit;
-use hird_core::shell_layout::ChatWidth;
+use hird_core::shell_layout::{ChatAlignment, ChatWidth};
 use hird_core::attention::{AttentionMap, Mark};
 use hird_core::header::{BannerAction, BannerView, HeaderView, LinkLine, Tone};
 use hird_core::transcript::Transcript;
@@ -28,20 +28,19 @@ static DEBUG_LAYOUT: LazyLock<bool> = LazyLock::new(|| {
 });
 
 /// Title, subtitle, transcript, cards, composer and control row share this column.
-pub(crate) fn column(region: Rect, preferred: ChatWidth) -> Rect {
-    column_with(region, preferred, hird_core::design::space::CHAT_GUTTER)
+pub(crate) fn column(region: Rect, preferred: ChatWidth, alignment: ChatAlignment) -> Rect {
+    column_with(region, preferred, alignment, hird_core::design::space::CHAT_GUTTER)
 }
 
 /// As [`column`], with side margins of `margin` (the pill gutter while the agents pill floats).
-pub(crate) fn column_with(region: Rect, preferred: ChatWidth, margin: f32) -> Rect {
+pub(crate) fn column_with(region: Rect, preferred: ChatWidth, alignment: ChatAlignment, margin: f32) -> Rect {
     if hird_core::shell_layout::reflow_chat(region.width()) {
         use hird_core::design::{scroll, space};
         return region.with_min_x((region.left() + space::S).min(region.right()))
             .with_max_x((region.right() - scroll::GUTTER).max(region.left() + space::S));
     }
     let width = preferred.resolve(region.width(), margin);
-    let free = (region.width() - width).max(0.0);
-    let x0 = region.left() + (free / 2.0).max(hird_core::timeline::COLUMN).min(free);
+    let x0 = region.left() + alignment.offset(region.width(), width, margin);
     Rect::from_min_max(pos2(x0, region.top()), pos2(x0 + width, region.bottom()))
 }
 
@@ -58,11 +57,11 @@ fn set_column_margin(ctx: &egui::Context, pill: bool) {
 }
 
 
-pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> Option<ChatWidth> {
+pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, alignment: ChatAlignment, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> Option<ChatWidth> {
     let viewport = ui.available_width();
     let margin = column_margin(ui.ctx());
     let bounds = ui.available_rect_before_wrap();
-    let column = column_with(bounds, preferred, margin);
+    let column = column_with(bounds, preferred, alignment, margin);
     let width = column.width();
     let spacing = column.left() - bounds.left();
     let visible = bounds.intersect(column).intersect(ui.clip_rect());
@@ -83,6 +82,7 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, contents:
     let mut delta = 0.0;
     let mut toggle = false;
     for (x, direction, side) in [(editor.left(), -1.0, "left"), (editor.right(), 1.0, "right")] {
+        if alignment == ChatAlignment::Left && side == "left" { continue; }
         let edge = pos2(x, editor.center().y);
         let grip = ui.interact(
             Rect::from_center_size(edge, vec2(10.0, editor.height())).intersect(ui.clip_rect()),
@@ -97,7 +97,8 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, contents:
     let resized = if toggle {
         preferred.toggle()
     } else if delta != 0.0 {
-        ChatWidth::drag_to(width + delta * 2.0, viewport, margin)
+        let factor = if alignment == ChatAlignment::Left { 1.0 } else { 2.0 };
+        ChatWidth::drag_to(width + delta * factor, viewport, margin)
     } else {
         return None;
     };
@@ -206,7 +207,7 @@ fn body(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKe
 fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
     let mut contents = |ui: &mut egui::Ui| {
-        if let Some(width) = composer_column(ui, app.ui.chat_width, |ui| {
+        if let Some(width) = composer_column(ui, app.ui.chat_width, app.ui.chat_alignment, |ui| {
             let focus = app.ui.focus_wake.take_if(|(thread, _)| thread == key);
             if let Some(wake) = hird_core::wake::sticky(&app.client.state, key) {
                 let focus = focus.is_some_and(|(_, id)| id == wake.id);
@@ -962,7 +963,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     if *DEBUG_LAYOUT {
         eprintln!("transcript rect {:?} avail {}", ui.max_rect(), ui.available_width());
     }
-    let column = column_with(ui.available_rect_before_wrap(), app.ui.chat_width, column_margin(ui.ctx()));
+    let column = column_with(ui.available_rect_before_wrap(), app.ui.chat_width, app.ui.chat_alignment, column_margin(ui.ctx()));
     let width = column.width();
     let x0 = column.left();
     const GAP: f32 = hird_core::design::space::L;
@@ -1972,14 +1973,21 @@ fn sticky_wake(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, wake: &hird_prot
         .stroke(egui::Stroke::new(wake::RULE, p.border))
         .corner_radius(wake::CARD_RADIUS)
         .inner_margin(Margin::symmetric(wake::CARD_PAD_X, wake::CARD_PAD_Y));
+    let title_font = theme::bold(wake::CARD_TITLE.size);
+    let caption_font = theme::ui(wake::CAPTION.size);
+    let height = ui.fonts_mut(|fonts| {
+        fonts.row_height(&title_font) + fonts.row_height(&caption_font)
+    }).max(wake::CLOCK);
     let response = frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
+        // Give the row its two-line height before placing Stop and the clock.
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), height),
+            egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = wake::GAP;
             let (icon, _) = ui.allocate_exact_size(vec2(wake::CLOCK, wake::CLOCK), Sense::hover());
             wake_clock(ui.painter(), icon.center(), p.text2);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if can_stop {
-                    let response = widgets::link(ui, p, wake::STOP, theme::ui(wake::CAPTION.size)).on_hover_text(wake::STOP_HELP);
+                    let response = widgets::link(ui, p, wake::STOP, caption_font.clone()).on_hover_text(wake::STOP_HELP);
                     crate::ux_side::record_visible(ui, "wake.schedule.stop", crate::ux::Painted::same(response.rect));
                     if response.clicked() {
                         actions.push(Action::StopWake(key.clone(), wake.id.clone()));
@@ -1987,8 +1995,8 @@ fn sticky_wake(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, wake: &hird_prot
                 }
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add(egui::Label::new(egui::RichText::new(card.title).font(theme::bold(wake::CARD_TITLE.size)).color(p.text)).truncate());
-                    ui.add(egui::Label::new(egui::RichText::new(card.timing).font(theme::ui(wake::CAPTION.size)).color(p.text2)).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(card.title).font(title_font).color(p.text)).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(card.timing).font(caption_font).color(p.text2)).truncate());
                 });
             });
         });
@@ -2663,8 +2671,8 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
     let counts = row.counts.map(|(a, r)| hird_core::diff::counts(a, r));
     let active = st.hovered || st.focused;
     let label = match row.open {
-        Some(open) => row.label.map(|l| (hird_core::activity::step_label(l, open), hird_core::activity::step_label_at(l, open, active).is_some())),
-        None => row.trailer.or(row.label).map(|l| (l, true)),
+        Some(open) => row.label.map(|l| (hird_core::activity::step_label(l, open), hird_core::activity::step_label_at(l, open, active).is_some(), open)),
+        None => row.trailer.or(row.label).map(|l| (l, true, false)),
     };
     let (_, names) = crate::ux::step_line(ui, p, rect, st, mark, row.text, &row.names, counts, label,
         &mut |ui, at, g, c| sc.paint(ui, at, g, c));
@@ -3654,12 +3662,59 @@ mod tests {
                 (ChatWidth::Points(620.0), 620.0, 190.0),
                 (ChatWidth::Full, 944.0, 32.0),
             ] {
-                composer_column(ui, preferred, |ui| {
+                composer_column(ui, preferred, ChatAlignment::Centered, |ui| {
                     assert!((ui.available_width() - width).abs() < 1.0);
                     assert!((ui.max_rect().left() - viewport.left() - left).abs() < 1.0);
                     Some(ui.label("Composer").rect)
                 });
             }
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn hide_disclosure_uses_text_as_fill_and_chat_background_as_ink() {
+        let ctx = egui::Context::default();
+        let palette = Palette::DARK;
+        for (label, hide) in [("Hide", true), ("14 lines", false)] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = activity_rect(ui);
+                crate::ux::step_line(ui, &palette, rect, Default::default(), crate::ux::StepMark::None,
+                    "9 steps · 8 commands", &[], None, Some((label, true, hide)),
+                    &mut |ui, at, g, ink| { ui.painter().galley(at, g, ink); });
+            });
+            let ink = if hide { palette.bg } else { palette.text2 };
+            assert!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Text(t) if t.galley.text() == label && t.fallback_color == ink
+            )));
+            assert_eq!(output.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Rect(r) if r.fill == palette.text2
+            )), hide);
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn left_aligned_composer_column_matches_the_transcript_and_keeps_its_width() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 600.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let region = ui.available_rect_before_wrap();
+            let width = ChatWidth::Points(620.0);
+            let centered = column(region, width, ChatAlignment::Centered);
+            let left = column(region, width, ChatAlignment::Left);
+            assert!(left.left() < centered.left());
+            assert_eq!(left.width(), centered.width());
+            composer_column(ui, width, ChatAlignment::Left, |ui| {
+                assert_eq!(ui.max_rect().left(), left.left());
+                assert_eq!(ui.available_width(), left.width());
+                Some(ui.label("Composer").rect)
+            });
+            let narrow = region.with_max_x(region.left() + 250.0);
+            assert_eq!(column(narrow, width, ChatAlignment::Centered), column(narrow, width, ChatAlignment::Left));
         });
         output.textures_delta.clear();
     }
@@ -3677,7 +3732,7 @@ mod tests {
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |ui| {
-                    if let Some(next) = composer_column(ui, width, |ui| {
+                    if let Some(next) = composer_column(ui, width, ChatAlignment::Centered, |ui| {
                         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
                         editor = rect;
                         Some(rect)
@@ -3716,7 +3771,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| {
-                if let Some(next) = composer_column(ui, preferred, |ui| {
+                if let Some(next) = composer_column(ui, preferred, ChatAlignment::Centered, |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
                     editor = rect;
                     Some(rect)

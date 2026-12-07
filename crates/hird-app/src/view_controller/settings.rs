@@ -2030,6 +2030,11 @@ pub(super) fn command(
         "appearance.importTheme" => { app.import_theme(); return Ok(()); }
         "appearance.exportTheme" => { return app.export_theme(string(values, "name")); }
         "appearance.selectTheme" => { app.select_theme(string(values,"name"))?; return Ok(()); }
+        "appearance.chatAlignment" => {
+            app.ui.chat_alignment = hird_core::shell_layout::ChatAlignment::from_id(string(values, "alignment"))
+                .ok_or("Choose Centered or Left aligned.")?;
+            return Ok(());
+        }
         "appearance.theme" => Action::Theme(match string(values, "theme") {
             "custom" => ThemeChoice::Custom,
             "dark" => ThemeChoice::Dark,
@@ -2646,6 +2651,18 @@ fn start_revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_alignment_appearance_switches_the_desktop_preference() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let field = |app: &HirdApp| appearance_surface::view(app)["sections"][0]["rows"][0]["fields"][0].clone();
+        assert_eq!(field(&app)["value"], "centered");
+        command(&mut app, &mut None, "settings.action",
+            &json!({ "id": "appearance.chatAlignment", "values": { "alignment": "left" } })).unwrap();
+        assert_eq!(field(&app)["value"], "left");
+        assert_eq!(app.ui.prefs().value(hird_core::prefs::keys::CHAT_ALIGNMENT), "left");
+    }
 
     #[test]
     fn android_custom_themes_offer_export_with_the_exact_name() {

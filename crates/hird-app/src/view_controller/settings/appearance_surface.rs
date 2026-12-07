@@ -59,7 +59,13 @@ pub(super) fn view(app: &HirdApp) -> Value {
     if let Some(error) = app.fonts.error.as_deref() {
         font_rows.push(json!({ "id": "font-error", "status": error, "tone": "error" }));
     }
-    let mut sections = vec![setting_section("theme", "Color", vec![mode]), theme_section];
+    let placement = setting(SettingId::ChatAlignment.as_str(), shared::CHAT_ALIGNMENT_NAME, Some(shared::CHAT_ALIGNMENT_CAPTION), vec![
+        with(selector("alignment", SettingId::ChatAlignment, "appearance.chatAlignment",
+            shared::CHAT_ALIGNMENT_NAME, &shared::chat_alignment(app.ui.chat_alignment), app),
+            json!({ "menuLayout": hird_core::design::menu::SETTINGS_SELECTOR })),
+    ]);
+    let mut sections = vec![setting_section("chatLayout", "Chat layout", vec![placement]),
+        setting_section("theme", "Color", vec![mode]), theme_section];
     if let Some(error) = app.theme_import.error.as_deref() {
         sections.push(with(section("theme-import-error", "", vec![json!({ "id": "error", "status": error, "tone": "error" })]),
             json!({ "kind": "settingContinuation" })));

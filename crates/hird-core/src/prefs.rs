@@ -76,6 +76,7 @@ pub struct UiPrefs {
     pub muted_open: bool,
     /// Base UI font size in points.
     pub font_size: f32,
+    pub chat_alignment: crate::shell_layout::ChatAlignment,
     pub fonts: FontPrefs,
     /// The send key.
     pub send_key: SendKey,
@@ -141,7 +142,7 @@ pub fn agents_width(to: f32) -> f32 {
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { diff_side_by_side: false, grouping: Grouping::default(), collapsed_groups: BTreeSet::new(), sidebar_discovery: Default::default(), ordering: Ordering::default(), docked: false, theme: ThemePref::System, themes: Default::default(), muted_open: false, font_size: 13.5, fonts: FontPrefs::default(), send_key: SendKey::Enter, sidebar: crate::strip::SidebarSize::default(), agents_width: AGENTS_DEFAULT_WIDTH, pill_position: 0.5, tray_on_close: true, bindings: crate::keys::Overrides::default(), terminal_commands: std::collections::BTreeMap::new(), recent: Vec::new(), composer_history: Default::default(), dismissed_artifacts: BTreeSet::new(), desktop_call_consent: false, voice_language: String::new(), terminal: TerminalPrefs::default() }
+        Self { diff_side_by_side: false, grouping: Grouping::default(), collapsed_groups: BTreeSet::new(), sidebar_discovery: Default::default(), ordering: Ordering::default(), docked: false, theme: ThemePref::System, themes: Default::default(), muted_open: false, font_size: 13.5, chat_alignment: Default::default(), fonts: FontPrefs::default(), send_key: SendKey::Enter, sidebar: crate::strip::SidebarSize::default(), agents_width: AGENTS_DEFAULT_WIDTH, pill_position: 0.5, tray_on_close: true, bindings: crate::keys::Overrides::default(), terminal_commands: std::collections::BTreeMap::new(), recent: Vec::new(), composer_history: Default::default(), dismissed_artifacts: BTreeSet::new(), desktop_call_consent: false, voice_language: String::new(), terminal: TerminalPrefs::default() }
     }
 }
 
@@ -161,6 +162,7 @@ pub mod keys {
     /// Font size.
     pub const FONTS: &str = "fonts";
     pub const FONT_SIZE: &str = "fontSize";
+    pub const CHAT_ALIGNMENT: &str = "chatAlignment";
     /// Send key.
     pub const SEND_KEY: &str = "sendKey";
     /// The sidebar's width and collapsed state.
@@ -192,7 +194,7 @@ pub mod keys {
     /// Commands whose "Works in the terminal" differs from the default (P338).
     pub const TERMINAL_COMMANDS: &str = "terminalCommands";
     /// Every key.
-    pub const ALL: [&str; 23] = [GROUPING, AGENTS_DOCKED, THEME, COLLAPSED, COLLAPSED_GROUPS, SIDEBAR_DISCOVERY, FONT_SIZE, SEND_KEY, SIDEBAR, AGENTS_WIDTH, PILL_POSITION, ORDERING, TRAY_ON_CLOSE, KEY_BINDINGS, COMMANDER_RECENT, DIFF_SIDE_BY_SIDE, TERMINAL, TERMINAL_COMMANDS, COMPOSER_HISTORY, DISMISSED_ARTIFACTS, FONTS, DESKTOP_CALL_CONSENT, VOICE_LANGUAGE];
+    pub const ALL: [&str; 24] = [GROUPING, AGENTS_DOCKED, THEME, COLLAPSED, COLLAPSED_GROUPS, SIDEBAR_DISCOVERY, FONT_SIZE, CHAT_ALIGNMENT, SEND_KEY, SIDEBAR, AGENTS_WIDTH, PILL_POSITION, ORDERING, TRAY_ON_CLOSE, KEY_BINDINGS, COMMANDER_RECENT, DIFF_SIDE_BY_SIDE, TERMINAL, TERMINAL_COMMANDS, COMPOSER_HISTORY, DISMISSED_ARTIFACTS, FONTS, DESKTOP_CALL_CONSENT, VOICE_LANGUAGE];
 }
 
 impl UiPrefs {
@@ -222,6 +224,7 @@ impl UiPrefs {
             keys::COLLAPSED_GROUPS => json!(self.collapsed_groups),
             keys::SIDEBAR_DISCOVERY => json!(self.sidebar_discovery),
             keys::FONT_SIZE => json!(self.font_size),
+            keys::CHAT_ALIGNMENT => json!(self.chat_alignment.id()),
             keys::FONTS => json!(self.fonts),
             keys::SIDEBAR => json!({ "width": self.sidebar.width, "collapsed": self.sidebar.collapsed }),
             keys::PILL_POSITION => json!(self.pill_position),
@@ -353,6 +356,9 @@ impl UiPrefs {
             keys::FONTS => {
                 if let Ok(fonts) = serde_json::from_value(v.clone()) { self.fonts = fonts; }
             }
+            keys::CHAT_ALIGNMENT => {
+                if let Some(a) = v.as_str().and_then(crate::shell_layout::ChatAlignment::from_id) { self.chat_alignment = a; }
+            }
             keys::FONT_SIZE => {
                 if let Some(f) = v.as_f64().filter(|f| (9.0..=24.0).contains(f)) {
                     self.font_size = f as f32;
@@ -403,6 +409,20 @@ impl UiPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_alignment_defaults_to_center_and_round_trips() {
+        use crate::shell_layout::ChatAlignment;
+        let before = UiPrefs::default();
+        assert_eq!(before.chat_alignment, ChatAlignment::Centered);
+        let mut after = before.clone();
+        after.load(keys::CHAT_ALIGNMENT, &json!("left"));
+        assert_eq!(after.chat_alignment, ChatAlignment::Left);
+        assert_eq!(after.value(keys::CHAT_ALIGNMENT), json!("left"));
+        assert!(after.changed(&before).contains(&keys::CHAT_ALIGNMENT));
+        after.load(keys::CHAT_ALIGNMENT, &json!("invalid"));
+        assert_eq!(after.chat_alignment, ChatAlignment::Left);
+    }
 
     fn custom_theme() -> UiPrefs {
         let mut prefs = UiPrefs { theme: ThemePref::Custom, ..UiPrefs::default() };

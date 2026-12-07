@@ -112,6 +112,7 @@ pub(crate) struct UiState {
     /// In-memory disclosure for this UI instance, shared by every chat.
     pub commands_expanded: bool,
     pub chat_width: hird_core::shell_layout::ChatWidth,
+    pub chat_alignment: hird_core::shell_layout::ChatAlignment,
     pub pill_position: f32,
     pub pill_drag: Option<f32>,
     pub pill_wait_for_exit: bool,
@@ -404,6 +405,7 @@ impl UiState {
             muted_open: false,
             commands_expanded: false,
             chat_width: Default::default(),
+            chat_alignment: Default::default(),
             pill_position: 0.5,
             pill_drag: None,
             pill_wait_for_exit: false,
@@ -580,6 +582,7 @@ impl UiState {
             themes: self.themes.clone(),
             muted_open: self.muted_open,
             font_size: self.font_size,
+            chat_alignment: self.chat_alignment,
             fonts: self.fonts.clone(),
             send_key: self.send_key,
             sidebar: self.sidebar,
@@ -608,6 +611,7 @@ impl UiState {
         self.themes = p.themes.clone();
         self.muted_open = p.muted_open;
         self.font_size = p.font_size;
+        self.chat_alignment = p.chat_alignment;
         self.fonts = p.fonts.clone();
         self.send_key = p.send_key;
         self.sidebar = p.sidebar;
@@ -8238,6 +8242,8 @@ pub(crate) mod tests {
         assert!(!blocks.iter().any(|block| matches!(block, hird_core::activity::Block::Run { lines }
             if lines.iter().any(|line| line.id.as_str() == "wake-tool"))));
         let card = initial["wake.schedule.sticky"].visual;
+        let stop = initial["wake.schedule.stop"].visual;
+        assert!((stop.center().y - card.center().y).abs() <= 1.0, "Stop {stop:?} should center in wake card {card:?}");
         assert!(card.bottom() <= initial["composer.commands.toggle"].visual.top());
         assert!(!initial.contains_key("wake.schedule.ended"));
 

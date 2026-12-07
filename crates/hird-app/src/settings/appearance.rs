@@ -34,6 +34,18 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     );
     heading(ui, &p, "Appearance", text::TITLE, "settings.title");
 
+    section(ui, &p, "chatLayout", "Chat layout");
+    let bounds = row_rect(ui, row::TWO);
+    let choice = model::chat_alignment(app.ui.chat_alignment);
+    let width = selector_name_width(ui, bounds.width(), &choice.label);
+    label(ui, &p, "chatAlignment", model::CHAT_ALIGNMENT_NAME, Some(model::CHAT_ALIGNMENT_CAPTION), bounds, width);
+    if let Some(alignment) = preferences::selector(ui, app, SettingId::ChatAlignment,
+        model::CHAT_ALIGNMENT_NAME, &choice, bounds.right(), bounds.center().y, None)
+        .as_deref().and_then(hird_core::shell_layout::ChatAlignment::from_id)
+    {
+        app.ui.chat_alignment = alignment;
+    }
+
     section(ui, &p, "theme", "Color");
     let bounds = row_rect(ui, row::ONE);
     let width = selector_name_width(ui, bounds.width(), &view.mode.label);

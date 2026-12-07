@@ -667,6 +667,7 @@ public partial class MainWindow : Window
 
     private void RailSearchClicked(object sender, RoutedEventArgs args) => Send("shell.focusSearch");
     private double? preferredChatWidth;
+    private bool chatAlignedLeft;
     private bool draggingComposer;
     private double draggedComposerWidth;
     private (double PointerX, double Width) composerResizeStart;
@@ -696,7 +697,7 @@ public partial class MainWindow : Window
         var viewport = BrowserChat.ActualWidth;
         var direction = edge.Name == "ComposerResizeLeft" ? -1 : 1;
         var delta = Mouse.GetPosition(BrowserChat).X - composerResizeStart.PointerX;
-        draggedComposerWidth = Math.Max(0, composerResizeStart.Width + delta * direction * 2);
+        draggedComposerWidth = Math.Max(0, composerResizeStart.Width + delta * direction * (chatAlignedLeft ? 1 : 2));
         ApplyChatWidth(viewport);
         e.Handled = true;
     }
@@ -731,7 +732,8 @@ public partial class MainWindow : Window
         var max = Math.Max(minimum, viewport - Math.Max(gutter, rail) - gutter);
         var width = Math.Clamp(draggingComposer ? draggedComposerWidth : preferredChatWidth ?? max, minimum, max);
         var free = Math.Max(0, viewport - width);
-        var left = Math.Min(free, Math.Max(free / 2, rail));
+        var left = Math.Min(free, Math.Max(chatAlignedLeft ? gutter : free / 2, rail));
+        ComposerPane.ShowLeftResizeGrip(!chatAlignedLeft);
         var right = free - left;
         var leadingGutter = Math.Min(rail, left);
         var trailingGutter = Math.Min(rail, right);

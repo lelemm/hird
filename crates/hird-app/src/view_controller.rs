@@ -913,6 +913,7 @@ fn view(
             "sidebarCollapsed": app.ui.sidebar.collapsed,
             "sidebarWidth": app.ui.sidebar.width,
             "dockWidth": app.ui.agents_width,
+            "chatAlignment": app.ui.chat_alignment.id(),
             "chatWidth": match app.ui.chat_width {
                 hird_core::shell_layout::ChatWidth::Points(width) => Some(width),
                 hird_core::shell_layout::ChatWidth::Full => None,

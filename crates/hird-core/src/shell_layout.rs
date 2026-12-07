@@ -83,6 +83,30 @@ fn caption_prioritizes_window_actions_and_wraps_without_overlapping() {
     assert_eq!(caption(960.0, false, true, true).slots[0].control, Update);
 }
 
+/// Placement of the conversation column within the chat viewport.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatAlignment {
+    #[default]
+    Centered,
+    Left,
+}
+
+impl ChatAlignment {
+    pub const fn id(self) -> &'static str {
+        match self { Self::Centered => "centered", Self::Left => "left" }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id { "centered" => Some(Self::Centered), "left" => Some(Self::Left), _ => None }
+    }
+
+    pub fn offset(self, viewport: f32, width: f32, margin: f32) -> f32 {
+        let free = (viewport - width).max(0.0);
+        let left = match self { Self::Centered => free / 2.0, Self::Left => margin };
+        left.max(crate::timeline::COLUMN).min(free)
+    }
+}
+
 /// The window's preferred conversation width, retained across threads and viewport sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChatWidth {

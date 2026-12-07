@@ -63,6 +63,9 @@ public partial class ComposerView : UserControl
     internal event Action<bool>? DropOverlayChanged;
     internal int CaretIndex => Editor.CaretIndex;
 
+    internal void ShowLeftResizeGrip(bool show) =>
+        ComposerResizeLeft.IsHitTestVisible = show;
+
     internal void ApplyViewport(double width, double height)
     {
         var reflow = width < DesignResources.Number("composer.chatReflowWidth");

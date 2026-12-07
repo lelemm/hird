@@ -179,6 +179,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, app: &mut HirdApp, k: &ThreadKey, id: &str
     let Some(s) = app.client.btw.get_mut(id).filter(|s| s.source == *k) else { return };
     let p = app.p;
     let width = app.ui.chat_width;
+    let alignment = app.ui.chat_alignment;
     let send_key = app.ui.send_key;
     let (send_hint, interrupt_hint) = match send_key {
         SendKey::Enter => ("Enter", "Ctrl+Enter"),
@@ -188,7 +189,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, app: &mut HirdApp, k: &ThreadKey, id: &str
     let mut command_name = None;
 
     let column = |ui: &mut egui::Ui, contents: &mut dyn FnMut(&mut egui::Ui)| {
-        let rect = crate::thread::column(ui.available_rect_before_wrap(), width);
+        let rect = crate::thread::column(ui.available_rect_before_wrap(), width, alignment);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.set_width(rect.width());
             contents(ui);

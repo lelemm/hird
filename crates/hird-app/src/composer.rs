@@ -1966,6 +1966,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
     let Some(d) = app.client.state.new_threads.iter().find(|d| d.id == id).cloned() else { return };
     let target_name = d.target.as_ref().map(|target| app.client.state.target_name(target));
     let preferred = app.ui.chat_width;
+    let alignment = app.ui.chat_alignment;
     // A draft has no agents pill: the chat gutter on both sides.
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("thread-column-margin"), space::CHAT_GUTTER));
     // The header (spec-shell §3, the 08 ruling): "New thread" on the column's edge, then one
@@ -1975,7 +1976,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
     #[allow(clippy::cast_possible_truncation, reason = "a token")]
     let below = space::XS as i8;
     egui::Panel::top("draft-header").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: below })).show(ui, |ui| {
-        let col = crate::thread::column(ui.max_rect(), preferred);
+        let col = crate::thread::column(ui.max_rect(), preferred, alignment);
         let right = title_right.min(col.right());
         let region = egui::Rect::from_min_max(egui::pos2(col.left(), ui.max_rect().top()), egui::pos2(col.right(), ui.max_rect().bottom()));
         ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
@@ -2199,7 +2200,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
     let panel = egui::Panel::bottom("draft-composer")
         .show_separator_line(false)
         .frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 10 }));
-    if let Some(width) = panel.show(ui, |ui| crate::thread::composer_column(ui, preferred, contents)).inner {
+    if let Some(width) = panel.show(ui, |ui| crate::thread::composer_column(ui, preferred, alignment, contents)).inner {
         app.ui.chat_width = width;
     }
     egui::CentralPanel::no_frame().show(ui, |ui| {
