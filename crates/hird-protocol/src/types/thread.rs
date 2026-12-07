@@ -517,12 +517,14 @@ pub struct PlanRevision {
     pub request_id: Option<super::RequestId>,
 }
 
+/// List a thread's planning mode and previously proposed revisions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPlansListParams {
     pub thread_id: ThreadId,
 }
 
+/// Planning mode and ordered revision summaries, without their Markdown bodies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPlansResult {
@@ -533,6 +535,7 @@ pub struct ThreadPlansResult {
     pub revisions: Vec<PlanRevision>,
 }
 
+/// Read the immutable plan body for the specified thread revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPlanReadParams {
@@ -540,12 +543,14 @@ pub struct ThreadPlanReadParams {
     pub revision: u32,
 }
 
+/// The original Markdown source of a plan revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPlanReadResult {
     pub markdown: String,
 }
 
+/// Set the harness planning mode for a thread without submitting a prompt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPlanSetParams {
@@ -554,6 +559,7 @@ pub struct ThreadPlanSetParams {
     pub enabled: bool,
 }
 
+/// Accept the current pending revision or send feedback to request changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPlanDecideParams {
@@ -1342,6 +1348,7 @@ pub struct BtwAccess {
     pub owner: String,
 }
 
+/// Open an ephemeral side chat on the source thread's last completed turn.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BtwStartParams {
@@ -1351,6 +1358,7 @@ pub struct BtwStartParams {
     pub text: String,
 }
 
+/// Send a follow-up to an idle side chat, not to the source thread.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BtwSendParams {
@@ -1359,6 +1367,7 @@ pub struct BtwSendParams {
     pub text: String,
 }
 
+/// Promote an idle side chat to a persistent thread, idempotently by operation ID.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BtwPromoteParams {
@@ -1367,12 +1376,14 @@ pub struct BtwPromoteParams {
     pub op_id: OpId,
 }
 
+/// The persistent thread created by side-chat promotion.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BtwPromoteResult {
     pub thread_id: ThreadId,
 }
 
+/// One attributed message in the in-memory side chat.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BtwEntry {
@@ -1380,6 +1391,7 @@ pub struct BtwEntry {
     pub text: String,
 }
 
+/// The current side chat, scoped to its creating window and fixed context cutoff.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BtwSnapshot {

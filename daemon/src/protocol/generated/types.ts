@@ -689,27 +689,42 @@ export interface BtwAccess {
   owner: string;
 }
 
+/**
+ * One attributed message in the in-memory side chat.
+ */
 export interface BtwEntry {
   role: string;
   text: string;
 }
 
+/**
+ * Promote an idle side chat to a persistent thread, idempotently by operation ID.
+ */
 export interface BtwPromoteParams {
   btwId: string;
   opId: OpId;
   owner: string;
 }
 
+/**
+ * The persistent thread created by side-chat promotion.
+ */
 export interface BtwPromoteResult {
   threadId: ThreadId;
 }
 
+/**
+ * Send a follow-up to an idle side chat, not to the source thread.
+ */
 export interface BtwSendParams {
   btwId: string;
   owner: string;
   text: string;
 }
 
+/**
+ * The current side chat, scoped to its creating window and fixed context cutoff.
+ */
 export interface BtwSnapshot {
   btwId: string;
   cutoff: TurnId;
@@ -720,6 +735,9 @@ export interface BtwSnapshot {
   threadId: ThreadId;
 }
 
+/**
+ * Open an ephemeral side chat on the source thread's last completed turn.
+ */
 export interface BtwStartParams {
   btwId: string;
   owner: string;
@@ -7256,6 +7274,9 @@ export interface ThreadPlacement {
   worktreeName?: string | null;
 }
 
+/**
+ * Accept the current pending revision or send feedback to request changes.
+ */
 export interface ThreadPlanDecideParams {
   feedback?: string | null;
   /**
@@ -7267,25 +7288,40 @@ export interface ThreadPlanDecideParams {
   threadId: ThreadId;
 }
 
+/**
+ * Read the immutable plan body for the specified thread revision.
+ */
 export interface ThreadPlanReadParams {
   revision: number;
   threadId: ThreadId;
 }
 
+/**
+ * The original Markdown source of a plan revision.
+ */
 export interface ThreadPlanReadResult {
   markdown: string;
 }
 
+/**
+ * Set the harness planning mode for a thread without submitting a prompt.
+ */
 export interface ThreadPlanSetParams {
   enabled: boolean;
   opId: OpId;
   threadId: ThreadId;
 }
 
+/**
+ * List a thread's planning mode and previously proposed revisions.
+ */
 export interface ThreadPlansListParams {
   threadId: ThreadId;
 }
 
+/**
+ * Planning mode and ordered revision summaries, without their Markdown bodies.
+ */
 export interface ThreadPlansResult {
   /**
    * The mode to use for the next turn. Null when the provider did not report it.
