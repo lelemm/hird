@@ -1324,6 +1324,11 @@ test("a corrupt target reservation journal keeps known fences and pauses writes 
     }] }],
   }, []);
   const ledger = path.join(home, "housekeeping", "ops", "thread-family.jsonl");
+  const bytes = fs.readFileSync(ledger);
+  const intact = new RetentionJournal(home, () => {});
+  assert.equal(intact.admissionUncertain, false, "the intact journal can be flushed and replayed on startup");
+  assert.equal(intact.fenced(address, true), true);
+  assert.deepEqual(fs.readFileSync(ledger), bytes);
   fs.appendFileSync(ledger, "{");
   const notices: string[] = [];
   const replay = new RetentionJournal(home, (line) => notices.push(line));

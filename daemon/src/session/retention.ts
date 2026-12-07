@@ -119,7 +119,8 @@ export class RetentionJournal {
         log("Family retention journal ends in a partial record. Review is required before another operation.");
       }, false);
       if (exists && this.usable) {
-        const fd = fs.openSync(this.file, "r");
+        // Windows FlushFileBuffers requires a writable handle even when the log is unchanged.
+        const fd = fs.openSync(this.file, "r+");
         try { fsyncMeasuredSync(fd, "housekeeping/ops/thread-family.jsonl"); }
         finally { fs.closeSync(fd); }
         this.syncNames(path.dirname(this.file));
