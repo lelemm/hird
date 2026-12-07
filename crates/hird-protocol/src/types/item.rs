@@ -373,6 +373,13 @@ pub struct PlanItem {
     pub explanation: Option<String>,
 }
 
+/// Announces a completed revision; the immutable body is read by revision number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedPlanItem {
+    pub revision: u32,
+}
+
 /// `request`: something awaiting the user. Journaled before anything else happens to it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -397,6 +404,14 @@ pub struct RequestItem {
     #[serde(flatten)]
     pub body: RequestBody,
 }
+
+impl RequestItem {
+    /// The request stays in the worker’s transcript, but does not alert the user.
+    pub fn is_worker_plan_exit(&self) -> bool {
+        matches!(&self.body, RequestBody::Approval(a) if a.approval_kind == super::ApprovalKind::WorkerPlanExit)
+    }
+}
+
 
 open_enum! {
     /// What a notice is about.
@@ -583,6 +598,7 @@ open_union! {
         ToolCall(ToolCallItem) = "toolCall",
         /// The agent's task list.
         Plan(PlanItem) = "plan",
+        ProposedPlan(ProposedPlanItem) = "proposedPlan",
         /// An approval, question, or form.
         Request(RequestItem) = "request",
         /// Out-of-band information.

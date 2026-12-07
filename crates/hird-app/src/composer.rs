@@ -253,7 +253,8 @@ fn file_text_box(ui: &mut egui::Ui, app: &mut HirdApp, draft: &DraftRef, text: &
             visual: rect, hit: enabled.then_some(rect), text: None,
         });
     }
-    let active = enabled && enabled_picker && !app.ui.ime_composing && (ui.memory(|m| m.has_focus(id))
+    let private = matches!(draft,DraftRef::Thread(k) if crate::btw::armed(app,k)) || text.starts_with("/btw ");
+    let active = !private && enabled && enabled_picker && !app.ui.ime_composing && (ui.memory(|m| m.has_focus(id))
         || (picker.token.is_some() && ui.input(|i| i.pointer.any_down() || i.pointer.any_released())));
     let token = active.then(|| caret_token(ui, id, text)).flatten();
     let identity = token.as_ref().map(|(range, query)| (range.start, query.clone()));
@@ -786,17 +787,18 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
             None
         }
         ComposerView::Shown { placeholder, dimmed_hint, question_hint, stop, chips: chip_views, blocked, running, send_now, editing, shell, .. } => {
-            let running = running || compacting;
+            let feedback=crate::planning::composer(app,key)["feedbackRevision"].is_number();
+            let running = !feedback && (running || compacting);
             // `!` mode (P346): not while a queued message is being edited.
-            let shell = shell.filter(|_| !editing);
+            let shell = shell.filter(|_| !editing && !feedback);
             // A command runs and is answered; it is never sent into the running turn.
             let send_now = send_now.filter(|_| !compacting && shell.is_none());
             // A request waiting on the user dims the composer only when no turn runs; while one
             // runs, a message can still be queued behind the answer (D166).
-            let dimmed = dimmed_hint.is_some() && !running;
+            let dimmed = !feedback && dimmed_hint.is_some() && !running;
             // The message before is still on its way: Send and Queue wait for its answer.
             let sending = !editing && app.client.sending(key);
-            let blocked = if sending { Some("The message before is still on its way.".to_owned()) } else { blocked };
+            let blocked = if sending { Some("The message before is still on its way.".to_owned()) } else if feedback {None} else { blocked };
             queue_strip(ui, app, key, send_now, actions);
             let d = DraftRef::Thread(key.clone());
             let id = composer_id(&d);
@@ -879,6 +881,11 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
                 };
                 let mut buttons = |ui: &mut egui::Ui, submit: &mut Submit| {
                     ui.spacing_mut().item_spacing.x = space::XS;
+                    if crate::btw::armed(app,key) {
+                        if ui.button("Cancel BTW").clicked(){crate::btw::cancel(app,key);}
+                        if ui.button("Open BTW").clicked(){*submit=Submit::Send;}
+                        return;
+                    }
                     if dimmed {
                         return;
                     }
@@ -983,9 +990,10 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
             if !ready_shell {
                 submit = Submit::None;
             }
-            let compact_command = !editing && app.client.draft(&d).is_some_and(|draft| compose::is_compact_command(&draft.text));
+            let compact_command = !feedback && !editing && app.client.draft(&d).is_some_and(|draft| compose::is_compact_command(&draft.text));
             match submit {
                 Submit::None => {}
+                _ if crate::btw::input(app,key).is_some()=>actions.push(Action::Send(key.clone())),
                 _ if compact_command => actions.push(Action::Compact(key.clone())),
                 // Saving an edit, sending, or (while a turn runs) queueing.
                 Submit::Send => actions.push(Action::Send(key.clone())),
@@ -1060,10 +1068,10 @@ fn text_column(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey, d: &DraftR
         return submit;
     }
     // `!` mode (P346): the field shows the command without its bang, in mono.
-    let shell = hird_core::header::shell_mode(&app.client.state, key).is_some();
+    let shell = crate::btw::input(app,key).is_none() && hird_core::header::shell_mode(&app.client.state, key).is_some();
     ui.data_mut(|data| data.insert_temp(id.with("shell-mode"), shell));
     let comp = if shell { None } else { hird_core::skills::for_thread(&app.client.state, key) };
-    let mut text = std::mem::take(&mut app.client.state.drafts.entry(key.clone()).or_default().text);
+    let mut text = crate::btw::input(app,key).map(str::to_owned).unwrap_or_else(||app.client.state.drafts.get(key).map_or_else(String::new,|d|d.text.clone()));
     let had = text.clone();
     if shell {
         app.ui.composer_history_walk = None;
@@ -1102,6 +1110,8 @@ fn text_column(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey, d: &DraftR
         shift_caret(ui, id, -1);
         ui.ctx().request_repaint();
     }
+    if text != had && crate::btw::edit(app,key,&text) {return submit;}
+    if crate::btw::input(app,key).is_some(){return submit;}
     if text != had {
         actions.push(Action::DraftEdited(d.clone()));
     }
@@ -1771,6 +1781,16 @@ fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &
                 Target::Thread(k) => Action::SetEffort(k.clone(), id),
                 Target::Draft(d) => Action::DraftEffort(*d, id),
             }, actions);
+        }
+        if let Target::Thread(key) = target && app.client.plan_supported(key) {
+            let plan = crate::planning::composer(app, key);
+            let awaiting = plan["awaiting"] == true;
+            let button = egui::Button::selectable(plan["enabled"] == true, if awaiting { "☷ •" } else { "☷" });
+            let hint = if awaiting { "Review latest plan" } else if plan["nextTurn"] == true { "Plan mode for the next message" } else { "Plan mode" };
+            if ui.add_enabled(awaiting || plan["canToggle"] == true, button).on_hover_text(hint).clicked() {
+                let command = if awaiting { "planning.open" } else { "planning.toggle" };
+                crate::planning::command(app, key, command, &serde_json::Value::Null);
+            }
         }
         if let Some(speed) = row.fast {
             let draft = match target {

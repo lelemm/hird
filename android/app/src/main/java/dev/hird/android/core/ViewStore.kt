@@ -239,7 +239,11 @@ class ViewStore {
 
     /** Called on the transport's thread for every frame line. */
     fun ingest(line: String) {
-        dump?.runCatching { appendText(line + "\n") }
+        dump?.runCatching {
+            val views = FrameJson.parseToJsonElement(line)["views"]
+            if (views["composer"]["btwPrivate"].flag() || views["browser"]["btw"].obj != null) return@runCatching
+            appendText(line + "\n")
+        }
         val update = merger.merge(line) ?: return
         if (android.util.Log.isLoggable("hird-frames", android.util.Log.DEBUG))
             android.util.Log.d("hird-frames", update.views.joinToString(",") { it.first } + " " + line.length)

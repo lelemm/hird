@@ -2,12 +2,15 @@ import { recordCount, recordTime } from "../util/load.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { incomingBytes, StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
+import { BtwBroker } from "./btw.js";
+import type { BtwAccess, BtwPromoteParams, BtwPromoteResult, BtwSendParams, BtwSnapshot, BtwStartParams } from "../protocol/generated/types.js";
+
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
 import { scheduledWakeFrame, scheduledWakeId } from "../mesh/format.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
 import { hasQuestionReceipt, saveQuestionReceipt } from "../mesh/question-receipt.js";
 import { answersByQuestion, validateQuestionAnswers } from "../mesh/user-questions.js";
-import type { ThreadSetModeParams } from "../protocol/generated/types.js";
+import type { ThreadPlanDecideParams, ThreadPlanReadParams, ThreadPlanSetParams, ThreadPlansResult, ThreadSetModeParams } from "../protocol/generated/types.js";
 import { Terminals } from "./terminals.js";
 import { VoiceSessions } from "../voice/sessions.js";
 import { MAX_SDP_BYTES, VoiceCalls } from "../voice/calls.js";
@@ -264,6 +267,8 @@ export interface CoreMeshHooks {
   selfName?(): string;
   /** The mesh address of a thread on this target (a harness sub-agent's `spawnedBy`, D151). */
   addressOf?(threadId: string): string;
+  /** Durable direct mesh parent, if any. */
+  planExitParent?(rt: ThreadRuntime): string | null;
   /** The source's direct mesh children, including children on other targets. */
   childrenOf?(rt: ThreadRuntime): readonly string[];
   /** Verified ownership, independent of display-only native parent attribution. */
@@ -441,6 +446,8 @@ type MeshQuestionAnswer = {
 };
 
 export class Core {
+  private readonly btw = new BtwBroker();
+  private readonly btwPromotions = new Map<string, Set<string>>();
   private admissionStopped = false;
   private closing = false;
   private readonly dispatches = new Set<Promise<void>>();
@@ -741,7 +748,16 @@ export class Core {
       this.threads.set(record.id, rt);
       this.byNative.set(record.instance, record.storeKey, record.native, record.id);
       this.linkSubagent(rt);
+      this.linkBtwPromotion(rt);
     }
+  }
+
+  private linkBtwPromotion(rt: ThreadRuntime): void {
+    const origin = rt.record.btwOrigin;
+    if (!origin) return;
+    let linked = this.btwPromotions.get(origin);
+    if (!linked) this.btwPromotions.set(origin, (linked = new Set()));
+    linked.add(rt.id);
   }
 
   // ── Harness sub-agents (D151) ──────────────────────────────────────────────────────────
@@ -2014,6 +2030,12 @@ export class Core {
       if (instance && this.registry.modelIsOff(instance, model)) s.modelOff = true;
     }
     if (r.forkedFrom) s.forkedFrom = r.forkedFrom;
+    const promoted = this.btwPromotions.get(rt.id);
+    if (r.related || promoted) {
+      const related = [...new Set([...(r.related ?? []), ...(promoted ?? [])])]
+        .filter(id => { const linked = this.threads.get(id); return linked && !linked.deleted; });
+      if (related.length) s.related = related;
+    }
     if (r.linkedChildren?.length) s.linkedChildren = r.linkedChildren;
     if (r.artifacts?.length) s.artifacts = [...r.artifacts];
     if (r.spawnedBy) s.spawnedBy = r.spawnedBy;
@@ -3531,6 +3553,147 @@ export class Core {
     return committed;
   }
 
+  async threadPlans(threadId: string): Promise<ThreadPlansResult> {
+    const rt = await this.requireThread(threadId);
+    // The ledger remains readable even if the provider is not available.
+    let provider: HarnessProvider | null = null;
+    try { provider = this.provider(rt); } catch { /* this is a read of durable history */ }
+    const native = await provider?.planningState?.(rt.record.native).catch(() => null) ?? null;
+    const mode = provider?.planningPermissionMode?.() ?? null;
+    const enabled = mode && !rt.activeTurn && rt.record.selectedMode
+      ? rt.record.selectedMode === mode : mode ? native : rt.record.planningEnabled ?? native;
+    const plans = await rt.plans.list();
+    const revisions = plans.map(({ revision, turnId, requestId, status, at }) => {
+      if (status === "submitted") status = "unknown";
+      if (status === "proposed" && requestId) {
+        const request = rt.requests.get(requestId);
+        if (request?.state === "pending" && request.approval?.approvalKind === "workerPlanExit") status = "waitingForParent";
+        else if (request?.state === "resolved") {
+          const answer = request.resolution?.answer;
+          status = answer?.requestKind === "approval" ? (answer.decision === "allow" ? "approved" : "changesRequested") : "expired";
+        } else if (request?.state !== "pending" || provider?.hasPendingRequest?.(rt.record.native, requestId) !== true) status = "expired";
+      }
+      return { revision, turnId, status, at, ...(requestId ? { requestId } : {}) };
+    });
+    return { enabled, nextTurn: !mode, revisions };
+  }
+
+  async threadPlanRead(p: ThreadPlanReadParams): Promise<{ markdown: string }> {
+    const rt = await this.requireThread(p.threadId);
+    const plan = (await rt.plans.list())[p.revision - 1];
+    if (!plan || plan.revision !== p.revision) throw rpc("invalid_params", "That plan revision is unavailable.");
+    return { markdown: plan.markdown };
+  }
+
+  async threadPlanSet(client: ClientLink, p: ThreadPlanSetParams): Promise<Record<string, never>> {
+    return this.ops.run("thread/plan/set", p.opId, async () => {
+      if (typeof p.enabled !== "boolean") throw notActed("invalid_params", "The Plan selection must be a boolean.");
+      const rt = await this.requireThread(p.threadId);
+      const provider = this.provider(rt);
+      const effect = await this.computeEffective(rt);
+      if (!effect.capabilities?.includes("planMode")) throw notActed("capability_missing", "This thread does not support native Plan.");
+      await this.refreshExternal(rt);
+      this.checkWriter(rt, client, true);
+      if (rt.claimed || rt.dispatching || rt.compactDriver || this.subagentReadOnly(rt)) {
+        throw notActed("thread_in_use", "The thread cannot change Plan right now.");
+      }
+      if (rt.pendingRequestCount()) throw notActed("awaiting_user", "Answer the pending request before changing Plan.");
+      rt.claimed = true;
+      try {
+        const plan = provider.planningPermissionMode?.();
+        if (plan) {
+          const current = rt.record.selectedMode ?? effect.applied?.mode ?? null;
+          if (p.enabled && current && current !== plan) rt.record.planningResumeMode = current;
+          const target = p.enabled ? plan : rt.record.planningResumeMode;
+          if (!target || !effect.modes?.some(m => m.id === target)) {
+            throw notActed("capability_missing", "The previous mode is not known. Choose an authorized mode from the Mode selector.");
+          }
+          if (rt.activeTurn) {
+            if (!provider.setModeLive) throw notActed("turn_in_progress", "Wait for this turn to end before changing Plan.");
+            await provider.setModeLive(rt.record.native, target);
+          }
+          rt.record.selectedMode = target;
+          rt.record.modeSelectionId = p.opId;
+          if (!p.enabled) delete rt.record.planningResumeMode;
+        } else {
+          rt.record.planningEnabled = p.enabled;
+        }
+        await rt.saveRecord();
+        this.updateIndex(rt);
+        return {};
+      } finally { rt.claimed = false; }
+    });
+  }
+
+  async threadPlanDecide(client: ClientLink, p: ThreadPlanDecideParams, source?: MessageSource): Promise<Record<string, never>> {
+    return this.ops.run("thread/plan/decide", p.opId, async () => {
+      if (typeof p.implement !== "boolean" || (!p.implement && (typeof p.feedback !== "string" || !p.feedback.trim()))) {
+        throw notActed("invalid_params", "Provide explicit changes or choose Implement plan.");
+      }
+      const rt = await this.requireThread(p.threadId);
+      const provider = this.provider(rt);
+      await this.refreshExternal(rt);
+      this.checkWriter(rt, client, true);
+      if (this.subagentReadOnly(rt) || rt.claimed || rt.dispatching || rt.compactDriver) {
+        throw notActed("thread_in_use", "Another change is in progress.");
+      }
+      const plans = await rt.plans.list();
+      const plan = plans.at(-1);
+      if (!plan || plan.revision !== p.revision || plan.status !== "proposed") {
+        throw notActed("invalid_params", "Only the latest pending plan can be changed or implemented.");
+      }
+      if (plan.requestId) {
+        const req = rt.requests.get(plan.requestId);
+        if (req?.approval?.approvalKind === "workerPlanExit") throw notActed("policy_denied", "This plan is waiting for the worker's parent.");
+        const details = req?.approval?.details;
+        if (req?.state !== "pending" || !details || typeof details !== "object" || !("tool" in details) || details.tool !== "ExitPlanMode"
+            || req.turnId !== rt.activeTurn || provider.hasPendingRequest?.(rt.record.native, plan.requestId) !== true) {
+          throw notActed("request_not_pending", "The original plan request is no longer live.");
+        }
+      } else if (rt.activeTurn || rt.pendingRequestCount()) {
+        throw notActed("turn_in_progress", "Wait until the planning turn has ended and its questions are answered.");
+      }
+      if (!await rt.plans.transition(plan.revision, "proposed", "submitted", true)) {
+        throw notActed("request_not_pending", "The plan changed before the action started.");
+      }
+      const nested = `plan-${sha256Hex(p.opId).slice(0, 32)}`;
+      const previous = rt.record.planningEnabled;
+      try {
+        if (plan.requestId) {
+          await this.requestRespond(client, { opId: nested, threadId: rt.id, requestId: plan.requestId,
+            response: p.implement ? { requestKind: "approval", decision: "allow" }
+               : { requestKind: "approval", decision: "deny", reason: p.feedback } }, source);
+          if (p.implement) {
+            // Native acceptance returns to an asking mode. Never re-enable a wider previous
+            // permission mode behind the user's back; it remains available in the Mode selector.
+            delete rt.record.selectedMode;
+            delete rt.record.planningResumeMode;
+            await rt.saveRecord();
+          }
+        } else {
+          rt.record.planningEnabled = !p.implement;
+          await rt.saveRecord();
+          const text = p.implement ? `Implement plan v${plan.revision}.
+
+${plan.markdown}` : p.feedback!;
+          await this.turnStart(client, { opId: nested, threadId: rt.id, input: [{ type: "text", text }] }, source);
+        }
+      } catch (e) {
+        if (e instanceof NotActed && !plan.requestId) {
+          rt.record.planningEnabled = previous;
+          await rt.saveRecord();
+        }
+        await rt.plans.transition(plan.revision, "submitted", e instanceof NotActed ? "proposed" : "unknown");
+        throw e;
+      }
+      const status = p.implement ? "approved" : "changesRequested";
+      await rt.plans.transition(plan.revision, "submitted", status);
+      const item: Item = { kind: "proposedPlan", id: `proposal:${plan.revision}`, turnId: plan.turnId, status: "completed", revision: plan.revision };
+      await this.appendDurable(rt, { type: "itemCompleted", item });
+      return {};
+    });
+  }
+
   async threadSetMode(client: ClientLink, p: ThreadSetModeParams): Promise<Record<string, never>> {
     return this.ops.run("thread/setMode", p.opId, async () => {
       const rt = await this.requireThread(p.threadId);
@@ -4468,10 +4631,20 @@ export class Core {
       // A thread a `thread/move` moved (D144): every turn names its folder, and the first one
       // after the move begins with a short fixed note saying so. Only the harness sees it.
       const overrides: TurnOverrides = { ...work.overrides, mode: work.overrides.mode ?? rt.record.selectedMode ?? null, fast, ultrafast };
+      if (rt.record.planningEnabled !== undefined) overrides.planMode = rt.record.planningEnabled;
       if (rt.record.cwdMoved) overrides.cwd = rt.record.cwd;
       // A `!command` (P344) carries no text of the user's for the note: it waits for a message.
       const note = work.shellCommand === undefined ? rt.record.cwdNote : undefined;
       if (note) input.text = movedNote(note.from, note.to) + input.text;
+      const btwContext = work.origin === "user" && work.shellCommand === undefined
+        && rt.record.btwContextPending && rt.record.handoffTranscript;
+      if (btwContext) {
+        const carried = await fs.promises.readFile(btwContext, "utf8");
+        // This is quoted conversation history, not new user instructions. JSON keeps
+        // boundaries unambiguous even if the carried text contains heading delimiters.
+        input.text = "Prior side conversation, carried as reference only (a JSON string):\n" +
+          JSON.stringify(carried) + "\n\nNew user message:\n" + input.text;
+      }
       let turnId: TurnId;
       try {
         if (work.shellCommand !== undefined) {
@@ -4493,6 +4666,10 @@ export class Core {
         await rt.saveRecord();
       }
       if (note) delete rt.record.cwdNote;
+      if (btwContext) {
+        delete rt.record.btwContextPending;
+        await rt.saveRecord();
+      }
       const speedChanged = (rt.record.fast ?? false) !== fast || (rt.record.ultrafast ?? false) !== ultrafast;
       if (speedChanged) {
         if (fast) rt.record.fast = true;
@@ -5130,7 +5307,7 @@ export class Core {
    * never one the user's own rule forced, never in a thread another program holds. Questions, forms, logins and mesh permissions always reach the user.
    */
   private automaticApproval(rt: ThreadRuntime, req: RaisedRequest, modeId: string | null, userRule: string | null): { answer: RequestResponse; automatic: AutomaticResolution } | null {
-    if (req.requestKind !== "approval" || !modeId || userRule) return null;
+    if (req.requestKind !== "approval" || req.approvalKind === "workerPlanExit" || !modeId || userRule) return null;
     const descriptor = this.registry.get(rt.record.instance)?.descriptor;
     const mode = [...(rt.effective?.modes ?? []), ...(descriptor?.modes ?? [])].find((m) => m.id === modeId);
     if (!mode || !neverAsks(mode)) return null;
@@ -5746,6 +5923,40 @@ export class Core {
     return this.journalOf(rt).entries().some(({ event }) => event.type === "turnCompleted" && event.turnId === turnId);
   }
 
+  /** Called only through the mesh after verifying the direct parent on this daemon. */
+  async decideWorkerPlan(rt: ThreadRuntime, requestId: string, opId: string, proceed: boolean): Promise<void> {
+    await this.ops.run("mesh/workerPlanExit", opId, async () => {
+      const rec = rt.requests.get(requestId);
+      const body = rec?.raised?.request;
+      if (!rec || body?.requestKind !== "approval" || body.approvalKind !== "workerPlanExit") {
+        throw notActed("policy_denied", "This is not a delegated worker plan exit.");
+      }
+      if (rec.state !== "pending" || rt.turnOrigin !== "mesh" || !rec.turnId || rec.turnId !== rt.activeTurn) {
+        throw notActed("request_not_pending", "The worker's plan exit is no longer pending.");
+      }
+      if (rt.deleted || rt.record.archived || rt.requestLedgerUnknown || this.requestStorage.has(rt) ||
+          this.requestProtectedByDelete(rt.id) || rt.external.external) {
+        throw notActed("policy_denied", "HIRD cannot safely answer this worker's plan exit.");
+      }
+      const provider = this.provider(rt);
+      if (provider.hasPendingRequest?.(rt.record.native, requestId) !== true) {
+        throw notActed("provider_unavailable", "The original plan-exit prompt is no longer live.");
+      }
+      const answer: RequestResponse = proceed ? { requestKind: "approval", decision: "allow" }
+        : { requestKind: "approval", decision: "deny", reason: "Your parent agent asked you to keep planning." };
+      await this.setRequestState(rt, rec, "submitted", { by: "parent", answer, at: nowIso() }, undefined, true);
+      try {
+        await provider.respond(rt.record.native, requestId, answer);
+        await this.requestConfirmations.get(rec);
+      } catch (e) {
+        if (await this.confirmedAnswer(rec)) return {};
+        await this.setRequestState(rt, rec, "unknown", null);
+        throw rpc("outcome_unknown", `The harness did not confirm the plan decision: ${(e as Error).message}`);
+      }
+      return {};
+    });
+  }
+
   async requestRespond(client: ClientLink, p: RequestRespondParams, source?: MessageSource): Promise<void> {
     const approvalAt = p.response?.requestKind === "approval" ? performance.now() : undefined;
     await this.ops.run("request/respond", p.opId, async () => {
@@ -6064,6 +6275,62 @@ export class Core {
     return out;
   }
 
+  async btwStart(p: BtwStartParams): Promise<BtwSnapshot> {
+    this.btw.check(p);
+    const source = await this.requireThread(p.threadId);
+    const provider = this.provider(source);
+    const effective = await this.computeEffective(source);
+    if (this.admissionStopped || !provider.openSideChat || !provider.forkThread
+      || !effective.capabilities?.includes("sideChat") || this.subagentReadOnly(source)) {
+      throw rpc("capability_missing", "This thread does not support read-only BTW.");
+    }
+    await this.ensureProjection(source);
+    const cutoff = this.lastCompletedTurn(source);
+    if (!cutoff) throw rpc("invalid_params", "BTW needs one completed turn in the source.");
+    const model = this.modelOf(source);
+    const cwd = source.record.cwd;
+    const native = source.record.native;
+    return this.btw.start(p, { id: source.id, cutoff, model }, () =>
+      provider.openSideChat!(native, { atTurn: cutoff, cwd, model }));
+  }
+
+  btwGet(p: BtwAccess): BtwSnapshot { return this.btw.get(p); }
+  btwSend(p: BtwSendParams): BtwSnapshot { return this.btw.send(p, p.text); }
+  btwInterrupt(p: BtwAccess): BtwSnapshot { return this.btw.interrupt(p); }
+  btwClose(p: BtwAccess): Record<string, never> { this.btw.close(p); return {}; }
+
+  async btwPromote(p: BtwPromoteParams): Promise<BtwPromoteResult> {
+    this.btw.check(p);
+    // An explicit repeat of the same operation after success returns the saved result.
+    // No side text or owner token is written to the operation log.
+    return this.ops.run("btw/promote", p.opId, async () => this.btw.promote(p, async (origin, entries) => {
+      const src = await this.requireThread(origin.id);
+      const first = entries.find(e => e.role === "user")?.text ?? "";
+      const title = first.trim().split(/\r?\n/, 1)[0]!.trim().slice(0, 80) || "Side conversation";
+      const transcript = entries.map(e => `### ${e.role === "user" ? "You" : "Agent"} · carried from BTW\n\n${e.text}`).join("\n\n");
+      const file = path.join(this.opts.home, "handoffs", sha256Hex(`btw:${p.opId}`).slice(0, 24), "transcript.md");
+      ensureDir(path.dirname(file));
+      await this.opts.persistence.replace(file, "BTW promotion transcript", transcript, true, false);
+      try {
+        const { rt } = await this.forkInto({ source: src.id, instance: src.record.instance, atTurn: origin.cutoff, input: [], opId: p.opId }, false,
+          { file, title, transcript });
+        src.record.related = [...new Set([...(src.record.related ?? []), rt.id])];
+        await src.saveRecord();
+        this.updateIndex(src);
+        void this.setGeneratedTitle(rt, transcript.slice(0, 32_000));
+        return { threadId: rt.id };
+      } catch (e) {
+        if (e instanceof NotActed) {
+          await fs.promises.unlink(file).catch(() => {});
+          await fs.promises.rmdir(path.dirname(file)).catch(() => {});
+          throw e;
+        }
+        // A provider may have forked even if its reply did not arrive. Do not create another.
+        throw rpc("outcome_unknown", "The HIRD thread may have been created. Check the thread list; do not retry automatically.");
+      }
+    }));
+  }
+
   async threadFork(client: ClientLink, p: ThreadForkParams, source?: MessageSource): Promise<ThreadForkResult> {
     return this.ops.run("thread/fork", p.opId, async () => {
       const src = await this.findThread(p.source);
@@ -6113,7 +6380,9 @@ export class Core {
     return linked.size > 0 ? [...linked] : undefined;
   }
 
-  private async forkInto(p: ThreadForkParams, withInput: boolean): Promise<{ rt: ThreadRuntime; parts: InputPart[] | null }> {
+  private async forkInto(p: ThreadForkParams, withInput: boolean,
+    btw?: { file: string; title: string; transcript: string },
+  ): Promise<{ rt: ThreadRuntime; parts: InputPart[] | null }> {
     const src = await this.findThread(p.source);
     if (!src || src.deleted) throw notActed("thread_not_found", `no thread ${String(p.source)} on this target`);
     let plan;
@@ -6166,7 +6435,9 @@ export class Core {
           originKind: "hird",
           forkedFrom: src.id,
           ...(linkedChildren && { linkedChildren }),
-          title: `${src.record.titleOverride ?? src.record.generatedTitle ?? src.record.title ?? "Thread"} (fork)`,
+          title: btw?.title ?? `${src.record.titleOverride ?? src.record.generatedTitle ?? src.record.title ?? "Thread"} (fork)`,
+          ...(btw ? { handoffTranscript: btw.file, btwContextPending: true, related: [src.id],
+            btwOrigin: src.id, generatedTitle: btw.title } : {}),
           model: model ?? sourceModel,
         },
         false,
@@ -6177,6 +6448,13 @@ export class Core {
       const handoff: Item = { id: `fork:${src.id}`, turnId: cutoff ?? "", status: "completed", kind: "handoff", forkKind: "native", forkedFrom: src.id, cutoffTurn: cutoff, startedAt: nowIso(), completedAt: nowIso() };
       this.append(rt, { type: "itemStarted", item: handoff });
       this.append(rt, { type: "itemCompleted", item: handoff });
+      if (btw) {
+        const item: Item = { id: `btw:${src.id}`, turnId: cutoff ?? "", status: "completed",
+          kind: "handoff", forkKind: "handoff", forkedFrom: src.id, cutoffTurn: cutoff,
+          transcript: btw.transcript, transcriptPath: btw.file, startedAt: nowIso(), completedAt: nowIso() };
+        await this.appendDurable(rt, { type: "itemCompleted", item });
+        this.linkBtwPromotion(rt);
+      }
       this.trustNotice(rt, trusted);
       return { rt, parts };
     } finally {
@@ -7335,6 +7613,18 @@ export class Core {
         if (ev.field === "text" || ev.field === "reasoning") this.delta(rt, ev.itemId, ev.field, ev.delta, admission);
         return;
       }
+      case "planProposed": {
+        return rt.plans.admit({ nativeId: ev.nativeId, turnId: ev.turnId, markdown: ev.markdown, at: nowIso(),
+          ...(ev.requestId ? { requestId: ev.requestId } : {}) }).then(async plan => {
+          if (!plan) { ev.persisted?.(); return; }
+          const item: Item = { kind: "proposedPlan", id: `proposal:${plan.revision}`, turnId: plan.turnId, status: "completed", revision: plan.revision };
+          if (!this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
+            this.stampItem(rt, item, true);
+            await this.appendDurable(rt, { type: "itemCompleted", item }, undefined, undefined, undefined, admission);
+          }
+          ev.persisted?.();
+        }).catch(err => { ev.persisted?.(err); throw err; });
+      }
       case "requestRaised":
         return this.recordProviderRequest(rt, ev, admission, binding).then(() => ev.persisted?.());
       case "requestResolved": {
@@ -7353,6 +7643,8 @@ export class Core {
         if (ev.by === "client" && rec.automatic) {
           resolution.by = "hirdd";
           resolution.automatic = rec.automatic;
+        } else if (ev.by === "client" && rec.resolution?.by === "parent") {
+          resolution.by = "parent";
         } else if (ev.by === "client" && rec.submittedBy) {
           resolution.by = "client";
           resolution.clientId = rec.submittedBy.key;
@@ -7449,6 +7741,13 @@ export class Core {
     binding = this.observationBinding(rt.record.instance, rt.record.storeKey)): Promise<void> {
     const source = binding.instance?.provider;
     const req = clone(ev.request);
+    if (req.requestKind === "approval" && ev.delegablePlanExit && !ev.userRule &&
+        ev.turnId && rt.turnOrigin === "mesh" && !this.subagentReadOnly(rt) && this.mesh?.planExitParent?.(rt)) {
+      req.approvalKind = "workerPlanExit";
+      req.title = "Leave plan mode";
+      req.decisions = req.decisions?.filter(d => d.id === "allow" || d.id === "deny")
+        .map(d => ({ ...d, label: d.id === "allow" ? "Leave plan mode" : "Keep planning" }));
+    }
     const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
     const rec: RequestRecord = {
       requestId: ev.requestId, itemId: `request:${ev.requestId}`, turnId: ev.turnId, requestKind: req.requestKind,
@@ -7565,6 +7864,13 @@ export class Core {
       else if (r.state === "submitted") await this.setRequestState(rt, r, "unknown", null);
     }
     const status = rt.interruptReason === "update" && ev.status === "interrupted" ? "interruptedByUpdate" : ev.status;
+    if (ev.status === "interrupted" && rt.effective?.capabilities?.includes("planMode")) {
+      for (const plan of await rt.plans.list()) {
+        if (plan.turnId === ev.turnId && plan.status === "proposed") {
+          await rt.plans.transition(plan.revision, "proposed", "cancelled");
+        }
+      }
+    }
     if (status === "interruptedByUpdate") {
       const notice: Item = { id: `notice:update:${ev.turnId}`, turnId: ev.turnId, status: "completed", kind: "notice", noticeKind: "interruptedByUpdate", text: "This turn was interrupted because hirdd was updated." };
       this.append(rt, { type: "itemStarted", item: notice });
@@ -8048,6 +8354,7 @@ export class Core {
   async close(onInheritedProgress?: (done: number, total: number) => void): Promise<{
     clean: boolean; legacyReplaySafe: boolean; unmergedPendingWork: boolean; indexCheckpoint?: IndexCheckpoint;
   }> {
+    this.btw.dispose();
     const providersQuiesced = await this.quiesce();
     await this.journalMaintenance;
     await this.spoolSweep;

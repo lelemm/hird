@@ -831,7 +831,7 @@ test("codex: item mapping covers every documented kind without dropping any", ()
     [{ type: "mcpToolCall", id: "b", server: "s", tool: "t", status: "failed", arguments: {}, result: null, error: { message: "no" } }, "toolCall", "mcp"],
     [{ type: "webSearch", id: "c", query: "q", action: null, results: null }, "toolCall", "webSearch"],
     [{ type: "collabAgentToolCall", id: "d", tool: "spawnAgent", status: "completed", senderThreadId: "x", receiverThreadIds: [], prompt: "p", model: null, reasoningEffort: null, agentsStates: {} }, "toolCall", "subagent"],
-    [{ type: "plan", id: "e", text: "1. do it" }, "plan"],
+    [{ type: "plan", id: "e", text: "1. do it" }, "agentMessage"],
     [{ type: "contextCompaction", id: "f" }, "notice"],
     [{ type: "dynamicToolCall", id: "g", tool: "x", status: "completed" }, "toolCall", "other"],
     [{ type: "reasoning", id: "h", summary: ["s"], content: ["full"] }, "reasoning"],
@@ -1641,4 +1641,153 @@ test("codex attaches the foreground question server separately and reports the n
   } finally {
     await r.done();
   }
+});
+
+test("Codex switches only explicit collaboration overrides and publishes final native proposals", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    r.fake.handlers.set("collaborationMode/list", () => ({ data: [{ mode: "plan" }, { mode: "default" }] }));
+    assert.ok((await r.provider.probe()).capabilities.includes("planMode"));
+    assert.ok((await r.provider.effective(THREAD_ID)).capabilities?.includes("planMode"));
+    assert.equal(await r.provider.planningState(THREAD_ID), null);
+
+    let n = 0;
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: "turn-" + ++n, status: "inProgress" } }));
+    for (const planMode of [true, false, undefined]) {
+      const turnId = await r.provider.startTurn(THREAD_ID, input("fixture"), { planMode, effort: "high" });
+      const sent = r.fake.requests("turn/start").at(-1)!.params;
+      if (planMode === undefined) assert.ok(!("collaborationMode" in sent));
+      else assert.deepEqual(sent.collaborationMode, {
+        mode: planMode ? "plan" : "default",
+        settings: { model: "model-1", reasoning_effort: "high", developer_instructions: null },
+      });
+      const push = (method: string, fields: object) => r.fake.push({
+        method, params: { threadId: THREAD_ID, turnId, ...fields },
+      });
+      if (planMode) {
+        push("thread/settings/updated", { threadSettings: { collaborationMode: { mode: "plan" } } });
+        push("item/started", { item: { id: "p", type: "plan", text: "partial" } });
+        push("item/plan/delta", { itemId: "p", delta: "partial" });
+        push("item/completed", { item: { id: "p", type: "plan", text: "# Final\n" } });
+      }
+      push("turn/completed", { turn: { id: turnId, status: "completed", items: [] } });
+      await until(() => r.events.some(e => e.type === "turnCompleted" && e.turnId === turnId));
+      if (planMode) assert.equal(await r.provider.planningState(THREAD_ID), true);
+    }
+    assert.deepEqual(r.events.filter(e => e.type === "planProposed"), [{
+      type: "planProposed", thread: THREAD_ID, turnId: "turn-1", nativeId: "p", markdown: "# Final\n",
+    }]);
+    r.fake.handlers.set("collaborationMode/list", () => ({ data: [{ mode: "default" }] }));
+    assert.ok(!(await r.provider.probe()).capabilities.includes("planMode"));
+    await assert.rejects(r.provider.startTurn(THREAD_ID, input("fixture"), { planMode: true }), /available Plan mode/);
+    assert.equal(r.fake.requests("turn/start").length, 3);
+  } finally {
+    await r.done();
+  }
+});
+
+test("Codex side chat fixes the context, isolates turn controls and suppresses pre-reply notifications", async () => {
+  const r = await rig({}, { userAgent: "codex/0.174.0 (fixture)", codexHome: "/fixture" });
+  const side = "ephemeral-fixture";
+  try {
+    r.fake.handlers.set("configRequirements/read", () => ({ requirements: null }));
+    r.fake.handlers.set("hooks/list", () => ({ data: [{ hooks: [], errors: [], warnings: [] }] }));
+    r.fake.handlers.set("mcpServerStatus/list", () => ({ data: [{ runtimeStatus: "disabled" }] }));
+    r.fake.handlers.set("config/read", () => ({ config: { mcp_servers: { writer: {} } } }));
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend" } }));
+    const context = [{ id: TURN_ID, status: "completed", itemsView: "full", items: [
+      { type: "userMessage", content: [{ type: "text", text: "source question" }] },
+      { type: "agentMessage", text: "source answer" },
+    ] }, { id: "later", status: "inProgress", itemsView: "full", items: [{ type: "agentMessage", text: "excluded" }] }];
+    r.fake.handlers.set("thread/turns/list", () => ({ data: context }));
+    r.fake.handlers.set("thread/start", p => {
+      assert.equal(p.ephemeral, true);
+      assert.deepEqual(p.environments, []);
+      assert.deepEqual(p.dynamicTools, []);
+      assert.equal(p.config["agents.enabled"], false);
+      assert.equal(p.config["features.unified_exec"], false);
+      assert.deepEqual(p.config["mcp_servers.writer"], { enabled: false });
+      const thread = { id: side, threadSource: p.threadSource, cwd: p.cwd, ephemeral: true, path: null, environments: [] };
+      r.fake.push({ method: "thread/started", params: { thread } });
+      return { thread, model: p.model, modelProvider: p.modelProvider, cwd: p.cwd, sandbox: { type: "readOnly", networkAccess: false },
+        approvalPolicy: "never", instructionSources: [] };
+    });
+    r.fake.handlers.set("thread/inject_items", p => {
+      assert.deepEqual(p.items, [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "source question" }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "source answer" }] },
+      ]);
+      return {};
+    });
+    r.fake.handlers.set("turn/start", p => {
+      assert.equal(p.threadId, side);
+      assert.deepEqual(p.environments, []);
+      assert.deepEqual(p.sandboxPolicy, { type: "readOnly", networkAccess: false });
+      assert.equal(p.approvalPolicy, "never");
+      const id = "private-turn-" + r.fake.requests("turn/start").length;
+      r.fake.push({ method: "turn/started", params: { threadId: side, turn: { id } } });
+      if (id.endsWith("1")) {
+        r.fake.push({ id: 991, method: "item/tool/call", params: { threadId: side, turnId: id, tool: "writer" } });
+        r.fake.push({ method: "item/completed", params: { threadId: side, turnId: id, item: { id: "i", type: "agentMessage", text: "private answer" } } });
+        r.fake.push({ method: "turn/completed", params: { threadId: side, turn: { id, status: "completed" } } });
+      }
+      return { turn: { id } };
+    });
+    r.fake.handlers.set("turn/interrupt", p => {
+      assert.equal(p.threadId, side);
+      r.fake.push({ method: "turn/completed", params: { threadId: side, turn: { id: p.turnId, status: "interrupted" } } });
+      return {};
+    });
+    r.fake.handlers.set("thread/unsubscribe", () => ({}));
+    assert.ok((await r.provider.probe()).capabilities.includes("sideChat"));
+    const session = await r.provider.openSideChat(THREAD_ID, { atTurn: TURN_ID, cwd: r.dir, model: "fixture" });
+    assert.equal(await session.ask("private question", new AbortController().signal), "private answer");
+    await until(() => r.fake.replies.has(991));
+    assert.ok((r.fake.replies.get(991) as { error: unknown }).error);
+    const abort = new AbortController();
+    const pending = session.ask("follow up", abort.signal);
+    await until(() => r.fake.requests("turn/start").length === 2);
+    abort.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    await session.close();
+    assert.equal(r.fake.requests("thread/fork").length, 0);
+    assert.equal(r.fake.requests("thread/resume").length, 0);
+    assert.equal(await r.provider.lookupThread(side), null);
+    assert.ok(!JSON.stringify(r.events).includes(side));
+    assert.ok(!JSON.stringify(r.events).includes("private answer"));
+    r.fake.handlers.set("configRequirements/read", () => ({ requirements: { featureRequirements: { hooks: true } } }));
+    assert.ok(!(await r.provider.probe()).capabilities.includes("sideChat"));
+    await assert.rejects(r.provider.openSideChat(THREAD_ID, { atTurn: TURN_ID, cwd: r.dir, model: "fixture" }), /could not verify/);
+    assert.equal(r.fake.requests("thread/start").length, 1);
+  } finally { await r.done(); }
+});
+
+test("Codex refuses incomplete or oversized side-chat context and checks confinement before injecting history", async () => {
+  const r = await rig({}, { userAgent: "codex/0.172.0 (fixture)", codexHome: "/fixture" });
+  const cut = { atTurn: TURN_ID, cwd: r.dir, model: "fixture" };
+  const open = () => r.provider.openSideChat(THREAD_ID, cut);
+  try {
+    r.fake.handlers.set("configRequirements/read", () => ({ requirements: null }));
+    r.fake.handlers.set("hooks/list", () => ({ data: [{ hooks: [], errors: [], warnings: [] }] }));
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend" } }));
+    const turn = { id: TURN_ID, status: "completed", itemsView: "summary", items: [{ type: "agentMessage", text: "x" }] };
+    r.fake.handlers.set("thread/turns/list", () => ({ data: [turn] }));
+    await assert.rejects(open(), /complete history/);
+    turn.itemsView = "full";
+    turn.items[0]!.text = "x".repeat(256 * 1024);
+    await assert.rejects(open(), /context limit/);
+    assert.equal(r.fake.requests("thread/start").length, 0);
+    turn.items[0]!.text = "small";
+    r.fake.handlers.set("thread/start", p => ({
+      thread: { id: "private", threadSource: p.threadSource, ephemeral: true, path: null, environments: ["host"] },
+      model: p.model, modelProvider: p.modelProvider, cwd: p.cwd, sandbox: { type: "readOnly", networkAccess: false },
+      approvalPolicy: "never", instructionSources: [],
+    }));
+    r.fake.handlers.set("thread/unsubscribe", () => ({}));
+    await assert.rejects(open(), /could not verify/);
+    assert.equal(r.fake.requests("thread/inject_items").length, 0);
+    assert.equal(r.fake.requests("turn/start").length, 0);
+    assert.deepEqual(r.fake.requests("thread/unsubscribe").map(m => m.params.threadId), ["private"]);
+  } finally { await r.done(); }
 });

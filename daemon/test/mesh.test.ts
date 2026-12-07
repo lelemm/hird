@@ -1242,6 +1242,46 @@ test("read_thread can read an unrelated thread, while stop_thread requires a wor
   }
 });
 
+test("only the direct parent can decide an exact delegated worker plan; commands and roots stay human", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const parent = await idleThread(d, c);
+    const stranger = await idleThread(d, c);
+    const spawned = await call(d, parent, "spawn_thread", { text: "/fake plan-exit\n/fake approve make deploy" });
+    const child = /Address: \S+\/(hird-[a-f0-9-]+)/.exec(spawned.text)![1]!;
+    const plan = await until(() => [...(d.core.thread(child)?.requests.values() ?? [])].find(r =>
+      r.state === "pending" && r.approval?.approvalKind === "workerPlanExit"), "delegated plan");
+    const notice = await until(() => inboxOf(d, parent).find(r => r.message.text.includes("decide_worker_plan")), "plan notice");
+    assert.ok(notice.message.text.includes(plan.requestId));
+    const args = { thread: addressOf(d, child), requestId: plan.requestId, proceed: true };
+    assert.equal((await call(d, stranger, "decide_worker_plan", args)).isError, true);
+    assert.equal((await call(d, child, "decide_worker_plan", args)).isError, true);
+    assert.equal((await call(d, parent, "decide_worker_plan", args)).isError, false);
+    await until(() => plan.state === "resolved", "parent answer recorded");
+    assert.equal(plan.resolution?.by, "parent");
+    assert.equal((await call(d, parent, "decide_worker_plan", args)).isError, true);
+    const command = await until(() => [...d.core.thread(child)!.requests.values()].find(r =>
+      r.state === "pending" && r.approval?.approvalKind === "command"), "ordinary approval");
+    assert.equal((await call(d, parent, "decide_worker_plan", { ...args, requestId: command.requestId })).isError, true);
+    assert.equal(command.state, "pending");
+
+    const { threadId: root } = await startThread(c, "/fake plan-exit", { agents: "allow" });
+    const own = await until(() => [...d.core.thread(root)!.requests.values()].find(r => r.state === "pending"), "root plan");
+    assert.notEqual(own.approval?.approvalKind, "workerPlanExit");
+    assert.equal((await call(d, parent, "decide_worker_plan", { thread: addressOf(d, root), requestId: own.requestId, proceed: true })).isError, true);
+
+    const second = await call(d, parent, "spawn_thread", { text: "/fake plan-exit" });
+    const otherChild = /Address: \S+\/(hird-[a-f0-9-]+)/.exec(second.text)![1]!;
+    const other = await until(() => [...(d.core.thread(otherChild)?.requests.values() ?? [])].find(r =>
+      r.state === "pending" && r.approval?.approvalKind === "workerPlanExit"), "another delegated plan");
+    assert.equal((await call(d, parent, "decide_worker_plan", { thread: addressOf(d, otherChild), requestId: other.requestId, proceed: false })).isError, false);
+    await until(() => other.state === "resolved", "parent decline recorded");
+    assert.deepEqual(other.resolution?.answer, { requestKind: "approval", decision: "deny", reason: "Your parent agent asked you to keep planning." });
+  } finally {
+    await done();
+  }
+});
+
 test("a worker blocked on an approval is surfaced to its parent as a passive notice", async () => {
   const { d, c, done } = await setup();
   try {

@@ -794,10 +794,28 @@ Codex and Claude Code peer envelopes carry too):
   a peer to do something destructive should treat it as it would any untrusted request.
 - **Attribution does not change.** The parent's words are shown and journaled as the parent's
   (`meshReceived`, `from` = the parent's address), never as a user message (invariant 13).
-- **Prompts still go to the human.** A message — the parent's included — never answers a
+- **Ordinary prompts still go to the human.** A message — the parent's included — never answers a
   harness approval, a question, a form, or a login meant for the user. P442 is about what the
   worker may decide to do, not about the approval mechanism: if the worker's mode asks before a
   `git push`, the user still answers that prompt.
+
+### Worker plan exits
+
+A Claude worker in a delegated mesh turn can enter a transient native plan. When it calls
+`ExitPlanMode` without requesting tool permissions, its own daemon journals the request
+and sends a passive, attributed notice with the request ID to the worker’s direct parent.
+The parent reviews the plan and calls `decide_worker_plan {thread, requestId, proceed}`;
+false declines the exit without interrupting the turn. The worker’s daemon verifies the
+caller against its durable `spawnedBy`, checks the exact live request and turn, and journals
+the parent’s decision before replying to the harness. On a different machine the call uses
+the same authenticated mesh relay.
+
+This request stays in the worker's transcript, where the user can intervene, but does not
+create a notification or an approval copy in the ancestor. A principal thread's plan exit
+still follows its normal user-facing permission flow. Mode changes from explicitly assigned
+Plan-only, prompts forced by user rules, approval requests bundled with extra grants,
+native harness subagents, questions and ordinary approvals are not delegated. Plain agent
+messages cannot answer any prompt.
 
 Who the parent is comes from `hirdd`, never from the text: the recipient's `spawnedBy` (from
 the verified caller when it was spawned, durable in its record) compared, after address

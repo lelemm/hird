@@ -14,6 +14,8 @@ pub(crate) enum TabKind {
     #[default]
     Browser,
     Files,
+    Plan,
+    Btw(String),
     File(String),
     Diff(String),
     /// A terminal session ([`crate::terminal::Terminals`]).

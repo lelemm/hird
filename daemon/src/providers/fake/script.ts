@@ -7,6 +7,8 @@ export type Step =
   | { k: "tool"; command: string; output: string; exitCode: number; userShell?: boolean }
   | { k: "bigOutput"; bytes: number }
   | { k: "approve"; command: string }
+  | { k: "planExit" }
+  | { k: "proposePlan"; markdown: string }
   | { k: "ask"; text: string; options: string[]; multi: boolean; secret: boolean }
   | { k: "plan"; steps: string[] }
   | { k: "stall" }
@@ -74,6 +76,12 @@ export function parseScript(text: string): Script {
       }
       case "big-output":
         steps.push({ k: "bigOutput", bytes: num(words[0], 2 * 1024 * 1024) });
+        break;
+      case "propose-plan":
+        steps.push({ k: "proposePlan", markdown: rest });
+        break;
+      case "plan-exit":
+        steps.push({ k: "planExit" });
         break;
       case "approve":
         steps.push({ k: "approve", command: rest || "rm -rf build" });

@@ -342,6 +342,16 @@ pub struct StopThreadQuery {
     pub by: Option<Address>,
 }
 
+/// Resolve the exact delegated plan exit of a direct worker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerPlanExitQuery {
+    pub thread: Address,
+    pub request_id: super::RequestId,
+    pub op_id: super::OpId,
+    pub proceed: bool,
+}
+
 /// `threadStates`: the current state of some threads there (used by `wait`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -363,6 +373,8 @@ open_union! {
         SpawnThread(SpawnThreadQuery) = "spawnThread",
         /// `stop_thread` there.
         StopThread(StopThreadQuery) = "stopThread",
+        /// `decide_worker_plan` there.
+        WorkerPlanExit(WorkerPlanExitQuery) = "workerPlanExit",
         /// Thread states there.
         ThreadStates(ThreadStatesQuery) = "threadStates",
         /// `find_thread` across every target (answered by the hub).
@@ -603,6 +615,8 @@ open_union! {
         SpawnThread(SpawnThreadReply) = "spawnThread",
         /// `stopThread`.
         StopThread(StopThreadReply) = "stopThread",
+        /// `workerPlanExit`.
+        WorkerPlanExit(super::Empty) = "workerPlanExit",
         /// `threadStates`.
         ThreadStates(ThreadStatesReply) = "threadStates",
         /// `findThreads`.

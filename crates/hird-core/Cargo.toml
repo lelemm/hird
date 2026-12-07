@@ -11,6 +11,7 @@ publish.workspace = true
 renderer-benchmark = []
 
 [dependencies]
+getrandom = "0.3"
 unicode-ident = "1"
 hird-protocol = { path = "../hird-protocol" }
 serde.workspace = true

@@ -1,3 +1,4 @@
+import { PlanLedger } from "./planning.js";
 // Per-thread runtime state and its on-disk record.
 
 import * as path from "node:path";
@@ -47,6 +48,12 @@ export interface ThreadRecord {
   /** An event was journaled before the provider reported this thread's metadata. */
   metadataPending?: boolean;
   forkedFrom?: string | null;
+  /** Explicit ordinary relations only; not mesh ancestry. */
+  related?: string[];
+  /** A promoted BTW has one pending context handoff into its first normal user turn. */
+  btwContextPending?: boolean;
+  /** Durable canonical edge, also used to recover a partially published reverse relation. */
+  btwOrigin?: string;
   /**
    * A handoff fork's transcript file (in `~/.hird/handoffs/`), pinned to this thread: kept
    * for its whole life, removed with it.
@@ -58,6 +65,10 @@ export interface ThreadRecord {
   generatedTitle?: string;
   /** The user's persistent orchestration mode selection. */
   selectedMode?: string;
+  /** For collaboration-based native planning: choice for subsequent turns. */
+  planningEnabled?: boolean;
+  /** A previously authorized permission mode, recorded before entering Plan. */
+  planningResumeMode?: string;
   /** Queue entries created before the selection inherit it when dispatched. */
   modeSelectionId?: string;
   preview?: string | null;
@@ -338,6 +349,7 @@ export function threadDirName(id: string): string {
 
 export class ThreadRuntime {
   private readonly requestLedger: PendingLedger<RequestRecord>;
+  readonly plans: PlanLedger;
   private lastRecordWrite?: { body: string; barrier: Promise<void> };
   private publishedRecord: ThreadRecord;
   holdEdits = 0;
@@ -405,6 +417,7 @@ export class ThreadRuntime {
     readonly dir: string,
     private readonly persistence = new Persistence(() => {}),
   ) {
+    this.plans = new PlanLedger(this.dir, this.persistence);
     this.publishedRecord = structuredClone(record);
     this.requestLedger = new PendingLedger(path.join(dir, "requests.json"), (entry): entry is RequestRecord => {
       const request = entry as RequestRecord | null;

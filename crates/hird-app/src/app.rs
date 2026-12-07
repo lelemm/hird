@@ -352,6 +352,8 @@ pub(crate) struct UiState {
     #[cfg(test)]
     pub flat_guesses: bool,
     /// The transcript's text selection.
+    pub btw: crate::btw::Input,
+    pub planning: crate::planning::Plans,
     pub textsel: crate::seltext::TextSel,
     /// Parsed diffs of file changes.
     pub diffs: crate::thread::DiffCache,
@@ -532,6 +534,8 @@ impl UiState {
             applied: Vec::new(),
             #[cfg(test)]
             flat_guesses: false,
+            btw: Default::default(),
+            planning: Default::default(),
             textsel: crate::seltext::TextSel::default(),
             diffs: crate::thread::DiffCache::default(),
             history: hird_core::history::History::default(),
@@ -659,6 +663,7 @@ pub(crate) enum Action {
     Artifact(ThreadKey, crate::artifacts::ArtifactCard, crate::artifacts::Command),
     OpenImage(crate::images::ImageSource, String),
     OlderHistory(ThreadKey),
+    RetryHistory(ThreadKey),
     NewerHistory(ThreadKey),
     FocusHistory(ThreadKey, ItemId),
     LatestHistory(ThreadKey),
@@ -946,12 +951,17 @@ pub(crate) struct HubConn {
     /// Since when this hub has not answered (for **Start the hub here again**).
     lost_since: Option<std::time::Instant>,
     follow_probe: Option<std::sync::mpsc::Receiver<(String, hird_protocol::attach::HelloResult)>>,
+    /// Allow escape from cold startup even if the transport has not timed out yet.
+    recovery_after: std::time::Instant,
 }
 
 /// How long a hub that moved away from this PC may not answer before the window offers to
 /// start it here again: the new hub needs a moment to start after the hand-over.
 #[cfg(feature = "hub")]
 pub(crate) const RECLAIM_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[cfg(feature = "hub")]
+const HUB_RECOVERY_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// The desktop's saved hubs (P412) and what it needs to attach to each.
 #[cfg(feature = "hub")]
@@ -1176,9 +1186,11 @@ fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate:
     let ssh = std::rc::Rc::new(std::cell::RefCell::new(crate::ssh_hub::SshBridge::new(ctx.clone())));
     let backend = crate::ssh_hub::HubSsh(ssh.clone());
     let startup = startup::Startup::new(&config, ctx);
+    let recovery_after = std::time::Instant::now() + HUB_RECOVERY_GRACE;
+    ctx.request_repaint_after(HUB_RECOVERY_GRACE);
     let conn = HubConn {
         startup, attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
-        next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None,
+        next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None, recovery_after,
     };
     (conn, backend)
 }
@@ -1246,6 +1258,8 @@ struct Cc {
 /// The window.
 pub(crate) struct HirdApp {
     painting_startup: bool,
+    painting_hub_recovery: Option<String>,
+    deferred_hub_recovery: Vec<Action>,
     startup_handoff: Option<u64>,
     startup_revision: u64,
     pub client: Client,
@@ -1473,6 +1487,7 @@ impl Modal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Surface {
     ChooseHub,
+    HubRecovery,
     Outdated,
     Settings,
     Shell,
@@ -1488,6 +1503,8 @@ impl HirdApp {
             Surface::Outdated
         } else if self.ui.settings {
             Surface::Settings
+        } else if self.hub_recovery().is_some() {
+            Surface::HubRecovery
         } else {
             Surface::Shell
         }
@@ -1662,6 +1679,8 @@ impl HirdApp {
         }
         let mut app = Self {
             painting_startup: false,
+            painting_hub_recovery: None,
+            deferred_hub_recovery: Vec::new(),
             startup_handoff: None,
             startup_revision: 0,
             client,
@@ -1750,6 +1769,48 @@ impl HirdApp {
         };
         self.ssh = Box::new(ScriptedSsh::new(SshScript::Happy));
         self.land();
+    }
+
+    /// Saved-hub recovery is a local navigation surface, not authority from cached threads.
+    pub(crate) fn hub_recovery(&self) -> Option<String> {
+        if self.painting_startup { return self.painting_hub_recovery.clone(); }
+        #[cfg(feature = "hub")]
+        {
+            let desk = self.desk_hubs.as_ref().filter(|d| !d.saved.needs_choice() && !d.saved.pending())?;
+            let hub = self.hub.as_ref()?;
+            let state = &self.client.state.hub;
+            let status = hub.attach.lock().map_or(LinkStatus::Closed, |link| link.status());
+            if (state.attached && !state.reconnecting && status == LinkStatus::Connected)
+                || matches!(state.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. }) {
+                return None;
+            }
+            let failed = matches!(status, LinkStatus::Failed(_) | LinkStatus::Closed)
+                || matches!(state.outcome, HelloOutcome::Rejected(_));
+            if !failed && std::time::Instant::now() < hub.recovery_after {
+                return None;
+            }
+            let name = desk.saved.current().name();
+            return Some(match status {
+                LinkStatus::Failed(ref error) => format!("{name} · {}", crate::attach::unreachable_line(error)),
+                _ => state.last_error.as_ref().map_or_else(|| format!("{name} did not answer. Retry or switch to another saved hub."),
+                    |error| format!("{name} · {error}")),
+            });
+        }
+        #[cfg(not(feature = "hub"))]
+        None
+    }
+
+    /// Only controls backed by the current local hub list may bypass the stale-frame guard.
+    pub(crate) fn hub_recovery_action(&self, action: &Action) -> bool {
+        self.hub_recovery().is_some() && (matches!(action, Action::RetryHub | Action::SelectHub(_) | Action::SettingsPage(Page::Hubs))
+            || (self.ui.settings && self.ui.settings_page == Page::Hubs && matches!(action,
+                Action::Settings(false) | Action::AddHub(_, _) | Action::RenameHub(_, _))))
+    }
+
+    fn apply_deferred_hub_recovery(&mut self) {
+        let mut recovery = std::mem::take(&mut self.deferred_hub_recovery);
+        recovery.retain(|action| self.hub_recovery_action(action));
+        if !recovery.is_empty() { self.apply(recovery); }
     }
 
     /// The address of the hub on another machine this window dials (`host:port`), if any.
@@ -2160,6 +2221,13 @@ impl HirdApp {
                 Action::Artifact(key, card, command) => self.artifacts.start(&self.ctx, &mut self.client, key, card, command),
                 Action::OpenImage(source, name) => self.images.open(source, name),
                 Action::OlderHistory(k) => self.client.older_history(&k),
+                Action::RetryHistory(k) => {
+                    if self.client.state.hub.reconnecting || !self.client.state.hub.attached {
+                        self.apply(vec![Action::RetryHub]);
+                    } else {
+                        self.client.retry_history_open(&k);
+                    }
+                }
                 Action::NewerHistory(k) => self.client.newer_history(&k),
                 Action::FocusHistory(k, item) => {
                     self.ui.focus_wake = None;
@@ -2822,6 +2890,8 @@ impl HirdApp {
     }
 
     fn send_composer_message(&mut self, key: &ThreadKey, now: bool) {
+        if crate::btw::submit(self,key) {return;}
+        if crate::planning::feedback_send(self,key) { return; }
         self.client.browser_interaction(Some(key));
         let message = self.client.draft(&DraftRef::Thread(key.clone()))
             .filter(|draft| !hird_core::compose::is_compact_command(&draft.text)
@@ -3649,6 +3719,8 @@ impl HirdApp {
         // repaint. Arrivals from a real hub wake the window through the link's waker.
         self.updater.poll();
         let arrived = self.pump_demo();
+        crate::btw::upkeep(self,ctx.input(|i|i.focused));
+        crate::planning::upkeep(self, ctx.input(|i| i.focused));
         if let Some(at) = self.client.history_prefetch_deadline() {
             ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
         }
@@ -3886,6 +3958,8 @@ impl eframe::App for HirdApp {
             app.paint_window(ui);
             app.finish_history_pass(ui.ctx());
         });
+        self.apply_deferred_hub_recovery();
+
         if let Some(key) = ui.ctx().data_mut(|data| data.remove_temp::<Option<ThreadKey>>(egui::Id::unique("startup-preview")).flatten()) {
             self.preview_startup_thread(&key);
         }
@@ -3991,6 +4065,11 @@ impl HirdApp {
             #[cfg(feature = "hub")]
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| crate::first_run::choose_hub(ui, self, &mut actions));
             false
+        } else if surface == Surface::HubRecovery {
+            ui.painter().rect_filled(window, 0.0, p.bg);
+            #[cfg(feature = "hub")]
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| crate::first_run::recover_hub(ui, self, &mut actions));
+            false
         } else if surface == Surface::Outdated {
             ui.painter().rect_filled(window, 0.0, p.bg);
             let message = match &self.client.state.hub.outcome {
@@ -4087,7 +4166,15 @@ impl HirdApp {
             // Refresh widget interactions after the current frame reaches the screen.
             ctx.request_repaint();
         }
-        if !self.startup_input_blocked() { self.apply(actions); }
+        if self.startup_input_blocked() {
+            actions.retain(|action| self.hub_recovery_action(action));
+        }
+        if self.painting_startup {
+            // Switching hubs mutates the real client. Do not switch the read-only mirror.
+            self.deferred_hub_recovery.extend(actions);
+        } else {
+            self.apply(actions);
+        }
         crate::input_queue::note_dialogs(&ctx, self.requested_dialogs());
         self.persist_prefs();
         #[cfg(all(windows, feature = "renderer-benchmark"))]

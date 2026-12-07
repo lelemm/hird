@@ -196,6 +196,20 @@ pub(super) fn view(app: &HirdApp, target: Option<&TargetId>) -> Value {
         if app.choosing_hub() {
             return with(choose_hub(app), json!({ "theme": app.ui.theme.id() }));
         }
+        #[cfg(feature = "hub")]
+        if let Some(detail) = app.hub_recovery() {
+            let available = app.hub_change_unavailable().is_none();
+            let mut actions = vec![
+                primary(action("hubs.recoverRetry", "Try again", available)),
+                action("hubs.manage", "Manage saved hubs…", true),
+            ];
+            actions.extend(app.hub_rows().into_iter().filter(|hub| !hub.selected).map(|hub|
+                args(action("hubs.recoverSelect", &format!("Switch to {}", hub.name), available), json!({ "key": hub.key }))));
+            return json!({
+                "mode": "hubRecovery", "theme": app.ui.theme.id(), "title": "Can't connect to the hub",
+                "detail": detail, "actions": actions, "footer": app.hub_change_unavailable()
+            });
+        }
         if first_run::is_first_run(&app.client.state)
             && app.client.state.selection == Selection::None
         {
@@ -1722,6 +1736,15 @@ fn host_update_view(pc: &str, own: &str, hub: &hird_core::state::HubState) -> Op
     Some(section("pc", &format!("HIRD on {pc}"), vec![row]))
 }
 
+/// A stale frame can navigate local recovery, but never send/approve/update through a cached hub.
+pub(super) fn hub_recovery_command_allowed(app: &HirdApp, p: &Value) -> bool {
+    if app.hub_recovery().is_none() { return false }
+    let id = string(p, "id");
+    matches!(id, "hubs.manage" | "hubs.recoverSelect" | "hubs.recoverRetry")
+        || (app.ui.settings && app.ui.settings_page == Page::Hubs
+            && matches!(id, "hubs.select" | "hubs.retry" | "hubs.add" | "hubs.openAdd" | "hubs.closeAdd"))
+}
+
 pub(super) fn command(
     app: &mut HirdApp,
     settings_selection: &mut Option<TargetId>,
@@ -2104,6 +2127,15 @@ pub(super) fn command(
         }
         "advanced.always" => Action::SetAlways(checked(values)?),
         "hubs.select" => Action::SelectHub(index(values)?),
+        #[cfg(feature = "hub")]
+        "hubs.recoverSelect" if app.hub_recovery().is_some() && app.hub_change_unavailable().is_none() => {
+            let key = string(values, "key");
+            let row = app.hub_rows().into_iter().find(|hub| !hub.selected && hub.key == key)
+                .ok_or("That hub is no longer saved.")?;
+            Action::SelectHub(row.index)
+        }
+        #[cfg(feature = "hub")]
+        "hubs.recoverRetry" if app.hub_recovery().is_some() && app.hub_change_unavailable().is_none() => Action::RetryHub,
         "hubs.manage" => Action::SettingsPage(Page::Hubs),
         #[cfg(feature = "hub")]
         "hubs.remove" if app.ui.platform != hird_core::input::Platform::Android => {
@@ -2853,6 +2885,35 @@ mod tests {
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.removeLocalCancel", "values": {} })).unwrap();
         assert!(view(&app, None)["sections"].as_array().unwrap().iter().all(|s| s["id"] != "removeLocal"));
         assert_eq!(*fake.retired.lock().unwrap(), 0);
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn failed_saved_hub_recovery_uses_live_routes_and_not_cached_commands() {
+        use crate::app::hubs::{SavedHub, SavedHubs};
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::app::hub_views::tests::window(crate::app::hub_views::tests::local(dir.path()));
+        let entry = |address: &str, label: &str| SavedHub {
+            address: Some(address.into()), label: Some(label.into()), ..Default::default()
+        };
+        app.desk_hubs.as_mut().unwrap().saved =
+            SavedHubs::in_memory(vec![entry("127.0.0.1:1", "Old route"), entry("127.0.0.1:2", "WSL hub")], 0);
+        app.attach_selected_hub();
+        app.client.state.hub.outcome = HelloOutcome::Rejected("The saved route is unavailable.".into());
+        let page = view(&app, None);
+        assert_eq!(page["mode"], "hubRecovery");
+        let actions = page["actions"].as_array().unwrap();
+        let switch = actions.iter().find(|a| a["id"] == "hubs.recoverSelect").unwrap();
+        assert_eq!(switch["label"], "Switch to WSL hub");
+        assert!(hub_recovery_command_allowed(&app, switch));
+        assert!(!hub_recovery_command_allowed(&app, &json!({"id": "advanced.clearCache"})));
+        assert!(!hub_recovery_command_allowed(&app, &json!({"id": "target.updateDaemon"})));
+        assert!(command(&mut app, &mut None, "settings.action",
+            &json!({"id":"hubs.recoverSelect", "values":{"key":"old frame with invalid route"}})).is_err());
+        command(&mut app, &mut None, "settings.action", switch).unwrap();
+        assert_eq!(app.hub_address(), Some("127.0.0.1:2"));
+        assert_eq!(app.desk_hubs.as_ref().unwrap().saved.hubs.len(), 2);
     }
 
     #[cfg(feature = "hub")]

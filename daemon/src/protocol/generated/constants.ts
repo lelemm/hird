@@ -8,6 +8,12 @@ import type {
   ApprovalExplainResult,
   BrowserCallParams,
   BrowserCallResult,
+  BtwAccess,
+  BtwPromoteParams,
+  BtwPromoteResult,
+  BtwSendParams,
+  BtwSnapshot,
+  BtwStartParams,
   CatalogSkillsParams,
   CatalogSkillsResult,
   ChannelClosedParams,
@@ -161,6 +167,12 @@ import type {
   ThreadMoveResult,
   ThreadOlderParams,
   ThreadOlderResult,
+  ThreadPlanDecideParams,
+  ThreadPlanReadParams,
+  ThreadPlanReadResult,
+  ThreadPlanSetParams,
+  ThreadPlansListParams,
+  ThreadPlansResult,
   ThreadReadParams,
   ThreadReadResult,
   ThreadRemovedParams,
@@ -276,6 +288,16 @@ export const METHODS = {
   THREAD_DELETE: "thread/delete",
   THREAD_TAKE_OVER: "thread/takeOver",
   THREAD_CHECK_CONTROL: "thread/checkControl",
+  BTW_START: "btw/start",
+  BTW_GET: "btw/get",
+  BTW_SEND: "btw/send",
+  BTW_INTERRUPT: "btw/interrupt",
+  BTW_CLOSE: "btw/close",
+  BTW_PROMOTE: "btw/promote",
+  THREAD_PLAN_LIST: "thread/plan/list",
+  THREAD_PLAN_READ: "thread/plan/read",
+  THREAD_PLAN_SET: "thread/plan/set",
+  THREAD_PLAN_DECIDE: "thread/plan/decide",
   THREAD_SET_MODE: "thread/setMode",
   THREAD_COMPACT: "thread/compact",
   THREAD_MOVE: "thread/move",
@@ -527,6 +549,26 @@ export interface RequestMap {
   "thread/takeOver": { params: ThreadTakeOverParams; result: Empty };
   /** Ask the harness again whether a thread is in use elsewhere (under */
   "thread/checkControl": { params: ThreadCheckControlParams; result: Empty };
+  /** Open an ephemeral, read-only side conversation. */
+  "btw/start": { params: BtwStartParams; result: BtwSnapshot };
+  /**  */
+  "btw/get": { params: BtwAccess; result: BtwSnapshot };
+  /**  */
+  "btw/send": { params: BtwSendParams; result: BtwSnapshot };
+  /**  */
+  "btw/interrupt": { params: BtwAccess; result: BtwSnapshot };
+  /**  */
+  "btw/close": { params: BtwAccess; result: Empty };
+  /** The only side-chat operation that creates a durable thread. */
+  "btw/promote": { params: BtwPromoteParams; result: BtwPromoteResult };
+  /** Plan revisions and mode for a thread. */
+  "thread/plan/list": { params: ThreadPlansListParams; result: ThreadPlansResult };
+  /** Read one specific immutable revision. */
+  "thread/plan/read": { params: ThreadPlanReadParams; result: ThreadPlanReadResult };
+  /** Set native planning for this thread only. */
+  "thread/plan/set": { params: ThreadPlanSetParams; result: Empty };
+  /** Act on the latest exact outstanding plan. */
+  "thread/plan/decide": { params: ThreadPlanDecideParams; result: Empty };
   /** Apply a confirmed permission mode to one recipient. */
   "thread/setMode": { params: ThreadSetModeParams; result: Empty };
   /** Run the harness’s manual context compaction (under `compact`). */
@@ -817,6 +859,16 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "thread/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/takeOver": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/checkControl": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "btw/start": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "btw/get": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "btw/send": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "btw/interrupt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "btw/close": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "btw/promote": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "thread/plan/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "thread/plan/read": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "thread/plan/set": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "thread/plan/decide": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/setMode": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/compact": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/move": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

@@ -116,6 +116,7 @@ impl Snapshot {
                 control: state.control(key),
                 control_holder: None,
                 forked_from: s.forked_from.clone(),
+                related: s.related.clone(),
                 linked_children: s.linked_children.clone(),
                 spawned_by: s.spawned_by.clone(),
                 reports_to_parent: s.reports_to_parent,

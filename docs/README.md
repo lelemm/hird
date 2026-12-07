@@ -26,6 +26,8 @@ Reference:
 
 - [Decisions](decisions.md) — the decision log. **Check here before changing a design choice.**
 - [Pending definitions](pending.md) — choices made without the owner, awaiting review.
+- [Plan Mode](plan/plan-mode.md) — native planning, revision history and Diff review.
+- [Ephemeral BTW](plan/btw.md) — proposed side-chat behavior and adapter isolation gates.
 - [Screens](design/screens.md) — every screen, its mockups, and the design review.
 - [Harness surfaces](research/harness-surfaces.md) — what Codex and Claude Code actually expose,
   verified against installed versions.

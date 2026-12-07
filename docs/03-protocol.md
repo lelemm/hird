@@ -269,6 +269,21 @@ hangs up its call, and a dropped target ends it with an error.
 | `turn/steer` | Add input to the running turn. Takes the turn id it expects to be running. Gated by capability. |
 | `request/respond` | Answer a request in a thread, including an external dialog. |
 
+### Temporary side conversations
+
+With the effective `sideChat` capability, `btw/start` takes a source thread,
+a client-generated opaque session ID and private owner token, and the first
+text. The daemon fixes the last completed source turn as context. Subsequent
+`btw/get`, `btw/send`, `btw/interrupt` and `btw/close` take the BTW ID and
+owner token; they never address the source's turn or use its subscription.
+Snapshots are live RAM responses rather than journal events and are not
+restorable after target restart. A lost send is not retried automatically.
+
+Only `btw/promote` takes a durable `opId`; it returns an ordinary thread ID
+once the retained transcript and relation are committed. The two thread
+summaries expose the link through `related`, never `spawnedBy`. See
+[BTW](plan/btw.md) for adapter requirements and scope.
+
 ### External dialogs
 
 **Confirmed (P417–P420).** A daemon with local channels advertises `channels` in

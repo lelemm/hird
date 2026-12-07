@@ -372,6 +372,32 @@ catalogue! {
         /// `controlChanged` event.
         ThreadCheckControl = "thread/checkControl" as THREAD_CHECK_CONTROL:
             t::ThreadCheckControlParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// Open an ephemeral, read-only side conversation.
+        BtwStart = "btw/start" as BTW_START:
+            t::BtwStartParams => t::BtwSnapshot, HostToDaemon, request Control, response Control;
+        BtwGet = "btw/get" as BTW_GET:
+            t::BtwAccess => t::BtwSnapshot, HostToDaemon, request Control, response Control;
+        BtwSend = "btw/send" as BTW_SEND:
+            t::BtwSendParams => t::BtwSnapshot, HostToDaemon, request Control, response Control;
+        BtwInterrupt = "btw/interrupt" as BTW_INTERRUPT:
+            t::BtwAccess => t::BtwSnapshot, HostToDaemon, request Control, response Control;
+        BtwClose = "btw/close" as BTW_CLOSE:
+            t::BtwAccess => t::Empty, HostToDaemon, request Control, response Control;
+        /// The only side-chat operation that creates a durable thread.
+        BtwPromote = "btw/promote" as BTW_PROMOTE:
+            t::BtwPromoteParams => t::BtwPromoteResult, HostToDaemon, request Control, response Control, op;
+        /// Plan revisions and mode for a thread.
+        ThreadPlansList = "thread/plan/list" as THREAD_PLANS_LIST:
+            t::ThreadPlansListParams => t::ThreadPlansResult, HostToDaemon, request Control, response Control;
+        /// Read one specific immutable revision.
+        ThreadPlanRead = "thread/plan/read" as THREAD_PLAN_READ:
+            t::ThreadPlanReadParams => t::ThreadPlanReadResult, HostToDaemon, request Control, response Control;
+        /// Set native planning for this thread only.
+        ThreadPlanSet = "thread/plan/set" as THREAD_PLAN_SET:
+            t::ThreadPlanSetParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Act on the latest exact outstanding plan.
+        ThreadPlanDecide = "thread/plan/decide" as THREAD_PLAN_DECIDE:
+            t::ThreadPlanDecideParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Apply a confirmed permission mode to one recipient.
         ThreadSetMode = "thread/setMode" as THREAD_SET_MODE:
             t::ThreadSetModeParams => t::Empty, HostToDaemon, request Control, response Control, op;

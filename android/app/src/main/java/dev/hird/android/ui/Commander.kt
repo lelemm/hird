@@ -179,7 +179,7 @@ fun HeaderSheet(shell: JsonElement?, sidebar: JsonElement?, send: (String, Any?)
             shell["location"].text?.let { Field("Where", it) }
             row?.get("providerName").text?.let { Field("Harness", it) }
             row?.get("line2")?.get("branch").text?.let { Field("Branch", it) }
-            val links = shell["links"].objects
+            val links = shell["links"].objects + shell["related"].objects
             if (links.isNotEmpty()) {
                 T("Links", type.small, c.muted, modifier = Modifier.padding(top = metrics.s))
                 for (l in links) {

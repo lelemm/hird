@@ -40,8 +40,9 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
    on disk. A question or approval from an agent is journaled before anything else happens to
    it and is never dropped, auto-answered, or timed out by HIRD — except a tool approval in a
    thread the user put in the provider's never-ask mode (bypass, full access): that one is
-   approved by HIRD, recorded as such, and shown (P342). Questions, forms and logins always
-   reach the user.
+   approved by HIRD, recorded as such, and shown (P342). A worker’s eligible transient plan
+   exit is journaled and addressed to its verified direct parent (P442 follow-up). Questions,
+   forms and logins always reach the user.
 9. **One writer per thread.** A thread that is known to be in use elsewhere is shown live and
    read-only until the user takes it over (**Take over**, D140). When it cannot be told whether
    a thread is in use, HIRD takes it over — only positive evidence of another user makes a

@@ -279,6 +279,48 @@ fn exists(p: &Path) -> bool {
 /// thread receives A's final answer, attributed to A; the budget spent on B is counted
 /// against A's root through `mesh/usage`.
 #[test]
+fn a_parent_can_decide_its_worker_plan_across_the_hub() {
+    let Some(m) = Mesh::new(&["alpha", "beta"]) else { return };
+    let parent = m.start("alpha", &format!(
+        "/fake mesh-spawn target=beta cwd={} title=Planner | /fake plan-exit",
+        m.work("beta"),
+    ));
+    let spawned = m.until_tool("alpha", &parent, "spawn_thread", 1);
+    assert!(!spawned[0].1, "{}", spawned[0].0);
+    let worker = spawned[0].0.lines().find_map(|s| s.strip_prefix("Address: ")).unwrap();
+    let worker_id = worker.split_once('/').unwrap().1;
+    m.idle("alpha", &parent);
+    let mut request = String::new();
+    wait_long("worker's plan exit", || {
+        if let Some(r) = m.kinds("beta", worker_id, "request").into_iter()
+            .find(|i| i["approvalKind"] == "workerPlanExit" && i["state"] == "pending")
+        {
+            request = r["requestId"].as_str().unwrap().to_owned();
+        }
+        !request.is_empty()
+    });
+    let args = json!({ "thread": worker, "requestId": request, "proceed": true });
+    let prompt = format!("/fake mesh decide_worker_plan {args}");
+    let stranger = m.start("alpha", &prompt);
+    let refused = m.until_tool("alpha", &stranger, "decide_worker_plan", 1);
+    assert!(refused[0].1 && refused[0].0.contains("direct parent"), "{}", refused[0].0);
+
+    m.routed("alpha", "turn/start", json!({
+        "threadId": parent, "opId": format!("op-{}", rand_suffix()),
+        "input": [{"type":"text","text":prompt}],
+    }));
+    let approved = m.until_tool("alpha", &parent, "decide_worker_plan", 1);
+    assert!(!approved[0].1, "{}", approved[0].0);
+    wait_long("the worker to journal the parent's answer", || {
+        m.kinds("beta", worker_id, "request").iter().any(|r| {
+            r["state"] == "resolved" && r["resolution"]["by"] == "parent"
+                && r["resolution"]["answer"]["decision"] == "allow"
+        })
+    });
+    m.idle("beta", worker_id);
+}
+
+#[test]
 fn an_agent_on_one_target_spawns_a_worker_on_another_waits_and_notifies_a_third_thread() {
     let Some(m) = Mesh::new(&["alpha", "beta"]) else { return };
     let third = m.start("alpha", "/fake say I am the third thread");

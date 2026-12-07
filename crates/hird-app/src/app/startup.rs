@@ -560,10 +560,12 @@ impl HirdApp {
             self.ui.load_prefs(&prefs);
             display.state.hub.last_error.clone_from(&self.client.state.hub.last_error);
             display.state.hub.request_feed.clone_from(&self.client.state.hub.request_feed);
+            self.painting_hub_recovery = self.hub_recovery();
             std::mem::swap(&mut self.client, &mut display);
             self.painting_startup = true;
             let result = paint(self);
             self.painting_startup = false;
+            self.painting_hub_recovery = None;
             std::mem::swap(&mut self.client, &mut display);
             self.ui.load_prefs(&live_prefs);
             if let Some(hub) = &mut self.hub {
@@ -676,6 +678,38 @@ mod tests {
         hub.startup.mirror = Some((client, app.ui.prefs()));
         app.hub = Some(hub);
         (root, app)
+    }
+
+    #[test]
+    fn a_stalled_saved_hub_can_be_switched_without_acting_on_the_cached_client() {
+        use crate::app::{Action, DeskHubs, Surface, hubs::{SavedHub, SavedHubs}};
+        let ctx = egui::Context::default();
+        let (dir, mut app) = cached_app(&ctx);
+        let saved = |address: &str, label: &str| SavedHub {
+            address: Some(address.into()), label: Some(label.into()), ..Default::default()
+        };
+        let mut desk = DeskHubs::for_test(SavedHubs::in_memory(vec![
+            saved("127.0.0.1:1", "Old Hub"), saved("127.0.0.1:2", "Other Hub")
+        ], 0));
+        desk.local = crate::app::hub_views::tests::local(dir.path());
+        app.desk_hubs = Some(desk);
+        app.client.state.hub.attached = false;
+        app.hub.as_mut().unwrap().recovery_after = std::time::Instant::now();
+        assert_eq!(app.surface(), Surface::HubRecovery);
+        assert!(app.hub_recovery().unwrap().contains("Old Hub"));
+        app.with_startup(|app| {
+            assert!(app.startup_stale());
+            assert_eq!(app.surface(), Surface::HubRecovery);
+            assert!(app.hub_recovery_action(&Action::SelectHub(1)));
+            assert!(!app.hub_recovery_action(&Action::ClearCache));
+            app.deferred_hub_recovery.push(Action::SelectHub(1));
+            assert_eq!(app.hub_address(), Some("127.0.0.1:1"));
+        });
+        app.apply_deferred_hub_recovery();
+        assert_eq!(app.hub_address(), Some("127.0.0.1:2"));
+        assert_eq!(app.desk_hubs.as_ref().unwrap().saved.selected, 1);
+        assert!(!app.startup_stale());
+        assert!(!app.startup_frame_pending());
     }
 
     #[test]

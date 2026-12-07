@@ -143,7 +143,7 @@ pub fn sources(state: &AppState, ancestor: &ThreadKey) -> Vec<(ThreadKey, usize)
 
 /// Whether a request is one the user answers: not a tool approval `hirdd` gave itself (P342).
 fn for_the_user(r: &RequestItem) -> bool {
-    !r.resolution.as_ref().is_some_and(|res| res.by == AnsweredBy::Hirdd)
+    !r.is_worker_plan_exit() && !r.resolution.as_ref().is_some_and(|res| res.by == AnsweredBy::Hirdd)
 }
 
 // Journal timestamps may differ only in their fractional seconds.

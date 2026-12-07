@@ -3722,7 +3722,8 @@ impl Core {
             // comes from the attach socket that submitted the request.
             fields.remove("messageDevice");
             if matches!(method, names::THREAD_START | names::THREAD_FORK | names::TURN_START
-                | names::TURN_STEER | names::TURN_SHELL_COMMAND | names::REQUEST_RESPOND)
+                | names::TURN_STEER | names::TURN_SHELL_COMMAND | names::REQUEST_RESPOND
+                | names::THREAD_PLAN_DECIDE)
                 && conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::MessageSource))
                 && let Some(device) = self.clients.get(&client).and_then(|c| c.message_device.as_ref())
             {

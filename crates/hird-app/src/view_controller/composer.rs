@@ -294,6 +294,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
     let state = &app.client.state;
     let draft_key = draft.store_key();
     let text = app.client.draft(&draft).map_or("", |d| d.text.as_str());
+    let btw = match &draft { DraftRef::Thread(k)=>crate::btw::input(app,k),_=>None };
+    let text=btw.unwrap_or(text);
     let mut editor_text = text;
     let mut notices = vec![];
     if let Some(a) = state.arrivals.last() {
@@ -354,6 +356,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             if let Some(call) = crate::voice_call::view(app, &key) {
                 v["call"] = call;
             }
+            v["planning"]=crate::planning::composer(app,&key);
             v["runningCommands"] = command_strip(app, &key);
             notices.extend(
                 app.client.errors.iter().filter(|e| e.key.as_ref() == Some(&key)).map(|e| {
@@ -444,6 +447,14 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                     v["stopTurnId"] = json!(state.transcripts.get(&key).and_then(|t| t.active_turn.as_ref()));
                     let stopping = app.ui.platform == hird_core::input::Platform::Android && app.client.interrupt_pending(&key);
                     v["stop"] = json!((stop && !editing).then(|| action("stop", if stopping { "Stopping…" } else { "Stop" }, !stopping)));
+                    if v["planning"]["feedbackRevision"].is_number() {
+                        v["editable"]=json!(true);
+                        v["submitReady"]=json!(state.may_act(&key) && chip_views.is_empty());
+                        v["send"]=action("send","Send feedback",state.may_act(&key) && !text.trim().is_empty() && chip_views.is_empty());
+                        v["submitWithoutText"]=json!(false);
+                        v["stop"]=Value::Null;
+                        v["sendNow"]=Value::Null;
+                    }
                     if let Some(e) = edit {
                         editor_text = &e.text;
                         v["textKey"] = json!(e.queue_id);
@@ -587,6 +598,15 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 }
                 v["note"] = json!(row.note);
             }
+        }
+    }
+    if btw.is_some() && let DraftRef::Thread(k)=&draft {
+        v["btwPrivate"]=json!(true);
+        v["btwCommand"]=json!(crate::btw::armed(app,k));
+        if crate::btw::armed(app,k) {
+            v["submitReady"]=json!(true);
+            v["send"]=action("send","Open BTW",true);
+            v["sendNow"]=Value::Null;v["stop"]=Value::Null;v["shellCapable"]=json!(false);
         }
     }
     v["notices"] = json!(notices);
@@ -800,6 +820,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
     }
     let action = match name {
         "composer.fileQuery" => {
+            if thread.as_ref().is_some_and(|k|crate::btw::armed(app,k)){return Ok(());}
             app.client.search_composer_files(&draft, string(p, "query"));
             None
         }
@@ -818,6 +839,10 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                     if let Some(edit) = app.client.state.queue_edits.get_mut(k) {
                         edit.text = text.to_owned();
                         app.ui.wpf_text.borrow_mut().record(&draft, Some(&edit.queue_id), text, p);
+                        return Ok(());
+                    }
+                    if crate::btw::edit(app,k,text) {
+                        app.ui.wpf_text.borrow_mut().record(&draft,None,text,p);
                         return Ok(());
                     }
                     let draft = app.client.state.drafts.entry(k.clone()).or_default();
@@ -1025,6 +1050,37 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
 mod tests {
     use super::*;
     use hird_core::demo::threads;
+
+    #[test]
+    fn btw_typing_cancel_and_send_preserve_source_draft_and_history() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key=threads::fix();
+        app.client.open(&key);
+        settle(&mut app);
+        edit(&mut app,"composer.edit","Original unsent message",23);
+        for text in ["/","/b","/bt","/btw","/btw private question"] {
+            edit(&mut app,"composer.edit",text,text.len());
+            assert_eq!(app.client.state.drafts[&key].text,"Original unsent message");
+            assert_eq!(crate::btw::input(&app,&key),Some(text));
+        }
+        crate::btw::cancel(&mut app,&key);
+        assert_eq!(composer_view(&app)["text"],"Original unsent message");
+        app.client.state.transcripts.get_mut(&key).unwrap().effective.as_mut().unwrap().capabilities.push(hird_protocol::Capability::SideChat);
+        let history=app.ui.composer_history.clone();
+        let turn=app.client.state.transcripts[&key].active_turn.clone();
+        edit(&mut app,"composer.edit","/btw private question",21);
+        app.apply(vec![Action::Send(key.clone())]);
+        assert_eq!(app.client.state.drafts[&key].text,"Original unsent message");
+        assert_eq!(app.ui.composer_history,history);
+        assert_eq!(app.client.state.transcripts[&key].active_turn,turn);
+        let tab=crate::btw::view(&app,&key);
+        assert_eq!(tab["draft"],"private question");
+        assert!(tab["id"].as_str().is_some_and(|v|v.len()>=32));
+        assert!(tab.get("owner").is_none());
+        let other=threads::orchestrator();
+        assert!(crate::btw::view(&app,&other).is_null());
+    }
 
     #[test]
     fn dismissing_a_thread_notice_works_while_its_composer_is_read_only() {

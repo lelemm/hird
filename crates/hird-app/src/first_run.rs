@@ -339,3 +339,36 @@ mod tests {
         }
     }
 }
+
+/// An unreachable saved route must not leave the startup snapshot as the only surface.
+#[cfg(feature = "hub")]
+pub(crate) fn recover_hub(ui: &mut egui::Ui, app: &HirdApp, actions: &mut Vec<Action>) {
+    let Some(detail) = app.hub_recovery() else { return };
+    let disabled = app.hub_change_unavailable();
+    let palette = &app.p;
+    let spacing = hird_core::design::space::M;
+    egui::ScrollArea::vertical().id_salt("hub-recovery").show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(hird_core::design::space::XL);
+            ui.heading("Can't connect to the hub");
+            ui.add_space(spacing);
+            ui.label(RichText::new(detail).color(palette.text2));
+            ui.add_space(spacing);
+            if ui.add_enabled(disabled.is_none(), egui::Button::new("Try again")).clicked() {
+                actions.push(Action::RetryHub);
+            }
+            for hub in app.hub_rows().into_iter().filter(|hub| !hub.selected) {
+                let label = format!("Switch to {}", hub.name);
+                if ui.add_enabled(disabled.is_none(), egui::Button::new(label)).on_hover_text(hub.detail).clicked() {
+                    actions.push(Action::SelectHub(hub.index));
+                }
+            }
+            if let Some(note) = disabled {
+                ui.label(RichText::new(note).color(palette.text2));
+            }
+            if ui.button("Manage saved hubs…").clicked() {
+                actions.push(Action::SettingsPage(Page::Hubs));
+            }
+        });
+    });
+}

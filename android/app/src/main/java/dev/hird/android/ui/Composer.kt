@@ -107,7 +107,20 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
             // A different conversation must not inherit the previous editor's focus.
             androidx.compose.runtime.key(key) { Editor(composer, key, send, history) }
         }
-        ControlRow(composer, act, logo)
+        if (composer["btwCommand"].flag()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                T("BTW · Read-only · Not saved", type.small, c.accent, modifier = Modifier.weight(1f))
+                TextAction("Cancel") { send("btw.cancelCommand", null) }
+            }
+        }
+        val plan = composer["planning"]
+        plan["feedbackRevision"].int?.let { revision ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                T("Changes to plan · v$revision", type.small, c.accent, modifier = Modifier.weight(1f))
+                TextAction("Cancel") { send("planning.cancelChanges", null) }
+            }
+        }
+        ControlRow(composer, act, logo, send)
     }
 }
 
@@ -222,8 +235,10 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
     val provisional = if (shell || voice == null || voice["state"].str !in setOf("starting", "listening", "stopping")) null
         else Provisional.of(value.text, value.selection.min, voice["partial"].text)
     val shellView = composer["shell"].obj()
-    SkillPicker(composer, key, value, send, setText)
-    FilePicker(composer, key, value, focused, send, setText)
+    if (!composer["btwCommand"].flag() && !value.text.startsWith("/btw ")) {
+        SkillPicker(composer, key, value, send, setText)
+        FilePicker(composer, key, value, focused, send, setText)
+    }
     if (shell) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             T(">_", type.mono, c["HirdShell"])
@@ -427,15 +442,33 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ControlRow(composer: JsonObject, act: (ActionItem) -> Unit, logo: Pair<String, Color?>? = null) {
+private fun ControlRow(composer: JsonObject, act: (ActionItem) -> Unit, logo: Pair<String, Color?>?, send: (String, Any?) -> Unit) {
     val c = LocalHird.current
     val type = LocalType.current
     var open by remember { mutableStateOf<ActionItem?>(null) }
     // The order WPF uses: model, effort, speed, mode, agents, then the rest, Fork last.
     val rank = mapOf("model" to 0, "effort" to 1, "fast" to 2, "speed" to 2, "mode" to 3, "agents" to 4)
     val controls = composer["controls"].objects.sortedBy { if (it["id"].str == "fork") 9 else rank[it["id"].str] ?: 5 }
+    val plan = composer["planning"]
+    @Composable fun PlanControl() {
+        if (!plan["available"].flag()) return
+        val active = plan["enabled"].flag()
+        val waiting = plan["awaiting"].flag()
+        val talkback = when {
+            waiting -> "Review the plan"
+            active -> "Turn Plan off"
+            else -> "Turn Plan on"
+        } + if (plan["nextTurn"].flag()) "; applies to the next turn" else ""
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(6.dp))
+            .clickable(enabled = waiting || plan["canToggle"].flag(true), onClickLabel = talkback) {
+                send(if (waiting) "planning.open" else "planning.toggle", null)
+            }.semantics { contentDescription = talkback }, contentAlignment = Alignment.Center) {
+            Icon(YIcon.File, if (waiting) c.warning else if (active) c.accent else c.muted, size = 18.dp)
+        }
+    }
     androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+        if (controls.none { it["id"].str == "effort" }) PlanControl()
         for (ctl in controls) {
             val a = ActionItem.of(ctl) ?: continue
             val warn = ctl["warn"].flag()
@@ -485,6 +518,7 @@ private fun ControlRow(composer: JsonObject, act: (ActionItem) -> Unit, logo: Pa
                     Icon(YIcon.ModelCaret, ink, size = metrics.modelCaret)
                 }
             }
+            if (a.id == "effort") PlanControl()
         }
         composer["contextPercent"].double?.let {
             T("${it.toInt()}%", type.small.copy(fontSize = 13.sp), c.muted, modifier = Modifier.padding(horizontal = 7.dp))

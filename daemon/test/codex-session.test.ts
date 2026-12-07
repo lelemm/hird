@@ -336,6 +336,7 @@ test("the first user prompt titles only the visible chat through an ephemeral lo
 test("codex + session layer: a recorded turn with an approval, journaled and answered over the protocol", async () => {
   const home = tmpHome("hird-cxs-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  fake.handlers.set("collaborationMode/list", () => ({ data: [] }));
   fake.handlers.set("account/read", () => ({ account: { type: "apiKey" }, requiresOpenaiAuth: true }));
   fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
   fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));

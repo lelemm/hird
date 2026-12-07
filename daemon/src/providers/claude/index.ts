@@ -63,6 +63,7 @@ import type {
   NativeDeleteMember,
   NativeDeleteObservation,
   NativeId,
+  SideChatSession,
   NativeThreadInfo,
   PageRequest,
   ScanRequest,
@@ -76,9 +77,9 @@ import type {
   ThreadPage,
   TurnOverrides,
 } from "../types.js";
-import { CompactionUnconfirmed, InputOutcomeUnknown, PeerInputDenied } from "../types.js";
+import { CompactionUnconfirmed, InputOutcomeUnknown, PeerInputDenied, SideChatRefused } from "../types.js";
 import { peerXml, supportsPeerInput as harnessVersionAtLeast } from "../../mesh/format.js";
-import { ASK_TOOL, answeredInput, approvalRequest, approvalResult, normaliseQuestions, type ToolPermissionContext } from "./questions.js";
+import { ASK_TOOL, answeredInput, approvalRequest, approvalResult, delegablePlanExit, normaliseQuestions, proposedPlan, type ToolPermissionContext } from "./questions.js";
 import { EXECUTABLE_VAR, findExecutable, loadRealSdk, realCli, subagentFiles, type AgentEntry, type ClaudeCli, type ClaudeSdk, type SdkQuery, type SubagentFile } from "./sdk.js";
 import { COMMAND_EXPLANATION_INSTRUCTIONS } from "../command-explanation.js";
 import { LiveWorkflows, workflowHistory } from "./workflow.js";
@@ -88,6 +89,7 @@ import { bashMarkup, runUserShell } from "../user-shell.js";
 import { claudeSkills } from "../skills.js";
 import { ClaudeRateLimits, readWithOwnQuery } from "./ratelimits.js";
 import { CLAUDE_VOICE_FORMAT, ClaudeDictationHost } from "./dictation.js";
+import { openClaudeSideChat, readSideChatPolicy, sideChatSupported, type SideChatPolicy } from "./sidechat.js";
 import { ClaudeVoiceStream, type VoiceStreamOptions } from "./voice-stream.js";
 import { claudeAccessToken } from "./oauth.js";
 import type { Dictation, DictationEvents, DictationOptions } from "../../voice/types.js";
@@ -127,6 +129,8 @@ const IMAGE_FORMATS = ["image/png", "image/jpeg", "image/gif", "image/webp"];
  * as a question (`askQuestion`).
  */
 export const BYPASS_MODE: PermissionMode = "bypassPermissions";
+/** The mode in which Claude Code plans natively and asks to leave through `ExitPlanMode`. */
+const PLAN_MODE: PermissionMode = "plan";
 // `autonomy` (D146) restates the SDK's own description of each mode (sdk.d.ts, `PermissionMode`)
 // on the scale every provider shares; the agent mesh compares modes on it. `dontAsk` acts on
 // exactly what the user's rules allow, as `default` does without asking, so it is `ask` too.
@@ -300,6 +304,8 @@ class Live {
   model: string | null;
   effort: string | null;
   mode: string;
+  /** The permission mode Claude Code last reported or confirmed; null before it has. */
+  reportedMode: string | null = null;
   /** Fast mode as last given to the query (its `fastMode` flag setting). */
   fast: boolean;
   /** Subagents this query ran (D151), by agent id (= their task id), and by the Agent tool call. */
@@ -524,6 +530,8 @@ export class ClaudeProvider implements HarnessProvider {
   private readonly dictation: ClaudeDictationHost;
   private readonly directDictations = new Set<ClaudeVoiceStream>();
   private dictateAvailable = false;
+  /** What the last probe's Claude Code process said of managed settings (`sidechat.ts`). */
+  private sideChatPolicy: SideChatPolicy = "unknown";
   private directVoiceAvailable = false;
   private harnessVersion: string | null = null;
   private readonly persistence: Persistence;
@@ -745,6 +753,8 @@ export class ClaudeProvider implements HarnessProvider {
       "tokenUsage",
       "modelList",
       "plan",
+      // Native Plan: the `plan` permission mode, left through `ExitPlanMode`.
+      ...(CLAUDE_MODES.some((m) => m.id === PLAN_MODE) ? ["planMode" as const] : []),
       "subagents",
       "subagentThreads",
       "workflowCards",
@@ -873,6 +883,9 @@ export class ClaudeProvider implements HarnessProvider {
     let account: Awaited<ReturnType<SdkQuery["accountInfo"]>> | null = null;
     let applied: { model?: string | null; effort?: string | null } | null = null;
     let harnessVersion = version;
+    // /btw: only where this SDK's queries take the guarded side question (docs/plan/btw.md).
+    const sideChat = sideChatSupported(q);
+    let sideChatPolicy: SideChatPolicy = "unknown";
     try {
       const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Claude Code did not answer within 60 s")), 60000).unref());
       models = await Promise.race([q.supportedModels(), timeout]);
@@ -881,6 +894,7 @@ export class ClaudeProvider implements HarnessProvider {
       if (typeof init?.claude_code_version === "string") harnessVersion = init.claude_code_version;
       if (typeof q.getSettings === "function") applied = (await Promise.race([q.getSettings(), timeout]).catch(() => null))?.applied ?? null;
       await this.limits.readFrom(q, 15000, this.log);
+      if (sideChat) sideChatPolicy = await readSideChatPolicy(q);
     } catch (e) {
       return this.result("unreachable", `Claude Code did not report its models: ${(e as Error).message}`, { harnessVersion: version, store });
     } finally {
@@ -914,6 +928,10 @@ export class ClaudeProvider implements HarnessProvider {
     });
     const capabilities = this.baseCapabilities();
     capabilities.push("troubleshoot");
+    // Not offered where managed settings exist or could not be ruled out: their hooks cannot
+    // be turned off, and one would run as soon as a side chat's process starts.
+    this.sideChatPolicy = sideChatPolicy;
+    if (sideChat && sideChatPolicy === "clear") capabilities.push("sideChat");
     // Voice input: Claude Code answers `dictate`, and its account is Anthropic's own (the
     // speech-to-text service takes only a claude.ai sign-in).
     const dictates = await voice;
@@ -1541,9 +1559,11 @@ export class ClaudeProvider implements HarnessProvider {
           const applied: AppliedSettings = {};
           if (live.model) applied.model = live.model;
           else if (sys.model) applied.model = sys.model;
-          if (sys.permissionMode) applied.mode = sys.permissionMode;
+          if (sys.permissionMode) applied.mode = live.reportedMode = sys.permissionMode;
           if (live.effort) applied.effort = live.effort;
           this.emit({ type: "settingsChanged", thread: live.native, applied });
+        } else if (sys.subtype === "status" && typeof sys.permissionMode === "string") {
+          this.onReportedMode(live, sys.permissionMode);
         } else if (sys.subtype === "peer_message_hold" && sys.state === "held" && sys.message_uuid) {
           const command = live.peerCommands.get(sys.message_uuid);
           if (command) {
@@ -1855,7 +1875,25 @@ export class ClaudeProvider implements HarnessProvider {
     return { thread: live.native, turnId: live.turn?.turnId ?? "" };
   }
 
-  private raise(live: Live, agentId: string | undefined, requestId: string, request: RaisedRequest, signal: AbortSignal, settle: (response: RequestResponse | null) => void, userRule: string | null = null): void {
+  /**
+   * Claude Code changed its own permission mode (`system/status`, verified on 2.1.332: an
+   * allowed `ExitPlanMode` reports `default` at once; a denied one reports nothing and stays
+   * in Plan). Leaving an assigned Plan is kept as the mode the harness chose — nothing is
+   * restored here. A transient plan inside another mode only changes the reported state.
+   */
+  private onReportedMode(live: Live, mode: string): void {
+    live.reportedMode = mode;
+    if (live.mode !== PLAN_MODE || mode === PLAN_MODE) return;
+    live.mode = mode;
+    const settings = this.settings[live.native];
+    if (settings) {
+      settings.mode = mode;
+      this.save();
+    }
+    void this.applied(live).then((applied) => this.emit({ type: "settingsChanged", thread: live.native, applied }));
+  }
+
+  private raise(live: Live, agentId: string | undefined, requestId: string, request: RaisedRequest, signal: AbortSignal, settle: (response: RequestResponse | null) => void, userRule: string | null = null, planExit = false, plan: string | null = null): void {
     const home = this.requestHome(live, agentId);
     let open = true;
     let announcing: Promise<void> | undefined;
@@ -1895,7 +1933,12 @@ export class ClaudeProvider implements HarnessProvider {
     signal.addEventListener("abort", onAbort, { once: true });
     // Raised at once, with the mode the query is in: hirdd answers a tool approval itself only
     // in a mode that never asks (P342); anything else stays pending for as long as the user takes.
-    announcing = this.publishCritical({ type: "requestRaised", thread: home.thread, turnId: home.turnId, requestId, request, blocking: true, mode: live.mode, ...(userRule ? { userRule } : {}) });
+    announcing = this.publishCritical({ type: "requestRaised", thread: home.thread, turnId: home.turnId, requestId, request, blocking: true, mode: live.mode, ...(userRule ? { userRule } : {}), ...(planExit && home.turnId ? { delegablePlanExit: true } : {}),
+      // The proposal follows its own request, once that is durable: the same id, and the
+      // Markdown the harness showed before anything answered it.
+      ...(plan && home.turnId ? { persisted: (error?: unknown) => {
+        if (!error) this.publishCritical({ type: "planProposed", thread: home.thread, turnId: home.turnId, nativeId: requestId, markdown: plan, requestId });
+      } } : {}) });
     if (signal.aborted) pending.expire();
   }
 
@@ -1945,7 +1988,7 @@ export class ClaudeProvider implements HarnessProvider {
       this.raise(live, opts.agentID, requestId, request, opts.signal, (response) => {
         if (!response) resolve({ behavior: "deny", message: "The request was withdrawn before the user answered." });
         else resolve(approvalResult(ctx, response));
-      }, rule);
+      }, rule, delegablePlanExit(ctx, live.mode, rule), proposedPlan(ctx, rule));
     });
   }
 
@@ -2321,7 +2364,7 @@ export class ClaudeProvider implements HarnessProvider {
       if (!failure) {
         try {
           await live.query.setPermissionMode(mode as PermissionMode);
-          live.mode = mode;
+          live.mode = live.reportedMode = mode;
           changed = true;
         } catch (e) {
           failure = (e as Error).message;
@@ -2359,12 +2402,23 @@ export class ClaudeProvider implements HarnessProvider {
     return out;
   }
 
+  /** Whether Claude Code is planning now, as it last reported; null before it has. */
+  async planningState(thread: NativeId): Promise<boolean | null> {
+    const reported = this.live.get(thread)?.reportedMode ?? null;
+    return reported === null ? null : reported === PLAN_MODE;
+  }
+
+  /** Native Plan is a permission mode here: its id, when this instance offers it. */
+  planningPermissionMode(): string | null {
+    return CLAUDE_MODES.some((m) => m.id === PLAN_MODE) ? PLAN_MODE : null;
+  }
+
   async setModeLive(thread: NativeId, mode: string): Promise<void> {
     const live = this.live.get(thread);
     if (!live?.turn) throw new Error("The active turn has ended");
     const settings = await this.threadSettings(thread);
     await live.query.setPermissionMode(mode as PermissionMode);
-    live.mode = settings.mode = mode;
+    live.mode = live.reportedMode = settings.mode = mode;
     this.save();
     this.emit({ type: "settingsChanged", thread, applied: await this.applied(live) });
   }
@@ -2645,6 +2699,44 @@ export class ClaudeProvider implements HarnessProvider {
         this.log(`interrupted Claude Code process ${h.pid} of ${thread} (the user's Interrupt and take over)`);
       }
     }
+  }
+
+  // ── Side chat (/btw) ───────────────────────────────────────────────────────────────────
+
+  /**
+   * A private snapshot of the conversation as it stood when `atTurn` completed, asked through
+   * Claude Code's own side question (see `sidechat.ts`). Nothing is stored and this thread's
+   * own query is not used: its turn, queue, settings and holders stay as they are.
+   */
+  async openSideChat(native: NativeId, options: { atTurn: TurnId; cwd: string; model: string | null }): Promise<SideChatSession> {
+    const exe = this.options.executable;
+    if (!exe) throw new Error("Claude Code (`claude`) is not installed on this target");
+    const sdk = await this.sdk();
+    if (this.live.get(native)?.turn?.turnId === options.atTurn) throw new SideChatRefused("A side chat starts from a completed turn; this turn is still running.");
+    const messages = (await sdk.getSessionMessages(native)).filter((m) => !m.parent_tool_use_id);
+    const starts = messages
+      .map((m, i) => ({ m, i }))
+      .filter(({ m }) => m.type === "user" && !flagsOf(m).meta && !isToolResultMessage((m.message as { content?: unknown } | null)?.content));
+    const at = starts.findIndex(({ m }) => m.uuid === options.atTurn);
+    if (at < 0) throw new Error(`turn ${options.atTurn} is not in the stored conversation`);
+    const end = at + 1 < starts.length ? starts[at + 1]!.i - 1 : messages.length - 1;
+    const resumeSessionAt = messages[end]?.uuid;
+    if (!resumeSessionAt) throw new Error(`turn ${options.atTurn} has no stored end`);
+    // Before any process is started: the probe's reading, and a fresh one from this thread's
+    // own query when it is open (control requests only; its turn is not touched).
+    const preflight: SideChatPolicy[] = [this.sideChatPolicy];
+    const open = this.live.get(native)?.query;
+    if (open) preflight.push(await readSideChatPolicy(open));
+    return await openClaudeSideChat(sdk, {
+      preflight,
+      sessionId: native,
+      resumeSessionAt,
+      cwd: options.cwd,
+      model: options.model,
+      executable: exe,
+      env: this.options.env,
+      log: this.log,
+    });
   }
 
   // ── Fork, rename, archive, delete ──────────────────────────────────────────────────────

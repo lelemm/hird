@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import type { ModelInfo as SdkModelInfo, Options, PermissionResult, PermissionUpdate, SDKMessage, SDKSessionInfo, SDKUserMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeProvider, claudeProviderFactory, opUuid, setRunsAsRootForTests, type ClaudeProviderOptions } from "../src/providers/claude/index.js";
 import type { AgentEntry, ClaudeCli, ClaudeSdk, SdkQuery } from "../src/providers/claude/sdk.js";
+import { delegablePlanExit, proposedPlan } from "../src/providers/claude/questions.js";
 import { historyItems } from "../src/providers/claude/translate.js";
 import { InputOutcomeUnknown, PeerInputDenied, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
 import type { Item, ThreadStartResult } from "../src/protocol/generated/types.js";
@@ -19,6 +20,38 @@ import { client, opId, readAll, startDaemon, text, until as untilDaemon } from "
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Compiled to dist/test-build/test/; the fixtures stay in the source tree.
 const FIXTURES = path.resolve(here, "../../../test/fixtures/claude");
+
+test("only a transient native ExitPlanMode without permission grants can go to the parent", () => {
+  const exit = { toolName: "ExitPlanMode", cwd: "/work", input: { allowedPrompts: [] } };
+  assert.equal(delegablePlanExit(exit, "default", null), true);
+  assert.equal(delegablePlanExit(exit, "plan", null), false);
+  assert.equal(delegablePlanExit(exit, "default", "forced by user settings"), false);
+  assert.equal(delegablePlanExit({ ...exit, toolName: "mcp__test__ExitPlanMode" }, "default", null), false);
+  assert.equal(delegablePlanExit({ ...exit, agentID: "native-subagent" }, "default", null), false);
+  assert.equal(delegablePlanExit({ ...exit, input: { allowedPrompts: [{ tool: "Bash", prompt: "run tests" }] } }, "default", null), false);
+  assert.equal(delegablePlanExit({ ...exit, input: { permissionMode: "bypassPermissions" } }, "default", null), false);
+});
+
+test("a plan proposal is the Markdown of a real ExitPlanMode that asks for nothing else", () => {
+  const input = { plan: "# Plan\nOne step.\n", planFilePath: "/home/u/.claude/plans/x.md" };
+  const exit = { toolName: "ExitPlanMode", cwd: "/work", input };
+  assert.equal(proposedPlan(exit, null), input.plan);
+  // The saved path is informative: a legitimate transient exit still goes to the parent.
+  assert.equal(delegablePlanExit(exit, "default", null), true);
+  assert.equal(delegablePlanExit({ ...exit, input: { ...input, planFilePath: 7 } }, "default", null), false);
+  // Without the text (the agent never wrote its plan) the ordinary approval stands.
+  assert.equal(proposedPlan({ ...exit, input: {} }, null), null);
+  assert.equal(proposedPlan({ ...exit, input: { plan: "  \n" } }, null), null);
+  assert.equal(proposedPlan({ ...exit, input: { planFilePath: input.planFilePath } }, null), null);
+  // Never another tool, a subagent, a user rule, or a request that carries grants.
+  assert.equal(proposedPlan({ ...exit, toolName: "mcp__test__ExitPlanMode" }, null), null);
+  assert.equal(proposedPlan({ ...exit, mcpServer: { name: "test", source: "user" } }, null), null);
+  assert.equal(proposedPlan({ ...exit, agentID: "native-subagent" }, null), null);
+  assert.equal(proposedPlan(exit, "forced by user settings"), null);
+  assert.equal(proposedPlan({ ...exit, input: { ...input, allowedPrompts: [{ tool: "Bash", prompt: "run tests" }] } }, null), null);
+  assert.equal(proposedPlan({ ...exit, input: { ...input, permissionMode: "bypassPermissions" } }, null), null);
+  assert.equal(proposedPlan({ ...exit, suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] }, null), null);
+});
 
 // ── The stub SDK ─────────────────────────────────────────────────────────────────────────
 
@@ -308,6 +341,13 @@ async function startedThread(r: Rig, text = "hello") {
   const q = r.sdk.queries.at(-1)!;
   await q.nextUser();
   return { ...started, q };
+}
+
+async function planning(r: Rig, thread: string, expected: boolean): Promise<void> {
+  for (const end = Date.now() + 3000; (await r.provider.planningState(thread)) !== expected;) {
+    if (Date.now() > end) throw new Error(`timed out waiting for planning ${expected}`);
+    await new Promise((done) => setTimeout(done, 5));
+  }
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────────────────
@@ -920,6 +960,90 @@ test("switching into and out of bypass is setPermissionMode on the live query: n
   assert.equal(q3.options.allowDangerouslySkipPermissions, true);
   await r.provider.dispose();
   await r2.provider.dispose();
+});
+
+test("native Plan: the proposal follows its durable request, and the mode Claude Code reports is kept", async () => {
+  const r = rig();
+  await r.provider.probe();
+  assert.equal(r.provider.planningPermissionMode(), "plan");
+  const started = await r.provider.startThread({ cwd: r.dir, mode: "plan" }, input("plan it"));
+  const { thread, turn } = started;
+  const q = r.sdk.queries.at(-1)!;
+  await q.nextUser();
+  assert.ok((await r.provider.effective(thread)).capabilities?.includes("planMode"));
+  assert.equal(q.options.permissionMode, "plan");
+  // Nothing reported yet: the adapter does not guess.
+  assert.equal(await r.provider.planningState(thread), null);
+  q.push({ type: "system", subtype: "init", permissionMode: "plan", model: "m" });
+  await planning(r, thread, true);
+
+  // Declined with feedback: the same turn keeps planning and nothing is reported.
+  const first = { plan: "# Plan\nv1\n", planFilePath: "/p/x.md" };
+  const declined = q.canUseTool("ExitPlanMode", first, { signal: signal(), toolUseID: "toolu_p1", requestId: "c1" });
+  const raised1 = await until(() => of(r.events, "requestRaised")[0], "first exit raised");
+  assert.equal(raised1.requestId, "toolu_p1");
+  assert.equal(raised1.delegablePlanExit, undefined);
+  // The proposal waits for its request to be durable, and is not published if that fails.
+  assert.equal(of(r.events, "planProposed").length, 0);
+  raised1.persisted!();
+  const plan1 = await until(() => of(r.events, "planProposed")[0], "first proposal");
+  assert.deepEqual({ ...plan1 }, { type: "planProposed", thread, turnId: turn, nativeId: "toolu_p1", markdown: first.plan, requestId: "toolu_p1" });
+  await r.provider.respond(thread, "toolu_p1", { requestKind: "approval", decision: "deny", reason: "Mention permissions." });
+  assert.equal((await declined)?.behavior, "deny");
+  assert.equal(await r.provider.planningState(thread), true);
+  assert.equal((await r.provider.effective(thread)).applied?.mode, "plan");
+
+  // A revision is a new tool call: a new request and a new proposal.
+  const second = { plan: "# Plan\nv2\n", planFilePath: "/p/x.md" };
+  const allowed = q.canUseTool("ExitPlanMode", second, { signal: signal(), toolUseID: "toolu_p2", requestId: "c2" });
+  const raised2 = await until(() => of(r.events, "requestRaised")[1], "second exit raised");
+  raised2.persisted!();
+  const plan2 = await until(() => of(r.events, "planProposed")[1], "second proposal");
+  assert.equal(plan2.nativeId, "toolu_p2");
+  assert.equal(plan2.markdown, second.plan);
+  await r.provider.respond(thread, "toolu_p2", { requestKind: "approval", decision: "allow" });
+  assert.deepEqual(await allowed, { behavior: "allow", updatedInput: second });
+
+  // Claude Code leaves Plan by itself: its mode is adopted, and nothing is set or restored.
+  q.push({ type: "system", subtype: "status", permissionMode: "default" });
+  await planning(r, thread, false);
+  await until(() => of(r.events, "settingsChanged").at(-1)?.applied.mode === "default", "applied mode");
+  assert.equal((await r.provider.effective(thread)).applied?.mode, "default");
+  assert.deepEqual(q.calls.filter(([c]) => c === "setPermissionMode"), []);
+  q.push(result());
+  await until(() => of(r.events, "turnCompleted")[0], "turn");
+  await r.provider.startTurn(thread, input("go"), {});
+  assert.deepEqual(q.calls.filter(([c]) => c === "setPermissionMode"), []);
+
+  // An exit whose request could not be stored, or that carries no text, proposes nothing.
+  const bare = q.canUseTool("ExitPlanMode", {}, { signal: signal(), toolUseID: "toolu_p3", requestId: "c3" });
+  const raised3 = await until(() => of(r.events, "requestRaised")[2], "bare exit raised");
+  assert.equal(raised3.persisted, undefined);
+  const lost = q.canUseTool("ExitPlanMode", first, { signal: signal(), toolUseID: "toolu_p4", requestId: "c4" });
+  const raised4 = await until(() => of(r.events, "requestRaised")[3], "unstored exit raised");
+  raised4.persisted!(new Error("disk full"));
+  await r.provider.respond(thread, "toolu_p3", { requestKind: "approval", decision: "deny" });
+  await r.provider.respond(thread, "toolu_p4", { requestKind: "approval", decision: "deny" });
+  await Promise.all([bare, lost]);
+  assert.equal(of(r.events, "planProposed").length, 2);
+  await r.provider.dispose();
+});
+
+test("a transient plan in another mode is reported without changing the thread's mode (P442)", async () => {
+  const r = rig();
+  const { thread, q } = await startedThread(r);
+  q.push({ type: "system", subtype: "status", permissionMode: "plan" });
+  await planning(r, thread, true);
+  assert.equal((await r.provider.effective(thread)).applied?.mode, "default");
+  const exit = q.canUseTool("ExitPlanMode", { plan: "# Plan\n", planFilePath: "/p/y.md" }, { signal: signal(), toolUseID: "toolu_t", requestId: "c" });
+  const raised = await until(() => of(r.events, "requestRaised")[0], "transient exit raised");
+  assert.equal(raised.delegablePlanExit, true);
+  assert.equal(raised.mode, "default");
+  await r.provider.respond(thread, "toolu_t", { requestKind: "approval", decision: "allow" });
+  await exit;
+  q.push({ type: "system", subtype: "status", permissionMode: "default" });
+  await planning(r, thread, false);
+  await r.provider.dispose();
 });
 
 test("as root bypass needs a re-open, which waits for the background work to end and says so (D160)", async () => {

@@ -476,6 +476,7 @@ fn tab_info(app: &HirdApp, area: &crate::preview_controller::BrowserArea, tab: &
         TabKind::Browser if tab.artifact_name().is_some() => TabGlyph::File,
         TabKind::Browser => TabGlyph::Browser,
         TabKind::Files => TabGlyph::Folder,
+        TabKind::Plan | TabKind::Btw(_) => TabGlyph::File,
         TabKind::File(_) => TabGlyph::File,
         TabKind::Diff(path) => TabGlyph::Diff(git_status(&area.tree, path).unwrap_or(GitFileStatus::Modified)),
         TabKind::Terminal(_) => TabGlyph::Terminal,
@@ -1356,6 +1357,8 @@ fn draw(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey) {
         ui.push_id(id, |ui| crate::terminal_ui::tab(ui, app, sid));
         return;
     }
+    if let TabKind::Btw(id)=tab.kind.clone(){crate::btw::draw(ui,app,key,&id);return;}
+    if tab.kind == TabKind::Plan {crate::planning::draw(ui,app,key);return;}
     if tab.kind != TabKind::Browser {
         ui.push_id(id, |ui| crate::file_pane_ui::draw(ui, app, key, id));
         return;

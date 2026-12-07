@@ -136,6 +136,11 @@ update before confirmation. Older hubs may omit the field.
   service. The Windows window can send the same request over its bridge. If Windows already
   runs the requested build, the operation needs only the WSL step. The service can restore the previous Linux binary on a failed startup. A failure
   after Setup identifies the Windows build as updated and offers recovery for the WSL hub.
+  After an offline YAAC import, the Windows move record can be missing in HIRD. When updating,
+  the WSL hub may copy the legacy Windows move record only if its hub ID and distro match, and
+  Windows HIRD has that same WSL route selected. An existing HIRD move record is never
+  overwritten. Setup must use the installed Windows HIRD executable, not the cached migration
+  bridge under `.hird/daemon/`.
 - **Setup and Uninstall.** Both request release of the Windows interop bridge through a
   session-local event. A bridge from before the event can be released through the WSL service's
   P416 maintenance session. Uninstall offers to disable and remove that service separately,

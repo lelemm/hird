@@ -58,6 +58,8 @@ mod preview_agent;
 mod preview_controller;
 mod preview_ui;
 mod file_pane;
+mod planning;
+mod btw;
 mod file_pane_ui;
 mod cards;
 mod commander;

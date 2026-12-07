@@ -185,6 +185,10 @@ open_enum! {
         // Agent features surfaced in the UI
         /// Task list updates.
         Plan = "plan",
+        /// A native planning mode with separately reviewable proposals.
+        PlanMode = "planMode",
+        /// Read-only volatile side conversation.
+        SideChat = "sideChat",
         /// Offers slash commands.
         SlashCommands = "slashCommands",
         /// Lists the skills available in a folder (`skills/list`) and runs one when the user

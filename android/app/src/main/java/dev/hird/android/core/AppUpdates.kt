@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import dev.hird.android.BuildConfig
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
@@ -85,7 +86,7 @@ object AppUpdates {
     /** The hub's build and this controller's, from the shell frame (`hub.build`, `build`). */
     var hubBuild: BuildLabel? by mutableStateOf(null)
         private set
-    var ownBuild: BuildLabel? by mutableStateOf(null)
+    var ownBuild: BuildLabel? by mutableStateOf(BuildLabel.parse(BuildConfig.VERSION_NAME))
         private set
     var hubMismatch: Boolean by mutableStateOf(false)
         private set
@@ -93,6 +94,9 @@ object AppUpdates {
     var latest: Release? by mutableStateOf(null)
         private set
     var latestBuild: BuildLabel? by mutableStateOf(null)
+        private set
+
+    var latestCheck: LatestCheck by mutableStateOf(LatestCheck.Idle)
         private set
 
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "hird-updates").apply { isDaemon = true } }
@@ -114,11 +118,22 @@ object AppUpdates {
         return VerifiedApk.parse(NativeController.resolveUpdate(build?.toString()), build)
     }
 
-    /** Checks GitHub in the background, so the coordinator can offer a newer build. */
+    /** Checks GitHub off the UI thread. Settings shows the result even when there is no offer. */
     fun checkLatest() {
+        if (latestCheck == LatestCheck.Checking) return
+        latestCheck = LatestCheck.Checking
         worker.execute {
-            val build = runCatching { resolve(null).build }.getOrNull()
-            main.post { latestBuild = build }
+            val result = runCatching { resolve(null).build }
+            main.post {
+                result.fold(
+                    onSuccess = {
+                        latestBuild = it
+                        latestCheck = LatestCheck.Found(it)
+                    },
+                    // A failed refresh does not erase the last verified build or an existing offer.
+                    onFailure = { latestCheck = LatestCheck.Failed(it.message ?: "Unknown error.") },
+                )
+            }
         }
     }
 

@@ -78,6 +78,12 @@ the bottom of the window and in **Settings → Check for updates**:
   *hirdd on <target> will update when idle*. **Update now** asks first when it would interrupt
   a turn (`shell.updates.daemons`, `updates.daemonNow`).
 
+**Check for updates** reports progress and distinguishes a failed GitHub check, an up-to-date
+app, and an available release that the coordinated flow cannot offer yet (for example, a saved
+hub hasn't answered). When the check fails or the release cannot be offered, Settings links
+to the official releases. A failed refresh keeps the last verified offer, and the hub build
+still takes precedence under rule 3.
+
 **Later** hides the cards until the offer changes. A download never hides. Nothing is
 downloaded, installed or requested without a tap. Details in
 [android/README.md](../android/README.md#releases-and-updates).
@@ -145,6 +151,9 @@ from its active hub, caches them by hub and resolved asset identity, and applies
 and removal semantics as desktop. A missing asset draws the monogram in the same space.
 Switching hubs cannot reuse a different hub's icon. Thread list changes keep their scroll
 position. Settings → Projects on Android provides the same registrations, discovery and file-icon actions as desktop. Generation and preview are also included. P605 uses a modal dialog over Settings for icon actions, generation and review. The device picker remains available; **Choose from the project folder…** opens an in-app rooted target browser (not SAF), with the same availability, size and review rules as desktop.
+
+When opening a thread, Android [shows the conversation’s loading state](07-ui.md#opening-a-conversation)
+from the tap, before the controller replies. Cached messages remain readable during a refresh.
 
 ## The link (P393)
 

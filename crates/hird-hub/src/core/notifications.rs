@@ -82,7 +82,7 @@ impl Notifications {
     }
 
     fn observe_request(&mut self, loc: RequestLocation, item: ItemId, r: &hird_protocol::RequestItem, created_ms: Option<i64>, place: Option<String>, now: Instant) {
-        if r.state != RequestState::Pending {
+        if r.state != RequestState::Pending || r.is_worker_plan_exit() {
             self.resolve(&loc);
             return;
         }
@@ -513,6 +513,26 @@ mod tests {
         ) {
             self.0.lock().unwrap().push((n, cancel));
         }
+    }
+
+    #[test]
+    fn a_worker_plan_exit_never_enters_the_human_feed() {
+        let mut state = Notifications::default();
+        let (tx, _) = mpsc::unbounded_channel();
+        let start = Instant::now();
+        let worker = (TargetId::new("box"), ThreadId::new("worker"));
+        let item = |kind| serde_json::from_value::<Item>(json!({
+            "kind":"request", "id":"item", "turnId":"turn", "status":"inProgress",
+            "requestId":"plan", "state":"pending", "requestKind":"approval",
+            "approvalKind":kind, "title":"ExitPlanMode",
+            "decisions":[{"kind":"allow","id":"allow","label":"Allow once"}]
+        })).unwrap();
+        state.observe(&worker, &item("workerPlanExit"), start);
+        state.flush(start + Duration::from_secs(2), Default::default(), |_| false, None, &tx);
+        assert!(state.feed.items.is_empty());
+        state.observe(&worker, &item("other"), start);
+        state.flush(start + Duration::from_secs(2), Default::default(), |_| false, None, &tx);
+        assert_eq!(state.feed.items.len(), 1, "a principal agent's plan still alerts the user");
     }
 
     #[test]

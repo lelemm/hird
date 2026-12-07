@@ -246,6 +246,12 @@ export class ClientSession implements SessionHandler, ClientLink {
         recordTime("journal ack dispatch", started);
         return {};
       }
+      case METHODS.BTW_START: return core.btwStart(p as never);
+      case METHODS.BTW_GET: return core.btwGet(p as never);
+      case METHODS.BTW_SEND: return core.btwSend(p as never);
+      case METHODS.BTW_INTERRUPT: return core.btwInterrupt(p as never);
+      case METHODS.BTW_CLOSE: return core.btwClose(p as never);
+      case METHODS.BTW_PROMOTE: return core.btwPromote(p as never);
       case METHODS.THREAD_FORK:
         return core.threadFork(this, p as never, this.messageSource(p));
       case METHODS.THREAD_FORK_ONLY:
@@ -341,6 +347,14 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.THREAD_DELETE:
         await core.threadDelete(this, p as never);
         return {};
+      case METHODS.THREAD_PLAN_LIST:
+        return core.threadPlans((p as { threadId: string }).threadId);
+      case METHODS.THREAD_PLAN_READ:
+        return core.threadPlanRead(p as never);
+      case METHODS.THREAD_PLAN_SET:
+        return core.threadPlanSet(this, p as never);
+      case METHODS.THREAD_PLAN_DECIDE:
+        return core.threadPlanDecide(this, p as never, this.messageSource(p));
       case METHODS.THREAD_SET_MODE:
         return core.threadSetMode(this, p as never);
       case METHODS.THREAD_COMPACT:

@@ -1,7 +1,7 @@
 //! P432: a phone updates the Windows install and the Linux systemd hub on the same PC.
 
 use std::fs;
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, Write};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,6 +22,8 @@ use crate::updater::{self, Config, Found, InstallerUi};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const WINDOWS_POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+const ROAMING_APP_DATA: &str =
+    "[Console]::WriteLine([Environment]::GetFolderPath('ApplicationData'))";
 const LOCAL_APP_DATA: &str =
     "[Console]::WriteLine([Environment]::GetFolderPath('LocalApplicationData'))";
 
@@ -159,13 +161,12 @@ impl WslHostInstaller {
         })?;
         let moved: MovedTombstone = serde_json::from_slice(&data)
             .map_err(|e| format!("Invalid Windows hub move record: {e}"))?;
-        let wsl = match &moved.via {
-            Some(TargetTransport::Wsl(wsl)) => Some(wsl.distro.as_str()),
-            None => moved.wsl_distro.as_deref(),
-            _ => None,
-        };
+        self.validate_moved(&moved)
+    }
+
+    fn validate_moved(&self, moved: &MovedTombstone) -> Result<(), String> {
         if moved.hub_id != self.hub_id
-            || wsl.is_none_or(|distro| {
+            || moved_distro(moved).is_none_or(|distro| {
                 std::env::var("WSL_DISTRO_NAME")
                     .is_ok_and(|local| !local.eq_ignore_ascii_case(distro))
             })
@@ -173,6 +174,30 @@ impl WslHostInstaller {
             return Err("The Windows hub move record does not point to this WSL hub.".into());
         }
         Ok(())
+    }
+
+    /// YAAC's Windows move record can be left behind by an offline WSL import. Repair a
+    /// missing HIRD record only if Windows already selected this exact hub and distro in HIRD.
+    /// A malformed or conflicting HIRD record is never replaced.
+    fn ensure_moved(&self, data: &Path, powershell: &str) -> Result<(), String> {
+        match fs::symlink_metadata(data.join("moved.json")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return self.require_moved(data),
+        }
+        let legacy = data.with_file_name("yaac").join("moved.json");
+        let bytes = match fs::read(&legacy) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self.require_moved(data),
+            Err(e) => return Err(format!("Cannot read the YAAC move record: {e}")),
+        };
+        let moved: MovedTombstone = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Invalid YAAC move record: {e}"))?;
+        self.validate_moved(&moved)?;
+        let roaming = self.powershell(powershell, ROAMING_APP_DATA, Some(COMMAND_TIMEOUT))?;
+        let roaming = self.command("wslpath", &["-u", &roaming])?;
+        let config = Path::new(&roaming).join("hird/hubs.json");
+        recover_move_record(data, &config, &moved, &bytes)?;
+        self.require_moved(data)
     }
 
     fn windows_path(&self, path: &Path) -> Result<String, String> {
@@ -375,13 +400,16 @@ impl HostInstaller for WslHostInstaller {
         let local = self.powershell(&powershell, LOCAL_APP_DATA, Some(COMMAND_TIMEOUT))?;
         let mount = self.command("wslpath", &["-u", &local])?;
         let data = Path::new(&mount).join("hird");
-        self.require_moved(&data)?;
         let settings = Settings::load(&self.settings_file).map_err(|e| e.to_string())?;
         let target = settings
             .as_ref()
             .and_then(windows_target)
             .ok_or("This hub has no Windows interop target.")?;
+        if is_staged_windows_bridge(Path::new(target)) {
+            return Err("The Windows target points to a staged migration bridge. Point it to the installed Windows HIRD executable before updating this PC.".into());
+        }
         let windows_hird = self.windows_path(Path::new(target))?;
+        self.ensure_moved(&data, &powershell)?;
         let updates = data.join("updates");
         fs::create_dir_all(&updates)
             .map_err(|e| format!("Cannot create the Windows updates folder: {e}"))?;
@@ -464,6 +492,55 @@ impl HostInstaller for WslHostInstaller {
             .ok_or("The update was not downloaded.")?;
         self.install_prepared(&prepared, release, detail, op)
     }
+}
+
+fn moved_distro(moved: &MovedTombstone) -> Option<&str> {
+    match &moved.via {
+        Some(TargetTransport::Wsl(wsl)) => Some(wsl.distro.as_str()),
+        None => moved.wsl_distro.as_deref(),
+        _ => None,
+    }
+}
+
+fn is_staged_windows_bridge(exe: &Path) -> bool {
+    exe.parent().and_then(Path::parent).is_some_and(|path| {
+        path.ends_with(".hird/daemon")
+    })
+}
+
+fn recover_move_record(data: &Path, config: &Path, moved: &MovedTombstone, bytes: &[u8]) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Routes {
+        selected: Option<String>,
+        hubs: Vec<crate::app::hubs::SavedHub>,
+    }
+
+    let not_confirmed = "The YAAC move record was not copied: select this WSL hub in Windows HIRD first.";
+    let config = fs::read(config).map_err(|e| format!("{not_confirmed} ({e})"))?;
+    let routes: Routes = serde_json::from_slice(&config).map_err(|e| format!("{not_confirmed} ({e})"))?;
+    let distro = moved_distro(moved).ok_or(not_confirmed)?;
+    let mut selected = routes.hubs.iter().filter(|hub| {
+        routes.selected.as_deref() == Some(hub.key().as_str())
+    });
+    let hub = selected.next().ok_or(not_confirmed)?;
+    if selected.next().is_some() {
+        return Err(not_confirmed.into());
+    }
+    if hub.hub_id.as_deref() != Some(moved.hub_id.as_str())
+        || !matches!(&hub.via, Some(TargetTransport::Wsl(wsl)) if wsl.distro.eq_ignore_ascii_case(distro))
+        || (!moved.address.is_empty() && hub.address.as_deref() != Some(moved.address.as_str()))
+    {
+        return Err(not_confirmed.into());
+    }
+    let persist = || -> std::io::Result<()> {
+        fs::create_dir_all(data)?;
+        let mut file = tempfile::NamedTempFile::new_in(data)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(data.join("moved.json"))?;
+        Ok(())
+    };
+    persist().map_err(|e| format!("Could not copy the verified YAAC move record to HIRD: {e}"))
 }
 
 fn windows_target(settings: &Settings) -> Option<&str> {
@@ -979,6 +1056,52 @@ mod tests {
         );
         fixture.assert_clean(b"old hub");
         assert_eq!(fixture.scripts.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn legacy_move_repair_requires_the_matching_selected_hird_route() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("hubs.json");
+        let moved: MovedTombstone = serde_json::from_value(serde_json::json!({
+            "hubId": "hub-1", "wslDistro": "Ubuntu", "address": "100.68.99.0:47380",
+            "hostName": "PC", "atMs": 1
+        })).unwrap();
+        let bytes = serde_json::to_vec(&moved).unwrap();
+        let data = root.path().join("hird");
+        let mut routes = serde_json::json!({
+            "selected": "wsl:ubuntu",
+            "hubs": [{ "hubId": "other", "address": "100.68.99.0:47380",
+                       "via": { "kind": "wsl", "distro": "Ubuntu" } }]
+        });
+        let save = |value: &serde_json::Value| fs::write(&config, value.to_string()).unwrap();
+        save(&routes);
+        assert!(recover_move_record(&data, &config, &moved, &bytes).is_err());
+        assert!(!data.exists());
+
+        routes["hubs"][0]["hubId"] = "hub-1".into();
+        routes["selected"] = "local".into();
+        save(&routes);
+        assert!(recover_move_record(&data, &config, &moved, &bytes).is_err());
+        assert!(!data.exists());
+
+        routes["selected"] = "wsl:ubuntu".into();
+        save(&routes);
+        recover_move_record(&data, &config, &moved, &bytes).unwrap();
+        let dest = data.join("moved.json");
+        assert_eq!(fs::read(&dest).unwrap(), bytes);
+        fs::write(&dest, b"existing HIRD record").unwrap();
+        assert!(recover_move_record(&data, &config, &moved, &bytes).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"existing HIRD record");
+    }
+
+    #[test]
+    fn staged_windows_bridge_is_not_an_installer_destination() {
+        assert!(is_staged_windows_bridge(Path::new(
+            "/mnt/c/Users/Example/.hird/daemon/0.1.0+1003/hird.exe"
+        )));
+        assert!(!is_staged_windows_bridge(Path::new(
+            "/mnt/c/Users/Example/AppData/Local/Programs/HIRD/hird.exe"
+        )));
     }
 
     #[test]

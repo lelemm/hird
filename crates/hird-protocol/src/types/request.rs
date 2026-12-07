@@ -43,6 +43,8 @@ open_enum! {
         Permission = "permission",
         /// Anything else; `title` and `details` describe it.
         Other = "other",
+        /// Exit a worker’s transient plan; its parent decides.
+        WorkerPlanExit = "workerPlanExit",
     }
 }
 
@@ -380,6 +382,8 @@ open_enum! {
         /// `hirdd` itself, automatically: a tool approval in a thread whose mode never asks
         /// (P342). `automatic` says which mode.
         Hirdd = "hirdd",
+        /// The worker’s verified spawning agent, for a delegated plan exit only.
+        Parent = "parent",
     }
 }
 

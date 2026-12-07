@@ -402,6 +402,8 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
             settings::upkeep(&mut app, selected_settings_target.as_ref());
             dialogs::upkeep(&mut app);
             app.pump_demo();
+            crate::btw::upkeep(&mut app,window_shown);
+            crate::planning::upkeep(&mut app,window_shown);
             app.client.poll_create_pr();
             sidebar_view::upkeep_search(&mut app);
             if window_shown {
@@ -560,7 +562,9 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 // This exception is strictly local to the in-memory Android demo.
                 let demo_fixture = matches!(command,"projectIcon.demoFixture"|"projectIcon.demoBrowser")
                     && app.demo.is_some() && app.ui.platform == hird_core::input::Platform::Android;
-                if !demo_fixture && !hird_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
+                let recovery = (command == "settings.action" && settings::hub_recovery_command_allowed(&app, payload))
+                    || (command == "settings.close" && app.hub_recovery_action(&Action::Settings(false)));
+                if !demo_fixture && !recovery && !hird_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
                     continue;
                 }
                 if command == "shell.threadVisible" {
@@ -832,7 +836,7 @@ fn view(
         "focusSearch": app.ui.focus_search,
         "demo": app.demo.is_some(), "trayOnClose": app.ui.tray_on_close,
         "scenes": Scene::ALL.into_iter().enumerate().map(|(id, s)| json!({ "id": id, "label": s.label() })).collect::<Vec<_>>(),
-        "firstRun": fresh || choosing_hub || matches!(state.hub.outcome, hird_core::state::HelloOutcome::WindowOutdated { .. } | hird_core::state::HelloOutcome::HubOutdated { .. }),
+        "firstRun": fresh || choosing_hub || app.hub_recovery().is_some() || matches!(state.hub.outcome, hird_core::state::HelloOutcome::WindowOutdated { .. } | hird_core::state::HelloOutcome::HubOutdated { .. }),
         "scenario": scenario_name(app.scenario),
         // `build` is this controller's; `hub.build` the hub's, once its hello answered or refused,
         // and `hub.mismatch` says they differ (the phone offers the hub's app, docs/14-android.md).
@@ -1491,6 +1495,16 @@ fn dispatch(
         cmd if cmd.starts_with("inbox.") => return inbox::command(app, cmd, payload),
         "composer.loadHistory" => {
             app.load_composer_history();
+            None
+        }
+        cmd if cmd.starts_with("btw.") => {
+            if let Some(k)=selected_thread(app).cloned(){crate::btw::command(app,&k,cmd,payload);}
+            None
+        }
+        cmd if cmd.starts_with("planning.") => {
+            if let Some(k) = selected_thread(app).cloned() {
+                crate::planning::command(app, &k, cmd, payload);
+            }
             None
         }
         cmd if cmd.starts_with("composer.") => return composer::command(app, cmd, payload),

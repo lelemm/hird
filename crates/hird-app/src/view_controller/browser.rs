@@ -29,6 +29,7 @@ mod native;
 #[derive(Default)]
 pub(super) struct BrowserPipe {
     previous: Value,
+    plan_markdown: super::markdown_view::MarkdownView,
     files: FilesPipe,
     terminals: [super::terminal::TerminalPipe; 2],
     #[cfg(feature = "preview")]
@@ -94,6 +95,16 @@ impl BrowserPipe {
             wake.clone(),
         )?;
         let mut current = self.view(&app.browsers, &app.client, thread.as_ref(), &app.ui.terminal);
+        if let Some(k)=thread.as_ref(){ current["btw"]=crate::btw::view(app,k); }
+        self.plan_markdown.select(thread.as_ref());
+        if let Some(k)=thread.as_ref().filter(|k| crate::planning::active(app,k)) {
+            let mut plan=crate::planning::view(app,k);
+            if let Some(text)=plan["markdown"].as_str() {
+                let id=hird_protocol::ItemId::new(format!("proposal:{}",plan["revision"]));
+                plan["blocks"]=self.plan_markdown.blocks(&id,"plan",text,false,true);
+            }
+            current["plan"]=plan;
+        }
         current["splitChatWidth"] = json!(split_chat_width);
         if app.preview_ui.demo_page {
             current["demoPage"] = json!(hird_core::pane_view::BROWSER_DEMO_PAGE);

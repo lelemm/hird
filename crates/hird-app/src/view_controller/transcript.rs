@@ -541,6 +541,9 @@ fn render(app: &HirdApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 "receipt": t.cwd, "copyText": line.text,
             })
         }
+        ItemBody::ProposedPlan(p) => json!({
+            "kind": "activity", "lead": format!("Plan v{} ready",p.revision),
+        }),
         ItemBody::Plan(p) => {
             let line = hird_core::activity::line_of(&app.client.state, map, key, 0, item)?;
             let detail = p.explanation.iter().map(String::as_str).map(str::to_owned)
@@ -1131,6 +1134,7 @@ fn conversation(app: &HirdApp, map: &AttentionMap, markdown: &mut super::markdow
     use hird_core::timeline::{JUMP_BOTTOM, JUMP_LATEST, JUMP_NEW_SUFFIX, JUMP_ONE};
     let state = &app.client.state;
     let transcript = state.transcripts.get(key);
+    let history = history_view(app, key, transcript);
     let show_wakes = app.ui.platform == hird_core::input::Platform::Android;
     let restore = app.ui.timeline.force_inset.as_ref().or(app.ui.restore.as_ref());
     let focus = (!preview).then(|| app.ui.focus_card.as_ref().or(app.ui.scroll_to.as_ref())).flatten();
@@ -1203,7 +1207,7 @@ fn conversation(app: &HirdApp, map: &AttentionMap, markdown: &mut super::markdow
     if preview {
         let Some(summary) = state.summary(key) else { return Value::Null };
         return json!({ "threadId": key.address(), "rows": rows, "pinnedWake": pinned_wake, "loading": transcript.is_none_or(|t| !t.is_loaded()),
-            "emptyText": "No messages yet", "previewTitle": summary.title });
+            "history": history, "emptyText": "No messages yet", "previewTitle": summary.title });
     }
     let focus = focus.and_then(|id| {
         transcript.and_then(|t| t.item(id).map(row_id)).or_else(|| hird_core::copies::find(state, key, id).map(|c| c.id()))
@@ -1223,12 +1227,18 @@ fn conversation(app: &HirdApp, map: &AttentionMap, markdown: &mut super::markdow
         let stamp = p.at.as_ref().and_then(hird_core::time::secs).map(|at| hird_core::time::message_time(now, at, app.zone));
         json!({ "id": p.item_id, "title": p.title, "stamp": stamp })
     }).collect::<Vec<_>>());
-    json!({ "threadId": key.address(), "rows": rows, "pinnedWake": pinned_wake, "loading": transcript.is_some_and(|t| !t.is_loaded()),
+    json!({ "threadId": key.address(), "rows": rows, "pinnedWake": pinned_wake, "loading": history["state"] == "opening" || history["state"] == "syncing",
+        "history": history,
         "page": page, "prompts": prompts, "timeline": timeline, "historyAway": transcript.is_some_and(|t| t.history_away),
         "latestShortcut": app.ui.bindings.label(hird_core::commands::Cmd::JumpToBottom),
         "latestCopy": { "latest": JUMP_LATEST, "bottom": JUMP_BOTTOM, "one": JUMP_ONE, "suffix": JUMP_NEW_SUFFIX },
         "emptyText": "No messages yet", "focusId": focus, "focusToken": focus_token,
         "anchor": anchor, "anchorToken": anchor_token })
+}
+
+fn history_view(app: &HirdApp, key: &ThreadKey, transcript: Option<&Transcript>) -> Value {
+    let status = app.client.history_status(key);
+    json!({ "state": status.name(), "detail": status.detail(), "hasMessages": transcript.is_some_and(|t| !t.items().is_empty()) })
 }
 
 /// The public presentation that older renderers can always show. New row kinds with
@@ -1379,6 +1389,10 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         && k.address().as_str() != thread
     {
         return unavailable(app);
+    }
+    if name == "transcript.retryHistory" {
+        app.apply(vec![Action::RetryHistory(k)]);
+        return Ok(());
     }
     if name == "transcript.timelineViewport" {
         if let (Some(width), Some(height)) = (p["width"].as_f64(), p["height"].as_f64())

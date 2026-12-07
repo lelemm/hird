@@ -142,6 +142,29 @@ impl HeldUpdate {
     }
 }
 
+/// What the chat pane can truthfully tell the user about its first/current page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryStatus<'a> {
+    Opening,
+    Syncing,
+    Ready,
+    Offline(&'a str),
+    Failed(&'a str),
+}
+
+impl<'a> HistoryStatus<'a> {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Opening => "opening", Self::Syncing => "syncing", Self::Ready => "ready",
+            Self::Offline(_) => "offline", Self::Failed(_) => "failed",
+        }
+    }
+
+    pub fn detail(self) -> Option<&'a str> {
+        match self { Self::Offline(reason) | Self::Failed(reason) => Some(reason), _ => None }
+    }
+}
+
 /// The open (or recently open) thread's transcript.
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
@@ -178,6 +201,8 @@ pub struct Transcript {
     pub turns: BTreeMap<TurnId, crate::turns::TurnTimes>,
     /// A reset being loaded.
     pub loading: Option<ResetLoad>,
+    /// The latest failed attempt to open or refresh the live transcript.
+    pub history_error: Option<String>,
     /// Cursor immediately before the loaded history window.
     pub older_cursor: Option<String>,
     /// Whether a request for an older page is in flight.

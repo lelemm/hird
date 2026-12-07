@@ -14,6 +14,32 @@ import type { RaisedRequest } from "../types.js";
 /** The tool through which Claude Code asks structured questions. */
 export const ASK_TOOL = "AskUserQuestion";
 
+/** Only Claude Code's own tool, in the main agent, asking for nothing but to leave Plan. */
+function plainPlanExit(ctx: ToolPermissionContext, userRule: string | null): boolean {
+  return ctx.toolName === "ExitPlanMode"
+    && !userRule && !ctx.agentID && !ctx.mcpServer && !ctx.blockedPath && !ctx.suggestions?.length
+    && Object.entries(ctx.input).every(([key, value]) =>
+      (key === "allowedPrompts" && Array.isArray(value) && value.length === 0)
+      // The harness adds the plan and where it saved it (verified on 2.1.332). The path is
+      // informative: it is never read, and never a reason to refuse.
+      || ((key === "plan" || key === "planFilePath") && typeof value === "string"));
+}
+
+/** A native plan exit, not permission grants or a switch out of an assigned read-only mode. */
+export function delegablePlanExit(ctx: ToolPermissionContext, mode: string, userRule: string | null): boolean {
+  return mode !== "plan" && plainPlanExit(ctx, userRule);
+}
+
+/**
+ * The Markdown of the plan a pending `ExitPlanMode` proposes, or null. Claude Code 2.1.332
+ * puts it in the tool input (`plan`) only when the agent wrote its plan file first; without
+ * it, or with any grant attached, there is no proposal and the ordinary approval stands.
+ */
+export function proposedPlan(ctx: ToolPermissionContext, userRule: string | null): string | null {
+  const plan = ctx.input.plan;
+  return plainPlanExit(ctx, userRule) && typeof plan === "string" && plan.trim() ? plan : null;
+}
+
 interface AskOption {
   label?: unknown;
   description?: unknown;

@@ -162,6 +162,7 @@ pub(crate) struct ExternalConfirmation {
 
 #[derive(Default)]
 pub(crate) struct Browsers {
+    pub(crate) closed_btw: Vec<String>,
     pub(crate) areas: HashMap<ThreadKey, BrowserArea>,
     pub(crate) notice: Option<String>,
     pub(crate) external_confirmation: Option<ExternalConfirmation>,
@@ -576,6 +577,7 @@ impl Browsers {
         if let TabKind::Terminal(session) = area.tabs[index].kind {
             self.terms.closing.push(session);
         }
+        if let TabKind::Btw(id)=&area.tabs[index].kind {self.closed_btw.push(id.clone());}
         area.tabs.remove(index);
         if area.tabs.is_empty() {
             self.areas.remove(key);

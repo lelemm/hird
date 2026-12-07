@@ -122,6 +122,9 @@ fun ThreadScreen(
             it["kind"].text == "wakeSchedule" && it["id"].text == pinnedWakeId
         }
     }
+    val historyStatus = conversationHistory(transcript, rows.isNotEmpty())
+    val historyDetail = transcript["history"]["detail"].text
+    val retryHistory = { send("transcript.retryHistory", mapOf("threadId" to threadId)) }
     val listState = remember(threadId) { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = maxOf(0, rows.size - 1)) }
     val rowsById = remember(rows) { rows.associateBy { it["id"].str } }
     val visibleRowsById by androidx.compose.runtime.rememberUpdatedState(rowsById)
@@ -137,7 +140,19 @@ fun ThreadScreen(
             }
         }
     }
+    val activePlanTab = browser["tabs"].objects.any {
+        it["id"].scalar == browser["active"].scalar && it["kind"].text in setOf("plan", "btw")
+    }
     val sideVisible = browser != null && side != null && !showsChat(browser, side)
+    val leavePlan = {
+        side?.chooseChat(browser)
+        send("browser.chat", mapOf("thread" to threadId))
+    }
+    BackHandler(enabled = activePlanTab && sideVisible && !expanded && !covered, onBack = leavePlan)
+    val sendInChat: (String, Any?) -> Unit = { command, payload ->
+        if (command == "planning.open") side?.chatChosen = false
+        send(command, payload)
+    }
     val chatVisible = !sideVisible || expanded && !browser["fullScreen"].flag()
     val canAddSide = browser != null && browser["tabs"].objects.isEmpty()
     val agentEntries = remember(agents) { if (agents["visible"].flag()) pillEntries(agents) else emptyList() }
@@ -174,10 +189,11 @@ fun ThreadScreen(
         }) {
             val height = maxHeight
             if (rows.isEmpty()) {
-                T(if (transcript["loading"].flag()) "Loading…" else transcript["emptyText"].str, type.ui, c.muted, modifier = Modifier.align(Alignment.Center))
+                ConversationStatus(historyStatus, historyDetail, transcript["emptyText"].str, retryHistory,
+                    Modifier.align(Alignment.Center), threadId)
             }
             // One selection over the whole transcript, so it runs across rows (T05).
-            androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize().nestedScroll(resetTimelineCursorOnScroll), state = listState, contentPadding = PaddingValues(
+            if (rows.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize().nestedScroll(resetTimelineCursorOnScroll), state = listState, contentPadding = PaddingValues(
                 start = metrics.gutter,
                 end = if (agentEntries.isNotEmpty()) agentPillWidth + metrics.m else metrics.gutter,
                 top = metrics.xs, bottom = if (showJump) jumpHeight + metrics.xs else metrics.m,
@@ -314,6 +330,14 @@ fun ThreadScreen(
                     }
                 }
             }
+            val plan = composer["planning"]
+            plan["latest"].int?.let { revision ->
+                val label = "Plan · v$revision" + if (plan["unread"].flag()) " •" else ""
+                Box(Modifier.align(Alignment.TopEnd).padding(top = metrics.s, end = metrics.s)
+                    .clip(RoundedCornerShape(metrics.cardRadius)).background(c.raised)) {
+                    TextAction(label) { sendInChat("planning.open", null) }
+                }
+            }
             if (agentEntries.isNotEmpty()) {
                 val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
                 AgentsPill(agents, agentEntries, agentPillWidth,
@@ -344,14 +368,27 @@ fun ThreadScreen(
             val logo = remember(sidebar, threadId) { threadLogo(sidebar, threadId) }
             androidx.compose.runtime.CompositionLocalProvider(LocalThreadTitle provides shell["title"].str) {
                 // Sending a message ends the visit's "Unread from here" divider.
-                Composer(composer, { cmd, payload -> if (cmd == "composer.send" || cmd == "composer.sendNow") unreadClear[0](); send(cmd, payload) }, history, logo)
+                Composer(composer, { cmd, payload -> if (cmd == "composer.send" || cmd == "composer.sendNow") unreadClear[0](); sendInChat(cmd, payload) }, history, logo)
             }
         }
     }
 
     Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
-        Header(shell, (if (backToAgents != null) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
-            onAddSide = { addingSide = true }.takeIf { canAddSide && expanded }) { threadMenu = true }
+        Header(shell, (if (activePlanTab && sideVisible && !expanded) leavePlan else if (backToAgents != null) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
+            onAddSide = { addingSide = true }.takeIf { canAddSide && expanded },
+        ) { threadMenu = true }
+        if (rows.isNotEmpty() && chatVisible) when (historyStatus) {
+            ConversationHistory.Syncing, ConversationHistory.Opening ->
+                T("Syncing…", type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.gutter))
+            ConversationHistory.Offline, ConversationHistory.Failed -> Row(
+                Modifier.fillMaxWidth().padding(horizontal = metrics.gutter), verticalAlignment = Alignment.CenterVertically
+            ) {
+                T(listOfNotNull("Showing saved messages.", historyDetail).joinToString(" "), type.small, c.muted,
+                    modifier = Modifier.weight(1f), maxLines = 3)
+                TextAction("Try again", onClick = retryHistory)
+            }
+            ConversationHistory.Ready -> Unit
+        }
         // The side pane's tabs (Files, Terminal, Browser) beside the chat, at compact width.
         if (browser != null) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
         Spacer(Modifier.height(4.dp))
@@ -466,7 +503,7 @@ private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Un
         IconButton(YIcon.More, "Thread menu", size = metrics.actionIcon, strokeWidth = 3f, onClick = onMenu)
     }
     dev.hird.android.ui.transcript.HeaderBudget(shell, send, Modifier.padding(start = leadingSpace + metrics.xs, end = metrics.s))
-    shell["links"].objects.takeIf { it.isNotEmpty() }?.let { links ->
+    for (links in listOf(shell["links"].objects, shell["related"].objects)) if (links.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = leadingSpace + metrics.xs, bottom = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             for (l in links) {
                 val id = l["id"].text

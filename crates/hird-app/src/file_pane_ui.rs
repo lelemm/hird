@@ -119,7 +119,7 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64) {
                     }
                 }
             }
-            TabKind::Browser | TabKind::Terminal(_) => {}
+            TabKind::Browser | TabKind::Plan | TabKind::Btw(_) | TabKind::Terminal(_) => {}
         }
     });
     if app.browsers.side_by_side != initial_side {

@@ -138,6 +138,10 @@ enum Call {
     Providers(TargetId),
     Sync { target: TargetId, connected: bool, live: BTreeSet<ThreadId> },
     Subscribe(ThreadKey),
+    Btw(String, btw::Operation, u64),
+    Plans(ThreadKey),
+    PlanRead(ThreadKey, u32),
+    PlanAction(ThreadKey),
     Read(ThreadKey),
     ReadStartupPage(ThreadKey, String),
     ReadAround(ThreadKey, ItemId),
@@ -278,6 +282,8 @@ impl Call {
     }
 }
 
+mod btw;
+pub use btw::BtwSession;
 mod forge;
 mod imports;
 mod notices;
@@ -423,6 +429,10 @@ pub struct Client {
     dismissed_conditions: HashSet<NoticeCondition>,
     seen_connected_targets: HashSet<TargetId>,
     opening_history_enabled: bool,
+    pub btw: HashMap<String,BtwSession>,
+    pub plans: HashMap<ThreadKey, hird_protocol::ThreadPlansResult>,
+    pub plan_text: HashMap<(ThreadKey, u32), String>,
+    plan_watch: Option<(ThreadKey, u32, bool, usize)>,
     resubscribe_after_read: HashSet<ThreadKey>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
@@ -590,6 +600,10 @@ impl Client {
             notification_open: Default::default(),
             request_feed: false,
             project_icon_replies: Vec::new(),
+            btw: HashMap::new(),
+            plans: HashMap::new(),
+            plan_text: HashMap::new(),
+            plan_watch: None,
             preview_replies: Vec::new(),
             troubleshoot_reply: None,
             catalog_reply: None,
@@ -768,7 +782,61 @@ impl Client {
             self.load.pump_us += elapsed;
             self.load.max_pump_us = self.load.max_pump_us.max(elapsed);
         }
-        self.pump_history_prefetch(std::time::Instant::now()) || any
+        let plans = self.pump_planning();
+        self.pump_history_prefetch(std::time::Instant::now()) || any || plans
+    }
+
+    pub fn plan_supported(&self, key: &ThreadKey) -> bool {
+        self.state.transcripts.get(key).and_then(|t| t.effective.as_ref())
+            .is_some_and(|e| e.capabilities.contains(&hird_protocol::Capability::PlanMode))
+    }
+
+    pub fn list_plans(&mut self, key: &ThreadKey) {
+        if self.state.hub.reconnecting || self.pending.values().any(|c| matches!(c, Call::Plans(k) if k == key)) { return; }
+        self.routed(&key.target, m::THREAD_PLANS_LIST, json!({ "threadId": key.thread }), Call::Plans(key.clone()));
+    }
+
+    pub fn read_plan(&mut self, key: &ThreadKey, revision: u32) {
+        if self.plan_text.contains_key(&(key.clone(), revision))
+            || self.pending.values().any(|c| matches!(c, Call::PlanRead(k, r) if k == key && *r == revision)) { return; }
+        self.routed(&key.target, m::THREAD_PLAN_READ, json!({ "threadId": key.thread, "revision": revision }), Call::PlanRead(key.clone(), revision));
+    }
+
+    pub fn set_plan(&mut self, key: &ThreadKey, enabled: bool) {
+        if !self.plan_supported(key) { return; }
+        let op = self.op_id();
+        self.routed(&key.target, m::THREAD_PLAN_SET, json!({ "threadId": key.thread, "opId": op, "enabled": enabled }), Call::PlanAction(key.clone()));
+    }
+
+    pub fn decide_plan(&mut self, key: &ThreadKey, revision: u32, feedback: Option<String>) {
+        if !self.plan_supported(key) { return; }
+        let op = self.op_id();
+        self.routed(&key.target, m::THREAD_PLAN_DECIDE,
+            json!({ "threadId": key.thread, "opId": op, "revision": revision, "implement": feedback.is_none(), "feedback": feedback }),
+            Call::PlanAction(key.clone()));
+    }
+
+    fn pump_planning(&mut self) -> bool {
+        let next = self.state.selected_thread().filter(|k| self.state.hub.attached && !self.state.hub.reconnecting && self.plan_supported(k))
+            .and_then(|k| self.state.transcripts.get(k).map(|t| {
+                let rev = t.items().iter().rev().find_map(|i| match &i.body {
+                    ItemBody::ProposedPlan(p) => Some(p.revision), _ => None,
+                }).unwrap_or(0);
+                let requests = t.items().iter().rev().take(32)
+                    .filter(|i| matches!(&i.body, ItemBody::Request(r) if r.state == RequestState::Pending)).count();
+                (k.clone(), rev, t.active_turn.is_some(), requests)
+            }));
+        if next == self.plan_watch { return false; }
+        // Don't acknowledge a newer observation behind a list fetch that might already have
+        // read its snapshot. The next pump will request it after the outstanding reply.
+        if next.as_ref().is_some_and(|(key, ..)| self.pending.values().any(|c| matches!(c, Call::Plans(k) if k == key))) {
+            return false;
+        }
+        self.plan_watch = next.clone();
+        if let Some((key, ..)) = next {
+            self.list_plans(&key);
+            true
+        } else { false }
     }
 
     /// Records renderer-side work without blocking or scheduling another frame.
@@ -1681,10 +1749,28 @@ impl Client {
                     }
                 }
             }
+            Call::Btw(id,op,generation) => self.btw_result(id,op,generation,Ok(result)),
+            Call::Plans(key) => {
+                if let Ok(plans) = serde_json::from_value::<hird_protocol::ThreadPlansResult>(result) {
+                    self.plans.insert(key, plans);
+                }
+            }
+            Call::PlanRead(key, revision) => {
+                if let Ok(plan) = serde_json::from_value::<hird_protocol::ThreadPlanReadResult>(result) {
+                    self.plan_text.insert((key, revision), plan.markdown);
+                }
+            }
+            Call::PlanAction(key) => {
+                self.plan_watch = None;
+                self.list_plans(&key);
+            }
             Call::Subscribe(key) => {
                 // The user may have left the ancestor before the worker subscription replied.
                 if self.state.copies.detached.contains(&key) { return; }
-                let Ok(r) = serde_json::from_value::<ThreadSubscribeResult>(result) else { return };
+                let Ok(r) = serde_json::from_value::<ThreadSubscribeResult>(result) else {
+                    self.on_error(Call::Subscribe(key), &ErrorObject::new(ErrorCode::InternalError, "The target returned an invalid subscription."));
+                    return;
+                };
                 self.clear_condition(&NoticeCondition::LiveView(key.clone()));
                 let Some(t) = self.state.transcripts.get_mut(&key) else { return };
                 t.control = Some(r.control);
@@ -1814,6 +1900,7 @@ impl Client {
                         control: Control::Mine,
                         control_holder: None,
                         forked_from: None,
+                        related: None,
                         linked_children: None,
                         artifacts: None,
                         spawned_by: None,
@@ -2289,6 +2376,9 @@ impl Client {
                     log.error = Some(error.message.clone());
                 }
             }
+            Call::Btw(id,op,generation) => self.btw_result(id,op,generation,Err(error)),
+            Call::Plans(key) | Call::PlanRead(key, _) | Call::PlanAction(key) =>
+                self.error(Some(key), format!("Plan: {}", error.message)),
             Call::WorkflowStop { key, .. } => {
                 let message = if error.code == ErrorCode::OutcomeUnknown {
                     "The harness did not confirm whether the workflow stopped.".to_owned()
@@ -2462,10 +2552,16 @@ impl Client {
                 self.read_page(&key, None);
             }
             Call::ReadStartupPage(key, _) => self.startup_page = Some((key, None)),
-            Call::Subscribe(key) | Call::Read(key) | Call::ReadAround(key, _) => {
+            call @ (Call::Subscribe(_) | Call::Read(_) | Call::ReadAround(_, _)) => {
+                let (key, opening) = match call {
+                    Call::Subscribe(key) | Call::Read(key) => (key, true),
+                    Call::ReadAround(key, _) => (key, false),
+                    _ => unreachable!(),
+                };
                 let rev = self.state.next_stamp();
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
                     t.cancel_reset(rev);
+                    if opening { t.history_error = Some(error.message.clone()); }
                 }
                 if error.code == ErrorCode::TargetOffline || self.state.hub.reconnecting {
                     self.target_offline_notice(&key.target);
@@ -2895,6 +2991,9 @@ impl Client {
             return;
         }
         self.resubscribe_after_read.remove(key);
+        if let Some(t) = self.state.transcripts.get_mut(key) {
+            t.history_error = None;
+        }
         let pos = self.state.transcripts.get(key).and_then(|t| t.position);
         let mut params = json!({ "threadId": key.thread });
         if let Some(p) = pos {
@@ -3225,6 +3324,53 @@ impl Client {
                 || call.view_read_key() == Some(key))
     }
 
+    /// An opening snapshot/refresh, not a background prepend or a jump in history.
+    pub fn history_opening(&self, key: &ThreadKey) -> bool {
+        self.pending.values().any(|call| match call {
+            Call::Subscribe(k) | Call::Read(k) => k == key,
+            Call::HistoryTail { read, .. } => matches!(read.as_ref(), Call::Read(k) if k == key),
+            _ => false,
+        })
+    }
+
+    /// Shared state for the opening UI; background pagination is not an opening.
+    pub fn history_status(&self, key: &ThreadKey) -> crate::transcript::HistoryStatus<'_> {
+        use crate::transcript::HistoryStatus::*;
+        let state = &self.state;
+        let t = state.transcripts.get(key);
+        let loading = || if t.is_some_and(|t| !t.items().is_empty()) { Syncing } else { Opening };
+        if state.hub.reconnecting || state.hub.last_error.is_some() && !state.hub.attached {
+            return Offline("The hub is disconnected.");
+        }
+        if self.history_opening(key) { return loading(); }
+        if let Some(target) = state.target(&key.target) {
+            match target.entry.state.status {
+                attach::ConnectionStatus::Offline | attach::ConnectionStatus::Disabled | attach::ConnectionStatus::Stopped | attach::ConnectionStatus::Incompatible =>
+                    return Offline(target.entry.state.detail.as_deref().filter(|s| !s.is_empty()).unwrap_or("The target is disconnected.")),
+                attach::ConnectionStatus::Connecting => return loading(),
+                _ => {}
+            }
+        }
+        if let Some(error) = t.and_then(|t| t.history_error.as_deref()) { return Failed(error); }
+        if t.is_some_and(|t| t.position.is_some()) { Ready } else { Opening }
+    }
+
+    /// Retry a cold open or failed live refresh without resetting the visible cached rows.
+    pub fn retry_history_open(&mut self, key: &ThreadKey) {
+        if self.state.hub.reconnecting || self.history_opening(key) { return; }
+        if let Some(target) = self.state.target(&key.target) {
+            if target.entry.state.status == attach::ConnectionStatus::Stopped {
+                self.start_target(&key.target);
+                return;
+            }
+            if !target.connected() {
+                self.retry_target(&key.target);
+                return;
+            }
+        }
+        self.watch_transcript(key);
+    }
+
     /// Open a thread: select it, keep its transcript, subscribe if it is not loaded.
     pub fn open(&mut self, key: &ThreadKey) {
         self.state.selection = Selection::Thread(key.clone());
@@ -3276,7 +3422,7 @@ impl Client {
     /// live claim. History can already be visible while the live claim still needs recovery.
     fn needs_subscription(&self, key: &ThreadKey) -> bool {
         self.state.transcripts.get(key).is_some_and(|t| {
-            (t.position.is_none() && t.loading.is_none()) || self.live_view_unavailable(key)
+            (t.position.is_none() && t.loading.is_none()) || t.history_error.is_some() || self.live_view_unavailable(key)
         }) && !self.pending.values().any(|call| matches!(call,
             Call::Subscribe(k) if k == key) || call.view_read_key() == Some(key))
     }
@@ -5438,6 +5584,39 @@ mod history_tests {
 
     fn subscribes(client: &mut Client, key: &ThreadKey) -> usize {
         client.pending.drain().filter(|(_, call)| matches!(call, Call::Subscribe(k) if k == key)).count()
+    }
+
+    #[test]
+    fn history_status_distinguishes_opening_empty_failure_and_a_cached_refresh() {
+        use crate::transcript::HistoryStatus::*;
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.pending.clear();
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("chat"));
+        let pos = JournalPosition { epoch: Epoch(1), seq: Seq(1) };
+        assert_eq!(client.history_status(&key), Opening);
+        client.open(&key);
+        assert_eq!(client.history_status(&key), Opening);
+        client.retry_history_open(&key);
+        assert_eq!(subscribes(&mut client, &key), 1, "do not send a duplicate");
+        client.on_error(Call::Subscribe(key.clone()), &ErrorObject::new(ErrorCode::InternalError, "read failed"));
+        assert_eq!(client.history_status(&key), Failed("read failed"));
+        client.retry_history_open(&key);
+        assert_eq!(client.history_status(&key), Opening);
+        assert_eq!(subscribes(&mut client, &key), 1);
+
+        let t = client.state.transcripts.get_mut(&key).unwrap();
+        t.begin_reset();
+        t.finish_reset(pos, 1);
+        assert_eq!(client.history_status(&key), Ready, "a confirmed empty conversation is ready");
+        client.state.transcripts.get_mut(&key).unwrap().replace_all(vec![serde_json::from_value(json!({
+            "id":"cached", "turnId":"turn", "status":"completed", "kind":"agentMessage", "text":"cached"
+        })).unwrap()], 2);
+        client.subscribe(&key);
+        assert_eq!(client.history_status(&key), Syncing);
+        assert_eq!(client.state.transcripts[&key].items().len(), 1);
+        client.state.hub.reconnecting = true;
+        assert_eq!(client.history_status(&key), Offline("The hub is disconnected."));
+        assert_eq!(client.state.transcripts[&key].items().len(), 1);
     }
 
     #[test]

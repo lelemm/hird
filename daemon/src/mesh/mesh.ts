@@ -777,6 +777,9 @@ export class Mesh implements CoreMeshHooks {
         case "notify_when_done":
           text = await this.notifyTool(rt, a);
           break;
+        case "decide_worker_plan":
+          text = await this.decideWorkerPlanTool(rt, a);
+          break;
         case "stop_thread":
           text = await this.stopTool(rt, a);
           break;
@@ -841,7 +844,7 @@ export class Mesh implements CoreMeshHooks {
     const hub = this.hub;
     if (!hub || hub.isClosed) throw new RpcError("not_initialized", "the hub is not reachable");
     const params: MeshQueryParams = { caller: this.normalise(caller), target, query };
-    const readOnly = query.tool !== "spawnThread" && query.tool !== "stopThread";
+    const readOnly = query.tool !== "spawnThread" && query.tool !== "stopThread" && query.tool !== "workerPlanExit";
     return (await hub.requestHost("mesh/query", params, readOnly ? HUB_READ_TIMEOUT_MS : 30_000)) as Record<string, unknown>;
   }
 
@@ -1242,6 +1245,7 @@ export class Mesh implements CoreMeshHooks {
   async transcript(rt: ThreadRuntime, lastAnswerOnly: boolean, maxBytes: number): Promise<{ entries: TranscriptEntry[]; truncated: boolean }> {
     const projection = await this.core.ensureProjection(rt);
     const entries: TranscriptEntry[] = [];
+    let plans: Map<number, string> | undefined;
     for (const item of projection.items()) {
       const i = item as Item & Record<string, unknown>;
       if (i.kind === "userMessage") {
@@ -1249,6 +1253,12 @@ export class Mesh implements CoreMeshHooks {
         if (text) entries.push({ role: "user", text });
       } else if (i.kind === "agentMessage" && typeof i.text === "string" && i.text) {
         entries.push({ role: "agent", text: i.text });
+      } else if (i.kind === "proposedPlan") {
+        // A parent reviewing its worker must see the proposal, not merely the
+        // ExitPlanMode tool name. The existing byte cap still bounds the result.
+        plans ??= new Map((await rt.plans.list().catch(() => [])).map(p => [p.revision, p.markdown]));
+        const markdown = typeof i.revision === "number" ? plans.get(i.revision) : undefined;
+        if (markdown !== undefined) entries.push({ role: "agent", text: `Plan · v${i.revision}\n${markdown}` });
       } else if (i.kind === "meshReceived") {
         const m = i.message as MeshMessage;
         entries.push({ role: m.kind === "notice" ? "notice" : "peer", from: m.from, text: m.text });
@@ -2931,6 +2941,32 @@ export class Mesh implements CoreMeshHooks {
     return parts.flat();
   }
 
+  planExitParent(rt: ThreadRuntime): Address | null {
+    const parent = this.store.peekThread(rt.id)?.spawnedBy;
+    return parent ? this.normalise(parent) : null;
+  }
+
+  private async decideWorkerPlan(rt: ThreadRuntime, caller: Address, requestId: string, opId: string, proceed: boolean): Promise<void> {
+    if (this.planExitParent(rt) !== this.normalise(caller)) {
+      throw new RpcError("policy_denied", "Only the worker's direct parent may decide its delegated plan exit.");
+    }
+    await this.core.decideWorkerPlan(rt, requestId, opId, proceed);
+  }
+
+  private async decideWorkerPlanTool(rt: ThreadRuntime, args: Record<string, unknown>): Promise<string> {
+    const requestId = args.requestId;
+    const proceed = args.proceed;
+    if (typeof requestId !== "string" || !requestId || requestId.length > 256 || typeof proceed !== "boolean") {
+      throw new ToolError("An exact delegated request ID and a boolean proceed choice are required.");
+    }
+    const worker = this.resolve(args.thread);
+    const caller = this.addressOf(rt.id);
+    const opId = randomUUID();
+    if (worker.kind === "local") await this.decideWorkerPlan(worker.rt, caller, requestId, opId, proceed);
+    else await this.hubQuery(caller, worker.target, { tool: "workerPlanExit", thread: worker.address, requestId, opId, proceed });
+    return proceed ? "The worker's plan exit was approved." : "The worker's plan exit was declined; its mode was not changed.";
+  }
+
   private async stopTool(rt: ThreadRuntime, a: Record<string, unknown>): Promise<string> {
     const r = this.resolve(a.thread);
     const self = this.addressOf(rt.id);
@@ -3115,6 +3151,12 @@ export class Mesh implements CoreMeshHooks {
     if (rec.requestKind === "meshPermission") return;
     const tm = this.store.peekThread(rt.id);
     if (!tm?.spawnedBy) return;
+    const request = rec.raised?.request;
+    if (request?.requestKind === "approval" && request.approvalKind === "workerPlanExit") {
+      const worker = this.addressOf(rt.id);
+      this.notice(worker, tm.spawnedBy, `Your worker ${this.labelOf(worker)} is asking to leave its transient plan. Review the worker's plan, then use decide_worker_plan with thread ${worker}, requestId ${JSON.stringify(rec.requestId)}, and proceed true to leave planning or false to keep planning. This does not approve any tools.`, tm.spawnRoot ?? null);
+      return;
+    }
     // A worker blocked on its user is seen by its parent (passively).
     this.notice(this.addressOf(rt.id), tm.spawnedBy, `Your worker ${this.labelOf(this.addressOf(rt.id))} is waiting for its user to answer ${rec.requestKind === "approval" ? "an approval" : "a question"}. It cannot continue until the user answers; you cannot answer for them.`, tm.spawnRoot ?? null);
   }
@@ -3419,6 +3461,16 @@ export class Mesh implements CoreMeshHooks {
         if (!rt) throw new RpcError("thread_not_found", `no thread ${String(q.thread)} on ${this.selfName()}`);
         const t = await this.transcript(rt, q.lastAnswerOnly === true, Math.max(500, Math.min(Number(q.maxBytes) || 8000, 32000)));
         return { tool: "readThread", ...t };
+      }
+      case "workerPlanExit": {
+        const rt = this.localOf(String(q.thread ?? ""));
+        if (!rt) throw new RpcError("thread_not_found", "No such worker on this target.");
+        if (typeof q.requestId !== "string" || !q.requestId || q.requestId.length > 256 ||
+            typeof q.opId !== "string" || !q.opId || q.opId.length > 128 || typeof q.proceed !== "boolean") {
+          throw new RpcError("invalid_params", "An exact delegated request and decision are required.");
+        }
+        await this.decideWorkerPlan(rt, caller, q.requestId, q.opId, q.proceed);
+        return { tool: "workerPlanExit" };
       }
       case "stopThread": {
         const rt = this.localOf(String(q.thread ?? ""));

@@ -426,6 +426,7 @@ pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usi
         ItemBody::Notice(n) if n.notice_kind != NoticeKind::BudgetExhausted => {
             (LineMark::Notice, crate::message::one_line(&n.text), n.notice_kind == NoticeKind::Error)
         }
+        ItemBody::ProposedPlan(p) => (LineMark::Plan, format!("Plan v{} ready", p.revision), false),
         ItemBody::Plan(p) => {
             let done = p.steps.iter().filter(|s| s.state == hird_protocol::PlanStepState::Completed).count();
             (LineMark::Plan, format!("Plan · {done} of {} done", p.steps.len()), false)

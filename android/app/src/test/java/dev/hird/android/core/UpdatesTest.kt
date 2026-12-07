@@ -12,6 +12,23 @@ class UpdatesTest {
         """{"tag_name":"$tag","name":"$name","draft":false,"assets":[${assets.joinToString(",") { asset(it) }}]}"""
 
     @Test
+    fun manual_check_distinguishes_failure_no_update_and_a_release_blocked_by_hubs() {
+        val installed = BuildLabel("0.1.0", "1003")
+        val latest = LatestCheck.Found(BuildLabel("0.1.0", "1006"))
+        val offline = LatestCheck.Failed("GitHub could not be reached.")
+        assertNull(LatestCheck.Idle.feedback(installed, phoneOffer = false, unknownHub = false))
+        assertTrue(LatestCheck.Checking.feedback(installed, false, false)!!.startsWith("Checking GitHub"))
+        assertTrue(offline.feedback(installed, false, false)!!.contains("GitHub could not be reached."))
+        assertTrue(offline.showReleases(installed, false))
+        assertEquals("No newer Android release was found.", LatestCheck.Found(installed).feedback(installed, false, false))
+        assertTrue(latest.feedback(installed, false, true)!!.contains("Reconnect"))
+        assertTrue(latest.feedback(installed, false, false)!!.contains("0.1.0+1006"))
+        assertTrue(latest.showReleases(installed, false))
+        assertNull(latest.feedback(installed, true, false))
+        assertFalse(latest.showReleases(installed, true))
+    }
+
+    @Test
     fun build_labels_parse_releases_and_local_builds() {
         assertEquals(BuildLabel("0.1.0", "1049"), BuildLabel.parse("0.1.0+1049"))
         assertEquals(1049L, BuildLabel.parse("v0.1.0+1049")!!.number)

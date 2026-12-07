@@ -187,6 +187,7 @@ pub fn summary(id: &str) -> ThreadSummary {
         control: Control::Free,
         control_holder: None,
         forked_from: None,
+        related: None,
         linked_children: None,
         artifacts: None,
         spawned_by: None,

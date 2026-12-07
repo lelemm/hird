@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import dev.hird.android.core.flag
 import dev.hird.android.core.get
 import dev.hird.android.core.list
+import dev.hird.android.core.objects
 import dev.hird.android.core.PendingShare
 import dev.hird.android.core.StartupFrame
 import dev.hird.android.core.StartupKeys
@@ -386,7 +387,11 @@ private fun HirdApp(
         var fullListOnMedium by rememberSaveable { mutableStateOf(false) }
         // The compact agent list is an Android destination, independent of controller history.
         var listEntryThread by rememberSaveable { mutableStateOf<String?>(null) }
+        var pendingOpen by remember(store) { mutableStateOf<dev.hird.android.ui.ConversationOpening?>(null) }
+        var openAttempt by remember(store) { mutableStateOf(0) }
+        var openTimedOut by remember(store) { mutableStateOf(false) }
         val showList = {
+            pendingOpen = null
             listEntryThread = null
             chosenScreen = Screen.List
         }
@@ -396,6 +401,17 @@ private fun HirdApp(
         val threadId = shell["threadId"].text
         val draftKey = store.view("composer")["key"].text
         val opened = threadId ?: draftKey
+        val transcriptId = store.view("transcript")["threadId"].text
+        val pending = pendingOpen
+        val opening = pending?.takeUnless { it.arrived(threadId, transcriptId) }
+        LaunchedEffect(pending, opening) {
+            if (opening == null) {
+                if (pendingOpen == pending) pendingOpen = null
+            } else {
+                kotlinx.coroutines.delay(12_000)
+                if (pendingOpen == opening) openTimedOut = true
+            }
+        }
         var lastOpened by remember { mutableStateOf(opened) }
         LaunchedEffect(opened) {
             if (opened != lastOpened && openOnChange && opened != null) {
@@ -421,12 +437,28 @@ private fun HirdApp(
                     send(previewCommand, payload)
                 }
             } else if (!origin.readOnly) {
+                if (cmd == "sidebar.open") {
+                    val id = touchId as? String
+                    if (!id.isNullOrBlank() && (threadId != id || transcriptId != id)) {
+                        val sidebar = store.view("sidebar")
+                        val row = (sidebar["searchRows"].objects.asSequence() +
+                            sidebar["sections"].objects.asSequence().flatMap { it["rows"].objects.asSequence() })
+                            .firstOrNull { it["id"].text == id }
+                        val title = row?.get("title").text ?: "Conversation"
+                        openTimedOut = false
+                        pendingOpen = dev.hird.android.ui.ConversationOpening(id, title, cmd, ++openAttempt)
+                    } else pendingOpen = null
+                } else if (cmd == "shell.back" || cmd == "shell.forward" || cmd == "sidebar.new" || cmd == "shell.new" ||
+                    cmd == "commander.pick" || cmd == "shell.needs" || starts || touchNavigates) {
+                    pendingOpen = null
+                }
                 if (cmd == "commander.pick" || cmd == "shell.needs" || starts || touchNavigates) openOnChange = true
                 send(cmd, payload)
             }
         }
         LaunchedEffect(openRequest.value) {
             if (openRequest.value != null) {
+                pendingOpen = null
                 listEntryThread = null
                 chosenScreen = Screen.Thread
                 openRequest.value = null
@@ -440,7 +472,7 @@ private fun HirdApp(
         val settingsCover = shell["settings"].flag() || settingsMode == "firstRun" || settingsMode == "updateNeeded"
         val focus = LocalFocusManager.current
         val input = remember(store) { dev.hird.android.ui.BrowserInput() }
-        val inputModifier = input.observe(threadId.takeUnless { settingsCover }, send)
+        val inputModifier = input.observe(threadId.takeUnless { settingsCover || opening != null }, send)
         // Landscape puts the navigation bar (and a cutout) at the side: keep content clear of it.
         val sides = androidx.compose.foundation.layout.WindowInsetsSides.Horizontal
         val pendingError = pendingErrors.firstOrNull()
@@ -453,8 +485,12 @@ private fun HirdApp(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 val thread: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit = { m, compact, expanded, covered ->
                     val threadSemantics = if (origin.readOnly) Modifier.clearAndSetSemantics {} else Modifier
-                    Box(m.then(threadSemantics).then(input.threadRegion(threadId.takeUnless { covered || settingsCover }, send))) {
-                        androidx.compose.runtime.CompositionLocalProvider(dev.hird.android.ui.LocalBrowserInput provides input) {
+                    Box(m.then(threadSemantics).then(input.threadRegion(threadId.takeUnless { covered || settingsCover || opening != null }, send))) {
+                        if (opening != null) {
+                            dev.hird.android.ui.ConversationPlaceholder(shell, opening, openTimedOut, showList.takeIf { compact }) {
+                                if (shell["hub"]["unreachable"].flag()) onRetry() else navigate(opening.command, mapOf("id" to opening.id))
+                            }
+                        } else androidx.compose.runtime.CompositionLocalProvider(dev.hird.android.ui.LocalBrowserInput provides input) {
                             ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
                                 onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded,
                                 covered = covered || settingsCover)
@@ -474,8 +510,9 @@ private fun HirdApp(
                     val listCoversChat = wideLayout && !expanded && fullListOnMedium
                     val isThreadPaneVisible = if (wideLayout) !listCoversChat else screen == Screen.Thread
                     val visibleThread = threadId.takeIf {
-                        !origin.readOnly && !settingsCover && isThreadPaneVisible
+                        !origin.readOnly && !settingsCover && isThreadPaneVisible && opening == null
                             && store.view("transcript")["threadId"].text == it
+                            && store.view("transcript")["history"]["state"].text.let { history -> history == null || history == "ready" }
                             && !store.view("transcript")["page"]["loading"].flag()
                     }
                     LaunchedEffect(origin, visibleThread) {
@@ -486,7 +523,7 @@ private fun HirdApp(
                     if (wideLayout) {
                         // Medium and expanded width (A04): the list and the thread side by side, as the
                         // desktop does in a narrow window; one hairline between the regions.
-                        if (!origin.readOnly && shell["canBack"].flag() && !listCoversChat) BackHandler { send("shell.back", null) }
+                        if (!origin.readOnly && shell["canBack"].flag() && !listCoversChat) BackHandler { navigate("shell.back", null) }
                         // An unplaced chat retains its scroll state and leaves keyboard focus to the list.
                         Layout(modifier = Modifier.fillMaxSize(), content = {
                             androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
@@ -537,8 +574,8 @@ private fun HirdApp(
                         Screen.Thread -> {
                             // Stop at this visit's entry from the agent list, even with older chats in history.
                             BackHandler {
-                                if (stale || backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
-                                else send("shell.back", null)
+                                if (opening != null || stale || backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
+                                else navigate("shell.back", null)
                             }
                             thread(Modifier.fillMaxSize(), true, false, false)
                         }

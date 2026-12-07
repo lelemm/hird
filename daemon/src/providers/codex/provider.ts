@@ -30,6 +30,8 @@ import type {
   TranscriptionOffer,
 } from "../../protocol/generated/types.js";
 import { RpcError } from "../../protocol/rpc.js";
+import { SIDE_CHAT_SOURCE, openCodexSideChat, supportsSideChat } from "./side-chat.js";
+import { SideChatRefused } from "../types.js";
 import { hookGroupId } from "../hook-notices.js";
 import { utf8Head } from "../../session/items.js";
 import { Emitter } from "../../util/emitter.js";
@@ -345,6 +347,9 @@ export class CodexProvider implements HarnessProvider {
   private readonly explanationThreads = new Set<NativeId>();
   /** Whether the daemon answers the experimental `thread/realtime/*` methods (last probe). */
   private realtime = false;
+  private readonly liveSideChats = new Set<NativeId>();
+  private sideChatAvailable = false;
+  private planModeAvailable = false;
   private troubleshootCwd?: string;
   private requests = new Map<string, LiveRequest>();
   private models: ModelInfo[] = [];
@@ -438,6 +443,11 @@ export class CodexProvider implements HarnessProvider {
     });
   }
 
+  async planningState(thread: NativeId): Promise<boolean | null> {
+    const mode = this.threads.get(thread)?.collaborationMode;
+    return mode === "plan" ? true : mode === "default" ? false : null;
+  }
+
   nativeUserQuestionTool(thread: NativeId): string | null {
     return this.threads.get(thread)?.collaborationMode === "plan" ? "request_user_input" : null;
   }
@@ -456,7 +466,7 @@ export class CodexProvider implements HarnessProvider {
   private emit(ev: ProviderEvent): boolean {
     if (this.disposed && !this.flushingInput) return true;
     if (this.offerObservation(this.shellAlias(ev))) return true;
-    if ("thread" in ev && (ev.type === "itemStarted" || ev.type === "itemUpdated" || ev.type === "itemDelta" || ev.type === "itemCompleted" || ev.type === "turnStarted")) {
+    if ("thread" in ev && (ev.type === "planProposed" || ev.type === "itemStarted" || ev.type === "itemUpdated" || ev.type === "itemDelta" || ev.type === "itemCompleted" || ev.type === "turnStarted")) {
       this.state(ev.thread).historyPending = true;
     }
     this.recoverInputOnReconnect();
@@ -673,6 +683,7 @@ export class CodexProvider implements HarnessProvider {
       if (st.subscribed || st.historyPending) subscribed.push(st.native);
       if (!this.disposed && this.ingressSource && st.subscribed && (st.ownTurn || st.foreignTurn)) st.historyPending = true;
       st.subscribed = false;
+      st.collaborationMode = null;
       st.compact?.finish(new CompactionUnconfirmed("Lost the Codex connection before compaction was confirmed"));
     }
     this.resubscribe = new Set([...this.resubscribe, ...subscribed]);
@@ -799,6 +810,13 @@ export class CodexProvider implements HarnessProvider {
       verify();
       let resolve!: (ok: boolean) => void;
       const journaled = new Promise<boolean>((done) => { resolve = done; });
+      if (raw.type === "plan") {
+        if (turn.status !== "completed" || typeof raw.text !== "string" || !raw.text.trim()) continue;
+        const accepted = this.emit({ type: "planProposed", thread: st.native, turnId,
+          nativeId: raw.id, markdown: raw.text, persisted: (error?: unknown) => resolve(error === undefined) });
+        if (!accepted || (this.ctx.persistence && !await journaled)) return false;
+        continue;
+      }
       const event = {
         type: ended ? "itemCompleted" : "itemUpdated",
         thread: st.native, item: mapItem(raw, turnId, ended ? "completed" : "inProgress", this.skillPaths, this.ctx.storeToolImage),
@@ -925,7 +943,7 @@ export class CodexProvider implements HarnessProvider {
     } & ReportedSettings;
     this.connectionStore(conn);
     if (r.thread?.id !== native) throw new Error("Codex resumed a different native thread id");
-    st.collaborationMode = r.collaborationMode?.mode ?? st.collaborationMode;
+    st.collaborationMode = r.collaborationMode?.mode ?? null;
     st.subscribed = true;
     const reported = reportedMode(r);
     if (reported !== undefined) st.mode = reported;
@@ -968,6 +986,11 @@ export class CodexProvider implements HarnessProvider {
     }
     // Feature detection, not a version check: the experimental realtime family answers or not.
     this.realtime = await conn.request("thread/realtime/listVoices", {}, 4_000).then(() => true, () => false);
+    this.planModeAvailable = await conn.request("collaborationMode/list", {}, 4_000).then((result) => {
+      const modes = (result as { data?: Array<{ mode?: string }> } | null)?.data;
+      return Array.isArray(modes) && modes.some((mask) => mask?.mode === "plan");
+    }, () => false);
+    this.sideChatAvailable = status === "ready" && await supportsSideChat(conn, serverVersion(init.userAgent));
     const { models, complete } = await this.listModels(conn);
     if (complete || models.length > 0) this.models = complete ? models : this.models.length > 0 ? this.models : models;
     if (home) await reapProjectIconOutput(home, this.ctx.stateDir);
@@ -1017,6 +1040,8 @@ export class CodexProvider implements HarnessProvider {
     // `thread/shellCommand` (P344, codex-cli 0.170.0 and 0.172.0).
     if (this.offersShellCommand()) caps.push("userShellCommand");
     if (models.some((m) => m.capabilities?.some((c) => c.capability === "imageInput" && c.support !== "unsupported"))) caps.push("imageInput");
+    if (this.sideChatAvailable) caps.push("sideChat");
+    if (this.planModeAvailable) caps.push("planMode");
     if (imageBackend) caps.push("imageGeneration");
     if (this.meshAttached) caps.push("meshTools");
     // Transcription serves every composer on every target, not only Codex threads (P392).
@@ -1156,7 +1181,7 @@ export class CodexProvider implements HarnessProvider {
   }
 
   lookupThread(native: NativeId): Promise<NativeThreadInfo | null> {
-    if (this.explanationThreads.has(native)) return Promise.resolve(null);
+    if (this.liveSideChats.has(native) || this.explanationThreads.has(native)) return Promise.resolve(null);
     const pending = this.threadLookups.get(native);
     if (pending) return pending;
     const read = this.readThreadMeta(native).then((t) => {
@@ -1289,7 +1314,7 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private isExplanationThread(thread: Thread): boolean {
-    return thread.threadSource === PROJECT_ICON_SOURCE || thread.threadSource === EXPLANATION_SOURCE || thread.threadSource === VOICE_SOURCE || this.explanationThreads.has(thread.id) ||
+    return thread.threadSource === SIDE_CHAT_SOURCE || this.liveSideChats.has(thread.id) || thread.threadSource === PROJECT_ICON_SOURCE || thread.threadSource === EXPLANATION_SOURCE || thread.threadSource === VOICE_SOURCE || this.explanationThreads.has(thread.id) ||
       (thread.ephemeral === true && (thread.cwd === this.ctx.stateDir || thread.cwd === this.troubleshootCwd));
   }
 
@@ -1305,6 +1330,28 @@ export class CodexProvider implements HarnessProvider {
       return await explainCommand(conn, options.cwd, model, command, id => this.rememberExplanationThread(id), signal, options);
     } finally {
       this.troubleshootCwd = undefined;
+    }
+  }
+
+  async openSideChat(native: NativeId, options: { atTurn: TurnId; cwd: string; model: string | null }) {
+    const conn = await this.ensure();
+    if (!await supportsSideChat(conn, serverVersion(this.init?.userAgent)))
+      throw new SideChatRefused("This Codex instance could not verify the private side-chat controls.");
+    let privateId: string | undefined;
+    try {
+      const session = await openCodexSideChat(conn, native, options, id => {
+        privateId = id;
+        this.liveSideChats.add(id);
+        this.rememberExplanationThread(id);
+      });
+      return { ask: session.ask, close: async () => {
+        try { await session.close(); } finally {
+          if (privateId) { this.rememberExplanationThread(privateId); this.liveSideChats.delete(privateId); }
+        }
+      } };
+    } catch (error) {
+      if (privateId) this.liveSideChats.delete(privateId);
+      throw error;
     }
   }
 
@@ -1371,7 +1418,7 @@ export class CodexProvider implements HarnessProvider {
       }
     }
     if (this.isActive(st.status)) throw new ThreadInUseError("the Codex thread is busy");
-    return this.beginTurn(st, input, { model: overrides.model ?? null, effort: overrides.effort ?? null, mode: findMode(overrides.mode), fast: overrides.fast ?? null, ultrafast: overrides.ultrafast, cwd: overrides.cwd ?? null });
+    return this.beginTurn(st, input, { model: overrides.model ?? null, effort: overrides.effort ?? null, mode: findMode(overrides.mode), fast: overrides.fast ?? null, ultrafast: overrides.ultrafast, cwd: overrides.cwd ?? null, planMode: overrides.planMode });
   }
 
   async compact(thread: NativeId): Promise<void> {
@@ -1497,13 +1544,21 @@ export class CodexProvider implements HarnessProvider {
     }
   }
 
-  private async beginTurn(st: ThreadState, input: ProviderInput, o: { model: string | null; effort: string | null; mode: CodexMode | null; fast?: boolean | null; ultrafast?: boolean | null; cwd?: string | null }): Promise<TurnId> {
+  private async beginTurn(st: ThreadState, input: ProviderInput, o: { planMode?: boolean; model: string | null; effort: string | null; mode: CodexMode | null; fast?: boolean | null; ultrafast?: boolean | null; cwd?: string | null }): Promise<TurnId> {
     await st.flushing;
     const conn = await this.ensure();
     this.primeSkills(o.cwd ?? st.cwd);
     const clientId = this.clientInputId(conn, st.native);
     let peer = this.peerOutput(input);
     const effort = o.effort ?? st.pendingEffort;
+    const model = o.model ?? st.model;
+    if (o.planMode !== undefined && (!this.planModeAvailable || !model)) {
+      throw new Error("Codex requires an available Plan mode and a known thread model to switch collaboration modes");
+    }
+    const collaborationMode = o.planMode === undefined ? undefined : {
+      mode: o.planMode ? "plan" : "default",
+      settings: { model, reasoning_effort: effort ?? st.effort, developer_instructions: null },
+    };
     const tier = this.serviceTierFor(o.model ?? st.model, o.fast ?? null, o.ultrafast === true);
     input.beforeSend?.();
     st.sentClientIds.add(clientId);
@@ -1515,6 +1570,7 @@ export class CodexProvider implements HarnessProvider {
     try {
       const params = {
         threadId: st.native,
+        ...(collaborationMode ? { collaborationMode } : {}),
         ...(o.model ? { model: o.model } : {}),
         ...(effort ? { effort } : {}),
         ...(tier ? { serviceTierForTurn: tier } : {}),
@@ -1851,6 +1907,11 @@ export class CodexProvider implements HarnessProvider {
   // ── Requests ─────────────────────────────────────────────────────────────────────────────
 
   private onServerRequest(conn: CodexConnection, r: ServerRequest): void {
+    const target = (r.params as { threadId?: string } | null)?.threadId;
+    if (target && this.liveSideChats.has(target)) {
+      conn.replyError(r.id, -32601, "Interactive tools are disabled in side chat.");
+      return;
+    }
     const mapped = mapServerRequest(r.method, r.params);
     if (mapped && this.explanationThreads.has(mapped.threadId)) {
       conn.replyError(r.id, -32601, "Command explanations use no tools.");
@@ -2023,6 +2084,8 @@ export class CodexProvider implements HarnessProvider {
       "skills",
       "inlineSkills",
     ];
+    if (this.sideChatAvailable) base.push("sideChat");
+    if (this.planModeAvailable) base.push("planMode");
     if (efforts.length > 0) base.push("effortSwitch", "reasoning");
     if (image === "supported") base.push("imageInput");
     if (this.offersShellCommand()) base.push("userShellCommand");
@@ -2473,7 +2536,7 @@ export class CodexProvider implements HarnessProvider {
       this.rememberExplanationThread(thread.id);
       return;
     }
-    if (typeof p.threadId === "string" && this.explanationThreads.has(p.threadId)) return;
+    if (typeof p.threadId === "string" && (this.liveSideChats.has(p.threadId) || this.explanationThreads.has(p.threadId))) return;
     switch (method) {
       case "skills/changed":
         this.skillDiscovery.clear();
@@ -2491,9 +2554,12 @@ export class CodexProvider implements HarnessProvider {
       }
       case "thread/settings/updated": {
         if (typeof p.threadId !== "string") return;
-        const settings = p.threadSettings as { collaborationMode?: { mode?: unknown } } | undefined;
+        const settings = p.threadSettings as { model?: string; effort?: string | null; collaborationMode?: { mode?: unknown } } | undefined;
         const mode = settings?.collaborationMode?.mode;
-        if (typeof mode === "string") this.state(p.threadId).collaborationMode = mode;
+        const st = this.state(p.threadId);
+        if (typeof mode === "string") st.collaborationMode = mode;
+        if (typeof settings?.model === "string") st.model = settings.model;
+        if (settings?.effort !== undefined) st.effort = settings.effort;
         return;
       }
       case "thread/status/changed": {
@@ -2665,6 +2731,12 @@ export class CodexProvider implements HarnessProvider {
         const item = p.item as ThreadItem | undefined;
         if (!item?.id || isHirdPeerOutput(item)) return;
         const turnId = this.turnOf(st, p);
+        if (item.type === "plan") {
+          if (method === "item/completed" && typeof item.text === "string" && item.text.trim()) {
+            this.emit({ type: "planProposed", thread: native, turnId, nativeId: item.id, markdown: item.text });
+          }
+          return;
+        }
         if (admitsPrompt(item)) this.admitPrompt(st, turnId);
         if (item.type === "userMessage" && this.isOwnInput(st, item, turnId, method === "item/completed")) return;
         if (item.type === "commandExecution") {

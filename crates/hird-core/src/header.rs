@@ -198,6 +198,8 @@ pub struct HeaderView {
     pub breadcrumb: Vec<String>,
     /// Relatives.
     pub links: LinkLine,
+    /// Explicit ordinary conversation links, independent of fork lineage and agent authority.
+    pub related: Vec<LinkPart>,
     /// Banners.
     pub banners: Vec<Banner>,
     /// The quiet "Agent budget reached" note beside the tag, with **Continue** for this root
@@ -360,7 +362,11 @@ pub fn header(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<H
     }
     let budget = (!d.read_only && budget_mark(state, key) == Some(BudgetMark::Reached)).then(|| key.address());
     let mark_tip = (d.mark == Mark::Background).then(|| crate::attention::background_tip(state, key)).flatten();
-    Some(HeaderView { display: d, title: s.title.clone(), tag, breadcrumb, links, banners, budget, mark_tip })
+    let related = s.related.iter().flatten().filter_map(|id| {
+        let related = ThreadKey::new(key.target.clone(), id.clone());
+        state.summary(&related).map(|summary| LinkPart { title: summary.title.clone(), key: Some(related) })
+    }).collect();
+    Some(HeaderView { display: d, title: s.title.clone(), tag, breadcrumb, links, related, banners, budget, mark_tip })
 }
 
 /// The banner about a target's `hirdd`: older (updated when idle, or **Update now**), being
@@ -651,6 +657,7 @@ mod tests {
             tag: tag.map(|(t, tone)| (t.to_owned(), tone)),
             breadcrumb: vec!["local".into(), "api".into(), "main".into()],
             links: LinkLine::None,
+            related: Vec::new(),
             banners: Vec::new(),
             budget: None,
             mark_tip: None,
@@ -664,6 +671,27 @@ mod tests {
         assert_eq!(l.state, Some(("Running".to_owned(), Tone::Running)));
         assert_eq!(l.rest, " · local · api · main");
         assert_eq!(view(None).state_line().text(), "local · api · main");
+    }
+
+    #[test]
+    fn a_related_thread_is_linked_without_making_it_an_agent() {
+        let target = TargetId::new("t1");
+        let mut state = crate::state::AppState::default();
+        for (id, title, link) in [("source", "Source", "promoted"), ("promoted", "Promoted", "source")] {
+            let summary = serde_json::from_value(json!({
+                "id": id, "instance": "test", "title": title, "cwd": "/r",
+                "state": "idle", "control": "free", "originKind": "hird",
+                "createdAt": "2026-12-07T00:00:00Z", "updatedAt": "2026-12-07T00:00:00Z",
+                "related": [link]
+            })).unwrap();
+            state.upsert_summary(&target, summary);
+        }
+        let attention = crate::attention::AttentionMap::compute(&state);
+        let key = crate::key::ThreadKey::new(target.clone(), "source");
+        let header = super::header(&state, &attention, &key).unwrap();
+        assert!(matches!(header.links, LinkLine::None));
+        assert_eq!(header.related[0].title, "Promoted");
+        assert_eq!(header.related[0].key, Some(crate::key::ThreadKey::new(target, "promoted")));
     }
 
     fn banner(state: serde_json::Value) -> Option<Banner> {

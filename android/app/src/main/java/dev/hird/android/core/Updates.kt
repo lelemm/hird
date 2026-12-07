@@ -40,6 +40,30 @@ data class Release(val tag: String, val name: String, val assets: List<ReleaseAs
             ?: Updates.TAG.matchEntire(tag)?.let { BuildLabel(it.groupValues[1], it.groupValues[2]) }
 }
 
+/** Result of the GitHub check, independent of whether the coordinator can offer an install. */
+sealed interface LatestCheck {
+    data object Idle : LatestCheck
+    data object Checking : LatestCheck
+    data class Found(val build: BuildLabel) : LatestCheck
+    data class Failed(val reason: String) : LatestCheck
+
+    fun feedback(own: BuildLabel?, phoneOffer: Boolean, unknownHub: Boolean): String? = when (this) {
+        Idle -> null
+        Checking -> "Checking GitHub for updates…"
+        is Failed -> "Could not check for updates: $reason"
+        is Found -> when {
+            phoneOffer -> null // The phone card already explains the recommended build.
+            own?.number == null -> "Latest published build: $build."
+            !Updates.isNewer(build, own) -> "No newer Android release was found."
+            unknownHub -> "HIRD $build is available. Reconnect saved hubs to confirm their builds before updating here."
+            else -> "HIRD $build is available. Bring saved hubs to this phone’s build to continue with the coordinated update."
+        }
+    }
+
+    fun showReleases(own: BuildLabel?, phoneOffer: Boolean): Boolean =
+        this is Failed || this is Found && !phoneOffer && (own?.number == null || Updates.isNewer(build, own))
+}
+
 object Updates {
     const val REPO = "lelemm/hird"
     const val API = "https://api.github.com/repos/$REPO"

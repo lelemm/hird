@@ -212,6 +212,12 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
                 let focus = focus.is_some_and(|(_, id)| id == wake.id);
                 sticky_wake(ui, &p, key, wake, now, app.zone, hird_core::wake::can_stop(&app.client.state, key), focus, actions);
             }
+            if let Some(r)=crate::planning::composer(app,key)["feedbackRevision"].as_u64() {
+                ui.horizontal(|ui|{
+                    ui.label(format!("Changes to plan v{r}"));
+                    if ui.button("Cancel").clicked(){crate::planning::command(app,key,"planning.cancelChanges",&serde_json::Value::Null);}
+                });
+            }
             crate::composer::running_commands(ui, app, key, actions);
             for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
                 crate::shell::error_notice(ui, app, error, actions);
@@ -271,6 +277,13 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
         let room = room.with_max_y(room.bottom().min(composer_top).max(room.top()));
         if !room.is_positive() {
             return;
+        }
+        if let Some(n)=crate::planning::composer(app,key)["latest"].as_u64() {
+            let pos=room.left_bottom()+egui::vec2(12.,-8.);
+            egui::Area::new(egui::Id::unique(("plan-review-pill",key))).pivot(egui::Align2::LEFT_BOTTOM)
+                .order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(),|ui|{
+                    if ui.button(format!("Plan · v{n}")).clicked(){crate::planning::command(app,key,"planning.open",&serde_json::Value::Null);}
+                });
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(room));
@@ -466,6 +479,15 @@ fn header_links(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, actions: &mut Ve
                 ui.label(widgets::secondary(format!("· {detail}"), p));
             });
         }
+    }
+    if !h.related.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(widgets::secondary("Related", p));
+            for part in &h.related {
+                link_part(ui, p, &part.title, part.key.as_ref(), actions);
+            }
+        });
     }
 }
 
@@ -863,13 +885,74 @@ pub(crate) struct Geom {
 pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) {
     let p = app.p;
     let state = &app.client.state;
-    let Some(t) = app.client.state.transcripts.get(key) else { return };
-    let preview = state.selected_thread().is_some_and(|owner| app.ui.dock_preview.target(owner) == Some(key));
-    if !t.is_loaded() && t.items().is_empty() {
-        ui.add_space(20.0);
-        ui.vertical_centered(|ui| ui.label(widgets::secondary("Loading…", &p)));
-        return;
+    use hird_core::transcript::HistoryStatus;
+    let t = state.transcripts.get(key);
+    let has_messages = t.is_some_and(|t| !t.items().is_empty() || !t.pending().is_empty());
+    let status = app.client.history_status(key);
+    let spinner_id = ui.scope_id().with("opening-transcript");
+    let retry = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+        let response = crate::ux::quiet_link(ui, &p, "Try again", hird_core::design::text::UI.size);
+        if response.clicked() { actions.push(Action::RetryHistory(key.clone())); }
+    };
+    if status != HistoryStatus::Opening {
+        ui.data_mut(|d| d.remove::<(ThreadKey, f64)>(spinner_id));
     }
+    if !has_messages {
+        let content = match status {
+            HistoryStatus::Opening | HistoryStatus::Syncing => Some(("Loading conversation…", Some("Fetching the latest messages."), false)),
+            HistoryStatus::Offline(reason) | HistoryStatus::Failed(reason) =>
+                Some(("Could not load conversation", Some(reason), true)),
+            HistoryStatus::Ready if crate::artifacts::cards(state, key, &app.ui.dismissed_artifacts).is_empty() =>
+                Some(("No messages yet", None, false)),
+            HistoryStatus::Ready => None,
+        };
+        if let Some((title, detail, can_retry)) = content {
+            let show_spinner = if status == HistoryStatus::Opening {
+                let time = ui.input(|i| i.time);
+                let began = ui.data_mut(|d| {
+                    if let Some((previous, start)) = d.get_temp::<(ThreadKey, f64)>(spinner_id) && previous == *key {
+                        return start;
+                    }
+                    d.insert_temp(spinner_id, (key.clone(), time));
+                    time
+                });
+                let remaining = (0.2 - (time - began)).max(0.0);
+                if remaining > 0.0 {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+                }
+                remaining == 0.0
+            } else { false };
+            ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
+            ui.vertical_centered(|ui| {
+                if show_spinner {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center), |ui| {
+                        ui.add(egui::Spinner::new().size(14.0));
+                        ui.label(widgets::secondary(title, &p));
+                    });
+                } else {
+                    ui.label(widgets::secondary(title, &p));
+                }
+                if let Some(detail) = detail {
+                    ui.label(widgets::secondary(detail, &p));
+                }
+                if can_retry { retry(ui, actions); }
+            });
+            return;
+        }
+    } else {
+        match status {
+            HistoryStatus::Syncing => { ui.label(widgets::secondary("Syncing…", &p)); }
+            HistoryStatus::Offline(reason) | HistoryStatus::Failed(reason) => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(widgets::secondary(format!("Showing saved messages. {reason}"), &p));
+                    retry(ui, actions);
+                });
+            }
+            _ => {}
+        }
+    }
+    let Some(t) = t else { return };
+    let preview = state.selected_thread().is_some_and(|owner| app.ui.dock_preview.target(owner) == Some(key));
     let bl = blocks(state, map, key, &app.ui.expansion);
     // Finished turns fold into "Worked for …" and their final message (D156).
     let focus = state.focus_item.as_ref().filter(|(k, _)| k == key).map(|(_, id)| id);
@@ -3293,6 +3376,36 @@ mod tests {
             // a tag beside it: the title has the row to itself.
             assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Running")));
         }
+    }
+
+    #[test]
+    fn chat_opening_draws_loading_error_or_confirmed_empty_text() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = ThreadKey::new("local", "cold-conversation");
+        app.client.state.hub.attached = true;
+        app.client.state.hub.reconnecting = false;
+        app.client.state.transcripts.insert(key.clone(), Transcript::new());
+        let draw = |app: &mut HirdApp| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(680.0, 480.0))), ..Default::default() };
+            let map = AttentionMap::compute(&app.client.state);
+            let mut output = ctx.run_ui(input, |ui| transcript(ui, app, &map, &key, 0, &mut Vec::new()));
+            output.textures_delta.clear();
+            output.shapes.into_iter().filter_map(|s| {
+                if let egui::Shape::Text(t) = s.shape { Some(t.galley.text().to_owned()) } else { None }
+            }).collect::<Vec<_>>()
+        };
+        let opening = draw(&mut app);
+        assert!(opening.iter().any(|s| s == "Loading conversation…"));
+        assert!(!opening.iter().any(|s| s == "No messages yet"));
+        app.client.state.transcripts.get_mut(&key).unwrap().history_error = Some("Target did not answer.".into());
+        let failed = draw(&mut app);
+        assert!(failed.iter().any(|s| s == "Target did not answer."));
+        assert!(failed.iter().any(|s| s == "Try again"));
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.history_error = None;
+        t.position = Some(hird_protocol::JournalPosition { epoch: hird_protocol::Epoch(1), seq: hird_protocol::Seq(0) });
+        assert!(draw(&mut app).iter().any(|s| s == "No messages yet"));
     }
 
     #[test]

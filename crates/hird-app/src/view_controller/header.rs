@@ -84,6 +84,11 @@ pub(super) fn fields(app: &HirdApp, map: &AttentionMap) -> Value {
             vec![label("Forked from"), link(&source), label(&detail)]
         }
     };
+    let related = if h.related.is_empty() {
+        Vec::new()
+    } else {
+        std::iter::once(label("Related")).chain(h.related.iter().map(link)).collect()
+    };
     let banners = h.banners.iter().map(|banner| match banner {
         Banner::InUseElsewhere { text, take_over } => {
             let fork = json!({ "id": "fork", "label": "Fork to continue here", "enabled": true, "primary": take_over.is_none() });
@@ -132,7 +137,7 @@ pub(super) fn fields(app: &HirdApp, map: &AttentionMap) -> Value {
         "budgetContinue": header::BUDGET_CONTINUE,
         "budgetHelp": header::BUDGET_HELP,
         "showEditor": !h.display.read_only, "readOnly": h.display.read_only, "mark": sidebar_view::tone(h.display.mark),
-        "fast": h.display.fast, "ultrafast": h.display.ultrafast, "tag": tag, "tagTone": tone, "markTip": h.mark_tip, "links": links, "banners": banners, "budget": h.budget.is_some(),
+        "fast": h.display.fast, "ultrafast": h.display.ultrafast, "tag": tag, "tagTone": tone, "markTip": h.mark_tip, "links": links, "related": related, "banners": banners, "budget": h.budget.is_some(),
         // Which limit ran out, in words, beside Continue (so it stays readable when the title
         // is cut short); null without an exhausted budget.
         "budgetReason": agents_panel(state, map, key).and_then(|p| p.budget).filter(|b| b.exhausted).and_then(|b| b.reached()),

@@ -186,6 +186,8 @@ export interface StartThreadParams {
 }
 
 export interface TurnOverrides {
+  /** Native collaboration Plan; absent leaves the provider's selection alone. */
+  planMode?: boolean;
   model?: ModelId | null;
   effort?: EffortId | null;
   mode?: ModeId | null;
@@ -380,6 +382,7 @@ export type RaisedRequest =
  * - Item ids are unique within the conversation.
  */
 export type ProviderEvent =
+  | { type: "planProposed"; thread: NativeId; turnId: TurnId; nativeId: string; markdown: string; requestId?: string; persisted?: (error?: unknown) => void }
   | { type: "runningCommands"; thread: NativeId; commands: RunningCommand[]; controller?: NativeId; confirmed?: boolean }
   | { type: "turnStarted"; thread: NativeId; turnId: TurnId; origin?: TurnOrigin; at?: Timestamp }
   | {
@@ -414,6 +417,8 @@ export type ProviderEvent =
        * user's stated intent is a human prompt, so it is never answered automatically.
        */
       userRule?: string | null;
+      /** Native, unprivileged exit from a transient worker plan. */
+      delegablePlanExit?: boolean;
     }
   | {
       type: "requestResolved";
@@ -454,7 +459,18 @@ export interface TurnProbeScope {
   ownedTurn?: TurnId;
 }
 
+/** A fixed, user-facing refusal for the side tab. Do not put provider output in this error. */
+export class SideChatRefused extends Error {}
+
+export interface SideChatSession {
+  ask(text: string, signal: AbortSignal): Promise<string>;
+  close(): Promise<void> | void;
+}
+
 export interface HarnessProvider {
+  /** A private tool-free or enforced read-only conversation fixed at one completed source turn. */
+  openSideChat?(native: NativeId, options: { atTurn: TurnId; cwd: string; model: string | null }): Promise<SideChatSession>;
+
   generateProjectIcon?(model: string, backendId: string | undefined, description: string, signal: AbortSignal): Promise<Buffer>;
   /** A one-shot text explanation with no durable harness conversation. */
   troubleshoot?(model: string, command: string, options: { cwd: string; effort: string; instructions: string }, signal: AbortSignal): Promise<string | null>;
@@ -502,6 +518,10 @@ export interface HarnessProvider {
   compact?(thread: NativeId): Promise<void>;
   /** Apply a permission mode to an already running turn. */
   setModeLive?(thread: NativeId, mode: string): Promise<void>;
+  /** The native planning state, or null when the harness has not reported it. */
+  planningState?(thread: NativeId): Promise<boolean | null>;
+  /** Permission mode selector id for harnesses whose plan mode is a permission mode. */
+  planningPermissionMode?(): string | null;
   interrupt(thread: NativeId, turn: TurnId): Promise<void>;
   /** Refresh the live shell inventory, including previously observed idle owners. */
   recoverCommands?(owners: { thread: NativeId; controller?: NativeId }[]): Promise<void>;

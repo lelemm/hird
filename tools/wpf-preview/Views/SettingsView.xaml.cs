@@ -41,8 +41,8 @@ public partial class SettingsView : UserControl
                 DismissSettingsMenu();
                 ClearSensitiveInputs();
             }
-            else if (current?.Mode == "firstRun")
-                FocusFirstRun();
+            else if (current?.Mode is "firstRun" or "hubRecovery")
+                FocusEntrySurface();
         };
     }
 
@@ -59,6 +59,7 @@ public partial class SettingsView : UserControl
         {
             "firstRun" => "firstRun",
             "updateNeeded" => "updateNeeded",
+            "hubRecovery" => "hubRecovery",
             _ => "settings"
         };
         var page = Str(view, "page");
@@ -102,7 +103,7 @@ public partial class SettingsView : UserControl
         }
 
         if (mode == "settings") SetSettingsWidth(next, ActualWidth - NavigationColumn.Width.Value);
-        next.Apply(view, mode == "settings" ? Str(view, "title") : mode == "firstRun" ? "HIRD" : "Update HIRD");
+        next.Apply(view, mode == "firstRun" ? "HIRD" : Str(view, "title"));
         if (current == next)
             return;
         if (view.Value("preferences").ValueKind != JsonValueKind.Object) preferenceRows.Clear();
@@ -115,15 +116,15 @@ public partial class SettingsView : UserControl
         current = next;
         SurfaceHost.Content = next.Root;
         RestoreScroll(next);
-        if (mode == "firstRun" && IsVisible)
-            FocusFirstRun();
+        if (IsVisible && (mode is "firstRun" or "hubRecovery"))
+            FocusEntrySurface();
     }
 
-    private void FocusFirstRun()
+    private void FocusEntrySurface()
     {
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
-            if (IsVisible && current?.Mode == "firstRun" && !IsKeyboardFocusWithin)
+            if (IsVisible && (current?.Mode is "firstRun" or "hubRecovery") && !IsKeyboardFocusWithin)
                 Focus();
         }));
     }

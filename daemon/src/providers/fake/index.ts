@@ -169,6 +169,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export interface FakeOptions {
+  sideChat?: boolean;
   nativeFork: boolean;
   seed: boolean;
   paceMs: number;
@@ -182,6 +183,7 @@ export interface FakeOptions {
   forceStop: boolean;
   /** Offer `threadMoveWorkingDirectory` (FAKE_MOVE_CWD=0: a harness that cannot change a conversation's folder). */
   moveCwd?: boolean;
+  planMode?: boolean;
   /** The modes on offer (FAKE_MODES, JSON). */
   modes?: ModeInfo[];
   /**
@@ -354,6 +356,8 @@ export class FakeProvider implements HarnessProvider {
       "subagents",
       "subagentThreads",
     ];
+    if (this.options.planMode) caps.push("planMode");
+    if (this.options.sideChat) caps.push("sideChat", "threadForkAtTurn");
     if (this.options.nativeFork) caps.push("threadFork");
     if (this.options.steer) caps.push("steer");
     if (this.options.userShell !== false) caps.push("userShellCommand");
@@ -489,6 +493,11 @@ export class FakeProvider implements HarnessProvider {
     return { thread: native, turn };
   }
 
+  private readonly planModes = new Map<NativeId, boolean>();
+  async planningState(thread: NativeId): Promise<boolean | null> {
+    return this.options.planMode ? this.planModes.get(thread) ?? false : null;
+  }
+
   async startTurn(thread: NativeId, input: ProviderInput, overrides: TurnOverrides): Promise<TurnId> {
     const t = this.thread(thread);
     if (this.live.has(thread)) throw new Error("fake: a turn is already running");
@@ -505,6 +514,7 @@ export class FakeProvider implements HarnessProvider {
       t.info.cwd = overrides.cwd;
     }
     if (!this.attachments.has(thread)) await this.attachMeshTo(thread, t.info.cwd, "resume");
+    if (this.options.planMode && overrides.planMode !== undefined) this.planModes.set(thread, overrides.planMode);
     input.beforeSend?.();
     return this.beginTurn(thread, input, input.origin, overrides.fast ?? null, overrides.cwd ?? null);
   }
@@ -604,6 +614,18 @@ export class FakeProvider implements HarnessProvider {
             this.record(native, item);
             this.emit({ type: "itemStarted", thread: native, item });
             this.emit({ type: "itemCompleted", thread: native, item });
+            break;
+          }
+          case "proposePlan": {
+            if (this.planModes.get(native) !== true) break;
+            const event = { type: "planProposed", thread: native, turnId, nativeId: id("plan"), markdown: step.markdown } as const;
+            if (!this.emit(event)) await this.emitWithCredit(event, signal);
+            break;
+          }
+          case "planExit": {
+            const request = this.commandApproval(native, "ExitPlanMode");
+            await this.ask(native, turnId, request, mods, signal, true);
+            mods = { crashOnAnswer: false, elsewhereMs: null, expireMs: null };
             break;
           }
           case "approve": {
@@ -864,6 +886,7 @@ export class FakeProvider implements HarnessProvider {
     request: RaisedRequest,
     mods: { crashOnAnswer: boolean; elsewhereMs: number | null; expireMs: number | null },
     signal: AbortSignal,
+    planExit = false,
   ): Promise<RequestResponse | null> {
     const requestId = this.next("req-");
     const itemId = `${turnId}-${requestId}`;
@@ -886,7 +909,7 @@ export class FakeProvider implements HarnessProvider {
           resolve(answer);
         },
       });
-      const event = { type: "requestRaised", thread: native, turnId, requestId, request, blocking: true, mode: this.thread(native).settings.mode ?? this.defaultMode } as const;
+      const event = { type: "requestRaised", thread: native, turnId, requestId, request, blocking: true, mode: this.thread(native).settings.mode ?? this.defaultMode, ...(planExit ? { delegablePlanExit: true } : {}) } as const;
       const startTimers = () => {
         if (mods.elsewhereMs !== null) this.later(mods.elsewhereMs, () => this.resolveElsewhere(native, requestId));
         if (mods.expireMs !== null) this.later(mods.expireMs, () => this.expireRequest(native, requestId));
@@ -915,6 +938,10 @@ export class FakeProvider implements HarnessProvider {
     await live.done;
   }
 
+  hasPendingRequest(thread: NativeId, requestId: string): boolean {
+    return this.live.get(thread)?.turnId === this.requests.get(requestId)?.turnId && this.requests.has(requestId);
+  }
+
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {
     const pending = this.requests.get(requestId);
     if (!pending) throw new Error(`fake: request ${requestId} is not pending`);
@@ -937,6 +964,19 @@ export class FakeProvider implements HarnessProvider {
       item.status = "completed";
       this.save();
     }
+  }
+
+  async openSideChat(native: NativeId, opts: { atTurn: TurnId }) {
+    this.thread(native);
+    if (!this.options.sideChat) throw new Error("BTW disabled on this fixture");
+    return {
+      ask: async (text: string, signal: AbortSignal) => {
+        if (text === "wait-side") await sleep(30_000, signal);
+        signal.throwIfAborted();
+        return `Side at ${opts.atTurn}: ${text}`;
+      },
+      close() {},
+    };
   }
 
   async effective(thread: NativeId): Promise<ThreadEffective> {
@@ -1424,6 +1464,8 @@ export const fakeProviderFactory: ProviderFactory = {
       userShell: env.FAKE_USER_SHELL !== "0",
       forceStop: env.FAKE_FORCE_STOP !== "0",
       moveCwd: env.FAKE_MOVE_CWD !== "0",
+      planMode: env.FAKE_PLAN_MODE === "1",
+      sideChat: env.FAKE_BTW === "1",
       modes: modesFrom(env.FAKE_MODES),
       ...(env.FAKE_TRANSCRIBE === "ready" || env.FAKE_TRANSCRIBE === "refused" ? { transcribe: env.FAKE_TRANSCRIBE } : {}),
     });

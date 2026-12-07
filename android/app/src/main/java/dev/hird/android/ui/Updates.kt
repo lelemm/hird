@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -38,6 +39,9 @@ import dev.hird.android.core.NativeController
 import dev.hird.android.core.UpdateCards
 import dev.hird.android.core.UpdateCards.Card
 import dev.hird.android.core.HirdRuntime
+import dev.hird.android.core.BuildLabel
+import dev.hird.android.core.LatestCheck
+import dev.hird.android.core.Updates
 import dev.hird.android.core.get
 import dev.hird.android.core.text
 
@@ -54,7 +58,7 @@ fun rememberUpdateCards(): List<Card> {
     val observed = UpdateCards.observations(hubs)
     // A frame from a hub means the controller library is loaded (on the frame thread): asking
     // the coordinator is then a pure, quick call (invariant 7), made only when its input changes.
-    val loaded = hubs.any { it.shell != null } && NativeController.packaged()
+    val loaded = latest != null || (hubs.any { it.shell != null } && NativeController.packaged())
     val offers = remember(own, observed, latest, loaded) {
         if (own == null || !loaded || !NativeController.available) null
         else runCatching { FrameJson.parseToJsonElement(NativeController.updateOffers(own, observed, latest)) }.getOrNull()
@@ -106,6 +110,11 @@ fun UpdatesRow(required: Boolean = false, inset: Dp = LocalMetrics.current.dp("s
     val c = LocalHird.current
     val type = LocalType.current
     val cards = rememberUpdateCards()
+    val hasPhoneOffer = cards.any { it is Card.Phone } || AppUpdates.state is State.Found
+    val hubs = HirdRuntime.ordered.filter { it.hub != null }
+    val unknownHub = hubs.any { BuildLabel.parse(it.store.view("shell")["hub"]["build"].text)?.number == null }
+    val latestCheck = AppUpdates.latestCheck
+    val uri = LocalUriHandler.current
     val metrics = LocalMetrics.current
     Column(Modifier.fillMaxWidth().padding(horizontal = inset)) {
         Row(Modifier.fillMaxWidth().clickable {
@@ -118,15 +127,22 @@ fun UpdatesRow(required: Boolean = false, inset: Dp = LocalMetrics.current.dp("s
             .padding(vertical = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 T("Check for updates", type.ui)
-                val hubs = HirdRuntime.ordered.filter { it.hub != null }
                 val builds = hubs.mapNotNull { rt -> rt.store.view("shell")["hub"]["build"].text?.let { if (hubs.size > 1) "${rt.name} $it" else "hub $it" } }
                 T((listOf("This app ${AppUpdates.ownBuild ?: "?"}") + builds).joinToString(" · ")
                     + (AppUpdates.latestBuild?.let { " · latest $it" } ?: ""), type.small, c.muted)
             }
         }
+        latestCheck.feedback(AppUpdates.ownBuild, hasPhoneOffer, unknownHub)?.let {
+            T(it, type.small, if (latestCheck is LatestCheck.Failed) c.failure else c.muted)
+        }
+        if (latestCheck.showReleases(AppUpdates.ownBuild, hasPhoneOffer)) {
+            TextAction("Open HIRD releases") {
+                runCatching { uri.openUri("https://github.com/${Updates.REPO}/releases/latest") }
+            }
+        }
         if (cards.isNotEmpty() || AppUpdates.state !is State.Idle) {
             UpdateCardList(cards, phoneCardAlways = AppUpdates.state !is State.Idle)
-        } else if (!required) T("Everything is on the same build.", type.small, c.muted)
+        }
         Box(Modifier.height(12.dp))
     }
 }

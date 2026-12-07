@@ -101,6 +101,7 @@ class SidePaneState(private val send: (String, Any?) -> Unit) {
      */
     var chatChosen by mutableStateOf(false)
     var chatChosenFor by mutableStateOf<Long?>(null)
+    var chatChosenForPlan by mutableStateOf<Int?>(null)
     /** Assembled documents by id: `{file?, old?, new?, rows?, sideBySide}`. */
     val documents = mutableStateMapOf<Long, JsonObject>()
     /** Side-pane terminals by tab id (the panel under the composer is not shown on a phone). */
@@ -380,6 +381,8 @@ fun SideContent(browser: JsonElement?, threadId: String, side: SidePaneState, se
             "files" -> FilesTree(browser["files"].obj(), threadId, active, send)
             "file", "diff" -> FilePane(browser["files"].obj(), tab!!, threadId, active, side, send)
             "terminal" -> TerminalPane(threadId, tab!!, side.terminals[active ?: -1], side, send)
+            "btw" -> BtwPane(browser["btw"], send)
+            "plan" -> PlanningPane(browser["plan"], send)
             "browser" -> if (tab != null && active != null) BrowserPane(browser, tab, threadId, active, send)
             else -> {}
         }
@@ -476,10 +479,15 @@ private fun FilesTree(view: JsonObject?, threadId: String, tab: Long?, send: (St
 /** Whether the chat is shown (no side tab active, or the chat chosen). */
 fun showsChat(browser: JsonElement?, side: SidePaneState? = null): Boolean =
     browser["active"].isNullishPrimitive() || browser["chat"].flag() || browser["tabs"].objects.isEmpty() ||
-        (side != null && side.chatChosen && side.chatChosenFor == browser["active"].scalarLong())
+        (side != null && side.chatChosen && side.chatChosenFor == browser["active"].scalarLong() &&
+            side.chatChosenForPlan == browser["plan"]["revision"].int)
 
 /** Chat chosen while [browser]'s active tab is open: shown until another tab becomes active. */
-fun SidePaneState.chooseChat(browser: JsonElement?) { chatChosen = true; chatChosenFor = browser["active"].scalarLong() }
+fun SidePaneState.chooseChat(browser: JsonElement?) {
+    chatChosen = true
+    chatChosenFor = browser["active"].scalarLong()
+    chatChosenForPlan = browser["plan"]["revision"].int
+}
 
 /** A multi-line paste into a terminal waits for a decision (`terminal.pasteDecision`, E07). */
 @Composable

@@ -364,6 +364,7 @@ pub fn card_state(
                 Some(r) if r.by == AnsweredBy::Client => {
                     format!("on {}", r.client_host.clone().unwrap_or_else(|| "another HIRD window".to_owned()))
                 }
+                Some(r) if r.by == AnsweredBy::Parent => "by the parent agent".into(),
                 _ => format!("in another program on {target_name}"),
             };
             let mut text = format!("{} {where_}", verb(&request.body, answer));

@@ -272,7 +272,7 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
       return { ...base, status: final, kind: "reasoning", reasoning: (useSummary ? summary : content).join("\n\n"), ...(useSummary ? { summary: true } : {}) };
     }
     case "plan":
-      return { ...base, status: final, kind: "plan", explanation: str(it.text), steps: [] };
+      return { ...base, status: final, kind: "agentMessage", text: str(it.text) ?? "" };
     case "commandExecution": {
       const output = str(it.aggregatedOutput);
       const item: Item = {
