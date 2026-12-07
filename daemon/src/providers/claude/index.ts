@@ -754,7 +754,7 @@ export class ClaudeProvider implements HarnessProvider {
       "modelList",
       "plan",
       // Native Plan: the `plan` permission mode, left through `ExitPlanMode`.
-      ...(CLAUDE_MODES.some((m) => m.id === PLAN_MODE) ? ["planMode" as const] : []),
+      ...(CLAUDE_MODES.some((m) => m.id === PLAN_MODE) ? ["planMode" as const, "planModeOnStart" as const] : []),
       "subagents",
       "subagentThreads",
       "workflowCards",

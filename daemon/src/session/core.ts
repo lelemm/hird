@@ -3405,6 +3405,15 @@ export class Core {
         throw new NotActed(e as RpcError);
       }
       const { instance, provider } = usable;
+      if (p.planMode != null && typeof p.planMode !== "boolean") {
+        throw notActed("invalid_params", "planMode must be a boolean");
+      }
+      if (p.planMode === true && !instance.descriptor.capabilities?.includes("planModeOnStart")) {
+        throw notActed("capability_missing", "This harness cannot start in native Plan Mode.");
+      }
+      const planPermission = p.planMode === true ? provider.planningPermissionMode?.() : null;
+      const resumeMode = planPermission && p.mode && p.mode !== planPermission
+        && instance.descriptor.modes?.some((mode) => mode.id === p.mode) ? p.mode : null;
       // A thread started from HIRD starts in the root of its project's folder (D65).
       let cwd = p.cwd;
       if (p.project !== undefined && p.project !== null) {
@@ -3437,7 +3446,11 @@ export class Core {
       try {
         const { beforeFirstPrompt, storeKey } = await this.firstPromptLaunch(instance, provider);
         launchStoreKey = storeKey;
-        started = await provider.startThread({ cwd, model, effort: p.effort ?? null, mode: p.mode ?? null, fast, ultrafast, beforeFirstPrompt }, input);
+        started = await provider.startThread({
+          cwd, model, effort: p.effort ?? null, mode: planPermission ?? p.mode ?? null,
+          ...(p.planMode === true && !planPermission ? { planMode: true } : {}),
+          fast, ultrafast, beforeFirstPrompt,
+        }, input);
       } catch (e) {
         this.finishPendingStart(key);
         if (e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
@@ -3453,6 +3466,11 @@ export class Core {
           title: (firstText?.text ?? "").split("\n")[0]!.slice(0, 80) || "New thread",
           preview: (firstText?.text ?? "").slice(0, 120),
           model: advertisedModel,
+          ...(p.planMode === true
+            ? planPermission
+              ? { selectedMode: planPermission, ...(resumeMode ? { planningResumeMode: resumeMode } : {}) }
+              : { planningEnabled: true }
+            : {}),
           uploadsKey,
           ...(fast ? { fast: true } : {}),
           ...(ultrafast ? { ultrafast: true } : {}),

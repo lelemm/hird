@@ -110,6 +110,30 @@ impl Rig {
 }
 
 #[test]
+fn plan_mode_is_sent_with_the_first_prompt_and_cannot_toggle_mid_start() {
+    let mut r = Rig::new();
+    r.wire.borrow_mut().hold = true;
+    let id = r.draft("Plan this first.");
+    let providers = &mut r.c.state.targets.iter_mut().find(|t| t.entry.id.as_str() == "local").unwrap().providers;
+    providers.iter_mut().find(|p| p.status == hird_protocol::ProviderStatus::Ready).unwrap()
+        .capabilities.push(hird_protocol::Capability::PlanModeOnStart);
+    r.c.toggle_draft_plan(id);
+    assert!(r.c.start_thread(id));
+    r.c.toggle_draft_plan(id);
+    assert!(r.c.state.new_threads.iter().any(|d| d.id == id && d.plan_mode));
+
+    let normal = r.draft("Do this first.");
+    assert!(r.c.start_thread(normal));
+    let wire = r.wire.borrow();
+    let [Message::Request { params: first, .. }, Message::Request { params: second, .. }] = wire.held.as_slice() else {
+        panic!("one request per draft");
+    };
+    assert_eq!(first["params"]["planMode"], true);
+    assert_eq!(first["params"]["input"][0]["text"], "Plan this first.");
+    assert!(second["params"].get("planMode").is_none());
+}
+
+#[test]
 fn a_second_send_while_the_thread_starts_sends_nothing() {
     let mut r = Rig::new();
     r.wire.borrow_mut().hold = true;

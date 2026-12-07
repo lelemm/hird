@@ -559,7 +559,9 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             // Dictation needs no thread: any transcriber serves a draft too (P392).
             v["voice"] = crate::voice::view(app, &draft);
             v["placeholder"] = json!("Write the first message…");
-            let blocked = attachments::blocked(&views);
+            v["planning"] = crate::planning::draft_composer(app, id);
+            let blocked = app.client.draft_plan_blocked(id)
+                .map(str::to_owned).or_else(|| attachments::blocked(&views));
             v["hint"] = if hird_core::compose::is_compact_command(text) {
                 json!("Start the conversation before compacting context.")
             } else if d.target.is_none() {
@@ -1254,6 +1256,26 @@ mod tests {
         assert!(model["notices"].as_array().unwrap().iter().any(|notice| notice["text"] == "Compacting context…"));
     }
 
+
+    #[test]
+    fn plan_mode_can_be_selected_on_a_native_new_thread_composer() {
+        use hird_protocol::{Capability, ProviderStatus};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        settle(&mut app);
+        let id = app.client.new_thread("local".into(), Some("/home/dev/api".into()));
+        let providers = &mut app.client.state.targets.iter_mut()
+            .find(|t| t.entry.id.as_str() == "local").unwrap().providers;
+        providers.iter_mut().find(|p| p.status == ProviderStatus::Ready).unwrap()
+            .capabilities.push(Capability::PlanModeOnStart);
+        let key = DraftRef::New(id).store_key();
+        command(&mut app, "composer.edit", &json!({ "key": key, "text": "Plan this.", "caret": 10 })).unwrap();
+        assert_eq!(composer_view(&app)["planning"]["available"], true);
+        assert_eq!(composer_view(&app)["planning"]["enabled"], false);
+        super::super::dispatch(&mut app, &ctx, &mut None, "planning.toggle", &Value::Null).unwrap();
+        assert_eq!(composer_view(&app)["planning"]["enabled"], true);
+        assert_eq!(composer_view(&app)["text"], "Plan this.");
+    }
 
     #[test]
     fn a_new_drafts_send_says_starting_and_a_second_send_starts_no_second_thread() {

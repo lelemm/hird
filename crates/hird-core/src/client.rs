@@ -3734,6 +3734,7 @@ impl Client {
             fast: false,
             ultrafast: false,
             fast_note: None,
+            plan_mode: false,
             draft: Draft::default(),
         });
         self.state.selection = Selection::NewThread(id);
@@ -3858,6 +3859,34 @@ impl Client {
         self.pending.values().any(sending) || self.unavailable.iter().any(sending)
     }
 
+    /// Whether the exact harness that will receive the first prompt supports native Plan at start.
+    pub fn draft_plan_supported(&self, draft_id: u64) -> bool {
+        self.state.new_threads.iter().find(|d| d.id == draft_id)
+            .and_then(|d| {
+                let target = self.state.target(d.target.as_ref()?)?;
+                target.providers.iter().find(|p| p.status == hird_protocol::ProviderStatus::Ready
+                    && d.instance.as_ref().is_none_or(|id| id == &p.instance))
+            })
+            .is_some_and(|p| p.capabilities.contains(&hird_protocol::Capability::PlanModeOnStart))
+    }
+
+    pub fn draft_plan_blocked(&self, draft_id: u64) -> Option<&'static str> {
+        (self.state.new_threads.iter().any(|d| d.id == draft_id && d.plan_mode)
+            && !self.draft_plan_supported(draft_id))
+            .then_some("The selected harness cannot start in Plan Mode. Turn Plan off or choose a harness that supports it.")
+    }
+
+    pub fn toggle_draft_plan(&mut self, draft_id: u64) {
+        if self.draft_start(draft_id).is_some() { return; }
+        let supported = self.draft_plan_supported(draft_id);
+        if let Some(d) = self.state.new_threads.iter_mut().find(|d| d.id == draft_id)
+            && (d.plan_mode || supported)
+        {
+            d.plan_mode = !d.plan_mode;
+            self.draft_changed(&DraftRef::New(draft_id));
+        }
+    }
+
     /// Send a draft's first message: `thread/start` creates the thread and sends it, as one
     /// operation. One Send is one operation: while it is on its way another does nothing, and
     /// after a lost answer a Send again carries the same operation id ([`DraftStart`]).
@@ -3874,6 +3903,10 @@ impl Client {
             target.providers.iter().find(|p| p.status == hird_protocol::ProviderStatus::Ready).map(|p| p.instance.clone())
         });
         let Some(instance) = instance else { return false };
+        if let Some(why) = self.draft_plan_blocked(draft_id) {
+            self.error(None, why);
+            return false;
+        }
         let mut chosen = draft.clone();
         chosen.instance = Some(instance.clone());
         let support = crate::attachments::draft_image_support(&self.state, &chosen);
@@ -3901,6 +3934,9 @@ impl Client {
         }
         if let Some(md) = &draft.mode {
             params["mode"] = json!(md);
+        }
+        if draft.plan_mode {
+            params["planMode"] = json!(true);
         }
         if draft.fast {
             params["fast"] = json!(true);

@@ -567,6 +567,7 @@ impl Client {
                     fast: meta.get("fast").and_then(Value::as_bool).unwrap_or(false),
                     ultrafast: meta.get("ultrafast").and_then(Value::as_bool).unwrap_or(false),
                     fast_note: None,
+                    plan_mode: meta.get("planMode").and_then(Value::as_bool).unwrap_or(false),
                     draft,
                 });
                 DraftRef::New(new_id)
@@ -661,6 +662,9 @@ fn new_thread_meta(d: &NewThreadDraft) -> Value {
     }
     if d.ultrafast {
         v["ultrafast"] = json!(true);
+    }
+    if d.plan_mode {
+        v["planMode"] = json!(true);
     }
     v
 }

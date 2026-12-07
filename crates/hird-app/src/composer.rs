@@ -1835,6 +1835,14 @@ fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &
                 crate::planning::command(app, key, command, &serde_json::Value::Null);
             }
         }
+        if let Target::Draft(id) = target {
+            let plan = crate::planning::draft_composer(app, *id);
+            if plan["available"] == true
+                && plan_action(ui, &p, plan["enabled"] == true, false, plan["canToggle"] == true, true).clicked()
+            {
+                app.client.toggle_draft_plan(*id);
+            }
+        }
         if let Some(speed) = row.fast {
             let draft = match target {
                 Target::Thread(k) => DraftRef::Thread(k.clone()),
@@ -2096,7 +2104,8 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
         let eid = composer_id(&dref);
         let support = hird_core::attachments::draft_image_support(&app.client.state, &d);
         let chip_views = hird_core::attachments::chips(&d.draft.attachments, &support, d.target.as_ref());
-        let blocked = hird_core::attachments::blocked(&chip_views);
+        let plan_blocked = app.client.draft_plan_blocked(id);
+        let blocked = plan_blocked.map(str::to_owned).or_else(|| hird_core::attachments::blocked(&chip_views));
         let has = !d.draft.text.trim().is_empty() || !d.draft.attachments.is_empty();
         let comp = hird_core::skills::for_new_thread(&app.client.state, &d);
         // One Send, one thread: read-only and "Starting…" until `thread/start` answers.
@@ -2131,7 +2140,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
             } else if compose::is_compact_command(&text) {
                 Some("Start the conversation before compacting context.".to_owned())
             } else {
-                blocked.clone().filter(|_| !chip_views.is_empty())
+                blocked.clone().filter(|_| plan_blocked.is_some() || !chip_views.is_empty())
             };
             if !starting && text != d.draft.text && let Some(dd) = app.client.state.new_threads.iter_mut().find(|x| x.id == id) {
                 dd.draft.text = text;
@@ -2178,7 +2187,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
             ui.painter().rect_stroke(inner.response.rect, radius::CARD, egui::Stroke::new(hird_core::design::line::FOCUS, p.focus), egui::StrokeKind::Inside);
         }
         // A new thread runs nothing yet: Send now is an ordinary send.
-        if send != Submit::None && d.target.is_some() && !starting {
+        if send != Submit::None && d.target.is_some() && !starting && plan_blocked.is_none() {
             actions.push(Action::StartDraft(id));
         }
         if let Some(target) = &target_name {
@@ -2245,6 +2254,45 @@ mod tests {
             egui::Shape::Text(text) if text.galley.text() == expected
                 && text.galley.job.sections[0].format.font_id.family == egui::FontFamily::Name(theme::ICONS.into())
         )));
+    }
+
+    #[test]
+    fn plan_mode_first_message_control_requires_native_start_capability() {
+        use hird_protocol::Capability;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        for _ in 0..6 { app.pump_demo(); }
+        let id = app.client.new_thread("local".into(), Some("/home/dev/api".into()));
+        fn provider(app: &mut HirdApp) -> &mut hird_protocol::ProviderDescriptor {
+            app.client.state.targets.iter_mut().find(|t| t.entry.id.as_str() == "local").unwrap()
+                .providers.iter_mut().find(|p| p.status == hird_protocol::ProviderStatus::Ready).unwrap()
+        }
+        provider(&mut app).capabilities.push(Capability::PlanMode);
+        assert_eq!(crate::planning::draft_composer(&app, id)["available"], false);
+        app.client.toggle_draft_plan(id);
+        assert_eq!(crate::planning::draft_composer(&app, id)["enabled"], false);
+
+        provider(&mut app).capabilities.push(Capability::PlanModeOnStart);
+        crate::anchors::enable(true);
+        let row = hird_core::controls::draft_row_of(&app.client.state, id).unwrap();
+        let mut out = ctx.run_ui(RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 200.0))),
+            ..Default::default()
+        }, |ui| {
+            control_row(ui, &mut app, &row, &Target::Draft(id), &mut Vec::new());
+        });
+        out.textures_delta.clear();
+        assert!(crate::anchors::snapshot(&ctx)["composer.controls.plan"].hit.is_some());
+
+        let draft = DraftRef::New(id);
+        app.client.state.new_threads.iter_mut().find(|d| d.id == id).unwrap().draft.text = "Keep this first prompt.".into();
+        app.client.toggle_draft_plan(id);
+        assert_eq!(crate::planning::draft_composer(&app, id)["enabled"], true);
+        assert_eq!(app.client.draft(&draft).unwrap().text, "Keep this first prompt.");
+        provider(&mut app).capabilities.retain(|cap| *cap != Capability::PlanModeOnStart);
+        assert!(!app.client.start_thread(id), "never fall back to a normal turn");
+        app.client.toggle_draft_plan(id);
+        assert!(app.client.draft_plan_blocked(id).is_none());
     }
 
     fn key(k: Key, modifiers: Modifiers) -> Event {

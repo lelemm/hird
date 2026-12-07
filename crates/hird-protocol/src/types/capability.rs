@@ -187,6 +187,8 @@ open_enum! {
         Plan = "plan",
         /// A native planning mode with separately reviewable proposals.
         PlanMode = "planMode",
+        // Distinct from PlanMode so an older daemon cannot silently ignore the first-turn flag.
+        PlanModeOnStart = "planModeOnStart",
         /// Read-only volatile side conversation.
         SideChat = "sideChat",
         /// Offers slash commands.

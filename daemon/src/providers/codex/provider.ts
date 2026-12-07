@@ -1041,7 +1041,7 @@ export class CodexProvider implements HarnessProvider {
     if (this.offersShellCommand()) caps.push("userShellCommand");
     if (models.some((m) => m.capabilities?.some((c) => c.capability === "imageInput" && c.support !== "unsupported"))) caps.push("imageInput");
     if (this.sideChatAvailable) caps.push("sideChat");
-    if (this.planModeAvailable) caps.push("planMode");
+    if (this.planModeAvailable) caps.push("planMode", "planModeOnStart");
     if (imageBackend) caps.push("imageGeneration");
     if (this.meshAttached) caps.push("meshTools");
     // Transcription serves every composer on every target, not only Codex threads (P392).
@@ -1391,7 +1391,7 @@ export class CodexProvider implements HarnessProvider {
     st.mode = reportedMode(r) ?? mode?.id ?? null;
     st.lastControl = JSON.stringify({ external: false });
     try {
-      const turn = await this.beginTurn(st, input, { model: null, effort: params.effort ?? null, mode: null, fast: params.fast ?? null, ultrafast: params.ultrafast });
+      const turn = await this.beginTurn(st, input, { model: null, effort: params.effort ?? null, mode: null, fast: params.fast ?? null, ultrafast: params.ultrafast, planMode: params.planMode });
       return { thread: native, turn };
     } catch (e) {
       if (e instanceof InputOutcomeUnknown) {

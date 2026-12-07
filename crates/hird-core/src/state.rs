@@ -201,6 +201,8 @@ pub struct NewThreadDraft {
     pub effort: Option<EffortId>,
     /// The chosen mode; `None` means the harness's own default.
     pub mode: Option<ModeId>,
+    /// Start the first turn in the harness’s native Plan Mode.
+    pub plan_mode: bool,
     /// Fast mode (D125), offered only when the chosen model has it.
     pub fast: bool,
     pub ultrafast: bool,

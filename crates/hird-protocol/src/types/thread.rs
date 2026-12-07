@@ -668,6 +668,9 @@ pub struct ThreadStartParams {
     /// Use Ultrafast for the turn and subsequent turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ultrafast: Option<bool>,
+    /// Start the first turn in native Plan Mode; requires `planModeOnStart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_mode: Option<bool>,
     /// The first message.
     pub input: Vec<InputPart>,
 }

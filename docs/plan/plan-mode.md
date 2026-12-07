@@ -11,6 +11,12 @@ and GPT-6.2-Astra workers. The provider checks below are release gates, not supp
   when writing is not allowed or a change applies to the next turn. egui and Android use
   the document icon from the bundled icon font. On Android use a
   48 dp touch target and an explicit TalkBack label.
+- **Start in Plan.** On a new thread, select a project and a harness with
+  `planModeOnStart`. The same Plan icon appears beside Effort. Turn it on before
+  sending to start the conversation and run the first prompt in native Plan as one
+  operation. If the capability becomes unavailable, HIRD doesn't send in Default
+  instead. On harnesses that use a permission mode for planning, the first prompt uses
+  Plan; an explicitly selected prior mode remains available when leaving Plan.
 - **Read a completed plan.** Keep a floating **Plan · vN** button in the same visual
   family as the workers pill. Keep it clear of Send and the jump-to-latest button.
   Open one **Plan** tab for the thread on its first completed proposal and once per

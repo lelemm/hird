@@ -356,7 +356,7 @@ export class FakeProvider implements HarnessProvider {
       "subagents",
       "subagentThreads",
     ];
-    if (this.options.planMode) caps.push("planMode");
+    if (this.options.planMode) caps.push("planMode", "planModeOnStart");
     if (this.options.sideChat) caps.push("sideChat", "threadForkAtTurn");
     if (this.options.nativeFork) caps.push("threadFork");
     if (this.options.steer) caps.push("steer");
@@ -489,6 +489,7 @@ export class FakeProvider implements HarnessProvider {
       turnLog: [],
     };
     await this.attachMeshTo(native, params.cwd, "start", params.spawnedBy ?? null);
+    if (this.options.planMode && params.planMode !== undefined) this.planModes.set(native, params.planMode);
     const turn = await this.beginTurn(native, input, "user", params.fast ?? null);
     return { thread: native, turn };
   }

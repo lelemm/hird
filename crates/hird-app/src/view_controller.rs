@@ -1504,6 +1504,10 @@ fn dispatch(
         cmd if cmd.starts_with("planning.") => {
             if let Some(k) = selected_thread(app).cloned() {
                 crate::planning::command(app, &k, cmd, payload);
+            } else if cmd == "planning.toggle"
+                && let hird_core::state::Selection::NewThread(id) = app.client.state.selection
+            {
+                app.client.toggle_draft_plan(id);
             }
             None
         }

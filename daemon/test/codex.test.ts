@@ -1643,6 +1643,23 @@ test("codex attaches the foreground question server separately and reports the n
   }
 });
 
+test("Codex starts the first prompt in native Plan with the selected model and effort", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    r.fake.handlers.set("collaborationMode/list", () => ({ data: [{ mode: "plan" }, { mode: "default" }] }));
+    assert.ok((await r.provider.probe()).capabilities.includes("planModeOnStart"));
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: "turn-first", status: "inProgress" } }));
+    await r.provider.startThread({ cwd: "/work/fixture", model: "model-1", effort: "high", planMode: true }, input("plan this"));
+    assert.deepEqual(r.fake.requests("turn/start").at(-1)!.params.collaborationMode, {
+      mode: "plan",
+      settings: { model: "model-1", reasoning_effort: "high", developer_instructions: null },
+    });
+  } finally {
+    await r.done();
+  }
+});
+
 test("Codex switches only explicit collaboration overrides and publishes final native proposals", async () => {
   const r = await rig();
   try {

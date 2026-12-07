@@ -54,6 +54,15 @@ fn can_decide(app: &HirdApp, k: &ThreadKey, revision: u32) -> bool {
         })
 }
 
+pub(crate) fn draft_composer(app: &HirdApp, id: u64) -> Value {
+    let enabled = app.client.state.new_threads.iter().any(|d| d.id == id && d.plan_mode);
+    let available = enabled || app.client.draft_plan_supported(id);
+    json!({
+        "available": available, "enabled": enabled, "awaiting": false, "nextTurn": true,
+        "canToggle": available && app.client.draft_start(id).is_none(),
+    })
+}
+
 pub(crate) fn composer(app: &HirdApp, k: &ThreadKey) -> Value {
     let p = app.ui.planning.threads.get(k);
     let list = app.client.plans.get(k);

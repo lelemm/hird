@@ -165,6 +165,8 @@ export interface ProbeResult {
 
 export interface StartThreadParams {
   cwd: string;
+  /** Native collaboration Plan for the first prompt. */
+  planMode?: boolean;
   model?: ModelId | null;
   effort?: EffortId | null;
   mode?: ModeId | null;
