@@ -18,7 +18,7 @@ use crate::preview_ui::pane_tool;
 pub(crate) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64) {
     let p = app.p;
     let area = app.browsers.areas.get_mut(key).unwrap();
-    let tab = area.tabs.iter().find(|t| t.id == id).unwrap();
+    let tab = area.tabs.iter_mut().find(|t| t.id == id).unwrap();
     let kind = tab.kind.clone();
     let doc = tab.document.clone();
     let error = tab.error.clone();
@@ -31,6 +31,12 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64) {
         .data_mut(|d| d.get_temp::<Viewer>(state_id))
         .unwrap_or_default();
     let mut jump = None;
+    if let Some(Document::File(file)) = doc.as_deref()
+        && let Some(line) = tab.file_line_jump.take()
+    {
+        state.linked_line = Some(line.saturating_sub(1).min(file.lines.len().saturating_sub(1)));
+        jump = state.linked_line;
+    }
     let tree_root = ui.scope_id().with("files-tree");
     // Shortcuts while nothing else holds the keyboard, or the viewer does.
     let free = !crate::ux_dialog::any_open(ui.ctx()) && ui.memory(|m| m.focused().is_none_or(|f| {
@@ -480,6 +486,7 @@ struct Viewer {
     tree_scroll: f32,
     tree_focus: Option<egui::Id>,
     change: Option<usize>,
+    linked_line: Option<usize>,
     // Original folded row -> number of extra displayed rows.
     expanded: BTreeMap<usize, usize>,
     selection: Option<Selection>,
@@ -773,11 +780,17 @@ fn viewer(
                             let ground = cell.as_ref().and_then(|c| match c.view.kind {
                                 Kind::Added => Some(p.diff_added),
                                 Kind::Removed => Some(p.diff_removed),
+                                Kind::Context if state.linked_line == Some(row) => Some(p.selection_bg),
                                 Kind::Context => None,
                             });
                             if let Some(ground) = ground {
                                 let line = egui::Rect::from_min_max(egui::pos2(clip.left(), top), egui::pos2(clip.right(), top + text::MONO.line));
                                 ui.painter().rect_filled(line, 0., ground);
+                                if state.linked_line == Some(row) {
+                                    ux_side::record_visible(ui, "pane.file.linked_line", crate::anchors::Anchor {
+                                        visual: line, hit: None, text: None,
+                                    });
+                                }
                             }
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.;

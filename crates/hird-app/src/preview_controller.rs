@@ -26,6 +26,7 @@ pub(crate) struct BrowserTab {
     /// A responsive presentation of an existing bottom-panel session.
     panel_session: bool,
     pub(crate) document: Option<Arc<Document>>,
+    pub(crate) file_line_jump: Option<usize>,
     pub(crate) work: Option<Work>,
     pub(crate) generation: u64,
     pub(crate) url: String,

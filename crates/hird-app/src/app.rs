@@ -897,6 +897,7 @@ pub(crate) enum Action {
     DraftEdited(DraftRef),
     /// Open a URL in the host's default browser (a pull request, D119).
     OpenUrl(String),
+    OpenWorktreeLink(ThreadKey, String),
     /// Open the Create PR modal for a thread (D120).
     OpenCreatePr(ThreadKey),
     /// The modal's Create.
@@ -2857,6 +2858,22 @@ impl HirdApp {
                     // In the demo and while taking screenshots nothing leaves the window.
                     if self.demo.is_none() {
                         crate::browser::open(&url);
+                    }
+                }
+                Action::OpenWorktreeLink(key, dest) => {
+                    if let Some(file) = crate::file_pane::FileLinkContext::for_thread(&self.client, &key)
+                        .and_then(|scope| scope.resolve(&dest))
+                    {
+                        self.client.browser_interaction(Some(&key));
+                        match self.browsers.open_file_tab(&mut self.client, &key, crate::file_pane::TabKind::File(file.path), false) {
+                            Ok(id) => {
+                                if let Some(tab) = self.browsers.tab_mut(&key, id) {
+                                    tab.file_line_jump = file.line;
+                                }
+                                self.ctx.request_repaint();
+                            }
+                            Err(error) => self.browsers.notice = Some(error),
+                        }
                     }
                 }
                 Action::OpenCreatePr(k) => {

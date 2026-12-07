@@ -134,6 +134,116 @@ fn root(client: &Client, key: &ThreadKey) -> Option<String> {
     )
 }
 
+/// A file reference from Markdown, relative to the existing read-only worktree root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileLink {
+    pub path: String,
+    pub line: Option<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FileLinkContext {
+    root: String,
+    cwd: String,
+}
+
+impl FileLinkContext {
+    pub(crate) fn for_thread(client: &Client, key: &ThreadKey) -> Option<Self> {
+        supported(client, key).then_some(())?;
+        Some(Self {
+            root: root(client, key)?,
+            cwd: client.state.summary(key)?.cwd.as_str().to_owned(),
+        })
+    }
+
+    /// Interpret target paths, never the host OS's paths. The daemon independently
+    /// checks the real path (including symlinks) against the same root before reading.
+    pub(crate) fn resolve(&self, dest: &str) -> Option<FileLink> {
+        let mut raw = dest.strip_prefix("file://").filter(|s| s.starts_with('/')).unwrap_or(dest);
+        let windows = drive_path(&self.root);
+        if windows && raw.starts_with('/') && drive_path(&raw[1..]) {
+            raw = &raw[1..];
+        }
+        let (raw, line) = match raw.rsplit_once("#L") {
+            Some((path, suffix)) => (path, Some(line_number(suffix.split('-').next()?)?)),
+            None => match raw.rsplit_once(':') {
+                Some((path, suffix)) if line_number(suffix).is_some() => (path, line_number(suffix)),
+                _ => (raw, None),
+            },
+        };
+        let decode = |s: &str| s.replace('\\', "/");
+        let decoded = decode_link_path(raw)?;
+        let path = decode(&decoded);
+        if path.is_empty() || path.contains(['#', '?']) || path.chars().any(char::is_control) {
+            return None;
+        }
+        let absolute = path.starts_with('/') || (windows && drive_path(&path));
+        // A colon is allowed only for a target Windows volume. Skip URI schemes and ADS.
+        if path.get(if windows && drive_path(&path) { 2.. } else { 0.. })?.contains(':')
+            || path.starts_with("//") || (!windows && decoded.contains('\\')) {
+            return None;
+        }
+
+        let root = decode(&self.root);
+        let cwd = decode(&self.cwd);
+        let root_parts = link_parts(&root)?;
+        let inside_root = |candidate: &str| {
+            let parts = link_parts(candidate)?;
+            if parts.len() < root_parts.len() || candidate.starts_with('/') != root.starts_with('/') {
+                return None;
+            }
+            let equal = |a: &&str, b: &&str| if windows { a.eq_ignore_ascii_case(b) } else { a == b };
+            parts.iter().zip(&root_parts).all(|(a, b)| equal(a, b))
+                .then(|| parts[root_parts.len()..].join("/"))
+        };
+        let relative = if absolute {
+            inside_root(&path)?
+        } else {
+            let subdir = inside_root(&cwd).unwrap_or_default();
+            let path = link_parts(&path)?.join("/");
+            if subdir.is_empty() { path } else { format!("{subdir}/{path}") }
+        };
+        (!relative.is_empty()).then_some(FileLink { path: relative, line })
+    }
+}
+
+fn drive_path(s: &str) -> bool {
+    matches!(s.as_bytes(), [a, b':', b'/' | b'\\', ..] if a.is_ascii_alphabetic())
+}
+
+fn line_number(s: &str) -> Option<usize> {
+    s.parse::<usize>().ok().filter(|line| *line > 0)
+}
+
+fn link_parts(s: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    for part in s.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return None,
+            _ => out.push(part),
+        }
+    }
+    Some(out)
+}
+
+fn decode_link_path(raw: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw.as_bytes()[i] == b'%' && let Some(pair) = raw.get(i + 1..i + 3)
+            && let Ok(byte) = u8::from_str_radix(pair, 16)
+        {
+            bytes.push(byte);
+            i += 3;
+        } else {
+            bytes.push(raw.as_bytes()[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
 impl Browsers {
     pub(crate) fn set_file_wake(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         if self.file_wake.is_none() {
@@ -498,6 +608,28 @@ pub(crate) fn insert_excerpt(
 mod tests {
     use super::*;
     use hird_core::demo::{Scenario, threads};
+
+    #[test]
+    fn worktree_links_resolve_on_the_target_with_a_line_and_do_not_escape() {
+        let wsl = FileLinkContext { root: "/home/user/work/project".into(), cwd: "/home/user/work/project/atlas".into() };
+        for (dest, path, line) in [
+            ("/home/user/work/project/atlas/src/actions.ts:194", "atlas/src/actions.ts", Some(194)),
+            ("src/file%20name.ts#L12-L14", "atlas/src/file name.ts", Some(12)),
+            ("file:///home/user/work/project/README.md", "README.md", None),
+        ] {
+            assert_eq!(wsl.resolve(dest), Some(FileLink { path: path.into(), line }));
+        }
+        for dest in [
+            "../other", "%2e%2e/other", "%5c..%5cother", "/etc/passwd", "/home/user/work/project2/file",
+            "#heading", "javascript:alert(1)", "file://other/home/user/work/project/file", "ftp://example.org",
+        ] {
+            assert!(wsl.resolve(dest).is_none(), "{dest}");
+        }
+        let win = FileLinkContext { root: "C:\\Work\\Project".into(), cwd: "C:/Work/Project/src".into() };
+        assert_eq!(win.resolve("c:/work/project/src/main.rs:18"), Some(FileLink { path: "src/main.rs".into(), line: Some(18) }));
+        assert!(win.resolve("D:/Work/Project/src/main.rs").is_none());
+        assert!(win.resolve("src/main.rs:stream").is_none());
+    }
 
     /// The demo's side-pane scene serves real `fs/tree`, `fs/read` and `git/fileDiff` answers
     /// through the same requests a target gets (what the Android app draws on the demo).

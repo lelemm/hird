@@ -67,6 +67,7 @@ pub(crate) struct TextSel {
     /// Semantic index of inline links in the currently drawn transcript.
     link_index: usize,
     opened_link: Option<String>,
+    pub(crate) worktree_links: Option<crate::file_pane::FileLinkContext>,
     /// The parts of every unit as last drawn.
     texts: Texts,
     /// Units drawn as one tinted block when they lie inside a selection (cards).
@@ -87,6 +88,7 @@ impl TextSel {
         self.frame_texts.clear();
         self.link_index = 0;
         self.opened_link = None;
+        self.worktree_links = None;
         self.whole.clear();
     }
 
@@ -340,7 +342,8 @@ impl SelCx<'_> {
         self.ts.link_index += 1;
         let part = self.ts.frame_texts.get(&self.unit).map_or(0, Vec::len);
         let focus = ui.scope_id().with(("transcript-link", self.unit, part, offset));
-        let enabled = crate::browser::openable(url);
+        let enabled = crate::browser::openable(url)
+            || self.ts.worktree_links.as_ref().is_some_and(|scope| scope.resolve(url).is_some());
         let anchor = format!("transcript.link.{index}");
         if enabled && ui.memory(|m| m.has_focus(focus)) {
             // WPF Hyperlink activates with Enter. Suppress egui's synthetic Space click.
@@ -376,6 +379,16 @@ impl SelCx<'_> {
             }
             hovered |= response.hovered();
             if enabled {
+                response.context_menu(|ui| {
+                    let copy = ui.button("Copy link");
+                    anchors::record(ui.ctx(), format!("{anchor}.copy"), Anchor {
+                        visual: copy.rect, hit: Some(copy.rect), text: None,
+                    });
+                    if copy.clicked() {
+                        ui.ctx().copy_text(url.to_owned());
+                        ui.close();
+                    }
+                });
                 response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
             } else {
                 response.on_hover_text(hird_core::transcript::LINK_SCHEME_REASON);
@@ -446,6 +459,42 @@ mod tests {
         });
         out.textures_delta.clear();
         out
+    }
+
+    #[test]
+    fn context_menu_copies_destination_and_does_not_open_it() {
+        const DEST: &str = "https://example.com/source?q=one%20two#anchor";
+        let ctx = egui::Context::default();
+        let mut ts = TextSel::default();
+        crate::anchors::enable(true);
+        let at = pos2(80.0, 25.0);
+        let mut draw = |events| {
+            let mut out = ctx.run_ui(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0))),
+                events, ..Default::default()
+            }, |ui| {
+                ts.begin(&key());
+                let rect = Rect::from_center_size(at, vec2(100.0, 20.0));
+                SelCx { ts: &mut ts, unit: Unit::new(0, 0) }.inline_link(
+                    ui, 0, DEST, "different displayed label", &[(rect, rect.bottom())], (Color32::WHITE, true),
+                );
+            });
+            out.textures_delta.clear();
+            assert!(ts.take_opened_link().is_none());
+            copied(&out)
+        };
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos, button, pressed, modifiers: Default::default(),
+        };
+        draw(vec![]);
+        draw(vec![Event::PointerMoved(at)]);
+        draw(vec![button(at, PointerButton::Secondary, true)]);
+        draw(vec![button(at, PointerButton::Secondary, false)]);
+        draw(vec![]);
+        let copy = crate::anchors::snapshot(&ctx)["transcript.link.0.copy"].visual.center();
+        draw(vec![Event::PointerMoved(copy)]);
+        draw(vec![button(copy, PointerButton::Primary, true)]);
+        assert_eq!(draw(vec![button(copy, PointerButton::Primary, false)]).as_deref(), Some(DEST));
     }
 
     fn placed(ts: &TextSel, unit: usize) -> Rect {

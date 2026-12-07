@@ -1206,6 +1206,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     let mut actions_local = Vec::new();
     let original_selection = preview.then(|| std::mem::take(&mut app.ui.textsel));
     app.ui.textsel.begin(key);
+    if !preview {
+        app.ui.textsel.worktree_links = crate::file_pane::FileLinkContext::for_thread(&app.client, key);
+    }
     let mut area = ui.max_rect();
     let mut rail_area = area;
     let mut reading = None;
@@ -1696,7 +1699,11 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
         ui.ctx().request_repaint();
     }
     if let Some(url) = app.ui.textsel.take_opened_link() {
-        actions_local.push(Action::OpenUrl(url));
+        if crate::browser::openable(&url) {
+            actions_local.push(Action::OpenUrl(url));
+        } else {
+            actions_local.push(Action::OpenWorktreeLink(key.clone(), url));
+        }
     }
     actions.extend(actions_local);
     // A prompt just gone to (D153): while heights around it are still being measured, aim

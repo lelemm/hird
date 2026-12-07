@@ -625,6 +625,47 @@ fn transcript_links_open_the_exact_uri_by_pointer_or_keyboard_and_preserve_selec
 }
 
 #[test]
+fn transcript_worktree_link_opens_the_files_pane_at_its_line() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.apply(vec![Action::Scene(Scene::SidePanes)]);
+    app.pump_demo();
+    let thread = threads::users();
+    app.open(&thread, None);
+    for _ in 0..6 { app.pump_demo(); }
+    let path = "services/users/src/handlers.rs";
+    let item = serde_json::from_value(serde_json::json!({
+        "id":"file-link", "turnId":"f-t1", "status":"completed", "kind":"agentMessage",
+        "text":format!("[Handler]({path}:3) [outside](/etc/passwd)")
+    })).unwrap();
+    app.client.state.transcripts.get_mut(&thread).unwrap().replace_all(vec![item], 100_000);
+    settle(&ctx, &mut app);
+    assert!(anchors::snapshot(&ctx)["transcript.link.1"].hit.is_none());
+    let link = hit(&ctx, "transcript.link.0").center();
+    click(&ctx, &mut app, link, PointerButton::Secondary);
+    assert!(drawn(&ctx, "transcript.link.0.copy"));
+    assert!(!drawn(&ctx, "menu.surface.transcript.message"));
+    assert!(app.ui.applied.iter().all(|a| !matches!(a, Action::OpenWorktreeLink(..))));
+    key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+    click(&ctx, &mut app, link, PointerButton::Primary);
+    let area = &app.browsers.areas[&thread];
+    assert!(area.tabs.iter().any(|t| t.id == area.active && t.kind == crate::file_pane::TabKind::File(path.into())));
+    for _ in 0..100 {
+        app.pump_demo();
+        app.browsers.tick(&mut app.client, Some(&thread), std::time::Instant::now());
+        app.browsers.finish_file_jobs();
+        frame(&ctx, &mut app, Vec::new());
+        if drawn(&ctx, "pane.file.linked_line") { break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let area = &app.browsers.areas[&thread];
+    let tab = area.tabs.iter().find(|t| t.id == area.active).unwrap();
+    assert!(drawn(&ctx, "pane.file.linked_line"),
+        "file loaded={}, loading={}, error={:?}, pending line={:?}",
+        tab.document.is_some(), tab.loading, tab.error, tab.file_line_jump);
+}
+
+#[test]
 fn a_wrapped_transcript_link_has_multiple_hits_and_one_focus_stop() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
