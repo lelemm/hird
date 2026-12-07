@@ -470,6 +470,10 @@ export interface SideChatSession {
 }
 
 export interface HarnessProvider {
+  /** Whether creating a side chat requires the source to be idle. */
+  readonly sideChatRequiresIdle?: boolean;
+  /** Resolve the last finalized native turn when the provider can verify it more reliably than the projection. */
+  sideChatCutoff?(native: NativeId): Promise<TurnId | null>;
   /** A private tool-free or enforced read-only conversation fixed at one completed source turn. */
   openSideChat?(native: NativeId, options: { atTurn: TurnId; cwd: string; model: string | null }): Promise<SideChatSession>;
 

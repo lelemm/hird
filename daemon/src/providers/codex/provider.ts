@@ -30,7 +30,7 @@ import type {
   TranscriptionOffer,
 } from "../../protocol/generated/types.js";
 import { RpcError } from "../../protocol/rpc.js";
-import { SIDE_CHAT_SOURCE, openCodexSideChat, supportsSideChat } from "./side-chat.js";
+import { SIDE_CHAT_SOURCE, codexSideChatCutoff, openCodexSideChat, supportsSideChat } from "./side-chat.js";
 import { SideChatRefused } from "../types.js";
 import { hookGroupId } from "../hook-notices.js";
 import { utf8Head } from "../../session/items.js";
@@ -332,6 +332,7 @@ interface PersistedState {
 export class ThreadInUseError extends Error {}
 
 export class CodexProvider implements HarnessProvider {
+  readonly sideChatRequiresIdle = true;
   readonly events = new Emitter<ProviderEvent>();
   private readonly plan: EndpointPlan;
   private readonly exec: Exec;
@@ -1331,6 +1332,10 @@ export class CodexProvider implements HarnessProvider {
     } finally {
       this.troubleshootCwd = undefined;
     }
+  }
+
+  async sideChatCutoff(native: NativeId): Promise<TurnId | null> {
+    return await codexSideChatCutoff(await this.ensure(), native);
   }
 
   async openSideChat(native: NativeId, options: { atTurn: TurnId; cwd: string; model: string | null }) {

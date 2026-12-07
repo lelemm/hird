@@ -1,7 +1,7 @@
 import { SideChatRefused, type SideChatSession } from "../types.js";
 import { disabledMcpServers } from "./explanation.js";
 import type { CodexConnection } from "./rpc.js";
-import type { Paged, ThreadItem, Turn } from "./wire.js";
+import type { Paged, Thread, ThreadItem, Turn } from "./wire.js";
 
 export const SIDE_CHAT_SOURCE = "hird.side-chat";
 const REFUSAL = "This Codex instance could not verify private read-only side chat.";
@@ -53,9 +53,10 @@ async function historyAt(conn: CodexConnection, threadId: string, cutoff: string
     for (const turn of page.data) {
       if (!reachedCutoff) {
         if (turn.id !== cutoff) continue;
-        if (turn.status !== "completed") throw new SideChatRefused("The source turn has not completed.");
+        if (!finishedTurn(turn)) throw new SideChatRefused("Codex could not confirm that the source turn has finished.");
         reachedCutoff = true;
       }
+      if (!finishedTurn(turn)) continue;
       if (turn.itemsView !== "full" || !Array.isArray(turn.items))
         throw new SideChatRefused("Codex did not provide the complete history through this turn.");
       // Turns are ordered newest first, but the items inside each turn are chronological.
@@ -102,20 +103,56 @@ const disabledFeatures = [
   "standalone_web_search", "skill_search", "shell_snapshot", "memories", "rollout_trace",
 ];
 
+async function idleSourceBackend(conn: CodexConnection, native: string): Promise<string> {
+  const { thread } = await conn.request("thread/read", { threadId: native, includeTurns: false }, 4000) as { thread: Thread & { modelProvider?: string } };
+  if (thread.id !== native || !thread.modelProvider)
+    throw new SideChatRefused("Codex could not identify the source model provider.");
+  if (thread.status?.type === "active")
+    throw new SideChatRefused("Wait until the source turn finishes before starting BTW.");
+  if (thread.status?.type !== "idle" && thread.status?.type !== "notLoaded")
+    throw new SideChatRefused("Codex could not confirm that the source turn has finished.");
+  return thread.modelProvider;
+}
+
+function finishedTurn(turn: Turn): boolean {
+  return turn.status === "completed" || turn.status === "interrupted" || turn.status === "failed";
+}
+
+/** The native ledger is authoritative even if HIRD's cached projection ended earlier
+ * or a stopped thread still has a historical turn tagged inProgress. */
+export async function codexSideChatCutoff(conn: CodexConnection, native: string): Promise<string | null> {
+  await idleSourceBackend(conn, native);
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const page: Paged<Turn> = await conn.request("thread/turns/list", {
+      threadId: native, cursor, sortDirection: "desc", limit: 8,
+    }) as Paged<Turn>;
+    const turn = page.data.find(finishedTurn);
+    if (turn) {
+      await idleSourceBackend(conn, native);
+      return turn.id;
+    }
+    cursor = page.nextCursor ?? null;
+    if (cursor && seen.has(cursor)) throw new SideChatRefused("Codex could not verify the source turn history.");
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return null;
+}
+
 export async function openCodexSideChat(conn: CodexConnection, native: string, cut: Cut,
   remember: (id: string) => void): Promise<SideChatSession> {
   if (!cut.model) throw new SideChatRefused("Codex could not determine the source model.");
   await verifyHooks(conn, { cwds: [cut.cwd] });
-  const source = await conn.request("thread/read", { threadId: native, includeTurns: false }, 4000) as {
-    thread: { id: string; modelProvider?: string };
-  };
-  if (source.thread.id !== native || !source.thread.modelProvider)
-    throw new SideChatRefused("Codex could not identify the source model provider.");
-  const backend = source.thread.modelProvider;
+  const backend = await idleSourceBackend(conn, native);
   const servers = await disabledMcpServers(conn, cut.cwd);
   if (Object.keys(servers).some(key => !/^mcp_servers\.[\w-]+$/.test(key)))
     throw new SideChatRefused("Codex could not safely disable a configured MCP server.");
   const items = await historyAt(conn, native, cut.atTurn);
+  // History and configuration reads can race with a new source turn, including one
+  // started by another client. Check the native state again immediately before opening.
+  if (await idleSourceBackend(conn, native) !== backend)
+    throw new SideChatRefused("The source model provider changed before BTW could start.");
   // An ephemeral fork would inherit its parent's dynamic tools. A fresh ephemeral thread
   // starts with no environments and no tools registered by the parent client.
   const reply = await conn.request("thread/start", {

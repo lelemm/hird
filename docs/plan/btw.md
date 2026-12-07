@@ -18,9 +18,13 @@ explicitly; it never stops or steers the origin. No uploads, shell commands from
 the composer or writable tools. Keep the origin's draft intact, including when
 the command is cancelled, and do not add the slash command to its history.
 
-The cutoff is the last completed turn in the source at open time, so an active
-turn need not be interrupted. Its contents are not in the BTW and the header
-says so. The model starts with the source's model. A BTW is not a thread in the
+The cutoff is the last completed turn in the source at open time. Codex rejects
+a new BTW while the source is running or its idle state cannot be verified;
+the user can retry once the turn has ended. The latest native finalized turn
+(completed, interrupted, or failed) is used rather than a cached projection;
+unfinished history entries are excluded. Claude's private snapshot may use
+an earlier completed turn while the source continues. The model starts with
+the source's model. A BTW is not a thread in the
 mesh, list, index, search, recents or Related Agents. It is not a new writer for
 the original conversation.
 

@@ -52,7 +52,17 @@ test("BTW stays private and volatile, stops only the side turn, and promotes onc
     const runningOrigin = { btwId: randomUUID(), owner: randomUUID() };
     assert.equal((await c.request("btw/start", { ...runningOrigin, threadId, text: "Start while source is busy" })).cutoff, turnId);
     await c.request("btw/close", runningOrigin);
+    // A provider requiring an idle source refuses before creating any side session.
+    Object.defineProperty(fakeOf(daemon), "sideChatRequiresIdle", { value: true, configurable: true });
+    const idleOnly = { btwId: randomUUID(), owner: randomUUID() };
+    await assert.rejects(c.request("btw/start", { ...idleOnly, threadId, text: "Wait for the source" }),
+      { code: "turn_in_progress" });
+    await assert.rejects(c.request("btw/get", idleOnly), /Nothing was saved/);
+    assert.equal(original.activeTurn, busy.turnId);
     await until(() => original.activeTurn === null, "source completed its own turn");
+    const ready = await c.request("btw/start", { ...idleOnly, threadId, text: "Now the source is idle" }) as BtwSnapshot;
+    assert.equal(ready.cutoff, busy.turnId);
+    await c.request("btw/close", idleOnly);
     assert.equal((await daemon.core.ensureProjection(original)).items().some(i => JSON.stringify(i).includes(marker)), false);
     for (let i = 0; i < 5; i++) {
       await c.request("btw/send", { ...access, text: `block-${i} ` + "x".repeat(6_000) });

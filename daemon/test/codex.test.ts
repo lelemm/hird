@@ -1712,7 +1712,7 @@ test("Codex side chat fixes the context, isolates turn controls and suppresses p
     r.fake.handlers.set("hooks/list", () => ({ data: [{ hooks: [], errors: [], warnings: [] }] }));
     r.fake.handlers.set("mcpServerStatus/list", () => ({ data: [{ runtimeStatus: "disabled" }] }));
     r.fake.handlers.set("config/read", () => ({ config: { mcp_servers: { writer: {} } } }));
-    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend" } }));
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend", status: { type: "idle" } } }));
     const context = [{ id: TURN_ID, status: "completed", itemsView: "full", items: [
       { type: "userMessage", content: [{ type: "text", text: "source question" }, { type: "localImage", path: "/private/source.png" }] },
       { type: "agentMessage", text: "source answer" },
@@ -1761,7 +1761,20 @@ test("Codex side chat fixes the context, isolates turn controls and suppresses p
     });
     r.fake.handlers.set("thread/unsubscribe", () => ({}));
     assert.ok((await r.provider.probe()).capabilities.includes("sideChat"));
-    const session = await r.provider.openSideChat(THREAD_ID, { atTurn: TURN_ID, cwd: r.dir, model: "fixture" });
+    const open = () => r.provider.openSideChat(THREAD_ID, { atTurn: TURN_ID, cwd: r.dir, model: "fixture" });
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend", status: { type: "active" } } }));
+    await assert.rejects(open(), /Wait until the source turn finishes/);
+    const cutoff = () => r.provider.sideChatCutoff(THREAD_ID);
+    await assert.rejects(cutoff(), /Wait until the source turn finishes/);
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend", status: { type: "idle" } } }));
+    assert.equal(await cutoff(), TURN_ID, "an idle source may have an abandoned in-progress history item");
+    await assert.rejects(r.provider.openSideChat(THREAD_ID, { atTurn: "later", cwd: r.dir, model: "fixture" }), /could not confirm/);
+    assert.equal(r.fake.requests("thread/start").length, 0);
+    context[1]!.status = "interrupted";
+    assert.equal(await cutoff(), "later");
+    context[1]!.status = "failed";
+    assert.equal(await cutoff(), "later");
+    const session = await open();
     assert.equal(await session.ask("private question", new AbortController().signal), "private answer");
     await until(() => r.fake.replies.has(991));
     assert.ok((r.fake.replies.get(991) as { error: unknown }).error);
@@ -1790,7 +1803,7 @@ test("Codex refuses incomplete side-chat context, retains recent text and verifi
   try {
     r.fake.handlers.set("configRequirements/read", () => ({ requirements: null }));
     r.fake.handlers.set("hooks/list", () => ({ data: [{ hooks: [], errors: [], warnings: [] }] }));
-    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend" } }));
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, modelProvider: "source-backend", status: { type: "idle" } } }));
     r.fake.handlers.set("mcpServerStatus/list", () => ({ data: [] }));
     const turn = { id: TURN_ID, status: "completed", itemsView: "summary", items: [{ type: "agentMessage", text: "x" }] };
     r.fake.handlers.set("thread/turns/list", () => ({ data: [turn] }));
@@ -1821,6 +1834,8 @@ test("Codex refuses incomplete side-chat context, retains recent text and verifi
         "[Oversized source item omitted.]", "recent".repeat(20_000)]);
       return {};
     });
+    turn.status = "interrupted";
+    assert.equal(await r.provider.sideChatCutoff(THREAD_ID), TURN_ID);
     const session = await open();
     await session.close();
   } finally { await r.done(); }

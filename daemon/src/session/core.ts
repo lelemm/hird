@@ -94,6 +94,7 @@ import { METHODS } from "../protocol/generated/constants.js";
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
+import { SideChatRefused } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, MeshToolResult, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance, type ProviderEventBinding } from "../providers/registry.js";
@@ -6302,9 +6303,21 @@ ${plan.markdown}` : p.feedback!;
       || !effective.capabilities?.includes("sideChat") || this.subagentReadOnly(source)) {
       throw rpc("capability_missing", "This thread does not support read-only BTW.");
     }
+    const sourceBusy = () => provider.sideChatRequiresIdle &&
+      (source.activeTurn || source.expectTurn || source.dispatching || source.claimed || source.compactDriver || source.opening);
+    const waitMessage = "Wait until the source turn finishes before starting BTW.";
+    if (sourceBusy()) throw rpc("turn_in_progress", waitMessage);
     await this.ensureProjection(source);
-    const cutoff = this.lastCompletedTurn(source);
-    if (!cutoff) throw rpc("invalid_params", "BTW needs one completed turn in the source.");
+    if (sourceBusy()) throw rpc("turn_in_progress", waitMessage);
+    let cutoff: TurnId | null;
+    try {
+      cutoff = provider.sideChatCutoff ? await provider.sideChatCutoff(source.record.native) : this.lastCompletedTurn(source);
+    } catch (error) {
+      if (error instanceof SideChatRefused) throw rpc("invalid_params", error.message);
+      throw rpc("invalid_params", "The harness could not verify the source turn for BTW.");
+    }
+    if (sourceBusy()) throw rpc("turn_in_progress", waitMessage);
+    if (!cutoff) throw rpc("invalid_params", "BTW needs one completed or stopped turn in the source.");
     const model = this.modelOf(source);
     const cwd = source.record.cwd;
     const native = source.record.native;
