@@ -66,7 +66,7 @@ export function sampleArchiveSpace(location: string, perMember: number): Archive
   if (WSL_GUEST) {
     const mountInfo = fs.readFileSync("/proc/self/mountinfo", "utf8");
     const guestDirectory = guestVolumePath(directory, mountInfo);
-    if (!guestDirectory) throw new RpcError("volume_unavailable", `Cannot identify the WSL guest volume for ${directory}. Windows host disk not measured.`);
+    if (!guestDirectory) throw new RpcError("volume_unavailable", `Cannot identify the WSL guest volume for ${directory}.`);
     measuredDirectory = guestDirectory;
   }
   const volume = fs.statfsSync(measuredDirectory, { bigint: true });
@@ -123,7 +123,7 @@ export function assertArchiveSpace(sample: ArchiveSpaceSample, pendingBudget: nu
   if (!sample.capacity) throw new RpcError("volume_unavailable", "The archive volume could not report its capacity.");
   const floor = archiveReserveFloor(sample.capacity, sample.guestOnly);
   if (sample.available < floor + pendingBudget) {
-    const scope = sample.guestOnly ? ` in WSL at ${sample.measuredDirectory}. Windows host disk not measured.` : ` on ${sample.measuredDirectory}.`;
+    const scope = sample.guestOnly ? ` in WSL at ${sample.measuredDirectory}.` : ` on ${sample.measuredDirectory}.`;
     throw new RpcError("retention_headroom", `There is too little free space for the archive reserve${scope}`,
       { availableBytes: sample.available, neededBytes: floor + pendingBudget });
   }

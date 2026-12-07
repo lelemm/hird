@@ -167,13 +167,6 @@ impl FamilyArchiveReview {
                 .unwrap_or_default();
             notices.push(format!("The hub checks for work immediately before sending. Full protection needs the newer hirdd on {target}."));
         }
-        if review.windows_host_disk_unmeasured == Some(true)
-            && (self.bulk || review.members.len() > 1)
-        {
-            notices.push(
-                "Windows host disk not measured. HIRD uses a larger WSL guest reserve.".into(),
-            );
-        }
         ReviewDialog {
             title,
             groups: [blockers, rows, notices].into_iter().filter(|group| !group.is_empty()).collect(),
@@ -271,12 +264,64 @@ impl FamilyArchiveReport {
                 bytes.div_ceil(1024)
             ));
         }
-        if result.windows_host_disk_unmeasured == Some(true) {
-            lines.push("Windows host disk not measured.".into());
-        }
         if lines.is_empty() {
             lines.push("Checking the reservation and applying the reviewed changes…".into());
         }
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hird_protocol::{
+        Address, TargetId, ThreadFamilyDisposition, ThreadFamilyMemberResult, ThreadFamilyStatus,
+        ThreadId,
+    };
+
+    #[test]
+    fn family_archive_does_not_display_wsl_measurement_metadata() {
+        let root = Address::new(&TargetId::new("local"), &ThreadId::new("root"));
+        let selection = ThreadFamilyForecastParams {
+            root: root.clone(),
+            action: ThreadFamilyAction::Archive,
+        };
+        let review = FamilyArchiveReview {
+            request_id: 1,
+            selection: selection.clone(),
+            root_title: "Example".into(),
+            bulk: true,
+            result: Some(Ok(HubThreadFamilyForecastResult {
+                selection,
+                members: vec![],
+                blockers: vec![],
+                digest: None,
+                windows_host_disk_unmeasured: Some(true),
+                legacy_write: Some(true),
+            })),
+        };
+        let mut measured = review.clone();
+        if let Some(Ok(result)) = &mut measured.result {
+            result.windows_host_disk_unmeasured = None;
+        }
+        assert_eq!(review.dialog(|_| "WSL".into()), measured.dialog(|_| "WSL".into()));
+
+        let mut result = HousekeepingStatusResult::new(ThreadFamilyStatus::Complete);
+        result.windows_host_disk_unmeasured = Some(true);
+        result.members.push(ThreadFamilyMemberResult {
+            address: root.clone(),
+            disposition: ThreadFamilyDisposition::Done,
+            was_archived: false,
+            archived: Some(true),
+            native_archived: None,
+            reason: None,
+        });
+        let report = FamilyArchiveReport {
+            cleanup_id: "test".into(),
+            members: vec![],
+            result: Some(result),
+            error: None,
+        };
+        assert_eq!(report.body(), format!("{} · Archived", root.as_str()));
     }
 }

@@ -37,7 +37,9 @@ test("WSL retention samples only guest volumes and uses the larger reserve with 
   assert.equal(archiveReserveFloor(1024 * gib, true), 8 * gib);
   const sample = { directory: "/mnt/c/fixture", device: "windows", measuredDirectory: "/", spaceDevice: "guest",
     guestOnly: true, allocated: 0, perMember: 0, capacity: 100 * gib, available: 3 * gib };
-  assert.throws(() => assertArchiveSpace(sample, 1024), /Windows host disk not measured/);
+  assert.throws(() => assertArchiveSpace(sample, 1024), {
+    message: "There is too little free space for the archive reserve in WSL at /.",
+  });
   assert.doesNotThrow(() => assertArchiveSpace({ ...sample, available: 5 * gib }, 1024));
 });
 

@@ -1495,7 +1495,7 @@ fn hub_space(dir: &Path, count: u32) -> Result<u64, ErrorObject> {
         guest_measurement_path(&directory, &mounts).ok_or_else(|| {
             super::hub_err(
                 "volume_unavailable",
-                "Cannot identify the hub journal's WSL guest volume. Windows host disk not measured.",
+                "Cannot identify the hub journal's WSL guest volume.",
             )
         })?
     } else {
@@ -1508,7 +1508,7 @@ fn hub_space(dir: &Path, count: u32) -> Result<u64, ErrorObject> {
         || stats.available_space() < reserve_floor(stats.total_space(), on_wsl) + journal_allowance
     {
         let reason = if on_wsl {
-            "The hub journal's WSL guest volume is below the retention reserve. Windows host disk not measured."
+            "The hub journal's WSL guest volume is below the retention reserve."
         } else {
             "The hub journal's volume is below the retention reserve."
         };

@@ -335,11 +335,11 @@ that the native files may need compaction to shrink.
 
 P552 and P553 are **Confirmed (owner, 2026-12-03)**. On WSL, the guard checks
 guest volumes only. For a recognized Windows drive mount, HIRD measures the
-identified Linux guest root and reports the backing volume as unmeasured. If
+identified Linux guest root and records the backing volume as unmeasured in the protocol. If
 mount information can't identify the required Linux volume, the plan stops.
 HIRD never queries
-the mounted Windows disk or launches a Windows command for this check. It says
-**Windows host disk not measured** and uses a guest floor of
+the mounted Windows disk or launches a Windows command for this check. The UI does not
+show the measurement-scope note; it still reports actual space blockers. HIRD uses a guest floor of
 `max(1 GiB, min(8 GiB, 4% of guest capacity))` plus the usual write allowances.
 The missing Windows measurement alone does not block the operation.
 
