@@ -685,7 +685,9 @@ fn skills_of(app: &HirdApp, draft: &DraftRef) -> Option<(hird_core::skills::Comp
             if state.queue_edits.contains_key(k) {
                 return None;
             }
-            Some((hird_core::skills::for_thread(state, k)?, state.drafts.get(k).map_or_else(String::new, |d| d.text.clone())))
+            let text = crate::btw::input(app, k).map(str::to_owned)
+                .or_else(|| state.drafts.get(k).map(|d| d.text.clone())).unwrap_or_default();
+            Some((hird_core::skills::for_thread(state, k)?, text))
         }
         DraftRef::New(id) => {
             let d = state.new_threads.iter().find(|d| d.id == *id)?;
@@ -845,6 +847,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                     }
                     if crate::btw::edit(app,k,text) {
                         app.ui.wpf_text.borrow_mut().record(&draft,None,text,p);
+                        follow_caret(app, &draft, p);
                         return Ok(());
                     }
                     let draft = app.client.state.drafts.entry(k.clone()).or_default();
@@ -1683,13 +1686,21 @@ mod tests {
     fn a_leading_slash_lists_skills_a_pick_is_its_insertion_and_a_path_lists_nothing() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
-        app.apply(vec![Action::Open(threads::fix())]);
+        let thread = threads::fix();
+        app.apply(vec![Action::Open(thread.clone())]);
+        settle(&mut app);
+        let effective = app.client.state.transcripts.get_mut(&thread).unwrap().effective.as_mut().unwrap();
+        effective.capabilities.push(hird_protocol::Capability::SideChat);
         // Nothing before the caret is known.
         assert!(skills_view(&app).is_null());
-        edit(&mut app, "composer.edit", "/re", 3);
-        // The list is asked for, and meanwhile the picker says it is loading.
+        // Built-in commands are visible even before the daemon's skill list has arrived.
+        edit(&mut app, "composer.edit", "/", 1);
+        assert!(skills_view(&app)["rows"].as_array().unwrap().iter().any(|r| r["label"] == "/btw"));
+        // A query with no matching built-in still shows that the native skills are loading.
+        edit(&mut app, "composer.edit", "/rele", 5);
         assert_eq!(skills_view(&app)["status"], "loading");
         settle(&mut app);
+        edit(&mut app, "composer.edit", "/re", 3);
         let v = skills_view(&app);
         assert_eq!(v["status"], "rows");
         assert_eq!((v["start"].as_u64(), v["end"].as_u64()), (Some(0), Some(3)));
