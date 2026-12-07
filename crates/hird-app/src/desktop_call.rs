@@ -344,18 +344,33 @@ pub(crate) fn bar(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey) {
     }
     let status = desktop["status"].as_str().unwrap_or_default();
     if !status.is_empty() {
+        use hird_core::design::{icon, row, space};
+        let clock = desktop["clock"].as_str();
+        let status = clock.map_or_else(|| status.to_owned(), |clock| format!("{status} · {clock}"));
+        let mute_label = desktop["mute"].as_str();
+        let can_end = desktop["end"] == true;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
             ui.label(secondary(status, &p));
-            if let Some(clock) = desktop["clock"].as_str() {
-                ui.label(secondary(clock, &p));
-            }
-            if let Some(label) = desktop["mute"].as_str()
-                && plain(ui, &p, label, None).clicked()
-            {
-                mute(app, key);
-            }
-            if desktop["end"] == true && plain(ui, &p, "End call", None).clicked() {
-                end(app, key);
+            let controls = u8::from(mute_label.is_some()) + u8::from(can_end);
+            if controls > 0 {
+                let controls_width = f32::from(controls) * (row::ICON_HIT + space::S) - space::S;
+                let gap = (ui.available_size_before_wrap().x - controls_width).max(0.0);
+                if gap > 0.0 {
+                    ui.add_space(gap);
+                }
+                if let Some(label) = mute_label {
+                    let glyph = if label == "Unmute" { icon::MIC_OFF } else { icon::MIC };
+                    if crate::ux::icon_action(ui, &p, glyph, label, true).clicked() {
+                        mute(app, key);
+                    }
+                }
+                if can_end {
+                    let end_palette = crate::theme::Palette { text: p.failed, text2: p.failed, ..p };
+                    if crate::ux::icon_action(ui, &end_palette, icon::PHONE, "End call", true).clicked() {
+                        end(app, key);
+                    }
+                }
             }
         });
     }
@@ -368,6 +383,9 @@ pub(crate) fn bar(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey) {
         egui::ScrollArea::vertical()
             .id_salt(("call-transcript", key.to_string()))
             .max_height(most)
+            // The bottom composer is measured with little or no available height. Set
+            // the viewport floor as well as its cap; auto_shrink still fits short transcripts.
+            .min_scrolled_height(most)
             .auto_shrink([false, true])
             .stick_to_bottom(true)
             .show(ui, |ui| {
