@@ -24,8 +24,8 @@ a per-chat agents toggle with a permission prompt are added.
   - **Text and prose have no box.** Agent prose sits directly on the window background. A user
     message is set apart by its own fill (a cool neutral, stronger than the faint fill — D155),
     by sitting at the right of the column, and by space — no outline.
-  - **Collapsed reasoning and tool lines are plain lines of text.** A short trailing label
-    identifies the detail, such as `reasoning` or `14 lines`.
+  - **Collapsed tool lines and silent thoughts are plain lines of text.** A short trailing label
+    identifies collapsible details, such as `14 lines`. Thoughts with text remain open.
   - **Composer selectors show a label and value**, such as `Codex gpt-6.2-sol`, with a fill
     on hover, keyboard focus, or while the menu is open.
   - **One filled button per screen**: the primary action. Every other button is plain text,

@@ -456,7 +456,7 @@ fn render(app: &HirdApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             let line = activity::line_of(&app.client.state, map, key, 0, item)?;
             let thought = activity::thought_text(item);
             json!({ "kind": "activity", "lead": line.text, "message": thought, "icon": line.in_progress.then_some("running"),
-                "defaultExpanded": thought.is_some(), "disclosureName": "thought", "copyText": line.text })
+                "alwaysExpanded": thought.is_some(), "defaultExpanded": thought.is_some(), "disclosureName": "thought", "copyText": line.text })
         }
         ItemBody::ToolCall(t) if t.workflow.is_some() && hird_core::workflow::card(&app.client.state, key, item).is_some() => {
             let card = t.workflow.as_ref().expect("workflow");
@@ -811,6 +811,7 @@ impl Projection<'_> {
                     return;
                 };
                 if let Some(line) = line
+                    && !matches!(item.body, ItemBody::Reasoning(_))
                     && matches!(string(&row, "kind"), "activity" | "call" | "tool")
                     && (row["parts"].as_array().is_some_and(|parts| !parts.is_empty())
                         || row["pills"].as_array().is_some_and(|pills| !pills.is_empty())
@@ -1608,9 +1609,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         "toggleActivity" => {
             let reasoning = app.client.state.transcripts.get(&k).and_then(|t| t.item(&item))
                 .is_some_and(|item| matches!(item.body, ItemBody::Reasoning(_)));
-            if reasoning {
-                app.ui.expansion.toggle_thought(&k, &item);
-            } else {
+            if !reasoning {
                 app.ui.expansion.toggle_line(&k, &item);
             }
             return Ok(());
@@ -2510,6 +2509,27 @@ mod tests {
         assert_eq!(row["parts"][4]["kind"], "image");
         assert_eq!(row["parts"][4]["action"]["id"], "openImage:0");
         assert_eq!(row["parts"][4]["request"]["id"], "previewImage:0");
+    }
+
+    #[test]
+    fn readable_thought_has_no_individual_disclosure() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = hird_core::input::Platform::Android;
+        let key = hird_core::demo::threads::parser();
+        app.apply(vec![Action::Open(key.clone())]);
+        let map = AttentionMap::compute(&app.client.state);
+        command(&mut app, "transcript.action", &json!({ "id": "parser-1", "action": "toggleWorked" })).unwrap();
+        command(&mut app, "transcript.action", &json!({ "id": "parser-3", "action": "toggleRun" })).unwrap();
+        // A stale renderer command cannot close a readable thought.
+        command(&mut app, "transcript.action", &json!({ "id": "parser-11", "action": "toggleActivity" })).unwrap();
+        let mut markdown = super::super::markdown_view::MarkdownView::default();
+        let frame = view(&app, &map, &mut markdown);
+        let row = frame["rows"].as_array().unwrap().iter().find(|row| row["id"] == "parser-11").unwrap();
+        assert_eq!(row["alwaysExpanded"], true);
+        assert!(row["message"].as_str().is_some_and(|text| !text.is_empty()));
+        assert!(row["activityToggle"].is_null());
+        assert!(row["stepLabel"].is_null());
     }
 
     #[test]

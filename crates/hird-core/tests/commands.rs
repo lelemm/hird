@@ -337,7 +337,7 @@ fn expand_and_collapse_all_tool_lines() {
     let (can_open, passive): (Vec<_>, Vec<_>) = lines.into_iter().partition(|line|
         hird_core::activity::holds(&transcript.items()[line.index], line).is_some());
     assert!(!can_open.is_empty() && can_open.iter().all(|line| line.expanded));
-    assert!(!passive.is_empty() && passive.iter().all(|line| !line.expanded));
+    assert!(!passive.is_empty() && passive.iter().all(|line| line.expanded == hird_core::activity::thought_text(&transcript.items()[line.index]).is_some()));
     hird_core::activity::collapse_all(&c.state, &k, &mut e);
     assert_eq!(e, hird_core::activity::Expansion::default());
 }

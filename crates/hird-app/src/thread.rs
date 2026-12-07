@@ -2769,7 +2769,6 @@ const BODY_MARGIN: Margin = Margin { left: 24, right: 0, top: 4, bottom: 8 };
 fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, now: i64, prose_gap: f32, actions: &mut Vec<Action>) -> Rect {
     let p = v.p;
     let item = &t.items()[l.index];
-    let thought = thought_text(item);
     let unit = Unit::new(l.index, l.diff.map_or(0, |d| d.file));
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
     let holds = hird_core::activity::holds(item, l);
@@ -2847,7 +2846,6 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     if resp.clicked() && holds.is_some() {
         match l.diff {
             Some(d) => v.ui.expansion.toggle_file(key, &l.id, d.file),
-            None if thought.is_some() => v.ui.expansion.toggle_thought(key, &l.id),
             None => v.ui.expansion.toggle_line(key, &l.id),
         }
     }
@@ -3031,12 +3029,12 @@ fn activity_detail(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Tra
     });
     // A guide down the open body, 12 left of its text: clicking it (or the line) closes it,
     // so the way back is in reach however long the output is (D158).
-    if body_guide(ui, &p, body.response.rect, &l.id) {
-        if thought.is_some() {
-            v.ui.expansion.toggle_thought(key, &l.id);
-        } else {
-            v.ui.expansion.toggle_line(key, &l.id);
-        }
+    if thought.is_some() {
+        let r = body.response.rect;
+        let x = r.left() + f32::from(BODY_MARGIN.left) - hird_core::design::space::M;
+        ui.painter().vline(x, (r.top() + 2.0)..=(r.bottom() - 6.0), egui::Stroke::new(hird_core::design::line::HAIRLINE, p.border));
+    } else if body_guide(ui, &p, body.response.rect, &l.id) {
+        v.ui.expansion.toggle_line(key, &l.id);
     }
 }
 
@@ -3673,7 +3671,7 @@ mod tests {
     }
 
     #[test]
-    fn hide_disclosure_uses_text_as_fill_and_chat_background_as_ink() {
+    fn hide_disclosure_uses_muted_fill_and_secondary_ink() {
         let ctx = egui::Context::default();
         let palette = Palette::DARK;
         for (label, hide) in [("Hide", true), ("14 lines", false)] {
@@ -3683,12 +3681,12 @@ mod tests {
                     "9 steps · 8 commands", &[], None, Some((label, true, hide)),
                     &mut |ui, at, g, ink| { ui.painter().galley(at, g, ink); });
             });
-            let ink = if hide { palette.bg } else { palette.text2 };
+            let ink = palette.text2;
             assert!(output.shapes.iter().any(|shape| matches!(
                 &shape.shape, egui::Shape::Text(t) if t.galley.text() == label && t.fallback_color == ink
             )));
             assert_eq!(output.shapes.iter().any(|shape| matches!(
-                &shape.shape, egui::Shape::Rect(r) if r.fill == palette.text2
+                &shape.shape, egui::Shape::Rect(r) if r.fill == palette.selected && r.corner_radius == egui::CornerRadius::same(3)
             )), hide);
             output.textures_delta.clear();
         }

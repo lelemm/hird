@@ -208,15 +208,10 @@ fn a_codex_turn_shows_no_line_for_hidden_reasoning() {
         ]
     );
 
-    e.toggle_thought(&key, &"parser-11".into());
-    assert!(shape(&c, &key, &e)[1].ends_with("| Thought for 3s]"));
-    e.toggle_thought(&key, &"parser-11".into());
-    assert!(shape(&c, &key, &e)[1].ends_with("| +Thought for 3s]"));
-
     let map = AttentionMap::compute(&c.state);
     hird_core::activity::collapse_all(&c.state, &key, &mut e);
     e.toggle_run(&key, &"parser-3".into());
-    assert!(shape(&c, &key, &e)[1].ends_with("| Thought for 3s]"));
+    assert!(shape(&c, &key, &e)[1].ends_with("| +Thought for 3s]"));
     hird_core::activity::expand_all(&c.state, &map, &key, &mut e);
     let expanded = shape(&c, &key, &e);
     assert!(expanded[1].ends_with("| +Thought for 3s]"));

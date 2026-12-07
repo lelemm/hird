@@ -133,10 +133,11 @@ internal sealed class TranscriptActivity : StackPanel
         groupOpen = data.Value("groupOpen").Flag();
         groupError.Text = data.Value("groupError").Text();
         groupError.Visibility = groupError.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        canExpand = groupToggle.Value("enabled").Flag() || data.Value("activityToggle").Value("enabled").Flag()
+        var alwaysExpanded = data.Value("alwaysExpanded").Flag();
+        canExpand = !alwaysExpanded && (groupToggle.Value("enabled").Flag() || data.Value("activityToggle").Value("enabled").Flag()
             || pills.Length > 0 || data.Value("parts").Elements().Any(part =>
                 part.Value("kind").Text() == "image" || part.Value("text").OptionalText() is not null)
-            || new[] { "detail", "message", "result", "receipt" }.Any(field => data.Value(field).OptionalText() is not null);
+            || new[] { "detail", "message", "result", "receipt" }.Any(field => data.Value(field).OptionalText() is not null));
         disclosure.Foreground = markerTone;
         var anchor = "transcript.row." + data.Value("id").Text();
         AutomationProperties.SetAutomationId(line, anchor);
@@ -190,7 +191,7 @@ internal sealed class TranscriptActivity : StackPanel
             return;
         }
         var isOpen = data.Value("activityOpen").Flag(state.Expanded.GetValueOrDefault("activity", data.Value("defaultExpanded").Flag()));
-        ShowExpanded(canExpand && isOpen);
+        ShowExpanded(alwaysExpanded || (canExpand && isOpen));
         if (IsExpanded)
             RenderDetails(data);
     }

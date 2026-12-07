@@ -326,9 +326,10 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
     val group = ActionItem.of(row["groupToggle"])
     val toggle = ActionItem.of(row["activityToggle"])
     val isGroup = group?.enabled == true
-    val canExpand = isGroup || toggle?.enabled == true || peers.isNotEmpty() ||
+    val alwaysExpanded = row["alwaysExpanded"].flag()
+    val canExpand = !alwaysExpanded && (isGroup || toggle?.enabled == true || peers.isNotEmpty() ||
         row["parts"].objects.any { it["kind"].str == "image" || it["text"].text != null } ||
-        listOf("detail", "message", "result", "receipt", "heading").any { row[it].text != null }
+        listOf("detail", "message", "result", "receipt", "heading").any { row[it].text != null })
     val open = if (isGroup) row["groupOpen"].flag() else
         row["activityOpen"].flag(state.expanded["activity"] ?: row["defaultExpanded"].flag())
     val stepLabel = if (canExpand && !isGroup) row["stepLabel"].text ?:
@@ -371,11 +372,15 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
                 BasicText(title, Modifier.weight(1f), style = type.ui.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 row["added"].text?.let { T(it, type.small, c.gitAdded) }
                 row["removed"].text?.let { T(it, type.small, c.gitDeleted) }
-                (stepLabel ?: row["tail"].text?.takeIf { isGroup }?.let { "· $it" })?.let { T(it, type.small, c.muted) }
+                (stepLabel ?: row["tail"].text?.takeIf { isGroup }?.let { "· $it" })?.let { label ->
+                    val modifier = if (stepLabel == "Hide") Modifier.background(c.selected, RoundedCornerShape(3.dp))
+                        .padding(horizontal = m.xs, vertical = 1.dp) else Modifier
+                    T(label, type.small, c.muted, modifier)
+                }
             }
         }
         row["groupError"].text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(start = m.xl)) }
-        if (canExpand && open && !isGroup) {
+        if (alwaysExpanded || (canExpand && open && !isGroup)) {
             DetailSurface(Modifier.padding(start = if (row["foldRun"].text != null) m.xl else m.hair)) {
                 row["heading"].text?.let { T(it, type.small, c.muted) }
                 for (peer in peers) {

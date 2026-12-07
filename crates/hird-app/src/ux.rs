@@ -1347,10 +1347,10 @@ fn activity_disclosure(painter: &Painter, p: &Palette, label: Arc<Galley>, x: f3
             pos2(x, top + (height - label.size().y) / 2.0),
             vec2(label.size().x + 2.0 * HIDE_SIDE_PAD, label.size().y),
         ).expand2(vec2(0.0, 1.0));
-        painter.rect_filled(chip, radius::CONTROL, ink);
+        painter.rect_filled(chip, 3.0, p.selected);
     }
-    let (inset, color) = if hide { (HIDE_SIDE_PAD, p.bg) } else { (0.0, ink) };
-    put(painter, label, x + inset, top, height, color);
+    let inset = if hide { HIDE_SIDE_PAD } else { 0.0 };
+    put(painter, label, x + inset, top, height, ink);
 }
 
 /// One activity row's line (`row::ACTIVITY` high), for production: its fill under the pointer
@@ -1395,7 +1395,7 @@ pub(crate) fn step_line(
     let count_g = counts.map(|(a, r)| (galley(ui, &a, cap.clone(), p.git_added), galley(ui, &r, cap.clone(), p.git_deleted)));
     let label_c = if st.hovered && !st.disabled { p.text } else { p.text2 };
     // A hidden label (the generic `Details` at rest) keeps its width: nothing moves.
-    let label_g = label.map(|(l, shown, hide)| (galley(ui, l, cap.clone(), if hide { p.bg } else { label_c }), shown, hide));
+    let label_g = label.map(|(l, shown, hide)| (galley(ui, l, cap.clone(), label_c), shown, hide));
     let mut tail = 0.0;
     if let Some((a, r)) = &count_g {
         tail += space::S + a.size().x + space::XS + r.size().x;
@@ -1486,10 +1486,11 @@ pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s
     let text_x = slot.right() + row::GAP;
     // The generic `Details` only under the pointer or focus; its width stays reserved.
     let end = if st.open { s.hide } else { s.holds };
-    let shown = hird_core::activity::step_label_at(s.holds, st.open, st.hovered || st.focused).is_some();
-    let eg = galley(ui, end, font(text::CAPTION), if st.open { p.bg } else { p.text2 });
+    let shown = !end.is_empty() && hird_core::activity::step_label_at(s.holds, st.open, st.hovered || st.focused).is_some();
+    let eg = galley(ui, end, font(text::CAPTION), p.text2);
     let pad = if st.open { 2.0 * HIDE_SIDE_PAD } else { 0.0 };
-    let room = line_rect.right() - space::S - eg.size().x - space::M - pad - text_x;
+    let tail = if end.is_empty() { 0.0 } else { eg.size().x + space::M + pad };
+    let room = line_rect.right() - space::S - tail - text_x;
     let tr = put(painter, elided(ui, s.text, &font(text::UI), ink2(p, st), room), text_x, top, lh, ink2(p, st));
     if shown {
         activity_disclosure(painter, p, eg, tr.right() + space::M, top, lh, p.text2, st.open);

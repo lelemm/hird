@@ -958,8 +958,8 @@ fn disclosure() -> Page {
         ActivityLeaf {
             mark: None,
             text: s("Thought for 12s"),
-            holds: s("reasoning"),
-            hide: s("Hide"),
+            holds: s(""),
+            hide: s(""),
             body: vec![
                 s("The decoder reads the length prefix before it checks the frame kind,"),
                 s("so a ping that carries a body is rejected as oversized. Checking"),
@@ -991,8 +991,10 @@ fn disclosure() -> Page {
     // A step's rect starts where its parent's does: its leading slot starts at the parent's
     // text edge, so its text is 24 right of the parent's, counted once.
     for (i, leaf) in leaves.iter().enumerate() {
-        b.plain(format!("worked.open.step-{}", i + 1), [left, y, half, act], Interaction::default(), Component::ActivityLeaf(leaf.clone()));
-        y += act;
+        let always_open = leaf.holds.is_empty() && !leaf.body.is_empty();
+        let height = act + if always_open { space::XS + text::UI.line * leaf.body.len() as f32 + space::S } else { 0.0 };
+        b.plain(format!("worked.open.step-{}", i + 1), [left, y, half, height], Interaction { open: always_open, ..Interaction::default() }, Component::ActivityLeaf(leaf.clone()));
+        y += height;
     }
     y += LINE_GAP + CAPTION;
     let open_leaf = &leaves[1];

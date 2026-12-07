@@ -3,7 +3,7 @@
 //! else is **activity** — one muted line each, consecutive lines sitting
 //! together as a run, a long run folded into one summary line. What needs the user is never
 //! collapsed. Workflow runs, requests and the budget notice each have an inline card.
-//! Reasoning with text opens by default within its run.
+//! Reasoning with text is always open within its run.
 //!
 //! Expansion is view state kept in [`Expansion`]; this module decides what each item becomes.
 
@@ -31,8 +31,6 @@ pub const SILENT_THOUGHT_SHOWN_AFTER: i64 = 2;
 pub struct Expansion {
     /// Activity lines shown expanded.
     pub lines: BTreeSet<(ThreadKey, ItemId)>,
-    /// Thoughts with text that the user closed.
-    collapsed_thoughts: BTreeSet<(ThreadKey, ItemId)>,
     /// Folded runs opened (keyed by their first item).
     pub runs: BTreeSet<(ThreadKey, ItemId)>,
     /// One file of a file-change item, shown as its diff (item, file index).
@@ -79,14 +77,6 @@ impl Expansion {
         let k = (key.clone(), id.clone());
         if !self.lines.remove(&k) {
             self.lines.insert(k);
-        }
-    }
-
-    /// Toggle a thought, which starts out expanded.
-    pub fn toggle_thought(&mut self, key: &ThreadKey, id: &ItemId) {
-        let k = (key.clone(), id.clone());
-        if !self.collapsed_thoughts.remove(&k) {
-            self.collapsed_thoughts.insert(k);
         }
     }
 
@@ -766,7 +756,7 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
                     line.highlighted = focus == Some(&item.id);
                     let entry = (key.clone(), item.id.clone());
                     line.expanded = if line.mark == LineMark::Thought {
-                        thought_text(item).is_some() && !expansion.collapsed_thoughts.contains(&entry)
+                        thought_text(item).is_some()
                     } else {
                         holds(item, &line).is_some() && (line.highlighted || expansion.lines.contains(&entry))
                     };
@@ -853,7 +843,7 @@ pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
         return Some("diff".into());
     }
     if line.mark == LineMark::Thought {
-        return thought_text(item).map(|_| "reasoning".into());
+        return None;
     }
     let has_details = match &item.body {
         ItemBody::ToolCall(tc) if line.call.is_some() => {
@@ -933,7 +923,6 @@ pub fn with_open_run_headers(state: &AppState, map: &AttentionMap, key: &ThreadK
 /// "Expand all tool lines": every folded run of the thread opens and every activity line in
 /// it is expanded (file diffs keep their own state: a turn's "show all" opens those).
 pub fn expand_all(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &mut Expansion) {
-    expansion.collapsed_thoughts.retain(|(k, _)| k != key);
     for b in blocks(state, map, key, expansion) {
         if let Block::Folded { first, .. } = b {
             expansion.runs.insert((key.clone(), first));
@@ -958,12 +947,7 @@ pub fn expand_all(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansi
 }
 
 /// "Collapse all tool lines": the thread's currently loaded lines, runs and diffs collapse.
-pub fn collapse_all(state: &AppState, key: &ThreadKey, expansion: &mut Expansion) {
-    if let Some(t) = state.transcripts.get(key) {
-        expansion.collapsed_thoughts.extend(t.items().iter()
-            .filter(|item| thought_text(item).is_some())
-            .map(|item| (key.clone(), item.id.clone())));
-    }
+pub fn collapse_all(_state: &AppState, key: &ThreadKey, expansion: &mut Expansion) {
     expansion.lines.retain(|(k, _)| k != key);
     expansion.runs.retain(|(k, _)| k != key);
     expansion.files.retain(|(k, _, _)| k != key);
@@ -1079,7 +1063,7 @@ mod tests {
     #[test]
     fn a_step_says_what_it_holds() {
         let thought = item(ItemBody::Reasoning(ReasoningItem { reasoning: "Check the prefix.".into(), summary: true }));
-        assert_eq!(holds(&thought, &line(LineMark::Thought, None)).as_deref(), Some("reasoning"));
+        assert_eq!(holds(&thought, &line(LineMark::Thought, None)), None);
         let silent = item(ItemBody::Reasoning(ReasoningItem { reasoning: " ".into(), summary: true }));
         assert_eq!(holds(&silent, &line(LineMark::Thought, None)), None);
         let mut tc: hird_protocol::ToolCallItem = serde_json::from_value(serde_json::json!({ "title": "cargo test", "tool": "command" })).expect("tool call");
