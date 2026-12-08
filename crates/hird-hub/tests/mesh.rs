@@ -329,7 +329,9 @@ fn an_agent_on_one_target_spawns_a_worker_on_another_waits_and_notifies_a_third_
         "Orchestrate the migration.".to_owned(),
         format!("/fake mesh-notify-when-done {}", m.address("alpha", &third)),
         format!("/fake mesh-spawn target=beta instance=pi_fake model=fake-small title=Remote-worker cwd={} | /fake say migrated 3 tables on beta", m.work("beta")),
-        "/fake mesh-wait $spawned".to_owned(),
+        // Wait for the result message itself. Watching the worker's state can validly
+        // return "done" before its final answer crosses the target relay.
+        "/fake mesh-wait".to_owned(),
         "/fake say All done: the worker on beta migrated 3 tables.".to_owned(),
     ]
     .join("\n");
