@@ -163,7 +163,7 @@ fn systems(view: &Value) -> impl Iterator<Item = &Value> {
 }
 
 pub(super) fn rail_height(view: &Value) -> f32 {
-    SEP_H + systems(view).count() as f32 * 78.0
+    SEP_H + systems(view).count() as f32 * 88.0
 }
 pub(super) fn detail_height(view: &Value) -> f32 {
     if systems(view).all(|s| s["available"] != true) {
@@ -263,16 +263,16 @@ fn description(s: &Value) -> String {
 
 pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
     for s in systems(view) {
-        let (r, resp) = ui.allocate_exact_size(vec2(52.0, 78.0), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(52.0, 88.0), Sense::hover());
         ux::glyph(
             ui.painter(),
-            pos2(r.center().x, r.top() + 8.0),
-            13.0,
+            pos2(r.center().x, r.top() + 14.0),
+            24.0,
             glyph(s),
             p.text2,
         );
         for (i, (field, _, _)) in FIELDS.iter().enumerate() {
-            let y = r.top() + 27.0 + i as f32 * 16.0;
+            let y = r.top() + 37.0 + i as f32 * 16.0;
             let resource_icon = match *field {
                 "cpu" => icon::CPU,
                 "ram" => icon::MEMORY,
@@ -280,7 +280,7 @@ pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
             };
             ux::glyph(
                 ui.painter(),
-                pos2(r.left() + 8.0, y),
+                pos2(r.left() + 12.0, y),
                 14.0,
                 resource_icon,
                 p.text2,
@@ -290,7 +290,7 @@ pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
                 p,
                 s,
                 field,
-                Rect::from_min_size(pos2(r.left() + 24.0, y - 2.0), vec2(28.0, 4.0)),
+                Rect::from_min_size(pos2(r.left() + 24.0, y - 2.0), vec2(24.0, 4.0)),
             );
         }
         resp.on_hover_text(description(s));
@@ -464,15 +464,59 @@ fn narrow(view: &Value, width: f32) -> bool {
         }
 }
 
-pub(super) fn dock_height(ui: &egui::Ui, view: &Value, width: f32) -> f32 {
-    let open = ui
-        .data(|d| d.get_temp::<bool>(storage_open_id(view)))
-        .unwrap_or(false);
-    if narrow(view, width) && !open && systems(view).any(|s| s["available"] == true) {
-        21.0 * systems(view).count() as f32 + 42.0
-    } else {
-        detail_height(view)
+/// Measure the footer's natural height and anchor it to the panel's lower edge.
+/// The worker viewport gives up space as volumes expand. Scrolling is only needed
+/// when the content exceeds the available panel height.
+pub(super) fn footer(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    view: &Value,
+    bounds: Rect,
+    reserve: f32,
+    name: &str,
+) -> f32 {
+    let limit = (bounds.height() - reserve).max(0.0);
+    if limit <= 0.0 {
+        return bounds.bottom();
     }
+    let id = ui.id().with((name, view["targetId"].as_str()));
+    let measured = ui
+        .data(|data| data.get_temp::<f32>(id))
+        .unwrap_or_else(|| detail_height(view));
+    let height = measured.min(limit);
+    let footer = bounds.with_min_y(bounds.bottom() - height);
+    let measurement_room = footer.with_max_y(footer.top() + limit);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(name)
+            .max_rect(measurement_room),
+    );
+    child.set_clip_rect(footer.intersect(ui.clip_rect()));
+    let shown = egui::ScrollArea::vertical()
+        .id_salt(name)
+        .max_height(limit)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, true])
+        .show(&mut child, |ui| detail(ui, p, view, limit));
+    let actual = shown.content_size.y.min(limit);
+    if (actual - height).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(id, actual));
+        ui.ctx()
+            .request_discard("the target resources footer changed height");
+        if !ui.ctx().will_discard() {
+            ui.ctx().request_repaint();
+        }
+    }
+    crate::anchors::record(
+        ui.ctx(),
+        name,
+        crate::anchors::Anchor {
+            visual: footer,
+            hit: None,
+            text: None,
+        },
+    );
+    footer.top()
 }
 
 pub(super) fn detail(ui: &mut egui::Ui, p: &Palette, view: &Value, height: f32) {
@@ -532,6 +576,93 @@ pub(super) fn detail(ui: &mut egui::Ui, p: &Palette, view: &Value, height: f32) 
 mod tests {
     use super::*;
     use hird_protocol::attach::TargetEntry;
+
+    #[test]
+    fn footer_grows_upward_when_volumes_expand_and_keeps_the_last_volume_visible() {
+        for name in ["agents.card.resources", "agents.dock.resources"] {
+            let ctx = egui::Context::default();
+            let app = crate::app::tests::demo_app(&ctx);
+            ctx.global_style_mut(|style| style.animation_time = 0.0);
+            let view = json!({
+                "targetId":"arch", "name":"Arch", "platform":"linux", "available":true,
+                "cpu":"0%", "cpuPercent":0, "ram":"25%", "ramPercent":25, "ramDetail":"8 / 32 GiB",
+                "volumes":[
+                    {"label":"/", "free":"125 GiB", "used":75, "project":true},
+                    {"label":"/boot", "free":"1.9 GiB", "used":7}
+                ]
+            });
+            let bounds = Rect::from_min_max(pos2(10.0, 10.0), pos2(510.0, 610.0));
+            let frame = |events, time| {
+                let mut top = 0.0;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(600.0, 640.0),
+                        )),
+                        events,
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        top = footer(ui, &app.p, &view, bounds, 100.0, name);
+                    },
+                );
+                output.textures_delta.clear();
+                (top, output)
+            };
+            for i in 0..4 {
+                frame(vec![], i as f64 * 0.1);
+            }
+            let (closed, output) = frame(vec![], 0.5);
+            let at = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "1 more volume" => {
+                        Some(t.pos + t.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .expect("volume disclosure is visible");
+            frame(vec![egui::Event::PointerMoved(at)], 0.6);
+            for (i, pressed) in [true, false].into_iter().enumerate() {
+                frame(
+                    vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    0.7 + i as f64 * 0.1,
+                );
+            }
+            for i in 0..4 {
+                frame(vec![], 1.0 + i as f64 * 0.1);
+            }
+            let (expanded, output) = frame(vec![], 1.5);
+            assert!(
+                output.shapes.iter().any(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if rect.fill == app.p.faint && rect.rect.width() > 400.0 =>
+                        (rect.rect.bottom() - bounds.bottom()).abs() < 0.5,
+                    _ => false,
+                }),
+                "resource group must remain pinned to the bottom edge"
+            );
+            assert!(expanded < closed - 20.0, "expanded footer must grow upward");
+            assert!(
+                output.shapes.iter().any(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "/boot" => {
+                        let ink = t.visual_bounding_rect();
+                        bounds.contains_rect(ink) && shape.clip_rect.contains_rect(ink)
+                    }
+                    _ => false,
+                }),
+                "expanded volume must fit without scrolling"
+            );
+        }
+    }
 
     fn target(id: &str, route: Value) -> TargetRecord {
         let entry: TargetEntry = serde_json::from_value(json!({

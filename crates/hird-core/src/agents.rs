@@ -108,7 +108,12 @@ pub fn more_count(more: &Overflow) -> String {
 }
 
 pub fn pill_cap_for(height: f32, limit: usize) -> usize {
-    pill_cap(height * PILL_HEIGHT_SHARE, PILL_ROW, PILL_FIXED_HEIGHT).min(limit.clamp(PILL_LIMIT_MIN, PILL_MAX))
+    pill_cap_for_row(height, limit, PILL_ROW)
+}
+
+/// Apply the shared rail density with a renderer's measured agent-row height.
+pub fn pill_cap_for_row(height: f32, limit: usize, row_height: f32) -> usize {
+    pill_cap(height * PILL_HEIGHT_SHARE, row_height, PILL_FIXED_HEIGHT).min(limit.clamp(PILL_LIMIT_MIN, PILL_MAX))
 }
 
 /// Minimum viewport height for a layout variant, before testing the pill's actual fit.

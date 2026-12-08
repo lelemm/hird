@@ -8,7 +8,7 @@ use crate::anchors::PopupSurface as _;
 use egui::{self, Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use hird_core::agents::{AgentRow, AgentsPanel, BudgetLine, DockEntry, RanOut, Flow, Overflow, PanelInput, PanelMode, Relation, card_groups, clusters, docked_clusters, docked_entries, pill, sibling_rows};
 use hird_core::agents::{
-    BUDGET_H, CARD_MARGIN, CARD_W, GLYPH_H, PILL_ROW, SEP_H, budget_extra,
+    BUDGET_H, CARD_MARGIN, CARD_W, GLYPH_H, SEP_H, budget_extra,
     card_offset, pill_offset, pill_travel, PILL_RIGHT,
 };
 use hird_core::attention::Mark;
@@ -101,6 +101,21 @@ pub(crate) fn poll_dock_hover(app: &mut HirdApp, ctx: &egui::Context) {
     }
 }
 
+/// Paint a three-point contour around the actual glyphs, leaving their open areas clear.
+fn outlined_text(painter: &egui::Painter, origin: egui::Pos2, galley: std::sync::Arc<egui::Galley>, p: &Palette) {
+    for step in 0..16 {
+        let angle = std::f32::consts::TAU * step as f32 / 16.0;
+        let offset = vec2(angle.cos(), angle.sin()) * 3.0;
+        painter.galley_with_override_text_color(origin + offset, galley.clone(), p.raised);
+    }
+    painter.galley(origin, galley, p.text);
+}
+
+fn outlined_glyph(painter: &egui::Painter, center: egui::Pos2, size: f32, glyph: char, color: egui::Color32, p: &Palette) {
+    let galley = painter.layout_no_wrap(glyph.to_string(), ux::icon_font(size), color);
+    outlined_text(painter, center - galley.size() / 2.0, galley, p);
+}
+
 /// A pill member: its provider glyph, the unseen outline, and one state badge.
 fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, unseen: bool, p: &Palette) {
     let radius = d * 0.62;
@@ -115,8 +130,7 @@ fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, 
         let col = if attention { p.failed } else { p.text };
         let corner = c + vec2(d * 0.34, d * 0.34);
         let size = text::UI.size;
-        painter.circle_filled(corner, size / 2.0 + hird_core::design::space::HAIR, p.raised);
-        crate::ux::glyph(painter, corner, size, g, col);
+        outlined_glyph(painter, corner, size, g, col, p);
     }
 }
 
@@ -190,17 +204,17 @@ fn relation_glyph(painter: &egui::Painter, c: egui::Pos2, relation: Relation, p:
 }
 
 fn arrow(painter: &egui::Painter, c: egui::Pos2, flow: Flow, p: &Palette) {
-    crate::ux::glyph(painter, c, hird_core::design::text::CAPTION.size, flow.glyph(), p.text);
+    outlined_glyph(painter, c, hird_core::design::text::CAPTION.size, flow.glyph(), p.text, p);
 }
 
 pub(crate) fn pill_cap_for(thread: Rect, limit: usize) -> usize {
-    hird_core::agents::pill_cap_for(thread.height(), limit)
+    hird_core::agents::pill_cap_for_row(thread.height(), limit, PILL_ROW)
 }
 
 /// Replace the multi-line overflow slot used by older renderers with one glyph.
 fn pill_height(layout: &hird_core::agents::PillLayout<'_>) -> f32 {
-    let base = hird_core::agents::pill_height(layout);
-    if layout.more.hidden == 0 { base } else { base - hird_core::agents::more_height(&layout.more) + 32.0 }
+    let base = hird_core::agents::pill_height(layout) + layout.icons() as f32 * (PILL_ROW - hird_core::agents::PILL_ROW);
+    if layout.more.hidden == 0 { base } else { base - hird_core::agents::more_height(&layout.more) + PILL_ROW }
 }
 
 pub(crate) fn pill_fits(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> bool {
@@ -234,16 +248,14 @@ pub(crate) fn regions_for(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> (
 /// The pill's "more" item (D168), in `r`.
 fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
     let center = r.center();
-    if m.unseen > 0 { painter.circle_stroke(center, 14.0, Stroke::new(1.0, p.unseen)); }
-    ux::glyph(painter, center, 24.0, icon::BOT, p.text2);
+    if m.unseen > 0 { painter.circle_stroke(center, PILL_ICON * 0.62, Stroke::new(1.0, p.unseen)); }
+    ux::glyph(painter, center, PILL_ICON, icon::BOT, p.text2);
     if m.needs_you > 0 {
-        painter.circle_filled(center, 6.0, p.raised);
-        ux::glyph(painter, center, 11.0, icon::NEEDS_YOU, p.failed);
+        outlined_glyph(painter, center, 16.0, icon::NEEDS_YOU, p.failed, p);
     }
-    let count = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(10.0), p.text);
-    let origin = pos2(r.right() - count.size().x, center.y + 4.0);
-    painter.rect_filled(Rect::from_min_size(origin, count.size()).expand(0.5), 2.0, p.raised);
-    painter.galley(origin, count, p.text);
+    let count = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(22.0), p.text);
+    let origin = pos2(r.right() - count.size().x - 2.0, center.y + 4.0);
+    outlined_text(painter, origin, count, p);
 }
 
 /// The single Related agents button in the title bar when the pill would cover the chat.
@@ -497,9 +509,11 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                 // Allow an entire row (including its focus ring) to fit even
                 // when the floating card's viewport is rounded to screen pixels.
                 let min_list_height = CARD_ROW + 2.0;
-                let available = (card_rect.bottom() - CARD_PAD - ui.cursor().top()).max(min_list_height);
-                let detail_room = details_extra.min((available - min_list_height).max(0.0));
-                let rest = (available - detail_room).max(min_list_height);
+                let list_top = ui.cursor().top();
+                let bounds = Rect::from_min_max(pos2(ui.cursor().left(), list_top), pos2(ui.max_rect().right(), card_rect.bottom() - CARD_PAD));
+                let footer_top = telemetry.as_ref().map_or(bounds.bottom(), |view|
+                    resources::footer(ui, &p, view, bounds, min_list_height, "agents.card.resources"));
+                let rest = (footer_top - list_top - space::XS).max(min_list_height);
                 egui::ScrollArea::vertical().id_salt("agents-card").max_height(rest).min_scrolled_height(rest).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     for (heading, rows) in &all {
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_HEAD), Sense::hover());
@@ -526,10 +540,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                     // viewport bottom is rounded differently from child rows.
                     ui.add_space(2.0);
                 });
-                if let Some(view) = &telemetry {
-                    ui.separator();
-                    egui::ScrollArea::vertical().id_salt("agents-card-telemetry").max_height(detail_room).show(ui, |ui| resources::detail(ui, &p, view, detail_room));
-                }
+
             } else {
                 ui.vertical_centered(|ui| {
                     if spent {
@@ -550,7 +561,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                         relation_glyph(ui.painter(), r.center(), c.relation, &p);
                         resp.on_hover_text(c.relation.heading());
                         for row in &c.rows {
-                            let (_, r) = ui.allocate_space(vec2(32.0, PILL_ROW));
+                            let (_, r) = ui.allocate_space(vec2(CELL, PILL_ROW));
                             let resp = ui.interact(r, pill_row_id(icon), Sense::click());
                             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, row.key.is_some(), &row.title));
                             let unseen = hird_core::agents::pill_unseen(&app.client.state, row);
@@ -582,9 +593,9 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                             }
                             ux_side::record_visible(ui, format!("agents.pill.row.{icon}"), Painted { visual: r, hit: r, text: None });
                             icon += 1;
-                            harness_icon(ui.painter(), r.center(), hird_core::agents::PILL_ICON, row, unseen, &p);
+                            harness_icon(ui.painter(), r.center(), PILL_ICON, row, unseen, &p);
                             if let Some(f) = row.flow {
-                                arrow(ui.painter(), pos2(r.right() - 1.0, r.top() + 8.0), f, &p);
+                                arrow(ui.painter(), pos2(r.right() - 5.0, r.top() + 8.0), f, &p);
                             }
                             if resp.clicked()
                                 && let Some(k) = &row.key
@@ -600,7 +611,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                         if !pl.clusters.is_empty() {
                             hairline(ui, &p);
                         }
-                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(CELL, PILL_ROW), Sense::click());
                         let tip = format!("{} hidden agents · {} need you · {} unread", pl.more.hidden, pl.more.needs_you, pl.more.unseen);
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
                         if resp.has_focus() { ux::focus_ring(ui.painter(), r, p.focus); }
@@ -846,6 +857,8 @@ pub(crate) fn schedule_activity_ages<'a>(ctx: &egui::Context, app: &HirdApp, row
 
 /// A pill cell: an icon action's square.
 const CELL: f32 = 52.0;
+const PILL_ICON: f32 = 44.0;
+const PILL_ROW: f32 = 64.0;
 /// The pill's inner padding.
 const PILL_PAD: f32 = (PILL_W - CELL) / 2.0;
 const PILL_W: f32 = hird_core::agents::PILL_WIDTH;
@@ -1097,16 +1110,9 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut HirdApp, panel: &AgentsPanel, 
         y = shown.response.rect.bottom();
     }
     let telemetry = app.client.state.selected_thread().map(|key| telemetry_view(app,key));
-    let footer_height = telemetry.as_ref().map_or(0.0, |v|resources::dock_height(ui,v,area.right()-inset-content_x));
-    let footer_top = (area.bottom() - footer_height.min((area.bottom()-y).max(0.0)*0.4)).max(y);
-    if let Some(view) = &telemetry {
-        let footer = Rect::from_min_max(pos2(content_x, footer_top), area.max - vec2(inset, 0.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-            ui.set_clip_rect(footer);
-            ui.separator();
-            egui::ScrollArea::vertical().id_salt("target-telemetry-footer").max_height(footer.height()).show(ui, |ui| resources::detail(ui, &p, view, footer.height()));
-        });
-    }
+    let bounds = Rect::from_min_max(pos2(content_x, y), area.max - vec2(inset, 0.0));
+    let footer_top = telemetry.as_ref().map_or(bounds.bottom(), |view|
+        resources::footer(ui, &p, view, bounds, CARD_ROW + CARD_HEAD, "agents.dock.resources"));
     let list = Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), footer_top));
     let groups = docked_clusters(panel);
     let mut hovered = None;
@@ -1382,7 +1388,7 @@ mod tests {
             assert_eq!(ring, unseen, "{name} unseen outline at {hit:?}");
             let running = paint.shapes.iter().any(|shape| match &shape.shape {
                 egui::Shape::Path(path) if path.points.len() > 2 => path.points.iter().all(|point| {
-                    ((point.distance(hit.center()) - hird_core::agents::PILL_ICON * 0.62).abs() < 0.1) && shape.clip_rect.contains(*point)
+                    ((point.distance(hit.center()) - PILL_ICON * 0.62).abs() < 0.1) && shape.clip_rect.contains(*point)
                 }),
                 _ => false,
             });
