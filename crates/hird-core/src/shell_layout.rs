@@ -160,8 +160,8 @@ fn narrow_width_keeps_rails_and_recovers_full_width_when_space_returns() {
     assert!(!one_view(960.0));
     let width = ChatWidth::Full;
     assert_eq!(width.resolve(312.0, space::CHAT_GUTTER), 268.0);
-    assert_eq!(width.resolve(672.0, shell::PILL_GUTTER), 504.0);
-    assert_eq!(width.resolve(2512.0, shell::PILL_GUTTER), 2344.0);
+    assert_eq!(width.resolve(672.0, shell::PILL_GUTTER), 544.0);
+    assert_eq!(width.resolve(2512.0, shell::PILL_GUTTER), 2384.0);
 }
 
 /// The minimum width for two icon actions beside the transcript and its rails.
@@ -320,8 +320,8 @@ fn action_breakpoints_match_the_shared_layout_at_intermediate_widths() {
 fn chat_split_reserves_the_pill_then_uses_the_compact_trigger_and_tabs() {
     use ChatSplit::{Split, Tabs};
     assert_eq!(chat_split(900., 0.32, true), Split { chat: AGENTS_FLOATING_MIN, compact_agents: false });
-    assert_eq!(chat_split(768., 0.80, true), Split { chat: AGENTS_FLOATING_MIN, compact_agents: false });
-    assert_eq!(chat_split(767., 0.32, true), Split { chat: 368., compact_agents: true });
+    assert_eq!(chat_split(728., 0.80, true), Split { chat: AGENTS_FLOATING_MIN, compact_agents: false });
+    assert_eq!(chat_split(727., 0.32, true), Split { chat: 368., compact_agents: true });
     assert_eq!(chat_split(648., 0.80, true), Split { chat: 368., compact_agents: true });
     assert_eq!(chat_split(647., 0.50, true), Tabs);
     assert_eq!(chat_split(648., 0.50, false), Split { chat: 368., compact_agents: false });

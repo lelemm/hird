@@ -320,6 +320,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("47", "pill-workers"),
     ("48", "docked-narrow"),
     ("resources-card", "wsl-with-windows-host"),
+    ("resources-pill", "wsl-with-windows-host"),
     ("resources-dock", "wsl-with-windows-host"),
     ("60", "pr-badges"),
     ("60@e-min", "pr-badges"),
@@ -1177,8 +1178,8 @@ fn wake_fixture(app: &mut HirdApp, scene: &str) {
 }
 
 pub(crate) fn setup(app: &mut HirdApp, id: &str) {
-    if matches!(id, "resources-card" | "resources-dock") {
-        setup(app, if id == "resources-card" { "28" } else { "48" });
+    if matches!(id, "resources-card" | "resources-dock" | "resources-pill") {
+        setup(app, match id { "resources-card" => "28", "resources-pill" => "27", _ => "48" });
         use hird_protocol::attach::{TargetTransport, WslTransport, WindowsInteropTransport};
         let key = app.client.state.selected_thread().expect("fleet thread").clone();
         let guest = app.client.state.targets.iter_mut().find(|t|t.entry.id == key.target).expect("fleet target");

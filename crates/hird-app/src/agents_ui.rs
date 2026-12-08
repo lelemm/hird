@@ -101,11 +101,11 @@ pub(crate) fn poll_dock_hover(app: &mut HirdApp, ctx: &egui::Context) {
     }
 }
 
-/// Paint a three-point contour around the actual glyphs, leaving their open areas clear.
+/// Paint a two-point contour around the actual glyphs, leaving their open areas clear.
 fn outlined_text(painter: &egui::Painter, origin: egui::Pos2, galley: std::sync::Arc<egui::Galley>, p: &Palette) {
     for step in 0..16 {
         let angle = std::f32::consts::TAU * step as f32 / 16.0;
-        let offset = vec2(angle.cos(), angle.sin()) * 3.0;
+        let offset = vec2(angle.cos(), angle.sin()) * 2.0;
         painter.galley_with_override_text_color(origin + offset, galley.clone(), p.raised);
     }
     painter.galley(origin, galley, p.text);
@@ -251,10 +251,10 @@ fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
     if m.unseen > 0 { painter.circle_stroke(center, PILL_ICON * 0.62, Stroke::new(1.0, p.unseen)); }
     ux::glyph(painter, center, PILL_ICON, icon::BOT, p.text2);
     if m.needs_you > 0 {
-        outlined_glyph(painter, center, 16.0, icon::NEEDS_YOU, p.failed, p);
+        outlined_glyph(painter, center, 12.0, icon::NEEDS_YOU, p.failed, p);
     }
-    let count = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(22.0), p.text);
-    let origin = pos2(r.right() - count.size().x - 2.0, center.y + 4.0);
+    let count = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(14.0), p.text);
+    let origin = pos2(r.right() - count.size().x - 1.0, center.y - 2.0);
     outlined_text(painter, origin, count, p);
 }
 
@@ -325,12 +325,12 @@ fn plan_button(ui: &mut egui::Ui, app: &mut HirdApp, compact: bool) {
     if let Some((key, revision, unread)) = plan_revision(app) {
         let tip = format!("Open plan v{revision}{}", if unread { " · Unread" } else { "" });
         let clicked = if compact {
-            let (r, resp) = ui.allocate_exact_size(vec2(32.0, 36.0), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
             let resp = resp.on_hover_text(&tip);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
             let center = pos2(r.center().x, r.top()+11.0);
-            ux::glyph(ui.painter(), center, 20.0, icon::FILE, if unread {app.p.text} else {app.p.text2});
-            if unread { ui.painter().circle_stroke(center, 13.0, Stroke::new(1.0, app.p.unseen)); }
+            ux::glyph(ui.painter(), center, 16.0, icon::FILE, if unread {app.p.text} else {app.p.text2});
+            if unread { ui.painter().circle_stroke(center, 11.0, Stroke::new(1.0, app.p.unseen)); }
             let g = ui.painter().layout_no_wrap(format!("v{revision}"), theme::ui(10.0), app.p.text2);
             ui.painter().galley(pos2(r.center().x-g.size().x/2.0, r.bottom()-g.size().y), g, app.p.text2);
             resp.clicked()
@@ -856,9 +856,9 @@ pub(crate) fn schedule_activity_ages<'a>(ctx: &egui::Context, app: &HirdApp, row
 }
 
 /// A pill cell: an icon action's square.
-const CELL: f32 = 52.0;
-const PILL_ICON: f32 = 44.0;
-const PILL_ROW: f32 = 64.0;
+const CELL: f32 = 32.0;
+const PILL_ICON: f32 = 22.0;
+const PILL_ROW: f32 = 32.0;
 /// The pill's inner padding.
 const PILL_PAD: f32 = (PILL_W - CELL) / 2.0;
 const PILL_W: f32 = hird_core::agents::PILL_WIDTH;

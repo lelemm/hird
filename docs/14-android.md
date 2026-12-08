@@ -312,7 +312,8 @@ target resources. The shared Appearance setting chooses a maximum of 1–7 indiv
 shortcuts (default 3); smaller viewports condense them into the overflow. Related agents displays
 the expanded target resource list in its footer, including every measured volume.
 
-The compact rail identifies each platform by icon and shows CPU, memory and disk icons beside five square cells each.
+The compact rail identifies each platform by icon and shows CPU, memory and disk icons beside numeric percentages.
+Segmented meters remain in the expanded resource footer.
 CPU pressure and Memory readings are centered within their columns. A short chat folds hardware into the sheet and retains a small square
 for warnings. The overflow harness carries the hidden count at bottom right, an unread
 ring, and the attention mark centered on the glyph. Tapping it opens the first hidden agent.

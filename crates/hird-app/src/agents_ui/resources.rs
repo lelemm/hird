@@ -163,7 +163,7 @@ fn systems(view: &Value) -> impl Iterator<Item = &Value> {
 }
 
 pub(super) fn rail_height(view: &Value) -> f32 {
-    SEP_H + systems(view).count() as f32 * 88.0
+    SEP_H + systems(view).count() as f32 * 64.0 + space::S
 }
 pub(super) fn detail_height(view: &Value) -> f32 {
     if systems(view).all(|s| s["available"] != true) {
@@ -263,16 +263,16 @@ fn description(s: &Value) -> String {
 
 pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
     for s in systems(view) {
-        let (r, resp) = ui.allocate_exact_size(vec2(52.0, 88.0), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(32.0, 64.0), Sense::hover());
         ux::glyph(
             ui.painter(),
-            pos2(r.center().x, r.top() + 14.0),
-            24.0,
+            pos2(r.center().x, r.top() + 10.0),
+            18.0,
             glyph(s),
             p.text2,
         );
-        for (i, (field, _, _)) in FIELDS.iter().enumerate() {
-            let y = r.top() + 37.0 + i as f32 * 16.0;
+        for (i, (field, label, _)) in FIELDS.iter().enumerate() {
+            let y = r.top() + 28.0 + i as f32 * 14.0;
             let resource_icon = match *field {
                 "cpu" => icon::CPU,
                 "ram" => icon::MEMORY,
@@ -280,21 +280,36 @@ pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
             };
             ux::glyph(
                 ui.painter(),
-                pos2(r.left() + 12.0, y),
-                14.0,
+                pos2(r.left() + 5.0, y),
+                10.0,
                 resource_icon,
                 p.text2,
             );
-            mini(
-                ui.painter(),
-                p,
-                s,
-                field,
-                Rect::from_min_size(pos2(r.left() + 24.0, y - 2.0), vec2(24.0, 4.0)),
+            let percent = s[format!("{field}Percent")].as_f64().map_or_else(
+                || "—".to_owned(),
+                |v| format!("{:.0}%", v.clamp(0.0, 100.0)),
             );
+            let color = ink(p, &s[format!("{field}Level")]);
+            let number = ui
+                .painter()
+                .layout_no_wrap(percent.clone(), theme::ui(10.0), color);
+            ui.painter().galley(
+                pos2(r.right() - number.size().x, y - number.size().y / 2.0),
+                number,
+                color,
+            );
+            let row = Rect::from_center_size(pos2(r.center().x, y), vec2(r.width(), 14.0));
+            let unit = if *field == "disk" { " used" } else { "" };
+            ui.interact(
+                row,
+                ui.id().with(("resource", s["name"].as_str(), field)),
+                Sense::hover(),
+            )
+            .on_hover_text(format!("{label} · {percent}{unit}"));
         }
         resp.on_hover_text(description(s));
     }
+    ui.add_space(space::S);
 }
 
 pub(crate) fn summary(ui: &mut egui::Ui, p: &Palette, view: &Value) {

@@ -23,6 +23,7 @@ import dev.hird.android.core.objects
 import dev.hird.android.core.text
 import kotlinx.serialization.json.JsonElement
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 private val fields = listOf("cpu" to "C", "ram" to "R", "disk" to "D")
 
@@ -81,16 +82,21 @@ internal fun TargetRailMetrics(telemetry: JsonElement, condensed: Boolean) {
         if (level != null) Box(Modifier.size(m.xs).background(c.resourceInk(level)).semantics { contentDescription = "Target resources: $level" })
         return
     }
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(m.xs)) {
+    Column(Modifier.padding(bottom = m.s), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(m.xs)) {
         for (s in systems) {
             Column(horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.semantics { contentDescription = s["name"].text.orEmpty() },
                 verticalArrangement = Arrangement.spacedBy(m.xs)) {
                 DesignIcon(platformIcon(s), c.muted, size = m.icon)
-                for ((field, _) in fields) Row(verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(m.s), modifier = Modifier.height(m.l)) {
-                    DesignIcon(if (field == "ram") "memory" else field, c.muted, size = m.l)
-                    Meter(s[field + "Percent"].double, c.resourceInk(s[field + "Level"].text), Modifier.width(m.xxl))
+                for ((field, _) in fields) Row(
+                    Modifier.width(m.xxl + m.xs).height(m.l),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    DesignIcon(if (field == "ram") "memory" else field, c.muted, size = m.m)
+                    val percent = s[field + "Percent"].double?.let { "${it.coerceIn(0.0,100.0).roundToInt()}%" } ?: "—"
+                    T(percent, LocalType.current.small.copy(fontSize = LocalType.current.small.fontSize * 0.75f),
+                        c.resourceInk(s[field + "Level"].text), maxLines = 1)
                 }
             }
         }
