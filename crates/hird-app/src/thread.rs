@@ -3431,7 +3431,7 @@ mod tests {
         let map = AttentionMap::compute(&app.client.state);
         let mut out = ctx.run_ui(input, |ui| transcript(ui, &mut app, &map, &key, 0, &mut Vec::new()));
         out.textures_delta.clear();
-        for label in ["Generated report", "Download…", "Open", "Dismiss"] {
+        for label in ["Generated report", "Download…", "Open", "Open Markdown reader", "Dismiss"] {
             assert!(out.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(line) if line.galley.text() == label)), "{label}");
         }
         let label_at = |label: &str| out.shapes.iter().find_map(|shape| match &shape.shape {

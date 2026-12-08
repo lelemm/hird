@@ -476,7 +476,7 @@ fn tab_info(app: &HirdApp, area: &crate::preview_controller::BrowserArea, tab: &
         TabKind::Browser if tab.artifact_name().is_some() => TabGlyph::File,
         TabKind::Browser => TabGlyph::Browser,
         TabKind::Files => TabGlyph::Folder,
-        TabKind::Plan | TabKind::Btw(_) => TabGlyph::File,
+        TabKind::Plan | TabKind::Markdown | TabKind::Btw(_) => TabGlyph::File,
         TabKind::File(_) => TabGlyph::File,
         TabKind::Diff(path) => TabGlyph::Diff(git_status(&area.tree, path).unwrap_or(GitFileStatus::Modified)),
         TabKind::Terminal(_) => TabGlyph::Terminal,
@@ -1359,6 +1359,35 @@ fn draw(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey) {
     }
     if let TabKind::Btw(id)=tab.kind.clone(){crate::btw::draw(ui,app,key,&id);return;}
     if tab.kind == TabKind::Plan {crate::planning::draw(ui,app,key);return;}
+    if tab.kind == TabKind::Markdown {
+        let Some(doc) = tab.markdown.as_ref() else { return };
+        let text = doc.text.as_str();
+        ui.horizontal(|ui| {
+            if ui.selectable_label(!tab.markdown_raw, "Markdown").clicked() { tab.markdown_raw = false; }
+            if ui.selectable_label(tab.markdown_raw, "Raw").clicked() { tab.markdown_raw = true; }
+            if ui.button("Copy").clicked() { ui.ctx().copy_text(text.to_owned()); }
+        });
+        egui::ScrollArea::vertical().id_salt(("artifact-markdown", id, tab.markdown_raw)).show(ui, |ui| {
+            if tab.markdown_raw {
+                ui.add(egui::Label::new(egui::RichText::new(text).monospace()).selectable(true));
+            } else {
+                let blocks = doc.blocks.iter().collect::<Vec<_>>();
+                tab.markdown_selection.begin(key);
+                let mut sc = crate::seltext::SelCx {
+                    ts: &mut tab.markdown_selection,
+                    unit: hird_core::selection::Unit::new(0, 0),
+                };
+                crate::markdown::show(ui, &mut sc, &blocks, &p, p.text, 14.);
+                if tab.markdown_selection.end(ui, ui.clip_rect(), None, |_| vec![]) {
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        if let Some(url) = tab.markdown_selection.take_opened_link() {
+            app.apply(vec![crate::app::Action::OpenUrl(url)]);
+        }
+        return;
+    }
     if tab.kind != TabKind::Browser {
         ui.push_id(id, |ui| crate::file_pane_ui::draw(ui, app, key, id));
         return;

@@ -143,7 +143,7 @@ fun ThreadScreen(
         }
     }
     val activePlanTab = browser["tabs"].objects.any {
-        it["id"].scalar == browser["active"].scalar && it["kind"].text in setOf("plan", "btw")
+        it["id"].scalar == browser["active"].scalar && it["kind"].text in setOf("plan", "btw", "markdown")
     }
     val sideVisible = browser != null && side != null && !showsChat(browser, side)
     val leavePlan = {

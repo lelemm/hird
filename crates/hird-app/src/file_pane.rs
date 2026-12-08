@@ -15,6 +15,7 @@ pub(crate) enum TabKind {
     Browser,
     Files,
     Plan,
+    Markdown,
     Btw(String),
     File(String),
     Diff(String),

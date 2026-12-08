@@ -383,6 +383,7 @@ fun SideContent(browser: JsonElement?, threadId: String, side: SidePaneState, se
             "terminal" -> TerminalPane(threadId, tab!!, side.terminals[active ?: -1], side, send)
             "btw" -> BtwPane(browser["btw"], send)
             "plan" -> PlanningPane(browser["plan"], send)
+            "markdown" -> ArtifactMarkdownPane(browser["markdown"])
             "browser" -> if (tab != null && active != null) BrowserPane(browser, tab, threadId, active, send)
             else -> {}
         }

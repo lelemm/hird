@@ -2285,6 +2285,7 @@ mod tests {
             ids.push(row["id"].clone());
             assert_eq!(row["actions"][0]["id"], "artifactDownload");
             assert_eq!(row["actions"][1]["id"], "artifactOpen");
+            assert!(row["actions"].as_array().unwrap().iter().any(|a| a["id"] == "artifactMarkdown" && a["enabled"] == true));
             assert_eq!(row["actions"].as_array().unwrap().last().unwrap()["id"], "artifactDismiss");
             if key != &worker { assert!(row["text"].as_str().unwrap().contains("index-rebuild")); }
         }

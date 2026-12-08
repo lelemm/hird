@@ -1384,7 +1384,10 @@ HTML, PDF and raster images from an isolated tab origin. HTML is rendered as a s
 document with inline CSS and embedded data images by default. The desktop browser toolbar
 shows the original filename in a read-only field and offers the user
 [JavaScript and Network permissions](11-preview.md#isolated-html-tabs-p364-p593). SVG and Office documents use Download
-or Open. File actions fetch and verify the published bytes in ranges through the originating
+or Open. Markdown artifacts (.md and .markdown, case-insensitive) additionally offer
+**Open Markdown reader**, a read-only tab named after the file with Markdown and Raw
+views, using the same renderer as Plan Mode without requiring an integrated browser.
+File actions fetch and verify the published bytes in ranges through the originating
 target's existing connection. **Dismiss** hides the card in the current conversation and
 remembers that choice on this host. Worker and ancestor copies can be dismissed independently.
 

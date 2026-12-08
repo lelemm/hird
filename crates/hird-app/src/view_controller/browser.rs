@@ -105,6 +105,14 @@ impl BrowserPipe {
             }
             current["plan"]=plan;
         }
+        if let Some(tab) = thread.as_ref().and_then(|k| app.browsers.areas.get(k))
+            .filter(|area| !area.chat)
+            .and_then(|area| area.tabs.iter().find(|tab| tab.id == area.active))
+            && let Some(doc) = tab.markdown.as_ref()
+        {
+            current["markdown"] = json!({"id": tab.id, "text": doc.text,
+                "blocks": doc.blocks.iter().map(super::markdown_view::block).collect::<Vec<_>>()});
+        }
         current["splitChatWidth"] = json!(split_chat_width);
         if app.preview_ui.demo_page {
             current["demoPage"] = json!(hird_core::pane_view::BROWSER_DEMO_PAGE);
