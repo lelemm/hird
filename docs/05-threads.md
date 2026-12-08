@@ -794,25 +794,26 @@ then reads **Resume thread discovery for this project**, which turns discovery b
 ## Sidebar grouping
 
 Three levels — machine (origin), project, worktree — each independently switchable at any
-time. They are drawn as **flat sections under sticky headers, not as a tree** (decided): the
-levels that are switched on make up each section's header.
+time. The desktop list is flat, not a tree: when the machine level is on, its sticky
+header sits above its project/worktree groups. The current group header sticks below it,
+and clicking the machine heading collapses or expands its groups.
 
 ```
-hird · feature/protocol                      devbox     ← one header per group, sticky
+devbox                                 ← sticky machine header
+hird · feature/protocol
   ▶ Fix frame decoder                            2m
   ○ Explain the handshake                        2h
-api · main                                    local
+local
+api · main
   ▶ Migrate auth module — orchestrator          3 👥
 ```
 
-Turning a level off removes that level and merges its children upward:
-
-| Origin | Project | Worktree | Result |
+| Origin | Project | Worktree | Desktop result |
 | --- | --- | --- | --- |
-| on | on | on | One section per worktree on each machine: `project · worktree` — `machine` |
-| off | on | on | One section per worktree, the same project on different machines merged |
-| on | off | off | One section per machine |
-| off | off | off | No headers: one list, newest first |
+| on | on | on | Collapsible sticky machine heading above the sticky `project · worktree` heading |
+| off | on | on | Sticky `project · worktree · machine` sections without separate machine headings |
+| on | off | off | One sticky section per machine |
+| off | off | off | No group headers: one list, newest first |
 
 Within any group, threads sort by last activity. Threads needing attention float to the top of
 their group. Grouping is a view over the same rows, so toggling is instant and needs no
