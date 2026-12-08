@@ -112,7 +112,27 @@ fn older_button(ui: &egui::Ui, p: &crate::theme::Palette, anchor: &str, label: &
 }
 
 pub(crate) fn window_sections(app: &HirdApp, map: &AttentionMap, now: i64) -> Vec<Section> {
-    sections_for_query(app, map, now, &app.ui.search)
+    let sections = sections_for_query(app, map, now, &app.ui.search);
+    if app.ui.platform == hird_core::input::Platform::Android {
+        sections
+    } else {
+        hird_core::sidebar::desktop_sections(&app.client.state, app.ui.grouping, sections,
+            app.ui.search.trim().is_empty().then_some(&app.ui.collapsed_groups))
+    }
+}
+
+pub(crate) fn machine_child(app: &HirdApp, section: &Section) -> bool {
+    let grouping = app.ui.grouping;
+    section.kind == SectionKind::Group && grouping.machine && (grouping.project || grouping.worktree)
+}
+
+pub(crate) fn header_retry_target<'a>(state: &'a hird_core::state::AppState, section: &'a Section) -> Option<&'a hird_protocol::TargetId> {
+    if let SectionKind::Machine(target) = &section.kind {
+        return Some(target);
+    }
+    let header = section.header.as_ref()?;
+    let name = header.machine.as_deref().unwrap_or(&header.left);
+    state.targets.iter().find(|t| t.entry.name.as_str() == name).map(|t| &t.entry.id)
 }
 
 pub(crate) fn new_thread_in_section(app: &HirdApp, section: &Section) -> Option<Action> {
@@ -177,7 +197,7 @@ pub(crate) fn toggle_settled(app: &mut HirdApp, section: &Section) {
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
-    section.header.is_some() && matches!(section.kind, SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers)
+    section.header.is_some() && matches!(section.kind, SectionKind::Machine(_) | SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers)
 }
 
 pub(crate) fn can_toggle_section(app: &HirdApp, section: &Section) -> bool {
@@ -196,8 +216,12 @@ pub(crate) fn toggle_section(app: &mut HirdApp, section: &Section) {
             app.ui.sidebar_discovery.toggle_sessions(sidebar_discovery::SESSIONS);
         }
         _ if is_collapsible_group(section) => {
-            if !app.ui.collapsed_groups.remove(&section.id) {
-                app.ui.collapsed_groups.insert(section.id.clone());
+            let key = match &section.kind {
+                SectionKind::Machine(target) => hird_core::sidebar::machine_fold_key(target),
+                _ => section.id.clone(),
+            };
+            if !app.ui.collapsed_groups.remove(&key) {
+                app.ui.collapsed_groups.insert(key);
             }
         }
         _ => return,
@@ -629,14 +653,45 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
             {
                 ui.scroll_to_rect(Rect::from_min_size(pos2(left, origin + top), vec2(width, *height)), Some(egui::Align::Center));
             }
+            // The active project pins below its machine. The next project pushes just
+            // that lower header away; the next top-level section pushes the whole stack.
+            let heads: Vec<_> = lines.iter().filter_map(|(ly, _, line)| match line {
+                Line::Head(s) => Some((*ly, *s)),
+                _ => None,
+            }).collect();
+            let at = view.top();
+            let root = heads.iter().rposition(|(y, s)| *y <= at && !machine_child(app, s));
+            let mut sticky = [None, None];
+            if let Some(root) = root {
+                let (y, section) = heads[root];
+                let end = heads[root + 1..].iter().position(|(_, s)| !machine_child(app, s))
+                    .map_or(heads.len(), |i| root + 1 + i);
+                let children = &heads[root + 1..end];
+                let child = if matches!(section.kind, SectionKind::Machine(_)) {
+                    children.iter().rposition(|(y, _)| *y <= at + HEAD)
+                } else { None };
+                let boundary = heads.get(end).map_or(f32::INFINITY, |(y, _)| *y - HEAD_GAP);
+                let top = at.min(boundary - if child.is_some() { HEAD * 2.0 } else { HEAD });
+                let rect_at = |y| Rect::from_min_size(pos2(left, origin + y), vec2(width, HEAD));
+                if y <= at {
+                    sticky[0] = Some((section, rect_at(top)));
+                }
+                if let Some(child) = child {
+                    let next = children.get(child + 1).map_or(boundary, |(y, _)| *y - HEAD_GAP);
+                    sticky[1] = Some((children[child].1, rect_at((top + HEAD).min(next - HEAD))));
+                }
+            }
+            let clip = ui.clip_rect();
+            let covered = sticky.iter().flatten().map(|(_, rect)| rect.bottom()).fold(clip.top(), f32::max);
+            ui.set_clip_rect(clip.with_min_y(covered));
             // Rows, only those in view.
             for (ly, h, line) in &lines {
-                if ly + h < view.top() || *ly > view.bottom() {
+                if origin + ly + h <= ui.clip_rect().top() || *ly > view.bottom() {
                     continue;
                 }
                 // The sticky painter owns the header once its natural top is above the clip.
                 // One widget keeps the same keyboard focus while its visible position changes.
-                if matches!(line, Line::Head(_)) && *ly < view.top() {
+                if matches!(line, Line::Head(s) if sticky.iter().flatten().any(|(pinned, _)| pinned.id == s.id)) {
                     continue;
                 }
                 let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
@@ -644,9 +699,10 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
                     Line::Head(s) | Line::Discovered(s) | Line::Row(s, _) | Line::Settled(s) | Line::SettledRow(s, _) | Line::Older(s, ..) => &s.id,
                 };
                 // Where each section is, for dropping dragged rows on it (D144).
+                let drop_rect = rect.intersect(ui.clip_rect());
                 match app.ui.drop_zones.last_mut() {
-                    Some((last, zone)) if last == id => *zone = zone.union(rect),
-                    _ => app.ui.drop_zones.push((id.clone(), rect)),
+                    Some((last, zone)) if last == id => *zone = zone.union(drop_rect),
+                    _ => app.ui.drop_zones.push((id.clone(), drop_rect)),
                 }
                 match line {
                     Line::Head(s) => {
@@ -667,24 +723,23 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
                     Line::Older(s, scope, line) => older_line(ui, app, s, scope, line, rect, actions),
                 }
             }
-            // Sticky header: the section being read stays pinned until the next pushes it away.
-            let heads: Vec<(f32, &Section)> = lines.iter().filter_map(|(ly, _, l)| match l { Line::Head(s) => Some((*ly, *s)), _ => None }).collect();
-            if let Some(pos) = heads.iter().rposition(|(hy, _)| *hy <= view.top()) {
-                let (hy, s) = heads[pos];
-                if hy < view.top() {
-                    let next = heads.get(pos + 1).map_or(f32::INFINITY, |(n, _)| *n - HEAD_GAP);
-                    let top = view.top().min(next - HEAD);
-                    let rect = Rect::from_min_size(pos2(left, origin + top), vec2(width, HEAD));
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(left - INSET, rect.top()), pos2(left + width + INSET, rect.bottom())), 0.0, p.panel);
-                    app.ui.list_heads.push((s.id.clone(), rect));
-                    if let Some((_, zone)) = app.ui.drop_zones.iter_mut().find(|(id, _)| *id == s.id) {
-                        *zone = zone.union(rect);
-                    } else {
-                        app.ui.drop_zones.insert(0, (s.id.clone(), rect));
-                    }
-                    header(ui, app, s, rect, actions);
+            for (i, (s, rect)) in sticky.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))) {
+                let anchor_clip = if i == 1 {
+                    clip.with_min_y(sticky[0].map_or(clip.top(), |(_, r)| r.bottom().max(clip.top())))
+                } else { clip };
+                let visible = rect.intersect(anchor_clip);
+                if !visible.is_positive() { continue; }
+                ui.set_clip_rect(anchor_clip);
+                ui.painter().rect_filled(Rect::from_min_max(pos2(left - INSET, rect.top()), pos2(left + width + INSET, rect.bottom())), 0.0, p.panel);
+                app.ui.list_heads.push((s.id.clone(), rect));
+                if let Some((_, zone)) = app.ui.drop_zones.iter_mut().find(|(id, _)| *id == s.id) {
+                    *zone = zone.union(visible);
+                } else {
+                    app.ui.drop_zones.insert(0, (s.id.clone(), visible));
                 }
+                header(ui, app, s, rect, actions);
             }
+            ui.set_clip_rect(clip);
         })
     });
     app.ui.list_rect = Some(shown.inner_rect);
@@ -1364,6 +1419,10 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
         || ui.memory(|m| m.has_focus(eye_id) || m.has_focus(more_id));
     let mut painted = ux_side::group_head_with_eye(ui, &p, rect, st, &g, eye, more_hot);
     painted.whole.hit = group_hit;
+    if matches!(s.kind, SectionKind::Machine(_)) {
+        let line = hird_core::design::line::HAIRLINE;
+        ui.painter().hline(rect.x_range(), rect.bottom() - line / 2.0, egui::Stroke::new(line, p.border));
+    }
     if let Some(project) = h.project.as_deref().and_then(|id| app.client.state.project(id)) {
         let a = ux::anatomy(rect, false, 0);
         let icon = Rect::from_min_size(egui::pos2(a.text_x, rect.center().y - 8.0), egui::Vec2::splat(16.0));
@@ -1424,10 +1483,9 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
             ux::focus_ring(ui.painter(), r, p.focus);
         }
         if rr.clicked()
-            && let Some(m) = &h.machine
-            && let Some(t) = app.client.state.targets.iter().find(|t| t.entry.name.as_str() == m)
+            && let Some(target) = header_retry_target(&app.client.state, s)
         {
-            actions.push(Action::Retry(t.entry.id.clone()));
+            actions.push(Action::Retry(target.clone()));
         }
     }
     if let Some(more) = more.as_ref().filter(|response| response.clicked()) {

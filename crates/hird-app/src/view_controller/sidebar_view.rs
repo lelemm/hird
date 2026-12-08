@@ -164,6 +164,47 @@ fn wpf_bulk_archive_requires_family_capability() {
 
 #[cfg(test)]
 #[test]
+fn wpf_machine_headers_pin_above_projects_and_can_collapse() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let key = hird_core::demo::threads::fix();
+    let snapshot = |app: &HirdApp| view(app, &AttentionMap::compute(&app.client.state), 0);
+    let grouped = snapshot(&app);
+    let sections = grouped["sections"].as_array().unwrap();
+    let project_id = sidebar::section_of(&app.client.state, app.ui.grouping, &key).unwrap();
+    let project = sections.iter().position(|s| s["id"] == project_id).unwrap();
+    let machine_id = format!("machine:{}", key.target);
+    let machine = sections.iter().position(|s| s["id"] == machine_id).unwrap();
+    assert!(machine < project);
+    assert_eq!(sections[machine]["header"]["label"], app.client.state.target_name(&key.target));
+    assert_eq!(sections[machine]["header"]["machineChild"], false);
+    assert_eq!(sections[project]["header"]["machineChild"], true);
+    assert!(sections[project]["header"]["machine"].is_null());
+
+    let toggle = |app: &mut HirdApp| command(app, &ctx, "sidebar.action",
+        &json!({ "action": "section.toggle", "sectionId": machine_id })).unwrap();
+    assert_eq!(sections[machine]["header"]["toggle"]["id"], "section.toggle");
+    toggle(&mut app);
+    let folded = snapshot(&app);
+    let groups = folded["sections"].as_array().unwrap();
+    assert!(groups.iter().all(|s| s["id"] != project_id));
+    assert_eq!(groups.iter().find(|s| s["id"] == machine_id).unwrap()["collapsed"], true);
+    toggle(&mut app);
+    assert!(snapshot(&app)["sections"].as_array().unwrap().iter().any(|s| s["id"] == project_id));
+
+
+    app.ui.grouping.machine = false;
+    let ungrouped = snapshot(&app);
+    let sections = ungrouped["sections"].as_array().unwrap();
+    let project_id = sidebar::section_of(&app.client.state, app.ui.grouping, &key).unwrap();
+    assert!(sections.iter().all(|s| s["id"] != machine_id));
+    let header = &sections.iter().find(|s| s["id"] == project_id).unwrap()["header"];
+    assert_eq!(header["machineChild"], false);
+    assert_eq!(header["label"], format!("hird · {}", app.client.state.target_name(&key.target)));
+}
+
+#[cfg(test)]
+#[test]
 fn wpf_project_header_turns_discovery_off_and_on_again() {
     use hird_core::projects::{DISABLE_DISCOVERY, RESUME_DISCOVERY};
     let ctx = egui::Context::default();
@@ -524,7 +565,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 };
                 json!({ "id": "section.toggle", "label": label, "detail": label, "enabled": !stale })
             });
-            let target = h.machine.as_ref().and_then(|name| state.targets.iter().find(|t| t.entry.name.as_str() == name)).map(|t| &t.entry.id);
+            let target = crate::sidebar::header_retry_target(state, s);
             let retry = (!stale && h.retry).then(|| target.map(|t| action(&format!("target.retry:{t}"), "Retry", true))).flatten();
             let mut actions = Vec::new();
             if crate::sidebar::new_thread_in_section(app, s).is_some() {
@@ -605,6 +646,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "tone": h.connection.as_ref().map(|(mark, _)| tone(*mark)), "temporary": h.temporary,
                 "olderDaemon": h.older_daemon, "toggle": toggle, "primary": retry, "actions": actions,
                 "inlineHeader": desktop && !rail, "targetLabel": metrics.target, "sessionToggle": session_toggle,
+                "machineHeading": matches!(s.kind, SectionKind::Machine(_)),
+                "machineChild": desktop && !rail && crate::sidebar::machine_child(app, s),
             })
         });
         let rows: Vec<_> = s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app,s,if rail { "" } else { &app.ui.search }))).map(|r| {
@@ -911,8 +954,12 @@ fn section_action(app: &mut HirdApp, id: &str, p: &Value) -> Option<Action> {
     let attention = AttentionMap::compute(state);
     let from_rail = p["rail"] == true;
     let query = if from_rail { "" } else { &app.ui.search };
-    let section = crate::sidebar::sections_for_query(app, &attention, app.now(), query)
-        .into_iter()
+    let sections = if from_rail {
+        crate::sidebar::sections_for_query(app, &attention, app.now(), query)
+    } else {
+        crate::sidebar::window_sections(app, &attention, app.now())
+    };
+    let section = sections.into_iter()
         .find(|s| s.id == string(p, "sectionId"))?;
     if app.ui.platform == hird_core::input::Platform::Android && section_action_needs_revision(id)
         && string(p, "action").split_once('@').map(|(_, revision)| revision) != Some(section_revision(state, &section).as_str())

@@ -35,6 +35,7 @@ public partial class SidebarView : UserControl
     private SidebarItem[] rows = [];
     private double[] tops = [0];
     private int[] headerIndices = [];
+    private int[] projectHeaderIndices = [];
     private string[] sentSelection = [];
     private SidebarItem? rangeAnchor;
     private SidebarItem? rangeHead;
@@ -75,7 +76,9 @@ public partial class SidebarView : UserControl
     {
         if (searchResults)
             return [];
-        var coveredTop = StickyHeader.IsVisible ? Math.Max(0, StickyHeader.ActualHeight + StickyOffset.Y) : 0;
+        var coveredTop = Math.Max(
+            StickyHeader.IsVisible ? HeaderHeight + StickyOffset.Y : 0,
+            StickyProject.IsVisible ? HeaderHeight + StickyProjectOffset.Y : 0);
         return VisibleListRows.Read(Threads, coveredTop).OfType<SidebarItem>()
             .Where(item => item.Kind == SidebarItemKind.Row).Select(item => item.Id);
     }
@@ -445,7 +448,9 @@ public partial class SidebarView : UserControl
         for (int i = 0; i < items.Count; i++)
             tops[i + 1] = tops[i] + items[i].Height;
         headerIndices = Enumerable.Range(0, items.Count)
-            .Where(i => items[i].Kind == SidebarItemKind.Header).ToArray();
+            .Where(i => items[i].Kind == SidebarItemKind.Header && !items[i].State.MachineChild).ToArray();
+        projectHeaderIndices = Enumerable.Range(0, items.Count)
+            .Where(i => items[i].Kind == SidebarItemKind.Header && items[i].State.MachineChild).ToArray();
         rows = items.Where(item => item.Kind == SidebarItemKind.Row).ToArray();
         RememberOrder();
 
@@ -516,32 +521,62 @@ public partial class SidebarView : UserControl
 
     private void UpdateStickyHeader()
     {
-        if (scroll is null || scrollContent is null || headerIndices.Length == 0)
+        if (scroll is null || scrollContent is null)
         {
-            StickyHeader.Visibility = Visibility.Collapsed;
+            StickyHeader.Visibility = StickyProject.Visibility = Visibility.Collapsed;
             return;
         }
         double offset = scroll.VerticalOffset;
-        int index = AtOrBefore(tops, offset);
-        int found = Array.BinarySearch(headerIndices, index);
-        int header = found >= 0 ? found : ~found - 1;
-        double natural = header >= 0 ? HeaderTop(header) : double.PositiveInfinity;
-        if (natural >= offset)
+        int header = HeaderAt(headerIndices, offset);
+        if (header < 0)
         {
-            StickyHeader.Visibility = Visibility.Collapsed;
+            StickyHeader.Visibility = StickyProject.Visibility = Visibility.Collapsed;
             return;
         }
-        double next = header + 1 < headerIndices.Length ? HeaderTop(header + 1) : double.PositiveInfinity;
-        StickyHeader.Content = items[headerIndices[header]];
-        StickyHeader.Width = Math.Max(0, scrollContent.ActualWidth - Threads.Padding.Right);
-        StickyOffset.Y = Math.Min(0, next - offset - DesignResources.Number("space.s") - HeaderHeight);
-        StickyHeader.Visibility = Visibility.Visible;
+
+        int root = headerIndices[header];
+        int end = header + 1 < headerIndices.Length ? headerIndices[header + 1] : items.Count;
+        double gap = DesignResources.Number("space.s");
+        double boundary = end < items.Count ? HeaderTop(end) - gap : double.PositiveInfinity;
+        int project = items[root].State.MachineHeading ? HeaderAt(projectHeaderIndices, offset + HeaderHeight) : -1;
+        bool stacked = project >= 0 && projectHeaderIndices[project] > root && projectHeaderIndices[project] < end;
+        double top = Math.Min(0, boundary - offset - (stacked ? 2 : 1) * HeaderHeight);
+        double width = Math.Max(0, scrollContent.ActualWidth - Threads.Padding.Right);
+        if (stacked)
+        {
+            int next = project + 1 < projectHeaderIndices.Length ? projectHeaderIndices[project + 1] : items.Count;
+            double nextTop = next < end ? HeaderTop(next) - gap : boundary;
+            SetSticky(StickyProject, StickyProjectOffset, projectHeaderIndices[project], offset, width,
+                Math.Min(top + HeaderHeight, nextTop - offset - HeaderHeight));
+        }
+        else
+        {
+            StickyProject.Visibility = Visibility.Collapsed;
+        }
+        SetSticky(StickyHeader, StickyOffset, root, offset, width, top);
     }
 
-    private double HeaderTop(int header)
+    private int HeaderAt(int[] headers, double offset)
     {
-        int index = headerIndices[header];
-        return tops[index] + items[index].Height - HeaderHeight;
+        int index = AtOrBefore(tops, offset);
+        int found = Array.BinarySearch(headers, index);
+        int header = found >= 0 ? found : ~found - 1;
+        return header >= 0 && HeaderTop(headers[header]) > offset ? header - 1 : header;
+    }
+
+    private double HeaderTop(int index) => tops[index] + items[index].Height - HeaderHeight;
+
+    private void SetSticky(ContentControl surface, TranslateTransform transform, int index, double offset, double width, double top)
+    {
+        if (top + HeaderHeight <= 0 || HeaderTop(index) - offset == top)
+        {
+            surface.Visibility = Visibility.Collapsed;
+            return;
+        }
+        surface.Content = items[index];
+        surface.Width = width;
+        transform.Y = top;
+        surface.Visibility = Visibility.Visible;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -606,7 +641,11 @@ public partial class SidebarView : UserControl
 
     private SidebarItem? ItemAt(DependencyObject? source) =>
         ContainerAt(source)?.Content as SidebarItem
-        ?? (Ancestor(source, StickyHeader) is not null ? StickyHeader.Content as SidebarItem : null);
+        ?? StickySurface(source)?.Content as SidebarItem;
+
+    private ContentControl? StickySurface(DependencyObject? source) =>
+        Ancestor(source, StickyHeader) is not null ? StickyHeader
+        : Ancestor(source, StickyProject) is not null ? StickyProject : null;
 
     private void OnListDown(object sender, MouseButtonEventArgs e)
     {
@@ -777,7 +816,7 @@ public partial class SidebarView : UserControl
         {
             if (row is null || Ancestor<PullRequestBadge>(source) is not null)
                 return;
-            var target = (FrameworkElement?)ContainerAt(source) ?? StickyHeader;
+            var target = (FrameworkElement?)ContainerAt(source) ?? StickySurface(source) ?? StickyHeader;
             OpenItemMenu(row, target, PlacementMode.Bottom, keyboard: true);
         }
         else
@@ -803,7 +842,7 @@ public partial class SidebarView : UserControl
         var source = e.OriginalSource as DependencyObject;
         if (MenuItemAt(source) is not { } item)
             return;
-        var anchor = (FrameworkElement?)ContainerAt(source) ?? StickyHeader;
+        var anchor = (FrameworkElement?)ContainerAt(source) ?? StickySurface(source) ?? StickyHeader;
         OpenItemMenu(item, anchor, PlacementMode.MousePoint);
         e.Handled = true;
     }

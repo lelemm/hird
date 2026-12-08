@@ -160,6 +160,8 @@ internal sealed class SidebarItemState
         if (kind == SidebarItemKind.Header)
         {
             Title = value.Text("label");
+            MachineHeading = value.Flag("machineHeading");
+            MachineChild = value.Flag("machineChild");
             Machine = value.Text("machine");
             Connection = value.Text("connection");
             Tone = value.Text("tone");
@@ -232,6 +234,8 @@ internal sealed class SidebarItemState
         Workers = Count(line, "workers", "♟ ");
     }
 
+    public bool MachineHeading { get; }
+    public bool MachineChild { get; }
     public string Title { get; init; } = "";
     public string Detail { get; } = "";
     public string Right { get; } = "";

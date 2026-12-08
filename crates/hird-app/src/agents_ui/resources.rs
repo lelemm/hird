@@ -479,6 +479,40 @@ fn narrow(view: &Value, width: f32) -> bool {
         }
 }
 
+// Width is part of the measurement: a narrow card lays out the same systems differently.
+fn card_height_id(view: &Value, width: f32) -> egui::Id {
+    egui::Id::unique(("agents-card-resources-height", view["targetId"].as_str(), width.round() as i32))
+}
+
+pub(super) fn card_height(ctx: &egui::Context, view: &Value, width: f32) -> f32 {
+    ctx.data(|d| d.get_temp(card_height_id(view, width))).unwrap_or_else(|| detail_height(view))
+}
+
+pub(super) fn card_detail(ui: &mut egui::Ui, p: &Palette, view: &Value, width: f32, limit: f32) {
+    if limit <= 0.0 {
+        return;
+    }
+    // Measure the natural content, not the old card height. The scroll area constrains
+    // it only if even the whole window cannot fit the expanded telemetry.
+    let shown = egui::ScrollArea::vertical()
+        .id_salt("agents-card-resources")
+        .max_height(limit)
+        .min_scrolled_height(0.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| detail(ui, p, view, limit));
+    let actual = shown.content_size.y;
+    let previous = card_height(ui.ctx(), view, width);
+    if (actual - previous).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(card_height_id(view, width), actual));
+        ui.ctx().request_discard("the floating target resources changed height");
+        if !ui.ctx().will_discard() {
+            ui.ctx().request_repaint();
+        }
+    }
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), "agents.card.resources",
+        crate::anchors::Anchor { visual: shown.inner_rect, hit: None, text: None });
+}
+
 /// Measure the footer's natural height and anchor it to the panel's lower edge.
 /// The worker viewport gives up space as volumes expand. Scrolling is only needed
 /// when the content exceeds the available panel height.
@@ -594,7 +628,7 @@ mod tests {
 
     #[test]
     fn footer_grows_upward_when_volumes_expand_and_keeps_the_last_volume_visible() {
-        for name in ["agents.card.resources", "agents.dock.resources"] {
+        for name in ["agents.dock.resources"] {
             let ctx = egui::Context::default();
             let app = crate::app::tests::demo_app(&ctx);
             ctx.global_style_mut(|style| style.animation_time = 0.0);

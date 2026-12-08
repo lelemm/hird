@@ -232,17 +232,16 @@ fn card_height(groups: &[(&str, Vec<&AgentRow>)], thread: Rect) -> f32 {
     ((if rows > 0 { rows.max(3) } else { 0 }) as f32 * CARD_ROW + groups.len() as f32 * CARD_HEAD + CARD_CHROME + rowm::ONE).min((thread.height() - 2.0 * CARD_MARGIN).max(CARD_CHROME + CARD_ROW))
 }
 
-/// The pill and card regions for a panel in a thread view (what the hover rule uses).
+/// The pill and the base card (before telemetry is added) for headless interaction tests.
 #[cfg(test)]
 pub(crate) fn regions_for(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> (Rect, Rect) {
     let (pill_extra, card_extra) = budget_extra(panel);
     let plan_extra = if plan_revision(app).is_some() { 46.0 } else { 0.0 };
     let telemetry = app.client.state.selected_thread().map(|key| telemetry_view(app,key));
     let telemetry_extra = telemetry.as_ref().map_or(0.0, resources::rail_height);
-    let details_extra = telemetry.as_ref().map_or(0.0, resources::detail_height);
     let cap = pill_cap_for(thread.with_max_y((thread.bottom() - plan_extra - telemetry_extra).max(thread.top())), app.ui.pill_limit);
     floating_regions(thread, pill_height(&pill(panel, cap)) + pill_extra + plan_extra + telemetry_extra,
-        (card_height(&card_groups(panel), thread) + card_extra + plan_extra + details_extra).min(thread.height()), 0.5)
+        card_height(&card_groups(panel), thread) + card_extra + plan_extra, 0.5)
 }
 
 /// The pill's "more" item (D168), in `r`.
@@ -355,7 +354,6 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
     let plan_extra = if plan_revision(app).is_some() { 46.0 } else { 0.0 };
     let telemetry = app.client.state.selected_thread().map(|key| telemetry_view(app,key));
     let telemetry_extra = telemetry.as_ref().map_or(0.0, resources::rail_height);
-    let details_extra = telemetry.as_ref().map_or(0.0, resources::detail_height);
     let pl = pill(panel, pill_cap_for(thread.with_max_y((thread.bottom() - plan_extra - telemetry_extra).max(thread.top())), app.ui.pill_limit));
     let first_hidden = app.ui.card_to_hidden.then(|| {
         clusters(panel).into_iter().flat_map(|cluster| cluster.rows).find(|row| !pl.shows(row))
@@ -364,7 +362,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
     let mut open_budget_menu = card && panel.budget.is_some() && std::mem::take(&mut app.ui.open_budget_menu);
     let (pill_extra, card_extra) = budget_extra(panel);
     let pill_h = pill_height(&pl) + pill_extra + plan_extra + telemetry_extra;
-    let card_h = (card_height(&all, thread) + card_extra + plan_extra + details_extra).min(thread.height());
+    let base_h = card_height(&all, thread) + card_extra + plan_extra;
     if let Some(mut fraction) = app.ui.pill_drag.filter(|_| compact.is_none()) {
         let travel = pill_travel(thread.height(), pill_h);
         if travel > 0.0 && let Some(pointer) = ctx.pointer_interact_pos() {
@@ -380,14 +378,14 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
             app.ui.pill_wait_for_exit = true;
         }
     }
-    let (strip, mut card_rect) = floating_regions(thread, pill_h, card_h, app.ui.pill_drag.unwrap_or(app.ui.pill_position));
+    let (strip, base) = floating_regions(thread, pill_h, base_h, app.ui.pill_drag.unwrap_or(app.ui.pill_position));
     let dual = telemetry.as_ref().and_then(|view| view.get("host")).is_some();
     let desired = if dual { 448.0 } else { CARD_W };
+    let window = ctx.content_rect().shrink(space::S);
     let mut width = if card { desired.min(thread.width() - 2.0 * CARD_MARGIN).max(1.0) } else { PILL_W };
-    if card { card_rect.min.x = card_rect.right() - width; }
+    let mut base = base;
     let mut compact_room = None;
     if let Some(trigger) = compact {
-        let window = ctx.content_rect().shrink(space::S);
         let chat = thread.intersect(window);
         let room = if chat.width() >= CARD_W + space::S {
             window.with_min_x(chat.left() + space::S).with_max_x(chat.right() - space::S)
@@ -397,9 +395,18 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
         width = desired.min(room.width());
         let left = (trigger.rect.right() - width).clamp(room.left(), (room.right() - width).max(room.left()));
         let top = (thread.top() + space::S).min(room.bottom());
-        card_rect = Rect::from_min_size(pos2(left, top), vec2(width, card_rect.height().min(room.bottom() - top)));
+        base = Rect::from_min_size(pos2(left, top), vec2(width, base.height().min(room.bottom() - top)));
         compact_room = Some(room);
+    } else if card {
+        base.min.x = base.right() - width;
     }
+    // The chat may be short (for example, above a terminal). Let the overlay use the
+    // window's height, without taking the telemetry's space from the existing worker list.
+    let resource_limit = (window.height() - base.height()).max(0.0);
+    let detail_width = (base.width() - 2.0 * CARD_PAD).max(1.0);
+    let resource_height = telemetry.as_ref().map_or(0.0, |view|
+        resources::card_height(ctx, view, detail_width).min(resource_limit));
+    let card_rect = grow_card(base, window, resource_height);
     let narrow_card = card && width < CARD_W;
     let pos = if card { card_rect.min } else { strip.min };
     let mut any_focus = false;
@@ -510,10 +517,8 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                 // when the floating card's viewport is rounded to screen pixels.
                 let min_list_height = CARD_ROW + 2.0;
                 let list_top = ui.cursor().top();
-                let bounds = Rect::from_min_max(pos2(ui.cursor().left(), list_top), pos2(ui.max_rect().right(), card_rect.bottom() - CARD_PAD));
-                let footer_top = telemetry.as_ref().map_or(bounds.bottom(), |view|
-                    resources::footer(ui, &p, view, bounds, min_list_height, "agents.card.resources"));
-                let rest = (footer_top - list_top - space::XS).max(min_list_height);
+                let base_bottom = card_rect.top() + base.height();
+                let rest = (base_bottom - CARD_PAD - space::XS - list_top).max(min_list_height);
                 egui::ScrollArea::vertical().id_salt("agents-card").max_height(rest).min_scrolled_height(rest).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     for (heading, rows) in &all {
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_HEAD), Sense::hover());
@@ -540,7 +545,10 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                     // viewport bottom is rounded differently from child rows.
                     ui.add_space(2.0);
                 });
-
+                if let Some(view) = &telemetry {
+                    ui.add_space(space::XS);
+                    resources::card_detail(ui, &p, view, detail_width, resource_limit);
+                }
             } else {
                 ui.vertical_centered(|ui| {
                     if spent {
@@ -888,6 +896,14 @@ fn floating_regions(thread: Rect, pill_h: f32, card_h: f32, fraction: f32) -> (R
     (strip, card)
 }
 
+/// Grow at the bottom so the controls stay put, shifting up only when the window edge
+/// would otherwise hide the new content.
+fn grow_card(base: Rect, window: Rect, extra: f32) -> Rect {
+    let height = base.height() + extra;
+    let top = base.top().min(window.bottom() - height).max(window.top());
+    Rect::from_min_size(pos2(base.left(), top), vec2(base.width(), height))
+}
+
 /// The budget in the card and the docked panel (P352): both limits — "41 of 100 agent turns",
 /// "14 h since you acted (limit 12 h)", whose right-click menu sets or extends the time limit —
 /// and, when it has run out, which limit did with **Continue** (D164). Whether it holds focus.
@@ -1110,7 +1126,8 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut HirdApp, panel: &AgentsPanel, 
         y = shown.response.rect.bottom();
     }
     let telemetry = app.client.state.selected_thread().map(|key| telemetry_view(app,key));
-    let bounds = Rect::from_min_max(pos2(content_x, y), area.max - vec2(inset, 0.0));
+    // Match the bottom gutter to the two sides; the footer still grows upward.
+    let bounds = area.shrink(inset).with_min_y(y);
     let footer_top = telemetry.as_ref().map_or(bounds.bottom(), |view|
         resources::footer(ui, &p, view, bounds, CARD_ROW + CARD_HEAD, "agents.dock.resources"));
     let list = Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), footer_top));
@@ -1405,6 +1422,72 @@ mod tests {
     }
 
     #[test]
+    fn floating_card_expands_telemetry_without_taking_room_from_agents() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut app = app(&ctx);
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        app.client.state.hub.attached = true;
+        app.client.state.hub.reconnecting = false;
+        let target = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap();
+        target.telemetry = Some((std::time::Instant::now(), serde_json::from_value(serde_json::json!({
+            "sampledAt": 1, "cpuKind": "psi", "cpuPressure": 10.0,
+            "volumes": [
+                {"paths":["/"],"total":100,"available":6},
+                {"paths":["/boot"],"total":100,"available":84},
+                {"paths":["/storage"],"total":100,"available":64}
+            ]
+        })).unwrap()));
+        app.ui.panel = PanelMode::Card;
+        let thread = Rect::from_min_max(pos2(280.0, 40.0), pos2(1600.0, 322.0));
+        let mut run = |events| {
+            let mut out = ctx.run_ui(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                let map = AttentionMap::compute(&app.client.state);
+                let panel = agents_panel(&app.client.state, &map, &key).unwrap();
+                floating(ui.ctx(), &mut app, thread, &panel, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+            out
+        };
+        for _ in 0..4 { run(vec![]); }
+        let output = run(vec![]);
+        let anchors = crate::anchors::snapshot(&ctx);
+        let closed_card = anchors["agents.floating.card"].visual;
+        let closed_resources = anchors["agents.card.resources"].visual;
+        let at = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "2 more volumes" => {
+                assert!(shape.clip_rect.contains_rect(t.visual_bounding_rect()));
+                Some(t.pos + t.galley.size() / 2.0)
+            }
+            _ => None,
+        }).expect("disclosure is visible even with a short chat");
+        run(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false] {
+            run(vec![Event::PointerButton {
+                pos: at, button: egui::PointerButton::Primary, pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        for _ in 0..4 { run(vec![]); }
+        let output = run(vec![]);
+        let anchors = crate::anchors::snapshot(&ctx);
+        let open_card = anchors["agents.floating.card"].visual;
+        let open_resources = anchors["agents.card.resources"].visual;
+        assert!(open_card.height() > closed_card.height() + 50.0);
+        assert!(((open_resources.top() - open_card.top()) - (closed_resources.top() - closed_card.top())).abs() < 1.0);
+        assert!(open_card.bottom() > thread.bottom());
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(t) if t.galley.text() == "/storage"
+                && shape.clip_rect.contains_rect(t.visual_bounding_rect())
+                && open_card.contains_rect(t.visual_bounding_rect()))));
+    }
+
+    #[test]
     fn dragging_the_grip_moves_the_compact_pill_to_both_edges() {
         let ctx = egui::Context::default();
         let mut app = app(&ctx);
@@ -1684,6 +1767,31 @@ mod tests {
         let moved = parent - text_y(&settled.shapes, "Spawned by");
         assert!(moved > 0.0, "it scrolled");
         assert_eq!(workers - text_y(&settled.shapes, &format!("Workers {}", panel.direct_workers)), moved);
+    }
+
+    #[test]
+    fn docked_telemetry_has_equal_side_and_bottom_gutters() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        let panel = agents_panel(&app.client.state, &AttentionMap::compute(&app.client.state), &key).unwrap();
+        let dock = Rect::from_min_max(pos2(20.0, 20.0), pos2(320.0, 480.0));
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 520.0))),
+                ..Default::default()
+            }, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(dock), |ui| {
+                    docked(ui, &mut app, &panel, &mut Vec::new());
+                });
+            });
+            output.textures_delta.clear();
+        }
+        let card = crate::anchors::snapshot(&ctx)["agents.dock.resources"].visual;
+        assert_eq!(card.left() - dock.left(), rowm::INSET);
+        assert_eq!(dock.right() - card.right(), rowm::INSET);
+        assert_eq!(dock.bottom() - card.bottom(), rowm::INSET);
     }
 
     #[test]

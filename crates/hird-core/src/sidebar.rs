@@ -209,6 +209,8 @@ pub struct ThreadRow {
 pub enum SectionKind {
     /// "Pinned · N", second.
     Pinned,
+    /// A desktop heading for the project/worktree sections of a target.
+    Machine(TargetId),
     /// A group of the chosen grouping.
     Group,
     /// Workers whose parent is unavailable in the current index.
@@ -368,6 +370,122 @@ fn connection(state: &AppState, target: &TargetId) -> (Option<(Mark, String)>, b
     };
     let retry = t.entry.enabled && st.status == ConnectionStatus::Offline;
     (Some((target_mark(state, target), word)), older, retry)
+}
+
+fn simple_header(left: String) -> Header {
+    Header {
+        left,
+        machine: None,
+        connection: None,
+        older_daemon: false,
+        retry: false,
+        temporary: false,
+        folder: None,
+        project: None,
+    }
+}
+
+pub fn machine_fold_key(target: &TargetId) -> String {
+    format!("machine:{target}")
+}
+
+/// Arrange the desktop list, preserving visible groups' IDs and action scopes.
+/// Search passes no machine folds so matching rows remain visible.
+pub fn desktop_sections(
+    state: &AppState,
+    grouping: Grouping,
+    mut sections: Vec<Section>,
+    folded: Option<&std::collections::BTreeSet<String>>,
+) -> Vec<Section> {
+    let target_of = |s: &Section| {
+        let h = s.header.as_ref()?;
+        h.folder.as_ref().map(|(target, _)| target)
+            .or_else(|| h.project.as_deref().and_then(|id| state.project(id)).map(|p| &p.target))
+            .or_else(|| s.rows.first().or_else(|| s.settled_rows.first()).map(|r| &r.key.target))
+            .or_else(|| s.discovery.as_ref()?.action_keys.first().map(|k| &k.target))
+            .cloned()
+    };
+    if !grouping.machine {
+        if grouping.project {
+            for s in &mut sections {
+                if s.kind != SectionKind::Group { continue; }
+                if let Some(target) = target_of(s) && let Some(h) = &mut s.header {
+                    let name = state.target_name(&target);
+                    let count = format!(" · {}", s.count);
+                    if s.collapsed && let Some(title) = h.left.strip_suffix(&count) {
+                        h.left = format!("{title} · {name}{count}");
+                    } else {
+                        h.left.push_str(&format!(" · {name}"));
+                    }
+                }
+            }
+        }
+        return sections;
+    }
+    if !(grouping.project || grouping.worktree) {
+        return sections;
+    }
+
+    // Keep special sections (including the discovered-projects disclosure) in place.
+    // Within each run of groups, machines and their children follow first appearance.
+    let mut out = Vec::new();
+    let mut pending = Vec::<(TargetId, Vec<Section>)>::new();
+    let mut indices = BTreeMap::new();
+    let mut scope = "";
+    let flush = |pending: &mut Vec<(TargetId, Vec<Section>)>, out: &mut Vec<Section>, scope: &str| {
+        for (target, children) in pending.drain(..) {
+            let (connection, older_daemon, retry) = connection(state, &target);
+            let mut header = simple_header(state.target_name(&target));
+            header.connection = connection;
+            header.older_daemon = older_daemon;
+            header.retry = retry;
+            let key = machine_fold_key(&target);
+            let collapsed = folded.is_some_and(|folded| folded.contains(&key));
+            out.push(Section {
+                id: format!("{scope}{key}"),
+                kind: SectionKind::Machine(target),
+                header: Some(header),
+                collapsed,
+                count: children.len(),
+                rows: Vec::new(),
+                settled_rows: Vec::new(),
+                discovery: None,
+            });
+            if !collapsed { out.extend(children); }
+        }
+    };
+    for mut s in sections {
+        if s.kind == SectionKind::Group && let Some(target) = target_of(&s) {
+            if let Some(h) = &mut s.header {
+                if h.machine.take().is_none() {
+                    // With only the worktree level enabled a branchless group was named
+                    // after its machine. It now sits under that machine's own heading.
+                    h.left = if s.collapsed && s.count > 0 {
+                        format!("No worktree · {}", s.count)
+                    } else {
+                        "No worktree".into()
+                    };
+                }
+                h.connection = None;
+                h.older_daemon = false;
+                h.retry = false;
+            }
+            let index = *indices.entry(target.clone()).or_insert_with(|| {
+                pending.push((target, Vec::new()));
+                pending.len() - 1
+            });
+            pending[index].1.push(s);
+        } else {
+            flush(&mut pending, &mut out, scope);
+            indices.clear();
+            if s.kind == SectionKind::DiscoveredProjects {
+                scope = "discovered:";
+            }
+            out.push(s);
+        }
+    }
+    flush(&mut pending, &mut out, scope);
+    out
 }
 
 fn branch_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary) -> Option<String> {
@@ -540,16 +658,6 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             archived: s.is_some_and(|s| s.archived && (worker_family::is_worker(s) || !protected_root(key))),
             dismissed: state.is_dismissed(key),
         }
-    };
-    let simple_header = |left: String| Header {
-        left,
-        machine: None,
-        connection: None,
-        older_daemon: false,
-        retry: false,
-        temporary: false,
-        folder: None,
-        project: None,
     };
 
     let mut out = Vec::new();

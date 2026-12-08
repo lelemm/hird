@@ -9981,6 +9981,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sidebar_project_stays_sticky_below_its_machine() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        app.ui.sidebar_discovery.toggle_sessions("g|p:devbox/portal-api");
+        let frame = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 420.0))),
+            ..Default::default()
+        };
+        window_frame(&ctx, &mut app, frame());
+        let heading = "machine:devbox";
+        let find_heading = |app: &HirdApp| app.ui.list_heads.iter()
+            .find(|(id, _)| id == heading).unwrap().1.top();
+        let project = "sidebar.group.g|p:devbox/portal-api|m:devbox";
+        let initial = find_heading(&app);
+        let top = app.ui.list_rect.unwrap().top();
+        let project_top = discovery_hit(&ctx, project).top();
+        // Scroll into the project, beyond its full header.
+        let offset = project_top - top + hird_core::design::row::ONE + 1.0;
+        crate::ux_side::request_scroll(&ctx, "sidebar.scroll", offset);
+        window_frame(&ctx, &mut app, frame());
+        window_frame(&ctx, &mut app, frame());
+        assert!(initial >= top);
+        assert!((find_heading(&app) - top).abs() < 1.0);
+        assert!((discovery_hit(&ctx, project).top() - top - hird_core::design::row::ONE).abs() < 1.0);
+    }
+
+    #[test]
     fn discovery_more_stays_live_crossing_the_eye_and_its_menu_reveals_the_project() {
         use egui::{Event, PointerButton};
         let ctx = egui::Context::default();

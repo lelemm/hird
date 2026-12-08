@@ -137,6 +137,10 @@
                   Content="{Binding State.Primary.Label}" IsEnabled="{Binding State.Primary.Enabled}"
                   ToolTip="{Binding State.Primary.ToolTip}" Click="OnHeaderAction" />
         </StackPanel>
+        <Border Grid.ColumnSpan="2" VerticalAlignment="Bottom" Height="1"
+                Background="{DynamicResource HirdRule}" IsHitTestVisible="False"
+                Margin="{DynamicResource Design.row.padX.left}"
+                Visibility="{Binding State.MachineHeading, Converter={StaticResource SidebarBooleanVisibility}}" />
       </Grid>
       <DataTemplate.Triggers>
         <DataTrigger Binding="{Binding State.Temporary}" Value="True">
@@ -519,6 +523,15 @@
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.ScrollChanged="OnScrolled"
                VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                VirtualizingPanel.ScrollUnit="Pixel" ItemContainerStyle="{StaticResource SidebarContainer}" />
+      <ContentControl x:Name="StickyProject" Visibility="Collapsed"
+                      Height="{DynamicResource Design.row.one}" VerticalAlignment="Top" HorizontalAlignment="Left"
+                      HorizontalContentAlignment="Stretch" Focusable="False"
+                      Background="{DynamicResource HirdPanel}" ContentTemplate="{StaticResource SidebarHeaderTemplate}"
+                      PreviewMouseWheel="OnStickyWheel">
+        <ContentControl.RenderTransform>
+          <TranslateTransform x:Name="StickyProjectOffset" />
+        </ContentControl.RenderTransform>
+      </ContentControl>
       <ContentControl x:Name="StickyHeader" Visibility="Collapsed"
                       Height="{DynamicResource Design.row.one}" VerticalAlignment="Top" HorizontalAlignment="Left"
                       HorizontalContentAlignment="Stretch" Focusable="False"
