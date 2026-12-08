@@ -1298,7 +1298,7 @@ pub(crate) mod tests {
     }
 
     const LATEST: &str = "/repos/lelemm/hird/releases/latest";
-    const SETUP: &str = "HIRD-Setup-0.1.0-build.7.exe";
+    const SETUP: &str = "hird-setup.exe";
 
     pub(crate) fn sha(bytes: &[u8]) -> String {
         hex(&Sha256::digest(bytes))

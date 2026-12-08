@@ -865,7 +865,7 @@ is [09 Compatibility](09-compatibility.md).
 **Decided (D135):** every build carries one **build id**, an increasing number, appended to
 each component's own version: `<version>+<id>`. All artefacts of one build share it — the
 window and the hub (one `hird.exe`), the `hirdd` bundle the hub installs on targets, and the
-installer (`HIRD-Setup-<version>+<id>.exe`, file version `<numeric version>.<id>`).
+installer (`hird-setup.exe`, file version `<numeric version>.<id>`).
 
 - `scripts/build-id.sh` allocates the next number once per build (counter in `.build/counter`,
   not committed); `scripts/build-windows.sh` passes it as `HIRD_BUILD_ID` to `npm run build`

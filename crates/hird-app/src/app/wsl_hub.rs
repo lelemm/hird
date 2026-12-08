@@ -324,7 +324,7 @@ mod tests {
     fn ready(app: &mut HirdApp, dir: &std::path::Path) -> std::path::PathBuf {
         let updates = dir.join("updates");
         std::fs::create_dir_all(&updates).unwrap();
-        let setup = updates.join("HIRD-Setup.exe");
+        let setup = updates.join("hird-setup.exe");
         std::fs::write(&setup, b"setup").unwrap();
         let cfg = crate::updater::Config { latest_url: "http://127.0.0.1:9/x".into(), dir: updates.clone(), https_only: false, timeout: Duration::from_secs(1) };
         app.updater = crate::updater::Updater::new(cfg, "0.1.0+1063", None);
