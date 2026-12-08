@@ -152,7 +152,10 @@ impl<'a> Gen<'a> {
                 let n = if self.chance(50) { lo + self.below(10).min(hi - lo) } else { lo + self.below(hi - lo + 1) };
                 json!(n)
             }
-            "number" => json!(self.below(1000)),
+            // Rust float fields serialize whole numbers as e.g. 25.0, not 25.
+            // Exercise both whole and fractional floats in their native JSON
+            // representation, with exact binary fractions for stable round trips.
+            "number" => json!(self.below(1000) as f64 / 8.0),
             "array" => {
                 let count = if self.depth > 8 { 0 } else { self.below(3) };
                 let items = map.get("items").cloned().unwrap_or(Value::Bool(true));
@@ -274,6 +277,22 @@ fn every_message_type_round_trips_including_unknown_values() {
 #[test]
 fn unknown_fields_are_ignored_everywhere() {
     run(true);
+}
+
+#[test]
+fn telemetry_pressure_accepts_integer_and_fractional_json_numbers() {
+    use hird_protocol::TargetTelemetry;
+    for pressure in [json!(25), json!(25.0), json!(25.125)] {
+        let input = json!({
+            "cpuKind": "psi", "cpuPressure": pressure,
+            "sampledAt": 1, "volumes": [],
+        });
+        let snapshot: TargetTelemetry = serde_json::from_value(input).unwrap();
+        assert_eq!(snapshot.cpu_pressure, pressure.as_f64());
+        let output = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(output["cpuPressure"].as_f64(), pressure.as_f64());
+        assert_eq!(output["sampledAt"], 1);
+    }
 }
 
 #[test]
