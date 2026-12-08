@@ -1894,7 +1894,7 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
     // A row can be dragged to another group (D144) while the grouping has a project or
     // worktree level; an archived one cannot move.
     let draggable = hird_core::moving::can_drag(app.ui.grouping) && !row.archived;
-    let resp = ui.interact(rect, id, if draggable { Sense::click_and_drag() } else { Sense::click() });
+    let resp = ux::interact(ui, rect, id, if draggable { Sense::click_and_drag() } else { Sense::click() });
     if draggable && resp.drag_started() {
         let keys = if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&row.key) { app.ui.list_sel.in_order(&app.ui.list_order) } else { vec![row.key.clone()] };
         app.ui.drag = Some(crate::app::DragRows { keys, force_over: None });
@@ -1932,10 +1932,10 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
         crate::pr_ui::link(ui, app, &key, b, pr, painted.pr_more, "side", actions);
     }
     // `⋯` in the trailing slot (hover or focus): the row's menu, as a right-click would.
-    let more = ui.interact(painted.more, id.with("more"), Sense::click());
+    let more = ux::interact(ui, painted.more, id.with("more"), Sense::click());
     let settled_clicked = if let Some((hit, (action, _))) = settle_hit.zip(settle) {
         let label = if action == MenuAction::Settle { "Settle" } else { "Unsettle" };
-        let response = ui.interact(hit, id.with("settle"), Sense::click()).on_hover_text(label);
+        let response = ux::interact(ui, hit, id.with("settle"), Sense::click()).on_hover_text(label);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let anchor = format!("sidebar.row.{}.settle", row.key);
         let painted = ux_side::icon_action(ui.painter(), &p, hit, ux_side::state(&response, &anchor),
