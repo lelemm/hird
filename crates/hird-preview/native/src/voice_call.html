@@ -12,6 +12,7 @@ const peer = new RTCPeerConnection({ iceServers: [] });
 const events = peer.createDataChannel("oai-events");
 let microphone;
 let closed = false;
+let disconnectedTimer;
 
 function report(event) {
     console.log("hird-call:" + JSON.stringify(event));
@@ -19,6 +20,7 @@ function report(event) {
 
 function close() {
     closed = true;
+    clearTimeout(disconnectedTimer);
     microphone?.getTracks().forEach(track => track.stop());
     peer.close();
     audio.srcObject = null;
@@ -34,6 +36,12 @@ addEventListener("pagehide", close, { once: true });
 
 peer.addEventListener("connectionstatechange", () => {
     if (peer.connectionState === "failed") fail("The voice connection failed.");
+    else if (peer.connectionState === "disconnected") {
+        disconnectedTimer ??= setTimeout(() => fail("The voice connection was interrupted."), 20_000);
+    } else {
+        clearTimeout(disconnectedTimer);
+        disconnectedTimer = undefined;
+    }
 });
 peer.addEventListener("track", event => {
     audio.srcObject = new MediaStream([event.track]);

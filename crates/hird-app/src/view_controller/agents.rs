@@ -1,5 +1,5 @@
 use super::*;
-use hird_core::agents::{self, AgentRow, DockEntry, Flow, PanelMode, Relation, SpawnedBy};
+use hird_core::agents::{self, AgentRow, DockEntry, Flow, PanelMode, Relation};
 
 fn row_id(row: &AgentRow) -> String {
     row.key.as_ref().map_or_else(
@@ -79,7 +79,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, ctx: Option<&egui::Context
     let Some(thread) = selected_thread(app) else {
         return json!({ "visible": false });
     };
-    let Some(panel) = agents_panel(&app.client.state, map, thread) else {
+    let Some(panel) = agents::context_panel(&app.client.state, map, thread) else {
         return json!({ "visible": false, "threadId": thread.address() });
     };
     let now = app.now();
@@ -111,7 +111,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, ctx: Option<&egui::Context
             })
         })
         .collect();
-    let pills: Vec<_> = (agents::PILL_MIN..=agents::PILL_MAX).map(|cap| {
+    let pills: Vec<_> = (agents::PILL_LIMIT_MIN..=app.ui.pill_limit).map(|cap| {
         let pill = agents::pill(&panel, cap);
         let height = agents::pill_height(&pill) + agents::budget_extra(&panel).0;
         let first_hidden = agents::clusters(&panel)
@@ -132,17 +132,20 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, ctx: Option<&egui::Context
             "more": more, "firstHiddenId": first_hidden,
         })
     }).collect();
-    let android_pill = (app.ui.platform == hird_core::input::Platform::Android).then(|| {
-        let pill = agents::activity_pill(&panel, agents::PILL_MAX);
+    let android_pills: Vec<_> = if app.ui.platform == hird_core::input::Platform::Android {
+        (agents::PILL_LIMIT_MIN..=app.ui.pill_limit).map(|cap| {
+        let pill = agents::activity_pill(&panel, cap);
         let first_hidden = agents::clusters(&panel).into_iter().flat_map(|group| group.rows)
             .find(|row| agents::activity_pill_row(row) && !pill.shows(row))
             .map(row_id);
         json!({
             "rowIds": pill.clusters.iter().flat_map(|group| group.rows.iter()).map(|row| row_id(row)).collect::<Vec<_>>(),
-            "hidden": pill.more.hidden, "alive": pill.more.alive, "needsYou": pill.more.needs_you,
+            "cap": cap, "hidden": pill.more.hidden, "alive": pill.more.alive, "needsYou": pill.more.needs_you, "unseen": pill.more.unseen,
             "firstHiddenId": first_hidden,
         })
-    });
+        }).collect()
+    } else { Vec::new() };
+    let android_pill = android_pills.last();
     let compact = agents::compact_trigger(&panel);
     let spawned_by = hird_core::row_view::spawned_by(&panel);
     let budget = panel.budget.as_ref().map(|b| {
@@ -171,7 +174,9 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, ctx: Option<&egui::Context
     }).collect();
     let siblings = agents::sibling_rows(&panel);
     json!({
-        "visible": !groups.is_empty() || budget.is_some() || matches!(panel.spawned_by, SpawnedBy::Agent(_)),
+        "visible": true,
+        "telemetry": crate::agents_ui::telemetry_view(app,thread),
+        "planning": crate::planning::composer(app,thread),
         "threadId": thread.address(), "mode": match app.ui.panel {
             PanelMode::Docked => "docked", PanelMode::Card => "card", PanelMode::Pill => "pill",
         },
@@ -189,7 +194,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, ctx: Option<&egui::Context
         "cardGroups": card_groups, "canMarkReadCard": can_mark_read_card,
         "siblings": siblings.iter().map(|r| row(app, r, now)).collect::<Vec<_>>(),
         "siblingsDocked": docked_section(&siblings, agents::SIBLINGS),
-        "pills": pills, "pill": android_pill, "compact": compact, "title": agents::RELATED_AGENTS,
+        "pills": pills, "pill": android_pill, "activityPills": android_pills, "pillLimit": app.ui.pill_limit, "compact": compact, "title": agents::RELATED_AGENTS,
         "budgetPill": panel.budget.as_ref().is_some_and(|b| b.exhausted).then_some(json!({
             "glyph": hird_core::design::icon::PAUSED, "tip": agents::BUDGET_PILL_TIP,
         })),
@@ -228,6 +233,33 @@ fn android_siblings_fold_preserves_the_card_and_pill() {
     }));
     assert_eq!(card, [visible, folded].concat(), "the fold keeps the card's order");
     assert!(!ids(&data["pill"]["rowIds"]).contains(&running), "siblings are not pill rows");
+}
+
+#[test]
+fn floating_worker_limit_projects_adaptive_android_variants() {
+    use hird_core::demo::{Scene, threads};
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = hird_core::input::Platform::Android;
+    if let Some(hub) = &app.demo {
+        hub.play(Scene::ManyAgents);
+        hub.drain();
+    }
+    app.pump_demo();
+    app.open(&threads::orchestrator(), None);
+    app.ui.pill_limit = 6;
+    let data = view(&app, &AttentionMap::compute(&app.client.state), None);
+    let variants = data["activityPills"].as_array().unwrap();
+    assert_eq!(variants.len(), 6);
+    for (i, variant) in variants.iter().enumerate() {
+        assert_eq!(variant["cap"], i + 1);
+        assert!(variant["rowIds"].as_array().unwrap().len() <= i + 1);
+    }
+    assert_eq!(&data["pill"], variants.last().unwrap());
+    app.ui.pill_limit = 1;
+    let data = view(&app, &AttentionMap::compute(&app.client.state), None);
+    assert_eq!(data["activityPills"].as_array().unwrap().len(), 1);
+    assert!(data["pill"]["rowIds"].as_array().unwrap().len() <= 1);
 }
 
 #[test]

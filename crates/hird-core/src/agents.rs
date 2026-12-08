@@ -107,8 +107,8 @@ pub fn more_count(more: &Overflow) -> String {
     format!("({})", more.hidden)
 }
 
-pub fn pill_cap_for(height: f32) -> usize {
-    pill_cap(height * PILL_HEIGHT_SHARE, PILL_ROW, PILL_FIXED_HEIGHT)
+pub fn pill_cap_for(height: f32, limit: usize) -> usize {
+    pill_cap(height * PILL_HEIGHT_SHARE, PILL_ROW, PILL_FIXED_HEIGHT).min(limit.clamp(PILL_LIMIT_MIN, PILL_MAX))
 }
 
 /// Minimum viewport height for a layout variant, before testing the pill's actual fit.
@@ -116,8 +116,8 @@ pub fn pill_min_viewport(cap: usize) -> f32 {
     if cap <= PILL_MIN { 0.0 } else { (cap as f32 * PILL_ROW + PILL_FIXED_HEIGHT) / PILL_HEIGHT_SHARE }
 }
 
-pub fn pill_fits(height: f32, panel: &AgentsPanel) -> bool {
-    let layout = pill(panel, pill_cap_for(height));
+pub fn pill_fits(height: f32, panel: &AgentsPanel, limit: usize) -> bool {
+    let layout = pill(panel, pill_cap_for(height, limit));
     height >= pill_height(&layout) + budget_extra(panel).0 + crate::design::space::S
 }
 
@@ -158,6 +158,9 @@ pub fn budget_extra(panel: &AgentsPanel) -> (f32, f32) {
 /// ([`pill_cap`]). Beyond it, only the agents that are alive (or finished unseen) are drawn and
 /// every other one is counted in one "more" item at the bottom.
 pub const PILL_MAX: usize = 7;
+/// The contextual rail reserves room for plan and target metrics.
+pub const DEFAULT_PILL_LIMIT: usize = 3;
+pub const PILL_LIMIT_MIN: usize = 1;
 
 /// The fewest icons the pill is ever cut to.
 pub const PILL_MIN: usize = 2;
@@ -241,6 +244,7 @@ pub struct Overflow {
     pub running: usize,
     /// Of them, blocked on the user (the item then carries the needs-you mark).
     pub needs_you: usize,
+    pub unseen: usize,
 }
 
 /// What the pill draws: its clusters (D118), each in D168's order, and the "more" item.
@@ -305,6 +309,7 @@ fn pill_with(
     let mut more = Overflow::default();
     for r in all.iter().flat_map(|c| c.rows.iter()).filter(|r| !kept(r)) {
         more.hidden += 1;
+        more.unseen += usize::from(r.display.unseen);
         let l = Liveness::of(r);
         more.alive += usize::from(l.alive());
         more.running += usize::from(l == Liveness::Running);
@@ -938,8 +943,19 @@ pub fn root_of(state: &AppState, key: &ThreadKey) -> Option<Address> {
     (state.budgets.contains_key(&me) || s.children > 0).then_some(me)
 }
 
-/// The panel for a thread, or `None` when it has no parent, no workers, and no contacts — the
-/// panel is then hidden entirely.
+/// The contextual panel exists for standalone threads as well as agent families.
+pub fn context_panel(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<AgentsPanel> {
+    agents_panel(state, map, key).or_else(|| {
+        state.summary(key)?;
+        Some(AgentsPanel {
+            budget: None, root: None, spawned_by: SpawnedBy::You,
+            siblings: Vec::new(), workers: Vec::new(), direct_workers: 0,
+            contacts: Vec::new(), rail: Rail { count: 0 },
+        })
+    })
+}
+
+/// The related-agent projection, absent when no relationships exist.
 pub fn agents_panel(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<AgentsPanel> {
     let s = state.summary(key)?;
     let me = key.address();

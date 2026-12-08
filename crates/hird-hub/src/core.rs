@@ -258,6 +258,7 @@ struct Client {
 #[derive(Debug)]
 enum Pending {
     Ping(Instant),
+    Telemetry,
     SettlePrs { thread: ThreadId, epoch: String, deadline: Instant },
     Mode { op: OpId, thread: ThreadId },
     Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming> },
@@ -366,6 +367,9 @@ struct Conn {
     delivering: HashSet<MessageId>,
     last_rx: Instant,
     last_ping: Instant,
+    last_telemetry: Instant,
+    telemetry_unsupported: bool,
+    telemetry_pending: bool,
     sync_full: bool,
     legacy_retention: Option<retention::LegacyRetentionIndex>,
 }
@@ -2392,6 +2396,9 @@ impl Core {
                     delivering: HashSet::new(),
                     last_rx: now,
                     last_ping: now,
+                    last_telemetry: now,
+                    telemetry_unsupported: false,
+                    telemetry_pending: false,
                     sync_full: false,
                     legacy_retention: None,
                 });
@@ -2495,7 +2502,7 @@ impl Core {
                 }
                 Pending::Voice { client, id, ask: voice::VoiceAsk::Stream } => self.reply(client, id, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped"))),
                 Pending::VoiceCall { ask: voice_call::CallAsk::Quiet, .. } => {}
-                Pending::VoiceCall { client, id, ask: voice_call::CallAsk::Start } => {
+                Pending::VoiceCall { client, id, ask: voice_call::CallAsk::Start(_) } => {
                     self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "the connection dropped before the call started; it may have started and ended")));
                 }
                 Pending::VoiceCall { client, id, ask: voice_call::CallAsk::End } => self.reply(client, id, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped"))),
@@ -3003,6 +3010,15 @@ impl Core {
                         let _ = s.relay.receipt_sent(&message_id, &receipt);
                         Some(CoreEvent::InFlight(s.relay.in_flight().unwrap_or(0)))
                     });
+                }
+            }
+            Pending::Telemetry => {
+                if let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) {
+                    conn.telemetry_pending = false;
+                    conn.telemetry_unsupported = outcome.as_ref().is_err_and(|e| e.code == ErrorCode::MethodNotFound);
+                }
+                if let Ok(value) = outcome {
+                    self.broadcast(&Self::routed_notification(id, names::TARGET_TELEMETRY, value));
                 }
             }
             Pending::Ping(sent_at) => {
@@ -4323,7 +4339,7 @@ impl Core {
         BusyReasons {
             windows: u32::try_from(self.clients.len()).unwrap_or(u32::MAX),
             active_threads: u32::try_from(active).unwrap_or(u32::MAX),
-            pending_requests: u32::try_from(pending).unwrap_or(u32::MAX),
+            pending_requests: u32::try_from(pending + self.voice_calls.len()).unwrap_or(u32::MAX),
             messages_in_flight: u32::try_from(self.in_flight).unwrap_or(u32::MAX),
             uploads: u32::try_from(self.uploads_active()).unwrap_or(u32::MAX),
         }
@@ -4414,6 +4430,7 @@ impl Core {
                 self.send_to(client, Message::notification(attach::names::NOTIFICATIONS_REQUESTS, feed.clone()));
             }
         }
+        self.voice_call_tick(now);
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);
         self.icon_tick(now);
@@ -4437,6 +4454,16 @@ impl Core {
                 if let Some(kill) = conn.kill.take() {
                     let _ = kill.send(());
                 }
+                continue;
+            }
+            if conn.ready && !conn.telemetry_unsupported && !conn.telemetry_pending && now.duration_since(conn.last_telemetry) >= Duration::from_secs(5) {
+                conn.last_telemetry = now;
+                conn.telemetry_pending = true;
+                let sent = self.send::<methods::TargetTelemetryGet>(id, &hird_protocol::Empty {}, Pending::Telemetry);
+                if !sent {
+                    if let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) { conn.telemetry_pending = false; }
+                }
+                self.flush(id);
                 continue;
             }
             if conn.ready && now.duration_since(conn.last_ping) >= self.cfg.ping_interval {

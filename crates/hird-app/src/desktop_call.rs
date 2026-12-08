@@ -10,7 +10,7 @@ use hird_core::voice_call::CallPhase;
 use crate::app::HirdApp;
 
 const OFFER_LIMIT: Duration = Duration::from_secs(25);
-const CONNECT_LIMIT: Duration = Duration::from_secs(30);
+const CONNECT_LIMIT: Duration = Duration::from_secs(50);
 pub(crate) const CONSENT: &str =
     "The agent can start work in this thread while you talk. The call uses your plan’s quota.";
 
@@ -252,7 +252,12 @@ pub(crate) fn upkeep(app: &mut HirdApp) {
             Event::Offer(_) => {}
             Event::Ready => session.ready(now),
             Event::Failed(error) => {
-                fail(app, session.key.clone(), error);
+                if matches!(session.phase, Phase::Active(_)) {
+                    app.client.voice_call_pause();
+                    app.desktop_call.failure = Some((session.key.clone(), error));
+                } else {
+                    fail(app, session.key.clone(), error);
+                }
                 return;
             }
         }
@@ -299,10 +304,11 @@ pub(crate) fn view(app: &HirdApp, key: &ThreadKey) -> Option<Value> {
         Some(Phase::AwaitingAnswer | Phase::Connecting) => ("Connecting…", None),
         Some(Phase::Active(at)) => ("In call", Some(at.elapsed().as_secs())),
         None if error.is_none() && state == "ending" => ("Ending call…", None),
+        None if view["resumable"] == true => (app.client.voice_call_resume_status(key).unwrap_or_default(), None),
         None => ("", None),
     };
     let clock = elapsed.map(|s| format!("{}:{:02}", s / 60, s % 60));
-    let error = error.or_else(|| view["error"].as_str().filter(|_| session.is_none()));
+    let error = if view["resumable"] == true { None } else { error.or_else(|| view["error"].as_str().filter(|_| session.is_none())) };
     let mute = session
         .filter(|_| elapsed.is_some())
         .map(|session| if session.muted { "Unmute" } else { "Mute" });
@@ -412,7 +418,7 @@ pub(crate) fn phone(ui: &mut egui::Ui, app: &HirdApp, key: &ThreadKey, enabled: 
     }
     ui.add_enabled_ui(
         enabled && can_start(app, key) && app.desktop_call.consent.as_ref() != Some(key),
-        |ui| crate::widgets::icon_button(ui, &app.p, 16.0, "Start voice call", crate::icons::phone),
+        |ui| crate::widgets::icon_button(ui, &app.p, 16.0, if app.client.voice_call_resumable(key) { "Resume voice call" } else { "Start voice call" }, crate::icons::phone),
     )
     .inner
     .clicked()

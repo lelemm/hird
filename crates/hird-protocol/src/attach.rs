@@ -249,6 +249,12 @@ pub mod names {
     pub const VOICE_CALL_START: &str = "hub/voiceCall/start";
     /// Window → hub. End a voice call; `hub/voiceCall/state ended` follows.
     pub const VOICE_CALL_END: &str = "hub/voiceCall/end";
+    /// Window → hub. Release the media peer but retain the call for a bounded grace period.
+    pub const VOICE_CALL_PAUSE: &str = "hub/voiceCall/pause";
+    /// Window → hub. Request the current resumable-call snapshot.
+    pub const VOICE_CALL_LIST: &str = "hub/voiceCall/list";
+    /// Hub → windows. Full snapshot of interrupted calls, without SDP or transcript.
+    pub const VOICE_CALL_RESUMABLE: &str = "hub/voiceCall/resumable";
     /// Hub → the starting window. The SDP answer.
     pub const VOICE_CALL_ANSWER: &str = "hub/voiceCall/answer";
     /// Hub → the starting window. The call's state; `ended` is the last message.
@@ -422,6 +428,29 @@ pub struct HubVoiceStartResult {
 /// Voice call request or notification on the window–hub link: the target-side payload with
 /// the target beside it (`callId` unchanged).
 pub type TargetVoiceCall<P> = TargetTerminal<P>;
+
+/// A fresh media offer; resuming an interrupted call explicitly names its old id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubVoiceCallStartParams {
+    pub target: TargetId,
+    #[serde(flatten)]
+    pub start: crate::VoiceCallStartParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_call_id: Option<String>,
+}
+
+/// The hub's volatile resume marker. No media descriptions or transcript text are exposed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumableVoiceCall {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
+    pub call_id: String,
+    /// The harness has already ended its session; a fresh call can be started directly.
+    #[serde(default)]
+    pub provider_ended: bool,
+}
 
 /// A client capable of running the integrated browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

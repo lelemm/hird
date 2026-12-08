@@ -791,6 +791,12 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         match name {
             // A voice call (docs/plan/voice-call.md): ending is always allowed, starting needs
             // the composer; the renderer made the offer and owns the media.
+            "composer.callPause" => {
+                if app.client.voice_call().is_some_and(|c| &c.key == key) {
+                    app.client.voice_call_pause();
+                }
+                return Ok(());
+            }
             "composer.callEnd" => {
                 #[cfg(feature = "desktop")]
                 crate::desktop_call::end(app, key);

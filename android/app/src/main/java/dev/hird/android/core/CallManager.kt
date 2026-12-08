@@ -44,6 +44,7 @@ object CallManager {
     private var app: Context? = null
     private var controller: Controller? = null
     private var peer: CallPeer? = null
+    private var peerGeneration = 0L
     private var audio: CallAudio? = null
     private var fed: Pair<String?, String?>? = null
     private val tick = Runnable { apply(machine.tick(now())) }
@@ -85,8 +86,12 @@ object CallManager {
         output = audio?.route(on)
     }
 
-    /** A controller is going away (Quit, Remove a hub, Retry): the call on it goes with it. */
-    fun controllerStopping(ctl: Controller) { if (ctl === controller && phase.live) end() }
+    /** Retry releases the peer but preserves an active call; explicit Quit/Remove ends it. */
+    fun controllerStopping(ctl: Controller, keepCall: Boolean = false) {
+        if (ctl !== controller || !phase.live) return
+        if (keepCall && phase == CallPhase.Active) apply(machine.peerFailed("The hub connection was interrupted."))
+        else end()
+    }
 
     /** The call's hub's name, when the phone has more than one hub. */
     val hubName: String? get() = hubKey?.takeIf { HirdRuntime.running.size > 1 }?.let { HirdRuntime.running[it]?.name }
@@ -112,6 +117,7 @@ object CallManager {
             is CallEffect.SendStart -> controller?.send(CallWire.START, CallWire.startPayload(fx.key, fx.sdp, app?.let(VoiceLanguage::current)))
             is CallEffect.ApplyAnswer -> peer?.applyAnswer(fx.sdp)
             is CallEffect.SendEnd -> controller?.send(CallWire.END, CallWire.endPayload(fx.key))
+            is CallEffect.SendPause -> controller?.send(CallWire.PAUSE, CallWire.endPayload(fx.key))
             CallEffect.ClosePeer -> close()
         }
         sync()
@@ -123,16 +129,19 @@ object CallManager {
         audio = a
         speaker = CallRoute.defaultSpeaker(a.available())
         output = a.route(speaker)
+        val generation = ++peerGeneration
+        // A callback already queued by the previous peer must not affect its replacement.
         peer = CallPeer(context, object : CallPeer.Listener {
-            override fun onOffer(sdp: String) { main.post { apply(machine.offer(sdp, now())) } }
-            override fun onConnected() { main.post { apply(machine.connected(now())) } }
-            override fun onLost() { main.post { apply(machine.lost(now())) } }
-            override fun onFailed(why: String) { main.post { apply(machine.peerFailed(why)) } }
+            override fun onOffer(sdp: String) { main.post { if (generation == peerGeneration) apply(machine.offer(sdp, now())) } }
+            override fun onConnected() { main.post { if (generation == peerGeneration) apply(machine.connected(now())) } }
+            override fun onLost() { main.post { if (generation == peerGeneration) apply(machine.lost(now())) } }
+            override fun onFailed(why: String) { main.post { if (generation == peerGeneration) apply(machine.peerFailed(why)) } }
         }).also { it.start() }
         runCatching { context.startForegroundService(Intent(context, CallService::class.java)) }
     }
 
     private fun close() {
+        ++peerGeneration
         peer?.close(); peer = null
         val oldAudio = audio
         audio = null

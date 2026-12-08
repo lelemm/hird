@@ -461,8 +461,7 @@ fn fit_split(app: &mut HirdApp, thread: &ThreadKey, width: f32) -> Option<f32> {
     }
     let sidebar = app.ui.sidebar.shown(width < hird_core::design::shell::SIDEBAR_INLINE_FROM);
     let map = hird_core::attention::AttentionMap::compute(&app.client.state);
-    let related = hird_core::agents::agents_panel(&app.client.state, &map, thread)
-        .is_some_and(|panel| panel.all().next().is_some());
+    let related = hird_core::agents::context_panel(&app.client.state, &map, thread).is_some();
     let split = shell_layout::chat_split(width - sidebar, area.ratio, related);
     area.fit_tabs(split == ChatSplit::Tabs);
     match split {

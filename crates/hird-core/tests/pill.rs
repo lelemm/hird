@@ -356,3 +356,13 @@ fn unread_failure_stays_visible_in_both_folds_until_read() {
         }
     }
 }
+
+
+#[test]
+fn contextual_rail_reserves_room_for_resources() {
+    use hird_core::agents::{pill_cap_for, DEFAULT_PILL_LIMIT, PILL_MAX};
+    assert_eq!(pill_cap_for(2000.0, DEFAULT_PILL_LIMIT), DEFAULT_PILL_LIMIT);
+    assert!(pill_cap_for(200.0, DEFAULT_PILL_LIMIT) < DEFAULT_PILL_LIMIT);
+    assert_eq!(pill_cap_for(2000.0, PILL_MAX), PILL_MAX);
+    assert_eq!(pill_cap_for(2000.0, 1), 1);
+}

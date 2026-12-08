@@ -168,16 +168,48 @@ Target-side params flattened beside `target` (`TargetVoiceCall<P>` = `{ target, 
 
 | Name | Direction | Payload |
 | --- | --- | --- |
-| `hub/voiceCall/start` | window → hub | `{ target, opId, threadId, sdpOffer, language? }` → `{ callId }` |
+| `hub/voiceCall/start` | window → hub | `{ target, opId, threadId, sdpOffer, language?, resumeCallId? }` → `{ callId }` |
 | `hub/voiceCall/end` | window → hub | `{ target, callId }` → `{}` |
+| `hub/voiceCall/pause` | window → hub | `{ target, callId }` → `{}`; release a failed media peer without ending the target call. |
+| `hub/voiceCall/list` | window → hub | `{}` → `{}`; request the current resume snapshot. |
+| `hub/voiceCall/resumable` | hub → attached windows | Full snapshot of `[{ target, threadId, callId, providerEnded }]`. No SDP or words. |
 | `hub/voiceCall/answer` | hub → the starting window only | `{ target, callId, sdpAnswer }` |
 | `hub/voiceCall/state` | hub → the starting window only | `{ target, callId, state, error? }` |
 | `hub/voiceCall/transcript` | hub → the starting window only | `{ target, callId, role, text, final }` |
 
-The hub keeps only the `(target, callId) → window` mapping; it caches no SDP and no words. If
-the window disconnects, the hub sends `voiceCall/end`. If the target connection drops, the hub
-sends the window `hub/voiceCall/state ended` with an error. `voiceCall/*` is refused through
-`hub/request` ("use the hub voice call methods").
+The hub tracks the target, call id, thread, owning window and the volatile grace deadline.
+It caches no SDP or words (except the new offer transiently while awaiting an earlier call's
+end). Only the media owner receives the call's SDP and transcript notifications.
+`voiceCall/*` is refused through `hub/request` ("use the hub voice call methods").
+
+### Interrupted calls (owner request; proposed timing)
+
+- A dropped window connection, or an active renderer's failed media path
+  (`hub/voiceCall/pause`), detaches the media owner without ending the call at the target.
+  The hub keeps the target connection and call for **120 seconds**. The hub's idle-exit
+  decision counts the call as busy. A deliberate End still hangs up immediately.
+- All clients discover the current resume markers after hello via `hub/voiceCall/list` and
+  receive updated snapshots when a marker changes. Opening a thread with a marker shows
+  **Ongoing call · Call again to resume**; if its provider has already closed the call,
+  **Interrupted call · Call again to resume**. A marker is also kept on an unexpected
+  provider error after activation. The expiry does not renew when a window opens.
+- A tap on the phone makes a new media offer, with the exact marker's `resumeCallId` and a
+  new operation id. The hub atomically claims the interrupted call, checks the target and
+  thread match, and refuses stale or owned calls. It waits for the old call's `ended`
+  notification (at most 15 seconds) before forwarding the new start; if the provider already
+  ended, it can forward immediately. On uncertainty no new start is sent. If the resuming
+  window disappears while awaiting the old end, no new start is sent.
+- Codex CLI 0.172.0's installed `generate-ts --experimental` exposes start transport
+  `webrtc` (new SDP), `websocket`, or `existingCall` (a call already negotiated by the client).
+  It exposes no renegotiation/ICE-restart method for a replacement peer. Accordingly a resume
+  with a new peer uses a fresh realtime session on the **same thread**, not the old SDP or
+  a guarantee of retaining the realtime model's private conversational state. Ordinary turns
+  and their history/approvals are untouched. No media is replayed or recorded by HIRD.
+- At expiry the hub sends End if the provider is still live and removes the marker. A
+  dropped target connection removes the call and marker immediately (hirdd ends it too);
+  a hub restart cannot restore the volatile marker. Explicit End is never converted into
+  a pause. Short media-only disturbances may recover in the existing peer (20 s before
+  local failure on Android and desktop). No microphone is reopened automatically.
 
 ## Window controller (shared by egui, WPF, Android)
 
@@ -187,6 +219,7 @@ The composer frame of a thread whose effective capabilities contain `voiceCall` 
 ```jsonc
 "call": {
   "state": "idle" | "starting" | "connecting" | "active" | "ending" | "error",
+  "resumable": false,        // true when the hub has an interrupted-call marker on this thread
   "callId": "…",              // once known
   "answer": "v=0…",           // the SDP answer, once it arrived, until the call ends
   "error": "…",               // the last failure on this thread, until the next start
@@ -204,6 +237,7 @@ Commands (renderer → controller):
 | --- | --- | --- |
 | `composer.callStart` | `{ key, sdpOffer, language? }` | Starts a call on `key` with the renderer's offer, in `language` (BCP-47) or the window's ([§ Language](#language)). Needs the composer writable and no other call in this window. |
 | `composer.callEnd` | `{ key }` | Ends the call. Always allowed. |
+| `composer.callPause` | `{ key }` | Releases a failed active peer and leaves the hub grace period. |
 
 **Where it lives (answers for the renderers).**
 

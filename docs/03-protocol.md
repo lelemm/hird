@@ -224,8 +224,10 @@ WebRTC peer; only SDP and transcript text cross the wire. Full contract:
 | `voiceCall/transcript` (daemon → host) | `{ callId, role: user \| assistant, text, final }`: the role's whole current utterance, replacing the previous one. |
 
 Every notification for a call follows the start's result. The hub relays these as
-`hub/voiceCall/*` (the `callId` unchanged) to the starting window only; a window that leaves
-hangs up its call, and a dropped target ends it with an error.
+`hub/voiceCall/*` (the `callId` unchanged) to the media-owning window only. A window that unexpectedly leaves (or pauses a failed media
+peer) leaves a bounded, 120-second resume marker in the hub; a deliberate hang-up ends it.
+A dropped target ends it with an error and clears its marker. See the attach-side
+[interrupted-call flow](plan/voice-call.md#interrupted-calls-owner-request-proposed-timing).
 
 ### Providers
 
@@ -1108,3 +1110,13 @@ show as-is.
 | `duplicate_request` | The integrator already opened this dialog ID on the same channel. |
 | `outcome_unknown` | The operation may or may not have taken effect; see [idempotency](#idempotency). |
 | `upload_mismatch` | The uploaded bytes do not match the declared hash or size. |
+
+### Target telemetry
+
+`target/telemetry` returns a volatile resource snapshot (sample time, CPU pressure kind and
+optional value, optional memory counts and local storage volumes with mount aliases). It is
+a read-only additive request. The hub polls each live connection once per five seconds,
+does not issue overlapping reads, and stops polling legacy daemons that return
+`method_not_found`. It broadcasts the response using the existing target-routed attach
+notification envelope. Clients key snapshots by target rather than thread; no history or
+telemetry samples are journaled. A disconnected target clears its snapshot.

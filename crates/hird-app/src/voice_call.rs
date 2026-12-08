@@ -133,6 +133,7 @@ pub(crate) fn view(app: &HirdApp, key: &ThreadKey) -> Option<Value> {
         return None;
     }
     let state = state(app, key);
+    let resumable = running.is_none() && app.client.voice_call_resumable(key);
     let elsewhere = busy_elsewhere(app, key);
     let dictating = app.client.dictation().is_some();
     let (id, label, enabled, detail) = match state {
@@ -141,7 +142,7 @@ pub(crate) fn view(app: &HirdApp, key: &ThreadKey) -> Option<Value> {
         State::Ending => ("composer.callEnd", "Ending…", false, "Hanging up"),
         State::Idle | State::Error => (
             "composer.callStart",
-            "Call",
+            if resumable { "Resume call" } else { "Call" },
             !elsewhere && !dictating,
             if elsewhere {
                 "Another thread is on a call"
@@ -152,12 +153,16 @@ pub(crate) fn view(app: &HirdApp, key: &ThreadKey) -> Option<Value> {
             },
         ),
     };
-    let status = match state {
-        State::Starting | State::Connecting => "Connecting…".to_owned(),
-        State::Active => "On a call with this thread".to_owned(),
-        State::Ending => "Ending the call…".to_owned(),
-        State::Error => error(app, key).unwrap_or_default().to_owned(),
-        State::Idle => String::new(),
+    let status = if resumable {
+        app.client.voice_call_resume_status(key).unwrap_or_default().to_owned()
+    } else {
+        match state {
+            State::Starting | State::Connecting => "Connecting…".to_owned(),
+            State::Active => "On a call with this thread".to_owned(),
+            State::Ending => "Ending the call…".to_owned(),
+            State::Error => error(app, key).unwrap_or_default().to_owned(),
+            State::Idle => String::new(),
+        }
     };
     let transcript = match running {
         Some(c) => lines(&c.transcript),
@@ -165,6 +170,7 @@ pub(crate) fn view(app: &HirdApp, key: &ThreadKey) -> Option<Value> {
     };
     Some(json!({
         "state": state.id(),
+        "resumable": resumable,
         "callId": running.and_then(|c| c.call_id.as_deref()),
         // The renderer sets this as the remote description once per `callId`.
         "answer": running.filter(|c| matches!(c.phase, CallPhase::Connecting | CallPhase::Active)).and_then(|c| c.answer.as_deref()),

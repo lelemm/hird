@@ -304,3 +304,10 @@ waiting for the hub.
 Android shares the hub’s Settle / Unsettle flag, per-header counted Settled disclosure
 (without chevrons), and Archive all / Delete all confirmation flows. The hub setting
 **Auto settle on PR merge** is shared with desktop. See [sidebar](07-ui.md#sidebar).
+
+### Contextual rail
+
+The agents pill also contains the plan revision (with the existing unread state) and compact
+target resources. The shared Appearance setting chooses a maximum of 1–7 individual agent
+shortcuts (default 3); smaller viewports condense them into the overflow. Related agents displays
+the expanded target resource list in its footer, including every measured volume.

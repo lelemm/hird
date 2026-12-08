@@ -210,3 +210,27 @@ pub struct TroubleshootResult {
     pub report: String,
     pub revision: String,
 }
+
+
+/// A volatile snapshot from the target, not a thread or a client.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetTelemetry {
+    pub sampled_at: u64,
+    pub cpu_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pressure: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_total: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_used: Option<u64>,
+    pub volumes: Vec<TelemetryVolume>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetryVolume {
+    pub paths: Vec<String>,
+    pub total: u64,
+    pub available: u64,
+}

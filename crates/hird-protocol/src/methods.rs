@@ -251,6 +251,9 @@ catalogue! {
         /// Liveness and latency.
         Ping = "ping" as PING:
             t::PingParams => t::PingResult, HostToDaemon, request Control, response Control;
+        /// Volatile machine resources, shared by all threads.
+        TargetTelemetryGet = "target/telemetry" as TARGET_TELEMETRY:
+            t::Empty => t::TargetTelemetry, HostToDaemon, request Control, response Control;
         /// Redacted daemon and provider diagnostics. Never message content.
         DiagnosticsGet = "diagnostics/get" as DIAGNOSTICS_GET:
             t::DiagnosticsGetParams => t::DiagnosticsGetResult, HostToDaemon, request Control, response Bulk;

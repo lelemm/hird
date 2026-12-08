@@ -60,6 +60,8 @@ import dev.hird.android.core.CallOutput
 import dev.hird.android.core.CallPhase
 import dev.hird.android.core.CallTime
 import dev.hird.android.core.CallWire
+import dev.hird.android.core.get
+import dev.hird.android.core.flag
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 
@@ -102,6 +104,7 @@ fun CallButton(composer: JsonObject, key: String, editable: Boolean) {
         elsewhere -> "Another call is running"
         CallManager.closing -> "Ending the call"
         !frame.enabled -> frame.detail ?: "Call this thread"
+        composer[CallWire.VIEW]["resumable"].flag() -> "Resume voice call"
         else -> "Call this thread: talk, and the agent works here"
     }
     Box(
@@ -149,9 +152,10 @@ fun CallButton(composer: JsonObject, key: String, editable: Boolean) {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun CallBar(openKey: String?) {
+fun CallBar(openKey: String?, resumable: Boolean = false) {
     val phase = CallManager.phase
-    val failed = phase == CallPhase.Failed && !CallManager.dismissed
+    val failed = phase == CallPhase.Failed && !CallManager.dismissed &&
+        !(resumable && CallManager.key == openKey && CallManager.hubKey == dev.hird.android.core.HirdRuntime.selectedKey)
     if (!phase.live && !failed) return
     val c = LocalHird.current
     val type = LocalType.current

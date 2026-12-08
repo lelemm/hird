@@ -1,7 +1,7 @@
 //! The one shell: sidebar | thread (header, transcript, composer, control row) | agents.
 
 use egui::{self, Align2, vec2};
-use hird_core::agents::{PanelMode, agents_panel};
+use hird_core::agents::{PanelMode, context_panel};
 use hird_core::attention::AttentionMap;
 use hird_core::state::Selection;
 
@@ -29,7 +29,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
     let strip = side_w <= hird_core::strip::STRIP_WIDTH;
     let side = egui::Rect::from_min_max(full.min, egui::pos2(full.left() + side_w, full.bottom()));
     crate::anchors::region(ui.ctx(), "sidebar", side);
-    let panel = selected.as_ref().and_then(|k| agents_panel(&app.client.state, map, k)).filter(|p| p.all().next().is_some());
+    let panel = selected.as_ref().and_then(|k| context_panel(&app.client.state, map, k));
     let pane = selected.as_ref().is_some_and(|k| app.browsers.areas.contains_key(k));
     let docked = panel.is_some() && app.ui.panel == PanelMode::Docked && !narrow;
     let right = if docked && !pane { egui::Rect::from_min_max(egui::pos2(full.right() - app.ui.agents_width.min(full.width() * 0.4), full.top()), full.max) } else { egui::Rect::NOTHING };
@@ -63,7 +63,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
     let owns_float = panel.is_some() && chat_dock.is_none() && (!docked || pane);
     let pill_room = split.with_min_y(body_top);
     compact = owns_float && (compact || one_view_pane || split.width() < hird_core::shell_layout::AGENTS_FLOATING_MIN
-        || panel.as_ref().is_some_and(|panel| !crate::agents_ui::pill_fits(pill_room, panel)));
+        || panel.as_ref().is_some_and(|panel| !crate::agents_ui::pill_fits(pill_room, panel, app)));
     let title_limit = full.left() + caption.title_right;
     let compact_rect = compact.then(|| {
         hird_core::shell_layout::compact_agents_right(title_limit, center.left(), split.right())

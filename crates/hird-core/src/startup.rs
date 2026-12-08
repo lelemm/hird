@@ -43,7 +43,7 @@ impl Snapshot {
     pub fn capture(scope: String, state: &AppState, prefs: &UiPrefs, mut order: Order, chat: bool, now: i64) -> Self {
         let prefs = [keys::GROUPING, keys::ORDERING, keys::COLLAPSED, keys::COLLAPSED_GROUPS,
             keys::SIDEBAR_DISCOVERY, keys::THEME, keys::FONT_SIZE, keys::CHAT_ALIGNMENT, keys::SIDEBAR, keys::AGENTS_DOCKED,
-            keys::AGENTS_WIDTH, keys::PILL_POSITION, keys::TRAY_ON_CLOSE]
+            keys::AGENTS_WIDTH, keys::PILL_POSITION, keys::PILL_LIMIT, keys::TRAY_ON_CLOSE]
             .into_iter().map(|key| (key.to_owned(), prefs.value(key))).collect();
         let targets = state.targets.iter().map(|target| {
             let entry = &target.entry;

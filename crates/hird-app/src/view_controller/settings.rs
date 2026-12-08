@@ -1091,7 +1091,14 @@ fn appearance(app: &HirdApp) -> Value {
         let current = role.get(&app.ui.fonts);
         if app.fonts.choices.iter().any(|choice| choice.id == current) { current } else { "default" }
     };
+    let limit = hird_core::settings::appearance::pill_limit(app.ui.pill_limit);
     json!({ "sections": [
+        { "id": "chatLayout", "title": "Chat layout", "rows": [
+            { "id": "pillLimit", "detail": hird_core::settings::appearance::PILL_LIMIT_CAPTION,
+              "fields": [{ "id": "limit", "label": hird_core::settings::appearance::PILL_LIMIT_NAME, "type": "choice",
+                "value": limit.selected, "action": "appearance.pillLimit",
+                "options": limit.options.iter().map(|o| action(&o.id, &o.label, true)).collect::<Vec<_>>() }] }
+        ] },
         { "id": "theme", "rows": [
             { "id": "theme", "fields": [{ "id": "theme", "label": "Theme", "type": "choice", "value": theme, "action": "appearance.theme",
                 "options": [action("system", "Follow the system", true), action("dark", "Dark", true), action("light", "Light", true), action("custom", "Custom", true)] }] }
@@ -2037,6 +2044,12 @@ pub(super) fn command(
         "appearance.importTheme" => { app.import_theme(); return Ok(()); }
         "appearance.exportTheme" => { return app.export_theme(string(values, "name")); }
         "appearance.selectTheme" => { app.select_theme(string(values,"name"))?; return Ok(()); }
+        "appearance.pillLimit" => {
+            app.ui.pill_limit = string(values, "limit").parse::<usize>().ok()
+                .filter(|n| (hird_core::agents::PILL_LIMIT_MIN..=hird_core::agents::PILL_MAX).contains(n))
+                .ok_or("Choose a floating worker limit from 1 to 7.")?;
+            return Ok(());
+        }
         "appearance.chatAlignment" => {
             app.ui.chat_alignment = hird_core::shell_layout::ChatAlignment::from_id(string(values, "alignment"))
                 .ok_or("Choose Centered or Left aligned.")?;
@@ -2673,6 +2686,25 @@ mod tests {
             &json!({ "id": "appearance.chatAlignment", "values": { "alignment": "left" } })).unwrap();
         assert_eq!(field(&app)["value"], "left");
         assert_eq!(app.ui.prefs().value(hird_core::prefs::keys::CHAT_ALIGNMENT), "left");
+    }
+
+    #[test]
+    fn floating_worker_limit_is_a_shared_appearance_preference() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let desktop = appearance_surface::view(&app);
+        assert_eq!(desktop["sections"][0]["rows"][1]["fields"][0]["value"], "3");
+        command(&mut app, &mut None, "settings.action",
+            &json!({"id":"appearance.pillLimit","values":{"limit":"6"}})).unwrap();
+        assert_eq!(app.ui.prefs().value(hird_core::prefs::keys::PILL_LIMIT), 6);
+        app.ui.platform = hird_core::input::Platform::Android;
+        let mobile = appearance(&app);
+        let field = &mobile["sections"][0]["rows"][0]["fields"][0];
+        assert_eq!(field["value"], "6");
+        assert_eq!(field["options"].as_array().unwrap().len(), 7);
+        assert!(command(&mut app, &mut None, "settings.action",
+            &json!({"id":"appearance.pillLimit","values":{"limit":"8"}})).is_err());
+        assert_eq!(app.ui.pill_limit, 6);
     }
 
     #[test]

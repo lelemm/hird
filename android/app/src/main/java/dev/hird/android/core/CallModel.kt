@@ -21,6 +21,7 @@ object CallWire {
     const val VIEW = "call"
     const val START = "composer.callStart"
     const val END = "composer.callEnd"
+    const val PAUSE = "composer.callPause"
 
     fun offered(composer: JsonElement?): Boolean = composer[VIEW] is JsonObject
 
@@ -100,6 +101,7 @@ sealed interface CallEffect {
     data class SendStart(val key: String, val sdp: String) : CallEffect
     data class ApplyAnswer(val sdp: String) : CallEffect
     data class SendEnd(val key: String) : CallEffect
+    data class SendPause(val key: String) : CallEffect
     data object ClosePeer : CallEffect
 }
 
@@ -200,7 +202,12 @@ class CallMachine {
         })
     }
 
-    private fun fail(why: String) = hangUp(CallPhase.Failed, why)
+    private fun fail(why: String): List<CallEffect> {
+        if (phase != CallPhase.Active) return hangUp(CallPhase.Failed, why)
+        val k = key!!
+        close(CallPhase.Failed, why)
+        return listOf(CallEffect.SendPause(k), CallEffect.ClosePeer)
+    }
 
     /** Ends from this side: the controller hears of it only if it was told of the call. */
     private fun hangUp(to: CallPhase, why: String?): List<CallEffect> {
@@ -224,11 +231,11 @@ class CallMachine {
         /** Making the peer and gathering candidates (Codex's own host allows 15 s for the gathering). */
         const val PREPARE_MS = 20_000L
         /** From `call.start` to the answer: the hub, hirdd and the provider each take a hop. */
-        const val ANSWER_MS = 30_000L
+        const val ANSWER_MS = 50_000L
         /** From the answer to the open event channel (Codex's host: 15 s). */
         const val CONNECT_MS = 15_000L
         /** How long an active call survives a lost network path. */
-        const val LOST_MS = 10_000L
+        const val LOST_MS = 20_000L
     }
 }
 

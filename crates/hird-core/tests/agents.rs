@@ -41,6 +41,7 @@ fn worker_panel_and_hidden_panel() {
         [threads::users(), threads::search(), threads::billing()].into_iter().collect());
     assert_eq!(clusters(&p).len(), 1, "siblings are outside the pill's relation clusters");
     assert!(agents_panel(&c.state, &map, &threads::fix()).is_none(), "no relationships: hidden");
+    assert_eq!(hird_core::agents::context_panel(&c.state, &map, &threads::fix()).unwrap().rail.count, 0);
     let p = agents_panel(&c.state, &map, &threads::index()).unwrap();
     assert_eq!(p.root.unwrap().0, "Migrate auth module · orchestrator");
     assert!(p.siblings.is_empty(), "an only child has no Siblings section");

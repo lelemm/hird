@@ -482,6 +482,7 @@ pub struct Client {
     dictation_outcome: Option<crate::voice::DictationOutcome>,
     /// The running voice call (docs/plan/voice-call.md), and the last one's end until taken.
     voice_call: Option<crate::voice_call::VoiceCall>,
+    resumable_calls: HashMap<ThreadKey, (String, bool)>,
     voice_call_outcome: Option<crate::voice_call::CallOutcome>,
     /// Attach streams that are tunnels (`hub/preview/tunnel`, P380), their data and notes kept
     /// apart from the terminals'.
@@ -615,6 +616,7 @@ impl Client {
             dictation: None,
             dictation_outcome: None,
             voice_call: None,
+            resumable_calls: HashMap::new(),
             voice_call_outcome: None,
             tunnel_streams: Default::default(),
             tunnel_data: Vec::new(),
@@ -728,6 +730,7 @@ impl Client {
         }
         self.voice_finish(Some(error.message.clone()));
         self.voice_call_finish(Some(error.message));
+        self.resumable_calls.clear();
         self.orphans.clear();
         for file in self.state.dialog_files.values_mut().filter(|f| f.upload_id.is_none()) {
             file.error = Some("Connection lost; choose the file again.".into());
@@ -1161,11 +1164,14 @@ impl Client {
             return Err("The voice call has no SDP offer.".into());
         }
         let language = language.filter(|_| crate::voice_call::speaks_language(effective));
-        let op = self.op_id();
-        let mut params = json!({ "target": key.target, "opId": op, "threadId": key.thread, "sdpOffer": sdp_offer });
-        if let Some(language) = language {
-            params["language"] = json!(language);
-        }
+        let op_id = self.op_id();
+        let params = json!(attach::HubVoiceCallStartParams {
+            target: key.target.clone(),
+            start: hird_protocol::VoiceCallStartParams {
+                op_id, thread_id: key.thread.clone(), sdp_offer, language,
+            },
+            resume_call_id: self.resumable_calls.get(key).map(|(id, _)| id.clone()),
+        });
         self.voice_call = Some(crate::voice_call::VoiceCall::new(key.clone()));
         self.voice_call_outcome = None;
         self.request(attach::names::VOICE_CALL_START, params, Call::VoiceCallStart(key.clone()));
@@ -1187,6 +1193,30 @@ impl Client {
             }
             None => c.end_on_start = true,
         }
+    }
+
+    /// Release a failed media peer without hanging up its target call.
+    pub fn voice_call_pause(&mut self) {
+        let Some(c) = self.voice_call.as_ref() else { return };
+        if let Some(id) = &c.call_id {
+            let params = json!({"target": c.key.target, "callId": id});
+            self.request(attach::names::VOICE_CALL_PAUSE, params, Call::Ignore);
+            self.voice_call_finish(None);
+        } else {
+            self.voice_call_end();
+        }
+    }
+
+    pub fn voice_call_resumable(&self, key: &ThreadKey) -> bool {
+        self.resumable_calls.contains_key(key)
+    }
+
+    pub fn voice_call_resume_status(&self, key: &ThreadKey) -> Option<&'static str> {
+        self.resumable_calls.get(key).map(|(_, ended)| if *ended {
+            "Interrupted call · Call again to resume"
+        } else {
+            "Ongoing call · Call again to resume"
+        })
     }
 
     /// The running call: its phase, the SDP answer for the renderer's peer, what was said.
@@ -1562,8 +1592,10 @@ impl Client {
                 self.image_preview_supported = true;
                 // A dictation of an earlier attachment is gone with its stream.
                 self.voice_finish(Some("The connection to HIRD was interrupted.".into()));
-                // So is a call: the hub hung it up when this window's connection went away.
+                // A new media peer needs an explicit resume; discover the hub's grace-period calls.
                 self.voice_call_finish(Some("The connection to HIRD was interrupted.".into()));
+                self.resumable_calls.clear();
+                self.request(attach::names::VOICE_CALL_LIST, json!({}), Call::Ignore);
                 // The hub tells the window its own client id ("answered by you").
                 if let Some(id) = hello.client_id {
                     self.state.client_id = Some(id);
@@ -2879,6 +2911,13 @@ impl Client {
                 self.tunnel_notes.push((method.to_owned(), params));
             }
             attach::names::VOICE_TRANSCRIPT | attach::names::VOICE_ENDED => self.on_voice_note(method, &params),
+            attach::names::VOICE_CALL_RESUMABLE => {
+                if let Ok(calls) = serde_json::from_value::<Vec<attach::ResumableVoiceCall>>(params) {
+                    self.resumable_calls = calls.into_iter().map(|c| {
+                        (ThreadKey::new(c.target, c.thread_id), (c.call_id, c.provider_ended))
+                    }).collect();
+                }
+            }
             attach::names::VOICE_CALL_ANSWER | attach::names::VOICE_CALL_STATE | attach::names::VOICE_CALL_TRANSCRIPT => self.on_voice_call_note(method, &params),
             m::STREAM_CREDIT
                 if self.dictation.as_ref().and_then(|d| d.stream).is_some_and(|s| params.get("stream") == Some(&serde_json::to_value(s).unwrap_or_default())) =>
@@ -2898,6 +2937,13 @@ impl Client {
     fn on_routed(&mut self, n: RoutedNotification) {
         let target = n.target;
         match n.method.as_str() {
+            m::TARGET_TELEMETRY => {
+                if let Ok(snapshot) = serde_json::from_value::<hird_protocol::TargetTelemetry>(n.params)
+                    && let Some(record) = self.state.target_mut(&target)
+                {
+                    record.telemetry = Some((std::time::Instant::now(), snapshot));
+                }
+            }
             m::DISCOVERY_UPDATED => self.apply_session_discovery(&target, n.params),
             m::THREAD_EVENT => {
                 let Ok(ev) = serde_json::from_value::<ThreadEventParams>(n.params) else { return };
@@ -6352,6 +6398,30 @@ mod voice_tests {
         assert!(client.voice_call_start(&key, " ".into(), None).is_err(), "an offer is needed");
         assert!(client.voice_call_start(&key, "v=offer".into(), None).is_ok());
         assert!(client.voice_call_start(&key, "v=offer".into(), None).is_err(), "one call per window");
+    }
+
+    #[test]
+    fn a_resume_snapshot_is_metadata_only_and_is_used_on_explicit_start() {
+        let (mut client, wire, key) = setup_call(true);
+        deliver(&mut client, &wire, Message::notification(attach::names::VOICE_CALL_RESUMABLE, json!([
+            {"target": "box", "threadId": "t1", "callId": "old", "providerEnded": false}
+        ])));
+        assert!(client.voice_call_resumable(&key));
+        assert_eq!(client.voice_call_resume_status(&key), Some("Ongoing call · Call again to resume"));
+        assert!(client.voice_call().is_none());
+        assert!(wire.borrow().sent.is_empty(), "discovery never starts a call");
+        client.voice_call_start(&key, "v=new".into(), None).unwrap();
+        let (id, params) = last_request(&wire, attach::names::VOICE_CALL_START);
+        assert_eq!(params["resumeCallId"], "old");
+        assert_eq!(params["sdpOffer"], "v=new");
+        deliver(&mut client, &wire, Message::notification(attach::names::VOICE_CALL_RESUMABLE, json!([])));
+        assert!(!client.voice_call_resumable(&key));
+        deliver(&mut client, &wire, Message::Response { id, result: json!({"callId": "new"}) });
+        client.voice_call_pause();
+        assert!(client.voice_call().is_none());
+        let (_, params) = last_request(&wire, attach::names::VOICE_CALL_PAUSE);
+        assert_eq!(params, json!({"target":"box","callId":"new"}));
+        assert!(!wire.borrow().sent.iter().any(|m| matches!(m, Message::Request { method, .. } if method == attach::names::VOICE_CALL_END)));
     }
 
     #[test]

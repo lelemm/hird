@@ -115,6 +115,7 @@ pub(crate) struct UiState {
     pub chat_width: hird_core::shell_layout::ChatWidth,
     pub chat_alignment: hird_core::shell_layout::ChatAlignment,
     pub pill_position: f32,
+    pub pill_limit: usize,
     pub pill_drag: Option<f32>,
     pub pill_wait_for_exit: bool,
     pub ultrafast_confirm: Option<DraftRef>,
@@ -409,6 +410,7 @@ impl UiState {
             chat_width: Default::default(),
             chat_alignment: Default::default(),
             pill_position: 0.5,
+            pill_limit: hird_core::agents::DEFAULT_PILL_LIMIT,
             pill_drag: None,
             pill_wait_for_exit: false,
             ultrafast_confirm: None,
@@ -590,6 +592,7 @@ impl UiState {
             sidebar: self.sidebar,
             agents_width: self.agents_width,
             pill_position: self.pill_position,
+            pill_limit: self.pill_limit,
             tray_on_close: self.tray_on_close,
             bindings: self.bindings.overrides.clone(),
             terminal_commands: self.bindings.in_terminal.clone(),
@@ -619,6 +622,7 @@ impl UiState {
         self.sidebar = p.sidebar;
         self.agents_width = p.agents_width;
         self.pill_position = p.pill_position;
+        self.pill_limit = p.pill_limit;
         self.tray_on_close = p.tray_on_close;
         self.bindings.overrides = p.bindings.clone();
         self.bindings.in_terminal = p.terminal_commands.clone();

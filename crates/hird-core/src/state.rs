@@ -19,6 +19,7 @@ use crate::transcript::Transcript;
 pub struct TargetRecord {
     /// The hub's entry, including connection state.
     pub entry: TargetEntry,
+    pub telemetry: Option<(std::time::Instant, hird_protocol::TargetTelemetry)>,
     /// Provider instances reported by the target (or the cache).
     pub providers: Vec<ProviderDescriptor>,
     /// The thread index token.
@@ -47,6 +48,7 @@ impl TargetRecord {
     pub fn new(entry: TargetEntry) -> Self {
         Self {
             entry,
+            telemetry: None,
             providers: Vec::new(),
             sync_token: SyncToken::default(),
             synced: false,
@@ -833,6 +835,7 @@ impl AppState {
                     if !rec.connected() {
                         rec.older_sessions_unsupported = false;
                         rec.commands_current = false;
+                        rec.telemetry = None;
                     }
                     self.targets.push(rec);
                 }
@@ -849,6 +852,7 @@ impl AppState {
             if !t.connected() {
                 t.older_sessions_unsupported = false;
                 t.commands_current = false;
+                t.telemetry = None;
             }
         }
     }

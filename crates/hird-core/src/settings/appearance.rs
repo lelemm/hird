@@ -23,6 +23,13 @@ pub fn chat_alignment(value: crate::shell_layout::ChatAlignment) -> Choice {
     let label = options[usize::from(value == ChatAlignment::Left)].label.clone();
     Choice::new(value.id(), label, options.into())
 }
+pub const PILL_LIMIT_NAME: &str = "Floating worker limit";
+pub const PILL_LIMIT_CAPTION: &str = "Fewer shortcuts appear if space is limited.";
+pub fn pill_limit(value: usize) -> Choice {
+    let options = (crate::agents::PILL_LIMIT_MIN..=crate::agents::PILL_MAX)
+        .map(|n| ChoiceOption::new(n.to_string(), n.to_string())).collect();
+    Choice::new(value.to_string(), value.to_string(), options)
+}
 pub const FONT_SIZE_NAME: &str = "Font size";
 pub const FONT_SIZE_CAPTION: &str = "Scales the whole window.";
 pub const EXPORT_THEME: &str = "Export theme…";

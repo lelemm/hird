@@ -87,6 +87,8 @@ pub struct UiPrefs {
     pub agents_width: f32,
     /// Fraction of the compact pill’s vertical travel, from top to bottom.
     pub pill_position: f32,
+    /// Maximum individual shortcuts in the floating contextual rail.
+    pub pill_limit: usize,
     /// D127: closing the window hides it to the system tray (on by default).
     pub tray_on_close: bool,
     /// The user's key bindings, as differences from the defaults (D131).
@@ -142,7 +144,7 @@ pub fn agents_width(to: f32) -> f32 {
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { diff_side_by_side: false, grouping: Grouping::default(), collapsed_groups: BTreeSet::new(), sidebar_discovery: Default::default(), ordering: Ordering::default(), docked: false, theme: ThemePref::System, themes: Default::default(), muted_open: false, font_size: 13.5, chat_alignment: Default::default(), fonts: FontPrefs::default(), send_key: SendKey::Enter, sidebar: crate::strip::SidebarSize::default(), agents_width: AGENTS_DEFAULT_WIDTH, pill_position: 0.5, tray_on_close: true, bindings: crate::keys::Overrides::default(), terminal_commands: std::collections::BTreeMap::new(), recent: Vec::new(), composer_history: Default::default(), dismissed_artifacts: BTreeSet::new(), desktop_call_consent: false, voice_language: String::new(), terminal: TerminalPrefs::default() }
+        Self { diff_side_by_side: false, grouping: Grouping::default(), collapsed_groups: BTreeSet::new(), sidebar_discovery: Default::default(), ordering: Ordering::default(), docked: false, theme: ThemePref::System, themes: Default::default(), muted_open: false, font_size: 13.5, chat_alignment: Default::default(), fonts: FontPrefs::default(), send_key: SendKey::Enter, sidebar: crate::strip::SidebarSize::default(), agents_width: AGENTS_DEFAULT_WIDTH, pill_position: 0.5, pill_limit: crate::agents::DEFAULT_PILL_LIMIT, tray_on_close: true, bindings: crate::keys::Overrides::default(), terminal_commands: std::collections::BTreeMap::new(), recent: Vec::new(), composer_history: Default::default(), dismissed_artifacts: BTreeSet::new(), desktop_call_consent: false, voice_language: String::new(), terminal: TerminalPrefs::default() }
     }
 }
 
@@ -171,6 +173,7 @@ pub mod keys {
     pub const AGENTS_WIDTH: &str = "agentsPanelWidth";
     /// Vertical position of the floating pill.
     pub const PILL_POSITION: &str = "agentsPillPosition";
+    pub const PILL_LIMIT: &str = "agentsPillLimit";
     /// The sidebar's ordering (D116).
     pub const ORDERING: &str = "ordering";
     /// Closing the window hides it to the tray (D127).
@@ -194,7 +197,7 @@ pub mod keys {
     /// Commands whose "Works in the terminal" differs from the default (P338).
     pub const TERMINAL_COMMANDS: &str = "terminalCommands";
     /// Every key.
-    pub const ALL: [&str; 24] = [GROUPING, AGENTS_DOCKED, THEME, COLLAPSED, COLLAPSED_GROUPS, SIDEBAR_DISCOVERY, FONT_SIZE, CHAT_ALIGNMENT, SEND_KEY, SIDEBAR, AGENTS_WIDTH, PILL_POSITION, ORDERING, TRAY_ON_CLOSE, KEY_BINDINGS, COMMANDER_RECENT, DIFF_SIDE_BY_SIDE, TERMINAL, TERMINAL_COMMANDS, COMPOSER_HISTORY, DISMISSED_ARTIFACTS, FONTS, DESKTOP_CALL_CONSENT, VOICE_LANGUAGE];
+    pub const ALL: [&str; 25] = [GROUPING, AGENTS_DOCKED, THEME, COLLAPSED, COLLAPSED_GROUPS, SIDEBAR_DISCOVERY, FONT_SIZE, CHAT_ALIGNMENT, SEND_KEY, SIDEBAR, AGENTS_WIDTH, PILL_POSITION, PILL_LIMIT, ORDERING, TRAY_ON_CLOSE, KEY_BINDINGS, COMMANDER_RECENT, DIFF_SIDE_BY_SIDE, TERMINAL, TERMINAL_COMMANDS, COMPOSER_HISTORY, DISMISSED_ARTIFACTS, FONTS, DESKTOP_CALL_CONSENT, VOICE_LANGUAGE];
 }
 
 impl UiPrefs {
@@ -228,6 +231,7 @@ impl UiPrefs {
             keys::FONTS => json!(self.fonts),
             keys::SIDEBAR => json!({ "width": self.sidebar.width, "collapsed": self.sidebar.collapsed }),
             keys::PILL_POSITION => json!(self.pill_position),
+            keys::PILL_LIMIT => json!(self.pill_limit),
             keys::AGENTS_WIDTH => json!(self.agents_width),
             keys::TRAY_ON_CLOSE => json!(self.tray_on_close),
             keys::KEY_BINDINGS => self.bindings.value(),
@@ -372,6 +376,11 @@ impl UiPrefs {
                 self.sidebar.collapsed = b("collapsed", self.sidebar.collapsed);
             }
             #[allow(clippy::cast_possible_truncation, reason = "fraction clamped to unit range")]
+            keys::PILL_LIMIT => {
+                if let Some(n) = v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    self.pill_limit = n.clamp(crate::agents::PILL_LIMIT_MIN, crate::agents::PILL_MAX);
+                }
+            }
             keys::PILL_POSITION => {
                 if let Some(n) = v.as_f64() {
                     self.pill_position = n.clamp(0.0, 1.0) as f32;
@@ -490,6 +499,19 @@ mod tests {
             assert_eq!(prefs.value(keys::PILL_POSITION), json!(expected));
             assert_eq!(prefs.changed(&UiPrefs::default()), [keys::PILL_POSITION]);
         }
+    }
+
+    #[test]
+    fn floating_worker_limit_round_trips_and_clamps() {
+        let mut prefs = UiPrefs::default();
+        assert_eq!(prefs.pill_limit, 3);
+        for (stored, expected) in [(0, 1), (5, 5), (99, 7)] {
+            prefs.load(keys::PILL_LIMIT, &json!(stored));
+            assert_eq!(prefs.value(keys::PILL_LIMIT), json!(expected));
+            assert_eq!(prefs.changed(&UiPrefs::default()), [keys::PILL_LIMIT]);
+        }
+        prefs.load(keys::PILL_LIMIT, &json!("invalid"));
+        assert_eq!(prefs.pill_limit, 7);
     }
 
     #[test]

@@ -152,7 +152,7 @@ class CallModelTest {
         assertEquals(200 + CallMachine.CONNECT_MS, o.deadline)
     }
 
-    @Test fun a_short_loss_of_the_network_is_survived_a_long_one_ends_the_call() {
+    @Test fun a_short_loss_of_the_network_is_survived_a_long_one_pauses_the_call() {
         val m = offering()
         m.answer("c1", "v=0\r\n", 1); m.connected(10)
         m.lost(1_000)
@@ -162,8 +162,18 @@ class CallModelTest {
         assertEquals(10L, m.startedAt)
         assertNull(m.deadline)
         m.lost(6_000)
-        assertEquals(listOf(CallEffect.SendEnd("k1"), CallEffect.ClosePeer), m.tick(6_000 + CallMachine.LOST_MS))
+        assertEquals(listOf(CallEffect.SendPause("k1"), CallEffect.ClosePeer), m.tick(6_000 + CallMachine.LOST_MS))
         assertEquals(CallPhase.Failed, m.phase)
+    }
+
+    @Test fun a_failed_active_peer_pauses_but_user_end_still_hangs_up() {
+        val m = offering()
+        m.answer("c1", "v=0\r\n", 1)
+        m.connected(10)
+        assertEquals(listOf(CallEffect.SendPause("k1"), CallEffect.ClosePeer), m.peerFailed("Lost the media path"))
+        assertEquals(CallPhase.Failed, m.phase)
+        assertTrue(m.end().isEmpty())
+        assertEquals(listOf(CallEffect.CreateOffer), m.start("k1", "idle", 100))
     }
 
     @Test fun a_peer_failure_ends_the_call_with_its_reason() {

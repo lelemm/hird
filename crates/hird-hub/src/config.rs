@@ -198,6 +198,10 @@ pub struct HubConfig {
     pub ping_interval: Duration,
     /// A connection that has sent nothing for this long is dropped and reconnected.
     pub dead_after: Duration,
+    /// How long a disconnected client's voice call is retained (overridden by tests).
+    pub voice_call_grace: Duration,
+    /// Maximum wait for the target to confirm an old call ended before resume.
+    pub voice_call_stop_limit: Duration,
     /// Cap on cached transcript bytes (least-recently-used threads are evicted beyond it).
     pub cache_cap_bytes: u64,
     /// Cap on the bytes read when a thread's transcript is rebuilt after a `reset`.
@@ -379,6 +383,8 @@ impl HubConfig {
             ack_interval: Duration::from_secs(5),
             ping_interval: Duration::from_secs(15),
             dead_after: Duration::from_secs(45),
+            voice_call_grace: Duration::from_secs(120),
+            voice_call_stop_limit: Duration::from_secs(15),
             cache_cap_bytes: 256 * 1024 * 1024,
             rebuild_cap_bytes: 8 * 1024 * 1024,
             seed_local_target: true,

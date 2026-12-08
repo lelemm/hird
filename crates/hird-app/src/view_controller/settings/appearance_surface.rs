@@ -64,7 +64,11 @@ pub(super) fn view(app: &HirdApp) -> Value {
             shared::CHAT_ALIGNMENT_NAME, &shared::chat_alignment(app.ui.chat_alignment), app),
             json!({ "menuLayout": hird_core::design::menu::SETTINGS_SELECTOR })),
     ]);
-    let mut sections = vec![setting_section("chatLayout", "Chat layout", vec![placement]),
+    let limit = setting(SettingId::PillLimit.as_str(), shared::PILL_LIMIT_NAME, Some(shared::PILL_LIMIT_CAPTION), vec![
+        selector("limit", SettingId::PillLimit, "appearance.pillLimit",
+            shared::PILL_LIMIT_NAME, &shared::pill_limit(app.ui.pill_limit), app),
+    ]);
+    let mut sections = vec![setting_section("chatLayout", "Chat layout", vec![placement, limit]),
         setting_section("theme", "Color", vec![mode]), theme_section];
     if let Some(error) = app.theme_import.error.as_deref() {
         sections.push(with(section("theme-import-error", "", vec![json!({ "id": "error", "status": error, "tone": "error" })]),

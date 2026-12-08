@@ -6225,6 +6225,24 @@ export type TargetName = string;
 export type TargetPath = string;
 
 /**
+ * A volatile snapshot from the target, not a thread or a client.
+ */
+export interface TargetTelemetry {
+  cpuKind: string;
+  cpuPressure?: number | null;
+  memoryTotal?: number | null;
+  memoryUsed?: number | null;
+  sampledAt: number;
+  volumes: TelemetryVolume[];
+}
+
+export interface TelemetryVolume {
+  available: number;
+  paths: string[];
+  total: number;
+}
+
+/**
  * Attach a new stream to a running shell.
  */
 export interface TerminalAttachParams {

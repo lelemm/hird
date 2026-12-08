@@ -63,6 +63,7 @@ import dev.hird.android.core.str
 import dev.hird.android.core.text
 import kotlinx.coroutines.launch
 import dev.hird.android.ui.agents.pillEntries
+import dev.hird.android.ui.agents.PillEntry
 import dev.hird.android.ui.transcript.timelineGestures
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -81,6 +82,7 @@ fun ThreadScreen(
     val metrics = LocalMetrics.current
     var agentsOpen by remember(startup) { mutableStateOf(false) }
     var agentsAtHidden by remember(startup) { mutableStateOf(false) }
+    var agentsHiddenId by remember(startup) { mutableStateOf<String?>(null) }
     var threadMenu by remember(startup) { mutableStateOf(false) }
     var headerSheet by remember(startup) { mutableStateOf(false) }
     val threadId = transcript["threadId"].str
@@ -195,7 +197,7 @@ fun ThreadScreen(
             // One selection over the whole transcript, so it runs across rows (T05).
             if (rows.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize().nestedScroll(resetTimelineCursorOnScroll), state = listState, contentPadding = PaddingValues(
                 start = metrics.gutter,
-                end = if (agentEntries.isNotEmpty()) agentPillWidth + metrics.m else metrics.gutter,
+                end = if (agents["visible"].flag()) agentPillWidth + metrics.m else metrics.gutter,
                 top = metrics.xs, bottom = if (showJump) jumpHeight + metrics.xs else metrics.m,
             )) {
                 itemsIndexed(rows, key = { index, row -> row["id"].text ?: "~row:$index" }, contentType = { _, row -> row["kind"].str }) { _, row ->
@@ -331,18 +333,29 @@ fun ThreadScreen(
                 }
             }
             val plan = composer["planning"]
-            plan["latest"].int?.let { revision ->
-                val label = "Plan · v$revision" + if (plan["unread"].flag()) " •" else ""
-                Box(Modifier.align(Alignment.TopEnd).padding(top = metrics.s, end = metrics.s)
-                    .clip(RoundedCornerShape(metrics.cardRadius)).background(c.raised)) {
-                    TextAction(label) { sendInChat("planning.open", null) }
-                }
-            }
-            if (agentEntries.isNotEmpty()) {
+            if (agents["visible"].flag() || plan["latest"].int != null) {
                 val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
-                AgentsPill(agents, agentEntries, agentPillWidth,
-                    { hidden -> agentsAtHidden = hidden; agentsOpen = true },
-                    Modifier.align(Alignment.TopEnd).padding(end = metrics.s, top = height * fraction * 0.6f),
+                val availableCap = 3 + ((height.value - 420f) / metrics.touch.value).toInt().coerceAtLeast(0)
+                val variant = agents["activityPills"].objects.lastOrNull { (it["cap"].int ?: 0) <= availableCap }
+                val adaptiveEntries = if (variant != null) pillEntries(agents, variant) else agentEntries
+                val extraWorkers = (adaptiveEntries.filterIsInstance<PillEntry.Agent>().size - 3).coerceAtLeast(0)
+                val railHeight = 350.dp + metrics.touch * extraWorkers.toFloat()
+                val short = height < 420.dp
+                val railTop = if (short) metrics.xs else minOf(height * fraction * 0.6f, maxOf(metrics.xs, height - railHeight))
+                val entries = if (!short) adaptiveEntries else {
+                    val visible = adaptiveEntries.filterIsInstance<PillEntry.Agent>()
+                    val more = adaptiveEntries.filterIsInstance<PillEntry.More>().firstOrNull()
+                    val hidden = visible.size + (more?.hidden ?: 0)
+                    if (hidden == 0) emptyList() else listOf(PillEntry.More(hidden, more?.alive ?: 0,
+                        visible.any { it.marks.needsYou } || more?.needsYou == true,
+                        visible.firstOrNull()?.id ?: more?.firstHiddenId,
+                        visible.any { it.marks.unseen } || more?.unseen == true))
+                }
+                AgentsPill(agents, entries, agentPillWidth,
+                    { hidden -> agentsAtHidden = hidden; agentsHiddenId = entries.filterIsInstance<PillEntry.More>().firstOrNull()?.firstHiddenId.takeIf { hidden }; agentsOpen = true },
+                    Modifier.align(Alignment.TopEnd).padding(end = metrics.s, top = railTop),
+                    plan = plan, onPlan = { sendInChat("planning.open", null) },
+                    condensed = short, compactMetrics = height < 220.dp,
                 ) { parent -> openAgent(parent, parent = true, atHidden = false) }
             }
         }
@@ -362,7 +375,12 @@ fun ThreadScreen(
             PinnedWake(wake, threadId) { payload -> send("transcript.action", payload) }
         }
         // A voice call, whichever thread it is with (docs/07-ui.md#voice-calls-on-android).
-        CallBar(composer["key"].text)
+        val resumable = composer["call"]["resumable"].flag()
+        CallBar(composer["key"].text, resumable)
+        if (resumable) {
+            T(composer["call"]["status"].text ?: "Call again to resume", LocalType.current.ui, c.muted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        }
         Box(Modifier.navigationBarsPadding()) {
             // The thread's harness logo for the model control (a started thread never changes provider).
             val logo = remember(sidebar, threadId) { threadLogo(sidebar, threadId) }
@@ -410,7 +428,7 @@ fun ThreadScreen(
     }
 
     if (headerSheet) HeaderSheet(shell, sidebar, send) { headerSheet = false }
-    if (agentsOpen) AgentsSheet(agents, send, { agentsOpen = false }, atHidden = agentsAtHidden) { id, parent ->
+    if (agentsOpen) AgentsSheet(agents, sendInChat, { agentsOpen = false }, atHidden = agentsAtHidden, hiddenIdOverride = agentsHiddenId) { id, parent ->
         openAgent(id, parent, agentsAtHidden)
     }
     if (threadMenu) {
@@ -427,7 +445,7 @@ fun ThreadScreen(
         ActionSheet(shell["title"].str, actions, { threadMenu = false }) { a ->
             when {
                 a.id == "nav.addSide" -> addingSide = true
-                a.id == "nav.agents" -> { agentsAtHidden = false; agentsOpen = true }
+                a.id == "nav.agents" -> { agentsAtHidden = false; agentsHiddenId = null; agentsOpen = true }
                 a.id == "copyId" -> clipboard.setText(AnnotatedString(selected?.get("copyId").text ?: shell["threadId"].str))
                 a in threadCommands -> send("shell.touchCommand", mapOf("id" to a.id, "threadId" to shell["threadId"].text))
                 else -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(shell["threadId"].str)))

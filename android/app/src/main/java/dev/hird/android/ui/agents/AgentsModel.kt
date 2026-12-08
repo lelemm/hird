@@ -68,7 +68,7 @@ sealed interface PillEntry {
     data class Cluster(val id: String, val glyph: String, val label: String) : PillEntry
     data class Agent(val id: String, val row: JsonObject, val marks: AgentMarks) : PillEntry
     /** "more (23)" with "4 alive"; [needsYou] when a hidden agent needs you. */
-    data class More(val hidden: Int, val alive: Int, val needsYou: Boolean, val firstHiddenId: String?) : PillEntry {
+    data class More(val hidden: Int, val alive: Int, val needsYou: Boolean, val firstHiddenId: String?, val unseen: Boolean = false) : PillEntry {
         val lines: List<String> get() = listOfNotNull("more", "($hidden)", if (alive > 0) "$alive alive" else null)
     }
     /** The desktop compact trigger, using the controller's total rather than filtered rows. */
@@ -78,13 +78,13 @@ sealed interface PillEntry {
 }
 
 /** The pill as WPF's BuildPill builds it: clusters in group order, each in the pill's own order. */
-fun pillEntries(view: JsonElement?): List<PillEntry> {
+fun pillEntries(view: JsonElement?, variant: JsonElement? = null): List<PillEntry> {
     val out = mutableListOf<PillEntry>()
     val budget = view["budget"]
     val exhausted = budget["exhausted"].flag()
     val hasBudget = budget["turns"].text != null
     if (exhausted) out += PillEntry.Paused
-    val pill = view["pill"]
+    val pill = variant ?: view["pill"]
     val groups = view["groups"].objects
     val all = groups.flatMap { it["rows"].objects }
     val explicit = pill["rowIds"] is kotlinx.serialization.json.JsonArray
@@ -112,7 +112,7 @@ fun pillEntries(view: JsonElement?): List<PillEntry> {
         else all.firstOrNull { it["id"].str !in order }?.get("id").text
     if (hidden > 0) {
         if (hasGroup) out += PillEntry.Rule
-        out += PillEntry.More(hidden, alive, (pill["needsYou"].int ?: 0) > 0, firstHidden)
+        out += PillEntry.More(hidden, alive, (pill["needsYou"].int ?: 0) > 0, firstHidden, (pill["unseen"].int ?: 0) > 0)
     }
     val compact = view["compact"]
     val count = compact["count"].int ?: 0

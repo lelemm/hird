@@ -129,6 +129,7 @@ import type {
   SkillsListParams,
   SkillsListResult,
   StreamCreditParams,
+  TargetTelemetry,
   TerminalAttachParams,
   TerminalAttachResult,
   TerminalCloseParams,
@@ -250,6 +251,7 @@ export const METHODS = {
   DAEMON_STATUS: "daemon/status",
   DAEMON_HANDOVER: "daemon/handover",
   PING: "ping",
+  TARGET_TELEMETRY: "target/telemetry",
   DIAGNOSTICS_GET: "diagnostics/get",
   DIAGNOSTICS_TROUBLESHOOT: "diagnostics/troubleshoot",
   HUB_HOST_PROBE: "hubHost/probe",
@@ -473,6 +475,8 @@ export interface RequestMap {
   "daemon/handover": { params: DaemonHandoverParams; result: DaemonHandoverResult };
   /** Liveness and latency. */
   "ping": { params: Empty; result: Empty };
+  /** Volatile machine resources, shared by all threads. */
+  "target/telemetry": { params: Empty; result: TargetTelemetry };
   /** Redacted daemon and provider diagnostics. Never message content. */
   "diagnostics/get": { params: Empty; result: DiagnosticsGetResult };
   /** Prepare a developer report for an explicitly supplied symptom. */
@@ -821,6 +825,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "daemon/status": { direction: "hostToDaemon", frozen: true, stateChanging: false, requestClass: "control", responseClass: "control" },
   "daemon/handover": { direction: "hostToDaemon", frozen: true, stateChanging: false, requestClass: "control", responseClass: "control" },
   "ping": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "target/telemetry": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "diagnostics/get": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "diagnostics/troubleshoot": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "hubHost/probe": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

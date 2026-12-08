@@ -46,6 +46,17 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         app.ui.chat_alignment = alignment;
     }
 
+    let bounds = row_rect(ui, row::TWO);
+    let choice = model::pill_limit(app.ui.pill_limit);
+    let width = selector_name_width(ui, bounds.width(), &choice.label);
+    label(ui, &p, "pillLimit", model::PILL_LIMIT_NAME, Some(model::PILL_LIMIT_CAPTION), bounds, width);
+    if let Some(limit) = preferences::selector(ui, app, SettingId::PillLimit,
+        model::PILL_LIMIT_NAME, &choice, bounds.right(), bounds.center().y, None)
+        .and_then(|id| id.parse::<usize>().ok())
+    {
+        app.ui.pill_limit = limit.clamp(hird_core::agents::PILL_LIMIT_MIN, hird_core::agents::PILL_MAX);
+    }
+
     section(ui, &p, "theme", "Color");
     let bounds = row_rect(ui, row::ONE);
     let width = selector_name_width(ui, bounds.width(), &view.mode.label);

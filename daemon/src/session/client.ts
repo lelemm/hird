@@ -1,3 +1,4 @@
+import { telemetry } from "./telemetry.js";
 import { recordTime } from "../util/load.js";
 // One attached client: request handling and its live event stream.
 //
@@ -141,6 +142,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         });
       case METHODS.PING:
         return {};
+      case METHODS.TARGET_TELEMETRY:
+        return telemetry();
       case METHODS.HUB_HOST_PROBE:
         return this.hubHost().probe();
       case METHODS.HUB_HOST_REACH_JUMP:

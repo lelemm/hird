@@ -271,7 +271,7 @@ object HirdRuntime {
     fun retry(context: Context, key: String) {
         val rt = running[key] ?: return
         val wasSelected = selectedKey == key
-        stopOne(context, key)
+        stopOne(context, key, keepCall = true)
         startOne(context, key, rt.saved, rt.connection)
         if (wasSelected) select(context, key)
     }
@@ -350,10 +350,10 @@ object HirdRuntime {
     /** The system theme as the activity last reported it, for controllers started later. */
     var systemLight: Boolean? = null
 
-    private fun stopOne(context: Context, key: String) {
+    private fun stopOne(context: Context, key: String, keepCall: Boolean = false) {
         val rt = running.remove(key) ?: return
-        // A voice call ends with its controller (`call.end` goes before the controller stops).
-        CallManager.controllerStopping(rt.controller)
+        // Retry preserves an active call for the hub grace period; Quit and Remove hang up.
+        CallManager.controllerStopping(rt.controller, keepCall)
         dev.hird.android.notify.Notifier.detach(context.applicationContext, rt)
         if (selectedKey == key) {
             selectedKey = null

@@ -629,7 +629,10 @@ impl Inner {
             // would send. The answer is not real SDP: a demo renderer's peer cannot connect.
             self.log.push_back((None, method.clone(), params.clone()));
             let target = params["target"].clone();
-            if method == attach::names::VOICE_CALL_START {
+            if method == attach::names::VOICE_CALL_LIST {
+                self.ready.push_back(result(id, json!({})));
+                self.ready.push_back(Message::notification(attach::names::VOICE_CALL_RESUMABLE, json!([])));
+            } else if method == attach::names::VOICE_CALL_START {
                 let can = params["target"].as_str().zip(params["threadId"].as_str())
                     .map(|(target, thread)| ThreadKey::new(TargetId::new(target), hird_protocol::ThreadId::new(thread)))
                     .and_then(|key| self.fleet.threads.get(&key))

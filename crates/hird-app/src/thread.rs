@@ -279,13 +279,6 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut HirdApp, map: &Attention
         if !room.is_positive() {
             return;
         }
-        if let Some(n)=crate::planning::composer(app,key)["latest"].as_u64() {
-            let pos=room.left_bottom()+egui::vec2(12.,-8.);
-            egui::Area::new(egui::Id::unique(("plan-review-pill",key))).pivot(egui::Align2::LEFT_BOTTOM)
-                .order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(),|ui|{
-                    if ui.button(format!("Plan · v{n}")).clicked(){crate::planning::command(app,key,"planning.open",&serde_json::Value::Null);}
-                });
-        }
         ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(room));
             if let Some(preview) = &preview {

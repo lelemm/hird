@@ -111,6 +111,7 @@ struct State {
     next_voice: u32,
     /// Every `voiceCall/*` request, in order.
     call_requests: Vec<(String, Value)>,
+    suppress_call_ended: bool,
     /// `hubHost/*` (moving the hub here).
     hub_host: HubHost,
     family_forecasts: BTreeMap<hird_protocol::Address, hird_protocol::ThreadFamilyForecastResult>,
@@ -655,6 +656,10 @@ impl FakeDaemon {
             .unwrap_or_default()
     }
 
+    pub fn suppress_call_ended(&self) {
+        self.lock().suppress_call_ended = true;
+    }
+
     /// Every `voiceCall/*` request received.
     pub fn call_requests(&self) -> Vec<(String, Value)> {
         self.lock().call_requests.clone()
@@ -1020,10 +1025,12 @@ impl FakeDaemon {
                     ));
                     Ok(json!({ "callId": call }))
                 } else {
-                    out.push(Message::notification(
-                        names::VOICE_CALL_STATE,
-                        json!({ "callId": params["callId"], "state": "ended" }),
-                    ));
+                    if !s.suppress_call_ended {
+                        out.push(Message::notification(
+                            names::VOICE_CALL_STATE,
+                            json!({ "callId": params["callId"], "state": "ended" }),
+                        ));
+                    }
                     Ok(json!({}))
                 }
             }

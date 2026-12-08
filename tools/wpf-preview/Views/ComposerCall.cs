@@ -19,7 +19,7 @@ public partial class ComposerView
         var clock = Field(desktop, "clock").String();
         if (clock.Length > 0)
             status += $" · {clock}";
-        CallButton.ToolTip = reason.Length == 0 ? "Start voice call" : reason;
+        CallButton.ToolTip = reason.Length == 0 ? (Field(call, "resumable").ComposerFlag() ? "Resume voice call" : "Start voice call") : reason;
         var message = new[] { consent, error, status }.FirstOrDefault(text => text.Length > 0) ?? "";
         CallMessage.Foreground = (Brush)FindResource(error.Length > 0 ? "HirdFailure" : "HirdMuted");
         DisplayText(CallMessage, message);
