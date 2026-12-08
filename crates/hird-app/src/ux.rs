@@ -79,7 +79,11 @@ pub(crate) fn reveal_focus(ui: &Ui, id: egui::Id, rect: Rect) -> bool {
     if crate::thread::owns_scroll(ui.ctx(), scroll.scope_id) {
         crate::thread::reveal_control(ui, rect);
     } else {
-        ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+        // Scroll a little beyond a clipped edge. Fractional viewport bounds
+        // and pixel-rounded widget positions can otherwise leave a focused
+        // row half a point clipped after an exact-edge reveal.
+        let padding = egui::vec2(0.0, 1.0);
+        ui.scroll_to_rect_animation(rect.expand2(padding), None, egui::style::ScrollAnimation::none());
     }
     false
 }

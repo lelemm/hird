@@ -2716,7 +2716,9 @@ mod tests {
         let theme = hird_core::themes::Theme::parse(br#"{"name":"Harbor","colors":{}}"#).unwrap();
         std::sync::Arc::make_mut(&mut app.ui.themes).import(theme, false).unwrap();
         let page = appearance(&app);
-        let cards = &page["sections"][3]["cards"];
+        let section = page["sections"].as_array().unwrap().iter()
+            .find(|section| section["id"] == "custom-themes").expect("custom theme section");
+        let cards = &section["cards"];
         assert_eq!(cards[0]["exportAction"]["id"], "appearance.exportTheme");
         assert_eq!(cards[0]["exportAction"]["values"]["name"], "Harbor");
         assert_eq!(cards[0]["exportAction"]["enabled"], true);

@@ -228,17 +228,20 @@ fn the_docks_fold_opens_and_closes() {
     click(&ctx, &mut app, hit(&ctx, &fold).center(), PointerButton::Primary);
     assert_ne!(app.ui.dock_folds_open, before, "a click opens it");
     settle(&ctx, &mut app);
+    let fold_id = egui::Id::unique(&fold);
     for _ in 0..160 {
-        let anchor = anchors::snapshot(&ctx).get(&fold).and_then(|a| a.hit);
-        if anchor.is_some_and(|hit| {
-            ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))
-                .is_some_and(|r| hit == r.rect && crate::ux::fully_visible(&r))
-        }) {
+        if ctx.memory(|m| m.focused()) == Some(fold_id) {
+            // The dock scrolls while revealing a newly focused disclosure.
+            // Responses and anchors can describe different settling frames.
+            settle(&ctx, &mut app);
             break;
         }
         key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
     }
-    assert_eq!(focused_control(&ctx).rect, hit(&ctx, &fold));
+    let focused = focused_control(&ctx);
+    assert_eq!(focused.id, fold_id);
+    assert!(crate::ux::fully_visible(&focused), "the focused disclosure is fully revealed");
+    assert_eq!(focused.rect, hit(&ctx, &fold));
     key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     assert_eq!(app.ui.dock_folds_open, before, "Enter closes it");
 }
@@ -2451,7 +2454,7 @@ fn shell_failed_send_buttons_retry_edit_or_dismiss_the_exact_echo() {
 }
 
 #[test]
-fn shell_transcript_activity_controls_toggle_the_named_thought_tool_file_and_turn() {
+fn shell_transcript_activity_keeps_the_thought_open_and_toggles_tool_file_and_turn() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
     let thread = threads::billing();
@@ -2471,13 +2474,17 @@ fn shell_transcript_activity_controls_toggle_the_named_thought_tool_file_and_tur
         })
     };
     assert!(thought_open(&app));
+    let thought_row = anchors::snapshot(&ctx)["transcript.row.b2"].clone();
+    assert!(thought_row.hit.is_none(), "readable thoughts have no disclosure");
+    click(&ctx, &mut app, thought_row.visual.center(), PointerButton::Primary);
+    assert!(thought_open(&app), "a readable thought stays open when clicked");
+    assert!(!app.ui.expansion.lines.contains(&thought));
     assert!(!app.ui.expansion.lines.contains(&tool));
     assert!(!app.ui.expansion.files.contains(&file));
     assert!(!app.ui.expansion.turns.contains(&turn));
-    for id in ["b2", "b4", "b3#1", "~changes:b-t1"] {
+    for id in ["b4", "b3#1", "~changes:b-t1"] {
         click(&ctx, &mut app, hit(&ctx, &format!("transcript.row.{id}")).center(), PointerButton::Primary);
         match id {
-            "b2" => assert!(!thought_open(&app)),
             "b4" => assert!(app.ui.expansion.lines.contains(&tool)),
             "b3#1" => assert!(app.ui.expansion.files.contains(&file)),
             _ => {

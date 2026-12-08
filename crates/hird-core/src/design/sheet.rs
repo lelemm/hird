@@ -960,11 +960,7 @@ fn disclosure() -> Page {
             text: s("Thought for 12s"),
             holds: s(""),
             hide: s(""),
-            body: vec![
-                s("The decoder reads the length prefix before it checks the frame kind,"),
-                s("so a ping that carries a body is rejected as oversized. Checking"),
-                s("the kind first keeps every fixture valid."),
-            ],
+            body: vec![s("Check the frame kind before validating its length.")],
             mono: false,
         },
         ActivityLeaf {
@@ -997,10 +993,15 @@ fn disclosure() -> Page {
         y += height;
     }
     y += LINE_GAP + CAPTION;
-    let open_leaf = &leaves[1];
+    // The thought above is always readable. Use a compact tool result here
+    // to demonstrate the separate, collapsible Hide control.
+    let open_leaf = ActivityLeaf {
+        body: vec![s("test result: ok. 14 passed; 0 failed")],
+        ..leaves[0].clone()
+    };
     // An open step's body: 4 above it, 8 below it (the ruling for both renderers).
     let body_h = space::XS + text::UI.line * open_leaf.body.len() as f32 + space::S;
-    b.captioned("leaf.open", "Step · open", [left, y, half, act + body_h], open, Component::ActivityLeaf(open_leaf.clone()));
+    b.captioned("leaf.open", "Step · open", [left, y, half, act + body_h], open, Component::ActivityLeaf(open_leaf));
     y += act + body_h + GROUP_GAP + CAPTION;
     let section = Reveal { closed: s("Show transcript preview"), open: s("Hide preview") };
     b.captioned(

@@ -271,6 +271,8 @@ fn android_failed_agent_read_state_changes_the_serialized_rail() {
     app.ui.platform = hird_core::input::Platform::Android;
     app.open(&threads::orchestrator(), None);
     let key = threads::billing();
+    // Exercise the read-state rule independently of the configurable shortcut cap.
+    app.ui.pill_limit = agents::PILL_MAX;
     let id = json!(key.address().to_string());
     app.client.state.threads.get_mut(&key).unwrap().summary.state = hird_protocol::ThreadState::Failed;
     for unread in [true, false, true] {

@@ -554,9 +554,12 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                 }
                 plan_button(ui, app, false);
                 // The list uses the shared relation order and scrolls when taller than the card (D168).
-                let available = (card_rect.bottom() - CARD_PAD - ui.cursor().top()).max(CARD_ROW);
-                let detail_room = details_extra.min((available - CARD_ROW).max(0.0));
-                let rest = (available - detail_room).max(CARD_ROW);
+                // Allow an entire row (including its focus ring) to fit even
+                // when the floating card's viewport is rounded to screen pixels.
+                let min_list_height = CARD_ROW + 2.0;
+                let available = (card_rect.bottom() - CARD_PAD - ui.cursor().top()).max(min_list_height);
+                let detail_room = details_extra.min((available - min_list_height).max(0.0));
+                let rest = (available - detail_room).max(min_list_height);
                 egui::ScrollArea::vertical().id_salt("agents-card").max_height(rest).min_scrolled_height(rest).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     for (heading, rows) in &all {
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_HEAD), Sense::hover());
@@ -579,6 +582,9 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                             }
                         }
                     }
+                    // The last row must be revealable even when a fractional
+                    // viewport bottom is rounded differently from child rows.
+                    ui.add_space(2.0);
                 });
                 if let Some(view) = &telemetry {
                     ui.separator();
