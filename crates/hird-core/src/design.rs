@@ -539,7 +539,7 @@ pub fn metrics() -> Value {
             "boundaryWidth": crate::timeline::BOUNDARY_WIDTH, "boundaryHeight": crate::timeline::BOUNDARY_HEIGHT },
         "composer": { "editorMinHeight": crate::compose::MIN_ROWS as f32 * text::MESSAGE.line,
             "editorMaxLines": crate::compose::MAX_ROWS, "chatReflowWidth": crate::shell_layout::CHAT_REFLOW_WIDTH },
-        "agentsPill": { "width": crate::agents::PILL_WIDTH, "radius": crate::agents::PILL_WIDTH / 2.0,
+        "agentsPill": { "shortHeight": 420.0, "width": crate::agents::PILL_WIDTH, "radius": crate::agents::PILL_WIDTH / 2.0,
             "padding": (crate::agents::PILL_WIDTH - row::ICON_HIT) / 2.0 - line::HAIRLINE,
             "harness": crate::agents::PILL_ICON,
             "corner": text::UI.size + 2.0 * space::HAIR,

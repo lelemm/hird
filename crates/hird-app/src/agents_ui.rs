@@ -8,8 +8,8 @@ use crate::anchors::PopupSurface as _;
 use egui::{self, Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use hird_core::agents::{AgentRow, AgentsPanel, BudgetLine, DockEntry, RanOut, Flow, Overflow, PanelInput, PanelMode, Relation, card_groups, clusters, docked_clusters, docked_entries, pill, sibling_rows};
 use hird_core::agents::{
-    BUDGET_H, CARD_MARGIN, CARD_W, GLYPH_H, MORE_TITLE, PILL_ROW, SEP_H, budget_extra,
-    card_offset, more_count, more_height, pill_height, pill_offset, pill_travel, PILL_RIGHT,
+    BUDGET_H, CARD_MARGIN, CARD_W, GLYPH_H, PILL_ROW, SEP_H, budget_extra,
+    card_offset, pill_offset, pill_travel, PILL_RIGHT,
 };
 use hird_core::attention::Mark;
 use hird_core::hover::Region;
@@ -21,6 +21,8 @@ use crate::theme::{self, Palette, size};
 use crate::ux::{self, Painted};
 use crate::ux_side;
 use crate::widgets;
+mod resources;
+pub(crate) use resources::{telemetry_view, summary as resource_summary};
 
 #[derive(Debug, Default)]
 pub(crate) struct DockPreview {
@@ -195,10 +197,18 @@ pub(crate) fn pill_cap_for(thread: Rect, limit: usize) -> usize {
     hird_core::agents::pill_cap_for(thread.height(), limit)
 }
 
+/// Replace the multi-line overflow slot used by older renderers with one glyph.
+fn pill_height(layout: &hird_core::agents::PillLayout<'_>) -> f32 {
+    let base = hird_core::agents::pill_height(layout);
+    if layout.more.hidden == 0 { base } else { base - hird_core::agents::more_height(&layout.more) + 32.0 }
+}
+
 pub(crate) fn pill_fits(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> bool {
-    let extra = if app.client.state.selected_thread().is_some() { 125.0 } else { 0.0 }
+    let extra = app.client.state.selected_thread().map_or(0.0, |k| resources::rail_height(&telemetry_view(app,k)))
         + if plan_revision(app).is_some() { 46.0 } else { 0.0 };
-    hird_core::agents::pill_fits((thread.height() - extra).max(0.0), panel, app.ui.pill_limit)
+    let room = thread.with_max_y((thread.bottom()-extra).max(thread.top()));
+    let layout = pill(panel, pill_cap_for(room,app.ui.pill_limit));
+    room.height() >= pill_height(&layout) + budget_extra(panel).0 + space::S
 }
 
 /// The card's height: a heading per cluster and every row, but never taller than the thread
@@ -214,8 +224,8 @@ pub(crate) fn regions_for(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> (
     let (pill_extra, card_extra) = budget_extra(panel);
     let plan_extra = if plan_revision(app).is_some() { 46.0 } else { 0.0 };
     let telemetry = app.client.state.selected_thread().map(|key| telemetry_view(app,key));
-    let telemetry_extra = if telemetry.is_some() { 125.0 } else { 0.0 };
-    let details_extra = telemetry.as_ref().map_or(0.0, |v| 65.0 + 38.0 * v["volumes"].as_array().map_or(0, Vec::len) as f32);
+    let telemetry_extra = telemetry.as_ref().map_or(0.0, resources::rail_height);
+    let details_extra = telemetry.as_ref().map_or(0.0, resources::detail_height);
     let cap = pill_cap_for(thread.with_max_y((thread.bottom() - plan_extra - telemetry_extra).max(thread.top())), app.ui.pill_limit);
     floating_regions(thread, pill_height(&pill(panel, cap)) + pill_extra + plan_extra + telemetry_extra,
         (card_height(&card_groups(panel), thread) + card_extra + plan_extra + details_extra).min(thread.height()), 0.5)
@@ -223,24 +233,17 @@ pub(crate) fn regions_for(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> (
 
 /// The pill's "more" item (D168), in `r`.
 fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
-    let cx = r.center().x;
-    let mut y = r.top() + 4.0;
-    let mut line = |text: String, font: egui::FontId, color: egui::Color32| {
-        let g = painter.layout_no_wrap(text, font, color);
-        painter.galley(pos2(cx - g.size().x / 2.0, y), g.clone(), color);
-        y += g.size().y;
-    };
-    line(MORE_TITLE.to_owned(), theme::ui(size::SMALL - 1.0), p.text2);
-    line(more_count(m), theme::bold(size::SMALL), p.text);
-    if let Some(activity) = hird_core::agents::more_activity(m) {
-        line(activity, theme::ui(size::SMALL - 2.0), p.text2);
-    }
-    if m.unseen > 0 { painter.circle_filled(pos2(r.right()-3.0,r.top()+3.0), 3.0, p.text); }
+    let center = r.center();
+    if m.unseen > 0 { painter.circle_stroke(center, 12.0, Stroke::new(1.0, p.unseen)); }
+    ux::glyph(painter, center, 19.0, icon::BOT, p.text2);
     if m.needs_you > 0 {
-        let corner = pos2(r.right() - 3.0, r.top() + 5.0);
-        painter.circle_filled(corner, 6.0, p.raised);
-        ux::glyph(painter, corner, text::CAPTION.size, icon::NEEDS_YOU, p.failed);
+        painter.circle_filled(center, 6.0, p.raised);
+        ux::glyph(painter, center, 11.0, icon::NEEDS_YOU, p.failed);
     }
+    let count = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(10.0), p.text);
+    let origin = pos2(r.right() - count.size().x, center.y + 4.0);
+    painter.rect_filled(Rect::from_min_size(origin, count.size()).expand(0.5), 2.0, p.raised);
+    painter.galley(origin, count, p.text);
 }
 
 /// The single Related agents button in the title bar when the pill would cover the chat.
@@ -299,75 +302,6 @@ fn pill_row_id(index: usize) -> egui::Id {
     egui::Id::unique(("agents-pill-row", index))
 }
 
-/// Shared presentation for both renderers. A stale or disconnected target never displays old metrics.
-pub(crate) fn telemetry_view(app: &HirdApp, key: &hird_core::ThreadKey) -> serde_json::Value {
-    use serde_json::json;
-    let Some(target) = app.client.state.target(&key.target) else { return json!({}); };
-    let name = target.entry.name.to_string();
-    let Some((received, sample)) = target.telemetry.as_ref().filter(|(received, _)|
-        target.connected() && app.client.state.hub.attached && !app.client.state.hub.reconnecting
-        && received.elapsed() < std::time::Duration::from_secs(16)) else {
-        return json!({"name":name,"available":false,"cpu":"—","ram":"—","disk":"—","volumes":[]});
-    };
-    app.ctx.request_repaint_after(std::time::Duration::from_secs(16).saturating_sub(received.elapsed()));
-    let percent = |n: u64, total: u64| if total > 0 { 100.0 * n as f64 / total as f64 } else { 0.0 };
-    let capacity = |n: u64| format!("{:.1} GiB", n as f64 / 1073741824.0);
-    let cwd = app.client.state.summary(key).map(|s| s.cwd.to_string()).unwrap_or_default();
-    let normalized = |path: &str| if path.contains(':') || path.starts_with('\\') { path.replace('\\', "/").to_lowercase() } else { path.to_owned() };
-    let cwd = normalized(&cwd);
-    let project = sample.volumes.iter().enumerate().flat_map(|(i,v)| v.paths.iter().map(move |p| (i,p)))
-        .filter_map(|(i,p)| {
-            let path = normalized(p);
-            let prefix = path.trim_end_matches('/');
-            (cwd == prefix || cwd.starts_with(&format!("{prefix}/"))).then_some((prefix.len(), i))
-        }).max().map(|(_,i)|i);
-    let volumes: Vec<_> = sample.volumes.iter().enumerate().map(|(i,v)| json!({
-        "label":v.paths.first().cloned().unwrap_or_default(), "free": capacity(v.available),
-        "used":percent(v.total.saturating_sub(v.available), v.total), "project":project==Some(i),
-        "critical":v.total>0 && percent(v.available,v.total)<5.0
-    })).collect();
-    let disk = project.and_then(|i|sample.volumes.get(i)).or_else(||sample.volumes.first());
-    let memory = sample.memory_used.zip(sample.memory_total);
-    let level = |value: Option<f64>, warn: f64, critical: f64| match value {
-        Some(n) if n >= critical => "critical",
-        Some(n) if n >= warn => "warning",
-        _ => "normal",
-    };
-    json!({"name":name,"available":true,"cpu":sample.cpu_pressure.map(|v|format!("{v:.0}%")).unwrap_or("—".into()),
-        "cpuKind":sample.cpu_kind,"ram":memory.map(|(u,t)|format!("{:.0}%",percent(u,t))).unwrap_or("—".into()),
-        "ramDetail":memory.map(|(u,t)|format!("{} / {}",capacity(u),capacity(t))).unwrap_or("—".into()),
-        "cpuLevel":level(sample.cpu_pressure,10.0,50.0),"ramLevel":level(memory.map(|(u,t)|percent(u,t)),80.0,95.0),
-        "diskLevel":if volumes.iter().any(|v|v["critical"].as_bool()==Some(true)) {"critical"} else if volumes.iter().any(|v|v["used"].as_f64().is_some_and(|n|n>=90.0)) {"warning"} else {"normal"},
-        "disk":disk.map(|v|format!("{:.0}G",v.available as f64 / 1073741824.0)).unwrap_or("—".into()),
-        "extra":sample.volumes.len().saturating_sub(1),"critical":volumes.iter().any(|v|v["critical"].as_bool()==Some(true)),"volumes":volumes})
-}
-
-fn telemetry_block(ui: &mut egui::Ui, p: &Palette, view: &serde_json::Value, compact: bool) {
-    let value = |field: &str| view[field].as_str().unwrap_or("—");
-    let ink = |field: &str| match value(&format!("{field}Level")) { "critical" => p.failed, "warning" => p.needs, _ => p.text };
-    if compact {
-        for (label, field) in [("CPU","cpu"),("RAM","ram"),("DISK","disk")] {
-            ui.label(egui::RichText::new(label).size(9.0).color(p.text2)).on_hover_text(if label == "CPU" && value("cpuKind") == "queueEstimate" { "CPU pressure (queue estimate)" } else { label });
-            ui.label(egui::RichText::new(value(field)).size(10.0).color(ink(field)));
-        }
-        if let Some(n) = view["extra"].as_u64().filter(|n| *n>0) { ui.label(egui::RichText::new(format!("+{n}")).size(10.0)); }
-    } else {
-        ui.label(egui::RichText::new(format!("Target · {}",value("name"))).strong());
-        ui.label(egui::RichText::new(format!("CPU pressure{}  {}", if value("cpuKind")=="queueEstimate" {" (estimated)"} else {""},value("cpu"))).color(ink("cpu")));
-        ui.label(egui::RichText::new(format!("RAM  {} · {}",value("ram"),value("ramDetail"))).color(ink("ram")));
-        if let Some(volumes) = view["volumes"].as_array() {
-            for v in volumes {
-                let label = v["label"].as_str().unwrap_or("—");
-                let free = v["free"].as_str().unwrap_or("—");
-                let project = if v["project"].as_bool()==Some(true) {" •"} else {""};
-                ui.label(egui::RichText::new(format!("{label}{project}  {free} free")).color(if v["critical"].as_bool()==Some(true) {p.failed}else{p.text}));
-                ui.add(egui::ProgressBar::new((v["used"].as_f64().unwrap_or(0.0)/100.0) as f32).desired_width(ui.available_width()));
-            }
-        }
-        if view["available"].as_bool()!=Some(true) { ui.label("Telemetry unavailable"); }
-    }
-}
-
 /// The plan is a contextual resource, independent of the presence of workers.
 fn plan_revision(app: &HirdApp) -> Option<(hird_core::ThreadKey, u64, bool)> {
     let key = app.client.state.selected_thread()?.clone();
@@ -389,7 +323,7 @@ fn plan_button(ui: &mut egui::Ui, app: &mut HirdApp, compact: bool) {
             ui.painter().galley(pos2(r.center().x-g.size().x/2.0, r.bottom()-g.size().y), g, app.p.text2);
             resp.clicked()
         } else {
-            let label = format!("Plan · v{revision}{}", if unread { " •" } else { "" });
+            let label = format!("Open plan v{revision}{}", if unread { " •" } else { "" });
             ui.button(egui::RichText::new(label).color(if unread { app.p.unseen } else { app.p.text2 })).on_hover_text(tip).clicked()
         };
         if clicked { crate::planning::command(app, &key, "planning.open", &serde_json::Value::Null); }
@@ -408,8 +342,8 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
     }
     let plan_extra = if plan_revision(app).is_some() { 46.0 } else { 0.0 };
     let telemetry = app.client.state.selected_thread().map(|key| telemetry_view(app,key));
-    let telemetry_extra = if telemetry.is_some() { 125.0 } else { 0.0 };
-    let details_extra = telemetry.as_ref().map_or(0.0, |v| 65.0 + 38.0 * v["volumes"].as_array().map_or(0, Vec::len) as f32);
+    let telemetry_extra = telemetry.as_ref().map_or(0.0, resources::rail_height);
+    let details_extra = telemetry.as_ref().map_or(0.0, resources::detail_height);
     let pl = pill(panel, pill_cap_for(thread.with_max_y((thread.bottom() - plan_extra - telemetry_extra).max(thread.top())), app.ui.pill_limit));
     let first_hidden = app.ui.card_to_hidden.then(|| {
         clusters(panel).into_iter().flat_map(|cluster| cluster.rows).find(|row| !pl.shows(row))
@@ -435,7 +369,10 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
         }
     }
     let (strip, mut card_rect) = floating_regions(thread, pill_h, card_h, app.ui.pill_drag.unwrap_or(app.ui.pill_position));
-    let mut width = if card { CARD_W } else { PILL_W };
+    let dual = telemetry.as_ref().and_then(|view| view.get("host")).is_some();
+    let desired = if dual { 448.0 } else { CARD_W };
+    let mut width = if card { desired.min(thread.width() - 2.0 * CARD_MARGIN).max(1.0) } else { PILL_W };
+    if card { card_rect.min.x = card_rect.right() - width; }
     let mut compact_room = None;
     if let Some(trigger) = compact {
         let window = ctx.content_rect().shrink(space::S);
@@ -445,7 +382,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
         } else {
             window
         };
-        width = CARD_W.min(room.width());
+        width = desired.min(room.width());
         let left = (trigger.rect.right() - width).clamp(room.left(), (room.right() - width).max(room.left()));
         let top = (thread.top() + space::S).min(room.bottom());
         card_rect = Rect::from_min_size(pos2(left, top), vec2(width, card_rect.height().min(room.bottom() - top)));
@@ -500,7 +437,6 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                         app.ui.floating_agents_open = false;
                         actions.push(Action::Panel(PanelInput::Dock));
                     }
-                    any_focus |= mark_all_as_read(ui, &p, all.iter().flat_map(|(_, rows)| rows.iter().copied()), actions);
                 } else {
                     ui.horizontal(|ui| {
                     ui.set_min_height(rowm::ONE);
@@ -539,8 +475,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                             app.ui.floating_agents_open = false;
                             actions.push(Action::Panel(PanelInput::Dock));
                         }
-                        any_focus |= mark_all_as_read(ui, &p, all.iter().flat_map(|(_, rows)| rows.iter().copied()), actions);
-                    });
+                        });
                     });
                 }
                 ui.add_space(space::XS);
@@ -552,7 +487,12 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                     }).inner;
                     ui.add_space(space::XS);
                 }
-                plan_button(ui, app, false);
+                if plan_extra > 0.0 || all.iter().flat_map(|(_, rows)| rows).any(|r|r.key.is_some() && r.display.unseen) {
+                    ui.horizontal_wrapped(|ui| {
+                        any_focus |= mark_all_as_read(ui, &p, all.iter().flat_map(|(_, rows)| rows.iter().copied()), actions);
+                        plan_button(ui, app, false);
+                    });
+                }
                 // The list uses the shared relation order and scrolls when taller than the card (D168).
                 // Allow an entire row (including its focus ring) to fit even
                 // when the floating card's viewport is rounded to screen pixels.
@@ -588,7 +528,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                 });
                 if let Some(view) = &telemetry {
                     ui.separator();
-                    egui::ScrollArea::vertical().id_salt("agents-card-telemetry").max_height(detail_room).show(ui, |ui| telemetry_block(ui, &p, view, false));
+                    egui::ScrollArea::vertical().id_salt("agents-card-telemetry").max_height(detail_room).show(ui, |ui| resources::detail(ui, &p, view, detail_room));
                 }
             } else {
                 ui.vertical_centered(|ui| {
@@ -660,7 +600,16 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                         if !pl.clusters.is_empty() {
                             hairline(ui, &p);
                         }
-                        let (r, _) = ui.allocate_exact_size(vec2(32.0, more_height(&pl.more)), Sense::hover());
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                        let tip = format!("{} hidden agents · {} need you · {} unread", pl.more.hidden, pl.more.needs_you, pl.more.unseen);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+                        if resp.has_focus() { ux::focus_ring(ui.painter(), r, p.focus); }
+                        if resp.on_hover_text(tip).clicked() {
+                            app.ui.card_to_hidden = true;
+                            app.ui.floating_agents_open = true;
+                            app.ui.card_focus_dock = true;
+                            ctx.request_repaint();
+                        }
                         more_item(ui.painter(), r, &pl.more, &p);
                         more_rect = Some(r);
                     }
@@ -668,7 +617,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                         hairline(ui, &p);
                         plan_button(ui, app, true);
                     }
-                    if let Some(view) = &telemetry { hairline(ui, &p); telemetry_block(ui, &p, view, true); }
+                    if let Some(view) = &telemetry { hairline(ui, &p); resources::rail(ui, &p, view); }
                 });
             }
         });
@@ -957,11 +906,7 @@ fn budget_lines(ui: &mut egui::Ui, p: &Palette, b: &BudgetLine, now: i64, docked
     let title = b.time_text(now);
     let slot = if reached(RanOut::Time) { rowm::SLOT + space::S } else { 0.0 };
     let width = (ux_side::width(ui, &title, font) + space::S + slot).min(ui.available_width()).max(0.0);
-    let line_h = if b.exhausted { rowm::ONE } else { BUDGET_H };
-    let (_, line_rect) = ui.allocate_space(vec2(width, line_h));
-    // An unpaused budget retains the dock's two caption baselines. The time hit extends
-    // into the preceding passive row and the gap below, away from Mark all as read.
-    let rect = Rect::from_center_size(line_rect.center(), vec2(width, rowm::ONE));
+    let (_, rect) = ui.allocate_space(vec2(width, rowm::ONE));
     let trigger = ui.interact(rect, ui.scope_id().with("budget-time"), Sense::click());
     let st = ux_side::state(&trigger, "agents.budget.time");
     crate::ux::row_back(ui.painter(), p, rect, st);
@@ -1120,10 +1065,9 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut HirdApp, panel: &AgentsPanel, 
         actions.push(Action::Panel(PanelInput::Undock));
     }
     let mut y = head.bottom();
-    // Mark all as read: a small quiet button at the right end of the first budget line (or of
-    // its own line when there is no budget), under Undock.
+    // Reserve the complete action row, including its hover surface, above the budget.
     let unread: Vec<hird_core::ThreadKey> = panel.all().chain(&panel.siblings).filter(|r| r.display.unseen).filter_map(|r| r.key.clone()).collect();
-    let mut budget_right = area.right() - inset - rowm::PAD_X;
+    let budget_right = area.right() - inset - rowm::PAD_X;
     if !unread.is_empty() {
         let label = hird_core::agents::MARK_READ;
         let size = ux_side::small_size(ui, label);
@@ -1134,10 +1078,7 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut HirdApp, panel: &AgentsPanel, 
         if resp.clicked() {
             actions.push(Action::MarkRead(unread));
         }
-        budget_right = r.left() - rowm::GAP;
-        if panel.budget.is_none() {
-            y = r.bottom() + space::S;
-        }
+        y = r.bottom() + space::XS;
     }
     if let Some(b) = &panel.budget {
         // One or two caption lines at the content edge; truncated, so a narrow panel never
@@ -1156,14 +1097,14 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut HirdApp, panel: &AgentsPanel, 
         y = shown.response.rect.bottom();
     }
     let telemetry = app.client.state.selected_thread().map(|key| telemetry_view(app,key));
-    let footer_height = telemetry.as_ref().map_or(0.0, |v| 80.0 + 40.0 * v["volumes"].as_array().map_or(0, Vec::len) as f32);
-    let footer_top = (area.bottom() - footer_height.min((area.bottom()-y).max(0.0)*0.8)).max(y);
+    let footer_height = telemetry.as_ref().map_or(0.0, |v|resources::dock_height(ui,v,area.right()-inset-content_x));
+    let footer_top = (area.bottom() - footer_height.min((area.bottom()-y).max(0.0)*0.4)).max(y);
     if let Some(view) = &telemetry {
         let footer = Rect::from_min_max(pos2(content_x, footer_top), area.max - vec2(inset, 0.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
             ui.set_clip_rect(footer);
             ui.separator();
-            egui::ScrollArea::vertical().id_salt("target-telemetry-footer").max_height(footer.height()).show(ui, |ui| telemetry_block(ui, &p, view, false));
+            egui::ScrollArea::vertical().id_salt("target-telemetry-footer").max_height(footer.height()).show(ui, |ui| resources::detail(ui, &p, view, footer.height()));
         });
     }
     let list = Rect::from_min_max(pos2(area.left(), y), pos2(area.right(), footer_top));
@@ -1574,7 +1515,7 @@ mod tests {
     }
 
     /// D168: an orchestrator with 30 related agents draws at most `PILL_MAX` icons and one
-    /// "more (27)" item, and hovering that item opens the card scrolled to the hidden ones.
+    /// overflow glyph with count 27. Hover opens the card at the first hidden agent.
     #[test]
     fn thirty_agents_draw_at_most_the_cap_and_more_opens_the_card_at_the_hidden_ones() {
         let ctx = egui::Context::default();
@@ -1603,12 +1544,12 @@ mod tests {
                 floating(ui.ctx(), &mut app, thread, &panel, &mut actions);
             });
             out.textures_delta.clear();
-            more_text = out.shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == "(27)"));
+            more_text = out.shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == "27"));
             app.apply(actions);
         }
         assert_eq!(app.ui.panel, PanelMode::Pill);
         assert_eq!(app.ui.pill_icons, hird_core::agents::DEFAULT_PILL_LIMIT);
-        assert!(more_text, "the more item says (27)");
+        assert!(more_text, "the overflow icon carries the bare count 27");
         let more = app.ui.pill_more.expect("the more item");
         // The pill fits the view, and the card does too (it scrolls).
         let panel = {

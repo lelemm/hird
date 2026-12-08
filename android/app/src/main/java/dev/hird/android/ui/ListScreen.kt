@@ -756,7 +756,7 @@ private fun Footer(footer: JsonElement?, send: (String, Any?) -> Unit, enabled: 
                     val bar = account["tightest"].obj() ?: continue
                     val label = account["label"].str.replaceFirstChar { it.titlecase() }
                     val logo = account["logo"].text
-                    val openAccount = { accountTip = account["tooltip"].text ?: label }
+                    val openAccount = { accountTip = account["key"].text ?: label }
                     Row(
                         Modifier.heightIn(min = metrics.touch).clip(RoundedCornerShape(metrics.controlRadius))
                             .then(if (enabled) Modifier.tapAndHold(openAccount, openAccount) else Modifier).semantics { contentDescription = label }
@@ -792,7 +792,28 @@ private fun Footer(footer: JsonElement?, send: (String, Any?) -> Unit, enabled: 
             entry?.get("command").text?.let { send(it, entry?.get("payload")) }
         }
     }
-    accountTip?.let { tip -> ActionSheet(tip, emptyList(), { accountTip = null }) {} }
+    accounts.firstOrNull { accountTip != null && it["key"].text == accountTip }?.let { account ->
+        HirdSheet({ accountTip = null }) {
+            LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = metrics.panelInset, vertical = metrics.s),
+                verticalArrangement = Arrangement.spacedBy(metrics.s)) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                        account["logo"].text?.let { Logo(it, parseColor(account["logoColor"].text) ?: c.muted) }
+                        T(account["account"].text?.takeIf { it.isNotBlank() } ?: account["label"].str, type.ui, weight = FontWeight.Bold)
+                    }
+                }
+                items(account["windows"].objects) { bar ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.s)) {
+                        T(bar["label"].str, type.ui, modifier = Modifier.weight(1f))
+                        FooterUsageBar(bar["segments"].list, parseColor(account["color"].text) ?: c.muted, account["opacity"].double?.toFloat() ?: 1f)
+                        T("${bar["percent"].int}%", type.ui, if (bar["near"].flag()) c.failure else c.text)
+                    }
+                    T(bar["reset"].str, type.small, c.muted)
+                }
+                items(account["sources"].list) { T(it.str, type.small, c.muted) }
+            }
+        }
+    }
 }
 
 @Composable

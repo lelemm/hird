@@ -93,6 +93,9 @@ icons! {
     MIC = '\u{EC12}', "mic", "codicon";
     CLOCK = '\u{F43A}', "clock", "octicon";
     SHIELD = '\u{EB53}', "shield", "codicon";
+    LINUX = '\u{F17C}', "linux", "font awesome";
+    WINDOWS = '\u{F17A}', "windows", "font awesome";
+    MACOS = '\u{F179}', "macos", "font awesome";
     BOT = '\u{EC20}', "bot", "codicon";
     BRAIN = '\u{F09D1}', "brain", "material design";
     MIC_OFF = '\u{F131}', "mic-off", "font awesome";

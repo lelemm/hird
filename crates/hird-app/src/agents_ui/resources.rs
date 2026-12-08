@@ -1,0 +1,605 @@
+//! Hardware for the selected target and its Windows host, when the configured route identifies one.
+use super::*;
+use hird_core::state::{AppState, TargetRecord};
+use hird_protocol::attach::{HubKind, SshWslHop, TargetTransport};
+use serde_json::{Value, json};
+
+fn platform<'a>(state: &AppState, target: &'a TargetRecord) -> &'a str {
+    let sample = target.telemetry.as_ref().map(|(_, s)| s);
+    match &target.entry.transport {
+        TargetTransport::WindowsInterop(_) => "windows",
+        TargetTransport::Wsl(_) => "wsl",
+        TargetTransport::Ssh(s) if let Some(via) = &s.via => match &via.hop {
+            SshWslHop::WindowsInterop(_) => "windows",
+            _ => "wsl",
+        },
+        TargetTransport::Local(_) if state.hub.hub_kind == Some(HubKind::Windows) => "windows",
+        TargetTransport::Local(_)
+            if state.hub.hub_kind == Some(HubKind::Wsl)
+                || state
+                    .targets
+                    .iter()
+                    .any(|t| matches!(t.entry.transport, TargetTransport::WindowsInterop(_))) =>
+        {
+            "wsl"
+        }
+        _ => sample
+            .and_then(|s| s.platform.as_deref())
+            .unwrap_or_else(|| match sample.map(|s| s.cpu_kind.as_str()) {
+                Some("queueEstimate") => "windows",
+                Some("psi") => "linux",
+                _ => "unknown",
+            }),
+    }
+}
+
+fn windows_host<'a>(state: &'a AppState, target: &TargetRecord) -> Option<&'a TargetRecord> {
+    if platform(state, target) != "wsl" {
+        return None;
+    }
+    state.targets.iter().find(|candidate| {
+        match (&target.entry.transport, &candidate.entry.transport) {
+            (
+                TargetTransport::Wsl(_) | TargetTransport::Local(_),
+                TargetTransport::WindowsInterop(_),
+            ) => true,
+            (TargetTransport::Wsl(_), TargetTransport::Local(_)) => {
+                platform(state, candidate) == "windows"
+            }
+            (TargetTransport::Ssh(guest), TargetTransport::Ssh(host)) => guest
+                .via
+                .as_ref()
+                .zip(host.via.as_ref())
+                .is_some_and(|(g, h)| {
+                    guest.host == host.host
+                        && guest.port == host.port
+                        && g.identity == h.identity
+                        && matches!(h.hop, SshWslHop::WindowsInterop(_))
+                }),
+            _ => false,
+        }
+    })
+}
+
+pub(crate) fn telemetry_view(app: &HirdApp, key: &hird_core::ThreadKey) -> Value {
+    let state = &app.client.state;
+    let Some(target) = state.target(&key.target) else {
+        return Value::Null;
+    };
+    let cwd = state
+        .summary(key)
+        .map(|s| s.cwd.to_string())
+        .unwrap_or_default();
+    let mut view = snapshot(app, target, &cwd);
+    view["targetId"] = json!(target.entry.id);
+    if let Some(host) = windows_host(state, target) {
+        view["host"] = snapshot(app, host, "");
+    }
+    view
+}
+
+fn snapshot(app: &HirdApp, target: &TargetRecord, cwd: &str) -> Value {
+    let name = target.entry.name.as_str();
+    let platform = platform(&app.client.state, target);
+    let Some((received, sample)) = target.telemetry.as_ref().filter(|(received, _)| {
+        target.connected()
+            && app.client.state.hub.attached
+            && !app.client.state.hub.reconnecting
+            && received.elapsed() < std::time::Duration::from_secs(16)
+    }) else {
+        return json!({"name":name,"platform":platform,"available":false,"cpu":"—","ram":"—","disk":"—","volumes":[]});
+    };
+    app.ctx.request_repaint_after(
+        std::time::Duration::from_secs(16).saturating_sub(received.elapsed()),
+    );
+    let percent = |n: u64, total: u64| {
+        if total > 0 {
+            100.0 * n as f64 / total as f64
+        } else {
+            0.0
+        }
+    };
+    let capacity = |n: u64| format!("{:.1} GiB", n as f64 / 1073741824.0);
+
+    let normalized = |path: &str| {
+        if path.contains(':') || path.starts_with('\\') {
+            path.replace('\\', "/").to_lowercase()
+        } else {
+            path.to_owned()
+        }
+    };
+    let cwd = normalized(cwd);
+    let project = sample
+        .volumes
+        .iter()
+        .enumerate()
+        .flat_map(|(i, v)| v.paths.iter().map(move |p| (i, p)))
+        .filter_map(|(i, p)| {
+            let path = normalized(p);
+            let prefix = path.trim_end_matches('/');
+            (!cwd.is_empty() && (cwd == prefix || cwd.starts_with(&format!("{prefix}/"))))
+                .then_some((prefix.len(), i))
+        })
+        .max()
+        .map(|(_, i)| i);
+    let mut volumes: Vec<_> = sample.volumes.iter().enumerate().map(|(i,v)| json!({
+        "label":v.paths.first().cloned().unwrap_or_default(), "free": capacity(v.available),
+        "used":percent(v.total.saturating_sub(v.available), v.total), "project":project==Some(i),
+        "critical":v.total>0 && percent(v.available,v.total)<=5.0
+    })).collect();
+    volumes.sort_by_key(|volume| volume["project"] != true);
+    let disk = project
+        .and_then(|i| sample.volumes.get(i))
+        .or_else(|| sample.volumes.first());
+    let memory = sample
+        .memory_used
+        .zip(sample.memory_total)
+        .filter(|(_, t)| *t > 0);
+    let level = |value: Option<f64>, warn: f64, critical: f64| match value {
+        Some(n) if n >= critical => "critical",
+        Some(n) if n >= warn => "warning",
+        _ => "normal",
+    };
+    let disk_used = disk
+        .filter(|v| v.total > 0)
+        .map(|v| percent(v.total.saturating_sub(v.available), v.total));
+    json!({"name":name,"platform":platform,"cpuPercent":sample.cpu_pressure,"ramPercent":memory.map(|(u,t)|percent(u,t)),"diskPercent":disk_used,"available":true,"cpu":sample.cpu_pressure.map(|v|format!("{v:.0}%")).unwrap_or("—".into()),
+        "cpuKind":sample.cpu_kind,"ram":memory.map(|(u,t)|format!("{:.0}%",percent(u,t))).unwrap_or("—".into()),
+        "ramDetail":memory.map(|(u,t)|format!("{} / {}",capacity(u),capacity(t))).unwrap_or("—".into()),
+        "cpuLevel":level(sample.cpu_pressure,10.0,50.0),"ramLevel":level(memory.map(|(u,t)|percent(u,t)),80.0,95.0),
+        "diskLevel":level(disk_used,90.0,95.0),
+        "disk":disk.map(|v|capacity(v.available)).unwrap_or("—".into()),
+        "extra":sample.volumes.len().saturating_sub(1),"critical":volumes.iter().any(|v|v["critical"].as_bool()==Some(true)),"volumes":volumes})
+}
+
+const FIELDS: [(&str, &str, &str); 3] = [
+    ("cpu", "CPU", "C"),
+    ("ram", "RAM", "R"),
+    ("disk", "Disk", "D"),
+];
+
+fn systems(view: &Value) -> impl Iterator<Item = &Value> {
+    std::iter::once(view).chain(view.get("host"))
+}
+
+pub(super) fn rail_height(view: &Value) -> f32 {
+    SEP_H + systems(view).count() as f32 * 48.0
+}
+pub(super) fn detail_height(view: &Value) -> f32 {
+    if systems(view).all(|s| s["available"] != true) {
+        40.0 * systems(view).count() as f32 + 10.0
+    } else {
+        188.0
+    }
+}
+
+fn glyph(system: &Value) -> char {
+    match system["platform"].as_str() {
+        Some("windows") => icon::WINDOWS,
+        Some("linux" | "wsl") => icon::LINUX,
+        Some("macos") => icon::MACOS,
+        _ => icon::TERMINAL,
+    }
+}
+
+fn ink(p: &Palette, level: &Value) -> egui::Color32 {
+    match level.as_str() {
+        Some("critical") => p.failed,
+        Some("warning") => p.needs,
+        _ => p.text2,
+    }
+}
+
+// Earlier cells establish the scale. Only the last occupied cell carries the reading's colour.
+fn meter(
+    painter: &egui::Painter,
+    p: &Palette,
+    rect: Rect,
+    percent: Option<f64>,
+    color: egui::Color32,
+    cells: usize,
+) {
+    let gap = 2.0;
+    let width = (rect.width() - (cells - 1) as f32 * gap) / cells as f32;
+    if width <= 0.0 {
+        return;
+    }
+    let filled = percent.map(|n| (n.clamp(0.0, 100.0) * cells as f64 / 100.0).ceil() as usize);
+    for i in 0..cells {
+        let r = Rect::from_min_size(
+            rect.min + vec2(i as f32 * (width + gap), 0.0),
+            vec2(width, rect.height()),
+        );
+        match filled {
+            None => {
+                painter.rect_stroke(r, 0.0, Stroke::new(0.7, p.border), egui::StrokeKind::Inside);
+            }
+            Some(n) => {
+                painter.rect_filled(
+                    r,
+                    0.0,
+                    if i + 1 == n {
+                        color
+                    } else if i < n {
+                        p.text2.gamma_multiply(0.65)
+                    } else {
+                        p.border
+                    },
+                );
+            }
+        }
+    }
+}
+
+fn mini(painter: &egui::Painter, p: &Palette, system: &Value, field: &str, rect: Rect) {
+    meter(
+        painter,
+        p,
+        rect,
+        system[format!("{field}Percent")].as_f64(),
+        ink(p, &system[format!("{field}Level")]),
+        5,
+    );
+}
+
+fn description(s: &Value) -> String {
+    let text = |k: &str| s[k].as_str().unwrap_or("—");
+    if s["available"] != true {
+        return format!("{} · Telemetry unavailable", text("name"));
+    }
+    let cpu = if text("cpuKind") == "queueEstimate" {
+        "CPU (est.)"
+    } else {
+        "CPU pressure"
+    };
+    format!(
+        "{} · {cpu} {} · RAM {} · Disk {} free",
+        text("name"),
+        text("cpu"),
+        text("ram"),
+        text("disk")
+    )
+}
+
+pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
+    for s in systems(view) {
+        let (r, resp) = ui.allocate_exact_size(vec2(32.0, 48.0), Sense::hover());
+        ux::glyph(
+            ui.painter(),
+            pos2(r.center().x, r.top() + 8.0),
+            13.0,
+            glyph(s),
+            p.text2,
+        );
+        for (i, (field, _, letter)) in FIELDS.iter().enumerate() {
+            let y = r.top() + 20.0 + i as f32 * 9.0;
+            ui.painter().text(
+                pos2(r.left(), y),
+                Align2::LEFT_CENTER,
+                letter,
+                theme::ui(8.0),
+                p.text2,
+            );
+            mini(
+                ui.painter(),
+                p,
+                s,
+                field,
+                Rect::from_min_size(pos2(r.left() + 8.0, y - 2.0), vec2(24.0, 4.0)),
+            );
+        }
+        resp.on_hover_text(description(s));
+    }
+}
+
+pub(crate) fn summary(ui: &mut egui::Ui, p: &Palette, view: &Value) {
+    for s in systems(view) {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
+        let y = r.center().y;
+        ux::glyph(
+            ui.painter(),
+            pos2(r.left() + 9.0, y),
+            13.0,
+            glyph(s),
+            p.text2,
+        );
+        let col = ((r.width() - 22.0) / 3.0).min(95.0);
+        for (i, (field, label, letter)) in FIELDS.iter().enumerate() {
+            let x = r.left() + 22.0 + i as f32 * col;
+            let compact = col < 54.0;
+            let caption = if compact { *letter } else { *label };
+            let g = ui
+                .painter()
+                .layout_no_wrap(caption.into(), theme::ui(10.0), p.text2);
+            let start = x + g.size().x + 3.0;
+            ui.painter()
+                .galley(pos2(x, y - g.size().y * 0.5), g, p.text2);
+            mini(
+                ui.painter(),
+                p,
+                s,
+                field,
+                Rect::from_min_size(
+                    pos2(start, y - 2.0),
+                    vec2((x + col - start - 3.0).min(32.0), 4.0),
+                ),
+            );
+        }
+        resp.on_hover_text(description(s));
+    }
+}
+
+fn caption(ui: &mut egui::Ui, text: &str, color: egui::Color32) -> egui::Response {
+    ui.add(
+        egui::Label::new(egui::RichText::new(text).font(theme::ui(11.0)).color(color)).truncate(),
+    )
+}
+
+fn volume(ui: &mut egui::Ui, p: &Palette, v: &Value) {
+    let used = v["used"].as_f64();
+    let color = if v["critical"] == true {
+        p.failed
+    } else if used.is_some_and(|n| n >= 90.0) {
+        p.needs
+    } else {
+        p.text2
+    };
+    let label = v["label"].as_str().unwrap_or("—");
+    let (line, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
+    let amount = used.map_or_else(|| "—".to_owned(), |n| format!("{n:.0}% used"));
+    let value = ui.painter().layout_no_wrap(amount, theme::ui(11.0), color);
+    let left = line.right() - value.size().x;
+    let suffix = if v["project"] == true {
+        " · project"
+    } else {
+        ""
+    };
+    let name = ux_side::elided(
+        ui,
+        &format!("{label}{suffix}"),
+        &theme::ui(11.0),
+        p.text2,
+        (left - line.left() - 4.0).max(0.0),
+    );
+    ux_side::put(
+        ui.painter(),
+        name,
+        line.left(),
+        line.top(),
+        line.height(),
+        p.text2,
+    );
+    ux_side::put(ui.painter(), value, left, line.top(), line.height(), color);
+    resp.on_hover_text(label);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+    meter(
+        ui.painter(),
+        p,
+        r,
+        used,
+        color,
+        ((r.width() / 8.0) as usize).clamp(5, 48),
+    );
+    caption(
+        ui,
+        &format!("{} free", v["free"].as_str().unwrap_or("—")),
+        p.text2,
+    );
+}
+
+fn system_detail(ui: &mut egui::Ui, p: &Palette, s: &Value) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        ux::glyph(ui.painter(), r.center(), 14.0, glyph(s), p.text2);
+        caption(ui, s["name"].as_str().unwrap_or("Target"), p.text);
+    });
+    if s["available"] != true {
+        caption(ui, "Telemetry unavailable", p.text2);
+        return;
+    }
+    ui.columns(2, |cols| {
+        for (col, (field, label)) in cols.iter_mut().zip([
+            (
+                "cpu",
+                if s["cpuKind"] == "queueEstimate" {
+                    "CPU (est.)"
+                } else {
+                    "CPU pressure"
+                },
+            ),
+            ("ram", "RAM"),
+        ]) {
+            caption(col, label, p.text2);
+            let color = ink(p, &s[format!("{field}Level")]);
+            col.label(
+                egui::RichText::new(s[field].as_str().unwrap_or("—"))
+                    .font(theme::ui(17.0))
+                    .color(color),
+            );
+            let (r, _) = col.allocate_exact_size(vec2(32.0, 4.0), Sense::hover());
+            mini(col.painter(), p, s, field, r);
+            if field == "ram" {
+                caption(col, s["ramDetail"].as_str().unwrap_or(""), p.text2);
+            }
+        }
+    });
+    if let Some((first, rest)) = s["volumes"].as_array().and_then(|v| v.split_first()) {
+        ui.add_space(3.0);
+        volume(ui, p, first);
+        if !rest.is_empty() {
+            let label = format!(
+                "{} more volume{}",
+                rest.len(),
+                if rest.len() == 1 { "" } else { "s" }
+            );
+            egui::CollapsingHeader::new(label)
+                .id_salt(("volumes", &s["name"].as_str()))
+                .show(ui, |ui| {
+                    for v in rest {
+                        volume(ui, p, v);
+                    }
+                });
+        }
+    }
+}
+
+fn storage_open_id(view: &Value) -> egui::Id {
+    egui::Id::unique(("resources-fold", view["targetId"].as_str()))
+}
+
+fn narrow(view: &Value, width: f32) -> bool {
+    width
+        < if view.get("host").is_some() {
+            360.0
+        } else {
+            215.0
+        }
+}
+
+pub(super) fn dock_height(ui: &egui::Ui, view: &Value, width: f32) -> f32 {
+    let open = ui
+        .data(|d| d.get_temp::<bool>(storage_open_id(view)))
+        .unwrap_or(false);
+    if narrow(view, width) && !open && systems(view).any(|s| s["available"] == true) {
+        21.0 * systems(view).count() as f32 + 42.0
+    } else {
+        detail_height(view)
+    }
+}
+
+pub(super) fn detail(ui: &mut egui::Ui, p: &Palette, view: &Value, height: f32) {
+    let compact = height < 105.0 || narrow(view, ui.available_width());
+    egui::Frame::new()
+        .fill(p.faint)
+        .inner_margin(5)
+        .corner_radius(5)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
+            if systems(view).all(|s| s["available"] != true) && height >= detail_height(view) - 6.0
+            {
+                for s in systems(view) {
+                    system_detail(ui, p, s);
+                }
+            } else if compact {
+                summary(ui, p, view);
+                if height >= 62.0 {
+                    let id = storage_open_id(view);
+                    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                    let label = if open {
+                        "▾ Target resources"
+                    } else {
+                        "▸ Target resources"
+                    };
+                    if ui.small_button(label).clicked() {
+                        open = !open;
+                        ui.data_mut(|d| d.insert_temp(id, open));
+                    }
+                    if open {
+                        for s in systems(view) {
+                            system_detail(ui, p, s);
+                        }
+                    }
+                }
+            } else if let Some(host) = view.get("host") {
+                if host["available"] != true {
+                    system_detail(ui, p, view);
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                        ux::glyph(ui.painter(), r.center(), 12.0, glyph(host), p.text2);
+                        caption(ui, &description(host), p.text2);
+                    });
+                    return;
+                }
+                ui.columns(2, |cols| {
+                    system_detail(&mut cols[0], p, view);
+                    system_detail(&mut cols[1], p, host);
+                });
+            } else {
+                system_detail(ui, p, view);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hird_protocol::attach::TargetEntry;
+
+    fn target(id: &str, route: Value) -> TargetRecord {
+        let entry: TargetEntry = serde_json::from_value(json!({
+            "id":id, "name":id, "transport":route, "enabled":true, "state":{"status":"connected"}
+        }))
+        .unwrap();
+        TargetRecord::new(entry)
+    }
+
+    #[test]
+    fn a_windows_target_is_always_solo_and_only_related_hosts_accompany_wsl() {
+        let mut state = AppState::new();
+        let wsl = target("guest", json!({"kind":"wsl","distro":"Ubuntu"}));
+        let windows = target("host", json!({"kind":"windowsInterop","exe":"hird.exe"}));
+        state
+            .targets
+            .push(target("other", json!({"kind":"ssh","host":"other"})));
+        assert!(windows_host(&state, &wsl).is_none());
+        state.targets.push(windows);
+        assert_eq!(
+            windows_host(&state, &wsl).unwrap().entry.id.as_str(),
+            "host"
+        );
+        assert!(windows_host(&state, &state.targets[1]).is_none());
+        assert!(windows_host(&state, &state.targets[0]).is_none());
+        state.targets = vec![target("pc", json!({"kind":"local"}))];
+        state.hub.hub_kind = Some(HubKind::Windows);
+        assert_eq!(windows_host(&state, &wsl).unwrap().entry.id.as_str(), "pc");
+        assert!(windows_host(&state, &state.targets[0]).is_none());
+    }
+
+    #[test]
+    fn a_snapshot_keeps_zero_missing_and_stale_readings_distinct() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.client.state.hub.attached = true;
+        app.client.state.hub.reconnecting = false;
+        let mut guest = target("guest", json!({"kind":"wsl","distro":"Ubuntu"}));
+        let sample = serde_json::from_value(json!({
+            "sampledAt":1, "cpuKind":"psi", "cpuPressure":0.0,
+            "volumes":[{"paths":["/boot"],"total":100,"available":95},
+                       {"paths":["/"],"total":100,"available":7}]
+        }))
+        .unwrap();
+        guest.telemetry = Some((std::time::Instant::now(), sample));
+        let v = snapshot(&app, &guest, "/work/project");
+        assert_eq!(v["cpuPercent"], 0.0);
+        assert!(v["ramPercent"].is_null());
+        assert_eq!(v["diskPercent"], 93.0);
+        assert_eq!(v["volumes"][0]["label"], "/");
+        assert_eq!(v["volumes"][0]["project"], true);
+        guest.telemetry.as_mut().unwrap().0 -= std::time::Duration::from_secs(17);
+        assert_eq!(snapshot(&app, &guest, "/work")["available"], false);
+    }
+
+    #[test]
+    fn transferred_routes_pair_by_machine_and_identity() {
+        let via = |machine: &str, identity: &str, hop: Value| {
+            json!({
+                "kind":"ssh","host":machine,"via":{"identity":identity,"distro":"Ubuntu","hop":hop}
+            })
+        };
+        let win = json!({"kind":"windowsInterop","exe":"hird.exe"});
+        let mut state = AppState::new();
+        let guest = target("guest", via("old-pc", "jump-a", json!({"kind":"direct"})));
+        state.targets = vec![
+            target("other", via("other-pc", "jump-a", win.clone())),
+            target("other-route", via("old-pc", "jump-b", win.clone())),
+        ];
+        assert!(windows_host(&state, &guest).is_none());
+        state
+            .targets
+            .push(target("windows", via("old-pc", "jump-a", win)));
+        assert_eq!(
+            windows_host(&state, &guest).unwrap().entry.id.as_str(),
+            "windows"
+        );
+    }
+}

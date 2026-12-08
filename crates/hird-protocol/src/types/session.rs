@@ -216,6 +216,9 @@ pub struct TroubleshootResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetTelemetry {
+    /// Platform of the sampler, independent of the machine displaying the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub sampled_at: u64,
     pub cpu_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

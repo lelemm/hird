@@ -6232,6 +6232,10 @@ export interface TargetTelemetry {
   cpuPressure?: number | null;
   memoryTotal?: number | null;
   memoryUsed?: number | null;
+  /**
+   * Platform of the sampler, independent of the machine displaying the thread.
+   */
+  platform?: string | null;
   sampledAt: number;
   volumes: TelemetryVolume[];
 }

@@ -17,4 +17,5 @@ test("concurrent callers share one cached target snapshot", async () => {
   assert.equal(a, b);
   assert.equal(await telemetry(), a);
   assert.ok(a.sampledAt > 0);
+  assert.ok(a.volumes.every(volume => volume.total > 0));
 });

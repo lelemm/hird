@@ -174,6 +174,18 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         text_region.max.y = notice_room.bottom();
         None
     };
+    // In the title-trigger layout the rail is gone. Reserve the summary's own band in the
+    // chat column so it remains readable with the card closed, including beside a file.
+    let compact_resources = if compact || (full_browser && panel.is_none()) {
+        selected.as_ref().map(|key| crate::agents_ui::telemetry_view(app,key))
+    } else { None };
+    let resource_band = compact_resources.as_ref().map(|view| {
+        let height = if view.get("host").is_some() { 42.0 } else { 21.0 };
+        let bottom = text_region.bottom().min(if full_browser { notice_room.bottom() } else { text_region.bottom() });
+        let band = text_region.with_max_y(bottom).with_min_y((bottom-height).max(body_top));
+        text_region.max.y = band.top();
+        band
+    });
     let draw_dock = |ui: &mut egui::Ui, app: &mut HirdApp, panel: &hird_core::agents::AgentsPanel, rect: egui::Rect, content: egui::Rect, actions: &mut Vec<Action>| {
         ui.painter().rect_filled(rect, 0.0, p.panel);
         crate::anchors::record(ui.ctx(), "agents.dock", crate::ux_side::passive(crate::ux::Painted { visual: rect, hit: rect, text: None }));
@@ -221,7 +233,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
     let preview_target = |app: &HirdApp| selected.as_ref().and_then(|key| app.ui.dock_preview.target(key)).cloned();
     let drawn_target = preview_target(app);
     let content = if selected.is_some() {
-        below(center)
+        if full_browser && resource_band.is_some() { below(center).with_max_y(text_region.bottom()) } else { below(center) }
     } else {
         center.with_max_y(text_region.bottom())
     };
@@ -258,6 +270,14 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         }
         false
     }).inner;
+    if let Some((band,view)) = resource_band.zip(compact_resources.as_ref()) {
+        ui.painter().rect_filled(band,0.0,p.panel);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(band.shrink2(vec2(space::S,0.0))).id_salt("compact-resources"),|ui| {
+            ui.set_clip_rect(band);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            crate::agents_ui::resource_summary(ui,&p,view);
+        });
+    }
     // With a side pane, the docked panel goes where the thread view left room for it.
     let dock = app.ui.chat_dock.filter(|_| docked && pane);
     if let (Some(panel), Some(dock)) = (&panel, dock) {

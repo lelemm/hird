@@ -311,3 +311,11 @@ The agents pill also contains the plan revision (with the existing unread state)
 target resources. The shared Appearance setting chooses a maximum of 1–7 individual agent
 shortcuts (default 3); smaller viewports condense them into the overflow. Related agents displays
 the expanded target resource list in its footer, including every measured volume.
+
+The compact rail identifies each platform by icon and shows CPU, RAM and disk as five
+square cells each. A short chat folds hardware into the sheet and retains a small square
+for warnings. The overflow harness carries the hidden count at bottom right, an unread
+ring, and the attention mark centered on the glyph. Tapping it opens the first hidden agent.
+The bounded resource footer uses the full width for one target. For WSL with a related
+Windows host, tabs switch between readings. Extra volumes expand below the project volume.
+The footer respects the navigation inset and scrolls independently of the agent list.

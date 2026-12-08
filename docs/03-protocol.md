@@ -1113,7 +1113,7 @@ show as-is.
 
 ### Target telemetry
 
-`target/telemetry` returns a volatile resource snapshot (sample time, CPU pressure kind and
+`target/telemetry` returns a volatile resource snapshot (sample time, optional sampler platform, CPU pressure kind and
 optional value, optional memory counts and local storage volumes with mount aliases). It is
 a read-only additive request. The hub polls each live connection once per five seconds,
 does not issue overlapping reads, and stops polling legacy daemons that return

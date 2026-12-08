@@ -1091,7 +1091,16 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &HirdApp, panel: &hird_cor
                 let shown = egui::ScrollArea::vertical().max_height(max_height).animated(false)
                     .min_scrolled_height(0.0).auto_shrink([false, true])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| status_popover(ui, app, panel, resp.id, actions));
+                    .show(ui, |ui| {
+                        let top = ui.cursor().top();
+                        let demo = status_popover(ui, app, panel, resp.id, actions);
+                        // The first menu action is below the readings. A pointer opening the
+                        // surface should start at Usage, while keyboard navigation reveals its row.
+                        if resp.clicked_by(egui::PointerButton::Primary) {
+                            ui.scroll_to_rect(ui.min_rect().with_max_y(top), Some(egui::Align::TOP));
+                        }
+                        demo
+                    });
                 ux_side::scrollbar(ui, &app.p.on_raised(), shown.inner_rect, &shown, "menu.sidebar.usage.scroll");
                 demo = shown.inner;
             } else {
@@ -1127,19 +1136,28 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &HirdApp, panel: &hird_core
         head(ui, USAGE_HEADING);
     }
     for g in &panel.groups {
-        for b in &g.bars {
-            let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
-            let a = ux::anatomy(r, true, 0);
-            ux::provider_glyph(ui.painter(), a.lead.center(), row::ICON, g.kind.as_str(), g.stale, &p);
-            let lab = ux_side::put(ui.painter(), ux_side::galley(ui, &b.label, ux::font(text::UI), p.text), a.text_x, a.line_top, text::UI.line, p.text);
+        let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
+        let a = ux::anatomy(r, true, 0);
+        ux::provider_glyph(ui.painter(), a.lead.center(), row::ICON, g.kind.as_str(), g.stale, &p);
+        let name = if g.account.is_empty() { g.kind.as_str() } else { &g.account };
+        let who = ux_side::elided(ui, name, &ux::font(text::UI), p.text, a.right-a.text_x);
+        ux_side::put(ui.painter(), who, a.text_x, a.line_top, text::UI.line, p.text);
+        for (b, reset) in &g.windows {
+            let (r, _) = ui.allocate_exact_size(vec2(w, text::UI.line), Sense::hover());
+            let right = r.right() - row::PAD_X;
+            let x = r.left() + row::PAD_X;
+            let amount = format!("{}%",b.percent);
+            let c = if b.near { p.failed } else { p.text };
+            let number = ux_side::galley(ui,&amount,ux::font(text::UI),c);
+            let meter_x = right-number.size().x-40.0;
+            let label = ux_side::elided(ui,&b.label,&ux::font(text::UI),p.text,(meter_x-x-row::GAP).max(0.0));
+            ux_side::put(ui.painter(),label,x,r.top(),r.height(),p.text);
             let u = ux_side::Usage { kind: g.kind.as_str(), percent: b.percent, segments: b.segments, text: &b.text, stale: g.stale };
-            ux_side::usage_bar(ui.painter(), &p, lab.right() + row::GAP, r.center().y, &u);
-            let c = if b.near { p.failed } else { p.text2 };
-            ux_side::put_right(ui.painter(), ux_side::galley(ui, &b.text, ux::font(text::CAPTION), c), a.right, a.line_top, text::UI.line, c);
+            ux_side::usage_bar(ui.painter(), &p, meter_x, r.center().y, &u);
+            ux_side::put_right(ui.painter(),number,right,r.top(),r.height(),c);
+            line(ui,reset,p.text2);
         }
-        for l in g.tooltip.lines() {
-            line(ui, l, p.text2);
-        }
+        for source in &g.sources { line(ui,source,p.text2); }
         ui.add_space(space::S);
     }
     let f = hub_footer(&app.client.state);

@@ -342,6 +342,8 @@ fn footer(app: &HirdApp, now: i64) -> Value {
         });
         let colour = crate::limits_ui::colour(group.kind.as_str(), &palette);
         Some(json!({
+            "key":group.key, "account":group.account, "sources":group.sources,
+            "windows":group.windows.iter().map(|(b,reset)| { let mut v = bar_view(b); v["reset"] = json!(reset); v }).collect::<Vec<_>>(),
             "label": group.kind, "tooltip": group.tooltip, "opacity": if group.stale { usage::STALE } else { 1.0 },
             "bars": group.bars.iter().map(bar_view).collect::<Vec<_>>(), "tightest": bar_view(tightest), "color": hex(colour),
             "logo": logo.map(|(logo, _)| crate::logos::source(logo).0),

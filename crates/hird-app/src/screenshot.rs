@@ -319,6 +319,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("46", "pill-relations"),
     ("47", "pill-workers"),
     ("48", "docked-narrow"),
+    ("resources-card", "wsl-with-windows-host"),
+    ("resources-dock", "wsl-with-windows-host"),
     ("60", "pr-badges"),
     ("60@e-min", "pr-badges"),
     ("60@e-pane", "pr-badges"),
@@ -1175,6 +1177,32 @@ fn wake_fixture(app: &mut HirdApp, scene: &str) {
 }
 
 pub(crate) fn setup(app: &mut HirdApp, id: &str) {
+    if matches!(id, "resources-card" | "resources-dock") {
+        setup(app, if id == "resources-card" { "28" } else { "48" });
+        use hird_protocol::attach::{TargetTransport, WslTransport, WindowsInteropTransport};
+        let key = app.client.state.selected_thread().expect("fleet thread").clone();
+        let guest = app.client.state.targets.iter_mut().find(|t|t.entry.id == key.target).expect("fleet target");
+        guest.entry.transport = TargetTransport::Wsl(WslTransport { distro: "Ubuntu".into(), user: None });
+        guest.entry.name = "WSL · Ubuntu".into();
+        let sample = |platform, kind, cpu, ram, path: &str, free| {
+            let gib = 1u64 << 30;
+            let mut volumes = vec![hird_protocol::TelemetryVolume {paths:vec![path.to_owned()], total:512*gib, available:free*gib}];
+            if path == "/" {volumes.push(hird_protocol::TelemetryVolume {paths:vec!["/boot".into()],total:2*gib,available:gib});}
+            Some((std::time::Instant::now(),hird_protocol::TargetTelemetry {
+                platform:Some(String::from(platform)), sampled_at:0, cpu_kind:String::from(kind), cpu_pressure:Some(cpu),
+                memory_total:Some(32*gib), memory_used:Some(ram*gib), volumes,
+            }))
+        };
+        guest.telemetry = sample("wsl","psi",0.0,8,"/",35);
+        let mut host = guest.entry.clone();
+        host.id = "fixture-windows".into();
+        host.name = "Windows · Host".into();
+        host.transport = TargetTransport::WindowsInterop(WindowsInteropTransport {exe:"hird.exe".into()});
+        let mut host = hird_core::state::TargetRecord::new(host);
+        host.telemetry = sample("windows","queueEstimate",12.0,20,"C:",120);
+        app.client.state.targets.push(host);
+        return;
+    }
     if let Some(icon_scene)=id.strip_prefix("project-icons-") {
         let scene=icon_scene.trim_end_matches("@2x");
         setup(app,if scene=="strip" {"35"} else {"03"});

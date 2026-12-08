@@ -43,7 +43,9 @@ export function mountPaths(text: string): Map<string, string[]> {
 
 async function collect(): Promise<TargetTelemetry> {
   const sampledAt = Date.now();
-  const result: TargetTelemetry = { sampledAt, cpuKind: "unavailable", volumes: [] };
+  const platform = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos"
+    : process.platform === "linux" && process.env.WSL_DISTRO_NAME ? "wsl" : process.platform;
+  const result: TargetTelemetry = { sampledAt, platform, cpuKind: "unavailable", volumes: [] };
   if (process.platform === "linux") {
     const [psi, mem, mounts] = await Promise.all([
       readFile("/proc/pressure/cpu", "utf8").catch(() => ""),
@@ -60,7 +62,8 @@ async function collect(): Promise<TargetTelemetry> {
       for (const path of paths) {
         try {
           const stat = await statfs(path);
-          result.volumes.push({ paths, total: stat.blocks * stat.bsize, available: stat.bavail * stat.bsize });
+          if (stat.blocks > 0 && stat.bsize > 0)
+            result.volumes.push({ paths, total: stat.blocks * stat.bsize, available: stat.bavail * stat.bsize });
           break;
         } catch { /* a mount can disappear during collection */ }
       }

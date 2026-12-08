@@ -335,12 +335,12 @@ fun ThreadScreen(
             val plan = composer["planning"]
             if (agents["visible"].flag() || plan["latest"].int != null) {
                 val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
-                val availableCap = 3 + ((height.value - 420f) / metrics.touch.value).toInt().coerceAtLeast(0)
+                val availableCap = 3 + ((height.value - metrics.shortRailHeight.value) / metrics.touch.value).toInt().coerceAtLeast(0)
                 val variant = agents["activityPills"].objects.lastOrNull { (it["cap"].int ?: 0) <= availableCap }
                 val adaptiveEntries = if (variant != null) pillEntries(agents, variant) else agentEntries
                 val extraWorkers = (adaptiveEntries.filterIsInstance<PillEntry.Agent>().size - 3).coerceAtLeast(0)
                 val railHeight = 350.dp + metrics.touch * extraWorkers.toFloat()
-                val short = height < 420.dp
+                val short = height < metrics.shortRailHeight
                 val railTop = if (short) metrics.xs else minOf(height * fraction * 0.6f, maxOf(metrics.xs, height - railHeight))
                 val entries = if (!short) adaptiveEntries else {
                     val visible = adaptiveEntries.filterIsInstance<PillEntry.Agent>()
@@ -355,7 +355,7 @@ fun ThreadScreen(
                     { hidden -> agentsAtHidden = hidden; agentsHiddenId = entries.filterIsInstance<PillEntry.More>().firstOrNull()?.firstHiddenId.takeIf { hidden }; agentsOpen = true },
                     Modifier.align(Alignment.TopEnd).padding(end = metrics.s, top = railTop),
                     plan = plan, onPlan = { sendInChat("planning.open", null) },
-                    condensed = short, compactMetrics = height < 220.dp,
+                    condensed = short, compactMetrics = short,
                 ) { parent -> openAgent(parent, parent = true, atHidden = false) }
             }
         }
