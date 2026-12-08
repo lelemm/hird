@@ -227,6 +227,7 @@ pub struct TargetTelemetry {
     pub volumes: Vec<TelemetryVolume>,
 }
 
+/// Storage capacity and available bytes for one measured target volume, with its mount paths.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryVolume {

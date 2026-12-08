@@ -6236,6 +6236,9 @@ export interface TargetTelemetry {
   volumes: TelemetryVolume[];
 }
 
+/**
+ * Storage capacity and available bytes for one measured target volume, with its mount paths.
+ */
 export interface TelemetryVolume {
   available: number;
   paths: string[];
