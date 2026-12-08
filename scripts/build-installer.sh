@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the Windows installer, dist/windows/HIRD-Setup-<version>.exe, from WSL.
+# Builds the Windows installer, dist/windows/hird-setup.exe, from WSL.
 #
 #   scripts/build-installer.sh              release hird.exe (scripts/build-windows.sh), then setup
 #   scripts/build-installer.sh --no-build   package the dist/windows/hird.exe already built
@@ -60,7 +60,7 @@ fi
   exit 1
 }
 
-setup="$out/HIRD-Setup-$version.exe"
+setup="$out/hird-setup.exe"
 rm -f "$setup"
 "$iscc" /Q \
   "/DAppVersion=$version" \

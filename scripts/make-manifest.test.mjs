@@ -22,7 +22,7 @@ function files() {
   return {
     dir,
     list: [
-      { component: "installer", path: put("HIRD-Setup-0.1.0-build.1005.exe", "setup bytes") },
+      { component: "installer", path: put("hird-setup.exe", "setup bytes") },
       { component: "app", path: put("hird.exe", "hirdexe") },
       { component: "daemon", path: put("hirdd.mjs", "daemon") },
       { component: "daemon-mcp", path: put("hirdd-mcp.mjs", "mcp") },
@@ -43,7 +43,7 @@ test("every artefact is listed with its version, size, hash and URL", () => {
   assert.equal(setup.version, "0.1.0+1005");
   assert.equal(setup.size, "setup bytes".length);
   assert.equal(setup.sha256, createHash("sha256").update("setup bytes").digest("hex"));
-  assert.equal(setup.url, "https://github.com/lelemm/hird/releases/download/v0.1.0/HIRD-Setup-0.1.0-build.1005.exe");
+  assert.equal(setup.url, "https://github.com/lelemm/hird/releases/download/v0.1.0/hird-setup.exe");
 });
 
 test("the format matches the sample the Rust updater is tested against", () => {

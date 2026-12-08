@@ -10,7 +10,7 @@ Get the files from [GitHub Releases](https://github.com/lelemm/hird/releases/lat
 
 ### Windows 10/11 (x64)
 
-Download and run `HIRD-Setup-<version>-build.<id>.exe`. It installs for your user without administrator rights. Open **HIRD** from the Start menu. To add a WSL distro, go to **Settings → Targets → WSL**.
+Download and run [`hird-setup.exe`](https://github.com/lelemm/hird/releases/latest/download/hird-setup.exe). It installs for your user without administrator rights. Open **HIRD** from the Start menu. To add a WSL distro, go to **Settings → Targets → WSL**.
 
 ### Linux desktop (x86_64)
 

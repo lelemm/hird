@@ -4,7 +4,7 @@
 //
 //   node scripts/make-manifest.mjs --version 0.1.0 --build 1005 --tag v0.1.0 \
 //        --repo lelemm/hird --out dist/release/manifest.json \
-//        installer=dist/release/HIRD-Setup-0.1.0-build.1005.exe app=dist/release/hird.exe \
+//        installer=dist/release/hird-setup.exe app=dist/release/hird.exe \
 //        daemon=dist/release/hirdd.mjs daemon-mcp=dist/release/hirdd-mcp.mjs \
 //        android=dist/release/hird-android-0.1.0-build.1005.apk \
 //        hub-linux-x86_64=dist/release/hird-hub-linux-x86_64 \
