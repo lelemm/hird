@@ -359,7 +359,7 @@ pub mod shell {
     pub const PANE_MIN: f32 = 280.0;
     /// While the agents pill floats over the content region, the column's side margin on
     /// both sides (so the column stays centred and the pill never covers it).
-    pub const PILL_GUTTER: f32 = 64.0;
+    pub const PILL_GUTTER: f32 = crate::agents::PILL_WIDTH + 20.0;
 }
 
 /// The footer's Usage and hub button (and the strip's foot): per provider its glyph and one

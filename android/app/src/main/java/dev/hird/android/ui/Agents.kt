@@ -149,8 +149,8 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
                 contentAlignment = Alignment.Center) {
                 Box(Modifier.size(metrics.xxl), contentAlignment = Alignment.Center) {
                     val ring = if (e.unseen) Modifier.border(metrics.hairline, c.unread, CircleShape) else Modifier
-                    Box(Modifier.size(metrics.xl).then(ring), contentAlignment = Alignment.Center) {
-                        DesignIcon("bot", c.muted, size = metrics.actionIcon)
+                    Box(Modifier.size(metrics.xl + metrics.xs).then(ring), contentAlignment = Alignment.Center) {
+                        DesignIcon("bot", c.muted, size = metrics.xl)
                         if (e.needsYou) Box(Modifier.size(metrics.m).background(c.raised, CircleShape), contentAlignment = Alignment.Center) {
                             DesignIcon("needs-you", c.failure, size = metrics.m)
                         }
@@ -164,7 +164,7 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
             if (entries.isNotEmpty()) Box(Modifier.padding(vertical = 4.dp).width(22.dp).height(1.dp).background(c.rule))
             Column(Modifier.fillMaxWidth().heightIn(min = metrics.touch).clickable(onClickLabel = "Open plan v$revision", onClick = onPlan),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                DesignIcon("file", if (plan["unread"].flag()) c.unread else c.muted)
+                DesignIcon("file", if (plan["unread"].flag()) c.unread else c.muted, size = metrics.actionIcon)
                 if (plan["unread"].flag()) T("•", small, c.unread)
                 T("v$revision", small, c.muted)
             }
@@ -203,9 +203,9 @@ private fun PillAgent(e: PillEntry.Agent) {
             val ink = if (ultrafast) c["HirdUltrafast"] else if (fast) c["HirdFast"] else c.text
             RunningSpinner(ink, size = metrics.xxl, fast = fast, ultrafast = ultrafast)
         }
-        if (m.unseen) Box(Modifier.size(metrics.xl + metrics.xs).border(metrics.hair / 2, c.unread, CircleShape))
+        if (m.unseen) Box(Modifier.size(metrics.xxl).border(metrics.hair / 2, c.unread, CircleShape))
         Box(Modifier.alpha(if (m.finished && !m.unseen && status != "failed") 0.45f else 1f)) {
-            r["logo"].text?.let { Logo(it, parseColor(r["logoColor"].text) ?: c.text, size = metrics.actionIcon) }
+            r["logo"].text?.let { Logo(it, parseColor(r["logoColor"].text) ?: c.text, size = metrics.pillHarness) }
                 ?: T(r["provider"].text?.take(1)?.uppercase() ?: "?", small, c.text)
         }
         status?.let {

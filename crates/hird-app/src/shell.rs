@@ -62,7 +62,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
     let chat_dock = (text_region.right() < split.right()).then(|| split.with_min_x(text_region.right()));
     let owns_float = panel.is_some() && chat_dock.is_none() && (!docked || pane);
     let pill_room = split.with_min_y(body_top);
-    compact = owns_float && (compact || one_view_pane || split.width() < hird_core::shell_layout::AGENTS_FLOATING_MIN
+    compact = owns_float && (compact || one_view_pane || hird_core::shell_layout::short_view(full.height()) || split.width() < hird_core::shell_layout::AGENTS_FLOATING_MIN
         || panel.as_ref().is_some_and(|panel| !crate::agents_ui::pill_fits(pill_room, panel, app)));
     let title_limit = full.left() + caption.title_right;
     let compact_rect = compact.then(|| {

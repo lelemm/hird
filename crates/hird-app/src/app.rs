@@ -8987,7 +8987,7 @@ pub(crate) mod tests {
         for _ in 0..4 {
             frame(&mut app, 960.0, vec![]);
         }
-        assert_eq!(app.ui.chat_column.unwrap().width(), 448.0);
+        assert_eq!(app.ui.chat_column.unwrap().width(), hird_core::shell_layout::AGENTS_FLOATING_MIN);
         assert!(!snap().contains_key("agents.compact"));
         assert_eq!(snap()["thread.title"].visual.left(), snap()["thread.subtitle"].visual.left());
         assert_eq!(snap()["thread.title"].visual.left(), snap()["composer"].visual.left());
@@ -9034,7 +9034,7 @@ pub(crate) mod tests {
         assert!(!app.browsers.areas[&thread].fitted_tabs);
         assert_eq!(app.browsers.areas[&thread].ratio, ratio);
         assert_eq!(app.ui.pill_position, 0.73);
-        assert_eq!(app.ui.chat_column.unwrap().width(), 448.0);
+        assert_eq!(app.ui.chat_column.unwrap().width(), hird_core::shell_layout::AGENTS_FLOATING_MIN);
     }
 
     #[test]

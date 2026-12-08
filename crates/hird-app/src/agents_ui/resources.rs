@@ -154,7 +154,7 @@ fn snapshot(app: &HirdApp, target: &TargetRecord, cwd: &str) -> Value {
 
 const FIELDS: [(&str, &str, &str); 3] = [
     ("cpu", "CPU", "C"),
-    ("ram", "RAM", "R"),
+    ("ram", "Memory", "R"),
     ("disk", "Disk", "D"),
 ];
 
@@ -163,13 +163,13 @@ fn systems(view: &Value) -> impl Iterator<Item = &Value> {
 }
 
 pub(super) fn rail_height(view: &Value) -> f32 {
-    SEP_H + systems(view).count() as f32 * 48.0
+    SEP_H + systems(view).count() as f32 * 78.0
 }
 pub(super) fn detail_height(view: &Value) -> f32 {
     if systems(view).all(|s| s["available"] != true) {
         40.0 * systems(view).count() as f32 + 10.0
     } else {
-        188.0
+        208.0
     }
 }
 
@@ -253,7 +253,7 @@ fn description(s: &Value) -> String {
         "CPU pressure"
     };
     format!(
-        "{} · {cpu} {} · RAM {} · Disk {} free",
+        "{} · {cpu} {} · Memory {} · Disk {} free",
         text("name"),
         text("cpu"),
         text("ram"),
@@ -263,7 +263,7 @@ fn description(s: &Value) -> String {
 
 pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
     for s in systems(view) {
-        let (r, resp) = ui.allocate_exact_size(vec2(32.0, 48.0), Sense::hover());
+        let (r, resp) = ui.allocate_exact_size(vec2(52.0, 78.0), Sense::hover());
         ux::glyph(
             ui.painter(),
             pos2(r.center().x, r.top() + 8.0),
@@ -271,13 +271,18 @@ pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
             glyph(s),
             p.text2,
         );
-        for (i, (field, _, letter)) in FIELDS.iter().enumerate() {
-            let y = r.top() + 20.0 + i as f32 * 9.0;
-            ui.painter().text(
-                pos2(r.left(), y),
-                Align2::LEFT_CENTER,
-                letter,
-                theme::ui(8.0),
+        for (i, (field, _, _)) in FIELDS.iter().enumerate() {
+            let y = r.top() + 27.0 + i as f32 * 16.0;
+            let resource_icon = match *field {
+                "cpu" => icon::CPU,
+                "ram" => icon::MEMORY,
+                _ => icon::DISK,
+            };
+            ux::glyph(
+                ui.painter(),
+                pos2(r.left() + 8.0, y),
+                14.0,
+                resource_icon,
                 p.text2,
             );
             mini(
@@ -285,7 +290,7 @@ pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
                 p,
                 s,
                 field,
-                Rect::from_min_size(pos2(r.left() + 8.0, y - 2.0), vec2(24.0, 4.0)),
+                Rect::from_min_size(pos2(r.left() + 24.0, y - 2.0), vec2(28.0, 4.0)),
             );
         }
         resp.on_hover_text(description(s));
@@ -397,6 +402,7 @@ fn system_detail(ui: &mut egui::Ui, p: &Palette, s: &Value) {
         caption(ui, "Telemetry unavailable", p.text2);
         return;
     }
+    ui.add_space(4.0);
     ui.columns(2, |cols| {
         for (col, (field, label)) in cols.iter_mut().zip([
             (
@@ -407,24 +413,26 @@ fn system_detail(ui: &mut egui::Ui, p: &Palette, s: &Value) {
                     "CPU pressure"
                 },
             ),
-            ("ram", "RAM"),
+            ("ram", "Memory"),
         ]) {
-            caption(col, label, p.text2);
-            let color = ink(p, &s[format!("{field}Level")]);
-            col.label(
-                egui::RichText::new(s[field].as_str().unwrap_or("—"))
-                    .font(theme::ui(17.0))
-                    .color(color),
-            );
-            let (r, _) = col.allocate_exact_size(vec2(32.0, 4.0), Sense::hover());
-            mini(col.painter(), p, s, field, r);
-            if field == "ram" {
-                caption(col, s["ramDetail"].as_str().unwrap_or(""), p.text2);
-            }
+            col.vertical_centered(|col| {
+                caption(col, label, p.text2);
+                let color = ink(p, &s[format!("{field}Level")]);
+                col.label(
+                    egui::RichText::new(s[field].as_str().unwrap_or("—"))
+                        .font(theme::ui(17.0))
+                        .color(color),
+                );
+                let (r, _) = col.allocate_exact_size(vec2(32.0, 4.0), Sense::hover());
+                mini(col.painter(), p, s, field, r);
+                if field == "ram" {
+                    caption(col, s["ramDetail"].as_str().unwrap_or(""), p.text2);
+                }
+            });
         }
     });
     if let Some((first, rest)) = s["volumes"].as_array().and_then(|v| v.split_first()) {
-        ui.add_space(3.0);
+        ui.add_space(6.0);
         volume(ui, p, first);
         if !rest.is_empty() {
             let label = format!(
@@ -474,7 +482,7 @@ pub(super) fn detail(ui: &mut egui::Ui, p: &Palette, view: &Value, height: f32) 
         .inner_margin(5)
         .corner_radius(5)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
+            ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
             if systems(view).all(|s| s["available"] != true) && height >= detail_height(view) - 6.0
             {
                 for s in systems(view) {

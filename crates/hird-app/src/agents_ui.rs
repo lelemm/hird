@@ -186,7 +186,7 @@ pub(crate) fn inline_name(
 /// The glyph that heads a relation's cluster in the pill (D118), from the icon table.
 fn relation_glyph(painter: &egui::Painter, c: egui::Pos2, relation: Relation, p: &Palette) {
     let g = relation.glyph();
-    crate::ux::glyph(painter, c, hird_core::design::text::CAPTION.size, g, p.text2);
+    crate::ux::glyph(painter, c, hird_core::design::text::UI.size, g, p.text2);
 }
 
 fn arrow(painter: &egui::Painter, c: egui::Pos2, flow: Flow, p: &Palette) {
@@ -215,7 +215,7 @@ pub(crate) fn pill_fits(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> boo
 /// view less a margin (the list scrolls then).
 fn card_height(groups: &[(&str, Vec<&AgentRow>)], thread: Rect) -> f32 {
     let rows: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
-    (rows as f32 * CARD_ROW + groups.len() as f32 * CARD_HEAD + CARD_CHROME).min((thread.height() - 2.0 * CARD_MARGIN).max(CARD_CHROME + CARD_ROW))
+    ((if rows > 0 { rows.max(3) } else { 0 }) as f32 * CARD_ROW + groups.len() as f32 * CARD_HEAD + CARD_CHROME + rowm::ONE).min((thread.height() - 2.0 * CARD_MARGIN).max(CARD_CHROME + CARD_ROW))
 }
 
 /// The pill and card regions for a panel in a thread view (what the hover rule uses).
@@ -234,8 +234,8 @@ pub(crate) fn regions_for(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> (
 /// The pill's "more" item (D168), in `r`.
 fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
     let center = r.center();
-    if m.unseen > 0 { painter.circle_stroke(center, 12.0, Stroke::new(1.0, p.unseen)); }
-    ux::glyph(painter, center, 19.0, icon::BOT, p.text2);
+    if m.unseen > 0 { painter.circle_stroke(center, 14.0, Stroke::new(1.0, p.unseen)); }
+    ux::glyph(painter, center, 24.0, icon::BOT, p.text2);
     if m.needs_you > 0 {
         painter.circle_filled(center, 6.0, p.raised);
         ux::glyph(painter, center, 11.0, icon::NEEDS_YOU, p.failed);
@@ -313,12 +313,12 @@ fn plan_button(ui: &mut egui::Ui, app: &mut HirdApp, compact: bool) {
     if let Some((key, revision, unread)) = plan_revision(app) {
         let tip = format!("Open plan v{revision}{}", if unread { " · Unread" } else { "" });
         let clicked = if compact {
-            let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(vec2(32.0, 36.0), Sense::click());
             let resp = resp.on_hover_text(&tip);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
             let center = pos2(r.center().x, r.top()+11.0);
-            ux::glyph(ui.painter(), center, 16.0, icon::FILE, if unread {app.p.text} else {app.p.text2});
-            if unread { ui.painter().circle_stroke(center, 11.0, Stroke::new(1.0, app.p.unseen)); }
+            ux::glyph(ui.painter(), center, 20.0, icon::FILE, if unread {app.p.text} else {app.p.text2});
+            if unread { ui.painter().circle_stroke(center, 13.0, Stroke::new(1.0, app.p.unseen)); }
             let g = ui.painter().layout_no_wrap(format!("v{revision}"), theme::ui(10.0), app.p.text2);
             ui.painter().galley(pos2(r.center().x-g.size().x/2.0, r.bottom()-g.size().y), g, app.p.text2);
             resp.clicked()
@@ -845,7 +845,7 @@ pub(crate) fn schedule_activity_ages<'a>(ctx: &egui::Context, app: &HirdApp, row
 }
 
 /// A pill cell: an icon action's square.
-const CELL: f32 = rowm::ICON_HIT;
+const CELL: f32 = 52.0;
 /// The pill's inner padding.
 const PILL_PAD: f32 = (PILL_W - CELL) / 2.0;
 const PILL_W: f32 = hird_core::agents::PILL_WIDTH;
@@ -1382,7 +1382,7 @@ mod tests {
             assert_eq!(ring, unseen, "{name} unseen outline at {hit:?}");
             let running = paint.shapes.iter().any(|shape| match &shape.shape {
                 egui::Shape::Path(path) if path.points.len() > 2 => path.points.iter().all(|point| {
-                    ((point.distance(hit.center()) - 22.0 * 0.62).abs() < 0.1) && shape.clip_rect.contains(*point)
+                    ((point.distance(hit.center()) - hird_core::agents::PILL_ICON * 0.62).abs() < 0.1) && shape.clip_rect.contains(*point)
                 }),
                 _ => false,
             });

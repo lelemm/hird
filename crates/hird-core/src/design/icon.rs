@@ -96,6 +96,9 @@ icons! {
     LINUX = '\u{F17C}', "linux", "font awesome";
     WINDOWS = '\u{F17A}', "windows", "font awesome";
     MACOS = '\u{F179}', "macos", "font awesome";
+    CPU = '\u{F2DB}', "cpu", "font awesome";
+    MEMORY = '\u{EFC5}', "memory", "font awesome";
+    DISK = '\u{F0A0}', "disk", "font awesome";
     BOT = '\u{EC20}', "bot", "codicon";
     BRAIN = '\u{F09D1}', "brain", "material design";
     MIC_OFF = '\u{F131}', "mic-off", "font awesome";

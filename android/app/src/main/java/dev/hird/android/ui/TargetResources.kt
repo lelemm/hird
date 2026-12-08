@@ -84,11 +84,13 @@ internal fun TargetRailMetrics(telemetry: JsonElement, condensed: Boolean) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(m.xs)) {
         for (s in systems) {
             Column(horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.semantics { contentDescription = s["name"].text.orEmpty() }) {
+                modifier = Modifier.semantics { contentDescription = s["name"].text.orEmpty() },
+                verticalArrangement = Arrangement.spacedBy(m.xs)) {
                 DesignIcon(platformIcon(s), c.muted, size = m.icon)
-                for ((field, letter) in fields) Row(verticalAlignment = Alignment.CenterVertically) {
-                    T(letter, LocalType.current.small.copy(fontSize = LocalType.current.small.fontSize * 0.8f, lineHeight = LocalType.current.small.fontSize), c.muted, Modifier.width(m.m))
-                    Meter(s[field + "Percent"].double, c.resourceInk(s[field + "Level"].text), Modifier.width(m.xl))
+                for ((field, _) in fields) Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(m.s), modifier = Modifier.height(m.l)) {
+                    DesignIcon(if (field == "ram") "memory" else field, c.muted, size = m.l)
+                    Meter(s[field + "Percent"].double, c.resourceInk(s[field + "Level"].text), Modifier.width(m.xxl))
                 }
             }
         }
@@ -140,8 +142,8 @@ internal fun TargetResourceFooter(telemetry: JsonElement, modifier: Modifier = M
             return@Column
         }
         Row(Modifier.fillMaxWidth()) {
-            for ((field, label) in listOf("cpu" to if (s["cpuKind"].text == "queueEstimate") "CPU (est.)" else "CPU pressure", "ram" to "RAM")) {
-                Column(Modifier.weight(1f)) {
+            for ((field, label) in listOf("cpu" to if (s["cpuKind"].text == "queueEstimate") "CPU (est.)" else "CPU pressure", "ram" to "Memory")) {
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(m.xs)) {
                     val ink = c.resourceInk(s[field + "Level"].text)
                     T(label, type.small, c.muted)
                     T(s[field].text ?: "—", type.title, ink)

@@ -60,6 +60,7 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
     val xl = dp("space", "xl", 24f)
     val xxl = dp("space", "xxl", 32f)
     val panelInset = dp("space", "panelInset", 16f)
+    val pillHarness = dp("agentsPill", "harness", 26f)
     val shortRailHeight = dp("agentsPill", "shortHeight", 420f)
     val touch = dp("phone", "touch", 48f)
     val oneLine = if (compact) dp("phone", "one", 48f) else dp("row", "one", 32f)
