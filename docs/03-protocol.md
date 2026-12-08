@@ -554,7 +554,7 @@ into these item kinds:
 | `userMessage` | The input parts as sent; `opId`, the operation of the `thread/start` or `turn/start` that sent it (a queued message keeps the one that queued it), so the window can replace its echo of the message in place (D165). |
 | `agentMessage` | Markdown text. |
 | `reasoning` | Reasoning text or summary, when the provider exposes it. |
-| `toolCall` | A tool invocation: `command`, `fileChange`, `mcp`, `webSearch`, `subagent`, or `other`; with title, input, output, and exit status — and, for communication with another agent, an `agentCall` ([10](10-agent-mesh.md#agent-calls-in-the-transcript)), and, when the harness confirmed it loaded a skill's instructions, a `skill` (`{ name }`; the title is then "Skill loaded" or "Read skill instructions" — [04](04-providers.md#skills-are-a-capability)). |
+| `toolCall` | A tool invocation: `command`, `fileChange`, `mcp`, `image` (native image view/generation, even before a result), `webSearch`, `subagent`, or `other`; any kind may carry preview references in `images`; with title, input, output, and exit status — and, for communication with another agent, an `agentCall` ([10](10-agent-mesh.md#agent-calls-in-the-transcript)), and, when the harness confirmed it loaded a skill's instructions, a `skill` (`{ name }`; the title is then "Skill loaded" or "Read skill instructions" — [04](04-providers.md#skills-are-a-capability)). |
 | `plan` | The agent's task list and each step's state. |
 | `request` | Something awaiting the user: an approval or a question. |
 | `notice` | Out-of-band information: errors, context compaction, model rerouting, rate-limit warnings, a turn the harness recorded as stopped (`interrupted`, D167). |

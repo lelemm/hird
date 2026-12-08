@@ -8145,7 +8145,7 @@ export interface ToolImage {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ToolKind = "command" | "fileChange" | "mcp" | "webSearch" | "subagent" | "other";
+export type ToolKind = "command" | "fileChange" | "mcp" | "image" | "webSearch" | "subagent" | "other";
 
 /**
  * One entry of a `readThread` reply.

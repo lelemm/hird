@@ -169,10 +169,10 @@ pub struct ActivityLine {
 }
 
 impl ActivityLine {
-    /// Failed tools, hook problems and unknown items stay outside the activity folds.
-    pub(crate) fn is_visible_problem(&self, item: &Item) -> bool {
+    /// Image tools, failed tools, hook problems and unknown items stay outside activity folds.
+    pub(crate) fn stays_visible(&self, item: &Item) -> bool {
         match &item.body {
-            ItemBody::ToolCall(_) => self.failed,
+            ItemBody::ToolCall(tool) => self.failed || image_tool(tool),
             ItemBody::Notice(notice) => matches!(notice.notice_kind, NoticeKind::Unknown(_))
                 || notice.details.as_ref().and_then(|details| details["hookEvent"].as_str()).is_some(),
             ItemBody::Unknown(_) => true,
@@ -518,10 +518,18 @@ pub fn mesh_line(state: &AppState, map: &AttentionMap, item: &Item) -> Option<Me
     })
 }
 
+/// Native image calls are identified even before their result arrives. Generic tools can
+/// return image previews too, regardless of kind or name.
+fn image_tool(tool: &hird_protocol::ToolCallItem) -> bool {
+    !tool.images.is_empty() || tool.tool == ToolKind::Image
+        // Legacy normalized image calls may be replayed without the new kind.
+        || (tool.tool == ToolKind::Other && matches!(tool.title.as_str(), "View image" | "Generate image"))
+}
+
 /// The files of a file-change item whose output is a diff.
 pub fn file_stats(item: &Item) -> Option<Vec<FileStat>> {
     match &item.body {
-        ItemBody::ToolCall(t) if t.tool == ToolKind::FileChange && item.status != ItemStatus::Failed => crate::diff::stats(&t.output),
+        ItemBody::ToolCall(t) if t.tool == ToolKind::FileChange && !image_tool(t) && item.status != ItemStatus::Failed => crate::diff::stats(&t.output),
         _ => None,
     }
 }
@@ -636,13 +644,13 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
     let flush = |run: &mut Vec<ActivityLine>, out: &mut Vec<Block>| {
         // Splitting a long run must keep its smaller groups folded, too.
         let fold = run.len() > FOLD_AFTER;
-        if !run.iter().any(|line| line.is_visible_problem(&t.items()[line.index])) {
+        if !run.iter().any(|line| line.stays_visible(&t.items()[line.index])) {
             emit_run(std::mem::take(run), out, fold);
             return;
         }
         let mut group = Vec::new();
         for line in std::mem::take(run) {
-            if line.is_visible_problem(&t.items()[line.index]) {
+            if line.stays_visible(&t.items()[line.index]) {
                 emit_run(std::mem::take(&mut group), out, fold);
                 out.push(Block::Run { lines: vec![line] });
             } else {

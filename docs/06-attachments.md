@@ -246,6 +246,8 @@ report dropped files on Wayland.
 
 Click a draft image's thumbnail or name to open HIRD's image viewer in egui or WPF.
 Expanded tool calls show a clickable preview when the harness supplies an image result.
+Native image calls and tool calls with image previews always have their own activity line,
+including when the rest of the run or turn is folded.
 A sent image attachment can also open in the viewer while its bytes remain on the target.
 The viewer opens fitted to the available space. Use the zoom controls or mouse wheel to zoom,
 drag to pan, select **Reset** to restore the fitted view, or use **Close** or Escape to leave.

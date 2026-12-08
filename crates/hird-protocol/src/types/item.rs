@@ -95,6 +95,8 @@ open_enum! {
         FileChange = "fileChange",
         /// An MCP tool.
         Mcp = "mcp",
+        /// A native image view or generation call, including before its preview is available.
+        Image = "image",
         /// A web search.
         WebSearch = "webSearch",
         /// A sub-agent of the harness's own.
