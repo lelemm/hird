@@ -41,6 +41,18 @@ export function mountPaths(text: string): Map<string, string[]> {
   return mounts;
 }
 
+/** CIM also lists hidden system volumes by GUID. Only expose usable DOS paths. */
+export function windowsVolumes(value: unknown): TargetTelemetry["volumes"] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(volume => {
+    if (!volume || typeof volume.Name !== "string" || !/^[a-z]:\\/i.test(volume.Name)) return [];
+    const total = Number(volume.Capacity);
+    const available = Number(volume.FreeSpace);
+    if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(available) || available < 0) return [];
+    return [{ paths: [volume.Name], total, available }];
+  });
+}
+
 async function collect(): Promise<TargetTelemetry> {
   const sampledAt = Date.now();
   const platform = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos"
@@ -81,10 +93,7 @@ async function collect(): Promise<TargetTelemetry> {
         result.cpuKind = "queueEstimate";
         result.cpuPressure = Math.min(100, 100 * data.queue / availableParallelism());
       }
-      for (const volume of data.volumes ?? []) {
-        if (typeof volume.Name === "string" && Number(volume.Capacity) > 0)
-          result.volumes.push({ paths: [volume.Name], total: Number(volume.Capacity), available: Number(volume.FreeSpace) });
-      }
+      result.volumes = windowsVolumes(data.volumes);
     } catch { /* leave unsupported metrics absent */ }
   }
   return result;
