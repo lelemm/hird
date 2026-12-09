@@ -55,7 +55,7 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * An external dialog (docs/16-external-dialogs.md), built at runtime from the integrator's layout
- * tree in the frame (`dialog.layout`), as WPF's `DialogLayoutView` builds it. [values] holds what
+ * tree in the frame (`dialog.layout`). [values] holds what
  * the user entered, by input id, in memory only; [onPress] gets a button's id — the caller sends
  * it with the values, and the controller validates and answers once. Unknown node types draw a
  * muted line, never a crash.

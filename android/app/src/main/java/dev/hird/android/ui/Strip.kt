@@ -59,6 +59,11 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
     val type = LocalType.current
     val startup = StartupFrame.from(shell)
     var card by remember(startup) { mutableStateOf<JsonObject?>(null) }
+    var newSheet by remember(startup) { mutableStateOf(false) }
+    if (newSheet) ActionSheet("New", ActionItem.list(sidebar["newMenu"]), { newSheet = false }) { a ->
+        if (a.id == "new.thread") send("sidebar.new", null)
+        else send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>()))
+    }
     Column(Modifier.width(64.dp).fillMaxHeight().background(c.panel).statusBarsPadding().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         val needs = (shell["needs"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
         if (needs > 0) Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable { send("shell.needs", null) }.padding(6.dp)) { T("!$needs", type.ui, c.failure, weight = FontWeight.Bold) }
@@ -66,7 +71,10 @@ fun StripScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?)
         // The selected hub's mark when there are several (P404).
         if (dev.hird.android.core.HirdRuntime.running.size > 1) Box(Modifier.padding(bottom = 4.dp)) { HubBadge() }
         IconButton(YIcon.Search, "Open thread list", size = LocalMetrics.current.actionIcon, onClick = openList)
-        IconButton(YIcon.Plus, "New", enabled = !startup.readOnly) { send("sidebar.new", null) }
+        // The same New menu as the list's (P607).
+        IconButton(YIcon.Plus, "New", enabled = !startup.readOnly) {
+            if (ActionItem.list(sidebar["newMenu"]).isEmpty()) send("sidebar.new", null) else newSheet = true
+        }
         Row {
             Box(Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = shell["canBack"].flag()) { send("shell.back", null) }.alpha(if (shell["canBack"].flag()) 1f else 0.35f), contentAlignment = Alignment.Center) { Icon(YIcon.Back, c.text, size = 16.dp) }
             Box(Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = shell["canForward"].flag()) { send("shell.forward", null) }.alpha(if (shell["canForward"].flag()) 1f else 0.35f), contentAlignment = Alignment.Center) { Icon(YIcon.Back, c.text, size = 16.dp, modifier = Modifier.rotate(180f)) }

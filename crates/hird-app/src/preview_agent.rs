@@ -122,8 +122,7 @@ impl Agent {
     /// Build without the browser host: no window here can serve the call, so the hub offers
     /// it to another window (or answers `no_window`) — unless the embedder has its own host
     /// (Android, P380), which carries the calls out.
-    #[cfg(not(feature = "preview"))]
-    pub(crate) fn step(
+    pub(crate) fn step_view(
         &mut self,
         client: &mut Client,
         browsers: &mut crate::preview_controller::Browsers,
@@ -157,7 +156,7 @@ mod engine {
         BrowserNetworkEntry, BrowserScreenshot, BrowserSnapshot, BrowserTabs, Empty,
     };
 
-    /// The renderer's engine handles. The egui renderer and the WPF surfaces both hold the
+    /// The renderer's engine handles. The desktop renderer holds the
     /// started tabs; the controller holds only their state.
     pub(crate) trait Driver {
         /// The started engine tab, if this renderer holds it.
@@ -1355,6 +1354,7 @@ mod tests {
                 file_view: false, file_bytes: false,
                 terminal: false,
                 budget_time_limit: false,
+                worktrees: false,
                 terminal_unavailable_reason: None,
             });
             let mut browsers = Browsers::default();

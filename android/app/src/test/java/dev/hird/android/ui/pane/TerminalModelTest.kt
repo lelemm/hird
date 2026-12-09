@@ -53,7 +53,7 @@ class TerminalModelTest {
     }
 
     @Test
-    fun searchStatusMatchesWpf() {
+    fun searchStatusSummarizesVisibleMatches() {
         assertEquals("", TerminalWire.searchStatus(null, false, 0))
         assertEquals("No results", TerminalWire.searchStatus("foo", false, 0))
         assertEquals("3 here", TerminalWire.searchStatus("foo", true, 3))
@@ -93,7 +93,7 @@ class TerminalModelTest {
     @Test
     fun boundCommandsMarkedWorksInTheTerminalRunTheRestReachTheShell() {
         assertEquals(KeyRoute.Command("commander"), TermKeys.route(TermKeys.A + 10, 'k', false, false, true, false, false, bindings))
-        // Shift falls back to the binding without Shift, as WPF does.
+        // Shift falls back to the binding without Shift.
         assertEquals(KeyRoute.Command("commander"), TermKeys.route(TermKeys.A + 10, 'k', true, false, true, false, false, bindings))
         // Ctrl+N is bound but not in the terminal: the shell gets ^N.
         assertEquals(KeyRoute.Key("n", 4), TermKeys.route(TermKeys.A + 13, 'n', false, false, true, false, false, bindings))

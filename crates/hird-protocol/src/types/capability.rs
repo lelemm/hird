@@ -68,6 +68,8 @@ open_enum! {
         /// The hub and daemon can review and reserve a verified thread family together.
         MessageSource = "messageSource",
         ProjectChangeFolder = "projectChangeFolder",
+        /// As a daemon feature: `hirdd` implements `worktree/list` and `worktree/create` (P609).
+        Worktrees = "worktrees",
         ThreadWake = "threadWake",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.

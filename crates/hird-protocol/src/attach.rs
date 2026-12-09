@@ -865,6 +865,10 @@ pub struct DaemonSummary {
     /// `setTimeLimit`, P352).
     #[serde(default)]
     pub budget_time_limit: bool,
+    /// The daemon lists and creates a project's worktrees (`worktree/list`,
+    /// `worktree/create`, P609).
+    #[serde(default)]
+    pub worktrees: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,

@@ -224,6 +224,10 @@ import type {
   VoiceStopParams,
   VoiceTranscriptParams,
   WorkflowStopParams,
+  WorktreeCreateParams,
+  WorktreeCreateResult,
+  WorktreeListParams,
+  WorktreeListResult,
 } from "./types.js";
 
 /** The protocol version this build speaks natively. Only the dialect module may read it. */
@@ -373,6 +377,8 @@ export const METHODS = {
   PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
   PROJECT_DELETE: "project/delete",
+  WORKTREE_LIST: "worktree/list",
+  WORKTREE_CREATE: "worktree/create",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
   MESH_RECEIPT: "mesh/receipt",
@@ -719,6 +725,10 @@ export interface RequestMap {
   "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
+  /** The checkouts of a project's repository on the target. */
+  "worktree/list": { params: WorktreeListParams; result: WorktreeListResult };
+  /** Add a linked worktree of a project's repository under `.wt/`. */
+  "worktree/create": { params: WorktreeCreateParams; result: WorktreeCreateResult };
   /** Target → hub: carry a message to another target; answered once durably queued. */
   "mesh/relay": { params: MeshRelayParams; result: MeshReceiptResult };
   /** Hub → target: put a message into a recipient's mailbox; answered once on disk. */
@@ -950,6 +960,8 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "worktree/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "worktree/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/receipt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

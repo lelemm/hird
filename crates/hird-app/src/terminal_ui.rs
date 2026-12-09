@@ -1046,7 +1046,10 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
         let popup = ux_side::popup(egui::Popup::context_menu(&resp));
         if let Some(context_pick) = ux_side::placed(popup, ux_side::menu_anchor(&ctx, resp.rect))
             .show_surface("terminal", |ui| {
-                let actions = pane_view::terminal_menu(s.frame.selection.is_some(), !s.live());
+                let mut actions = pane_view::terminal_menu(s.frame.selection.is_some(), !s.live());
+                if s.key.thread.as_str().is_empty() {
+                    actions.retain(|a| *a != MenuPick::AddToComposer);
+                }
                 let mut entries: Vec<_> = actions.iter().map(|action| {
                     let (id, label, shortcut) = action.menu();
                     ux_side::Entry::Item(ux_side::MenuRow {
@@ -1165,7 +1168,13 @@ fn menu_action(app: &mut HirdApp, ctx: &egui::Context, session: u64, pick: MenuP
 
 /// Put an excerpt at the composer's caret (as File tabs do).
 fn add_to_composer(ctx: &egui::Context, app: &mut HirdApp, key: &ThreadKey, ex: hird_code::Excerpt) {
-    let draft = hird_core::attachments::DraftRef::Thread(key.clone());
+    let draft = if let Some(id) = hird_core::commands::terminal_draft_id(key) {
+        hird_core::attachments::DraftRef::New(id)
+    } else if hird_core::commands::standalone_terminal(key) {
+        return;
+    } else {
+        hird_core::attachments::DraftRef::Thread(key.clone())
+    };
     let edit = crate::composer::composer_id(&draft);
     let mut cursor = egui::TextEdit::load_state(ctx, edit).unwrap_or_default();
     let at = cursor
@@ -1173,7 +1182,17 @@ fn add_to_composer(ctx: &egui::Context, app: &mut HirdApp, key: &ThreadKey, ex: 
         .char_range()
         .map(|r| usize::from(r.primary.index))
         .unwrap_or_else(|| app.client.draft(&draft).map_or(0, |d| d.text.chars().count()));
-    if crate::file_pane::insert_excerpt(&mut app.client, key, at, ex.label, ex.text) {
+    let inserted = match draft {
+        hird_core::attachments::DraftRef::New(id) => {
+            if let Some(d) = app.client.state.new_threads.iter_mut().find(|d| d.id == id) {
+                d.draft.insert_excerpt(at, ex.label, ex.text);
+                app.client.draft_changed(&draft);
+                true
+            } else { false }
+        }
+        _ => crate::file_pane::insert_excerpt(&mut app.client, key, at, ex.label, ex.text),
+    };
+    if inserted {
         let len = app.client.draft(&draft).and_then(|d| d.excerpts.last()).map_or(0, |e| e.token.chars().count());
         cursor.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + len))));
         cursor.store(ctx, edit);

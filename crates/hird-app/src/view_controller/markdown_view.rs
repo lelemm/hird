@@ -59,7 +59,7 @@ fn spans(spans: &[Span]) -> Vec<Value> {
     })).collect()
 }
 
-fn block(block: &Block) -> Value {
+pub(super) fn block(block: &Block) -> Value {
     match block {
         Block::Para(s) => json!({ "kind": "paragraph", "spans": spans(s) }),
         Block::Heading(level, s) => json!({ "kind": "heading", "level": level, "spans": spans(s) }),

@@ -39,6 +39,7 @@ pub mod dialogs;
 pub mod diff;
 pub mod display;
 pub mod first_run;
+pub mod folder_picker;
 pub mod fork;
 pub mod header;
 pub mod wake;
@@ -93,5 +94,6 @@ pub mod window_geometry;
 pub mod worker_family;
 pub mod family_archive;
 pub mod workflow;
+pub mod worktrees;
 
 pub use key::ThreadKey;

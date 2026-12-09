@@ -55,6 +55,33 @@ fn badges_open_draft_more_merged_create_disabled_and_absent() {
 }
 
 #[test]
+fn badges_ignore_default_branch_unrelated_heads_and_stale_checkout_answers() {
+    let (mut c, hub) = boot();
+    all_visible(&mut c, &hub);
+    let k = threads::users();
+    let mut r = c.state.prs.of(&k).unwrap().clone();
+    let original = r.clone();
+    r.prs[0].head = "other-branch".into();
+    c.state.prs.apply_changed(&k.target, r);
+    assert!(badge_of(&c.state, &k).is_none());
+    c.state.prs.apply_changed(&k.target, original.clone());
+    assert!(badge_of(&c.state, &k).is_some());
+
+    let main = threads::orchestrator();
+    let mut r = c.state.prs.of(&main).unwrap().clone();
+    let mut historical = original.prs[0].clone();
+    historical.head = "main".into();
+    historical.state = PrState::Merged;
+    r.prs.push(historical);
+    c.state.prs.apply_changed(&main.target, r);
+    assert!(badge_of(&c.state, &main).is_none());
+
+    c.state.threads.get_mut(&k).unwrap().summary.git.as_mut().unwrap().branch = Some("main".into());
+    assert!(badge_of(&c.state, &k).is_none());
+    assert!(pr::create_entry(&c.state, &k).is_none());
+}
+
+#[test]
 fn badge_menu_create_and_copy_link() {
     let (mut c, hub) = boot();
     all_visible(&mut c, &hub);

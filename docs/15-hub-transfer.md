@@ -8,7 +8,7 @@ remains **Proposed**. P416 supersedes P414.
 
 ## What the user sees
 
-- **Settings → Advanced → Hub → Transfer hub to…** (desktop egui, WPF, Android). A drop-down lists every
+- **Settings → Advanced → Hub → Transfer hub to…** (desktop egui, Android). A drop-down lists every
   target with whether it can take the hub and why not (`hub/transfer/candidates`). Choosing one asks
   for a confirmation, then shows progress (`hub/transfer/progress`): checking, installing,
   copying (bytes), handing over, done / failed.
@@ -17,7 +17,7 @@ remains **Proposed**. P416 supersedes P414.
   attaches there. Nothing is lost: turns keep running in `hirdd` and are replayed (invariant 8).
   The phone keeps the entry's key, slot, label and data directory (device drafts, left-off marks,
   notification routing) and only changes its address ([14](14-android.md#several-hubs-p405)).
-- **Several hubs on desktop (P412).** The Android model (P405/P406) comes to egui and WPF: a list
+- **Several hubs on desktop (P412).** The Android model (P405/P406) comes to egui: a list
   of saved hubs — "This PC" (the local hub, local socket) plus any number of remote hubs over
   Tailscale (`AttachConfig::remote`) — a badge with the selected hub's initial left of the HIRD
   mark only when more than one is saved, a drop-down to switch, and **Settings → Hubs…** to add,
@@ -29,7 +29,7 @@ remains **Proposed**. P416 supersedes P414.
 
 ### In the desktop window
 
-The window controller (`crates/hird-app`, shared by egui and the WPF view frames) does all of it;
+The window controller (`crates/hird-app`, shared by egui and Android) does all of it;
 the renderers only draw ([07](07-ui.md#several-hubs-on-desktop)):
 - **Transfer hub to…** asks `hub/transfer/candidates` each time Settings → Advanced is shown
   (and on **Refresh**). Ineligible targets are greyed with their reason. **Transfer hub…** is
@@ -61,7 +61,7 @@ the renderers only draw ([07](07-ui.md#several-hubs-on-desktop)):
 
 ## Following the hub after a move (P452)
 
-`--hub <host[:port]>` chooses the address for one window launch, in egui and WPF. A new
+`--hub <host[:port]>` chooses the address for one window launch, in egui. A new
 command-line address is temporary. The flag leaves the saved list and its selection in
 `hubs.json` intact.
 

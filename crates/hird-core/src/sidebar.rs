@@ -83,11 +83,16 @@ pub struct Ordering {
     /// List only running threads (D129) — and, when the two choices above are on, the
     /// threads they float. The open thread always stays listed.
     pub running_only: bool,
+    /// Pinned always visible (P610): the Pinned section stays at the top of the list while the
+    /// rest scrolls, and a pinned thread is listed whatever the view filters (Show only
+    /// running) would hide. A search still filters it; muted, dismissed, settled and archived
+    /// threads keep their places.
+    pub pinned_visible: bool,
 }
 
 impl Default for Ordering {
     fn default() -> Self {
-        Self { order: Order::LastMessage, unseen_first: true, needs_first: true, running_only: false }
+        Self { order: Order::LastMessage, unseen_first: true, needs_first: true, running_only: false, pinned_visible: false }
     }
 }
 
@@ -207,8 +212,12 @@ pub struct ThreadRow {
 /// What a section is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SectionKind {
-    /// "Pinned · N", second.
+    /// Special hardware resource coordinators, above Pinned.
+    ResourceCoordinators,
+    /// "Pinned · N".
     Pinned,
+    /// A desktop heading for the project/worktree sections of a target.
+    Machine(TargetId),
     /// A group of the chosen grouping.
     Group,
     /// Workers whose parent is unavailable in the current index.
@@ -221,6 +230,8 @@ pub enum SectionKind {
     DiscoveredSessions,
     /// "Muted · N", collapsed unless opened.
     Muted,
+    /// One global settled disclosure.
+    Settled,
     /// "Archived · N", the last, collapsed unless opened.
     Archived,
 }
@@ -261,7 +272,7 @@ pub struct Section {
     pub collapsed: bool,
     /// Rows in display order. Discovery may hold some of the eligible keys separately.
     pub rows: Vec<ThreadRow>,
-    /// Settled rows, a separately collapsible subgroup within this section.
+    /// Rows in the global Settled disclosure, retained even when folded.
     pub settled_rows: Vec<ThreadRow>,
     /// Rows it holds, collapsed or not.
     pub count: usize,
@@ -370,6 +381,122 @@ fn connection(state: &AppState, target: &TargetId) -> (Option<(Mark, String)>, b
     (Some((target_mark(state, target), word)), older, retry)
 }
 
+fn simple_header(left: String) -> Header {
+    Header {
+        left,
+        machine: None,
+        connection: None,
+        older_daemon: false,
+        retry: false,
+        temporary: false,
+        folder: None,
+        project: None,
+    }
+}
+
+pub fn machine_fold_key(target: &TargetId) -> String {
+    format!("machine:{target}")
+}
+
+/// Arrange the desktop list, preserving visible groups' IDs and action scopes.
+/// Search passes no machine folds so matching rows remain visible.
+pub fn desktop_sections(
+    state: &AppState,
+    grouping: Grouping,
+    mut sections: Vec<Section>,
+    folded: Option<&std::collections::BTreeSet<String>>,
+) -> Vec<Section> {
+    let target_of = |s: &Section| {
+        let h = s.header.as_ref()?;
+        h.folder.as_ref().map(|(target, _)| target)
+            .or_else(|| h.project.as_deref().and_then(|id| state.project(id)).map(|p| &p.target))
+            .or_else(|| s.rows.first().or_else(|| s.settled_rows.first()).map(|r| &r.key.target))
+            .or_else(|| s.discovery.as_ref()?.action_keys.first().map(|k| &k.target))
+            .cloned()
+    };
+    if !grouping.machine {
+        if grouping.project {
+            for s in &mut sections {
+                if s.kind != SectionKind::Group { continue; }
+                if let Some(target) = target_of(s) && let Some(h) = &mut s.header {
+                    let name = state.target_name(&target);
+                    let count = format!(" · {}", s.count);
+                    if s.collapsed && let Some(title) = h.left.strip_suffix(&count) {
+                        h.left = format!("{title} · {name}{count}");
+                    } else {
+                        h.left.push_str(&format!(" · {name}"));
+                    }
+                }
+            }
+        }
+        return sections;
+    }
+    if !(grouping.project || grouping.worktree) {
+        return sections;
+    }
+
+    // Keep special sections (including the discovered-projects disclosure) in place.
+    // Within each run of groups, machines and their children follow first appearance.
+    let mut out = Vec::new();
+    let mut pending = Vec::<(TargetId, Vec<Section>)>::new();
+    let mut indices = BTreeMap::new();
+    let mut scope = "";
+    let flush = |pending: &mut Vec<(TargetId, Vec<Section>)>, out: &mut Vec<Section>, scope: &str| {
+        for (target, children) in pending.drain(..) {
+            let (connection, older_daemon, retry) = connection(state, &target);
+            let mut header = simple_header(state.target_name(&target));
+            header.connection = connection;
+            header.older_daemon = older_daemon;
+            header.retry = retry;
+            let key = machine_fold_key(&target);
+            let collapsed = folded.is_some_and(|folded| folded.contains(&key));
+            out.push(Section {
+                id: format!("{scope}{key}"),
+                kind: SectionKind::Machine(target),
+                header: Some(header),
+                collapsed,
+                count: children.len(),
+                rows: Vec::new(),
+                settled_rows: Vec::new(),
+                discovery: None,
+            });
+            if !collapsed { out.extend(children); }
+        }
+    };
+    for mut s in sections {
+        if s.kind == SectionKind::Group && let Some(target) = target_of(&s) {
+            if let Some(h) = &mut s.header {
+                if h.machine.take().is_none() {
+                    // With only the worktree level enabled a branchless group was named
+                    // after its machine. It now sits under that machine's own heading.
+                    h.left = if s.collapsed && s.count > 0 {
+                        format!("No worktree · {}", s.count)
+                    } else {
+                        "No worktree".into()
+                    };
+                }
+                h.connection = None;
+                h.older_daemon = false;
+                h.retry = false;
+            }
+            let index = *indices.entry(target.clone()).or_insert_with(|| {
+                pending.push((target, Vec::new()));
+                pending.len() - 1
+            });
+            pending[index].1.push(s);
+        } else {
+            flush(&mut pending, &mut out, scope);
+            indices.clear();
+            if s.kind == SectionKind::DiscoveredProjects {
+                scope = "discovered:";
+            }
+            out.push(s);
+        }
+    }
+    flush(&mut pending, &mut out, scope);
+    out
+}
+
 fn branch_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary) -> Option<String> {
     let _ = (state, key);
     // Where the user moved it (D144): the checkout it was placed in.
@@ -385,6 +512,19 @@ fn branch_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary) -> Option<Str
         .or_else(|| s.git.as_ref().and_then(|g| g.branch.clone()))
         .or_else(|| s.worktree.as_ref().and_then(|w| w.branch.clone()))
         .or_else(|| s.branch.clone())
+}
+
+/// Full location for rows outside their project/worktree grouping.
+pub fn history_location(state: &AppState, key: &ThreadKey, section: &Section) -> Option<String> {
+    if !matches!(section.kind, SectionKind::Settled | SectionKind::Archived) { return None; }
+    let s = state.summary(key)?;
+    let project = state.project_of(key).map(|p| p.name.clone())
+        .or_else(|| s.project.as_ref().map(|p| p.display_name.clone()))
+        .unwrap_or_else(|| s.cwd.to_string());
+    let mut parts = vec![project];
+    if let Some(worktree) = branch_of(state, key, s).or_else(|| s.worktree.as_ref().and_then(|w| w.path.as_str().trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().map(str::to_owned))) { parts.push(worktree); }
+    if let Some(branch) = line2_of(state, key).map(|l| l.branch).filter(|b| !b.is_empty() && !parts.contains(b)) { parts.push(branch); }
+    Some(parts.join(" · "))
 }
 
 /// A row's second line: the harness logo, then (in git) the branch and the counts.
@@ -457,9 +597,13 @@ fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
     (id, Some(header))
 }
 
+const RESOURCE_COORDINATORS_ID: &str = "resource-coordinators";
+
 /// The section id that holds a thread, for scrolling to it.
 pub fn section_of(state: &AppState, grouping: Grouping, key: &ThreadKey) -> Option<String> {
     let s = state.summary(key)?;
+    if state.is_settled(key) && !state.is_unseen(key) && !s.archived { return Some("settled".into()); }
+    if s.resource_incident.is_some() && !s.archived { return Some(RESOURCE_COORDINATORS_ID.into()); }
     Some(group_of(state, key, s, grouping).0)
 }
 
@@ -526,7 +670,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     };
     let row = |key: &ThreadKey, right: RowRight, two_lines: bool| -> ThreadRow {
         let s = state.summary(key);
-        // Every row outside Muted and Archived has a second line: the harness logo, then (in
+        // Every row outside Muted has a second line: the harness logo, then (in
         // git) the branch and the counts.
         let line2 = if two_lines { line2_of(state, key) } else { None };
         ThreadRow {
@@ -541,31 +685,35 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             dismissed: state.is_dismissed(key),
         }
     };
-    let simple_header = |left: String| Header {
-        left,
-        machine: None,
-        connection: None,
-        older_daemon: false,
-        retry: false,
-        temporary: false,
-        folder: None,
-        project: None,
-    };
 
     let mut out = Vec::new();
 
-    // Pinned, then groups, then muted. There is no Needs-you section (D116): a thread that
+    // Resource coordinators, then Pinned, groups, and muted. There is no Needs-you section (D116): a thread that
     // needs the user floats to the top of its own group, and the title row's button (D117)
     // goes to it.
+    let mut coordinators: Vec<ThreadKey> = Vec::new();
     let mut pinned: Vec<ThreadKey> = Vec::new();
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut muted: Vec<ThreadKey> = Vec::new();
     let mut archived: Vec<ThreadKey> = Vec::new();
+    let mut settled: Vec<ThreadKey> = Vec::new();
     let mut unplaced_workers: BTreeMap<Option<TargetId>, Vec<ThreadKey>> = BTreeMap::new();
     let mut protected_workers = Vec::new();
     let mut ancestors = Ancestors::default();
     for (key, rec) in &state.threads {
         let s = &rec.summary;
+        if s.resource_incident.is_some() && !s.archived {
+            if text_matches(s) {
+                if state.is_settled(key) && map.of(key).is_none() {
+                    if !ordering.running_only || selected == Some(key) || shown_when_running_only(state, map, key, ordering) {
+                        settled.push(key.clone());
+                    }
+                } else {
+                    coordinators.push(key.clone());
+                }
+            }
+            continue;
+        }
         if worker_family::is_worker(s) {
             let kept = worker_family::kept(state, key);
             let (parent, ancestry) = ancestors.of(state, s);
@@ -597,21 +745,31 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         if !(matches(key, s) || (retain || map.of(key).is_some()) && text_matches(s)) {
             continue;
         }
+        // Where it would be listed: muted wins over pinned (a muted pinned thread stays in
+        // Muted), and a settled thread stays in the ordinary group until read.
+        let to_muted = !state.is_settled(key) && state.is_muted(key, now) && !retain && map.of(key).is_none();
+        let to_pinned = !to_muted && !state.is_settled(key) && state.is_pinned(key);
         if ordering.running_only
             && !retain
+            && !(ordering.pinned_visible && to_pinned)
             && selected != Some(key)
             && !shown_when_running_only(state, map, key, ordering)
             && !(s.origin_kind != hird_protocol::OriginKind::Hird && map.of(key).is_some())
         {
             continue;
         }
+        // Keep completed, unread work visible until the user reads it.
+        if state.is_settled(key) && !state.is_unseen(key) && !s.archived {
+            settled.push(key.clone());
+            continue;
+        }
         // A blocked thread is never hidden: a muted (or dismissed) one that needs the user is
         // listed in its group until answered.
-        if !state.is_settled(key) && state.is_muted(key, now) && !retain && map.of(key).is_none() {
+        if to_muted {
             muted.push(key.clone());
             continue;
         }
-        if !state.is_settled(key) && state.is_pinned(key) {
+        if to_pinned {
             pinned.push(key.clone());
             continue;
         }
@@ -619,6 +777,20 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         groups.entry(id).or_insert_with(|| (header, Vec::new())).1.push(key.clone());
     }
     let newest_first = |v: &mut Vec<ThreadKey>| v.sort_by(|a, b| updated(state, b).cmp(&updated(state, a)).then_with(|| a.cmp(b)));
+    if !coordinators.is_empty() {
+        coordinators.sort_by(|a, b| row_order(state, map, ordering, a, b));
+        let rows: Vec<ThreadRow> = coordinators.iter().map(|k| row(k, age(k), true)).collect();
+        out.push(Section {
+            id: RESOURCE_COORDINATORS_ID.into(),
+            kind: SectionKind::ResourceCoordinators,
+            header: Some(simple_header(format!("Resource coordination · {}", rows.len()))),
+            collapsed: false,
+            count: rows.len(),
+            discovery: None,
+            settled_rows: Vec::new(),
+            rows,
+        });
+    }
     if !pinned.is_empty() {
         pinned.sort_by(|a, b| row_order(state, map, ordering, a, b));
         let rows: Vec<ThreadRow> = pinned.iter().map(|k| row(k, age(k), true)).collect();
@@ -664,12 +836,8 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     groups.sort_by(|a, b| latest(&b.1.1).cmp(&latest(&a.1.1)).then_with(|| a.0.cmp(&b.0)));
     for (id, (header, mut keys)) in groups {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
-        // Completion remains in the ordinary list until the user has seen it. The
-        // durable settlement flag itself is unchanged by marking the thread read.
-        let (settled_rows, rows): (Vec<_>, Vec<_>) = keys.iter().map(|k| row(k, age(k), true))
-            .partition(|r| state.is_settled(&r.key) && !state.is_unseen(&r.key)
-                && !state.summary(&r.key).is_some_and(|s| s.archived));
-        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len() + settled_rows.len(), discovery: None, rows, settled_rows });
+        let rows: Vec<_> = keys.iter().map(|k| row(k, age(k), true)).collect();
+        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), discovery: None, rows, settled_rows: Vec::new() });
     }
     let worker_section = |kind, id, name: String, mut keys: Vec<ThreadKey>| {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
@@ -738,6 +906,11 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             settled_rows: Vec::new(),
         });
     }
+    if !settled.is_empty() {
+        newest_first(&mut settled);
+        let count = settled.len();
+        out.push(Section { id: "settled".into(), kind: SectionKind::Settled, header: None, collapsed: false, count, rows: Vec::new(), settled_rows: settled.iter().map(|k| row(k, age(k), true)).collect(), discovery: None });
+    }
     if !archived.is_empty() {
         newest_first(&mut archived);
         let count = archived.len();
@@ -746,7 +919,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             kind: SectionKind::Archived,
             header: Some(simple_header(format!("Archived · {count}"))),
             collapsed: !open.archived,
-            rows: if open.archived { archived.iter().map(|k| row(k, age(k), false)).collect() } else { Vec::new() },
+            rows: if open.archived { archived.iter().map(|k| row(k, age(k), true)).collect() } else { Vec::new() },
             count,
             discovery: None,
             settled_rows: Vec::new(),
@@ -921,6 +1094,92 @@ pub fn navigation_entries(back: bool, forward: bool, needs: usize) -> [Navigatio
     ]
 }
 
+/// The New button's menu (P607): **Thread**, then **Project** with one entry per target.
+/// Choosing a target opens Create project on it.
+pub const NEW_THREAD_ID: &str = "new.thread";
+pub const NEW_THREAD_LABEL: &str = "Thread";
+pub const NEW_PROJECT_ID: &str = "new.project";
+pub const NEW_PROJECT_LABEL: &str = "Project";
+/// The New button's tooltip and accessible description.
+pub const NEW_TIP: &str = "New thread or project";
+/// Why **Project** has no targets to offer.
+pub const NO_TARGETS: &str = "Add a machine in Settings first";
+
+/// One target under **Project** in the New menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewProjectTarget {
+    pub target: TargetId,
+    /// The target's display name.
+    pub label: String,
+    /// Why it cannot be chosen now: its off detail, or "Offline". `None` when connected.
+    pub reason: Option<String>,
+}
+
+impl NewProjectTarget {
+    /// The menu action id: `new.project:<target>`.
+    pub fn id(&self) -> String {
+        format!("{NEW_PROJECT_ID}:{}", self.target)
+    }
+}
+
+/// The targets offered under **Project**, in the hub's order. A target must be connected: the
+/// dialog browses its folders.
+pub fn new_project_targets(state: &AppState) -> Vec<NewProjectTarget> {
+    state
+        .targets
+        .iter()
+        .map(|t| NewProjectTarget {
+            target: t.entry.id.clone(),
+            label: t.entry.name.to_string(),
+            reason: (!t.connected()).then(|| t.off_detail().map_or_else(|| "Offline".to_owned(), str::to_owned)),
+        })
+        .collect()
+}
+
+/// The target a `new.project:<target>` action names, when it is still offered and connected.
+pub fn new_project_choice(state: &AppState, id: &str) -> Option<TargetId> {
+    let target = id.strip_prefix(NEW_PROJECT_ID)?.strip_prefix(':')?;
+    new_project_targets(state).into_iter().find(|t| t.target.as_str() == target && t.reason.is_none()).map(|t| t.target)
+}
+
+#[cfg(test)]
+mod new_menu_tests {
+    use hird_protocol::TargetId;
+    use hird_protocol::attach::TargetEntry;
+    use serde_json::json;
+
+    use crate::state::AppState;
+
+    fn entry(id: &str, name: &str, enabled: bool, status: &str, detail: Option<&str>) -> TargetEntry {
+        let state = json!({ "status": status, "detail": detail });
+        serde_json::from_value(json!({ "id": id, "name": name, "transport": { "kind": "local" }, "enabled": enabled, "state": state })).unwrap()
+    }
+
+    /// P607: Project lists every target by name; an offline or turned-off one is shown,
+    /// disabled, with why, and cannot be chosen.
+    #[test]
+    fn new_menu_offers_project_on_each_target() {
+        let mut s = AppState::new();
+        assert!(super::new_project_targets(&s).is_empty());
+        s.set_targets(vec![
+            entry("a", "arch", true, "connected", None),
+            entry("b", "devbox", true, "offline", None),
+            entry("c", "laptop", false, "disabled", Some("Turned off when the hub moved")),
+        ]);
+        let targets = super::new_project_targets(&s);
+        let rows: Vec<_> = targets.iter().map(|t| (t.id(), t.label.as_str(), t.reason.as_deref())).collect();
+        assert_eq!(rows, [
+            ("new.project:a".to_owned(), "arch", None),
+            ("new.project:b".to_owned(), "devbox", Some("Offline")),
+            ("new.project:c".to_owned(), "laptop", Some("Turned off when the hub moved")),
+        ]);
+        assert_eq!(super::new_project_choice(&s, "new.project:a"), Some(TargetId::new("a")));
+        assert_eq!(super::new_project_choice(&s, "new.project:b"), None, "offline: not chosen");
+        assert_eq!(super::new_project_choice(&s, "new.project:zz"), None, "gone: not chosen");
+        assert_eq!(super::new_project_choice(&s, "new.thread"), None);
+    }
+}
+
 #[cfg(test)]
 mod moved_off_tests {
     use serde_json::json;
@@ -1013,20 +1272,4 @@ pub fn usage_popover(body: Option<SurfaceRect>) -> UsagePopover {
         max_content_height: (body.height - room).max(1.0),
         body_position: Some([body.left + space::S, body.top + space::S]),
     }
-}
-
-/// Size and place the measured Usage and hub surface within the window.
-pub fn usage_surface(window: SurfaceRect, anchor: SurfaceRect, content_height: f32, compact: bool) -> [f32; 4] {
-    use crate::design::{shell, space};
-    let body = (compact && crate::shell_layout::one_view(window.width)).then(|| SurfaceRect {
-        top: window.top + shell::TITLEBAR,
-        height: window.height - shell::TITLEBAR,
-        ..window
-    });
-    let layout = usage_popover(body);
-    let pad = 2.0 * space::S;
-    let width = (layout.content_width + pad).min((window.width - pad).max(0.0));
-    let height = (content_height.min(layout.max_content_height) + pad).min((window.height - pad).max(0.0));
-    let [x, y] = layout.body_position.unwrap_or_else(|| anchored_surface(window, anchor, [width, height], false));
-    [x, y, width, height]
 }

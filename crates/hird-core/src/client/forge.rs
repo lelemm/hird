@@ -144,6 +144,7 @@ impl Client {
                     // The new pull request is on the row at once (forge/prs/changed follows).
                     if let Some(bk) = self.state.prs.threads.get(&key).and_then(|t| t.branch.clone())
                         && let Some(e) = self.state.prs.branches.get_mut(&bk)
+                        && e.branch.as_ref() == Some(&r.pr.head)
                     {
                         e.prs.retain(|p| p.number != r.pr.number);
                         e.prs.insert(0, r.pr.clone());

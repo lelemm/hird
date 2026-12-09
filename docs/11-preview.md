@@ -82,7 +82,7 @@ The hub owns every listener (invariant 14). The window never talks to the target
 
 ## Window
 
-Available in both desktop front ends, the egui window and WPF. Tabs, their state and
+Available on desktop. Tabs, their state and
 the browser host are managed once, in the Rust controller; a front end only draws a tab's frames
 and sends input back (see [The browser host](#the-browser-host)).
 
@@ -126,7 +126,7 @@ The Rust window controller keeps the tab list, active tab, split ratio, and full
 ### Isolated HTML tabs (P364, P593)
 
 Opening a generated HTML artifact or an HTML file snapshot in the integrated browser shows the
-original filename and a row of two checkboxes in the egui and WPF browser header.
+original filename and a row of two checkboxes in the egui browser header.
 
 - **JavaScript** allows the document to run scripts. With Network off, inline scripts can run.
 - **Network** allows remote styles, images, fonts, media and connections through the thread
@@ -150,7 +150,7 @@ commands. `browser_eval` on an isolated HTML tab requires JavaScript to be on.
 
 #### Desktop verification
 
-Use a matching CEF adapter on Arch Linux with egui or on Windows with WPF. Open a tall
+Use a matching CEF adapter on Arch Linux or Windows. Open a tall
 `.html` or `.htm` snapshot containing an inline script and visibly different remote CSS and
 JavaScript from a server reachable through the target. The [native probe](../crates/hird-preview/README.md#tests)
 exercises the four permission combinations at the CEF pipe.
@@ -212,7 +212,7 @@ element is named by `ref` (from the latest snapshot) or `selector` (CSS, first m
 | `network` | `tab, cursor?` | `entries: [{ url, method, status?, durationMs?, error? }], cursor` |
 
 The window carries the calls out in its controller (`crates/hird-app/src/preview_agent.rs`),
-for both front ends, through the DevTools protocol of each tab inside the browser host:
+on desktop through the DevTools protocol of each tab inside the browser host:
 
 - `open` adds the tab after the thread's tabs without changing the active tab, so the user's
   view does not switch (a thread's first tab does open its browser area). A tab an agent drives
@@ -229,7 +229,7 @@ for both front ends, through the DevTools protocol of each tab inside the browse
   are returned to the agent as tool errors; nothing is retried. A call is answered within 25 s;
   the hub gives up at 30 s.
 - While an agent acts on a tab, and for 3 s after, the tab shows the agent's harness logo
-  (`BrowserTab.agent`, the provider kind; in the WPF view `agentLogo`/`agentLogoColor`).
+  (`BrowserTab.agent`, the provider kind).
 - A window built without the browser host answers `method_not_found`, so the hub offers the
   call to another window.
 - A page dialog (`alert`, `confirm`) blocks the page until the user answers it; an agent's
@@ -278,8 +278,7 @@ CEF runs in a separate **browser host** process started by the window controller
 process's main thread and cannot be started again after shutdown, so it cannot live inside the
 window process). Each tab's frames are written to **shared memory** (BGRA, with dirty
 rectangles); a pipe carries commands, input, and notifications (URL, title, loading, cursor,
-popups, context menus, dialogs, console). The egui window draws a frame as a texture; WPF draws
-it into a bitmap. Automation uses the DevTools protocol of each tab inside the host.
+popups, context menus, dialogs, console). The egui window draws a frame as a texture. Automation uses the DevTools protocol of each tab inside the host.
 
 ### Desktop voice calls
 
@@ -295,27 +294,6 @@ complete offer and readiness or failure events over the pipe. The controller sen
 answer and mute commands back over that pipe. Closing the page releases its microphone
 track and peer. No frame surfaces are exported for the call page. See the
 [voice call contract](plan/voice-call.md).
-
-### Windows WPF
-
-The WPF presentation receives the selected thread's browser view and separate browser event and
-frame messages over the existing anonymous pipes. A frame message carries a tab id, paint id,
-pixel size, dirty rectangles, and the path to the BGRA mapping. WPF reads the dirty regions with
-`MemoryMappedFile` on its pipe reader, then applies them to a premultiplied `WriteableBitmap` on
-the dispatcher. The controller holds the frame until WPF acknowledges that paint id, including
-when the user switches away before the copy can be displayed. A newly visible tab receives a
-full frame before incremental updates resume. Select popups use a second bitmap at the given
-rectangle. Bounds and pointer coordinates are expressed in CEF device-independent pixels with a
-separate display scale for physical pixels.
-
-The split is a WPF `GridSplitter`. Its ratio and full-screen state belong to the shared Rust
-controller. WPF sends browser input and text composition through the pipe and uses the host's
-caret coordinates to position the IME input control. WPF shows the browser host's context menus,
-script prompts, and file choosers and dismisses menus and prompts when the host cancels them. When the host is unavailable
-but the thread's target supports port forwarding, the thread header offers **Open in browser**
-with an address or port field. In egui the side pane's **+** menu offers **Open in
-browser…**. Its Address field accepts a URL or port and retains it for correction on failure.
-The loaded page's toolbar action opens its address directly.
 
 ### CEF details
 
@@ -350,10 +328,6 @@ The loaded page's toolbar action opens its address directly.
   rectangles and pauses writes to that mapping until the controller releases its frame. If a
   paint occurs in the meantime the next available frame refreshes the entire surface. A hidden
   view calls `WasHidden`; showing it requests a fresh paint.
-- Rust's `BrowserHost::open` and `Tab::try_update` also serve WPF. Keep a frame alive while
-  WPF opens the backing file with read/write/delete sharing and copies its dirty rectangles
-  to a premultiplied BGRA bitmap. Release it when WPF acknowledges that copy. Popup rectangles
-  and pointer coordinates use device-independent pixels. Surface dimensions use physical pixels.
 - The helper enables the Runtime and Network DevTools domains per tab. CDP responses retain the
   caller's id. Console messages, exceptions and network events have sequence cursors and bounded
   buffers per tab. No remote debugging listener is needed.

@@ -624,6 +624,14 @@ catalogue! {
         ProjectDelete = "project/delete" as PROJECT_DELETE:
             t::ProjectDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;
 
+        // ── Worktrees (P609, under the `worktrees` feature) ──────────────────────────────
+        /// The checkouts of a project's repository on the target.
+        WorktreeList = "worktree/list" as WORKTREE_LIST:
+            t::WorktreeListParams => t::WorktreeListResult, HostToDaemon, request Control, response Control;
+        /// Add a linked worktree of a project's repository under `.wt/`.
+        WorktreeCreate = "worktree/create" as WORKTREE_CREATE:
+            t::WorktreeCreateParams => t::WorktreeCreateResult, HostToDaemon, request Control, response Control, op;
+
         // ── Agent mesh ─────────────────────────────────────────────────────────────────
         /// Target → hub: carry a message to another target; answered once durably queued.
         MeshRelay = "mesh/relay" as MESH_RELAY:

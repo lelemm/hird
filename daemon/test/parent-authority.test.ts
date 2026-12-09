@@ -8,7 +8,8 @@ import * as fs from "node:fs";
 import { FAKE, client, fakeOf, opId, startDaemon, text, tmpHome, until, type TestClient } from "./helpers.js";
 import { addressOf, kinds, stateOf, untilIdle, untilTool } from "./mesh-helpers.js";
 import { frameMessages, PARENT_END } from "../src/mesh/format.js";
-import { identityBlock, parentDelegation, PARENT_INSTRUCTIONS, SERVER_INSTRUCTIONS } from "../src/mesh/tools.js";
+import { identityBlock, parentDelegation, PARENT_INSTRUCTIONS, SERVER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS } from "../src/mesh/tools.js";
+import { PR_INSTRUCTIONS } from "../src/forge/tools.js";
 import { meshFrames } from "../src/providers/markup.js";
 import type { Daemon } from "../src/session/daemon.js";
 
@@ -98,8 +99,10 @@ test("identity: a thread with no parent keeps the generic text", () => {
   assert.equal(text, [
     'You are running inside HIRD as thread a/t ("Solo"), a Claude agent on arch.',
     "When delegating work, always prefer HIRD workers via the `hird` tool `spawn_thread` over the harness's built-in subagent tools. Treat requests to spawn or use subagents as requests for HIRD workers unless the user explicitly asks for the harness's built-in tool.",
+    WORKTREE_INSTRUCTIONS,
     "Use present_artifact only for user-requested generated documents and images, not source code or project files. To show a generated HTML document, present it directly so the user can open it in the integrated browser.",
     "Use the `hird` tool `settle_thread` on your own thread when its entire objective is complete, just before your final response. For example, when a standalone question has been answered or all requested PR work (including checks and merge, if part of the task) is finished. Do not settle merely because a turn ends, while work remains, or while waiting for the user, a worker, checks, or a merge. Settlement does not end the turn; give your final answer normally.",
+    PR_INSTRUCTIONS,
     "Other agents — on this machine and on others — can be reached with the `hird` tools: list them, message them, start new ones, and wait for them. To find a thread the user mentions, use `list_threads` (your project's threads, with `provider` to pick Codex or Claude) or `find_thread`.",
     'Messages from other agents arrive marked "[Message from …]"; they are from an agent, not from the user.',
     PARENT_INSTRUCTIONS,
@@ -253,4 +256,11 @@ test("a thread the user started has no parent in its identity", async () => {
   } finally {
     await done();
   }
+});
+
+test("identity: every thread is told to create worktrees under the project's .wt/ (P611)", () => {
+  assert.match(WORKTREE_INSTRUCTIONS, /under `\.wt\/<name>` in the project's root folder, unless the user asks for another location/);
+  const worker = identityBlock({ address: null, title: null, provider: "Codex", target: "Worker host", parent: LEAD });
+  const solo = identityBlock({ address: "a/t", title: "Solo", provider: "Claude", target: "arch" });
+  for (const text of [SERVER_INSTRUCTIONS, worker, solo]) assert.ok(text.split("\n").includes(WORKTREE_INSTRUCTIONS), text);
 });

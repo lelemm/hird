@@ -16,7 +16,25 @@ const MAX_RUNNING = 3;
 // during simultaneous syncs across owners without increasing libuv's pool.
 const UV_WORKERS = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "4", 10) || 1;
 const FSYNC_SLOTS = Math.max(1, Math.min(MAX_RUNNING, UV_WORKERS - 1));
-const waitingForSync: Array<() => void> = [];
+// Bounded preference: queued foreground barriers can pass streaming work, but
+// cannot starve it or preempt an in-flight sync. Each file keeps its own FIFO.
+class FairQueue<T> {
+  private readonly foreground: T[] = [];
+  private readonly normal: T[] = [];
+  private burst = 0;
+  push(value: T, foreground: boolean): void {
+    (foreground ? this.foreground : this.normal).push(value);
+  }
+  shift(): T | undefined {
+    if (this.foreground.length && (!this.normal.length || this.burst < 4)) {
+      if (this.normal.length) this.burst++;
+      return this.foreground.shift();
+    }
+    this.burst = 0;
+    return this.normal.shift();
+  }
+}
+const waitingForSync = new FairQueue<() => void>();
 let fsyncsRunning = 0;
 const MAX_BATCH_BYTES = 256 * 1024;
 const MAX_BATCH_RECORDS = 512;
@@ -77,6 +95,8 @@ interface AppendOptions {
   recoverExisting?: boolean;
   /** Any newly created ancestor directories a receipt will depend on. */
   ancestorDirectories?: readonly string[];
+  /** Explicit user operations may pass queued ordinary persistence work. */
+  foreground?: boolean;
 }
 
 /** One dispatcher for this daemon's persistence jobs, leaving room for ordinary libuv I/O. */
@@ -89,7 +109,7 @@ export class Persistence {
   private inputRefusals = 0;
   private capacity?: { wait: Promise<void>; resume: () => void };
   private active = 0;
-  private pending: Task[] = [];
+  private pending = new FairQueue<Task>();
   private replacements = new Map<string, Promise<boolean>>();
   private failures = new Map<string, unknown>();
   private recoveredTails = new Set<string>();
@@ -132,7 +152,7 @@ export class Persistence {
     const recoverExisting = found !== undefined && (options.recoverExisting === true || this.recoveredTails.has(file));
     const rotatedName = this.unpublishedReplacements.has(file);
     const log = new DurableLog(fd, file, kind, this, this.io, !found || recoverExisting || rotatedName ? directories : [],
-      recoverExisting, rotatedName, this.generation, () => this.logs.delete(file));
+      recoverExisting, rotatedName, this.generation, () => this.logs.delete(file), options.foreground === true);
     this.logs.set(file, log);
     return log;
   }
@@ -248,7 +268,7 @@ export class Persistence {
     this.capacity = undefined;
   }
 
-  perform<T>(run: () => Promise<T>): Promise<T> {
+  perform<T>(run: () => Promise<T>, foreground = false): Promise<T> {
     return new Promise((resolve, reject) => {
       this.pending.push({ run: async () => {
         try {
@@ -256,7 +276,7 @@ export class Persistence {
         } catch (error) {
           reject(error);
         }
-      } });
+      } }, foreground);
       this.pump();
     });
   }
@@ -566,8 +586,9 @@ export class DurableLog {
     private readonly sealNameOnClose: boolean,
     private readonly generation: Generation,
     private readonly onClose: () => void,
+    private readonly foreground: boolean,
   ) {
-    this.ready = recoverExisting ? owner.perform(() => this.barrier()).catch((error: unknown) => {
+    this.ready = recoverExisting ? owner.perform(() => this.barrier(), this.foreground).catch((error: unknown) => {
       this.fence(error);
       throw error;
     }) : Promise.resolve();
@@ -618,7 +639,7 @@ export class DurableLog {
         const bytes = batch.length === 1 ? batch[0]!.bytes : Buffer.concat(batch.map((write) => write.bytes));
         await completeWrite(bytes, (rest) => this.io.append(this.fd, rest), this.file);
         await this.barrier();
-      });
+      }, this.foreground);
       for (const write of batch) {
         this.owner.release(write.bytes.length);
         write.resolve();
@@ -650,8 +671,8 @@ export class DurableLog {
   }
 
   private async barrier(): Promise<void> {
-    await measuredSync(this.kind, () => this.io.sync(this.fd));
-    for (const dir of this.directories) await syncDir(dir);
+    await measuredSync(this.kind, () => this.io.sync(this.fd), this.foreground);
+    for (const dir of this.directories) await syncDir(dir, this.foreground);
     this.directories = [];
     this.owner.published(this.file);
   }
@@ -694,12 +715,12 @@ async function completeWrite(bytes: Buffer, write: (remaining: Buffer) => Promis
   }
 }
 
-async function measuredSync(kind: string, sync: () => Promise<void>): Promise<void> {
+async function measuredSync(kind: string, sync: () => Promise<void>, foreground = false): Promise<void> {
   if (fsyncsRunning < FSYNC_SLOTS) {
     fsyncsRunning++;
   } else {
     const queued = performance.now();
-    await new Promise<void>(resume => { waitingForSync.push(resume); });
+    await new Promise<void>(resume => { waitingForSync.push(resume, foreground); });
     recordTime("persist fsync queue", queued);
   }
   const started = performance.now();
@@ -713,11 +734,11 @@ async function measuredSync(kind: string, sync: () => Promise<void>): Promise<vo
   }
 }
 
-async function syncDir(dir: string): Promise<void> {
+async function syncDir(dir: string, foreground = false): Promise<void> {
   if (process.platform === "win32") return; // Node cannot open a Windows directory for fsync.
   const handle = await fs.promises.open(dir, "r");
   try {
-    await measuredSync("directory", () => handle.sync());
+    await measuredSync("directory", () => handle.sync(), foreground);
   } finally {
     await handle.close();
   }

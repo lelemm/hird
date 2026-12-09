@@ -4,7 +4,7 @@
 //! thread) with this window's answers in flight.
 //!
 //! The layout is built at runtime by the integrator; renderers walk it generically and ask this
-//! module for every decision, so egui, WPF and Android agree. Nothing here knows a provider; it
+//! module for every decision, so egui and Android agree. Nothing here knows a provider; it
 //! branches on the request kind only (invariant 4). Secret values live only in a draft in memory
 //! and in the answer sent; summaries mask them and nothing caches them.
 
@@ -144,7 +144,7 @@ impl DialogDraft {
         self.set(id, DraftValue::Many(set));
     }
 
-    /// Takes the values a window sent with an action (WPF, Android): `{ id: value }` in wire
+    /// Takes the values a window sent with an action (Android): `{ id: value }` in wire
     /// shape. Unknown ids and ill-typed values are ignored; the answer checks the rest.
     pub fn from_wire(layout: &DialogNode, values: &Value) -> Self {
         let mut draft = Self::new(layout);

@@ -64,6 +64,9 @@ pub struct Group {
     pub kind: ProviderKind,
     /// The bars, shortest window first.
     pub bars: Vec<Bar>,
+    pub account: String,
+    pub windows: Vec<(Bar, String)>,
+    pub sources: Vec<String>,
     /// The tooltip: plan and email, each window exactly with its reset in local time, and
     /// which targets use the account.
     pub tooltip: String,
@@ -179,21 +182,19 @@ fn shown(a: &AccountRateLimits, now: i64) -> Vec<&RateLimitWindow> {
     ws
 }
 
-fn tooltip(a: &AccountRateLimits, names: &dyn Fn(&TargetId) -> String, now: i64, zone: Zone) -> String {
-    let mut lines = Vec::new();
+fn account_details(a: &AccountRateLimits, names: &dyn Fn(&TargetId) -> String, now: i64, zone: Zone) -> (String, Vec<(Bar, String)>, Vec<String>) {
     let who = [a.label.clone(), a.email.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    if !who.is_empty() {
-        lines.push(who);
-    }
-    for w in &a.windows {
-        let used = used_now(w, now);
+    let mut ordered: Vec<_> = a.windows.iter().collect();
+    ordered.sort_by_key(|w| (w.window_minutes.unwrap_or(u32::MAX), w.scope.is_some()));
+    let windows = ordered.into_iter().map(|w| {
         let when = match reset_secs(w) {
             Some(r) if r > now => format!("resets {}", time::moment_in(r, zone)),
             Some(r) => format!("reset {}", time::moment_in(r, zone)),
             None => "reset time not reported".to_owned(),
         };
-        lines.push(format!("{}: {used}% used · {when}", label(w)));
-    }
+        (bar(w, now), when)
+    }).collect();
+    let mut lines = Vec::new();
     let targets: Vec<String> = a.targets.iter().map(names).collect();
     if !targets.is_empty() {
         lines.push(format!("Used on {}", targets.join(", ")));
@@ -202,7 +203,7 @@ fn tooltip(a: &AccountRateLimits, names: &dyn Fn(&TargetId) -> String, now: i64,
         let at = time::parse_rfc3339(a.at.as_str()).map_or_else(String::new, |s| format!(", reported {}", time::moment_in(s, zone)));
         lines.push(format!("Not connected now: the last values known{at}"));
     }
-    lines.join("\n")
+    (who, windows, lines)
 }
 
 /// The panel for these accounts at `now` (seconds). `names`: a target's name.
@@ -213,7 +214,13 @@ pub fn panel(accounts: &[AccountRateLimits], names: &dyn Fn(&TargetId) -> String
         .into_iter()
         .filter_map(|a| {
             let bars: Vec<Bar> = shown(a, now).into_iter().map(|w| bar(w, now)).collect();
-            (!bars.is_empty()).then(|| Group { key: a.key.clone(), kind: a.kind.clone(), bars, tooltip: tooltip(a, names, now, zone), stale: a.stale })
+            (!bars.is_empty()).then(|| {
+                let (account, windows, sources) = account_details(a, names, now, zone);
+                let tooltip = std::iter::once(account.clone()).filter(|s| !s.is_empty())
+                    .chain(windows.iter().map(|(b,reset)| format!("{}: {}% used · {reset}", b.label,b.percent)))
+                    .chain(sources.iter().cloned()).collect::<Vec<_>>().join("\n");
+                Group { key: a.key.clone(), kind: a.kind.clone(), bars, account, windows, sources, tooltip, stale: a.stale }
+            })
         })
         .collect();
     Panel { groups }

@@ -464,6 +464,10 @@ export interface TurnProbeScope {
 /** A fixed, user-facing refusal for the side tab. Do not put provider output in this error. */
 export class SideChatRefused extends Error {}
 
+/** The harness no longer has a conversation's saved history, so it cannot archive or delete it
+ * natively. HIRD can still remove its own record (P612). The message is user-facing. */
+export class NativeHistoryMissing extends Error {}
+
 export interface SideChatSession {
   ask(text: string, signal: AbortSignal): Promise<string>;
   close(): Promise<void> | void;

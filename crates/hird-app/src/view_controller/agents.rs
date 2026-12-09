@@ -289,7 +289,7 @@ fn android_failed_agent_read_state_changes_the_serialized_rail() {
 
 #[cfg(test)]
 mod budget_tests {
-    //! The budget line in the WPF view (P352): both limits, which ran out, the time-limit menu.
+    //! The budget line in the Android view (P352): both limits, which ran out, the time-limit menu.
     use super::*;
     use hird_core::demo::{Scene, threads};
 

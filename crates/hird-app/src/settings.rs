@@ -102,7 +102,7 @@ pub(crate) struct SettingsUi {
     ssh_opener: Option<egui::Id>,
     pub revoke: Option<RevokePanel>,
     /// Remove was pressed on a connection HIRD set up: offer Revoke first.
-    #[allow(dead_code, reason = "used by the WPF controller")]
+    #[allow(dead_code, reason = "used by the Android controller")]
     pub remove_confirm: Option<TargetId>,
     target_confirmation: Option<targets::PendingConfirmation>,
     ssh_import: Option<std::sync::mpsc::Receiver<Vec<String>>>,

@@ -15,7 +15,7 @@ use crate::transcript::Transcript;
 
 /// Spacing between dashes when there is room.
 pub const PITCH: f32 = 8.0;
-/// Legacy WPF pitch, pending adoption of the windowed rail.
+/// Legacy Android pitch, pending adoption of the windowed rail.
 pub const MIN_PITCH: f32 = 3.0;
 /// A thread with fewer prompts than this has no timeline.
 pub const MIN_ENTRIES: usize = 2;
@@ -343,7 +343,7 @@ pub struct Layout {
     pub pitch: f32,
 }
 
-/// Legacy WPF geometry, pending adoption of the windowed rail. Lay out `n` prompts in a column `height` tall: evenly spaced at [`PITCH`], closer together
+/// Legacy Android geometry, pending adoption of the windowed rail. Lay out `n` prompts in a column `height` tall: evenly spaced at [`PITCH`], closer together
 /// when they do not fit, and — below [`MIN_PITCH`] — neighbours merged so each dash stands for
 /// an equal share. The dashes sit centred in the column. Fewer than [`MIN_ENTRIES`]: none.
 pub fn layout(n: usize, height: f32) -> Layout {

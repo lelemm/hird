@@ -10,6 +10,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -92,6 +93,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     val metrics = LocalMetrics.current
     val startup = StartupFrame.from(shell)
     var sortSheet by remember(startup) { mutableStateOf(false) }
+    var newSheet by remember(startup) { mutableStateOf(false) }
     var rowMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var headerMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var prOthers by remember(startup) { mutableStateOf<JsonObject?>(null) }
@@ -174,7 +176,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         // Top bar: hub badge · mark · Needs you · search · grouping and order · New.
         else Row(Modifier.fillMaxWidth().heightIn(min = metrics.twoLine.coerceAtLeast(metrics.touch)).padding(start = metrics.m, end = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             if (onClose != null) IconButton(YIcon.Back, "Close thread list", size = metrics.actionIcon, onClick = onClose)
-            // In the demo, touch and hold the mark for the scenes (WPF's Scenes button).
+            // In the demo, touch and hold the mark for the scenes.
             var scenes by remember { mutableStateOf(false) }
             val sceneList = shell["scenes"].objects
             // The selected hub's mark, attached to the HIRD mark, when there are several (P404).
@@ -190,13 +192,52 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag() && !startup.readOnly, startup.readOnly)
             IconButton(YIcon.Sort, "Grouping and order", enabled = !startup.readOnly) { sortSheet = true }
             val newThread = ActionItem.of(sidebar["newThread"])
-            IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) { send("sidebar.new", null); openThread("") }
+            // New opens Thread and Project ▸ <target> (P607).
+            IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) {
+                if (ActionItem.list(sidebar["newMenu"]).isEmpty()) { send("sidebar.new", null); openThread("") } else newSheet = true
+            }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
 
         val searching = sidebar["searchResults"].flag()
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(Modifier.fillMaxSize().onGloballyPositioned { listOrigin = it.positionInRoot() }, state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp)) {
+        // Pinned always visible (P610): the Pinned section is a band above the list, which
+        // scrolls beneath it; at most 40% of the room, its rows scrolling inside past that.
+        val pinnedBand = if (!searching && sidebar["pinnedSticky"].flag()) sections.firstOrNull()?.takeIf { it["id"].str == "pinned" } else null
+        val listSections = if (pinnedBand != null) sections.drop(1) else sections
+        var boxOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxOrigin = it.positionInRoot() }) {
+        val room = maxHeight
+        Column(Modifier.fillMaxSize()) {
+        if (pinnedBand != null) {
+            val sid = pinnedBand["id"].str
+            pinnedBand["header"].obj()?.let { header ->
+                androidx.compose.runtime.key(startup) {
+                    SectionHeader(header, pinnedBand["collapsed"].flag(), outlined = false,
+                        enabled = !startup.readOnly, send = send,
+                        onToggle = { ActionItem.of(header["toggle"])?.let { sectionAction(sid, it) } },
+                        onPrimary = { sectionAction(sid, it) },
+                        onHold = { if (!startup.readOnly) headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to header)) },
+                    )
+                }
+            }
+            Column(Modifier.fillMaxWidth().heightIn(max = room * 0.4f).verticalScroll(rememberScrollState())) {
+                for (row in pinnedBand["rows"].objects) {
+                    val rid = row["id"].str
+                    androidx.compose.runtime.key(startup, rid) {
+                        ThreadRow(row,
+                            selected = rid in selection,
+                            drag = dragHandler.takeUnless { startup.readOnly },
+                            onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
+                            onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                            prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
+                            prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
+                            settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(rid))) })
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { listOrigin = it.positionInRoot() }, state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp)) {
             if (searching) {
                 sidebar["searchStatus"].text?.let { s -> item("searchStatus") { T(s, type.small, c.muted, modifier = Modifier.padding(16.dp, 10.dp)) } }
                 sidebar["searchError"].text?.let { s -> item("searchError") { T(s, type.small, c.failure, modifier = Modifier.padding(16.dp, 4.dp)) } }
@@ -216,11 +257,11 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             } else {
                 // Dialogs integrators raised without a thread (P418), above every thread.
                 if (shell["inbox"].list.isNotEmpty()) item("inbox") { InboxRows(shell["inbox"], send) }
-                for ((index, section) in sections.withIndex()) {
+                for ((index, section) in listSections.withIndex()) {
                     val sid = section["id"].str
                     if (selection.isEmpty() && section["emptyGroup"].flag()) {
-                        if (sections.getOrNull(index - 1)?.get("emptyGroup").flag()) continue
-                        val run = sections.drop(index).takeWhile { it["emptyGroup"].flag() }
+                        if (listSections.getOrNull(index - 1)?.get("emptyGroup").flag()) continue
+                        val run = listSections.drop(index).takeWhile { it["emptyGroup"].flag() }
                         item("empty-groups:$sid") {
                             androidx.compose.runtime.key(startup) {
                                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset),
@@ -300,6 +341,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 }
             }
         }
+        }
 
         // The card that follows the finger: "Move to api", or why the drop is refused.
         dragAt?.let { at ->
@@ -310,7 +352,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 action?.enabled == true -> "Move to $label"
                 else -> hoverDrop?.get("detail").text ?: "Cannot move here"
             }
-            val y = with(androidx.compose.ui.platform.LocalDensity.current) { (at.y - listOrigin.y).toDp() }
+            val y = with(androidx.compose.ui.platform.LocalDensity.current) { (at.y - boxOrigin.y).toDp() }
             Box(Modifier.padding(start = 56.dp, top = (y - 52.dp).coerceAtLeast(0.dp)).clip(RoundedCornerShape(6.dp)).background(c.raised).padding(horizontal = 12.dp, vertical = 8.dp)) {
                 T(text, type.ui, if (action?.enabled == true || hoverSection == null) c.text else c.failure, maxLines = 2)
             }
@@ -322,6 +364,13 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         }
     }
 
+    if (newSheet) {
+        // Project's children are its targets, shown as a group under the Project header.
+        ActionSheet(ActionItem.of(sidebar["newThread"])?.label ?: "New", ActionItem.list(sidebar["newMenu"]), { newSheet = false }) { a ->
+            if (a.id == "new.thread") { send("sidebar.new", null); openThread("") }
+            else send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>()))
+        }
+    }
     if (sortSheet) {
         val itemSeparator = ActionItem("", "", false, null, false, null, emptyList(), false)
         val nextUnseen = ActionItem.list(shell["touchCommands"]).firstOrNull { it.id == "next-unseen" }
@@ -558,7 +607,7 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val settle = ActionItem.list(row["actions"]).firstOrNull { it.enabled && it.id in setOf("settle", "unsettle") }
-    var m = Modifier.fillMaxWidth().hoverable(hover).padding(start = if (row["settled"].flag()) metrics.s + metrics.xs else metrics.xs, end = metrics.xs).clip(shape)
+    var m = Modifier.fillMaxWidth().hoverable(hover).padding(horizontal = metrics.xs).clip(shape)
     if (selected) m = m.background(c.selection) else if (open) m = m.background(c.selected)
     val hasMark = selected || tone in setOf("running", "needs", "needsYou", "waiting", "background", "paused", "done", "failed", "offline", "off")
 
@@ -568,7 +617,7 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     Row(
         m.tapAndHold(onOpen, onHold)
             .semantics {
-                val status = listOfNotNull(row["status"].text, detail, "Settled".takeIf { row["settled"].flag() }, "Unseen activity".takeIf { unseen }, "Selected".takeIf { selected }).distinct()
+                val status = listOfNotNull(row["status"].text, detail, line2?.get("location").text, "Settled".takeIf { row["settled"].flag() }, "Unseen activity".takeIf { unseen }, "Selected".takeIf { selected }).distinct()
                 if (status.isNotEmpty()) stateDescription = status.joinToString(" · ")
             }
             .height(IntrinsicSize.Min).heightIn(min = rowHeight.coerceAtLeast(metrics.touch)).padding(end = metrics.s),
@@ -603,13 +652,16 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                         if (line2 != null) {
                             val branch = line2["branch"].text?.takeIf(String::isNotBlank)
                             line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
-                            if (branch != null) {
+                            val location = line2["location"].text
+                            if (location != null) {
+                                T(location, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            } else if (branch != null) {
                                 DesignIcon("branch", c.muted)
                                 Spacer(Modifier.width(metrics.xs))
                                 T(branch, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                             }
                             GitCounts(line2)
-                            if (branch == null && detail != null) T(detail, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            if (location == null && branch == null && detail != null) T(detail, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                         } else {
                             row["logo"].text?.let { Logo(it, parseColor(row["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
                             detail?.let { T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false)) }
@@ -756,7 +808,7 @@ private fun Footer(footer: JsonElement?, send: (String, Any?) -> Unit, enabled: 
                     val bar = account["tightest"].obj() ?: continue
                     val label = account["label"].str.replaceFirstChar { it.titlecase() }
                     val logo = account["logo"].text
-                    val openAccount = { accountTip = account["tooltip"].text ?: label }
+                    val openAccount = { accountTip = account["key"].text ?: label }
                     Row(
                         Modifier.heightIn(min = metrics.touch).clip(RoundedCornerShape(metrics.controlRadius))
                             .then(if (enabled) Modifier.tapAndHold(openAccount, openAccount) else Modifier).semantics { contentDescription = label }
@@ -792,7 +844,28 @@ private fun Footer(footer: JsonElement?, send: (String, Any?) -> Unit, enabled: 
             entry?.get("command").text?.let { send(it, entry?.get("payload")) }
         }
     }
-    accountTip?.let { tip -> ActionSheet(tip, emptyList(), { accountTip = null }) {} }
+    accounts.firstOrNull { accountTip != null && it["key"].text == accountTip }?.let { account ->
+        HirdSheet({ accountTip = null }) {
+            LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = metrics.panelInset, vertical = metrics.s),
+                verticalArrangement = Arrangement.spacedBy(metrics.s)) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                        account["logo"].text?.let { Logo(it, parseColor(account["logoColor"].text) ?: c.muted) }
+                        T(account["account"].text?.takeIf { it.isNotBlank() } ?: account["label"].str, type.ui, weight = FontWeight.Bold)
+                    }
+                }
+                items(account["windows"].objects) { bar ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.s)) {
+                        T(bar["label"].str, type.ui, modifier = Modifier.weight(1f))
+                        FooterUsageBar(bar["segments"].list, parseColor(account["color"].text) ?: c.muted, account["opacity"].double?.toFloat() ?: 1f)
+                        T("${bar["percent"].int}%", type.ui, if (bar["near"].flag()) c.failure else c.text)
+                    }
+                    T(bar["reset"].str, type.small, c.muted)
+                }
+                items(account["sources"].list) { T(it.str, type.small, c.muted) }
+            }
+        }
+    }
 }
 
 @Composable

@@ -1,4 +1,4 @@
-//! Presentation encoding for the WPF retained row visuals.
+//! Presentation encoding for the Android retained row visuals.
 use serde::Serialize;
 
 #[derive(Serialize)]

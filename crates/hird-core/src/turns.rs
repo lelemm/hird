@@ -227,12 +227,12 @@ fn block_ids<'a>(b: &'a Block, t: &'a Transcript) -> Vec<&'a ItemId> {
 }
 
 /// Blocks that stay visible in a collapsed turn: the prompt, what needs the user, the
-/// summary of the files it changed, and any failed tool call or reported hook problem.
+/// summary of the files it changed, and any image tool, failed tool call or reported hook problem.
 fn always_shown(b: &Block, t: &Transcript) -> bool {
     match b {
         Block::User { .. } | Block::Task { .. } | Block::Wake { .. } | Block::Handoff { .. } | Block::Compaction { .. } | Block::TurnChanges { .. } => true,
         Block::Run { lines } => match lines.as_slice() {
-            [line] => t.items().get(line.index).is_some_and(|item| line.is_visible_problem(item)),
+            [line] => t.items().get(line.index).is_some_and(|item| line.stays_visible(item)),
             _ => false,
         },
         Block::Card { index } => t.items().get(*index).is_some_and(|i| match &i.body {
@@ -432,6 +432,66 @@ mod tests {
             if lines.len() == 1 && lines[0].text == "Stop hook blocked · ×2")));
         let ItemBody::Notice(notice) = &t.items()[3].body else { panic!("expected a notice") };
         assert_eq!(crate::activity::notice_detail(notice), Some("The hook script could not be opened."));
+    }
+
+    #[test]
+    fn image_tools_split_runs_and_survive_a_finished_turn_fold() {
+        use hird_protocol::{ToolImage, UploadId};
+
+        for (kind, title, has_preview) in [
+            (ToolKind::Other, "Read file", true),
+            (ToolKind::Mcp, "Screenshot", true),
+            (ToolKind::Command, "Render", true),
+            (ToolKind::FileChange, "Edit with preview", true),
+            (ToolKind::Image, "Native image", false),
+            (ToolKind::Other, "Generate image", false),
+            (ToolKind::Other, "View image", false),
+        ] {
+            let mut image = command("image", "t1", ItemStatus::Completed);
+            let ItemBody::ToolCall(tool) = &mut image.body else { unreachable!() };
+            tool.tool = kind;
+            tool.title = title.into();
+            if tool.tool == ToolKind::FileChange {
+                tool.output = "--- a/test.txt\n+++ b/test.txt\n@@ -1 +1 @@\n-before\n+after\n".into();
+            }
+            if has_preview {
+                tool.images.push(ToolImage { upload_id: UploadId::new("preview"), name: "image.png".into() });
+            }
+            let mut items = vec![user("u", "t1", 1000)];
+            items.extend((0..7).map(|n| command(&format!("before-{n}"), "t1", ItemStatus::Completed)));
+            items.push(image);
+            items.extend((0..7).map(|n| command(&format!("after-{n}"), "t1", ItemStatus::Completed)));
+            items.push(agent("m", "t1", 1026));
+            let mut t = transcript(items);
+            t.active_turn = Some("t1".into());
+            let state = state_with(&t);
+            let map = crate::attention::AttentionMap::compute(&state);
+            let mut expansion = Expansion::default();
+            let blocks = crate::activity::blocks(&state, &map, &key(), &expansion);
+            assert!(matches!(&blocks[..], [
+                Block::User { .. }, Block::Folded { count: 7, .. },
+                Block::Run { lines }, Block::Folded { count: 7, .. }, Block::Prose { .. }
+            ] if lines.len() == 1 && lines[0].id.as_str() == "image" && !lines[0].failed), "{title}: {blocks:?}");
+            expansion.toggle_run(&key(), &"before-0".into());
+            expansion.toggle_run(&key(), &"after-0".into());
+            expansion.toggle_line(&key(), &"image".into());
+            let opened_runs = crate::activity::blocks(&state, &map, &key(), &expansion);
+            assert!(matches!(&opened_runs[2], Block::Run { lines }
+                if lines.len() == 1 && lines[0].id.as_str() == "image" && lines[0].expanded));
+            crate::activity::collapse_all(&state, &key(), &mut expansion);
+
+            t.active_turn = None;
+            let only_image = transcript(vec![t.items()[0].clone(), t.items()[8].clone(), t.items().last().unwrap().clone()]);
+            assert_eq!(kinds(&shown(&only_image, &Opened::default())), ["user", "run1", "prose"]);
+            let (closed, counts) = collapse_with_step_counts(&t, &key(), &blocks, &Opened::default(), &expansion, None);
+            assert!(matches!(&closed[..], [Block::User { .. }, Block::Worked { expanded: false, .. },
+                Block::Run { lines }, Block::Prose { .. }] if lines.len() == 1 && lines[0].id.as_str() == "image"));
+            assert_eq!(counts[&TurnId::new("t1")], 2, "the exposed image is not a worked step");
+            let mut opened = Opened::default();
+            opened.toggle(&key(), &"t1".into());
+            let expanded = collapse(&t, &key(), &blocks, &opened, &expansion, None);
+            assert!(matches!(&expanded[3], Block::Run { lines } if lines.len() == 1 && lines[0].id.as_str() == "image"));
+        }
     }
 
     fn worked_turn() -> Vec<Item> {

@@ -143,7 +143,7 @@ fun ThreadScreen(
         }
     }
     val activePlanTab = browser["tabs"].objects.any {
-        it["id"].scalar == browser["active"].scalar && it["kind"].text in setOf("plan", "btw")
+        it["id"].scalar == browser["active"].scalar && it["kind"].text in setOf("plan", "btw", "markdown")
     }
     val sideVisible = browser != null && side != null && !showsChat(browser, side)
     val leavePlan = {
@@ -191,8 +191,14 @@ fun ThreadScreen(
         }) {
             val height = maxHeight
             if (rows.isEmpty()) {
-                ConversationStatus(historyStatus, historyDetail, transcript["emptyText"].str, retryHistory,
-                    Modifier.align(Alignment.Center), threadId)
+                // A new thread: "Create a thread for ‹project› in the worktree ‹worktree›" (P608).
+                val draft = composer as? JsonObject
+                if (draft?.get("sentence") is JsonObject && draft["showEditor"].flag(true)) {
+                    DraftSentence(draft, sendInChat, Modifier.align(Alignment.Center))
+                } else {
+                    ConversationStatus(historyStatus, historyDetail, transcript["emptyText"].str, retryHistory,
+                        Modifier.align(Alignment.Center), threadId)
+                }
             }
             // One selection over the whole transcript, so it runs across rows (T05).
             if (rows.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize().nestedScroll(resetTimelineCursorOnScroll), state = listState, contentPadding = PaddingValues(
@@ -298,7 +304,7 @@ fun ThreadScreen(
                     }
                 }
             }
-            // The request cards on screen, so the hub does not notify them (as WPF reports them).
+            // The request cards on screen, so the hub does not notify them.
             val currentSend by androidx.compose.runtime.rememberUpdatedState(send)
             if (!covered && !startup.readOnly) {
                 LaunchedEffect(listState, threadId, startup) {
@@ -335,12 +341,12 @@ fun ThreadScreen(
             val plan = composer["planning"]
             if (agents["visible"].flag() || plan["latest"].int != null) {
                 val fraction = (agents["pillPosition"].double ?: 0.5).toFloat().coerceIn(0.05f, 0.95f)
-                val availableCap = 3 + ((height.value - 420f) / metrics.touch.value).toInt().coerceAtLeast(0)
+                val availableCap = 3 + ((height.value - metrics.shortRailHeight.value) / metrics.touch.value).toInt().coerceAtLeast(0)
                 val variant = agents["activityPills"].objects.lastOrNull { (it["cap"].int ?: 0) <= availableCap }
                 val adaptiveEntries = if (variant != null) pillEntries(agents, variant) else agentEntries
                 val extraWorkers = (adaptiveEntries.filterIsInstance<PillEntry.Agent>().size - 3).coerceAtLeast(0)
                 val railHeight = 350.dp + metrics.touch * extraWorkers.toFloat()
-                val short = height < 420.dp
+                val short = height < metrics.shortRailHeight
                 val railTop = if (short) metrics.xs else minOf(height * fraction * 0.6f, maxOf(metrics.xs, height - railHeight))
                 val entries = if (!short) adaptiveEntries else {
                     val visible = adaptiveEntries.filterIsInstance<PillEntry.Agent>()
@@ -355,7 +361,7 @@ fun ThreadScreen(
                     { hidden -> agentsAtHidden = hidden; agentsHiddenId = entries.filterIsInstance<PillEntry.More>().firstOrNull()?.firstHiddenId.takeIf { hidden }; agentsOpen = true },
                     Modifier.align(Alignment.TopEnd).padding(end = metrics.s, top = railTop),
                     plan = plan, onPlan = { sendInChat("planning.open", null) },
-                    condensed = short, compactMetrics = height < 220.dp,
+                    condensed = short, compactMetrics = short,
                 ) { parent -> openAgent(parent, parent = true, atHidden = false) }
             }
         }

@@ -211,7 +211,7 @@ end). Only the media owner receives the call's SDP and transcript notifications.
   a pause. Short media-only disturbances may recover in the existing peer (20 s before
   local failure on Android and desktop). No microphone is reopened automatically.
 
-## Window controller (shared by egui, WPF, Android)
+## Window controller (shared by egui and Android)
 
 The composer frame of a thread whose effective capabilities contain `voiceCall` carries a
 `call` object (absent otherwise):

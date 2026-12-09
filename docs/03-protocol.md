@@ -507,6 +507,16 @@ no connected target reports it now (the values are the last known, kept across h
 
 See [12 Files and diffs](12-files.md#target-methods) for containment, limits, and byte cursors.
 
+### Worktrees
+
+Under the target's `worktrees` feature (P609); a hub refuses both with `capability_missing` to a
+`hirdd` without it, and the window then offers no New worktree.
+
+| Method | Purpose |
+| --- | --- |
+| `worktree/list` | `{ projectId }` → `{ worktrees: [{ root, folder, branch?, main }] }`: the checkouts of the project's repository on the target (`git worktree list`), the main checkout first, then by path; bare and prunable entries are left out. `folder` is the project's folder inside that checkout — where a thread started there works. Empty outside git. Read-only. |
+| `worktree/create` | `{ opId, projectId, name, branch? }` → `{ worktree }`: `git worktree add` at `<the project's checkout>/.wt/<name>` on `branch` (default `name`) — checked out when the branch exists, otherwise created from the checkout's `HEAD`. `name` is one folder name; `branch` must pass `git check-ref-format --branch`. Before adding, `hirdd` appends `/.wt/` to the repository's `info/exclude` unless `.wt/` is already ignored; it never edits a tracked file. Refusals (`invalid_params`, or `worktree_failed` for git) carry a message in words — "The branch fix-login is already checked out in …", "There is already a folder .wt/fix-login in this project.", "The repository has no commits yet …" — and forget the operation, since nothing changed. A timed-out `git worktree add` (10 minutes) is recorded as a failure, not forgotten. |
+
 ### Skills
 
 | Method | Purpose |
@@ -554,7 +564,7 @@ into these item kinds:
 | `userMessage` | The input parts as sent; `opId`, the operation of the `thread/start` or `turn/start` that sent it (a queued message keeps the one that queued it), so the window can replace its echo of the message in place (D165). |
 | `agentMessage` | Markdown text. |
 | `reasoning` | Reasoning text or summary, when the provider exposes it. |
-| `toolCall` | A tool invocation: `command`, `fileChange`, `mcp`, `webSearch`, `subagent`, or `other`; with title, input, output, and exit status — and, for communication with another agent, an `agentCall` ([10](10-agent-mesh.md#agent-calls-in-the-transcript)), and, when the harness confirmed it loaded a skill's instructions, a `skill` (`{ name }`; the title is then "Skill loaded" or "Read skill instructions" — [04](04-providers.md#skills-are-a-capability)). |
+| `toolCall` | A tool invocation: `command`, `fileChange`, `mcp`, `image` (native image view/generation, even before a result), `webSearch`, `subagent`, or `other`; any kind may carry preview references in `images`; with title, input, output, and exit status — and, for communication with another agent, an `agentCall` ([10](10-agent-mesh.md#agent-calls-in-the-transcript)), and, when the harness confirmed it loaded a skill's instructions, a `skill` (`{ name }`; the title is then "Skill loaded" or "Read skill instructions" — [04](04-providers.md#skills-are-a-capability)). |
 | `plan` | The agent's task list and each step's state. |
 | `request` | Something awaiting the user: an approval or a question. |
 | `notice` | Out-of-band information: errors, context compaction, model rerouting, rate-limit warnings, a turn the harness recorded as stopped (`interrupted`, D167). |
@@ -1113,8 +1123,8 @@ show as-is.
 
 ### Target telemetry
 
-`target/telemetry` returns a volatile resource snapshot (sample time, CPU pressure kind and
-optional value, optional memory counts and local storage volumes with mount aliases). It is
+`target/telemetry` returns a volatile resource snapshot (sample time, optional sampler platform, CPU pressure kind and
+optional value, optional disk pressure kind and percent (PSI or busy-time estimate), optional memory counts and local storage volumes with mount aliases). It is
 a read-only additive request. The hub polls each live connection once per five seconds,
 does not issue overlapping reads, and stops polling legacy daemons that return
 `method_not_found`. It broadcasts the response using the existing target-routed attach

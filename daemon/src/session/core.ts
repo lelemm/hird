@@ -72,6 +72,8 @@ import type {
   ItemReadResult,
   Project,
   RepoLocation,
+  WorktreeCreateResult,
+  WorktreeListResult,
   ThreadForkOnlyParams,
   ThreadForkOnlyResult,
   ThreadUpdateParams,
@@ -95,7 +97,7 @@ import { METHODS } from "../protocol/generated/constants.js";
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
-import { SideChatRefused } from "../providers/types.js";
+import { NativeHistoryMissing, SideChatRefused } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, MeshToolResult, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance, type ProviderEventBinding } from "../providers/registry.js";
@@ -118,8 +120,9 @@ import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision,
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
 import { iconRepoIdentity } from "./project-icon-identity.js";
-import { expandHomeAlias, normaliseRemote } from "./fsinfo.js";
+import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
+import { createWorktree, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
 import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
@@ -546,6 +549,8 @@ export class Core {
   private metadataReads = new WeakMap<ThreadRuntime, { pending: Promise<void> | null; failedAt?: number }>();
   private readonly threadsDir: string;
   private readonly git: GitRunner;
+  /** For `git worktree add`, which checks out a whole tree. */
+  private readonly longGit: GitRunner;
   private readonly gitLimiter: Limiter;
   private readonly repoLookups = new Map<string, Promise<RepoLocation | null>>();
   private gitTimer: NodeJS.Timeout | null = null;
@@ -600,6 +605,7 @@ export class Core {
     this.projects = new ProjectStore(path.join(opts.home, "projects.json"), opts.persistence);
     this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log, opts.persistence);
     this.git = gitRunner(opts.env);
+    this.longGit = gitRunner(opts.env, WORKTREE_ADD_TIMEOUT_MS);
     this.gitLimiter = new Limiter(Math.max(1, opts.gitConcurrency ?? 2));
     this.gitStatus = new GitStatusStore(path.join(opts.home, "git-status.json"), this.git, this.gitLimiter, (root) => this.onGitChanged(root), opts.persistence);
     this.registry.onEvent((instance, event, binding) => this.onProviderEvent(instance, event, binding));
@@ -1634,17 +1640,10 @@ export class Core {
 
   async projectCreate(p: { opId: string; folder: string; name: string }): Promise<{ project: Project }> {
     return this.ops.run("project/create", p.opId, async () => {
-      const requested = typeof p.folder === "string" ? expandHomeAlias(p.folder) : "";
-      if (!path.isAbsolute(requested)) throw notActed("invalid_params", "folder must be an absolute path on this target");
+      const resolved = projectFolder(p.folder);
+      if ("error" in resolved) throw notActed("invalid_params", resolved.error);
       if (typeof p.name !== "string" || !p.name.trim()) throw notActed("invalid_params", "name is required");
-      const folder = path.resolve(requested);
-      let isDir = false;
-      try {
-        isDir = fs.statSync(folder).isDirectory();
-      } catch {
-        isDir = false;
-      }
-      if (!isDir) throw notActed("invalid_params", `${folder} is not a folder on this target`);
+      const folder = resolved.folder;
       const repo = await this.repoOf(folder, true);
       let key: string | null = null;
       if (repo) {
@@ -1659,10 +1658,9 @@ export class Core {
 
   async projectChangeFolder(p: { opId: string; projectId: string; folder: string }): Promise<{ project: Project }> {
     return this.ops.run("project/changeFolder", p.opId, async () => {
-      const requested = typeof p.folder === "string" ? expandHomeAlias(p.folder) : "";
-      if (!path.isAbsolute(requested)) throw notActed("invalid_params", "folder must be an absolute path on this target");
-      const folder = path.resolve(requested);
-      if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw notActed("invalid_params", "folder must exist on this target");
+      const resolved = projectFolder(p.folder);
+      if ("error" in resolved) throw notActed("invalid_params", resolved.error);
+      const folder = resolved.folder;
       this.projects.require(p.projectId);
       this.repoLookups.delete(folder);
       const repo = await this.repoOf(folder, true);
@@ -1671,6 +1669,45 @@ export class Core {
       this.projectsChanged();
       this.refreshDiscovery();
       return { project };
+    });
+  }
+
+  /** The repository location of a project's folder, or an error naming why there is none. */
+  private async projectRepo(projectId: unknown): Promise<RepoLocation> {
+    const project = this.projects.require(projectId);
+    const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;
+    if (!repo) throw new RpcError("invalid_params", fs.existsSync(project.folder)
+      ? "This project is not in a git repository."
+      : `The project's folder ${project.folder} no longer exists.`);
+    return repo;
+  }
+
+  /** `worktree/list` (P609): the checkouts of the project's repository. Read-only. */
+  async worktreeList(p: { projectId: string }): Promise<WorktreeListResult> {
+    const project = this.projects.require(p.projectId);
+    const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;
+    if (!repo) return { worktrees: [] };
+    return { worktrees: await listWorktrees(this.git, repo) };
+  }
+
+  /** `worktree/create` (P609): `git worktree add` at `<checkout>/.wt/<name>`. */
+  async worktreeCreate(p: { opId: string; projectId: string; name: string; branch?: string }): Promise<WorktreeCreateResult> {
+    return this.ops.run("worktree/create", p.opId, async () => {
+      let repo: RepoLocation;
+      try {
+        repo = await this.projectRepo(p.projectId);
+      } catch (error) {
+        throw error instanceof RpcError ? new NotActed(error) : error;
+      }
+      try {
+        const worktree = await createWorktree(this.git, this.longGit, repo, p.name, p.branch);
+        this.repoLookups.delete(worktree.folder);
+        return { worktree };
+      } catch (error) {
+        const f = error as CreateFailure;
+        if (f && f.error instanceof RpcError) throw f.notActed ? new NotActed(f.error) : f.error;
+        throw error;
+      }
     });
   }
 
@@ -1934,7 +1971,7 @@ export class Core {
    * background agents run — is waiting on them, as on mesh workers (D188), until they end
    * and the harness resumes it.
    */
-  private hasPendingUserWork(rt: ThreadRuntime): boolean {
+  hasPendingUserWork(rt: ThreadRuntime): boolean {
     return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
       || this.journalHasUnverifiedRequest(rt);
   }
@@ -1955,7 +1992,7 @@ export class Core {
     if (this.subagentsWorking(rt, depth)) return "waiting";
     if (rt.lastStatus === "failed") return "failed";
     return (r.subagent ? subagentState(r.subagent.status) : null) ??
-      (rt.lastStatus === "completed" && (r.spawnedBy || r.subagent) ? "done" : "idle");
+      (rt.lastStatus === "completed" && (r.spawnedBy || r.subagent || r.resourceIncident) ? "done" : "idle");
   }
 
   private publishedTurn(rt: ThreadRuntime): TurnId | null {
@@ -2042,6 +2079,7 @@ export class Core {
     if (r.linkedChildren?.length) s.linkedChildren = r.linkedChildren;
     if (r.artifacts?.length) s.artifacts = [...r.artifacts];
     if (r.spawnedBy) s.spawnedBy = r.spawnedBy;
+    if (r.resourceIncident) s.resourceIncident = r.resourceIncident;
     this.mesh?.decorate(rt, s);
     // A harness's own sub-agent (D151) is listed under its parent like a worker; a parent
     // counts its sub-agents among its children.
@@ -4206,14 +4244,15 @@ ${plan.markdown}` : p.feedback!;
     overrides: TurnOverrides,
     driver: Driver | null,
     origin: TurnOrigin,
-    extra: { journalItems?: Item[]; mesh?: MeshInputMessage[]; onStarted?: (turnId: TurnId, outcome: TurnStartOutcome) => void | Promise<void>; beforeStart?: () => void | Promise<void>; opId?: string } = {},
+    extra: { journalItems?: Item[]; mesh?: MeshInputMessage[]; onStarted?: (turnId: TurnId, outcome: TurnStartOutcome) => void | Promise<void>; beforeStart?: () => void | Promise<void>; opId?: string; resourceNotice?: boolean } = {},
   ): Promise<TurnStartResult> {
     if (origin === "mesh" && rt.dispatchHeld) throw notActed("thread_in_use", "the recipient is held or its hold is changing");
     if (rt.claimed) throw notActed("turn_in_progress", "another message is being handed to this thread");
     if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
     const provider = this.provider(rt);
     const turn = rt.activeTurn;
-    const requestBlocks = () => origin === "user" ? this.composerBlockedByRequest(rt) : rt.pendingRequestCount() > 0;
+    const requestBlocks = () => origin === "user" ? this.composerBlockedByRequest(rt)
+      : extra.resourceNotice ? this.hasPendingUserWork(rt) : rt.pendingRequestCount() > 0;
     if (turn && (await this.canSteer(rt))) {
       if (rt.claimed || rt.activeTurn !== turn || requestBlocks()) throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
       const input = await this.buildInput(rt.uploadsKey, parts, origin, true);
@@ -4245,6 +4284,7 @@ ${plan.markdown}` : p.feedback!;
     }
     let interrupted = false;
     if (rt.activeTurn || rt.dispatching) {
+      if (extra.resourceNotice) throw notActed("turn_in_progress", "this harness cannot steer; a resource notice never interrupts the turn");
       if (origin === "mesh" && rt.dispatchHeld) throw notActed("thread_in_use", "the recipient is held or its hold is changing");
       rt.claimed = true;
       try {
@@ -4275,10 +4315,11 @@ ${plan.markdown}` : p.feedback!;
 
   /** Offer mail only to the same owned turn, with the ownership and approval checks repeated at handoff. */
   async deliverPeer(rt: ThreadRuntime, dispatch: AgentDispatch, beforeSend: () => boolean | Promise<boolean>,
-    beforeFollowOn: (turnId: TurnId) => void | Promise<void>): Promise<TurnId | null> {
+    beforeFollowOn: (turnId: TurnId) => void | Promise<void>, resourceNotice = false): Promise<TurnId | null> {
     const provider = this.provider(rt);
     const turn = rt.activeTurn;
-    const blocked = () => rt.activeTurn !== turn || rt.deleted || rt.dispatching || rt.compactDriver || rt.dispatchHeld || rt.external.external || rt.pendingRequestCount() > 0;
+    const blocked = () => rt.activeTurn !== turn || rt.deleted || rt.dispatching || rt.compactDriver || rt.dispatchHeld || rt.external.external
+      || (resourceNotice ? this.hasPendingUserWork(rt) : rt.pendingRequestCount() > 0);
     if (!provider.deliverPeer || !turn || rt.claimed || blocked()) return null;
     rt.claimed = true;
     try {
@@ -4466,10 +4507,19 @@ ${plan.markdown}` : p.feedback!;
    * `wasNotRunning`, or `didNotRespond` (the turn had not ended after `waitMs`; then, where
    * hirdd owns the harness process, it attempts to end it).
    */
-  async stopAndHold(rt: ThreadRuntime, hold: ThreadHold, waitMs: number): Promise<{ outcome: "stopped" | "wasNotRunning" | "didNotRespond"; detail?: string }> {
+  async stopAndHold(rt: ThreadRuntime, hold: ThreadHold, waitMs: number, resource?: {
+    expectedTurn: TurnId; reason: string; authorised(): boolean;
+  }): Promise<{ outcome: "stopped" | "wasNotRunning" | "didNotRespond"; detail?: string }> {
+    const stillEligible = () => !resource || (resource.authorised() && rt.activeTurn === resource.expectedTurn
+      && !rt.external.external && !this.hasPendingUserWork(rt));
+    if (!stillEligible()) return { outcome: "wasNotRunning", detail: "the incident or recipient turn changed before the stop" };
     await this.setHold(rt, hold);
+    if (!stillEligible()) {
+      if (rt.record.hold === hold) await this.releaseHold(rt);
+      return { outcome: "wasNotRunning", detail: "the incident or recipient turn changed before the stop" };
+    }
     const stopped = (detail?: string) => {
-      this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
+      this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.${resource ? ` Reason: ${resource.reason}` : ""}`);
       return { outcome: "stopped" as const, detail };
     };
     const turn = rt.activeTurn;
@@ -4483,6 +4533,7 @@ ${plan.markdown}` : p.feedback!;
     // A turn the harness is not running at all (its process is gone) cannot answer a Stop.
     if (await this.endLostTurn(rt, turn, waitMs)) return stopped(LOST_TURN_STOPPED);
     if (rt.activeTurn !== turn) return stopped();
+    if (resource) return { outcome: "didNotRespond", detail: "HIRD could not confirm that the turn ended; a resource coordinator never force-stops a harness" };
     if (typeof provider.forceStop === "function") {
       await Promise.race([provider.forceStop(rt.record.native).catch(() => {}), sleepMs(waitMs)]);
       const until = Date.now() + waitMs;
@@ -5408,7 +5459,8 @@ ${plan.markdown}` : p.feedback!;
     parts: InputPart[];
     journalItems: Item[];
     mesh: MeshInputMessage[];
-    spawnedBy: string;
+    spawnedBy?: string;
+    resourceIncident?: string;
     /** Resolved by the local mesh attachment. A caller on another target has no local runtime. */
     parent?: ThreadRuntime | null;
     /** Records the mesh relationship before buffered provider events are published. */
@@ -5420,6 +5472,9 @@ ${plan.markdown}` : p.feedback!;
     this.checkModelEnabled(instance, p.model);
     this.checkModel(instance.descriptor, p.model);
     const uploadsKey = `spawn:${randomId("s", 12)}`;
+    const origin = p.resourceIncident ? "hird" : "mesh";
+    // On the wire this is an attributed mesh frame, not the separate "mode changed"
+    // provider continuation used by an existing HIRD-owned conversation.
     const input = await this.buildInput(uploadsKey, p.parts, "mesh");
     input.mesh = p.mesh;
     // Only a folder of a user's project: an agent's arbitrary path keeps the harness's behaviour.
@@ -5435,7 +5490,8 @@ ${plan.markdown}` : p.feedback!;
       const model = this.newThreadModel(instance, p.model);
       advertisedModel = model ?? instance.descriptor.models?.find((m) => m.isDefault)?.id ?? null;
       started = await provider.startThread({
-        cwd: p.cwd, model, effort: p.effort ?? null, mode: p.mode ?? null, spawnedBy: p.spawnedBy,
+        cwd: p.cwd, model, effort: p.effort ?? null, mode: p.mode ?? null,
+        ...(p.spawnedBy ? { spawnedBy: p.spawnedBy } : {}),
         ...(beforeFirstPrompt ? { beforeFirstPrompt } : {}),
       }, input);
     } catch (e) {
@@ -5457,6 +5513,8 @@ ${plan.markdown}` : p.feedback!;
         model: advertisedModel,
         uploadsKey,
         spawnedBy: p.spawnedBy,
+        ...(p.resourceIncident ? { resourceIncident: p.resourceIncident, titleOverride: p.title,
+          ...(p.mode ? { selectedMode: p.mode } : {}) } : {}),
         ...(p.agents ? { agents: p.agents } : {}),
       },
       true,
@@ -5466,7 +5524,7 @@ ${plan.markdown}` : p.feedback!;
       try {
         await p.onStarted?.(rt, started.turn);
       } finally {
-        await this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
+        await this.turnBegan(rt, started.turn, origin, p.parts, null, p.journalItems);
       }
       this.trustNotice(rt, trusted);
     });
@@ -6799,7 +6857,7 @@ ${plan.markdown}` : p.feedback!;
       const { address, parent } = todo.pop()!;
       if (deleted.has(address) || this.retention.retiredAddress(address)) continue;
       if (members.has(address)) {
-        block(address, "family_changed", "The family has a duplicate or cyclic ownership edge.");
+        block(address, "family_changed", "This thread's workers changed while HIRD was checking them. Try again.");
         continue;
       }
       const id = local(address)!;
@@ -6815,12 +6873,12 @@ ${plan.markdown}` : p.feedback!;
         || (rt && rt.record.storeKey !== storeKey)
         || (!rt && memo?.store !== storeKey)
         || (!rt && threadIdFor(instance.config.kind, storeKey, instance.config.id, native) !== id)) {
-        block(address, "identity_unverified", "The conversation or its bound store could not be verified.");
+        block(address, "identity_unverified", "HIRD could not match this thread to its conversation in the harness. Try again after the harness reconnects; you can also remove it from HIRD.");
         continue;
       }
       const meshParent = rt ? mesh.retentionParent(rt) : null;
       if (parent && meshParent !== parent) {
-        block(address, "family_changed", "The worker does not confirm the parent's ownership edge.");
+        block(address, "family_changed", "This worker no longer reports to the thread being checked. Try again.");
         continue;
       }
       const deleting = p.action === "delete";
@@ -6828,15 +6886,16 @@ ${plan.markdown}` : p.feedback!;
       try {
         if (deleting && provider?.inspectDeleteScope && provider.observeDelete) scope = await provider.inspectDeleteScope(native);
         else if (!deleting && provider?.inspectArchiveScope) scope = await provider.inspectArchiveScope(native, p.action === "archive");
-        else throw new Error("The harness cannot verify the requested native scope.");
+        else throw new Error("This harness cannot report which conversations the change would affect. Nothing was changed.");
       } catch (error) {
-        block(address, deleting ? "delete_scope_unavailable" : "archive_scope_unavailable", (error as Error).message);
+        block(address, error instanceof NativeHistoryMissing ? "history_missing"
+          : deleting ? "delete_scope_unavailable" : "archive_scope_unavailable", (error as Error).message);
         continue;
       }
       if (instance.provider !== provider || instance.descriptor.store.key !== storeKey
         || (rt && (rt.deleted || this.thread(rt.id) !== rt || mesh.retentionParent(rt) !== meshParent))
         || scope.length > 10_000 || (members.size + scope.length) > 10_000) {
-        block(address, "family_changed", "The reviewed branch changed or exceeds the supported size.");
+        block(address, "family_changed", "This thread or its workers changed while HIRD was checking them, or there are too many to check at once. Try again.");
         continue;
       }
       if (this.retiredBinding(instance.config.id, storeKey, native)) continue;
@@ -6848,7 +6907,7 @@ ${plan.markdown}` : p.feedback!;
         return [member.info.native, mesh.addressOf!(threadId)];
       }));
       if (byNative.size !== scope.length || byNative.get(native) !== address) {
-        block(address, "archive_scope_unavailable", "The harness returned an inconsistent scope.");
+        block(address, "archive_scope_unavailable", "The harness gave an inconsistent list of the conversations this change would affect. Try again; nothing was changed.");
         continue;
       }
       const canChange = deleting
@@ -6859,7 +6918,7 @@ ${plan.markdown}` : p.feedback!;
         const { info, scopeRoot, openReason } = observation;
         const memberAddress = byNative.get(info.native)!;
         if (deleted.has(memberAddress)) {
-          block(memberAddress, "family_changed", "A verified removed participant is present again.");
+          block(memberAddress, "family_changed", "A conversation HIRD removed has reappeared in the harness. Try again.");
           continue;
         }
         const current = this.threadByNative(instance.config.id, info.native);
@@ -6868,7 +6927,7 @@ ${plan.markdown}` : p.feedback!;
         const nativeScope = byNative.get(scopeRoot);
         if (!nativeScope || members.has(memberAddress) || (!nativeParent && info.native !== native)
           || (current && current.record.storeKey !== storeKey)) {
-          block(memberAddress, "family_changed", "Two scopes overlap, or a native member's ancestry is unverified.");
+          block(memberAddress, "family_changed", "HIRD could not tell which thread this conversation belongs to. Try again.");
           continue;
         }
         const member: ThreadFamilyMember = {
@@ -6893,7 +6952,7 @@ ${plan.markdown}` : p.feedback!;
         }
         if (openReason) protect("native_view", openReason);
         if (!canChange && (deleting || info.archived !== (p.action === "archive"))) {
-          protect("capability_missing", "The harness cannot make the requested change.");
+          protect("capability_missing", "This thread's harness cannot make this change.");
         }
         if ("footprint" in observation) evidence?.set(memberAddress, observation);
         members.set(memberAddress, member);
@@ -8297,8 +8356,10 @@ ${plan.markdown}` : p.feedback!;
     if (!this.providerIngress) return [];
     const progress = this.providerIngress.storage.progress;
     const pressure = this.providerIngress.pressure;
+    const application = this.providerIngress.applicationProgress;
     return [
       `provider ingress: disk bytes=${progress.diskBytes} queued bytes=${progress.pendingBytes} committed=${progress.committed} applied=${progress.applied}`,
+      `provider ingress application: processed=${application.processed} unapplied=${application.unapplied} uncheckpointed=${application.uncheckpointed} oldest unapplied ms=${application.oldestUnappliedMs ?? "n/a"}`,
       `provider ingress ${pressure.blockedCarriers ? "behind" : "ready"}: retained bytes=${pressure.retainedBytes} blocked carriers=${pressure.blockedCarriers}`,
       `provider decode: reserved bytes=${this.providerDecode.progress.bytes} peak reserved bytes=${this.providerDecode.progress.peak} blocked=${this.providerDecode.progress.blocked}`,
       ...(this.providerDetachIssue ? [`provider shutdown: ${this.providerDetachIssue}`] : []),
@@ -8315,7 +8376,7 @@ ${plan.markdown}` : p.feedback!;
     this.terminals.shutdown();
     this.voice.shutdown();
     this.calls.shutdown();
-    this.gitStatus.close();
+    await this.gitStatus.close();
     await this.index.close(false);
     for (const rt of this.threads.values()) {
       await rt.journal?.drain();
@@ -8395,7 +8456,7 @@ ${plan.markdown}` : p.feedback!;
     this.terminals.shutdown();
     this.voice.shutdown();
     this.calls.shutdown();
-    this.gitStatus.close();
+    await this.gitStatus.close();
     let journalsSealed = providersQuiesced && !this.providerInputFailed;
     let legacyReplaySafe = true;
     let unmergedPendingWork = false;

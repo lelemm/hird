@@ -1,4 +1,4 @@
-//! The background mark in the WPF and Android frames (P439): a thread whose turn ended while
+//! The background mark in the Android frames (P439): a thread whose turn ended while
 //! processes it started still run shows `background`, with the processes in its detail.
 
 use super::*;

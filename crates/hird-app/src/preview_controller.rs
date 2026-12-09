@@ -26,6 +26,9 @@ pub(crate) struct BrowserTab {
     /// A responsive presentation of an existing bottom-panel session.
     panel_session: bool,
     pub(crate) document: Option<Arc<Document>>,
+    pub(crate) markdown: Option<crate::artifacts::MarkdownDocument>,
+    pub(crate) markdown_raw: bool,
+    pub(crate) markdown_selection: crate::seltext::TextSel,
     pub(crate) file_line_jump: Option<usize>,
     pub(crate) work: Option<Work>,
     pub(crate) generation: u64,
@@ -585,6 +588,15 @@ impl Browsers {
         } else if area.active == id {
             area.active = area.tabs[index.min(area.tabs.len() - 1)].id;
         }
+    }
+
+    pub(crate) fn open_markdown(&mut self, key: &ThreadKey, name: String, source: crate::artifacts::MarkdownDocument) -> u64 {
+        let id = self.insert(key);
+        let tab = self.tab_mut(key, id).expect("new tab");
+        tab.kind = TabKind::Markdown;
+        tab.title = name;
+        tab.markdown = Some(source);
+        id
     }
 
     /// Open only a snapshot prepared by the host; normal navigation still validates user input.
@@ -1228,6 +1240,7 @@ mod tests {
                 file_view: false, file_bytes: false,
                 terminal: false,
                 budget_time_limit: false,
+                worktrees: false,
                 terminal_unavailable_reason: None,
             });
         };
@@ -1269,6 +1282,7 @@ mod tests {
             file_view: false, file_bytes: false,
             terminal: false,
             budget_time_limit: false,
+            worktrees: false,
             terminal_unavailable_reason: None,
         });
         let mut draw = |events| {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.unit.Dp
@@ -49,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +75,6 @@ import androidx.compose.ui.unit.sp
 import dev.hird.android.core.flag
 import dev.hird.android.core.get
 import dev.hird.android.core.int
-import dev.hird.android.core.double
 import dev.hird.android.core.objects
 import dev.hird.android.core.list
 import dev.hird.android.core.str
@@ -91,6 +93,7 @@ import dev.hird.android.ui.agents.rowMeta
 import dev.hird.android.ui.agents.sheetEntries
 import dev.hird.android.ui.agents.timeLimitChoice
 import dev.hird.android.ui.agents.timeLimitHours
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
@@ -107,6 +110,9 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
     val c = LocalHird.current
     val small = LocalType.current.small
     val metrics = LocalMetrics.current
+    val telemetry = view["telemetry"]
+    val showMetrics = telemetry != null && (!compactMetrics || hasResourceAlert(telemetry))
+    if (condensed && entries.isEmpty() && plan["latest"].int == null && !showMetrics) return
     Column(
         modifier.width(width).clip(RoundedCornerShape(metrics.controlRadius)).background(c.raised)
             .clickable(onClickLabel = "Open Related agents") { onOpen(false) }
@@ -136,37 +142,36 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
             PillEntry.Rule -> Box(Modifier.padding(vertical = 4.dp).width(22.dp).height(1.dp).background(c.rule))
             is PillEntry.Cluster -> T(e.glyph, small.copy(fontSize = 11.sp), c.muted)
             is PillEntry.Agent -> PillAgent(e)
-            is PillEntry.More -> Box(Modifier.fillMaxWidth().clickable { onOpen(true) }
-                .heightIn(min = metrics.touch).padding(vertical = metrics.xs), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    for (line in e.lines) T(line, small.copy(fontSize = 10.sp, textAlign = TextAlign.Center), c.muted, maxLines = 1)
+            is PillEntry.More -> Box(Modifier.fillMaxWidth().heightIn(min = metrics.touch)
+                .clickable(onClickLabel = "Show hidden agents") { onOpen(true) }
+                .semantics { contentDescription = listOfNotNull("${e.hidden} hidden agents",
+                    "Needs you".takeIf { e.needsYou }, "Unread activity".takeIf { e.unseen }).joinToString(", ") },
+                contentAlignment = Alignment.Center) {
+                Box(Modifier.size(metrics.xxl), contentAlignment = Alignment.Center) {
+                    val ring = if (e.unseen) Modifier.border(metrics.hairline, c.unread, CircleShape) else Modifier
+                    Box(Modifier.size(metrics.xl + metrics.xs).then(ring), contentAlignment = Alignment.Center) {
+                        DesignIcon("bot", c.muted, size = metrics.xl)
+                        if (e.needsYou) Box(Modifier.size(metrics.m).background(c.raised, CircleShape), contentAlignment = Alignment.Center) {
+                            DesignIcon("needs-you", c.failure, size = metrics.m)
+                        }
+                    }
+                    T(e.hidden.toString(), small.copy(fontSize = small.fontSize * 0.85f, lineHeight = small.fontSize), c.text,
+                        Modifier.align(Alignment.BottomEnd).background(c.raised), weight = FontWeight.Bold, maxLines = 1)
                 }
-                if (e.unseen && !e.needsYou) T("•", small, c.text, modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp))
-                if (e.needsYou) T("!", small, c.failure, weight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp))
             }
         }
         plan["latest"].int?.let { revision ->
             if (entries.isNotEmpty()) Box(Modifier.padding(vertical = 4.dp).width(22.dp).height(1.dp).background(c.rule))
             Column(Modifier.fillMaxWidth().heightIn(min = metrics.touch).clickable(onClickLabel = "Open plan v$revision", onClick = onPlan),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                DesignIcon("file", if (plan["unread"].flag()) c.unread else c.muted)
+                DesignIcon("file", if (plan["unread"].flag()) c.unread else c.muted, size = metrics.actionIcon)
                 if (plan["unread"].flag()) T("•", small, c.unread)
                 T("v$revision", small, c.muted)
             }
         }
-        val telemetry = view["telemetry"]
-        if (telemetry != null) {
-            Box(Modifier.padding(vertical = 4.dp).width(22.dp).height(1.dp).background(c.rule))
-            if (compactMetrics) {
-                T("Target", small, if (telemetry["critical"].flag()) c.failure else c.text)
-            } else {
-            for ((label, field) in listOf("CPU" to "cpu", "RAM" to "ram", "DISK" to "disk")) {
-                T(label, small.copy(fontSize = 10.sp), c.muted)
-                T(telemetry[field].text ?: "—", small.copy(fontSize = 10.sp),
-                    when (telemetry[field + "Level"].text) { "critical" -> c.failure; "warning" -> c.warning; else -> c.text })
-            }
-            telemetry["extra"].int?.takeIf { it > 0 }?.let { T("+$it", small, c.muted) }
-            }
+        if (telemetry != null && showMetrics) {
+            if (entries.isNotEmpty() || plan["latest"].int != null) Box(Modifier.padding(vertical = metrics.xs).width(metrics.xl).height(metrics.hairline).background(c.rule))
+            TargetRailMetrics(telemetry, compactMetrics)
         }
     }
 }
@@ -198,9 +203,9 @@ private fun PillAgent(e: PillEntry.Agent) {
             val ink = if (ultrafast) c["HirdUltrafast"] else if (fast) c["HirdFast"] else c.text
             RunningSpinner(ink, size = metrics.xxl, fast = fast, ultrafast = ultrafast)
         }
-        if (m.unseen) Box(Modifier.size(metrics.xl + metrics.xs).border(metrics.hair / 2, c.unread, CircleShape))
+        if (m.unseen) Box(Modifier.size(metrics.xxl).border(metrics.hair / 2, c.unread, CircleShape))
         Box(Modifier.alpha(if (m.finished && !m.unseen && status != "failed") 0.45f else 1f)) {
-            r["logo"].text?.let { Logo(it, parseColor(r["logoColor"].text) ?: c.text, size = metrics.actionIcon) }
+            r["logo"].text?.let { Logo(it, parseColor(r["logoColor"].text) ?: c.text, size = metrics.pillHarness) }
                 ?: T(r["provider"].text?.take(1)?.uppercase() ?: "?", small, c.text)
         }
         status?.let {
@@ -253,8 +258,12 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
 
     // Open fully, so *Spawned by* at the foot is on screen without scrolling; only the middle scrolls.
     // (A hold still drops the sheet to half for the preview.)
-    LaunchedEffect(Unit) { sheet.expand() }
-    // Open at the first hidden agent when "more" was tapped (WPF ScheduleCardPosition).
+    LaunchedEffect(sheet) {
+        // ModalBottomSheet performs its initial show after measuring the anchors.
+        snapshotFlow { sheet.currentValue }.first { it != SheetValue.Hidden }
+        sheet.expand()
+    }
+    // Open at the first hidden agent when "more" was tapped.
     var scrolledToHidden by remember { mutableStateOf(!atHidden) }
     val hiddenTop = firstHidden?.let { rowTops[it] }
     LaunchedEffect(hiddenTop) {
@@ -313,46 +322,36 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
                 }
             }
         }
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = metrics.panelInset)) {
-            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll, enabled = previewing == null)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset), verticalAlignment = Alignment.CenterVertically) {
-                    T(view["title"].text ?: "Related agents", type.title, modifier = Modifier.weight(1f).semantics { heading() })
-                    // Every unseen agent, hidden ones included (A05): the docked set, not the card's.
-                    if (view["canMarkRead"].flag()) TextAction(
-                        view["labels"]["markRead"].text ?: "Mark all as read",
-                        color = c.muted, style = type.ui, modifier = Modifier.heightIn(min = metrics.touch),
-                    ) { send("agents.markRead", mapOf("floating" to false)) }
-                }
-                Budget.of(view["budget"])?.let { b -> BudgetLine(b, send) { timeMenu = true } }
-                view["planning"]["latest"].int?.let { revision ->
-                    TextAction("Plan · v$revision" + if (view["planning"]["unread"].flag()) " •" else "") {
-                        onDismiss()
-                        send("planning.open", null)
+        BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = metrics.panelInset)) {
+            val footerMaxHeight = maxHeight * 0.40f
+            val shortFooter = maxHeight < metrics.shortRailHeight
+            Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll, enabled = previewing == null)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset), verticalAlignment = Alignment.CenterVertically) {
+                        T(view["title"].text ?: "Related agents", type.title, modifier = Modifier.weight(1f).semantics { heading() })
+                        // Every unseen agent, hidden ones included (A05): the docked set, not the card's.
+                        if (view["canMarkRead"].flag()) TextAction(
+                            view["labels"]["markRead"].text ?: "Mark all as read",
+                            color = c.muted, style = type.ui, modifier = Modifier.heightIn(min = metrics.touch),
+                        ) { send("agents.markRead", mapOf("floating" to false)) }
                     }
-                }
-                for (e in body) Entry(e)
-            }
-            if (foot.isNotEmpty()) {
-                Box(Modifier.fillMaxWidth().height(metrics.hairline).background(c.rule))
-                for (e in foot) Entry(e)
-            }
-            val telemetry = view["telemetry"]
-            if (telemetry != null) {
-                Box(Modifier.fillMaxWidth().height(metrics.hairline).background(c.rule))
-                Column(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset, vertical = metrics.xs)) {
-                    T("Target · " + (telemetry["name"].text ?: ""), type.ui, c.text)
-                    T("CPU pressure" + (if (telemetry["cpuKind"].text == "queueEstimate") " (estimated)" else "") +
-                        "  " + (telemetry["cpu"].text ?: "—") + "   RAM  " + (telemetry["ram"].text ?: "—"), type.small, c.muted)
-                    for (volume in telemetry["volumes"].objects) {
-                        T((volume["label"].text ?: "") + (if (volume["project"].flag()) " •" else "") +
-                            "   " + (volume["free"].text ?: "—") + " free", type.small,
-                            if (volume["critical"].flag()) c.failure else c.text)
-                        Box(Modifier.fillMaxWidth().height(3.dp).background(c.rule)) {
-                            Box(Modifier.fillMaxWidth(((volume["used"].double ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f))
-                                .height(3.dp).background(if (volume["critical"].flag()) c.failure else c.muted))
+                    Budget.of(view["budget"])?.let { b -> BudgetLine(b, send) { timeMenu = true } }
+                    view["planning"]["latest"].int?.let { revision ->
+                        TextAction("Open plan v$revision" + if (view["planning"]["unread"].flag()) " •" else "") {
+                            onDismiss()
+                            send("planning.open", null)
                         }
                     }
-                    if (!telemetry["available"].flag()) T("Telemetry unavailable", type.small, c.muted)
+                    for (e in body) Entry(e)
+                }
+                if (foot.isNotEmpty()) {
+                    Box(Modifier.fillMaxWidth().height(metrics.hairline).background(c.rule))
+                    for (e in foot) Entry(e)
+                }
+                val telemetry = view["telemetry"]
+                if (telemetry != null) {
+                    Box(Modifier.fillMaxWidth().height(metrics.hairline).background(c.rule))
+                    TargetResourceFooter(telemetry, Modifier.heightIn(max = footerMaxHeight), short = shortFooter)
                 }
             }
         }

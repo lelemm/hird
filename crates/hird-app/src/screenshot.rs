@@ -319,6 +319,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("46", "pill-relations"),
     ("47", "pill-workers"),
     ("48", "docked-narrow"),
+    ("resources-card", "wsl-with-windows-host"),
+    ("resources-pill", "wsl-with-windows-host"),
+    ("resources-dock", "wsl-with-windows-host"),
     ("60", "pr-badges"),
     ("60@e-min", "pr-badges"),
     ("60@e-pane", "pr-badges"),
@@ -483,7 +486,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // the project menu open (the draft's caption selectors).
     ("102h", "worked-expanded-hover-focus"),
     ("02f", "orchestrator-card-focus"),
-    // Menus open (forced), with WPF's ids: the id is the file name's prefix.
+    // Menus open (forced), with the client's ids: the id is the file name's prefix.
     ("08@project", "new-thread-project-menu"),
     ("08@effort", "new-thread-effort-menu"),
     ("08@mode", "new-thread-mode-menu"),
@@ -551,8 +554,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("156", "budget-docked-out-of-time"),
     ("156@e-min", "budget-docked-out-of-time"),
     ("156@e-pane", "budget-docked-out-of-time"),
-    // The side pane (docs/12-files.md#visual-design-of-the-side-pane), with the WPF
-    // renderer's fixture: written as <theme>-<width>-<scene>.png.
+    // The side pane (docs/12-files.md#visual-design-of-the-side-pane): written as <theme>-<width>-<scene>.png.
     ("pane-wide-browser", "pane"),
     ("pane-wide-browser@hover", "pane"),
     ("pane-wide-browser@keyboard", "pane"),
@@ -645,7 +647,7 @@ fn crop(img: &ColorImage, w: f32, h: f32) -> ColorImage {
     ColorImage::new([w, h], pixels)
 }
 
-/// The side-pane scenes match the WPF renderer's captures: 960 × 587 points at 150 %.
+/// The side-pane scenes match the Android renderer's captures: 960 × 587 points at 150 %.
 const PANE_SIZE: [f32; 2] = [960.0, 587.0];
 const PANE_ZOOM: f32 = 1.5;
 /// The docked Related agents panel needs a window wider than [`crate::shell::NARROW`].
@@ -1175,6 +1177,33 @@ fn wake_fixture(app: &mut HirdApp, scene: &str) {
 }
 
 pub(crate) fn setup(app: &mut HirdApp, id: &str) {
+    if matches!(id, "resources-card" | "resources-dock" | "resources-pill") {
+        setup(app, match id { "resources-card" => "28", "resources-pill" => "27", _ => "48" });
+        use hird_protocol::attach::{TargetTransport, WslTransport, WindowsInteropTransport};
+        let key = app.client.state.selected_thread().expect("fleet thread").clone();
+        let guest = app.client.state.targets.iter_mut().find(|t|t.entry.id == key.target).expect("fleet target");
+        guest.entry.transport = TargetTransport::Wsl(WslTransport { distro: "Ubuntu".into(), user: None });
+        guest.entry.name = "WSL · Ubuntu".into();
+        let sample = |platform, kind, cpu, ram, path: &str, free| {
+            let gib = 1u64 << 30;
+            let mut volumes = vec![hird_protocol::TelemetryVolume {paths:vec![path.to_owned()], total:512*gib, available:free*gib}];
+            if path == "/" {volumes.push(hird_protocol::TelemetryVolume {paths:vec!["/boot".into()],total:2*gib,available:gib});}
+            Some((std::time::Instant::now(),hird_protocol::TargetTelemetry {
+                platform:Some(String::from(platform)), sampled_at:0, cpu_kind:String::from(kind), cpu_pressure:Some(cpu),
+                disk_pressure:Some(12.0), disk_kind:Some(if platform == "windows" { "busyEstimate" } else { "psi" }.into()),
+                memory_total:Some(32*gib), memory_used:Some(ram*gib), volumes,
+            }))
+        };
+        guest.telemetry = sample("wsl","psi",0.0,8,"/",35);
+        let mut host = guest.entry.clone();
+        host.id = "fixture-windows".into();
+        host.name = "Windows · Host".into();
+        host.transport = TargetTransport::WindowsInterop(WindowsInteropTransport {exe:"hird.exe".into()});
+        let mut host = hird_core::state::TargetRecord::new(host);
+        host.telemetry = sample("windows","queueEstimate",12.0,20,"C:",120);
+        app.client.state.targets.push(host);
+        return;
+    }
     if let Some(icon_scene)=id.strip_prefix("project-icons-") {
         let scene=icon_scene.trim_end_matches("@2x");
         setup(app,if scene=="strip" {"35"} else {"03"});
@@ -1205,6 +1234,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 file_view: false, file_bytes: false,
                 terminal: false,
                 budget_time_limit: false,
+                worktrees: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -1597,14 +1627,14 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
-        // Create project with its folder browser open at the home folder.
+        // Create project with the folder picker open over it at the home folder (P606).
         "29@browse" => {
-            if let Some(cp) = app.ui.create_project.as_mut() {
-                let start = "/home/dev".to_owned();
-                cp.browse = Some(start.clone());
-                let target = cp.target.clone();
-                app.apply(vec![crate::app::Action::FsList(target, start)]);
-                app.pump_demo();
+            if let Some(target) = app.ui.create_project.as_ref().map(|cp| cp.target.clone()) {
+                crate::folder_picker::open(app, &target, "~", crate::folder_picker::PickerFor::CreateProject);
+                for _ in 0..3 {
+                    app.pump_demo();
+                    crate::folder_picker::sync(app);
+                }
             }
         }
         // The same with a row under the pointer: the raised hover fill on the popover.
@@ -3509,6 +3539,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
+            worktrees: false,
             terminal_unavailable_reason: None,
         });
     }
@@ -3619,8 +3650,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
     b.hold_requests(&app.client, &key);
 }
 
-/// A terminal scene: a session fed one of hird-term's recorded fixtures (the same bytes the WPF
-/// renderer replays), pinned to the fixture's 69 × 28 grid.
+/// A terminal scene replays a recorded hird-term fixture, pinned to the fixture's 69 × 28 grid.
 pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
     use crate::terminal::SessionState;
     let key = threads::orchestrator();
@@ -3635,6 +3665,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             file_view: true, file_bytes: true,
             terminal: true,
             budget_time_limit: false,
+            worktrees: false,
             terminal_unavailable_reason: None,
         });
     }

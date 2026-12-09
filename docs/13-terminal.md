@@ -28,7 +28,7 @@ Status: **Confirmed** (P331–P337), asked for on 2026-11-25.
 
 ```
 keys ─▶ window (hird-term: alacritty_terminal grid) ─▶ hub ─▶ target connection ─▶ hirdd ─▶ node-pty ─▶ shell
-screen ◀─ grid renderer (egui mesh / WPF GlyphRun) ◀─ hub ◀─ (interactive lane, raw data frames) ◀─ hirdd ◀─┘
+screen ◀─ grid renderer (egui mesh) ◀─ hub ◀─ (interactive lane, raw data frames) ◀─ hirdd ◀─┘
 ```
 
 ### On the target — `hirdd`
@@ -146,19 +146,18 @@ Ctrl+click), and resize with reflow.
   scroll position and the title. Rows the emulator reports as damaged are compared with the
   previous frame's, so the list is exact. `Row::runs()` gives style runs.
 - **Theme**: `Theme::DARK` and `Theme::LIGHT` hold the 16 colours, default colours, cursor,
-  selection and search colours; both renderers resolve cells through them. Colour queries
+  selection and search colours; the renderer resolves cells through them. Colour queries
   (OSC 10/11/4 — vim asks for the background) are answered from the current theme.
 - **Windows targets**: ConPTY's *win32-input-mode* (`CSI ? 9001 h`) is recognised; keys that
   VT cannot carry exactly (Ctrl+Space, Ctrl+Backspace, Ctrl and Alt combinations, the editing
   and function keys) are then sent as Windows key events, so PSReadLine sees what Windows
   Terminal would give it. Plain text stays UTF-8.
 - **Fixtures**: `crates/hird-term/fixtures` holds output recorded from bash, vim, less, htop and
-  PowerShell/PSReadLine at 69 × 28 (see its README); the tests replay them, and both front ends
-  draw them for their screenshots.
+  PowerShell/PSReadLine at 69 × 28 (see its README); tests and desktop screenshots replay them.
 
 ### Drawing
 
-Both front ends draw the same grid, cell for cell, with the same colours and font:
+The desktop draws the terminal grid as follows:
 
 - **egui**: one mesh per frame for the whole grid, on egui's font texture: the default
   background, background runs as rectangles, the selection and search highlights, the glyphs,
@@ -168,8 +167,6 @@ Both front ends draw the same grid, cell for cell, with the same colours and fon
   the assembled mesh. egui clears its glyph atlas when it is 80 % full (same size, new places),
   so the cache follows the identity of a probe galley and is rebuilt when it changes. Bold is the
   glyph drawn twice one pixel apart and italic a shear (the app ships only the regular face).
-- **WPF**: one retained `DrawingVisual` per row, with `GlyphRun`s grouped by style
-  and typeface. Only damaged rows are rebuilt.
 - **Frame pacing**: output is parsed as it arrives and drawn at most once per display refresh;
   the frame after a keystroke always shows its echo. A hidden tab parses but does not draw.
 - Font: the app's monospace font (CaskaydiaCove Nerd Font Mono, P315), with its ligatures off,
@@ -177,8 +174,6 @@ Both front ends draw the same grid, cell for cell, with the same colours and fon
   wide characters (CJK, emoji) taking two cells. The cursor blinks only while the tab has
   focus, and only for 30 s after the last keystroke (no endless repaints, invariant 7).
 - Colours: a 16-colour scheme per HIRD theme (light and dark), plus 256-colour and truecolor.
-- If the WPF renderer cannot hold the frame budget, the fallback is Windows Terminal's WPF
-  control for WPF only — kept in reserve, not built now.
 
 ### egui: measured
 
@@ -196,49 +191,6 @@ WSL2; numbers from the tests that hold them:
   (`an_echo_is_on_screen_in_the_frame_after_its_bytes`). An unchanged terminal costs nothing:
   no row is rebuilt and the previous mesh is reused.
 
-### Windows WPF
-
-The Windows controller keeps the terminal grid in Rust. On the existing anonymous
-presentation pipe, a `terminalFrame` identifies the tab and frame and carries the
-height, cursor, input modes, and the replacement content of each damaged row. Each
-row contains style runs with a starting column, cell width, foreground, background,
-attributes, and UTF-8 text. Colours come from the shared theme palette. An empty row
-clears its previous drawing. Selection, search and hovered-link changes invalidate
-the affected rows, even when the underlying terminal text stays the same.
-
-WPF decodes the rows on the pipe reader thread. At the next
-`CompositionTarget.Rendering` callback it replaces the affected row visuals and
-sends `terminal.ack` with the frame number and surface (side pane or chat panel).
-Each surface holds at most one unacknowledged frame. Both can show a terminal at
-once, even when their tab numbers coincide. Output received before the acknowledgement
-accumulates in the emulator's damage map. Selecting a different terminal starts with
-a full projection. The cursor has its own visual so blinking does not rebuild text.
-The renderer unsubscribes from the composition callback after painting.
-
-WPF reports the viewport in cells measured from the packaged monospace face.
-`terminal.key` carries the logical non-text key and Shift, Alt, Ctrl and Windows
-modifier bits. WPF shows the IME composition at the cursor and sends its committed
-text once through `terminal.text`.
-Mouse input carries the viewport cell, half-cell, button, click count and modifiers.
-Paste, focus, clear, search, copy, restart and adding a selection use the same
-controller pipe.
-
-While a WPF tab title is being edited, the tab strip retains its text field across
-shell title changes. Enter sends `terminal.rename` with the thread, strip, tab and
-entered name to the shared controller. Escape and clicking away discard the edit.
-
-A Windows Release fixture fed 100,000,000 ANSI bytes through `hird-term` at
-120 × 40. The projection sent 30 frames totalling 153,313 bytes. Rebuilding
-the damaged row visuals took 0.25 ms at p50 and 4.32 ms at p99 and maximum.
-For 120 single-row typing echoes, the time from receiving a complete pipe line
-to finishing the visual was 0.11 ms at p50, 0.34 ms at p99 and 1.22 ms at
-maximum. Opening the first tab also incurred a cold dispatcher wait of 33.86 ms.
-These timings end before physical display scan-out.
-
-A separate presentation-pipe stress run replaced all 80 rows of a 240-column
-grid 4,610 times, sending 100,012,843 bytes. Each redraw in that workload used
-21,692–21,695 bytes. Drawing took 0.20 / 0.87 / 8.85 ms at p50 / p99 / maximum.
-
 ### The tab
 
 - Icon: a terminal prompt; title: the shell's title (OSC 0/2) or the shell's name, with the
@@ -250,7 +202,7 @@ grid 4,610 times, sending 100,012,843 bytes. Each redraw in that workload used
   OSC title until it is cleared. The name belongs to the terminal in `hirdd`
   (`terminal/rename`), so it survives the window closing, a reattach, and shows the same in
   every window and in `terminal/list`. The same for terminals in the side pane and in the
-  panel under the composer, egui and WPF.
+  panel under the desktop composer.
 - Toolbar: the shell name and folder in secondary text; **Clear**, **Search** (Ctrl+Shift+F),
   **Restart** (after exit). Copy and paste: see [Clipboard and selection](#clipboard-and-selection).
 - **Add to composer** on a selection (as in File tabs, [12](12-files.md#add-to-composer)):
@@ -262,15 +214,14 @@ grid 4,610 times, sending 100,012,843 bytes. Each redraw in that workload used
 ### Clipboard and selection
 
 The owner: "nothing is more traumatic than the clipboard in terminals". Agreed rules (P339),
-identical in egui and WPF:
+on desktop:
 
 **Copy**
 - **Ctrl+C** copies when there is a selection (and clears it); with no selection it goes to the
   shell (interrupt). **Ctrl+Shift+C** always copies.
 - **Right-click** opens the terminal menu. With a selection it starts with Copy, Add to composer
   and Search for this. Without a selection it starts with Paste. Both menus offer **Select all**
-  (including scrollback), Search and Clear, with Restart when the shell has exited. In WPF the
-  Menu key and **Shift+F10** also open this menu from the focused grid.
+  (including scrollback), Search and Clear, with Restart when the shell has exited.
 - **Copy on select**: off by default; a setting (Settings → Terminal) turns it on.
 - What is copied is clean: rows the terminal soft-wrapped are joined without a false newline,
   trailing spaces at line ends are trimmed, wide characters (CJK, emoji) are not doubled.
@@ -329,9 +280,18 @@ the chat column, under the composer — like an editor's integrated terminal (P3
   panel.
 - **Per thread**: each thread has its own panel terminals (started in its worktree), and
   whether its panel is open. Switching threads shows that thread's panel state.
+- **Before a thread exists (Proposed, owner's request 2026-12-09)**: the new-thread composer
+  also has the terminal icon and Ctrl+` opens its panel on the draft's target, in its chosen
+  checkout. On the empty workspace, Ctrl+` opens a standalone panel on the hub's local target
+  if connected and terminal-capable, otherwise the first connected terminal-capable target.
+  A draft without a chosen target uses the same fallback. Without a chosen folder the shell
+  starts in the daemon's working directory. No conversation is started and `terminal/open`
+  omits `threadId`. When a draft disappears or changes target, its shells remain in the
+  standalone panel of their original target. Threadless shells listed after reconnect are
+  adopted into that target's standalone panel.
 - A terminal in the panel is the same terminal as in a side-pane tab — same emulator,
   renderer, toolbar actions (in its right-click menu: Copy, Paste, Clear, Search, Add to
-  composer, Restart) and performance budget. Both egui and WPF.
+  composer, Restart) and performance budget.
 
 | Command | Does | Default key |
 | --- | --- | --- |
@@ -386,7 +346,7 @@ never the UI's (invariant 4):
 
 ### How it looks (P346)
 
-**The composer while the draft starts with `!`** (egui and WPF alike):
+**The composer while the draft starts with `!`**:
 
 - The border and a 3 px bar on the left edge take a dedicated **shell colour** (a muted terminal
   green, `Palette.shell`, contrast-checked in light and dark; distinct from every state and

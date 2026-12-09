@@ -83,11 +83,11 @@ impl PanelMode {
 
 /// Width of the floating pill and the glyph it shows for each agent.
 pub const PILL_WIDTH: f32 = 44.0;
-pub const PILL_ICON: f32 = 22.0;
+pub const PILL_ICON: f32 = 26.0;
 
 pub const BUDGET_PILL_TIP: &str = "Agent budget reached · Continue in this card";
 pub const BUDGET_H: f32 = 18.0;
-pub const PILL_ROW: f32 = 32.0;
+pub const PILL_ROW: f32 = 40.0;
 pub const GLYPH_H: f32 = 16.0;
 pub const SEP_H: f32 = 9.0;
 pub const MORE_H: f32 = 36.0;
@@ -108,7 +108,12 @@ pub fn more_count(more: &Overflow) -> String {
 }
 
 pub fn pill_cap_for(height: f32, limit: usize) -> usize {
-    pill_cap(height * PILL_HEIGHT_SHARE, PILL_ROW, PILL_FIXED_HEIGHT).min(limit.clamp(PILL_LIMIT_MIN, PILL_MAX))
+    pill_cap_for_row(height, limit, PILL_ROW)
+}
+
+/// Apply the shared rail density with a renderer's measured agent-row height.
+pub fn pill_cap_for_row(height: f32, limit: usize, row_height: f32) -> usize {
+    pill_cap(height * PILL_HEIGHT_SHARE, row_height, PILL_FIXED_HEIGHT).min(limit.clamp(PILL_LIMIT_MIN, PILL_MAX))
 }
 
 /// Minimum viewport height for a layout variant, before testing the pill's actual fit.

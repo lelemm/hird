@@ -334,10 +334,19 @@ pub(crate) fn delete(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<A
 
 pub(crate) fn family_archive(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     if let Some(review) = app.client.family_archive_review.as_ref() {
-        let view = review.dialog(|target| app.client.state.target_name(target).into()).presentation();
-        match family_archive_answer(ctx, &app.p, &view) {
-            Some(true) => actions.push(Action::ConfirmFamilyArchive),
-            Some(false) => app.client.family_archive_review = None,
+        let dialog = review.dialog(|target| app.client.state.target_name(target).into());
+        let answer = ux_dialog::show(ctx, &app.p, &dialog.presentation()).into_iter().find_map(|event| match event {
+            Event::Action(action) => Some(action),
+            _ => None,
+        });
+        match answer.as_deref() {
+            Some("confirm") => actions.push(Action::ConfirmFamilyArchive),
+            // P612: the harness lost the history; the ordinary Remove from HIRD confirmation.
+            Some(hird_core::family_archive::FORGET_ACTION) => {
+                app.client.family_archive_review = None;
+                actions.extend(dialog.forget.map(Action::ForgetThread));
+            }
+            Some(_) => app.client.family_archive_review = None,
             None => {}
         }
     } else if let Some(report) = app.client.family_archive_report.as_ref() {

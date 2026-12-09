@@ -333,6 +333,7 @@ pub struct FeatureSet {
     missing_message_source: bool,
     missing_thread_wake: bool,
     missing_project_change_folder: bool,
+    missing_worktrees: bool,
     missing_project_icon_generate: bool,
     missing_project_icon_read: bool,
     missing_request_dismiss: bool,
@@ -340,7 +341,7 @@ pub struct FeatureSet {
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_worktrees: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -363,6 +364,7 @@ impl FeatureSet {
         self.missing_request_dismiss = !features.contains(&Capability::RequestDismiss);
         self.missing_thread_wake = !features.contains(&Capability::ThreadWake);
         self.missing_project_change_folder = !features.contains(&Capability::ProjectChangeFolder);
+        self.missing_worktrees = !features.contains(&Capability::Worktrees);
         self.missing_project_icon_generate = !features.contains(&Capability::ProjectIconGenerate);
         self.missing_project_icon_read = !features.contains(&Capability::ProjectIconRead);
         self.missing_message_source = !features.contains(&Capability::MessageSource);
@@ -377,6 +379,7 @@ impl FeatureSet {
         }
         if method.starts_with("terminal/") { self.missing_terminal = true; }
         if method == crate::methods::names::PROJECT_ICON_GENERATE { self.missing_project_icon_generate = true; }
+        if method.starts_with("worktree/") { self.missing_worktrees = true; }
         if method.starts_with("voice/") { self.missing_transcription = true; }
         if method.starts_with("hubHost/") { self.missing_hub_host = true; }
         if method.starts_with("inbox/") { self.missing_channels = true; }
@@ -417,6 +420,7 @@ impl FeatureSet {
             || self.missing_request_dismiss && *capability == Capability::RequestDismiss
             || self.missing_thread_wake && *capability == Capability::ThreadWake
             || self.missing_project_change_folder && *capability == Capability::ProjectChangeFolder
+            || self.missing_worktrees && *capability == Capability::Worktrees
             || self.missing_project_icon_generate && matches!(capability, Capability::ProjectIconGenerate | Capability::ImageGeneration)
             || self.missing_project_icon_read && *capability == Capability::ProjectIconRead
             || self.missing_message_source && *capability == Capability::MessageSource

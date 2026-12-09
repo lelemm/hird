@@ -50,7 +50,7 @@ fun decodePng(base64: String?): ImageBitmap? = base64?.let {
 }
 
 /**
- * An image in the transcript (A26, WPF `TranscriptImage`): asks for its preview once shown
+ * An image in the transcript (A26): asks for its preview once shown
  * (`request`), draws it, and offers Open (`action`, the full-screen viewer).
  */
 @Composable

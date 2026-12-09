@@ -2,7 +2,7 @@
 //! docs/14-android.md).
 //!
 //! The Compose app (`android/`) draws the view frames of the same controller that drives the
-//! Windows WPF window ([`hird_app::view_protocol`]); only the transport differs: commands and
+//! Android window controller ([`hird_app::view_protocol`]); only the transport differs: commands and
 //! frames cross JNI instead of a pipe. The Kotlin side is
 //!
 //! ```kotlin

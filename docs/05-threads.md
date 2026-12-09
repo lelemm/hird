@@ -79,6 +79,7 @@ pub struct ThreadSummary {
     pub control: Control,            // Free | Mine | OtherClient | External
     pub forked_from: Option<ThreadId>,
     pub spawned_by: Option<Address>, // the agent that started this thread, possibly on another target
+    pub resource_incident: Option<String>, // target-local incident, for resource coordinators only
     pub children: u32,               // threads this one spawned; listed on demand
     pub peers: u32,                  // threads it has exchanged messages with but did not spawn
     pub root: Option<Address>,       // the orchestration this thread belongs to, if any
@@ -132,7 +133,9 @@ stop handle, until the existing process-identity watch confirms its exit.
 
 ## Pull requests
 
-A thread in a git checkout has the pull requests of its **branch** (D119). They are worked
+A thread in a git checkout has the pull requests of its **branch** (D119). The shared default
+branch never displays a PR badge; PR tools may still explicitly list its PRs. Badges require
+a matching current branch and source branch, not a stale answer from a previous checkout. They are worked
 with **on the target**, by `hirdd` (`daemon/src/forge/`), using the target's own command-line
 tools and their logins — the host never talks to a forge and holds no forge credentials.
 
@@ -239,7 +242,9 @@ thread's right-click menu. **Pin and mute — like dismiss below — are prefere
 not facts about the thread** (D92): the hub keeps them on the user's computer, the daemon
 never hears of them, and another computer does not share them. Archive is different: it
 archives the conversation in the harness, so it does go to the target. **Pin** keeps a
-thread in a *Pinned* section near the top of the sidebar, whatever its project. The other two
+thread in a *Pinned* section near the top of the sidebar, whatever its project (with the Order
+menu's **Pinned always visible**, P610, that section stays on screen and view filters such as
+Show only running do not hide it; a muted pinned thread is still only in *Muted*). The other two
 take threads out of the way:
 
 | | Mute | Archive |
@@ -278,6 +283,12 @@ stronger pending-record guard.
 A reference in a fork is not an ownership edge. Restoring the parent restores the
 whole reviewed family, including separately archived workers (P514). If a participant
 cannot be coordinated, show it and leave the family unchanged (P515).
+
+A blocked review says why in plain words and what the user can do (P612). Its
+title says "yet" only when waiting can unblock it. When the harness no longer has
+a conversation's saved history, the review of that thread offers **Remove from
+HIRD…**, the ordinary Forget confirmation. A Codex conversation with no messages
+is absent from Codex's own list but can still be archived, restored and deleted.
 
 P545 and P546 are **Confirmed** by the owner (2026-12-03). For a manual family action the initiating window
 releases its view before reservation. A view in another window or on a phone still
@@ -794,25 +805,26 @@ then reads **Resume thread discovery for this project**, which turns discovery b
 ## Sidebar grouping
 
 Three levels — machine (origin), project, worktree — each independently switchable at any
-time. They are drawn as **flat sections under sticky headers, not as a tree** (decided): the
-levels that are switched on make up each section's header.
+time. The desktop list is flat, not a tree: when the machine level is on, its sticky
+header sits above its project/worktree groups. The current group header sticks below it,
+and clicking the machine heading collapses or expands its groups.
 
 ```
-hird · feature/protocol                      devbox     ← one header per group, sticky
+devbox                                 ← sticky machine header
+hird · feature/protocol
   ▶ Fix frame decoder                            2m
   ○ Explain the handshake                        2h
-api · main                                    local
+local
+api · main
   ▶ Migrate auth module — orchestrator          3 👥
 ```
 
-Turning a level off removes that level and merges its children upward:
-
-| Origin | Project | Worktree | Result |
+| Origin | Project | Worktree | Desktop result |
 | --- | --- | --- | --- |
-| on | on | on | One section per worktree on each machine: `project · worktree` — `machine` |
-| off | on | on | One section per worktree, the same project on different machines merged |
-| on | off | off | One section per machine |
-| off | off | off | No headers: one list, newest first |
+| on | on | on | Collapsible sticky machine heading above the sticky `project · worktree` heading |
+| off | on | on | Sticky `project · worktree · machine` sections without separate machine headings |
+| on | off | off | One sticky section per machine |
+| off | off | off | No group headers: one list, newest first |
 
 Within any group, threads sort by last activity. Threads needing attention float to the top of
 their group. Grouping is a view over the same rows, so toggling is instant and needs no
@@ -970,10 +982,12 @@ own branch the same way.
 What follows from it:
 
 - **Nothing to configure.** The user never lists worktrees; they are recognised.
-- **Starting a thread in a worktree.** A new thread starts in the project's root (D65). When
-  the project's repository has other checkouts, the project picker offers them as a second,
-  optional choice — "worktree: main ▾" — and the thread then starts at the same relative place
-  in that checkout. Creating a worktree from HIRD stays out of the MVP.
+- **Starting a thread in a worktree.** A new thread starts in the project's root (D65). The
+  new-thread sentence (P608, [07](07-ui.md#new-thread)) offers the project's checkouts as its
+  second choice — "in the worktree main ▾" — and the thread then starts at the same relative
+  place in that checkout. The checkouts are those the target lists (`worktree/list`, under the
+  `worktrees` feature) and those the project's threads are in or were moved to.
+- **Creating a worktree (P609).** See [below](#creating-a-worktree-p609).
 - **A worktree that was deleted.** Its threads keep the project and the worktree name they had,
   marked as removed.
 - **A folder that is not in a repository** has no worktree; only the folder rule applies.
@@ -981,6 +995,25 @@ What follows from it:
 
 This matching applies to threads **discovered** from a harness and to threads HIRD starts
 in a linked checkout. A new thread in the project's own checkout uses its registered folder.
+
+#### Creating a worktree (P609)
+
+*Confirmed (owner, 2026-12-09).* The worktree menu of a new thread ends with **New worktree…**
+when the project's `hirdd` has the `worktrees` feature. It asks for one name and runs
+`worktree/create`: `git worktree add <the project's checkout>/.wt/<name>`, on the branch of the
+same name — checked out when it exists, else created from the checkout's `HEAD`. The draft then
+starts in the new checkout, at the project's relative place in it.
+
+- **Always inside the project, at `.wt/`.** Nothing to configure. The folder is the project's
+  own checkout's root (for a project in a subfolder of a repository, the repository's root).
+- **Ignored without touching the repository's files.** Before adding, `hirdd` appends `/.wt/` to
+  the repository's `info/exclude` unless `.wt/` is already ignored; it never edits `.gitignore`
+  or any tracked file, so `git status` stays clean.
+- **Git's refusals in words**, in the dialog: the branch is checked out elsewhere, the folder
+  exists, no commits yet, git missing. Nothing changed, so the operation is forgotten and the
+  user can change the name and try again. An uncertain outcome is shown, never re-sent
+  (invariant 10); the listing is read again so an existing worktree appears.
+- HIRD does not remove worktrees; `git worktree remove` stays the user's.
 
 #### Temporary projects
 
@@ -1005,14 +1038,29 @@ Folder   /home/user1/projects/abc/123/        ← prefilled from the thread
 Name     abc                                  ← prefilled from the last folder name; editable
 ```
 
-A folder entered as `~` opens the browser at the selected target user's home directory.
-Navigating to a folder inserts its absolute path. Saving with `~` stores the absolute home path
-on the target.
+The Folder field takes a full path (`/srv/api`, `C:\code\api`, `\\server\share`), `~` or a
+path starting with `~/` (`~\` on Windows) — both in the selected target user's home folder.
+A relative path is a field error ("Enter a full path, or one starting with ~") and Create
+project stays unavailable. `~` and `~/…` are resolved to the absolute path before they are
+sent once the window knows the target's home folder (an empty `fs/list`); `hirdd` expands them
+too, so the stored folder is always absolute. The name follows the folder — chosen, typed or
+`~` (the home folder's own name) — only while it is empty or still the last suggestion; a name
+the user typed is never replaced.
 
 In egui **Create project…** shows the machine, folder, name and number of affected threads.
-The inline folder browser supports arrow keys, Enter and **Use this folder**, and **Use the
-repository root** can fill the folder. The create action explains which required value is
-missing before it can activate.
+**Browse…** opens the **folder picker** (P606, screen 29a) as its own dialog on top of Create
+project — the same component in egui and Android, and for Settings → Projects' Add
+project and Change folder: a path field with **Home**, the folder shown with **Parent folder**
+and its subfolders (Enter or a click opens one), and one primary — **Go to folder** while the
+field holds a typed path other than the folder shown (relative to that folder), else **Use
+this folder**. A folder that does not exist (a name typed for a new project) opens at its
+nearest existing parent. While a folder is read, or after it failed, the last folder that
+listed stays on screen; the failure is the path field's error in words ("No folder at …",
+"… is not a folder", "No permission to open …"). Every navigation asks the target again
+(`fs/list`), keeping the old listing on screen meanwhile. Navigating never touches the Folder
+field behind: only **Use this folder** writes it; Cancel or Esc returns to Create project
+unchanged. **Use the repository root** can fill the folder. The create action explains which
+required value is missing before it can activate.
 
 Once created, every thread whose folder falls inside it moves under the new project at once —
 including the ones that were sitting in other temporary projects beneath that folder.

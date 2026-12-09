@@ -13,9 +13,7 @@ use std::{
     sync::{Arc, mpsc},
 };
 use hird_core::{
-    display::Renderer,
-    settings::Page,
-    themes::{Base, MAX_BYTES, Theme},
+    themes::{MAX_BYTES, Theme},
 };
 use hird_protocol::{
     ThemeAction, ThemeCallResult,
@@ -23,7 +21,7 @@ use hird_protocol::{
 };
 
 impl Palette {
-    pub(crate) fn wpf_colors(self) -> Value {
+    pub(crate) fn view_colors(self) -> Value {
         let panel = self.on_panel();
         let raised = self.on_raised();
         let rgb = |c: Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
@@ -65,7 +63,7 @@ type CaptureJob = (String, mpsc::Receiver<Result<Capture, String>>);
 pub(crate) struct Import {
     file: Option<mpsc::Receiver<Result<Option<Theme>, String>>>,
     previews: Vec<(RpcId, String, ThemeCallResult)>,
-    queued: VecDeque<(String, ThemeInput, bool)>,
+    queued: VecDeque<(String, ThemeInput)>,
     job: Option<CaptureJob>,
     cache: VecDeque<(String, Completed)>,
     pub(crate) error: Option<String>,
@@ -74,12 +72,12 @@ pub(crate) struct Import {
     export: Option<mpsc::Receiver<Result<bool, String>>>,
 }
 
-fn key(input: &ThemeInput, wpf: bool) -> String {
+fn key(input: &ThemeInput) -> String {
     let theme = match input {
         ThemeInput::BuiltIn(choice) => choice.id().to_owned(),
         ThemeInput::Custom(theme) => serde_json::to_string(theme).expect("serializable theme"),
     };
-    format!("{}:{theme}", if wpf { "wpf" } else { "egui" })
+    format!("theme:{theme}")
 }
 
 impl Import {
@@ -106,8 +104,8 @@ impl Import {
             .find_map(|(name, preview)| (name == key).then_some(preview))
     }
 
-    fn schedule(&mut self, input: ThemeInput, wpf: bool, priority: bool) -> String {
-        let key = key(&input, wpf);
+    fn schedule(&mut self, input: ThemeInput) -> String {
+        let key = key(&input);
         if self.cached(&key).is_some()
             || self
                 .job
@@ -116,11 +114,8 @@ impl Import {
         {
             return key;
         }
-        if priority {
-            self.queued.retain(|(queued, _, _)| *queued != key);
-            self.queued.push_front((key.clone(), input, wpf));
-        } else if !self.queued.iter().any(|(queued, _, _)| *queued == key) {
-            self.queued.push_back((key.clone(), input, wpf));
+        if !self.queued.iter().any(|(queued, _)| *queued == key) {
+            self.queued.push_back((key.clone(), input));
         }
         key
     }
@@ -138,23 +133,23 @@ impl Import {
             }
         }
         if self.job.is_none()
-            && let Some((name, input, wpf)) = self.queued.pop_front()
+            && let Some((name, input)) = self.queued.pop_front()
         {
             let (tx, rx) = mpsc::channel();
             let ctx = ctx.clone();
             self.job = Some((name, rx));
             std::thread::spawn(move || {
-                let _ = tx.send(crate::theme_capture::generate(input, wpf));
+                let _ = tx.send(crate::theme_capture::generate(input));
                 ctx.request_repaint();
             });
         }
     }
 
-    fn prune(&mut self, catalog: &hird_core::themes::Catalog, wpf: bool) {
+    fn prune(&mut self, catalog: &hird_core::themes::Catalog) {
         let valid: Vec<_> = catalog
             .entries
             .values()
-            .map(|theme| key(&ThemeInput::Custom(theme.clone()), wpf))
+            .map(|theme| key(&ThemeInput::Custom(theme.clone())))
             .collect();
         let keep = |name: &String| {
             name.ends_with(":dark")
@@ -163,19 +158,9 @@ impl Import {
                 || self.previews.iter().any(|(_, request, _)| request == name)
         };
         self.cache.retain(|(name, _)| keep(name));
-        self.queued.retain(|(name, _, _)| keep(name));
+        self.queued.retain(|(name, _)| keep(name));
     }
 
-    pub(crate) fn wpf_card(&self, theme: &Theme, selected: bool) -> Value {
-        let key = key(&ThemeInput::Custom(theme.clone()), true);
-        let preview = self.cached(&key);
-        json!({
-            "name": theme.name, "selected": selected,
-            "imagePath": preview.and_then(|p| p.as_ref().ok()).map(|p| p.capture.tile.to_string_lossy()),
-            "status": match preview { Some(Ok(_)) => "", Some(Err(_)) => "Preview unavailable", None => "Rendering preview…" },
-            "error": preview.and_then(|p| p.as_ref().err()),
-        })
-    }
 }
 
 /// A theme name is a label, not a path. Avoid Windows device names too.
@@ -338,8 +323,7 @@ impl HirdApp {
                 if self.theme_import.previews.len() >= 2 {
                     return Err("Theme preview is busy.".into());
                 }
-                let wpf = self.display.in_use.renderer == Renderer::WindowsWpf;
-                let key = self.theme_import.schedule(input, wpf, true);
+                let key = self.theme_import.schedule(input);
                 self.theme_import
                     .previews
                     .push((id.clone(), key, self.theme_result()));
@@ -396,14 +380,7 @@ impl HirdApp {
                 Err(message) => self.client.answer_window_call(id, reply(Err(message))),
             }
         }
-        let wpf = self.display.in_use.renderer == Renderer::WindowsWpf;
-        self.theme_import.prune(&self.ui.themes, wpf);
-        if wpf && self.ui.settings && self.ui.settings_page == Page::Appearance {
-            for theme in self.ui.themes.entries.values() {
-                self.theme_import
-                    .schedule(ThemeInput::Custom(theme.clone()), wpf, false);
-            }
-        }
+        self.theme_import.prune(&self.ui.themes);
         self.theme_import.pump(&self.ctx);
         for (id, key, mut result) in std::mem::take(&mut self.theme_import.previews) {
             if let Some(capture) = self.theme_import.cached(&key) {
@@ -446,9 +423,9 @@ mod tests {
         let p = app.p;
         assert!(!p.dark);
         assert_eq!(p.bg, Color32::from_rgb(0xcc, 0xee, 0xdd));
-        assert_eq!(p.wpf_colors()["HirdCanvas"], 0xcceedd);
+        assert_eq!(p.view_colors()["HirdCanvas"], 0xcceedd);
         let [r, g, b, a] = p.scrim.to_srgba_unmultiplied();
-        assert_eq!(p.wpf_colors()["HirdScrim"], u32::from_be_bytes([a, r, g, b]));
+        assert_eq!(p.view_colors()["HirdScrim"], u32::from_be_bytes([a, r, g, b]));
         assert_eq!(crate::theme::visuals(&p).panel_fill, p.bg);
         let mut loaded = UiPrefs::default();
         let saved = app.ui.prefs().value(keys::THEME);

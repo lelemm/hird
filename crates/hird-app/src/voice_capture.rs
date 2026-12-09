@@ -1,5 +1,5 @@
 //! The microphone for voice input on the desktop (docs/plan/voice.md), for the renderers that
-//! do not record themselves (egui, WPF): the controller opens the default input device with
+//! do not record themselves (egui): the controller opens the default input device with
 //! `cpal` on its own thread, never the UI thread, and hands out `pcm16le` chunks in the
 //! harness's format. The desktop controller records through WASAPI on Windows and ALSA on Linux.
 

@@ -226,8 +226,8 @@ pub(crate) struct UiState {
     pub pr_more: Option<((ThreadKey, String), egui::Rect)>,
     /// The threads whose rows were drawn this frame (their pull requests are kept fresh).
     pub pr_visible: Vec<ThreadKey>,
-    /// The last WPF pull request text edit acknowledged by the controller.
-    pub wpf_pr_edit: u64,
+    /// The last Android pull request text edit acknowledged by the controller.
+    pub pr_edit_revision: u64,
     /// Screenshots only: show this sidebar row's `+N` list as if hovered.
     pub pr_more_force: Option<ThreadKey>,
     /// Screenshots only: show this account's rate-limit tooltip as if hovered (D161).
@@ -260,12 +260,12 @@ pub(crate) struct UiState {
     pub ime_composing: bool,
     /// The skill picker over the composer (`/` and `$`).
     pub(crate) skills: crate::skills_ui::Picker,
-    /// The same picker over the WPF composer.
-    pub(crate) wpf_skills: crate::skills_ui::WpfSkills,
+    /// The same picker over the Android composer.
+    pub(crate) view_skills: crate::skills_ui::ViewSkills,
     /// Last renderer stop receipts (composer key, local token), not hub acknowledgements.
     pub(crate) voice_stop_token: Option<(String, String)>,
     pub(crate) turn_stop_token: Option<(String, String)>,
-    pub(crate) wpf_text: std::cell::RefCell<crate::view_controller::TextUpdates>,
+    pub(crate) view_text: std::cell::RefCell<crate::view_controller::TextUpdates>,
     pub settings: bool,
     pub settings_page: Page,
     /// Settings → Advanced → Hub → Transfer hub to…: the destination picked, and whether the
@@ -282,7 +282,7 @@ pub(crate) struct UiState {
     /// Settings → Hubs → Remove This PC, open (P435).
     #[cfg(feature = "hub")]
     pub remove_local: Option<local_choice::RemoveLocal>,
-    /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, WPF dialog).
+    /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, Android dialog).
     pub hub_rename: Option<(String, String)>,
     pub reclaim_confirm: Option<String>,
     /// Settings → Advanced → Hub → Update HIRD on <pc>…, confirming (P453).
@@ -302,7 +302,7 @@ pub(crate) struct UiState {
     pub dialog_drafts: HashMap<(TargetId, hird_protocol::ThreadId, RequestId), hird_core::dialogs::DialogDraft>,
     /// The inbox dialog shown over the shell (opened from Needs you or a notification).
     pub inbox_dialog: Option<(TargetId, RequestId)>,
-    /// The last WPF draft edit acknowledged for a hosted request.
+    /// The last Android draft edit acknowledged for a hosted request.
     pub inbox_edit_revision: Option<(TargetId, RequestId, u64)>,
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
     pub focus_search: bool,
@@ -312,6 +312,8 @@ pub(crate) struct UiState {
     pub focus_composer: bool,
     pub rename: Option<(ThreadKey, String)>,
     pub create_project: Option<CreateProject>,
+    /// The folder picker (P606), over what opened it.
+    pub folder_picker: Option<crate::folder_picker::PickerDialog>,
     pub fork: Option<ForkDialog>,
     /// Narrow layout: the thread list is open as an overlay.
     pub threads_overlay: bool,
@@ -468,7 +470,7 @@ impl UiState {
             list_focus: false,
             pr_more: None,
             pr_visible: Vec::new(),
-            wpf_pr_edit: 0,
+            pr_edit_revision: 0,
             pr_more_force: None,
             limits_tip_force: None,
             focus_card: None,
@@ -483,10 +485,10 @@ impl UiState {
             scroll_anchor: None,
             ime_composing: false,
             skills: Default::default(),
-            wpf_skills: Default::default(),
+            view_skills: Default::default(),
             voice_stop_token: None,
             turn_stop_token: None,
-            wpf_text: Default::default(),
+            view_text: Default::default(),
             settings: false,
             settings_page: Page::Targets,
             transfer_target: None,
@@ -518,6 +520,7 @@ impl UiState {
             focus_composer: false,
             rename: None,
             create_project: None,
+            folder_picker: None,
             fork: None,
             threads_overlay: false,
             drop_preview: false,
@@ -646,24 +649,21 @@ pub(crate) struct CreateProject {
     pub repo_root: Option<String>,
     /// The draft to put in the project once created ("New project…" from a draft).
     pub for_draft: Option<u64>,
-    /// The folder browser is open at this directory ("" for the home directory).
-    pub browse: Option<String>,
-    /// Changes only when a folder-picker action replaces text in the WPF fields.
+    /// The name last suggested for the folder: a name still equal to it (or empty) follows
+    /// the folder; one the user typed does not.
+    pub suggested: String,
+    /// Changes when the window replaces text in the fields (the picker's folder, the
+    /// suggested name): a renderer drops its draft.
     pub field_revision: u32,
 }
 
 impl CreateProject {
-    pub(crate) fn browse_start(&self) -> String {
-        match self.folder.trim() {
-            "~" => String::new(),
-            path => path.to_owned(),
+    /// After the folder changed (typed, chosen, or `~` learned): the name follows it while the
+    /// user has not typed one.
+    pub(crate) fn folder_changed(&mut self, home: Option<&str>) {
+        if hird_core::folder_picker::follow_name(&mut self.name, &mut self.suggested, &self.folder, home) {
+            self.field_revision += 1;
         }
-    }
-
-    pub(crate) fn navigate_folder(&mut self, path: String) {
-        self.folder.clone_from(&path);
-        self.browse = Some(path);
-        self.field_revision += 1;
     }
 }
 
@@ -723,6 +723,8 @@ pub(crate) enum Action {
     StartDraft(u64),
     Compact(ThreadKey),
     NewThread,
+    /// New → Project → this target (P607): Create project on it, from its home folder.
+    NewProject(TargetId),
     StartFirstThread,
     NewAt {
         target: TargetId,
@@ -766,6 +768,10 @@ pub(crate) enum Action {
     CreateProject(CreateProject),
     DraftProject(u64, String),
     DraftWorktree(u64, String),
+    /// Open the New worktree dialog for a draft's project (P609).
+    NewWorktree(u64),
+    /// Create the New worktree dialog's worktree (`worktree/create`).
+    CreateWorktree,
     Archive(ThreadKey),
     /// Ask once before archiving several threads (D138); they are in display order.
     OpenBulkArchive(Vec<ThreadKey>),
@@ -884,7 +890,6 @@ pub(crate) enum Action {
     /// Confirmed: move the hub to the picked target.
     TransferStart,
     TransferConfirmRoutes(bool),
-    FsList(TargetId, String),
     /// `skills/list` for a composer's picker; `true`: ask again (Retry).
     Skills(hird_core::skills::SkillScopeKey, bool),
     Scene(Scene),
@@ -1435,6 +1440,8 @@ pub(crate) enum Modal {
     Mute,
     Rename,
     CreateProject,
+    FolderPicker,
+    NewWorktree,
     CreatePr,
     UpdateNow,
     UpdateNotice,
@@ -1468,7 +1475,7 @@ impl HirdApp {
 }
 
 impl Modal {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 24] = [
         Self::UltrafastConsent,
         Self::ModeConfirm,
         Self::Fork,
@@ -1480,6 +1487,8 @@ impl Modal {
         Self::Mute,
         Self::Rename,
         Self::CreateProject,
+        Self::FolderPicker,
+        Self::NewWorktree,
         Self::CreatePr,
         Self::UpdateNow,
         Self::UpdateNotice,
@@ -1542,6 +1551,13 @@ impl HirdApp {
             Modal::Mute => ui.mute.is_some(),
             Modal::Rename => shell && ui.rename.is_some(),
             Modal::CreateProject => shell && ui.create_project.is_some(),
+            Modal::FolderPicker => ui.folder_picker.as_ref().is_some_and(|d| match d.purpose {
+                crate::folder_picker::PickerFor::CreateProject => shell && ui.create_project.is_some(),
+                crate::folder_picker::PickerFor::SettingsEdit => self.surface() == Surface::Settings && ui.settings_page == Page::Projects
+                    && crate::settings::projects::editing_folder(self),
+                crate::folder_picker::PickerFor::SettingsFlow => false,
+            }),
+            Modal::NewWorktree => shell && state.new_worktree.is_some(),
             Modal::CreatePr => state.create_pr.is_some(),
             Modal::UpdateNow => ui.update_now.is_some(),
             Modal::UpdateNotice => self.updater.notice.is_some(),
@@ -1578,6 +1594,8 @@ impl HirdApp {
             Modal::Mute => "mute",
             Modal::Rename => "rename",
             Modal::CreateProject => "create-project",
+            Modal::FolderPicker => hird_core::folder_picker::DIALOG_ID,
+            Modal::NewWorktree => "new-worktree",
             Modal::CreatePr => "create-pr",
             Modal::UpdateNow => "update-now",
             Modal::UpdateNotice => "update-notice",
@@ -2079,6 +2097,15 @@ impl HirdApp {
         self.ui.create_project = Some(project);
     }
 
+    /// New → Project → `target` (P607): Create project on a connected target, starting at its
+    /// home folder.
+    pub(crate) fn new_project_on(&mut self, target: &TargetId) {
+        if !self.client.state.target(target).is_some_and(|t| t.connected()) {
+            return;
+        }
+        self.ui.create_project = Some(crate::sidebar::create_project_for(self, target, "~"));
+    }
+
     /// "New thread in this project": a draft beside the open thread, with the same harness and
     /// model (the draft's model picker can still change both).
     pub(crate) fn new_in_project(&mut self, key: &ThreadKey) {
@@ -2387,6 +2414,7 @@ impl HirdApp {
                     }
                 }
                 Action::NewThread => self.new_thread(),
+                Action::NewProject(target) => self.new_project_on(&target),
                 Action::StartFirstThread => self.start_first_thread(),
                 Action::NewAt { target, project, worktree, folder } => {
                     self.new_thread_at(&target, project.as_deref(), worktree.as_deref(), folder.as_deref());
@@ -2503,10 +2531,16 @@ impl HirdApp {
                 Action::SetSettled(k, v) => self.client.set_settled(&k, v),
                 Action::CreateProject(cp) => {
                     // The draft (if any) is put in the project once the target created it.
-                    self.client.create_project(&cp.target, cp.folder.trim(), &cp.name, cp.for_draft);
+                    let folder = hird_core::folder_picker::for_target(&self.client.state, &cp.target, &cp.folder);
+                    self.client.create_project(&cp.target, &folder, cp.name.trim(), cp.for_draft);
                 }
                 Action::DraftProject(d, p) => self.client.set_draft_project(d, &p),
                 Action::DraftWorktree(d, root) => self.client.set_draft_worktree(d, &root),
+                Action::NewWorktree(d) => {
+                    self.ui.menu = None;
+                    self.client.open_new_worktree(d);
+                }
+                Action::CreateWorktree => self.client.create_worktree(),
                 Action::Archive(k) => {
                     self.client.archive(&k);
                     self.ui.archive = None;
@@ -2830,7 +2864,6 @@ impl HirdApp {
                         self.client.start_hub_transfer(&target);
                     }
                 }
-                Action::FsList(t, path) => self.client.fs_list(&t, &path),
                 Action::Skills(scope, force) => self.client.skills_list(&scope, force),
                 Action::Scene(s) => {
                     if let Some(h) = &self.demo {
@@ -2858,7 +2891,7 @@ impl HirdApp {
                             let selection = lp.target.as_ref().and_then(|t| t.selection);
                             self.insert_into_draft(&lp.draft, &lp.text, selection);
                         } else {
-                            // The WPF shell inserts it into the box that asked itself.
+                            // The Android shell inserts it into the box that asked itself.
                             self.files.paste_events.push((None, egui::Event::Paste(lp.text)));
                             self.ctx.request_repaint();
                         }
@@ -2891,7 +2924,7 @@ impl HirdApp {
                 Action::OpenCreatePr(k) => {
                     self.ui.menu = None;
                     if self.client.state.create_pr.is_none() {
-                        self.ui.wpf_pr_edit = 0;
+                        self.ui.pr_edit_revision = 0;
                         self.client.open_create_pr(&k);
                     }
                 }
@@ -3963,7 +3996,7 @@ impl eframe::App for HirdApp {
         #[cfg(feature = "preview")]
         let next = self.browser_agent.step(&mut self.client, &mut self.browsers, &mut self.preview_ui, std::time::Instant::now());
         #[cfg(not(feature = "preview"))]
-        let next = self.browser_agent.step(&mut self.client, &mut self.browsers, std::time::Instant::now());
+        let next = self.browser_agent.step_view(&mut self.client, &mut self.browsers, std::time::Instant::now());
         if let Some(delay) = next {
             ctx.request_repaint_after(delay);
         }
@@ -5521,6 +5554,36 @@ pub(crate) mod tests {
         assert!(ctx.memory(|m| m.focused()).is_some_and(|f| f == egui::Id::unique(("ux-dialog", "paste")).with("action.cancel")), "and has the focus");
     }
 
+    #[test]
+    fn terminal_shortcut_and_icon_work_without_a_started_thread() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        with_terminals(&mut app, &fix);
+        crate::anchors::enable(true);
+        let id = app.client.new_thread(fix.target.clone(), Some(hird_protocol::TargetPath::new("/work")));
+        app.show_new_draft(id);
+        for _ in 0..4 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        let key = crate::commander::selected_terminal_key(&app).unwrap();
+        assert!(crate::anchors::snapshot(&ctx).contains_key("composer.controls.terminal"), "selection {:?}, surface {:?}, anchors {:?}", app.client.state.selection, app.surface(), crate::anchors::snapshot(&ctx).keys().collect::<Vec<_>>());
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&key));
+        assert_eq!(app.client.state.selection, hird_core::state::Selection::NewThread(id));
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL)]);
+        assert!(!app.browsers.terms.panel_open(&key));
+
+        app.client.state.selection = hird_core::state::Selection::None;
+        keys(&ctx, &mut app, vec![]);
+        let key = crate::commander::selected_terminal_key(&app).unwrap();
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&key));
+        assert_eq!(app.client.state.selection, hird_core::state::Selection::None);
+    }
+
     /// The machine of `key` offers terminals (the terminal toggle's own condition).
     fn with_terminals(app: &mut HirdApp, key: &ThreadKey) {
         for t in app.client.state.targets.iter_mut().filter(|t| t.entry.id == key.target) {
@@ -5533,6 +5596,7 @@ pub(crate) mod tests {
                 file_view: false, file_bytes: false,
                 terminal: true,
                 budget_time_limit: false,
+                worktrees: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -5876,6 +5940,92 @@ pub(crate) mod tests {
     fn click(ctx: &egui::Context, app: &mut HirdApp, at: egui::Pos2) {
         raw(ctx, app, vec![egui::Event::PointerMoved(at), button(at, true)]);
         raw(ctx, app, vec![button(at, false)]);
+    }
+
+    /// P607: the sidebar's New opens a menu — Thread, then Project, whose submenu lists the
+    /// targets. Hovering Project opens it; a connected target opens Create project on it, at
+    /// its home. The keyboard: Right enters the submenu, Left and Esc leave only it, Enter
+    /// chooses. The collapsed strip's `+` opens the same menu.
+    #[test]
+    fn new_opens_a_menu_with_thread_and_a_project_submenu_of_targets() {
+        use hird_core::state::Selection;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::anchors::enable(true);
+        for _ in 0..2 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        let anchors = || crate::anchors::snapshot(&ctx);
+        let at = |id: &str| anchors()[id].hit.unwrap().center();
+        let targets = hird_core::sidebar::new_project_targets(&app.client.state);
+        let on = targets.iter().find(|t| t.reason.is_none()).expect("a connected demo target").clone();
+        let item = |t: &hird_core::sidebar::NewProjectTarget| format!("menu.item.{}", t.id());
+        let open_menu = |app: &mut HirdApp| {
+            click(&ctx, app, at("sidebar.bar.new"));
+            raw(&ctx, app, vec![]);
+        };
+
+        // The pointer: hover Project, then a target.
+        open_menu(&mut app);
+        assert!(anchors().contains_key("menu.item.new.thread") && anchors().contains_key("menu.item.new.project"));
+        assert!(!anchors().contains_key(&item(&on)), "the targets wait for the submenu");
+        let project = at("menu.item.new.project");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(project)]);
+        raw(&ctx, &mut app, vec![]);
+        for t in &targets {
+            assert!(anchors().contains_key(&item(t)), "a row for {}", t.label);
+        }
+        let row = anchors()[&item(&on)].hit.unwrap();
+        assert!(row.left() > anchors()["menu.item.new.project"].hit.unwrap().right(), "beside the menu, on its right");
+        assert!(app.ui.create_project.is_none(), "opening the submenu chooses nothing");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(egui::pos2(project.x + 60.0, project.y))]);
+        click(&ctx, &mut app, row.center());
+        raw(&ctx, &mut app, vec![]);
+        let d = app.ui.create_project.as_ref().expect("Create project opened");
+        assert_eq!((&d.target, d.folder.as_str(), d.for_draft), (&on.target, "~", None));
+        assert!(!anchors().contains_key("menu.item.new.thread"), "the menu closed");
+
+        // The keyboard: Down to Project, Right into it, Left and Esc out of it, Enter chooses.
+        app.ui.create_project = None;
+        raw(&ctx, &mut app, vec![]);
+        open_menu(&mut app);
+        raw(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(anchors().contains_key(&item(&on)), "Right opens the submenu");
+        raw(&ctx, &mut app, vec![press(Key::ArrowLeft, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(!anchors().contains_key(&item(&on)), "Left closes only the submenu");
+        assert!(anchors().contains_key("menu.item.new.project"), "the menu stays open");
+        raw(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(!anchors().contains_key(&item(&on)) && anchors().contains_key("menu.item.new.project"), "Esc closes only the submenu");
+        raw(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(anchors().contains_key(&item(&targets[0])), "Enter on Project opens it too");
+        assert!(app.ui.create_project.is_none());
+        let first = targets.iter().find(|t| t.reason.is_none()).unwrap();
+        raw(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.create_project.as_ref().map(|d| &d.target), Some(&first.target), "Enter chooses the first connected target");
+
+        // Thread starts a draft.
+        app.ui.create_project = None;
+        raw(&ctx, &mut app, vec![]);
+        open_menu(&mut app);
+        click(&ctx, &mut app, at("menu.item.new.thread"));
+        raw(&ctx, &mut app, vec![]);
+        assert!(matches!(app.client.state.selection, Selection::NewThread(_)), "Thread starts a draft");
+        assert!(app.ui.create_project.is_none());
+
+        // The collapsed strip's + opens the same menu.
+        app.ui.sidebar.toggle();
+        for _ in 0..3 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        open_menu(&mut app);
+        assert!(anchors().contains_key("menu.item.new.thread") && anchors().contains_key("menu.item.new.project"), "the strip's + opens New's menu");
     }
 
     fn answer_paste(ctx: &egui::Context, app: &mut HirdApp, text: &str) {
@@ -7949,7 +8099,7 @@ pub(crate) mod tests {
         assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), target_folder);
         crate::anchors::enable(true);
         shell_draw_fixture(&mut app, &ctx);
-        shell_press_anchor(&mut app, &ctx, "thread.subtitle.worktree");
+        shell_press_anchor(&mut app, &ctx, "draft.sentence.worktree");
         shell_press_anchor(&mut app, &ctx, &format!("menu.item.worktree:{alternate}"));
         assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), expected_folder);
 
@@ -8879,7 +9029,7 @@ pub(crate) mod tests {
         assert!(app.client.state.new_threads[0].project.is_none());
         assert!(app.client.state.new_threads[0].target.is_none());
         let expected = app.client.state.projects.iter().find(|p| p.target.as_str() == "devbox" && p.name == "hird").unwrap().id.clone();
-        click(&mut app, "thread.subtitle.project");
+        click(&mut app, "draft.sentence.project");
         frame(&mut app, vec![]);
         click(&mut app, &format!("menu.item.project:{expected}"));
         let draft = &app.client.state.new_threads[0];
@@ -8888,7 +9038,7 @@ pub(crate) mod tests {
         assert_eq!(draft.cwd.as_ref().map(|p| p.as_str()), Some("/home/dev/hird"));
         assert!(app.ui.create_project.is_none());
         frame(&mut app, vec![]);
-        click(&mut app, "thread.subtitle.project");
+        click(&mut app, "draft.sentence.project");
         frame(&mut app, vec![]);
         click(&mut app, "menu.item.new-project:devbox");
         let modal = app.ui.create_project.as_ref().unwrap();
@@ -8987,7 +9137,7 @@ pub(crate) mod tests {
         for _ in 0..4 {
             frame(&mut app, 960.0, vec![]);
         }
-        assert_eq!(app.ui.chat_column.unwrap().width(), 448.0);
+        assert_eq!(app.ui.chat_column.unwrap().width(), hird_core::shell_layout::AGENTS_FLOATING_MIN);
         assert!(!snap().contains_key("agents.compact"));
         assert_eq!(snap()["thread.title"].visual.left(), snap()["thread.subtitle"].visual.left());
         assert_eq!(snap()["thread.title"].visual.left(), snap()["composer"].visual.left());
@@ -9034,7 +9184,7 @@ pub(crate) mod tests {
         assert!(!app.browsers.areas[&thread].fitted_tabs);
         assert_eq!(app.browsers.areas[&thread].ratio, ratio);
         assert_eq!(app.ui.pill_position, 0.73);
-        assert_eq!(app.ui.chat_column.unwrap().width(), 448.0);
+        assert_eq!(app.ui.chat_column.unwrap().width(), hird_core::shell_layout::AGENTS_FLOATING_MIN);
     }
 
     #[test]
@@ -9812,7 +9962,7 @@ pub(crate) mod tests {
         let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| r.center() + egui::vec2(60.0, hird_core::design::menu::PAD + hird_core::design::row::ONE / 2.0)).unwrap();
         click_at(&ctx, &mut app, item, egui::PointerButton::Primary, Modifiers::NONE);
         let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
-        assert_eq!(review.title, "Cannot archive the selected threads yet");
+        assert_eq!(review.title, "Cannot archive the selected threads");
         assert_eq!(review.confirm, None);
         assert!(review.body().contains("Update the hub"));
         let hub = app.demo.clone().unwrap();
@@ -9978,6 +10128,33 @@ pub(crate) mod tests {
     fn discovery_click(ctx: &egui::Context, app: &mut HirdApp, id: &str, button: egui::PointerButton) {
         click_at(ctx, app, discovery_hit(ctx, id).center(), button, Modifiers::NONE);
         keys(ctx, app, vec![]);
+    }
+
+    #[test]
+    fn sidebar_project_stays_sticky_below_its_machine() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        app.ui.sidebar_discovery.toggle_sessions("g|p:devbox/portal-api");
+        let frame = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 420.0))),
+            ..Default::default()
+        };
+        window_frame(&ctx, &mut app, frame());
+        let heading = "machine:devbox";
+        let find_heading = |app: &HirdApp| app.ui.list_heads.iter()
+            .find(|(id, _)| id == heading).unwrap().1.top();
+        let project = "sidebar.group.g|p:devbox/portal-api|m:devbox";
+        let initial = find_heading(&app);
+        let top = app.ui.list_rect.unwrap().top();
+        let project_top = discovery_hit(&ctx, project).top();
+        // Scroll into the project, beyond its full header.
+        let offset = project_top - top + hird_core::design::row::ONE + 1.0;
+        crate::ux_side::request_scroll(&ctx, "sidebar.scroll", offset);
+        window_frame(&ctx, &mut app, frame());
+        window_frame(&ctx, &mut app, frame());
+        assert!(initial >= top);
+        assert!((find_heading(&app) - top).abs() < 1.0);
+        assert!((discovery_hit(&ctx, project).top() - top - hird_core::design::row::ONE).abs() < 1.0);
     }
 
     #[test]
@@ -10657,6 +10834,41 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&ci), "Rename for CI integration");
+    }
+
+    /// P610: with Pinned always visible the Pinned section is a band above the list: scrolling
+    /// the list to its end leaves the pinned rows where they were.
+    #[test]
+    fn pinned_always_visible_keeps_the_pinned_band_while_the_list_scrolls() {
+        crate::anchors::enable(true);
+        // A short window, so that the demo's list scrolls.
+        let short = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 420.0)));
+        let rows_at = |ctx: &egui::Context, app: &mut HirdApp, to_end: bool| {
+            app.ui.sidebar_to_end = to_end;
+            for _ in 0..4 {
+                window_frame(ctx, app, egui::RawInput { screen_rect: short, ..Default::default() });
+            }
+            app.ui.list_rows.clone()
+        };
+        let pinned = threads::orchestrator();
+        for always in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            assert!(app.client.state.is_pinned(&pinned), "the demo's orchestrator is pinned");
+            app.ui.ordering.pinned_visible = always;
+            let top = rows_at(&ctx, &mut app, false);
+            let before = top.iter().find(|(k, _)| *k == pinned).map(|(_, r)| *r).expect("the pinned row is drawn");
+            let last = top.last().map(|(k, _)| k.clone());
+            let end = rows_at(&ctx, &mut app, true);
+            assert_ne!(end.last().map(|(k, _)| k.clone()), last, "the list scrolled to another end");
+            let after = end.iter().find(|(k, _)| *k == pinned).map(|(_, r)| *r);
+            if always {
+                assert_eq!(after, Some(before), "the pinned row stays put");
+                assert!(end.iter().filter(|(k, _)| *k != pinned).all(|(_, r)| r.top() >= before.bottom()), "the rest scrolls beneath the band");
+            } else {
+                assert_ne!(after, Some(before), "without it the pinned row scrolls away");
+            }
+        }
     }
 
     #[test]

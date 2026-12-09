@@ -313,7 +313,7 @@ pub(crate) fn people(p: &Painter, c: Pos2, d: f32, col: Color32) {
 
 
 /// A shell prompt, `>_` (terminal tabs and the composer row's Terminal button). The same path
-/// as WPF's: M2 4 L6 8 L2 12 M8 12 H14 in a 16 × 16 box.
+/// using these coordinates: M2 4 L6 8 L2 12 M8 12 H14 in a 16 × 16 box.
 pub(crate) fn prompt(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.09).max(1.2);
