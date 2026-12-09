@@ -38,7 +38,7 @@ Processes ([02 Architecture](02-architecture.md#processes)):
 | --- | --- | --- |
 | Code execution as the user on each target | every target | Whoever can start a turn, answer an approval or open a terminal runs code as that user. |
 | HIRD's generated SSH private keys | host `<data>/ssh/keys/<server>/` (user-only); copied on a hub move | Password-less login to the user's servers. |
-| Harness credentials (Codex, Claude Code logins, `gh` / `az` logins) | each target, owned by those tools | HIRD must never copy, store, return or log them. The one exception is the Claude voice fallback (P390): read, held for one handshake, discarded. |
+| Harness credentials (Codex, Claude Code logins, `gh` / `az` logins) | each target, owned by those tools | HIRD must never copy, store, return or log them. Two exceptions read one, hold it for a single use and discard it: the Claude voice fallback (P390), for one handshake, and Create project's clone (P615), for one `git clone` on the same target. |
 | Transcripts, journals, uploads, drafts, the host cache and startup snapshot | targets and host | May contain source code, secrets pasted by the user, customer data. |
 | Pending approvals and questions | `hirdd` journal | Answering one is the user's decision; a forged or auto answer is code execution. |
 | Agent identity (`from` on mesh messages, `spawnedBy`) | stamped by `hirdd` | A parent's messages act for the user (P442); forging that identity is privilege escalation. |
@@ -97,6 +97,13 @@ Review any change that touches one of these with the matching rules below.
     context is used throughout the call, including push and PR creation; it does not change
     the calling thread or grant access to other repositories.
 13. **CI and release workflows** (`.github/workflows/`): build and sign what every user installs.
+14. **Project clone** (`project/clone`, `daemon/src/forge/clone.ts`, P615): clones a URL the
+    user typed into a folder on the target, then makes it a project. For a GitHub or Azure
+    DevOps HTTPS URL it reads the target's `gh auth token` or an `az` access token and hands it
+    to that one `git clone`. The URL is read once and strictly (`strictHttps`): the host the
+    forge is told from, the header's scope and the host git connects to must be identical, and
+    a URL with a query, fragment, port, password, backslash or whitespace — or plain `http://`
+    — gets no token. The URL is passed after `--`, so it cannot be read as a git option.
 
 ## Rules a change must keep
 
@@ -160,7 +167,13 @@ A change that breaks one is a finding unless the same change adds a decision tha
   added. HIRD's own keys keep user-only permissions wherever they are written, including after
   a hub move.
 - Harness and forge credentials are never read by HIRD except the Claude voice fallback (P390),
-  which holds the token only for the handshake and never returns, copies, refreshes or logs it.
+  which holds the token only for the handshake and never returns, copies, refreshes or logs it,
+  and the project clone (P615). The clone reads the target's own `gh` or `az` token on that
+  target only, for a strictly parsed HTTPS URL of that forge's host (surface 14). It hands the
+  token to one `git clone` through that process's environment (`GIT_CONFIG_*`, readable only by
+  the same user), as an `http.<https://host/>.extraHeader` scoped to that host, so a submodule on
+  another host is not sent it (whether curl drops it on a cross-host redirect is not verified). The token never appears on a command line, in the
+  clone's `.git/config`, in a result, error, journal or log, and never leaves the target.
 - Logs, errors, diagnostics, telemetry, the startup snapshot and the Android cache contain no
   credentials, tokens, attachment tickets or full request bodies.
 - Attachment tickets reach the bridge only through its environment or stdin, never on a command
