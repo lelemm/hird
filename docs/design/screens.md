@@ -254,6 +254,12 @@ closer to a mail client's message list than to a file explorer.
   unseen ones, each in the chosen order — and drop back once answered or seen. While the
   pointer is over the list (or a row's menu is open) a reorder waits until it leaves, so a
   row never jumps away under the pointer. The choice is remembered like the grouping.
+  The last group holds **Show only running** (D129, with its key) and **Pinned always
+  visible** (P610, off by default). With the latter on, *Pinned* is a band above the list:
+  its header and rows stay put while everything else scrolls beneath, up to 40% of the
+  list's height (beyond that its rows scroll inside the band, under its header), and pinned
+  threads are listed even when Show only running would hide them. Searching still filters
+  them; a muted pinned thread stays in *Muted*.
 - **There is no *Needs you* section** (D116): what needs the user floats to the top of its
   group and carries the red exclamation, and the **Needs-you button** (D117) — the red
   exclamation with a count, beside the back and forward buttons, shown only while something
@@ -262,7 +268,7 @@ closer to a mail client's message list than to a file explorer.
   thread is listed in its group, not under *Muted*, until it is answered.
 - **Pinned** is the first section, with the header "Pinned · 1": threads the user pinned,
   whatever their project. A pinned thread is listed here instead of under its project. Hidden
-  when empty.
+  when empty. Sticky as a whole while **Pinned always visible** (P610) is on.
 - **A project header shows the name the user gave the project** — "Billing API", not a path.
 - **A temporary project** — a folder that has discovered threads but is not a project yet —
   has its header in *italics*, with a small dashed-circle mark, showing the folder path

@@ -212,6 +212,7 @@ fn has_effect(app: &HirdApp, cmd: Cmd, key: &ThreadKey, actions: &[Action], out:
         Cmd::UnseenFirst => !app.ui.ordering.unseen_first,
         Cmd::NeedsFirst => !app.ui.ordering.needs_first,
         Cmd::RunningOnly => app.ui.ordering.running_only,
+        Cmd::PinnedVisible => app.ui.ordering.pinned_visible,
         Cmd::ShowDismissed => app.ui.grouping.show_dismissed,
         Cmd::ShowArchived => app.ui.archived_open,
         Cmd::ZoomIn => app.ui.font_size == size::UI + ZOOM_STEP,

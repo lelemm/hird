@@ -10,6 +10,7 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -195,8 +196,44 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
 
         val searching = sidebar["searchResults"].flag()
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(Modifier.fillMaxSize().onGloballyPositioned { listOrigin = it.positionInRoot() }, state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp)) {
+        // Pinned always visible (P610): the Pinned section is a band above the list, which
+        // scrolls beneath it; at most 40% of the room, its rows scrolling inside past that.
+        val pinnedBand = if (!searching && sidebar["pinnedSticky"].flag()) sections.firstOrNull()?.takeIf { it["id"].str == "pinned" } else null
+        val listSections = if (pinnedBand != null) sections.drop(1) else sections
+        var boxOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxOrigin = it.positionInRoot() }) {
+        val room = maxHeight
+        Column(Modifier.fillMaxSize()) {
+        if (pinnedBand != null) {
+            val sid = pinnedBand["id"].str
+            pinnedBand["header"].obj()?.let { header ->
+                androidx.compose.runtime.key(startup) {
+                    SectionHeader(header, pinnedBand["collapsed"].flag(), outlined = false,
+                        enabled = !startup.readOnly, send = send,
+                        onToggle = { ActionItem.of(header["toggle"])?.let { sectionAction(sid, it) } },
+                        onPrimary = { sectionAction(sid, it) },
+                        onHold = { if (!startup.readOnly) headerMenu = JsonObject(mapOf("sectionId" to JsonPrimitive(sid), "header" to header)) },
+                    )
+                }
+            }
+            Column(Modifier.fillMaxWidth().heightIn(max = room * 0.4f).verticalScroll(rememberScrollState())) {
+                for (row in pinnedBand["rows"].objects) {
+                    val rid = row["id"].str
+                    androidx.compose.runtime.key(startup, rid) {
+                        ThreadRow(row,
+                            selected = rid in selection,
+                            drag = dragHandler.takeUnless { startup.readOnly },
+                            onOpen = { if (!startup.readOnly && selection.isNotEmpty()) toggle(rid) else { send("sidebar.open", mapOf("id" to rid)); openThread(rid) } },
+                            onHold = if (startup.readOnly) null else { { rowMenu = row } },
+                            prAction = { action, number -> send("pr.action", mapOf("id" to rid, "action" to action, "number" to number)) },
+                            prOthers = { if (!startup.readOnly) prOthers = row }, prMenu = { if (!startup.readOnly) prMenu = row },
+                            settleAction = if (startup.readOnly) null else { a -> send("sidebar.action", mapOf("action" to a.id, "ids" to listOf(rid))) })
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { listOrigin = it.positionInRoot() }, state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp)) {
             if (searching) {
                 sidebar["searchStatus"].text?.let { s -> item("searchStatus") { T(s, type.small, c.muted, modifier = Modifier.padding(16.dp, 10.dp)) } }
                 sidebar["searchError"].text?.let { s -> item("searchError") { T(s, type.small, c.failure, modifier = Modifier.padding(16.dp, 4.dp)) } }
@@ -216,11 +253,11 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             } else {
                 // Dialogs integrators raised without a thread (P418), above every thread.
                 if (shell["inbox"].list.isNotEmpty()) item("inbox") { InboxRows(shell["inbox"], send) }
-                for ((index, section) in sections.withIndex()) {
+                for ((index, section) in listSections.withIndex()) {
                     val sid = section["id"].str
                     if (selection.isEmpty() && section["emptyGroup"].flag()) {
-                        if (sections.getOrNull(index - 1)?.get("emptyGroup").flag()) continue
-                        val run = sections.drop(index).takeWhile { it["emptyGroup"].flag() }
+                        if (listSections.getOrNull(index - 1)?.get("emptyGroup").flag()) continue
+                        val run = listSections.drop(index).takeWhile { it["emptyGroup"].flag() }
                         item("empty-groups:$sid") {
                             androidx.compose.runtime.key(startup) {
                                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = metrics.panelInset),
@@ -300,6 +337,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 }
             }
         }
+        }
 
         // The card that follows the finger: "Move to api", or why the drop is refused.
         dragAt?.let { at ->
@@ -310,7 +348,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 action?.enabled == true -> "Move to $label"
                 else -> hoverDrop?.get("detail").text ?: "Cannot move here"
             }
-            val y = with(androidx.compose.ui.platform.LocalDensity.current) { (at.y - listOrigin.y).toDp() }
+            val y = with(androidx.compose.ui.platform.LocalDensity.current) { (at.y - boxOrigin.y).toDp() }
             Box(Modifier.padding(start = 56.dp, top = (y - 52.dp).coerceAtLeast(0.dp)).clip(RoundedCornerShape(6.dp)).background(c.raised).padding(horizontal = 12.dp, vertical = 8.dp)) {
                 T(text, type.ui, if (action?.enabled == true || hoverSection == null) c.text else c.failure, maxLines = 2)
             }

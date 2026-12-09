@@ -10659,6 +10659,41 @@ pub(crate) mod tests {
         assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&ci), "Rename for CI integration");
     }
 
+    /// P610: with Pinned always visible the Pinned section is a band above the list: scrolling
+    /// the list to its end leaves the pinned rows where they were.
+    #[test]
+    fn pinned_always_visible_keeps_the_pinned_band_while_the_list_scrolls() {
+        crate::anchors::enable(true);
+        // A short window, so that the demo's list scrolls.
+        let short = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 420.0)));
+        let rows_at = |ctx: &egui::Context, app: &mut HirdApp, to_end: bool| {
+            app.ui.sidebar_to_end = to_end;
+            for _ in 0..4 {
+                window_frame(ctx, app, egui::RawInput { screen_rect: short, ..Default::default() });
+            }
+            app.ui.list_rows.clone()
+        };
+        let pinned = threads::orchestrator();
+        for always in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            assert!(app.client.state.is_pinned(&pinned), "the demo's orchestrator is pinned");
+            app.ui.ordering.pinned_visible = always;
+            let top = rows_at(&ctx, &mut app, false);
+            let before = top.iter().find(|(k, _)| *k == pinned).map(|(_, r)| *r).expect("the pinned row is drawn");
+            let last = top.last().map(|(k, _)| k.clone());
+            let end = rows_at(&ctx, &mut app, true);
+            assert_ne!(end.last().map(|(k, _)| k.clone()), last, "the list scrolled to another end");
+            let after = end.iter().find(|(k, _)| *k == pinned).map(|(_, r)| *r);
+            if always {
+                assert_eq!(after, Some(before), "the pinned row stays put");
+                assert!(end.iter().filter(|(k, _)| *k != pinned).all(|(_, r)| r.top() >= before.bottom()), "the rest scrolls beneath the band");
+            } else {
+                assert_ne!(after, Some(before), "without it the pinned row scrolls away");
+            }
+        }
+    }
+
     #[test]
     fn sidebar_hover_settle_action_does_not_open_the_thread() {
         crate::anchors::enable(true);

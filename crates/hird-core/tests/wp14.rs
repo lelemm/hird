@@ -428,3 +428,48 @@ fn settling_is_a_view_patch_and_does_not_clear_existing_flags() {
     assert!(c.state.summary(&idle).unwrap().archived && c.state.is_settled(&idle));
     assert!(!labels(&thread_menu(&c.state, &idle, NOW)).iter().any(|label| label == "Unsettle"));
 }
+
+// ── P610: pinned always visible ──────────────────────────────────────────────────────────
+
+fn pinned_titles(c: &hird_core::client::Client, o: Ordering, filter: &str) -> Vec<String> {
+    let map = AttentionMap::compute(&c.state);
+    sections(&c.state, &map, Grouping::default(), o, filter, Open { muted: true, ..Open::default() }, NOW, Zone::UTC)
+        .into_iter()
+        .filter(|s| s.kind == SectionKind::Pinned)
+        .flat_map(|s| s.rows.into_iter().map(|r| r.title))
+        .collect()
+}
+
+#[test]
+fn pinned_always_visible_overrides_running_only_but_not_search_or_mute() {
+    let (mut c, hub) = common::boot_with_independent_threads();
+    // billing-service is done: Show only running hides it, pinned or not.
+    let billing = threads::billing();
+    c.set_view(&billing, ViewPatch { pinned: Some(true), ..Default::default() });
+    settle(&mut c, &hub);
+    if c.state.selected_thread() == Some(&billing) {
+        return;
+    }
+    let only = Ordering { running_only: true, unseen_first: false, needs_first: false, ..Ordering::default() };
+    assert!(pinned_titles(&c, Ordering::default(), "").contains(&"billing-service".to_owned()));
+    assert!(!pinned_titles(&c, only, "").contains(&"billing-service".to_owned()), "off: the view filter hides it");
+    let always = Ordering { pinned_visible: true, ..only };
+    assert!(pinned_titles(&c, always, "").contains(&"billing-service".to_owned()), "on: pinned is listed anyway");
+    // The unpinned threads are still filtered.
+    assert!(group_titles(&c, always, "api").iter().all(|t| t != "billing-service"));
+    // An explicit search still filters the pinned rows.
+    assert!(pinned_titles(&c, always, "no such title").is_empty());
+    assert!(pinned_titles(&c, always, "billing").contains(&"billing-service".to_owned()));
+    // Muted wins: a muted pinned thread is in Muted, never in Pinned, and Show only running
+    // still hides it.
+    c.set_muted(&billing, true);
+    settle(&mut c, &hub);
+    assert!(!pinned_titles(&c, always, "").contains(&"billing-service".to_owned()));
+    let muted = |o| {
+        let map = AttentionMap::compute(&c.state);
+        sections(&c.state, &map, Grouping::default(), o, "", Open { muted: true, ..Open::default() }, NOW, Zone::UTC)
+            .into_iter().filter(|s| s.kind == SectionKind::Muted).flat_map(|s| s.rows).any(|r| r.key == billing)
+    };
+    assert!(muted(Ordering { pinned_visible: true, ..Ordering::default() }), "listed in Muted, not Pinned");
+    assert!(!muted(always), "running only still hides a muted thread");
+}

@@ -578,6 +578,7 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
         Cmd::UnseenFirst => app.ui.ordering.unseen_first = !app.ui.ordering.unseen_first,
         Cmd::NeedsFirst => app.ui.ordering.needs_first = !app.ui.ordering.needs_first,
         Cmd::RunningOnly => app.ui.ordering.running_only = !app.ui.ordering.running_only,
+        Cmd::PinnedVisible => app.ui.ordering.pinned_visible = !app.ui.ordering.pinned_visible,
         Cmd::ShowDismissed => app.ui.grouping.show_dismissed = !app.ui.grouping.show_dismissed,
         Cmd::ShowArchived => app.ui.archived_open = !app.ui.archived_open,
         Cmd::ZoomIn => app.ui.font_size = (app.ui.font_size + ZOOM_STEP).min(ZOOM_MAX),

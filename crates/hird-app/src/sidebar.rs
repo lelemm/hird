@@ -22,6 +22,8 @@ const ROW2: f32 = row::TWO;
 /// A group header, and the space above every header but the first.
 const HEAD: f32 = row::ONE;
 const HEAD_GAP: f32 = space::S;
+/// The most of the list's height the Pinned band takes when it is always visible (P610).
+const PINNED_SHARE: f32 = 0.4;
 /// A row's inset from the panel's edges.
 const INSET: f32 = row::INSET;
 
@@ -530,7 +532,6 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, acti
 
 /// The list's rows and headers, virtualised, with sticky headers and the painted scrollbar.
 fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area: Rect, actions: &mut Vec<Action>) {
-    let p = app.p;
     let fresh = window_sections(app, map, now);
     // Rows do not jump under the pointer (D116): while it is over the list, or a row's menu
     // is open, a reorder waits until it leaves.
@@ -545,11 +546,41 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     app.ui.list_sel.retain_listed(&order);
     list_keys(ui.ctx(), app, &order);
     app.ui.list_order = order;
-    let mut lines: Vec<(f32, f32, Line<'_>)> = Vec::new();
+    app.ui.list_rows.clear();
+    app.ui.list_heads.clear();
+    app.ui.drop_zones.clear();
+    app.ui.header_menu_drawn = false;
+    let tint = ui.painter_at(area);
+    let drop_fill = tint.add(egui::Shape::Noop);
+    let older_reveal = app.ui.sidebar_older_reveal.take();
+    // Pinned always visible (P610): the Pinned section is a band of its own above the list,
+    // which scrolls beneath it. The band is at most `PINNED_SHARE` of the list's height (never
+    // less than its header and one row); past that, it scrolls inside itself.
+    let split = app.ui.ordering.pinned_visible && secs.first().is_some_and(|s| s.kind == SectionKind::Pinned);
+    let (pinned, rest) = secs.split_at(usize::from(split));
+    let mut list_rect = None;
+    let rest_area = if split {
+        let natural = list_lines(app, pinned).1;
+        let cap = (area.height() * PINNED_SHARE).max(HEAD + ROW2);
+        let band = Rect::from_min_size(area.min, vec2(area.width(), natural.min(cap).min(area.height())));
+        list_rect = Some(pane(ui, app, now, pinned, band, true, None, actions));
+        Rect::from_min_max(pos2(area.left(), (band.bottom() + HEAD_GAP).min(area.bottom())), area.max)
+    } else {
+        area
+    };
+    let shown = pane(ui, app, now, rest, rest_area, false, older_reveal, actions);
+    app.ui.list_rect = Some(list_rect.map_or(shown, |band: Rect| band.union(shown)));
+    drag_overlay(ui, app, &secs, &tint, drop_fill, actions);
+}
+
+/// A section's lines (headers, rows, captions), each at its top with its height, and their
+/// total height.
+fn list_lines<'a>(app: &HirdApp, secs: &'a [Section]) -> (Vec<(f32, f32, Line<'a>)>, f32) {
+    let mut lines: Vec<(f32, f32, Line<'a>)> = Vec::new();
     let mut y = 0.0;
     let mut first = true;
     let mut older_scopes = std::collections::BTreeSet::new();
-    for s in &secs {
+    for s in secs {
         if s.header.is_some() {
             if !first {
                 y += HEAD_GAP;
@@ -589,31 +620,38 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
             }
         }
     }
-    let total = y;
+    (lines, y)
+}
+
+/// One scrolling part of the list, virtualised, with sticky headers and the painted scrollbar:
+/// the whole list, or (P610) the Pinned band (`band`) or the rest below it. Its visible rect.
+#[allow(clippy::too_many_arguments, reason = "a part of the list is drawn from all of these")]
+fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], area: Rect, band: bool, older_reveal: Option<OlderScope>, actions: &mut Vec<Action>) -> Rect {
+    let p = app.p;
+    let (lines, total) = list_lines(app, secs);
+    let (salt, anchor, scope) = if band {
+        ("sidebar-pinned", "sidebar.pinned.scroll", "sidebar-pinned-scope")
+    } else {
+        ("sidebar-list", "sidebar.scroll", "sidebar-list-scope")
+    };
+    let zones_from = app.ui.drop_zones.len();
     let list_h = area.height();
     let selected = app.client.state.selected_thread().cloned();
     let mut sa = egui::ScrollArea::vertical()
-        .id_salt("sidebar-list")
+        .id_salt(salt)
         .max_height(list_h)
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    if let Some(v) = ux_side::take_scroll(ui.ctx(), "sidebar.scroll") {
+    if let Some(v) = ux_side::take_scroll(ui.ctx(), anchor) {
         sa = sa.vertical_scroll_offset(v);
     }
-    if app.ui.sidebar_to_end {
+    if !band && app.ui.sidebar_to_end {
         // Held for the screenshot's settle frames (the area learns its size on the first).
         app.ui.sidebar_to_end = app.shots.is_some();
         sa = sa.vertical_scroll_offset((total - list_h).max(0.0));
     }
-    app.ui.list_rows.clear();
-    app.ui.list_heads.clear();
-    app.ui.drop_zones.clear();
-    app.ui.header_menu_drawn = false;
-    let tint = ui.painter_at(area);
-    let drop_fill = tint.add(egui::Shape::Noop);
-    let older_reveal = app.ui.sidebar_older_reveal.take();
     let saved = app.startup_stale();
-    let shown = HirdApp::saved_scroll_ui(ui, saved, area, "sidebar-list-scope", |ui| {
+    let shown = HirdApp::saved_scroll_ui(ui, saved, area, scope, |ui| {
         ui.set_clip_rect(area);
         sa.show_viewport(ui, |ui, view| {
             if saved { ui.disable(); ui.set_opacity(1.0); }
@@ -677,23 +715,22 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
                     let rect = Rect::from_min_size(pos2(left, origin + top), vec2(width, HEAD));
                     ui.painter().rect_filled(Rect::from_min_max(pos2(left - INSET, rect.top()), pos2(left + width + INSET, rect.bottom())), 0.0, p.panel);
                     app.ui.list_heads.push((s.id.clone(), rect));
-                    if let Some((_, zone)) = app.ui.drop_zones.iter_mut().find(|(id, _)| *id == s.id) {
+                    if let Some((_, zone)) = app.ui.drop_zones[zones_from..].iter_mut().find(|(id, _)| *id == s.id) {
                         *zone = zone.union(rect);
                     } else {
-                        app.ui.drop_zones.insert(0, (s.id.clone(), rect));
+                        app.ui.drop_zones.insert(zones_from, (s.id.clone(), rect));
                     }
                     header(ui, app, s, rect, actions);
                 }
             }
         })
     });
-    app.ui.list_rect = Some(shown.inner_rect);
-    ux_side::scrollbar(ui, &p, area, &shown, "sidebar.scroll");
-    // Keep the zones inside the list's visible area.
-    for (_, z) in &mut app.ui.drop_zones {
+    ux_side::scrollbar(ui, &p, area, &shown, anchor);
+    // Keep this part's zones inside its visible area.
+    for (_, z) in &mut app.ui.drop_zones[zones_from..] {
         *z = z.intersect(shown.inner_rect);
     }
-    drag_overlay(ui, app, &secs, &tint, drop_fill, actions);
+    shown.inner_rect
 }
 
 /// A sidebar report stays reachable when the sidebar folds to its strip.
