@@ -95,7 +95,7 @@ import { METHODS } from "../protocol/generated/constants.js";
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
-import { SideChatRefused } from "../providers/types.js";
+import { NativeHistoryMissing, SideChatRefused } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, MeshToolResult, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance, type ProviderEventBinding } from "../providers/registry.js";
@@ -6799,7 +6799,7 @@ ${plan.markdown}` : p.feedback!;
       const { address, parent } = todo.pop()!;
       if (deleted.has(address) || this.retention.retiredAddress(address)) continue;
       if (members.has(address)) {
-        block(address, "family_changed", "The family has a duplicate or cyclic ownership edge.");
+        block(address, "family_changed", "This thread's workers changed while HIRD was checking them. Try again.");
         continue;
       }
       const id = local(address)!;
@@ -6815,12 +6815,12 @@ ${plan.markdown}` : p.feedback!;
         || (rt && rt.record.storeKey !== storeKey)
         || (!rt && memo?.store !== storeKey)
         || (!rt && threadIdFor(instance.config.kind, storeKey, instance.config.id, native) !== id)) {
-        block(address, "identity_unverified", "The conversation or its bound store could not be verified.");
+        block(address, "identity_unverified", "HIRD could not match this thread to its conversation in the harness. Try again after the harness reconnects; you can also remove it from HIRD.");
         continue;
       }
       const meshParent = rt ? mesh.retentionParent(rt) : null;
       if (parent && meshParent !== parent) {
-        block(address, "family_changed", "The worker does not confirm the parent's ownership edge.");
+        block(address, "family_changed", "This worker no longer reports to the thread being checked. Try again.");
         continue;
       }
       const deleting = p.action === "delete";
@@ -6828,15 +6828,16 @@ ${plan.markdown}` : p.feedback!;
       try {
         if (deleting && provider?.inspectDeleteScope && provider.observeDelete) scope = await provider.inspectDeleteScope(native);
         else if (!deleting && provider?.inspectArchiveScope) scope = await provider.inspectArchiveScope(native, p.action === "archive");
-        else throw new Error("The harness cannot verify the requested native scope.");
+        else throw new Error("This harness cannot report which conversations the change would affect. Nothing was changed.");
       } catch (error) {
-        block(address, deleting ? "delete_scope_unavailable" : "archive_scope_unavailable", (error as Error).message);
+        block(address, error instanceof NativeHistoryMissing ? "history_missing"
+          : deleting ? "delete_scope_unavailable" : "archive_scope_unavailable", (error as Error).message);
         continue;
       }
       if (instance.provider !== provider || instance.descriptor.store.key !== storeKey
         || (rt && (rt.deleted || this.thread(rt.id) !== rt || mesh.retentionParent(rt) !== meshParent))
         || scope.length > 10_000 || (members.size + scope.length) > 10_000) {
-        block(address, "family_changed", "The reviewed branch changed or exceeds the supported size.");
+        block(address, "family_changed", "This thread or its workers changed while HIRD was checking them, or there are too many to check at once. Try again.");
         continue;
       }
       if (this.retiredBinding(instance.config.id, storeKey, native)) continue;
@@ -6848,7 +6849,7 @@ ${plan.markdown}` : p.feedback!;
         return [member.info.native, mesh.addressOf!(threadId)];
       }));
       if (byNative.size !== scope.length || byNative.get(native) !== address) {
-        block(address, "archive_scope_unavailable", "The harness returned an inconsistent scope.");
+        block(address, "archive_scope_unavailable", "The harness gave an inconsistent list of the conversations this change would affect. Try again; nothing was changed.");
         continue;
       }
       const canChange = deleting
@@ -6859,7 +6860,7 @@ ${plan.markdown}` : p.feedback!;
         const { info, scopeRoot, openReason } = observation;
         const memberAddress = byNative.get(info.native)!;
         if (deleted.has(memberAddress)) {
-          block(memberAddress, "family_changed", "A verified removed participant is present again.");
+          block(memberAddress, "family_changed", "A conversation HIRD removed has reappeared in the harness. Try again.");
           continue;
         }
         const current = this.threadByNative(instance.config.id, info.native);
@@ -6868,7 +6869,7 @@ ${plan.markdown}` : p.feedback!;
         const nativeScope = byNative.get(scopeRoot);
         if (!nativeScope || members.has(memberAddress) || (!nativeParent && info.native !== native)
           || (current && current.record.storeKey !== storeKey)) {
-          block(memberAddress, "family_changed", "Two scopes overlap, or a native member's ancestry is unverified.");
+          block(memberAddress, "family_changed", "HIRD could not tell which thread this conversation belongs to. Try again.");
           continue;
         }
         const member: ThreadFamilyMember = {
@@ -6893,7 +6894,7 @@ ${plan.markdown}` : p.feedback!;
         }
         if (openReason) protect("native_view", openReason);
         if (!canChange && (deleting || info.archived !== (p.action === "archive"))) {
-          protect("capability_missing", "The harness cannot make the requested change.");
+          protect("capability_missing", "This thread's harness cannot make this change.");
         }
         if ("footprint" in observation) evidence?.set(memberAddress, observation);
         members.set(memberAddress, member);

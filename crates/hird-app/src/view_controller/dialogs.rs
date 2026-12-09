@@ -129,7 +129,9 @@ pub(super) fn view(app: &HirdApp) -> Value {
             None => "familyArchiveBlocked",
         };
         if u.platform == hird_core::input::Platform::Android {
-            let mut frame = form(id, &view.title, &view.body(), view.confirm.unwrap_or(""), vec![]);
+            // A blocked review has no submit of its own: P612's Remove from HIRD takes that place.
+            let submit = view.confirm.or(view.forget.as_ref().map(|_| "Remove from HIRD…")).unwrap_or("");
+            let mut frame = form(id, &view.title, &view.body(), submit, vec![]);
             if id == "familyDelete" { frame["explicit"] = json!(true); }
             frame
         } else {
@@ -604,6 +606,12 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         app.ui.mode_workers_open = !app.ui.mode_workers_open;
         return Ok(());
     }
+    if name == "dialog.action" && id == "familyArchiveBlocked" && p["action"] == hird_core::family_archive::FORGET_ACTION {
+        if let Some(action) = forget_from_review(app) {
+            app.apply(vec![action]);
+        }
+        return Ok(());
+    }
     if name == "dialog.action" && id == "project" {
         if let Some(action) = project_action(app, p) {
             app.apply(vec![action]);
@@ -755,6 +763,8 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             .as_ref()
             .map(|d| Action::Archive(d.key.clone())),
         "familyArchive" | "familyDelete" => Some(Action::ConfirmFamilyArchive),
+        // Android's form puts P612's Remove from HIRD on its submit; elsewhere it is an action.
+        "familyArchiveBlocked" if app.ui.platform == hird_core::input::Platform::Android => forget_from_review(app),
         "familyArchiveBlocked" => {
             app.client.family_archive_review = None;
             None
@@ -916,6 +926,13 @@ fn pull_request_command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), 
     Ok(())
 }
 
+/// P612: close a blocked review whose harness lost the history and open the ordinary
+/// **Remove from HIRD** confirmation for its thread.
+fn forget_from_review(app: &mut HirdApp) -> Option<Action> {
+    let review = app.client.family_archive_review.take()?;
+    review.dialog(|_| String::new()).forget.map(Action::ForgetThread)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1062,3 +1079,4 @@ mod tests {
         assert!(view(&app).is_null());
     }
 }
+

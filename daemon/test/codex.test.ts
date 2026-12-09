@@ -14,7 +14,8 @@ import { acceptedKinds, serverVersion } from "../src/providers/codex/provider.js
 import { mapItem } from "../src/providers/codex/mapping.js";
 import type { Exec } from "../src/providers/codex/backend.js";
 import { CodexConnection, ConnectError } from "../src/providers/codex/rpc.js";
-import { InputOutcomeUnknown, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
+import { InputOutcomeUnknown, NativeHistoryMissing, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
+import { captureDeleteFootprint } from "../src/providers/delete-footprint.js";
 import { FakeCodex, fixture, rpcError, type Msg, type Step } from "./fixtures/codex/fake-codex.js";
 
 function tmp(): string {
@@ -125,7 +126,7 @@ test("Codex retention releases only its idle subscriber and verifies the complet
     assert.deepEqual(mixed.map((member) => [member.info.native, member.info.archived, member.scopeRoot]),
       [[THREAD_ID, true, THREAD_ID], [CHILD_ID, false, CHILD_ID]]);
     r.fake.handlers.set("thread/list", (params) => ({ data: params.archived ? [root] : [], nextCursor: null }));
-    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /does not honor the archive ancestry filters/);
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /cannot report which conversations were started from this one/);
   } finally {
     await r.done();
   }
@@ -148,16 +149,62 @@ test("Codex archives an empty conversation it leaves out of its active listing",
     assert.equal(r.fake.requests("thread/read").at(-1)?.params.includeTurns, true);
 
     read = { ...read, preview: "Clonar repositório", turns: [{ id: TURN_ID }] };
-    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /leaves it out of its thread list/);
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /leaves this conversation out of its own list/);
     read = rpcError(-32600, `invalid paginated history lineage for ${THREAD_ID}: missing source rollout`);
-    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /no longer has this conversation's history on disk/);
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /no longer has this conversation's saved history/);
     // An ignored ancestry filter returns every thread and still fails closed.
     read = { id: THREAD_ID, preview: "", turns: [], status: { type: "notLoaded" } };
     const other = { id: CHILD_ID, preview: "Other", status: { type: "idle" }, cwd: "/work/fixture", source: "vscode" };
     r.fake.handlers.set("thread/list", (params) => ({ data: params.archived || params.includedThreadIds ? [] : [other], nextCursor: null }));
-    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /inconsistent native archive members/);
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /inconsistent list of the conversations started from this one/);
   } finally {
     await r.done();
+  }
+});
+
+test("Codex reviews an unsaved empty conversation and tells a lost history apart", async () => {
+  const r = await rig();
+  try {
+    r.fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+    r.fake.handlers.set("thread/loaded/list", () => ({ data: [], nextCursor: null }));
+    // Codex 0.175.0 cannot list the turns of a conversation it has not saved yet.
+    r.fake.handlers.set("thread/read", (params) => params.includeTurns
+      ? rpcError(-32601, "list_turns is not supported yet")
+      : { thread: { id: THREAD_ID, preview: "", status: { type: "idle" }, path: path.join(r.dir, "never-saved.jsonl") } });
+    const scope = await r.provider.inspectArchiveScope(THREAD_ID, true);
+    assert.deepEqual(scope.map((member) => member.info.native), [THREAD_ID]);
+    r.fake.handlers.set("thread/read", () => rpcError(-32600, `invalid paginated history lineage for ${THREAD_ID}: missing source rollout`));
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true),
+      (error: Error) => error instanceof NativeHistoryMissing && /You can remove it from HIRD/.test(error.message));
+  } finally {
+    await r.done();
+  }
+});
+
+test("Codex Delete read-back does not mistake an unlisted empty conversation for a removed one", async () => {
+  const home = tmp();
+  const r = await rig({}, { codexHome: home, userAgent: "codex/0.175.0", platformFamily: "unix", platformOs: "linux" });
+  try {
+    const rollout = path.join(home, "sessions", "rollout.jsonl");
+    fs.mkdirSync(path.dirname(rollout), { recursive: true });
+    fs.writeFileSync(rollout, "{}\n");
+    const footprint = captureDeleteFootprint(home, [rollout], path.join(home, "sessions"));
+    const createdAt = 1796827984;
+    const member = { info: { native: THREAD_ID, title: null, preview: null, cwd: "/work", model: null,
+      createdAt: new Date(createdAt * 1000).toISOString(), updatedAt: new Date(createdAt * 1000).toISOString(),
+      originKind: "interactive" as const, archived: false }, scopeRoot: THREAD_ID, openReason: null, footprint };
+    // Codex lists no conversation without messages, before or after a Delete.
+    r.fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, preview: "", createdAt, status: { type: "notLoaded" } } }));
+    assert.deepEqual(await r.provider.observeDelete(member), { disposition: "unchanged" });
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID, preview: "", createdAt: createdAt + 1 } }));
+    await assert.rejects(r.provider.observeDelete(member), /differs from the one HIRD reviewed/);
+    fs.rmSync(rollout);
+    r.fake.handlers.set("thread/read", () => rpcError(-32600, `thread not loaded: ${THREAD_ID}`));
+    assert.deepEqual(await r.provider.observeDelete(member), { disposition: "removed" });
+  } finally {
+    await r.done();
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
 

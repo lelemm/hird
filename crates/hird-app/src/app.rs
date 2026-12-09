@@ -9812,7 +9812,7 @@ pub(crate) mod tests {
         let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| r.center() + egui::vec2(60.0, hird_core::design::menu::PAD + hird_core::design::row::ONE / 2.0)).unwrap();
         click_at(&ctx, &mut app, item, egui::PointerButton::Primary, Modifiers::NONE);
         let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
-        assert_eq!(review.title, "Cannot archive the selected threads yet");
+        assert_eq!(review.title, "Cannot archive the selected threads");
         assert_eq!(review.confirm, None);
         assert!(review.body().contains("Update the hub"));
         let hub = app.demo.clone().unwrap();

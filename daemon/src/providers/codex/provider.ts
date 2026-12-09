@@ -31,7 +31,7 @@ import type {
 } from "../../protocol/generated/types.js";
 import { RpcError } from "../../protocol/rpc.js";
 import { SIDE_CHAT_SOURCE, codexSideChatCutoff, openCodexSideChat, supportsSideChat } from "./side-chat.js";
-import { SideChatRefused } from "../types.js";
+import { NativeHistoryMissing, SideChatRefused } from "../types.js";
 import { hookGroupId } from "../hook-notices.js";
 import { utf8Head } from "../../session/items.js";
 import { Emitter } from "../../util/emitter.js";
@@ -330,6 +330,13 @@ interface PersistedState {
 }
 
 export class ThreadInUseError extends Error {}
+
+// User-facing archive and delete review details (P612). The conversation's title precedes them.
+const HISTORY_MISSING = "Codex no longer has this conversation's saved history, so it cannot archive, restore or delete it. You can remove it from HIRD.";
+const CONVERSATION_UNKNOWN = "Codex no longer knows this conversation, so it cannot archive, restore or delete it. You can remove it from HIRD.";
+const NOT_SAVED = "Codex has not saved this conversation to disk, so HIRD cannot check what Delete would remove. You can remove it from HIRD.";
+const LOOKUP_MISMATCH = "Codex did not return this conversation when HIRD looked it up. Try again; nothing was changed.";
+const UNLISTED = "Codex leaves this conversation out of its own list, so HIRD cannot check what the change would affect. Nothing was changed.";
 
 export class CodexProvider implements HarnessProvider {
   readonly sideChatRequiresIdle = true;
@@ -2178,11 +2185,11 @@ export class CodexProvider implements HarnessProvider {
       const result: Paged<Thread> = await conn.request("thread/list", {
         archived, cursor, limit: 100, sourceKinds: THREAD_SOURCE_KINDS, ...filter,
       }) as Paged<Thread>;
-      if (!Array.isArray(result.data)) throw new Error("Codex returned an incomplete archive inventory.");
+      if (!Array.isArray(result.data)) throw new Error("Codex did not return its full list of conversations. Try again in a moment; nothing was changed.");
       threads.push(...result.data);
       cursor = result.nextCursor ?? null;
       if (threads.length > 10_000 || cursors.size >= 100 || (cursor && cursors.has(cursor))) {
-        throw new Error("Codex's archive inventory exceeds the supported review size.");
+        throw new Error("This conversation has too many related Codex conversations for HIRD to check at once. Nothing was changed.");
       }
       if (cursor) cursors.add(cursor);
     } while (cursor);
@@ -2191,24 +2198,25 @@ export class CodexProvider implements HarnessProvider {
 
   /** An active root Codex reads but does not list: accepted only when it has no messages. */
   private async readUnlistedArchiveRoot(conn: CodexConnection, root: NativeId): Promise<Thread> {
-    let thread: (Thread & { turns?: unknown[] }) | undefined;
+    const read = async (includeTurns: boolean) => (await conn.request("thread/read", { threadId: root, includeTurns }) as {
+      thread?: Thread & { turns?: unknown[]; path?: string | null };
+    }).thread;
+    let thread: (Thread & { turns?: unknown[]; path?: string | null }) | undefined;
     try {
-      ({ thread } = await conn.request("thread/read", { threadId: root, includeTurns: true }) as {
-        thread: Thread & { turns?: unknown[] };
-      });
+      thread = await read(true);
     } catch (error) {
-      if (error instanceof CodexRpcError && /missing source rollout|no rollout/i.test(error.message)) {
-        throw new Error("Codex no longer has this conversation's history on disk, so it cannot archive it.");
-      }
-      if (error instanceof CodexRpcError && /not found|not loaded/i.test(error.message)) {
-        throw new Error("Codex no longer knows this conversation, so it cannot archive it.");
-      }
-      throw error;
+      if (!(error instanceof CodexRpcError)) throw error;
+      if (/missing source rollout|no rollout/i.test(error.message)) throw new NativeHistoryMissing(HISTORY_MISSING);
+      if (/not found|not loaded/i.test(error.message)) throw new NativeHistoryMissing(CONVERSATION_UNKNOWN);
+      // Codex 0.175.0 cannot list the turns of a conversation it has not saved yet (-32601,
+      // "list_turns is not supported yet"); one without a saved file has no turns.
+      if (error.code !== -32601) throw error;
+      thread = await read(false);
+      if (thread?.path && fs.existsSync(thread.path)) throw new Error(UNLISTED);
+      if (thread) thread = { ...thread, turns: [] };
     }
-    if (thread?.id !== root) throw new Error("Codex could not verify the requested native archive root.");
-    if (thread.preview || !Array.isArray(thread.turns) || thread.turns.length) {
-      throw new Error("Codex reads this conversation but leaves it out of its thread list, so HIRD cannot verify what archiving it would include.");
-    }
+    if (thread?.id !== root) throw new Error(LOOKUP_MISMATCH);
+    if (thread.preview || !Array.isArray(thread.turns) || thread.turns.length) throw new Error(UNLISTED);
     return thread;
   }
 
@@ -2217,7 +2225,7 @@ export class CodexProvider implements HarnessProvider {
     const listed = (archived: boolean, filter: Record<string, unknown>) => this.listRetentionThreads(conn, archived, filter);
     const roots = await Promise.all([listed(false, { includedThreadIds: [root] }), listed(true, { includedThreadIds: [root] })]);
     if (roots.flat().length > 1 || roots.flat().some((thread) => thread.id !== root)) {
-      throw new Error("Codex could not verify the requested native archive root.");
+      throw new Error(LOOKUP_MISMATCH);
     }
     const rootArchived = roots[1].length !== 0;
     // Codex (verified on 0.175.0) leaves a conversation with no messages out of its active
@@ -2225,7 +2233,7 @@ export class CodexProvider implements HarnessProvider {
     // ancestry and attachment listings below still run and fail closed if a filter is ignored.
     const parent = roots.flat()[0] ?? await this.readUnlistedArchiveRoot(conn, root);
     if (parent.attachedToThreadId || parent.ephemeral) {
-      throw new Error("Codex cannot verify a separate archive scope for an attached or temporary thread.");
+      throw new Error("This is a temporary Codex conversation, or one attached to another; Codex keeps it with the conversation it belongs to. Archive or delete that conversation instead.");
     }
     // Older servers can ignore unknown filters. The root is a known positive
     // match without the ancestry filter and must be excluded by it.
@@ -2233,7 +2241,7 @@ export class CodexProvider implements HarnessProvider {
       listed(rootArchived, { ancestorThreadId: root, includedThreadIds: [root] }),
       listed(rootArchived, { attachedToThreadId: root, includedThreadIds: [root] }),
     ]);
-    if (impossible.some((result) => result.length)) throw new Error("Codex does not honor the archive ancestry filters.");
+    if (impossible.some((result) => result.length)) throw new Error("This version of Codex cannot report which conversations were started from this one, so HIRD cannot check what would be affected. Update Codex, then try again.");
     const descendants = await Promise.all([
       listed(false, { ancestorThreadId: root }),
       listed(true, { ancestorThreadId: root }),
@@ -2242,7 +2250,7 @@ export class CodexProvider implements HarnessProvider {
     for (const [partition, items] of descendants.entries()) {
       for (const thread of items) {
         if (!thread.id || threads.has(thread.id) || !thread.parentThreadId || thread.attachedToThreadId || thread.ephemeral) {
-          throw new Error("Codex returned inconsistent native archive members.");
+          throw new Error("Codex gave an inconsistent list of the conversations started from this one. Try again; nothing was changed.");
         }
         threads.set(thread.id, { thread, archived: partition === 1 });
       }
@@ -2254,7 +2262,7 @@ export class CodexProvider implements HarnessProvider {
       let scopeRoot = thread.id;
       while (current.id !== root) {
         const ancestor = current.parentThreadId && threads.get(current.parentThreadId);
-        if (!ancestor || visited.has(current.id)) throw new Error("Codex returned incomplete native ancestry.");
+        if (!ancestor || visited.has(current.id)) throw new Error("Codex gave an incomplete list of the conversations started from this one. Try again; nothing was changed.");
         visited.add(current.id);
         if (ancestor.archived !== archive) scopeRoot = ancestor.thread.id;
         current = ancestor.thread;
@@ -2265,7 +2273,7 @@ export class CodexProvider implements HarnessProvider {
         listed(true, { attachedToThreadId: thread.id }),
       ]);
       if (possibleAttachments.some((result) => result.length)) {
-        throw new Error("Codex has attached threads whose archive scope is unverified.");
+        throw new Error("Codex has other conversations attached to this one that HIRD cannot check. Nothing was changed.");
       }
     }
     const loaded = new Set<string>();
@@ -2274,12 +2282,12 @@ export class CodexProvider implements HarnessProvider {
     do {
       const page: Paged<string> = await conn.request("thread/loaded/list", { cursor, limit: 100 }) as Paged<string>;
       if (!Array.isArray(page.data) || page.data.some((id) => typeof id !== "string")) {
-        throw new Error("Codex could not account for its loaded threads.");
+        throw new Error("Codex did not say which conversations it has open. Try again in a moment; nothing was changed.");
       }
       for (const id of page.data) loaded.add(id);
       cursor = page.nextCursor ?? null;
       if (loadedCursors.size >= 100 || (cursor && loadedCursors.has(cursor))) {
-        throw new Error("Codex could not finish checking its loaded threads.");
+        throw new Error("Codex did not finish listing the conversations it has open. Try again in a moment; nothing was changed.");
       }
       if (cursor) loadedCursors.add(cursor);
     } while (cursor);
@@ -2298,7 +2306,7 @@ export class CodexProvider implements HarnessProvider {
 
   async inspectDeleteScope(root: NativeId): Promise<NativeDeleteMember[]> {
     const conn = await this.ensure();
-    if (!this.init?.codexHome) throw new Error("Codex did not identify the native Delete store.");
+    if (!this.init?.codexHome) throw new Error("Codex did not say where it keeps its conversations, so HIRD cannot check what Delete would remove. Try again later; nothing was changed.");
     const home = fs.realpathSync(this.init.codexHome);
     const members = await this.inspectArchiveScope(root, true);
     const result: NativeDeleteMember[] = [];
@@ -2307,17 +2315,18 @@ export class CodexProvider implements HarnessProvider {
       const { thread } = await conn.request("thread/read", { threadId: native, includeTurns: false }) as {
         thread: Thread & { path?: string | null };
       };
-      if (thread?.id !== native || !thread.path || thread.parentThreadId !== member.info.parent
+      if (thread?.id !== native || thread.parentThreadId !== member.info.parent
         && (thread.parentThreadId || member.info.parent)) {
-        throw new Error("Codex could not bind a Delete rollout to the reviewed native identity.");
+        throw new Error("Codex reported a different conversation while HIRD checked what Delete would remove. Try again; nothing was changed.");
       }
+      if (!thread.path || !fs.existsSync(thread.path)) throw new NativeHistoryMissing(NOT_SAVED);
       const relative = path.relative(home, thread.path);
       if (!/^(?:sessions|archived_sessions)[\\/]/.test(relative)) {
         throw new Error("The Codex rollout is outside the verified native store.");
       }
       const footprint = captureDeleteFootprint(home, [thread.path], path.join(home, relative.split(path.sep)[0]!));
       if (footprint.entries.length !== 1 || footprint.entries[0]?.identity?.kind !== "file") {
-        throw new Error("Codex did not supply a verified native rollout file.");
+        throw new Error("Codex did not point to an ordinary saved file for this conversation, so HIRD cannot check what Delete would remove. Nothing was changed.");
       }
       // The Codex command can delete descendants with the root. The
       // coordinator must remove reviewed leaves first.
@@ -2347,11 +2356,20 @@ export class CodexProvider implements HarnessProvider {
       const descendants = (await Promise.all([false, true].map((archived) =>
         this.listRetentionThreads(conn, archived, { ancestorThreadId: native })))).flat();
       if (descendants.length) return { disposition: "partial", detail: "Codex still lists a native descendant." };
+      // Codex leaves a conversation without messages out of its listing (0.175.0), so absence
+      // from the listing is not removal: only a read that no longer finds it is.
+      let unlisted: Thread | undefined;
       try {
-        await conn.request("thread/read", { threadId: native, includeTurns: false });
-        throw new Error("Codex can still read the session despite its absence from the native listing.");
+        ({ thread: unlisted } = await conn.request("thread/read", { threadId: native, includeTurns: false }) as { thread: Thread });
       } catch (error) {
         if (!(error instanceof CodexRpcError) || error.code !== -32600 || error.message !== `thread not loaded: ${native}`) throw error;
+      }
+      if (unlisted) {
+        if (unlisted.id !== native || unlisted.preview || threadInfo(unlisted, false).createdAt !== member.info.createdAt
+          || (unlisted.parentThreadId ?? null) !== (member.info.parent ?? null)) {
+          throw new Error("Codex still has a conversation with this id that differs from the one HIRD reviewed. HIRD kept its record.");
+        }
+        return classifyDelete(member.footprint, true);
       }
     }
     return classifyDelete(member.footprint, matches.length === 1);
