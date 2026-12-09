@@ -118,6 +118,7 @@ Keys marked **new** are proposals; existing ones are kept. "—" means no defaul
 | Keep unseen at the top on / off | D116. | — |
 | Keep needs-you at the top on / off | D116. | — |
 | Show only running on / off | D129. | Ctrl+Shift+R **new** |
+| Pinned always visible on / off | P610: the Pinned section stays at the top while the list scrolls; pinned threads ignore the view filters. | — |
 | Show dismissed / Show archived | — | — |
 | Theme: system / light / dark | — | — |
 | Zoom in / out / reset | Interface scale (the Appearance font size, 11–18 pt, persisted). | Ctrl+= (or Ctrl++) / Ctrl+- / Ctrl+0 **new** |

@@ -83,11 +83,16 @@ pub struct Ordering {
     /// List only running threads (D129) — and, when the two choices above are on, the
     /// threads they float. The open thread always stays listed.
     pub running_only: bool,
+    /// Pinned always visible (P610): the Pinned section stays at the top of the list while the
+    /// rest scrolls, and a pinned thread is listed whatever the view filters (Show only
+    /// running) would hide. A search still filters it; muted, dismissed, settled and archived
+    /// threads keep their places.
+    pub pinned_visible: bool,
 }
 
 impl Default for Ordering {
     fn default() -> Self {
-        Self { order: Order::LastMessage, unseen_first: true, needs_first: true, running_only: false }
+        Self { order: Order::LastMessage, unseen_first: true, needs_first: true, running_only: false, pinned_visible: false }
     }
 }
 
@@ -740,8 +745,13 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         if !(matches(key, s) || (retain || map.of(key).is_some()) && text_matches(s)) {
             continue;
         }
+        // Where it would be listed: muted wins over pinned (a muted pinned thread stays in
+        // Muted), and a settled thread is in its group's Settled part.
+        let to_muted = !state.is_settled(key) && state.is_muted(key, now) && !retain && map.of(key).is_none();
+        let to_pinned = !to_muted && !state.is_settled(key) && state.is_pinned(key);
         if ordering.running_only
             && !retain
+            && !(ordering.pinned_visible && to_pinned)
             && selected != Some(key)
             && !shown_when_running_only(state, map, key, ordering)
             && !(s.origin_kind != hird_protocol::OriginKind::Hird && map.of(key).is_some())
@@ -754,11 +764,11 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         }
         // A blocked thread is never hidden: a muted (or dismissed) one that needs the user is
         // listed in its group until answered.
-        if !state.is_settled(key) && state.is_muted(key, now) && !retain && map.of(key).is_none() {
+        if to_muted {
             muted.push(key.clone());
             continue;
         }
-        if !state.is_settled(key) && state.is_pinned(key) {
+        if to_pinned {
             pinned.push(key.clone());
             continue;
         }

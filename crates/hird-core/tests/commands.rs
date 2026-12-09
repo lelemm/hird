@@ -114,6 +114,7 @@ const CATALOGUE: &[(&str, &[&str])] = &[
     ("Keep unseen at the top on / off", &["unseen-first"]),
     ("Keep needs-you at the top on / off", &["needs-first"]),
     ("Show only running on / off", &["running-only"]),
+    ("Pinned always visible on / off", &["pinned-visible"]),
     ("Show dismissed / Show archived", &["show-dismissed", "show-archived"]),
     ("Theme: system / light / dark", &["theme"]),
     ("Zoom in / out / reset", &["zoom-in", "zoom-out", "zoom-reset"]),

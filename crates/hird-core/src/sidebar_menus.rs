@@ -53,7 +53,8 @@ pub fn order_id(o: Order) -> &'static str {
 }
 
 /// The Order menu (D116): the orders, then the two "keep at the top" toggles, then Show only
-/// running with its key (`running_key`, the binding's label; empty for none).
+/// running with its key (`running_key`, the binding's label; empty for none) and Pinned always
+/// visible (P610).
 pub fn order_menu(o: &Ordering, running_key: &str) -> MenuView {
     let mut entries = vec![MenuEntry::Header { label: "Order".into() }];
     entries.extend(Order::ALL.iter().map(|c| item(order_id(*c), c.label(), o.order == *c, None)));
@@ -69,6 +70,14 @@ pub fn order_menu(o: &Ordering, running_key: &str) -> MenuView {
         checked: o.running_only,
         trailing: (!running_key.is_empty()).then(|| running_key.to_owned()),
         detail: Some(running.explain.to_owned()),
+    });
+    let pinned = crate::commands::def_of(crate::commands::Cmd::PinnedVisible);
+    entries.push(MenuEntry::Item {
+        id: "order.pinned".into(),
+        label: pinned.name.to_owned(),
+        checked: o.pinned_visible,
+        trailing: None,
+        detail: Some(pinned.explain.to_owned()),
     });
     MenuView { scope: "sidebar.order", entries }
 }
@@ -99,6 +108,7 @@ pub fn apply_order(o: &mut Ordering, id: &str) -> bool {
         "order.unseen" => o.unseen_first = !o.unseen_first,
         "order.needs" => o.needs_first = !o.needs_first,
         "order.running" => o.running_only = !o.running_only,
+        "order.pinned" => o.pinned_visible = !o.pinned_visible,
         _ => return false,
     }
     true
@@ -130,10 +140,13 @@ mod tests {
             MenuEntry::Item { id, checked, .. } => Some((id.as_str(), *checked)),
             _ => None,
         }).collect();
-        assert_eq!(ids, [("order.last", true), ("order.az", false), ("order.za", false), ("order.unseen", true), ("order.needs", true), ("order.running", false)]);
-        assert!(matches!(m.entries.last(), Some(MenuEntry::Item { label, trailing: Some(k), detail: Some(d), .. }) if label == "Show only running" && k == "Ctrl+Shift+R" && !d.is_empty()));
+        assert_eq!(ids, [("order.last", true), ("order.az", false), ("order.za", false), ("order.unseen", true), ("order.needs", true), ("order.running", false), ("order.pinned", false)]);
+        assert!(matches!(&m.entries[m.entries.len() - 2], MenuEntry::Item { label, trailing: Some(k), detail: Some(d), .. } if label == "Show only running" && k == "Ctrl+Shift+R" && !d.is_empty()));
+        assert!(matches!(m.entries.last(), Some(MenuEntry::Item { label, trailing: None, detail: Some(d), .. }) if label == "Pinned always visible" && !d.is_empty()));
         assert!(apply_order(&mut o, "order.az") && o.order == Order::AToZ);
         assert!(apply_order(&mut o, "order.running") && o.running_only);
+        assert!(apply_order(&mut o, "order.pinned") && o.pinned_visible);
+        assert!(matches!(order_menu(&o, "").entries.last(), Some(MenuEntry::Item { id, checked: true, .. }) if id == "order.pinned"));
         assert!(!apply_order(&mut o, "group.machine"));
         let json = serde_json::to_value(&m).expect("serializes");
         assert_eq!(json["entries"][1]["type"], "item");

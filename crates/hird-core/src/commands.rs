@@ -100,6 +100,7 @@ pub enum Cmd {
     UnseenFirst,
     NeedsFirst,
     RunningOnly,
+    PinnedVisible,
     ShowDismissed,
     ShowArchived,
     Theme,
@@ -351,6 +352,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(Cmd::UnseenFirst, "unseen-first", "Keep unseen at the top", "Unseen finished threads stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
     def(Cmd::NeedsFirst, "needs-first", "Keep needs-you at the top", "Threads that need you stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
     def(Cmd::RunningOnly, "running-only", "Show only running", "List only running threads (and those kept at the top).", &["filter", "active", "busy"], G::View, &["Ctrl+Shift+R"]),
+    def(Cmd::PinnedVisible, "pinned-visible", "Pinned always visible", "Keep the Pinned section at the top while the list scrolls, and list pinned threads whatever the view filters hide (P610).", &["sticky", "pin", "filter"], G::View, &[]),
     def(Cmd::ShowDismissed, "show-dismissed", "Show dismissed", "List dismissed threads too.", &["hidden"], G::View, &[]),
     def(Cmd::ShowArchived, "show-archived", "Show archived", "Open the Archived section.", &["hidden"], G::View, &[]),
     step(def(Cmd::Theme, "theme", "Theme: system / light / dark…", "Choose the colours.", &["dark mode", "light mode", "appearance", "colors", "colours"], G::View, &[]), StepKind::Theme),
@@ -783,6 +785,7 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         | Cmd::UnseenFirst
         | Cmd::NeedsFirst
         | Cmd::RunningOnly
+        | Cmd::PinnedVisible
         | Cmd::ShowDismissed
         | Cmd::ShowArchived
         | Cmd::Theme
@@ -842,6 +845,7 @@ pub fn checked(cmd: Cmd, ctx: &Ctx<'_>) -> Option<bool> {
         Cmd::UnseenFirst => Some(ctx.ordering.unseen_first),
         Cmd::NeedsFirst => Some(ctx.ordering.needs_first),
         Cmd::RunningOnly => Some(ctx.ordering.running_only),
+        Cmd::PinnedVisible => Some(ctx.ordering.pinned_visible),
         Cmd::ShowDismissed => Some(ctx.grouping.show_dismissed),
         Cmd::ShowArchived => Some(ctx.archived_open),
         _ => None,

@@ -242,7 +242,9 @@ thread's right-click menu. **Pin and mute — like dismiss below — are prefere
 not facts about the thread** (D92): the hub keeps them on the user's computer, the daemon
 never hears of them, and another computer does not share them. Archive is different: it
 archives the conversation in the harness, so it does go to the target. **Pin** keeps a
-thread in a *Pinned* section near the top of the sidebar, whatever its project. The other two
+thread in a *Pinned* section near the top of the sidebar, whatever its project (with the Order
+menu's **Pinned always visible**, P610, that section stays on screen and view filters such as
+Show only running do not hide it; a muted pinned thread is still only in *Muted*). The other two
 take threads out of the way:
 
 | | Mute | Archive |

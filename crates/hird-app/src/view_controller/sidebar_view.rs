@@ -810,6 +810,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
     json!({
         "search": app.ui.search, "searchEnabled": search_enabled(app), "sections": groups, "selectionReset": selection_epoch.to_string(),
         "railSections": rail_groups,
+        // Pinned always visible (P610): the first section is drawn as a band above the list.
+        "pinnedSticky": ordering.pinned_visible && find.is_none() && sections.first().is_some_and(|s| s.kind == SectionKind::Pinned),
         "searchResults": find.is_some(), "searchRows": find.map(|f| search_rows(app, map, f)),
         "searchStatus": find.map(|f| {
             if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("{} found", f.total) }
@@ -832,6 +834,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
             check("order.unseen", "Unseen first", ordering.unseen_first),
             check("order.needs", "Needs you first", ordering.needs_first),
             check("order.running", "Show only running", ordering.running_only),
+            check("order.pinned", "Pinned always visible", ordering.pinned_visible),
         ],
         "bulkActions": bulk, "footer": footer(app, now),
         "notice": app.client.move_notice.as_ref().map(|n| json!({
@@ -952,6 +955,10 @@ pub(super) fn command(
         }
         "order.running" => {
             ordering.running_only = !ordering.running_only;
+            None
+        }
+        "order.pinned" => {
+            ordering.pinned_visible = !ordering.pinned_visible;
             None
         }
         "bulk.archive" => Some(Action::OpenBulkArchive(selection(app, p))),
