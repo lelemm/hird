@@ -36,6 +36,9 @@ async function readPressure(): Promise<PressureSample> {
 
 // Hysteresis and consecutive samples prevent a short burst from spawning an incident.
 // Missing metrics are unknown, never recovery; they also break consecutive runs.
+export const PRESSURE_SAMPLE_MS = 5000;
+const TRIGGER_SAMPLES: Record<Resource, number> = { cpu: 24, io: 12, memory: 6 };
+const RECOVERY_SAMPLES = 12;
 const HIGH: Record<Resource, number> = { cpu: 50, io: 25, memory: 10 };
 const LOW: Record<Resource, number> = { cpu: 15, io: 5, memory: 2 };
 
@@ -47,7 +50,8 @@ export class ResourcePressureDetector {
   private high = new Map<Resource, number>();
   private affected = new Set<Resource>();
   private quiet = 0;
-  constructor(private readonly triggerSamples = 3, private readonly recoverySamples = 6) {}
+  constructor(private readonly triggerSamples: Readonly<Record<Resource, number>> = TRIGGER_SAMPLES,
+    private readonly recoverySamples = RECOVERY_SAMPLES) {}
 
   /** Reattach to the one already-persisted episode after daemon restart. */
   resume(resources: readonly Resource[]): void {
@@ -61,7 +65,7 @@ export class ResourcePressureDetector {
       const count = value !== undefined && Number.isFinite(value) && value >= HIGH[resource]
         ? (this.high.get(resource) ?? 0) + 1 : 0;
       this.high.set(resource, count);
-      if (count >= this.triggerSamples) this.affected.add(resource);
+      if (count >= this.triggerSamples[resource]) this.affected.add(resource);
     }
     if (!previouslyActive && this.affected.size > 0) {
       this.quiet = 0;

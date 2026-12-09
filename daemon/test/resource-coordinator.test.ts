@@ -24,7 +24,7 @@ test("a durable attempt is not retried after an uncertain launch, even after res
     };
     const first = new ResourceCoordinator(options);
     await first.restore();
-    for (let n = 0; n < 6; n++) await first.poll();
+    for (let n = 0; n < 13; n++) await first.poll();
     assert.equal(attempts, 1);
     assert.equal(active, notified);
     assert.equal(JSON.parse(await fs.readFile(file, "utf8")).id, active);
@@ -36,11 +36,11 @@ test("a durable attempt is not retried after an uncertain launch, even after res
     await restarted.poll();
     assert.equal(attempts, 1);
     io = 0;
-    for (let n = 0; n < 6; n++) await restarted.poll();
+    for (let n = 0; n < 12; n++) await restarted.poll();
     assert.equal(active, undefined);
     assert.equal(await fs.readFile(file, "utf8"), "null");
     io = 80;
-    for (let n = 0; n < 3; n++) await restarted.poll();
+    for (let n = 0; n < 12; n++) await restarted.poll();
     assert.equal(attempts, 2);
     assert.notEqual(active, notified);
   } finally { await fs.rm(home, { recursive: true, force: true }); }
