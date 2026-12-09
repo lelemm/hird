@@ -326,8 +326,8 @@ resources through the consuming project's build tooling.
 
 ### Pull requests
 
-D121: the same server offers seven tools for the pull requests of the **caller's own checkout
-and branch**, run by `hirdd` on the caller's machine with that machine's `gh` or `az` login
+D121: the same server offers seven tools for pull requests of the **caller's repository and
+selected checkout's branch**, run by `hirdd` on the caller's machine with that machine's `gh` or `az` login
 ([05](05-threads.md#pull-requests)). They are allowed like the other tools here — no per-call
 approval — and each call shows in the transcript as the harness's own tool call. **Merge and
 approve are not offered.** The harness identity block and MCP server instructions tell agents
@@ -343,7 +343,19 @@ to prefer the HIRD PR tools over direct forge CLI calls (gh or az).
 | `pr_comments` | Review threads: id, file and line, resolved or not, comments with authors. |
 | `pr_reply` | Reply to a thread and/or resolve it. |
 
-Without a number, a tool means the branch's open pull request.
+All seven accept an optional `cwd` pointing to a directory inside a worktree of the thread's
+Git repository, as an absolute path or relative to the thread's registered working directory.
+Without it, the tools use the thread's registered checkout, not the working directory of a shell
+command. Agents that create or enter a different worktree must pass its path on **every** PR
+call (including listing before creation or after an uncertain outcome). The daemon resolves
+the selected Git root and checks its canonical Git common directory against the thread's
+repository; invalid or unrelated paths are rejected without falling back to the original.
+Listing, default PR lookup, preparation and push/create use that same checkout context.
+Each response identifies the checkout and branch. This does not move the thread or change its
+sidebar PR badge. Without a number, a tool means the selected branch's open pull request.
+
+For example, `pr_list({cwd: ".wt/my-change"})` followed by
+`pr_create({cwd: ".wt/my-change", title: "My change"})` lists and creates from that worktree.
 
 ### What the live tests changed
 
