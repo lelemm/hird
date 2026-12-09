@@ -161,18 +161,19 @@ fn pill_gutter(app: &HirdApp, mut rect: egui::Rect) -> egui::Rect {
     rect
 }
 
-fn body(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
+/// Lay out the terminal above the bottom edge, leaving the rest for the composer.
+pub(crate) fn terminal_panel(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey) -> bool {
     let p = app.p;
     if std::mem::take(&mut app.browsers.terms.focus_composer) {
         app.ui.focus_composer = true;
     }
     // The terminal panel under the composer (P338): the whole column when maximised.
     let column = ui.available_rect_before_wrap();
-    if !app.browsers.one_view && app.browsers.terms.panel_open(key) {
+    if (!app.browsers.one_view || hird_core::commands::standalone_terminal(key)) && app.browsers.terms.panel_open(key) {
         if app.browsers.terms.panel(key).is_some_and(|t| t.maximised) {
             // The floating Related agents pill keeps its gutter at the column's right edge.
             crate::terminal_ui::panel(ui, app, key, pill_gutter(app, column));
-            return false;
+            return true;
         }
         let h = crate::terminal_ui::panel_height(app.ui.terminal.panel_share, column.height(), 130.0);
         let top = column.bottom() - h;
@@ -193,6 +194,13 @@ fn body(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKe
         app.ui.terminal_top = Some(top);
         let y = ui.painter().round_to_pixel_center(top - rule / 2.0);
         ui.painter().hline(column.x_range(), y, egui::Stroke::new(rule, p.border));
+    }
+    false
+}
+
+fn body(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
+    if terminal_panel(ui, app, key) {
+        return false;
     }
     // The whole region: while the pill floats, it sits in the column's wider margin (and left
     // of the scrollbar's gutter), so nothing is narrowed for it.

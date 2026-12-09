@@ -329,10 +329,15 @@ pub(crate) struct OnScreen {
 }
 
 pub(crate) fn on_screen(app: &HirdApp) -> OnScreen {
-    let hird_core::state::Selection::Thread(key) = &app.client.state.selection else { return OnScreen::default() };
     if app.surface() != crate::app::Surface::Shell {
         return OnScreen::default();
     }
+    let hird_core::state::Selection::Thread(key) = &app.client.state.selection else {
+        let panel = crate::commander::selected_terminal_key(app)
+            .and_then(|key| app.browsers.terms.panel(&key))
+            .filter(|p| p.open && !p.tabs.is_empty()).map(|p| p.active);
+        return OnScreen { tab: None, panel };
+    };
     let area = app.browsers.areas.get(key);
     // The pane: not while the chat is shown full screen over it.
     let tab = area.filter(|a| !(a.tabs_full_screen() && a.chat)).and_then(|a| a.tabs.iter().find(|t| t.id == a.active)).map(|t| {

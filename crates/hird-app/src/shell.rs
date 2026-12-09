@@ -242,7 +242,19 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         ui.set_clip_rect(content);
         match app.client.state.selection.clone() {
             Selection::Thread(key) => return crate::thread::show(ui, app, map, &key, header.as_ref(), column, pane_bottom, now, actions),
-            Selection::NewThread(id) => crate::composer::draft_view(ui, app, id, title_limit, caption.height, actions),
+            Selection::NewThread(id) => {
+                if let Some(key) = crate::commander::selected_terminal_key(app)
+                    && crate::thread::terminal_panel(ui, app, &key)
+                {
+                    return false;
+                }
+                crate::composer::draft_view(ui, app, id, title_limit, caption.height, actions);
+            }
+            Selection::None if crate::commander::selected_terminal_key(app).is_some_and(|key| app.browsers.terms.panel_open(&key)) => {
+                if let Some(key) = crate::commander::selected_terminal_key(app) {
+                    crate::thread::terminal_panel(ui, app, &key);
+                }
+            }
             _ if hird_core::first_run::is_first_run(&app.client.state) => crate::first_run::show(ui, app, actions),
             // The hub in this PC's WSL could not be brought to this build (P423): say why, Retry.
             #[cfg(feature = "hub")]
