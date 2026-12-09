@@ -19,6 +19,7 @@ public partial class SidebarView : UserControl
     private readonly Dictionary<(SidebarItemKind, string), SidebarItem> models = [];
     private readonly HashSet<SidebarItem> selected = [];
     private readonly SidebarActions grouping = new();
+    private readonly SidebarActions newMenu = new();
     private readonly SidebarActions ordering = new();
     private readonly SidebarActions bulk = new();
     private readonly SidebarActions notice = new();
@@ -199,6 +200,7 @@ public partial class SidebarView : UserControl
         RenderSearch(view);
         newThread = SidebarAction.Read(view.Get("newThread"));
         SetButton(NewButton, newThread);
+        newMenu.Update(view.Get("newMenu"));
         grouping.Update(view.Get("grouping"));
         ordering.Update(view.Get("ordering"));
         GroupButton.IsEnabled = SearchBox.IsEnabled && grouping.Items.Count > 0;
@@ -946,6 +948,7 @@ public partial class SidebarView : UserControl
                 item.IsChecked = choice.Checked.GetValueOrDefault();
                 item.StaysOpenOnClick = keepChecksOpen && choice.Checked.HasValue;
                 item.ToolTip = choice.ToolTip;
+                item.InputGestureText = choice.Trailing;
                 if (choice.Danger)
                     item.SetResourceReference(Control.ForegroundProperty, "SystemFillColorCriticalBrush");
                 else
@@ -1070,10 +1073,15 @@ public partial class SidebarView : UserControl
         Threads.Focus();
     }
 
+    // New opens Thread and Project ▸ <target> (P607); the shortcut still starts a thread.
     private void OnNew(object sender, RoutedEventArgs e)
     {
-        if (newThread?.Enabled == true)
+        if (newThread?.Enabled != true)
+            return;
+        if (newMenu.Items.Count == 0)
             Command?.Invoke("sidebar.new", null);
+        else
+            ShowMenu(NewButton, () => newMenu.Items, choice => InvokeAction(choice, []), keyboard: !NewButton.IsMouseOver);
     }
 
     private void OnGroup(object sender, RoutedEventArgs e) =>

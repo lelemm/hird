@@ -64,6 +64,24 @@ pub(super) fn menu(app: &HirdApp, key: &ThreadKey) -> Vec<Value> {
     }).collect()
 }
 
+/// The New button's menu (P607): **Thread**, then **Project** with a child per target. WPF
+/// shows the children as a submenu; Android as a group under the Project header.
+fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
+    use hird_core::sidebar as side;
+    let targets = side::new_project_targets(&app.client.state);
+    let children: Vec<Value> = targets.iter().map(|t| {
+        json!({ "id": t.id(), "label": t.label, "enabled": !stale && t.reason.is_none(), "detail": t.reason })
+    }).collect();
+    let mut thread = action(side::NEW_THREAD_ID, side::NEW_THREAD_LABEL, !stale && !targets.is_empty());
+    thread["trailing"] = json!(app.ui.bindings.label(hird_core::commands::Cmd::NewThread));
+    let mut project = json!({ "id": side::NEW_PROJECT_ID, "label": side::NEW_PROJECT_LABEL,
+        "enabled": !stale && !targets.is_empty(), "children": children });
+    if targets.is_empty() {
+        project["detail"] = json!(side::NO_TARGETS);
+    }
+    vec![thread, project]
+}
+
 fn sections(app: &HirdApp, map: &AttentionMap) -> Vec<Section> {
     crate::sidebar::window_sections(app, map, app.now())
 }
@@ -193,6 +211,41 @@ fn wpf_project_header_turns_discovery_off_and_on_again() {
     // A hirdd that cannot change it: no item.
     app.client.state.projects.iter_mut().for_each(|p| p.discovery = None);
     assert_eq!(item(&app), None);
+}
+
+/// P607: WPF and Android get New's menu — Thread, then Project whose children are the targets
+/// (an offline one disabled with why) — and choosing a target opens Create project on it.
+#[cfg(test)]
+#[test]
+fn new_menu_offers_thread_and_project_on_each_target() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let targets = hird_core::sidebar::new_project_targets(&app.client.state);
+    let snapshot = view(&app, &AttentionMap::compute(&app.client.state), 0);
+    let menu = snapshot["newMenu"].as_array().unwrap();
+    assert_eq!((menu[0]["id"].as_str(), menu[0]["label"].as_str()), (Some("new.thread"), Some("Thread")));
+    assert_eq!((menu[1]["id"].as_str(), menu[1]["label"].as_str()), (Some("new.project"), Some("Project")));
+    let children = menu[1]["children"].as_array().unwrap();
+    assert_eq!(children.len(), targets.len());
+    for (child, t) in children.iter().zip(&targets) {
+        assert_eq!(child["id"], t.id());
+        assert_eq!(child["label"], t.label);
+        assert_eq!(child["enabled"], t.reason.is_none());
+        assert_eq!(child["detail"].as_str(), t.reason.as_deref());
+    }
+    assert_eq!(snapshot["newThread"]["detail"], hird_core::sidebar::NEW_TIP);
+
+    if let Some(off) = targets.iter().find(|t| t.reason.is_some()) {
+        command(&mut app, &ctx, "sidebar.action", &json!({ "action": off.id(), "ids": [] })).unwrap();
+        assert!(app.ui.create_project.is_none(), "an offline target is not chosen");
+    }
+    let on = targets.iter().find(|t| t.reason.is_none()).unwrap();
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": on.id(), "ids": [] })).unwrap();
+    let d = app.ui.create_project.as_ref().expect("Create project opened");
+    assert_eq!((&d.target, d.folder.as_str()), (&on.target, "~"));
+    app.ui.create_project = None;
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "new.thread", "ids": [] })).unwrap();
+    assert!(matches!(app.client.state.selection, Selection::NewThread(_)));
 }
 
 #[cfg(test)]
@@ -706,6 +759,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         bulk.insert(0, action("bulk.delete", "Delete…", true));
         bulk.insert(1, action("bulk.keep", "Keep as threads", true));
     }
+    let mut new_button = action("new", "New", !stale && !state.targets.is_empty());
+    new_button["detail"] = json!(hird_core::sidebar::NEW_TIP);
     json!({
         "search": app.ui.search, "searchEnabled": search_enabled(app), "sections": groups, "selectionReset": selection_epoch.to_string(),
         "railSections": rail_groups,
@@ -716,7 +771,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         "searchError": find.and_then(|f| f.error.as_deref()),
         "searchEmpty": find.is_some_and(|f| f.results.is_empty() && !f.loading && f.error.is_none()),
         "searchMore": find.filter(|f| f.cursor.is_some() && !f.loading).map(|_| action("search.more", "More results", true)),
-        "newThread": action("new", "New", !stale && !state.targets.is_empty()),
+        "newThread": new_button,
+        "newMenu": new_menu(app, stale),
         "grouping": [
             check("group.machine", "Group by machine", grouping.machine),
             check("group.project", "Group by project", grouping.project),
@@ -859,6 +915,10 @@ pub(super) fn command(
         "bulk.unmute" => Some(Action::UnmuteMany(selection(app, p))),
         "move.undo" => Some(Action::UndoMove),
         "move.dismiss" => Some(Action::DismissMoveNotice),
+        hird_core::sidebar::NEW_THREAD_ID => Some(Action::NewThread),
+        s if s.starts_with(hird_core::sidebar::NEW_PROJECT_ID) => {
+            hird_core::sidebar::new_project_choice(&app.client.state, s).map(Action::NewProject)
+        }
         s if s.starts_with("target.retry:") => {
             Some(Action::Retry(TargetId::from(&s["target.retry:".len()..])))
         }

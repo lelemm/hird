@@ -92,6 +92,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     val metrics = LocalMetrics.current
     val startup = StartupFrame.from(shell)
     var sortSheet by remember(startup) { mutableStateOf(false) }
+    var newSheet by remember(startup) { mutableStateOf(false) }
     var rowMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var headerMenu by remember(startup) { mutableStateOf<JsonObject?>(null) }
     var prOthers by remember(startup) { mutableStateOf<JsonObject?>(null) }
@@ -190,7 +191,10 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag() && !startup.readOnly, startup.readOnly)
             IconButton(YIcon.Sort, "Grouping and order", enabled = !startup.readOnly) { sortSheet = true }
             val newThread = ActionItem.of(sidebar["newThread"])
-            IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) { send("sidebar.new", null); openThread("") }
+            // New opens Thread and Project ▸ <target> (P607).
+            IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) {
+                if (ActionItem.list(sidebar["newMenu"]).isEmpty()) { send("sidebar.new", null); openThread("") } else newSheet = true
+            }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
 
@@ -322,6 +326,13 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         }
     }
 
+    if (newSheet) {
+        // Project's children are its targets, shown as a group under the Project header.
+        ActionSheet(ActionItem.of(sidebar["newThread"])?.label ?: "New", ActionItem.list(sidebar["newMenu"]), { newSheet = false }) { a ->
+            if (a.id == "new.thread") { send("sidebar.new", null); openThread("") }
+            else send("sidebar.action", mapOf("action" to a.id, "ids" to emptyList<String>()))
+        }
+    }
     if (sortSheet) {
         val itemSeparator = ActionItem("", "", false, null, false, null, emptyList(), false)
         val nextUnseen = ActionItem.list(shell["touchCommands"]).firstOrNull { it.id == "next-unseen" }

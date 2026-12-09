@@ -24,7 +24,7 @@ internal static class SidebarJson
 }
 
 internal sealed record SidebarAction(string Id, string Label, bool Enabled, bool? Checked,
-    string Detail, IReadOnlyList<SidebarAction> Children, bool Danger = false)
+    string Detail, IReadOnlyList<SidebarAction> Children, bool Danger = false, string Trailing = "")
 {
     public bool IsSeparator => Id.Length == 0 && Label.Length == 0;
     public object? ToolTip => Detail.Tip();
@@ -40,7 +40,7 @@ internal sealed record SidebarAction(string Id, string Label, bool Enabled, bool
             _ => null,
         };
         return new(value.Text("id"), value.Text("label"), value.Flag("enabled"), @checked,
-            value.Text("detail"), ReadList(value.Get("children")), value.Flag("danger"));
+            value.Text("detail"), ReadList(value.Get("children")), value.Flag("danger"), value.Text("trailing"));
     }
 
     public static IReadOnlyList<SidebarAction> ReadList(JsonElement value) =>

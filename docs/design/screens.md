@@ -176,7 +176,8 @@ one after the other.
 ```
 
 - **The window has no system title bar** (D104). Its **top row is the title bar**, about
-  42 px tall, like a browser's tab strip: over the sidebar it holds `HIRD`, ‹ ›, **New** and the
+  42 px tall, like a browser's tab strip: over the sidebar it holds `HIRD`, ‹ ›, **New** (a menu:
+  **Thread**, then **Project** with one row per target, P607) and the
   collapse button (over the collapsed strip, the strip's mark); over the thread, the thread's
   state mark, title and tag (the breadcrumb stays on the line below); at the far right,
   minimize, maximize (restore while maximized; the icon changes) and close, which turns the
@@ -300,7 +301,8 @@ closer to a mail client's message list than to a file explorer.
 Unless a screen says otherwise, the sidebar shows exactly this:
 
 - `HIRD`, with the back and forward buttons beside it, then the Needs-you button with "2"; a
-  search field with the ordering and grouping buttons at its right end; a **New** button.
+  search field with the ordering and grouping buttons at its right end; a **New** button, whose
+  menu offers **Thread** and **Project → local · devbox · gpu-box** (P607).
 - **Pinned · 1**
   - running mark · Migrate auth module — orchestrator · "now" / line 2: branch `main` · 1 added · 3 modified, and a
     people icon with "3"

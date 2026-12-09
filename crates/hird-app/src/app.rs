@@ -723,6 +723,8 @@ pub(crate) enum Action {
     StartDraft(u64),
     Compact(ThreadKey),
     NewThread,
+    /// New → Project → this target (P607): Create project on it, from its home folder.
+    NewProject(TargetId),
     StartFirstThread,
     NewAt {
         target: TargetId,
@@ -2079,6 +2081,15 @@ impl HirdApp {
         self.ui.create_project = Some(project);
     }
 
+    /// New → Project → `target` (P607): Create project on a connected target, starting at its
+    /// home folder.
+    pub(crate) fn new_project_on(&mut self, target: &TargetId) {
+        if !self.client.state.target(target).is_some_and(|t| t.connected()) {
+            return;
+        }
+        self.ui.create_project = Some(crate::sidebar::create_project_for(self, target, "~"));
+    }
+
     /// "New thread in this project": a draft beside the open thread, with the same harness and
     /// model (the draft's model picker can still change both).
     pub(crate) fn new_in_project(&mut self, key: &ThreadKey) {
@@ -2387,6 +2398,7 @@ impl HirdApp {
                     }
                 }
                 Action::NewThread => self.new_thread(),
+                Action::NewProject(target) => self.new_project_on(&target),
                 Action::StartFirstThread => self.start_first_thread(),
                 Action::NewAt { target, project, worktree, folder } => {
                     self.new_thread_at(&target, project.as_deref(), worktree.as_deref(), folder.as_deref());
@@ -5876,6 +5888,45 @@ pub(crate) mod tests {
     fn click(ctx: &egui::Context, app: &mut HirdApp, at: egui::Pos2) {
         raw(ctx, app, vec![egui::Event::PointerMoved(at), button(at, true)]);
         raw(ctx, app, vec![button(at, false)]);
+    }
+
+    /// P607: the sidebar's New opens a menu — Thread, then Project with one row per target. A
+    /// connected target opens Create project on it, at its home; an offline one is disabled.
+    #[test]
+    fn new_opens_a_menu_with_thread_and_project_per_target() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::anchors::enable(true);
+        for _ in 0..2 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        let targets = hird_core::sidebar::new_project_targets(&app.client.state);
+        let on = targets.iter().find(|t| t.reason.is_none()).expect("a connected demo target").clone();
+        let open_menu = |app: &mut HirdApp| {
+            let new = crate::anchors::snapshot(&ctx)["sidebar.bar.new"].hit.unwrap().center();
+            click(&ctx, app, new);
+            raw(&ctx, app, vec![]);
+            crate::anchors::snapshot(&ctx)
+        };
+        let anchors = open_menu(&mut app);
+        assert!(anchors.contains_key("menu.item.new.thread"), "Thread is in the menu");
+        assert!(anchors.contains_key("menu.header.sidebar.new.new.project"), "the Project header");
+        for t in &targets {
+            assert!(anchors.contains_key(&format!("menu.item.{}", t.id())), "a row for {}", t.label);
+        }
+        assert!(app.ui.create_project.is_none() && !matches!(app.client.state.selection, hird_core::state::Selection::NewThread(_)), "opening the menu does nothing else");
+        click(&ctx, &mut app, anchors[&format!("menu.item.{}", on.id())].hit.unwrap().center());
+        raw(&ctx, &mut app, vec![]);
+        let d = app.ui.create_project.as_ref().expect("Create project opened");
+        assert_eq!((&d.target, d.folder.as_str(), d.for_draft), (&on.target, "~", None));
+
+        app.ui.create_project = None;
+        raw(&ctx, &mut app, vec![]);
+        let anchors = open_menu(&mut app);
+        click(&ctx, &mut app, anchors["menu.item.new.thread"].hit.unwrap().center());
+        raw(&ctx, &mut app, vec![]);
+        assert!(matches!(app.client.state.selection, hird_core::state::Selection::NewThread(_)), "Thread starts a draft");
+        assert!(app.ui.create_project.is_none());
     }
 
     fn answer_paste(ctx: &egui::Context, app: &mut HirdApp, text: &str) {

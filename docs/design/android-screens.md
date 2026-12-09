@@ -95,7 +95,9 @@ interactions where a mistake is costly get a frame of their own.
 The top bars used throughout:
 
 - **List:** the HIRD mark · the Needs-you button "(!) 2" · the search field (searches threads only)
-  · ⇅ (grouping and order) · ＋ New. At medium width the strip’s **Open thread list** control
+  · ⇅ (grouping and order) · ＋ New, which opens a sheet with **Thread** and, under a
+  **Project** heading, one row per machine; a machine that is offline is disabled with why
+  (P607). At medium width the strip’s **Open thread list** control
   presents this list with search and grouping.
 - **Thread:** ← · title, state and location · the Needs-you button · ⋮ (thread actions, the
   tool-line controls, and **Files, Terminal or Browser** when no side tab is open on a phone).
@@ -405,7 +407,7 @@ only"). The footer line: "Agents keep running when you close this window."
 
 ### A16 — A new thread
 
-*Covers: 08, 09, 29; D107.* ＋ New opens a draft: "New thread", "Describe what you want done.",
+*Covers: 08, 09, 29; D107.* ＋ New → **Thread** opens a draft: "New thread", "Describe what you want done.",
 the draft bar `Project: api — local`, the model sheet as in screen 08, markdown styled as you
 type, **Send**. The initial draft has no project or checkout selected. A16a shows the draft after the owner chooses api on local. A group’s New thread can prefill these values. The control row starts with **Project** and **Worktree**, and the project picker
 ends with **New project…**, which opens the create-project sheet with the folder prefilled. Then

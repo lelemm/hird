@@ -402,7 +402,7 @@
         <Button x:Name="NewButton" Click="OnNew" Style="{StaticResource HirdQuietButton}" Visibility="Collapsed"
                 Height="{DynamicResource Design.control.height}" FontSize="{DynamicResource Design.type.ui.size}"
                 Padding="{DynamicResource Design.control.padX.horizontal}"
-                AutomationProperties.Name="New thread" ToolTip="New thread" />
+                AutomationProperties.Name="New" AutomationProperties.HelpText="New thread or project" ToolTip="New thread or project" />
         <Button x:Name="CollapseButton" Style="{StaticResource SidebarHeaderButton}" Content="{DynamicResource Design.icons.sidebar}"
                 AutomationProperties.Name="Collapse sidebar" ToolTip="Collapse the sidebar (Ctrl+B)" />
       </StackPanel>
