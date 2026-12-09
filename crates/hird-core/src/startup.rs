@@ -359,7 +359,7 @@ pub fn frame_command_allowed(stale: bool, offered: Option<u64>, current: u64, co
 /// Lifecycle and viewport reports and other explicitly safe commands can run in either order.
 pub fn command_allowed(stale_frame: bool, command: &str) -> bool {
     !stale_frame || matches!(command,
-        "shell.ready" | "shell.visible" | "shell.viewport" | "shell.windowGeometry"
+        "shell.ready" | "shell.visible" | "shell.viewport"
         | "shell.systemTheme" | "shell.inputMode" | "shell.platform" | "shell.browserHost"
         | "shell.customFonts" | "shell.requestFeed" | "shell.requestOpen" | "shell.requestAction"
         | "shell.startupSurface" | "shell.runningCommandsExpanded")

@@ -403,7 +403,7 @@ fn action(id: &str, label: &str, enabled: bool) -> Value {
     json!({ "id": id, "label": label, "enabled": enabled })
 }
 
-pub(crate) fn wpf_view(app: &HirdApp) -> Value {
+pub(crate) fn settings_view(app: &HirdApp) -> Value {
     use hird_core::settings::skills as model;
     let settings = &app.catalog_settings;
     let native = app.ui.platform != hird_core::input::Platform::Android;
@@ -521,7 +521,7 @@ pub(crate) fn cancel_removal(app: &mut HirdApp) {
     app.catalog_settings.confirmation = false;
 }
 
-pub(crate) fn wpf_command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(), String> {
+pub(crate) fn settings_command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(), String> {
     let settings = &mut app.catalog_settings;
     let client = &mut app.client;
     if settings.busy() || !client.state.hub.attached {

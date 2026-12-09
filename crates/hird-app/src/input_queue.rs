@@ -56,7 +56,7 @@
 //! Two rules ride on top. **The exit guard** (owner, 2026-12-03): a dialog closed by the
 //! pointer swallows the next press within the double-click window inside its former card, so
 //! a double-click's second click never lands on what was behind. **The release must still be
-//! over the control** (as WPF's `ButtonBase`): when the widget a press found no longer
+//! over the control** (as the client's `ButtonBase`): when the widget a press found no longer
 //! contains the pointer at its release, egui is told the pointer left first, so nothing is
 //! clicked.
 

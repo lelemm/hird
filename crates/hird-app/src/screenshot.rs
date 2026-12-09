@@ -486,7 +486,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // the project menu open (the draft's caption selectors).
     ("102h", "worked-expanded-hover-focus"),
     ("02f", "orchestrator-card-focus"),
-    // Menus open (forced), with WPF's ids: the id is the file name's prefix.
+    // Menus open (forced), with the client's ids: the id is the file name's prefix.
     ("08@project", "new-thread-project-menu"),
     ("08@effort", "new-thread-effort-menu"),
     ("08@mode", "new-thread-mode-menu"),
@@ -554,8 +554,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("156", "budget-docked-out-of-time"),
     ("156@e-min", "budget-docked-out-of-time"),
     ("156@e-pane", "budget-docked-out-of-time"),
-    // The side pane (docs/12-files.md#visual-design-of-the-side-pane), with the WPF
-    // renderer's fixture: written as <theme>-<width>-<scene>.png.
+    // The side pane (docs/12-files.md#visual-design-of-the-side-pane): written as <theme>-<width>-<scene>.png.
     ("pane-wide-browser", "pane"),
     ("pane-wide-browser@hover", "pane"),
     ("pane-wide-browser@keyboard", "pane"),
@@ -648,7 +647,7 @@ fn crop(img: &ColorImage, w: f32, h: f32) -> ColorImage {
     ColorImage::new([w, h], pixels)
 }
 
-/// The side-pane scenes match the WPF renderer's captures: 960 × 587 points at 150 %.
+/// The side-pane scenes match the Android renderer's captures: 960 × 587 points at 150 %.
 const PANE_SIZE: [f32; 2] = [960.0, 587.0];
 const PANE_ZOOM: f32 = 1.5;
 /// The docked Related agents panel needs a window wider than [`crate::shell::NARROW`].
@@ -3651,8 +3650,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
     b.hold_requests(&app.client, &key);
 }
 
-/// A terminal scene: a session fed one of hird-term's recorded fixtures (the same bytes the WPF
-/// renderer replays), pinned to the fixture's 69 × 28 grid.
+/// A terminal scene replays a recorded hird-term fixture, pinned to the fixture's 69 × 28 grid.
 pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
     use crate::terminal::SessionState;
     let key = threads::orchestrator();

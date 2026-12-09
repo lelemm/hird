@@ -1561,7 +1561,7 @@ fn menu_rows_with_projects(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool
     picked
 }
 
-/// The model picker's rows (agreed with WPF): the check in the leading slot, the model's name,
+/// The model picker's rows: the check in the leading slot, the model's name,
 /// then `default` in caption secondary and the image-input glyph (12), left-aligned; the effort
 /// range trailing in caption secondary. When the row is tight the effort range leaves before
 /// the name is cut; the tooltip has it all. Returns the row picked.

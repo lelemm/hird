@@ -1049,7 +1049,7 @@ the user typed is never replaced.
 
 In egui **Create project…** shows the machine, folder, name and number of affected threads.
 **Browse…** opens the **folder picker** (P606, screen 29a) as its own dialog on top of Create
-project — the same component in egui, WPF and Android, and for Settings → Projects' Add
+project — the same component in egui and Android, and for Settings → Projects' Add
 project and Change folder: a path field with **Home**, the folder shown with **Parent folder**
 and its subfolders (Enter or a click opens one), and one primary — **Go to folder** while the
 field holds a typed path other than the folder shown (relative to that folder), else **Use

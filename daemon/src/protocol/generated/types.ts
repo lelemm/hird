@@ -3979,7 +3979,7 @@ export interface MeshWaitItem {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type MessageClientKind = "egui" | "wpf" | "android";
+export type MessageClientKind = "egui" | "android";
 
 /**
  * Device identity advertised on an attach connection.

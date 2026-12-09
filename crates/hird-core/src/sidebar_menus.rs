@@ -1,6 +1,6 @@
 //! The sidebar's Order and Group menus as data: their copy, their order, which entries are
 //! checked, and the stable action id of each choice — one descriptor every renderer paints
-//! (egui from these structs, WPF from their JSON), and one place that applies a choice.
+//! (egui from these structs, Android from their JSON), and one place that applies a choice.
 //!
 //! Anchors follow the ids: `menu.surface.<scope>`, `menu.header.<scope>` for the heading,
 //! `menu.item.<id>` for each choice.

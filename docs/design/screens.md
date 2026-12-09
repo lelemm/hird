@@ -985,9 +985,6 @@ Three panels in the settings shell:
   "optional", Socket path field with placeholder "/path/to/control.sock", Harness home field
   (only for a kind that reports `configurableHome`), **Add** (disabled). Hint: "A second
   instance of a kind needs a name, its own socket, or its own harness home."
-- The WPF renderer shows the same content as Settings rows: "Harness home" with the line as
-  its detail and **Change**; the inline edit row; an "Another store" row in the warning tone
-  with **Change home** (primary) and **Keep current**.
 - Elsewhere, a thread of the old store: under its header a warning banner, "Codex now uses
   another store (/home/me/harnessess/.codex). This thread belongs to the one it used before;
   change the instance's harness home back in Settings → Providers to use it." The composer

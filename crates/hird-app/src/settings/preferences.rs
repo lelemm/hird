@@ -3,7 +3,7 @@
 use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
 use hird_core::design::sheet::{ButtonVariant, SelectorStyle};
 use hird_core::design::{control, row, settings, space, text};
-use hird_core::display::{Host, Renderer};
+use hird_core::display::Host;
 use hird_core::settings::preferences::{
     self as model, Choice, Control, PreferencesPage, Row, SettingId,
 };
@@ -47,14 +47,12 @@ fn window_for_host(ui: &mut Ui, app: &mut HirdApp, tray_supported: bool) {
     let device = crate::voice_language::settings_device_language(app);
     let view = model::window(model::WindowInput {
         host: Host::current(),
-        built: crate::display::built(),
         tray_supported,
         tray_on_close: app.ui.tray_on_close,
         voice_language: &app.ui.voice_language,
         device_language: device.as_deref(),
         display: &app.display.file,
         in_use: &app.display.in_use,
-        started_with: app.display.started_with,
     });
     for (id, value) in paint(ui, app, &view) {
         match (id, value) {
@@ -65,11 +63,6 @@ fn window_for_host(ui: &mut Ui, app: &mut HirdApp, tray_supported: bool) {
                 } else {
                     id
                 };
-            }
-            (SettingId::Renderer, Value::Choice(id)) => {
-                if let Some(renderer) = Renderer::from_id(&id) {
-                    app.display.choose(renderer);
-                }
             }
             (SettingId::RetryRenderer, Value::Action) => {
                 app.display.choose(app.display.file.renderer)
@@ -1115,21 +1108,7 @@ mod tests {
     fn window_shows_renderer_info_and_retries_the_stored_choice() {
         let mut screen = Screen::open(Page::Window);
         let renderer = Id::unique("settings.row.renderer.choice");
-        let built = crate::display::built();
-        let host = Host::current();
-        if Renderer::WindowsWpf.offered(host, built) {
-            let next = hird_core::display::offered(host, built)[1];
-            assert_eq!(screen.app.display.file.renderer, Renderer::Auto);
-            assert!(!screen.app.display.restart_needed());
-            screen.click(renderer);
-            assert_eq!(screen.app.display.file.renderer, Renderer::Auto);
-            screen.key(Key::ArrowDown);
-            screen.key(Key::Enter);
-            assert_eq!(screen.app.display.file.renderer, next);
-            assert!(screen.app.display.restart_needed());
-        } else {
-            assert!(screen.ctx.read_response(renderer).is_none());
-        }
+        assert!(screen.ctx.read_response(renderer).is_none());
         let stored = screen.app.display.file.renderer;
         screen.app.display.file.crashed = Some(stored);
         screen.frame(vec![]);

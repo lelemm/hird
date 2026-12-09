@@ -161,7 +161,7 @@ rg -n 'cache.sqlite|CREATE TABLE projects' crates/hird-hub/src/{paths.rs,cache/m
 | --- | --- |
 | Target | `mapping.ts` and `tool-images.ts` snapshot a generated saved path or inline bytes to the private temp upload store. The existing generation mapping creates a transcript item. The helper can reuse byte validation/storage with no transcript item. |
 | Hub | `core/upload_preview.rs` reads `upload/read` in bounded chunks, decodes on a worker, resizes with Triangle and returns PNG in the attach bulk queue. It already links `image 0.25.10` with PNG, JPEG, GIF and WebP. |
-| Editors | `hird-app/src/images.rs` decodes off-thread, supports PNG previews for WPF, textures for egui, and a fitted image viewer. Keep the icon's exact-size sample in the Settings flow and reuse the decoding and image transport paths. |
+| Editors | `hird-app/src/images.rs` decodes off-thread, supports PNG previews for Android, textures for egui, and a fitted image viewer. Keep the icon's exact-size sample in the Settings flow and reuse the decoding and image transport paths. |
 | Cache | `<data>/cache.sqlite` is hub-written; `projects(target_id, projects)` stores a target's project snapshot as JSON. It has no project image table. The separate durable library keeps Clear cache safe. |
 | Cost | The existing crate supports RGBA and premultiplied-alpha resizing can use it with explicit premultiply/unpremultiply. PNG export needs no new dependency. ICO/ICNS are outside this proposed export, so no native icon encoder is linked. |
 

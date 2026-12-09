@@ -85,8 +85,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * What the side pane receives outside the views, as WPF's `ReceiveFileDocument` and
- * `ReceiveTerminal`: file documents in chunks (`filesDocument`), terminal frames
+ * Document chunks and terminal frames received outside the views.
+ * File documents arrive in chunks (`filesDocument`), terminal frames
  * (`terminalFrame`, acknowledged one by one), the change the controller moved to
  * (`filesChange`), a multi-line paste to confirm (`terminalPasteConfirm`), a request to read the
  * clipboard for the shell's paste key (`terminalReadPaste`) and quiet notices (`terminalNotice`).
@@ -147,7 +147,7 @@ class SidePaneState(private val send: (String, Any?) -> Unit) {
     fun terminal(frame: JsonObject) {
         val f = TerminalWire.decode(frame) ?: return
         if (!f.panel) terminals[f.tab] = (terminals[f.tab] ?: TermScreen()).apply(f)
-        // Acknowledge each frame: the controller paces its frames on these (WPF `terminal.ack`).
+        // Acknowledge each frame: the controller paces its frames on these.
         send("terminal.ack", mapOf("tab" to f.tab, "panel" to f.panel, "frame" to f.serial))
     }
 

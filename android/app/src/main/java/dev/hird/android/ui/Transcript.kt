@@ -64,7 +64,7 @@ import dev.hird.android.core.text
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-/** Local, per-row UI state kept across frames (WPF's `TranscriptRowState`). */
+/** Local, per-row UI state kept across frames. */
 @Stable
 class RowState {
     val expanded = mutableStateMapOf<String, Boolean>()
@@ -663,7 +663,7 @@ internal fun ActionButtons(actions: List<ActionItem>, submit: (ActionItem, Boole
 }
 
 /**
- * A `!command` the user ran (P346, WPF `TranscriptShell`): full width on the canvas, the command
+ * A `!command` the user ran (P346): full width on the canvas, the command
  * in mono with its status badge and Stop, the output on a code surface folded to `shown`.
  */
 @Composable
@@ -702,7 +702,7 @@ private fun ShellRow(row: JsonObject, state: RowState, submit: (ActionItem, Bool
     menu.Sheet(submit)
 }
 
-/** **Copy message** beside a message's time (T05, WPF's context-menu item): its whole text. */
+/** **Copy message** beside a message's time (T05): its whole text. */
 @Composable
 private fun CopyMessage(row: JsonObject) {
     val text = dev.hird.android.ui.transcript.copyMessage(row) ?: return

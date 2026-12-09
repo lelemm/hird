@@ -111,7 +111,7 @@ export class ClientSession implements SessionHandler, ClientLink {
     const { hostname, kind } = raw as Record<string, unknown>;
     if (typeof hostname !== "string" || !hostname || Buffer.byteLength(hostname) > 253
       || hostname.trim() !== hostname || /\p{Cc}/u.test(hostname)) return;
-    if (kind !== "egui" && kind !== "wpf" && kind !== "android") return;
+    if (kind !== "egui" && kind !== "android") return;
     return { type: "device", device: { hostname, kind }, clientId: this.key };
   }
 

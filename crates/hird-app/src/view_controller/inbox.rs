@@ -1,5 +1,5 @@
 //! External dialogs in the view frames (P418, docs/16-external-dialogs.md): the frame a native
-//! renderer (WPF, Android) builds a dialog from — the integrator's layout tree as data, the
+//! renderer (Android) builds a dialog from — the integrator's layout tree as data, the
 //! source line, and the problems of the last submit — and the commands that answer it. The
 //! renderers build their controls from the tree at runtime and keep the values the user typed;
 //! they send those values with the button pressed, and this controller validates and answers

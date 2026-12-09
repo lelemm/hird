@@ -4,7 +4,7 @@
 //! stroke has a floor in units. Times are seconds.
 //!
 //! The provider logos are drawn from their SVG path data (`logos::source` in the app, sent to
-//! WPF as `logo`), the same data in every renderer; they have no entry here.
+//! Android as `logo`), the same data in every renderer; they have no entry here.
 
 use serde_json::{Value, json};
 

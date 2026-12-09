@@ -974,7 +974,7 @@ impl Projection<'_> {
 }
 
 /// A `!command` the user ran (P346): one block, not a bubble — the command in mono, a status
-/// badge, the output on a code surface folded to about 12 lines (WPF unfolds it in place).
+/// badge, the output on a code surface folded to about 12 lines (the client unfolds it in place).
 fn shell_row(app: &HirdApp, map: &AttentionMap, key: &ThreadKey, transcript: &Transcript, index: usize,
     command: &hird_core::shell_block::CommandBlock, markdown: &mut super::markdown_view::MarkdownView) -> Value {
     use hird_core::shell_block;
@@ -1023,7 +1023,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, markdown: &mut super::mark
             && !hird_core::first_run::is_first_run(state)
             && !matches!(state.hub.outcome, hird_core::state::HelloOutcome::WindowOutdated { .. }) {
             let text = crate::shell::empty_workspace(app);
-            // WPF's Retry for the hub in WSL is in Settings (P423).
+            // the client's Retry for the hub in WSL is in Settings (P423).
             #[cfg(feature = "hub")]
             let text = if app.wsl_update_failed() { format!("{text} Retry in Settings → Advanced → Hub.") } else { text };
             text
@@ -1783,7 +1783,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
 }
 
 /// Only changed rows cross the pipe during a stream. A thread switch always supplies all
-/// rows, so WPF can discard its projection of the previous conversation.
+/// rows, so Android can discard its projection of the previous conversation.
 pub(super) fn diff(old: &Value, new: &mut Value) {
     if old["threadId"] != new["threadId"] {
         return;
@@ -2629,7 +2629,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_tool_calls_stay_visible_between_independently_folded_wpf_groups() {
+    fn failed_tool_calls_stay_visible_between_independently_folded_groups() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
         let key = hird_core::demo::threads::parser();

@@ -5,7 +5,7 @@
 //! first — and **New worktree…** when the project's `hirdd` has the `worktrees` feature. New
 //! worktree asks for one name and creates `<the project's checkout>/.wt/<name>` on the branch
 //! of that name (`worktree/create`); the draft then starts there. Everything here reads state
-//! and capabilities, never the provider's kind. Renderers (egui, WPF, Android) draw this model.
+//! and capabilities, never the provider's kind. Renderers (egui and Android) draw this model.
 
 use hird_protocol::TargetId;
 

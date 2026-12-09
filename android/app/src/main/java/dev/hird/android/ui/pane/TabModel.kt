@@ -74,7 +74,7 @@ object Tabs {
         }
     }
 
-    /** What the terminal's status bar says (WPF TerminalPane.Bind): the exit, or the error, or nothing. */
+    /** What the terminal's status bar says: the exit, or the error, or nothing. */
     fun terminalStatus(info: TabInfo): String? = info.exitCode?.let { "Process exited with code $it" } ?: info.error
 
     /** Whether Restart is offered: after the shell exits or fails to start. */

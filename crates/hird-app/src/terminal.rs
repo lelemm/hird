@@ -1,7 +1,7 @@
 //! Terminal sessions, renderer-neutral (docs/13-terminal.md): opening, attaching and resizing
 //! through the hub's `hub/terminal/*` methods, the data stream and its credit, reattaching
 //! after a reconnect, per-session state for the tab (title, exit code, new-output dot, bell),
-//! and the terminal panel under the composer (P338). egui and WPF both draw from here.
+//! and the terminal panel under the composer (P338). egui both draw from here.
 //!
 //! A [`Session`] is one shell on the target. Side-pane tabs (`TabKind::Terminal`) and panel
 //! tabs both point at sessions by id; neither owns the emulator.

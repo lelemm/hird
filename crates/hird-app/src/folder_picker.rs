@@ -1,6 +1,6 @@
 //! The folder picker dialog (P606) on this window: one picker, opened over what asked for a
 //! folder — Create project, or Settings → Projects (Add project, Change folder) — and drawn by
-//! the dialog host here (egui) or by the view controller (WPF, Android). Its model is
+//! the dialog host here (egui) or by the view controller (Android). Its model is
 //! [`hird_core::folder_picker`]. Cancel goes back to the dialog that opened it, unchanged;
 //! only Use this folder writes that dialog's Folder field.
 
@@ -16,7 +16,7 @@ pub(crate) enum PickerFor {
     CreateProject,
     /// Settings → Projects' editor plate in this window (egui).
     SettingsEdit,
-    /// Settings → Projects' flow in the view controller (WPF, Android).
+    /// Settings → Projects' flow in the view controller (Android).
     SettingsFlow,
 }
 

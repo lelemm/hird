@@ -1,4 +1,4 @@
-//! Pipe adapter for the shared browser controller. Only WPF presentation state lives here.
+//! View-frame adapter for the Android browser, files and terminal panes.
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -10,30 +10,12 @@ use super::{selected_thread, string, write_frame};
 use super::files::{self, FilesPipe};
 use crate::{app::HirdApp, preview_controller};
 
-pub(super) fn tools() -> Value {
-    use hird_core::pane_view::{self, Tool};
-    let mut tools = pane_view::BROWSER_LEADING_TOOLS.into_iter()
-        .chain(pane_view::BROWSER_TRAILING_TOOLS)
-        .chain([Tool::StopPage, Tool::BrowserMore])
-        .map(|tool| {
-            let (id, label, glyph) = tool.view();
-            (id.to_owned(), json!({ "id": id, "label": label, "glyph": glyph, "shortcut": tool.shortcut() }))
-        }).collect::<serde_json::Map<_, _>>();
-    tools.insert("focusOrder".into(), json!(pane_view::browser_toolbar_focus_order().collect::<Vec<_>>()));
-    tools.into()
-}
-
-#[cfg(feature = "preview")]
-mod native;
-
 #[derive(Default)]
 pub(super) struct BrowserPipe {
     previous: Value,
     plan_markdown: super::markdown_view::MarkdownView,
     files: FilesPipe,
     terminals: [super::terminal::TerminalPipe; 2],
-    #[cfg(feature = "preview")]
-    native: native::Surfaces,
     /// The last `browserHost` state sent to an external host (Android).
     host_state: Value,
 }
@@ -58,29 +40,15 @@ impl BrowserPipe {
         if let Some(key) = visible.filter(|key| crate::terminal::unavailable(&app.client,key).is_none()) {
             app.browsers.terms.shells(&mut app.client, &key.target);
         }
-        app.browsers.check_runtime(wake.clone());
-        if app.browsers.poll_runtime() {
-            app.ctx.request_repaint();
-        }
         app.browsers.set_file_wake(wake.clone());
         let external_confirmation = app.browsers.external_confirmation.as_ref().map(|request| request.serial);
         let next = app.browsers.tick(&mut app.client, visible, Instant::now());
 
-        #[cfg(feature = "preview")]
-        let updates = self.native.pump(&mut app.browsers, &mut app.client, visible, wake.clone());
         if app.browsers.external_confirmation.as_ref().map(|request| request.serial) != external_confirmation {
             app.ctx.request_repaint();
         }
-        #[cfg(feature = "preview")]
-        let next = match (next, app.browsers.browser_retry(Instant::now())) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
-        #[cfg(feature = "preview")]
-        let agent = app.browser_agent.step(&mut app.client, &mut app.browsers, &mut self.native, Instant::now());
-        #[cfg(not(feature = "preview"))]
-        let agent = app.browser_agent.step(&mut app.client, &mut app.browsers, Instant::now());
+        let agent = app.browser_agent.step_view(&mut app.client, &mut app.browsers, Instant::now());
         let mut next = match (next, agent) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -151,8 +119,6 @@ impl BrowserPipe {
             write_frame(stdout, &json!({ "error": message }))?;
         }
 
-        #[cfg(feature = "preview")]
-        self.native.write(updates, stdout)?;
         // The embedder's own browser host (Android, P380): what should run, and agent actions.
         if let Some(state) = app.browsers.external_view(visible)
             && state != self.host_state
@@ -237,7 +203,6 @@ impl BrowserPipe {
                     area.tree.folders.get(dir)?.entries.iter().find(|e| e.name == name)?.git.as_ref()
                 }),
                 "back": tab.back, "forward": tab.forward, "error": tab.error,
-                "surface": self.has_surface(tab.id),
                 "agentLogo": tab.agent.as_deref().and_then(crate::logos::for_kind).map(|(logo, _)| crate::logos::source(logo).0),
                 "agentLogoColor": tab.agent.as_deref().and_then(crate::logos::for_kind).and_then(|(_, color)| color)
                     .map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())),
@@ -279,16 +244,6 @@ impl BrowserPipe {
         state
     }
 
-    fn has_surface(&self, id: u64) -> bool {
-        #[cfg(feature = "preview")]
-        return self.native.contains(id);
-        #[cfg(not(feature = "preview"))]
-        {
-            let _ = id;
-            false
-        }
-    }
-
     // Return true when the command may have changed browser view state.
     pub(super) fn command(
         &mut self,
@@ -310,31 +265,6 @@ impl BrowserPipe {
         if command == "browser.hostResult" {
             app.browsers.external_result(&mut app.client, payload);
             return Ok(true);
-        }
-        if command == "browser.frameAck" {
-            #[cfg(feature = "preview")]
-            if let (Some(tab), Some(frame)) = (id, data["id"].as_u64()) {
-                self.native.ack(tab, frame, data["retry"] == true);
-            }
-            return Ok(false);
-        }
-        // Completion for a menu, dialog or composition can arrive after switching threads.
-        if command == "browser.input" {
-            #[cfg(feature = "preview")]
-            if let (Some(tab), Some(key)) = (
-                id,
-                ThreadKey::from_address(&hird_protocol::Address(
-                    string(payload, "thread").to_owned(),
-                )),
-            ) {
-                self.native.input(
-                    &key,
-                    tab,
-                    data,
-                    shown && !app.ui.settings && selected_thread(app) == Some(&key),
-                )?;
-            }
-            return Ok(false);
         }
         let Some(thread) = selected_thread(app)
             .filter(|key| shown && !app.ui.settings && key.address().0 == string(payload, "thread"))
@@ -415,45 +345,15 @@ impl BrowserPipe {
                         return Ok(browsers.set_html_permission(&thread, id, permission, enabled));
                     }
 
-                    "browser.navigate" | "browser.external" | "browser.inspect"
+                    "browser.navigate" | "browser.external"
                         if browsers.tab(&thread, id).is_none_or(|tab| tab.kind != crate::file_pane::TabKind::Browser) =>
                     {
                         return Ok(false);
                     }
                     "browser.navigate" => {
                         browsers.navigate(&mut app.client, &thread, id, string(data, "url"))?;
-                        #[cfg(feature = "preview")]
-                        if let Some(tab) = browsers.tab_mut(&thread, id) {
-                            self.native
-                                .send(id, hird_preview::wire::Action::Navigate(tab.url.clone()));
-                        }
                     }
                     "browser.external" => browsers.external(&mut app.client, &thread, id)?,
-                    "browser.inspect" => {
-                        #[cfg(feature = "preview")]
-                        if let Some(tab) = browsers.tab_mut(&thread, id) {
-                            let name = if tab.title.is_empty() {
-                                &tab.url
-                            } else {
-                                &tab.title
-                            };
-                            let target = app
-                                .client
-                                .state
-                                .target(&thread.target)
-                                .map_or(thread.target.as_str(), |target| {
-                                    target.entry.name.as_str()
-                                });
-                            self.native.send(
-                                id,
-                                hird_preview::wire::Action::Inspect {
-                                    title: format!("DevTools · {name} · {target}"),
-                                    at: serde_json::from_value(data["at"].clone()).ok(),
-                                },
-                            );
-                        }
-                        return Ok(false);
-                    }
                     _ => return Ok(false),
                 }
             }

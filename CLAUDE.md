@@ -4,6 +4,8 @@
 
 HIRD is a Rust/egui desktop app that drives coding-agent harnesses (Codex, Claude Code) on
 local, SSH, and WSL targets through one TypeScript daemon per target (`hirdd`).
+Egui is the only desktop frontend. The Rust view controller also serves the Android client;
+there is no second desktop frontend to keep in parity.
 
 **The project is in the design phase. `docs/` is the specification.** Read
 `docs/README.md` first, and `docs/decisions.md` before changing any design choice.

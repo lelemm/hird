@@ -63,7 +63,7 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * The composer (`ComposerView`): notices, running commands, the queue, the field, the button row
- * and the control row. Commands carry the composer's `key`, as WPF sends them.
+ * and the control row. Commands carry the composer's `key`.
  */
 @Composable
 fun Composer(view: JsonElement?, send: (String, Any?) -> Unit, history: JsonElement? = null, logo: Pair<String, Color?>? = null) {
@@ -210,7 +210,7 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
     val textKey = composer["textKey"].text
     val revision = composer["textRevision"].long
     val editable = composer["editable"].flag(true)
-    // As WPF's UpdateText: the field is the source of truth while typing. An echo of one of our
+    // The field is the source of truth while typing. An echo of one of our
     // own edits (or of the text we last adopted) is ignored; any other text from the controller
     // (sent, cleared, a queued message opened for editing) replaces the field.
     var value by remember(key, textKey) {
@@ -472,7 +472,7 @@ private fun ControlRow(composer: JsonObject, act: (ActionItem) -> Unit, logo: Pa
     val c = LocalHird.current
     val type = LocalType.current
     var open by remember { mutableStateOf<ActionItem?>(null) }
-    // The order WPF uses: model, effort, speed, mode, agents, then the rest, Fork last.
+    // Control order: model, effort, speed, mode, agents, then the rest, Fork last.
     val rank = mapOf("model" to 0, "effort" to 1, "fast" to 2, "speed" to 2, "mode" to 3, "agents" to 4)
     val controls = composer["controls"].objects.sortedBy { if (it["id"].str == "fork") 9 else rank[it["id"].str] ?: 5 }
     val plan = composer["planning"]

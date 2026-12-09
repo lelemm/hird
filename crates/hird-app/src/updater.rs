@@ -1221,7 +1221,7 @@ pub(crate) fn older_hub_message(hub: &str) -> String {
     format!("The hub runs HIRD {hub} and is older than this window. Update the hub to HIRD {} to connect.", crate::BUILD)
 }
 
-/// Confirmation shared by egui, WPF and the Android update row.
+/// Confirmation shared by egui, Android and the Android update row.
 pub(crate) fn hub_update_confirmation(pc: &str, build: &str, kind: Option<hird_protocol::attach::HubKind>) -> String {
     use hird_protocol::attach::HubKind;
     let action = match kind {

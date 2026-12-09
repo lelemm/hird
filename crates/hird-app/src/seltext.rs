@@ -346,7 +346,7 @@ impl SelCx<'_> {
             || self.ts.worktree_links.as_ref().is_some_and(|scope| scope.resolve(url).is_some());
         let anchor = format!("transcript.link.{index}");
         if enabled && ui.memory(|m| m.has_focus(focus)) {
-            // WPF Hyperlink activates with Enter. Suppress egui's synthetic Space click.
+            // Android Hyperlink activates with Enter. Suppress egui's synthetic Space click.
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
         }
         let mut hovered = false;

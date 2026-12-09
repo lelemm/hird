@@ -9,7 +9,7 @@ import type { Daemon } from "../src/session/daemon.js";
 
 const desk = { hostname: "workstation", kind: "egui" };
 const phone = { hostname: "phone", kind: "android" };
-const windows = { hostname: "laptop", kind: "wpf" };
+const laptop = { hostname: "laptop", kind: "egui" };
 const stamp = (device: typeof desk) => ({ type: "device", device, clientId: "owner" });
 
 async function attach(d: Daemon, id = "owner") {
@@ -41,18 +41,18 @@ test("sending devices survive replay, queue edits, promotion, and target restart
     const send = (prompt: string, device: typeof desk, delivery?: string) =>
       c.request("turn/start", { opId: opId(), threadId, input: text(prompt), messageDevice: device, delivery });
     assert.equal((await send("composer now", phone, "now")).outcome, "steered");
-    await c.request("turn/steer", { opId: opId(), threadId, turnId, input: text("explicit steer"), messageDevice: windows });
+    await c.request("turn/steer", { opId: opId(), threadId, turnId, input: text("explicit steer"), messageDevice: laptop });
     const { queueId } = await send("queued for promotion", phone, "queue");
     // The body can change and another device can promote the queued message.
     await c.request("turn/queueEdit", { opId: opId(), threadId, queueId, input: text("edited") });
-    await c.request("turn/queuePromote", { opId: opId(), threadId, queueId, messageDevice: windows });
+    await c.request("turn/queuePromote", { opId: opId(), threadId, queueId, messageDevice: laptop });
     const replayed = await sources(c, threadId);
     assert.deepEqual(replayed.get("/fake stall"), stamp(desk));
     assert.deepEqual(replayed.get("composer now"), stamp(phone));
-    assert.deepEqual(replayed.get("explicit steer"), stamp(windows));
+    assert.deepEqual(replayed.get("explicit steer"), stamp(laptop));
     assert.deepEqual(replayed.get("edited"), stamp(phone));
 
-    await send("/fake say after restart", windows, "queue");
+    await send("/fake say after restart", laptop, "queue");
     await c.close();
     await d.stop("test");
     d = await startDaemon(home);
@@ -61,7 +61,7 @@ test("sending devices survive replay, queue edits, promotion, and target restart
     await untilIdle(d, threadId);
     const afterRestart = await sources(c, threadId);
     assert.deepEqual(afterRestart.get("/fake stall"), stamp(desk));
-    assert.deepEqual(afterRestart.get("/fake say after restart"), stamp(windows));
+    assert.deepEqual(afterRestart.get("/fake say after restart"), stamp(laptop));
 
     await send("/fake say idle send", desk);
     await untilIdle(d, threadId);

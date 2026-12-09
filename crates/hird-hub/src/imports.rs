@@ -28,7 +28,7 @@ pub const THEME_KEY: &str = "theme";
 pub const MAX_FONT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The files a font folder may hold. An OpenType collection (`.otc`) is stored as `.ttc`:
-/// WPF finds collections by that extension.
+/// Android finds collections by that extension.
 const FONT_FILES: [&str; 3] = ["font.ttf", "font.otf", "font.ttc"];
 
 /// The extension a font named `name` is stored under, or the desktop's refusal.

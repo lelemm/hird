@@ -83,7 +83,7 @@ pub(super) fn action(app: &HirdApp, ctx: &egui::Context, payload: &Value) -> Opt
 
 #[cfg(test)]
 #[test]
-fn wpf_pr_badge_shows_state_and_targets_the_selected_number() {
+fn pr_badge_shows_state_and_targets_the_selected_number() {
     use hird_core::demo::threads;
 
     let ctx = egui::Context::default();

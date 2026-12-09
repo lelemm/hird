@@ -490,7 +490,7 @@ fun parseColor(hex: String?): Color? {
     return h.toLongOrNull(16)?.let { if (h.length == 6) Color(0xFF000000 or it) else if (h.length == 8) Color(it) else null }
 }
 
-/** Create pull request (A19, WPF's `PullRequestForm`): Into, Title, Description, Draft, Ask the agent. */
+/** Create pull request (A19): Into, Title, Description, Draft, Ask the agent. */
 @Composable
 private fun PullRequestForm(data: JsonObject, id: String, instance: String, values: MutableMap<String, Any?>, send: (String, Any?) -> Unit) {
     val c = LocalHird.current
@@ -567,7 +567,7 @@ private fun DatePick(value: String?, minDate: String?, onDismiss: () -> Unit, on
     }
 }
 
-/** WPF `RenderDialogExtras`: the workers a change reaches, auxiliary actions, and a folder browser. */
+/** Dialog extras: the workers a change reaches, auxiliary actions, and a folder browser. */
 @Composable
 private fun DialogExtras(data: JsonObject, id: String, instance: String, values: Map<String, Any?>, send: (String, Any?) -> Unit) {
     val c = LocalHird.current

@@ -1,9 +1,9 @@
-//! Desktop preference pages with the same section and row vocabulary in both renderers.
+//! Desktop preference pages with the same section and row vocabulary for the egui window and view frames.
 
 use serde::Serialize;
 use hird_protocol::attach::{NotificationSettings, NotificationSound};
 
-use crate::display::{self, Built, DisplayFile, Host, InUse, Renderer};
+use crate::display::{self, DisplayFile, Host, InUse};
 use crate::prefs::TerminalPrefs;
 use crate::voice_language;
 
@@ -16,7 +16,6 @@ pub enum SettingId {
     NotificationSound,
     Tray,
     VoiceLanguage,
-    Renderer,
     RendererInUse,
     RetryRenderer,
     CopyOnSelect,
@@ -46,7 +45,6 @@ impl SettingId {
             Self::NotificationSound => "notificationSound",
             Self::Tray => "tray",
             Self::VoiceLanguage => "voiceLanguage",
-            Self::Renderer => "renderer",
             Self::RendererInUse => "rendererInUse",
             Self::RetryRenderer => "retryRenderer",
             Self::CopyOnSelect => "copyOnSelect",
@@ -235,14 +233,12 @@ pub const DEVICE_LANGUAGE: &str = "device";
 #[derive(Debug)]
 pub struct WindowInput<'a> {
     pub host: Host,
-    pub built: Built,
     pub tray_supported: bool,
     pub tray_on_close: bool,
     pub voice_language: &'a str,
     pub device_language: Option<&'a str>,
     pub display: &'a DisplayFile,
     pub in_use: &'a InUse,
-    pub started_with: Renderer,
 }
 
 /// English labels for the Settings picker. Other callers retain native names.
@@ -329,30 +325,6 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     .with_caption(voice_caption);
 
     let mut display = Vec::new();
-    if Renderer::WindowsWpf.offered(input.host, input.built) {
-        let choices = display::offered(input.host, input.built);
-        let current = input.display.renderer;
-        let renderer_caption = if !choices.contains(&current) {
-            "This renderer is no longer offered on this device."
-        } else if current != input.started_with {
-            "Applies when HIRD starts again."
-        } else {
-            "Applies on restart. HIRD falls back to software rendering if the renderer cannot start."
-        };
-        display.push(Row::choice(
-            SettingId::Renderer,
-            "Renderer",
-            Choice::new(
-                current.id(),
-                current.label(input.host),
-                choices
-                    .into_iter()
-                    .map(|option| ChoiceOption::new(option.id(), option.label(input.host)))
-                    .collect(),
-            ),
-        )
-        .with_caption(renderer_caption));
-    }
     display.push(Row {
         id: SettingId::RendererInUse,
         name: "Renderer in use",
@@ -509,10 +481,11 @@ pub fn approvals(state: &crate::state::AppState) -> PreferencesPage {
 
 #[cfg(test)]
 mod tests {
+    use crate::display::Renderer;
     use super::*;
 
     #[test]
-    fn window_choices_keep_unoffered_values_and_expose_retry_and_tray_reason() {
+    fn window_keeps_an_unoffered_voice_language_and_exposes_retry_and_tray_reason() {
         let display = DisplayFile {
             renderer: Renderer::Vulkan,
             crashed: Some(Renderer::Glow),
@@ -525,18 +498,12 @@ mod tests {
         };
         let page = window(WindowInput {
             host: Host::Windows,
-            built: Built {
-                glow: true,
-                wgpu: false,
-                wpf: true,
-            },
             tray_supported: false,
             tray_on_close: true,
             voice_language: "eo",
             device_language: Some("en-GB"),
             display: &display,
             in_use: &in_use,
-            started_with: Renderer::Auto,
         });
         let tray = &page.sections[0].rows[0];
         assert!(matches!(
@@ -573,27 +540,12 @@ mod tests {
         );
 
         let rows = &page.sections[2].rows;
-        let Control::Choice(renderer) = &rows[0].control else {
-            panic!("renderer choice")
-        };
-        assert_eq!(renderer.label, "Vulkan");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, SettingId::RendererInUse);
         assert!(
-            !renderer
-                .options
-                .iter()
-                .any(|option| option.id == "vulkan")
+            matches!(&rows[0].control, Control::ReadOnly { value } if value.contains("software"))
         );
-        assert!(
-            rows[0]
-                .caption
-                .as_deref()
-                .unwrap()
-                .contains("no longer offered")
-        );
-        assert!(
-            matches!(&rows[1].control, Control::ReadOnly { value } if value.contains("software"))
-        );
-        assert_eq!(rows[2].id, SettingId::RetryRenderer);
+        assert_eq!(rows[1].id, SettingId::RetryRenderer);
     }
 
     #[test]

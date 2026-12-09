@@ -14,7 +14,7 @@ internal fun nextShare(pending: List<PendingShare>, shell: kotlinx.serialization
 }
 
 /**
- * The commands that put a share into a composer, as WPF's drop and paste do: files through the
+ * The commands that put a share into a composer: files through the
  * composer's `attachPaths` (the controller uploads them), text appended to the draft.
  */
 fun shareCommands(key: String, draft: String, share: Share): List<Pair<String, Map<String, Any?>>> {
