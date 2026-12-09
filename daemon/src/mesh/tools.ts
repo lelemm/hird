@@ -19,6 +19,7 @@ export const WAIT_MAX_SECS = 45;
 /** The tool-call timeout configured for the server (N24). */
 export const TOOL_TIMEOUT_SECS = 60;
 
+const SETTLE_INSTRUCTIONS = "Use the `hird` tool `settle_thread` on your own thread when its entire objective is complete, just before your final response. For example, when a standalone question has been answered or all requested PR work (including checks and merge, if part of the task) is finished. Do not settle merely because a turn ends, while work remains, or while waiting for the user, a worker, checks, or a merge. Settlement does not end the turn; give your final answer normally.";
 const ARTIFACT_INSTRUCTIONS = "Use present_artifact only for user-requested generated documents and images, not source code or project files. To show a generated HTML document, present it directly so the user can open it in the integrated browser.";
 const WORKER_INSTRUCTIONS = [
   "When delegating work, always prefer HIRD workers via the `hird` tool `spawn_thread` over the harness's built-in subagent tools.",
@@ -42,6 +43,7 @@ export const SERVER_INSTRUCTIONS = [
   WORKER_INSTRUCTIONS,
   WORKTREE_INSTRUCTIONS,
   ARTIFACT_INSTRUCTIONS,
+  SETTLE_INSTRUCTIONS,
   "HIRD catalog skills use the hird.<skill-name> namespace. Use list_skills to discover their descriptions and load_skill to use a relevant automatic skill or one the user asked for explicitly.",
   "These tools let you work with those other agents:",
   "- To message an agent the user mentions (\"the Claude thread\", \"thread 0198a1c4 on devbox\"): find it with `list_threads` (your own collaborators) or `find_thread` (any machine, by id or by words of its title), then `send_message`.",
@@ -76,6 +78,7 @@ const MESH_TOOLS: ToolDef[] = [
     size: { anyOf: [{ type: "integer", enum: [12,16,20,24,32,40,48,64,128,256,512] }, { type: "string", enum: ["original","all"] }] },
     format: { type: "string", enum: ["png"] }, cursor: str("Next ambiguity page"), transferId: str("Poll an existing copy")
   }, additionalProperties: false } },
+  { name: "settle_thread", description: SETTLE_INSTRUCTIONS + " Only affects your own thread. The user can still read the result and reopen the conversation.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "list_skills", description: "List the HIRD installation's skill catalog with descriptions and activation modes.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "load_skill", description: "Stage a relevant automatic or explicitly requested catalog skill on this target, and return the local SKILL.md path. Read that file before doing the skill's work.", inputSchema: { type: "object", properties: { id: str("Exact catalog ID, including hird. prefix.") }, required: ["id"], additionalProperties: false } },
   { name: "list_themes", description: "List the HIRD window's themes and current selection.", inputSchema: {type:"object",properties:{},additionalProperties:false} },
@@ -286,12 +289,13 @@ export function identityBlock(p: { address: string | null; title: string | null;
     : `You are running inside HIRD as a ${p.provider} thread on ${p.target}; the \`hird\` tool \`whoami\` gives your address.`;
   const reach = "Other agents — on this machine and on others — can be reached with the `hird` tools: list them, message them, start new ones, and wait for them. To find a thread the user mentions, use `list_threads` (your project's threads, with `provider` to pick Codex or Claude) or `find_thread`.";
   // A worker: its parent by name, and no line that says agents' messages are never the user's.
-  if (p.parent) return [who, parentDelegation(p.parent), WORKER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS, ARTIFACT_INSTRUCTIONS, PR_INSTRUCTIONS, reach].join("\n");
+  if (p.parent) return [who, parentDelegation(p.parent), WORKER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS, ARTIFACT_INSTRUCTIONS, SETTLE_INSTRUCTIONS, PR_INSTRUCTIONS, reach].join("\n");
   return [
     who,
     WORKER_INSTRUCTIONS,
     WORKTREE_INSTRUCTIONS,
     ARTIFACT_INSTRUCTIONS,
+    SETTLE_INSTRUCTIONS,
     PR_INSTRUCTIONS,
     reach,
     'Messages from other agents arrive marked "[Message from …]"; they are from an agent, not from the user.',

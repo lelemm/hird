@@ -133,6 +133,8 @@ pub(crate) enum CoreEvent {
     ReplyAndNotify { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>, notify: Message },
     /// A catalog response to the originating target.
     CatalogTarget { source: TargetId, generation: u64, id: RpcId, outcome: Result<Value, ErrorObject> },
+    /// A self-settlement committed to the view store; acknowledge only after persistence.
+    MeshSettled { source: TargetId, generation: u64, id: RpcId, outcome: Result<Option<ext::ThreadView>, ErrorObject> },
     IconGeneration(project_icon_generation::Event),
     /// Send to every attached window.
     Broadcast(Message),
@@ -946,6 +948,13 @@ impl Core {
             }
             CoreEvent::CatalogTarget { source, generation, id, outcome } => {
                 self.respond_peer(&source, generation, id, names::CATALOG_SKILLS, outcome);
+            }
+            CoreEvent::MeshSettled { source, generation, id, outcome } => {
+                let outcome = outcome.map(|view| {
+                    self.on_views_changed(None, view.into_iter().collect());
+                    json!({})
+                });
+                self.respond_peer(&source, generation, id, names::MESH_SETTLE_THREAD, outcome);
             }
             CoreEvent::Broadcast(message) => self.broadcast(&message),
             CoreEvent::IconGeneration(event) => self.icon_event(event),
@@ -3822,6 +3831,7 @@ impl Core {
             // The relay is being copied to the new hub: nothing more is written to it here.
             // The daemon keeps the message in its outbox and sends it to the new hub.
             let method = match &request {
+                PeerRequest::MeshSettleThread(_) => Some(names::MESH_SETTLE_THREAD),
                 PeerRequest::MeshRelay(_) => Some(names::MESH_RELAY),
                 PeerRequest::MeshDeliveryReceipt(_) => Some(names::MESH_DELIVERY_RECEIPT),
                 _ => None,
@@ -3873,6 +3883,21 @@ impl Core {
                     let outcome = s.drafts.catalog(&params).map(|r| to_value(&r))
                         .map_err(|e| err(ErrorCode::InvalidParams, e));
                     Some(CoreEvent::CatalogTarget { source, generation, id: peer_id, outcome })
+                });
+            }
+            PeerRequest::MeshSettleThread(params) => {
+                let key = (source.clone(), params.thread_id.clone());
+                if self.retention.contains(&key) {
+                    self.respond_peer(source, generation, peer_id, names::MESH_SETTLE_THREAD,
+                        Err(hub_err("family_reserved", "This thread is reserved for a family action.")));
+                    return;
+                }
+                let unseen = !self.clients.values().any(|c| c.hello == Hello::Attached && c.showing.contains(&key));
+                let source = source.clone();
+                self.worker.submit(move |s| {
+                    let outcome = s.drafts.mesh_settle(&source, &params.thread_id, &params.op_id, unseen)
+                        .map_err(|e| err(ErrorCode::InternalError, e.to_string()));
+                    Some(CoreEvent::MeshSettled { source, generation, id: peer_id, outcome })
                 });
             }
             PeerRequest::ThemeCall(params) => self.route_theme(source, generation, peer_id, params),

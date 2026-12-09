@@ -3800,6 +3800,20 @@ export interface MeshSentItem {
 }
 
 /**
+ * The calling agent declares its own thread's objective complete.
+ */
+export interface MeshSettleThreadParams {
+  /**
+   * Deduplicates a repeated request, even after the user manually unsettles.
+   */
+  opId: OpId;
+  /**
+   * Stamped by hirdd from the caller's attachment, scoped to the connected target.
+   */
+  threadId: ThreadId;
+}
+
+/**
  * `meshSpawn`: threads this agent started.
  */
 export interface MeshSpawnItem {

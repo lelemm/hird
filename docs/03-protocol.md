@@ -102,7 +102,7 @@ These are JSON-RPC 2.0 *shapes*; the `"jsonrpc": "2.0"` member is omitted, and a
 
 The host sends requests; `hirdd` sends responses and notifications. The one exception is the
 agent mesh: a target must be able to hand the host a message for another target without being
-asked, so `mesh/relay`, `mesh/deliveryReceipt`, and `mesh/query` are requests that `hirdd` originates and the host
+asked, or record its own settlement, so `mesh/relay`, `mesh/deliveryReceipt`, `mesh/query`, and `mesh/settleThread` are requests that `hirdd` originates and the host
 answers, with their own id space. Things a harness asks the
 user — approve this command, answer this question — are **not** modelled as daemon-to-UI
 requests. They are items in the thread, answered with `request/respond`
@@ -432,7 +432,7 @@ pruned under the usual operation-retention rules.
 Agents reach each other through tools `hirdd` serves to the harness, not through this
 protocol. What crosses this protocol is the part that needs the host: delivery between targets,
 and keeping the UI informed. The catalogue (`mesh/relay`, `mesh/deliver`, `mesh/deliveryReceipt`, `mesh/query`,
-`mesh/roster`, `mesh/policy`) and its guarantees are in
+`mesh/roster`, `mesh/policy`, `mesh/settleThread`) and its guarantees are in
 [10 Agent mesh](10-agent-mesh.md#in-the-protocol). In state format 2, `mesh/deliver`
 answers after the recipient's complete mailbox transaction is durable. A duplicate
 message id waits for the original transaction's barrier and returns its committed

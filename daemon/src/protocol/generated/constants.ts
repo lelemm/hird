@@ -91,6 +91,7 @@ import type {
   MeshReceiptResult,
   MeshRelayParams,
   MeshRosterParams,
+  MeshSettleThreadParams,
   MeshUsageParams,
   MeshUsageResult,
   ModelBestUseSetParams,
@@ -347,6 +348,7 @@ export const METHODS = {
   VOICE_CALL_START: "voiceCall/start",
   VOICE_CALL_END: "voiceCall/end",
   CATALOG_SKILLS: "catalog/skills",
+  MESH_SETTLE_THREAD: "mesh/settleThread",
   THEME_CALL: "theme/call",
   BROWSER_CALL: "browser/call",
   TUNNEL_OPEN: "tunnel/open",
@@ -665,6 +667,8 @@ export interface RequestMap {
   "voiceCall/end": { params: VoiceCallEndParams; result: Empty };
   /** Fetch HIRD's hub-owned skill metadata or a selected bundle. */
   "catalog/skills": { params: CatalogSkillsParams; result: CatalogSkillsResult };
+  /** Settle the calling agent's own thread in the hub's view preferences. */
+  "mesh/settleThread": { params: MeshSettleThreadParams; result: Empty };
   /** Manage window appearance. */
   "theme/call": { params: ThemeCallParams; result: ThemeCallResult };
   /** Inspect the calling thread’s browser. */
@@ -927,6 +931,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "voiceCall/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "voiceCall/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "catalog/skills": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "mesh/settleThread": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "theme/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "browser/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "tunnel/open": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

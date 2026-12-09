@@ -84,6 +84,7 @@ machine. With the hub down, unreachable, or never started:
 | `wait`, `read_thread`, `stop_thread`, `notify_when_done` for same-target threads | the same tools for threads on other targets |
 | `whoami`, `list_threads` and `list_models` for this target | `list_targets`, and listings of other targets — answered from the last roster the hub sent, marked as possibly stale |
 | `wake_me_in` schedules and delivers a wake to the calling thread | Wake status reaches the hub when it reconnects |
+| — | `settle_thread` needs the hub’s view store; fails clearly if disconnected, and never retries an uncertain result automatically. |
 | User questions stay recorded on this target | Question cards and notifications reach desktop and phone when the hub reconnects |
 | The permission prompt, limits, and budget for work on this target | Budget spent on other targets, reconciled when the hub returns |
 
@@ -200,6 +201,7 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `send_message` | Send a message to a thread, either **queued** (the default: it reaches the recipient at its next supported boundary without interrupting work) or **now** (it reaches the recipient at once, even mid-turn). Returns a delivery receipt. See [queued or now](#queued-or-now). |
 | `wait` | Block until something happens: a message arrives for the caller, or one of the named threads finishes its turn, needs attention, or fails. **Bounded at 45 seconds** — it then returns "nothing yet" with a cursor, and is called again. Harnesses time tool calls out (Codex defaults to 300 s; HIRD configures 60 s for this server), and a long silent call is indistinguishable from a hung one. |
 | `wake_me_in` | Schedule HIRD to wake the calling thread after a delay, even while the hub is down. See [scheduled wakes](#scheduled-wakes). |
+| `settle_thread` | Declare the calling thread’s entire objective complete, just before its final response. No arguments; never settles another thread. Requires a connected hub. |
 | `notify_when_done` | Register "when my current turn ends, send my final answer to *that* thread". `hirdd` carries it out, so it still happens if the agent forgets or is cut off. |
 | `stop_thread` | Stop a worker **and everything it spawned**, and hold them stopped. Only for threads beneath the caller. Reports what actually happened. See [stopping workers](#stopping-workers). |
 | `stop_all` | Stop every worker beneath the caller, in one call. |
@@ -1306,6 +1308,7 @@ item kinds, no version bump.
 | Item kinds `meshSent`, `meshReceived`, `meshSpawn`, `meshWait` | What agents did with the mesh, in the transcript ([07 UI](07-ui.md#agents-in-the-thread-view)). |
 | `ThreadSummary.spawned_by`, `children`, `peers` | Relationships, for the sub-thread sidebar. |
 | `mesh/relay` (target → hub), `mesh/deliver` (hub → target), each acknowledged | Cross-target delivery. See [03](03-protocol.md#messages). |
+| `mesh/settleThread` (target → hub) | Store the caller’s hub-owned settlement flag (thread ID stamped by the daemon, operation ID deduplicated). The hub acknowledges only after persistence; an off-screen thread remains unseen until read. |
 | `mesh/query` | A tool call that needs another target (`list_threads`, `spawn_thread`, `read_thread` there), routed through the hub and answered. |
 | `mesh/roster` (hub → target) | The target's own name and the list of targets, kept current. |
 | `mesh/deliveryReceipt` (recipient target → hub) | The recipient reports the harness outcome. The hub checks which target held the mailbox and stores the receipt before acknowledging it. |

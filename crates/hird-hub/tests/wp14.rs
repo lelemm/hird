@@ -106,3 +106,53 @@ fn a_new_failed_turn_becomes_unseen_again_after_reading() {
         assert!(!unseen(&c, "t1"));
     }
 }
+
+#[test]
+fn agent_settlement_is_durable_unseen_and_does_not_reapply_a_duplicate() {
+    let home = Home::new();
+    let alpha = FakeDaemon::new("alpha");
+    alpha.add_thread("t1");
+    alpha.add_thread("t2");
+    home.fakes.add(&alpha);
+    let a;
+    {
+        let hub = home.start();
+        let c = hub.client();
+        a = c.add_target("alpha").id;
+        c.wait_status(&a, ConnectionStatus::Connected);
+        c.call("hub/view/set", json!({"target":a, "threadId":"t1", "pinned":true})).unwrap();
+        let mut running = support::fake_daemon::summary("t1");
+        running.state = ThreadState::Running;
+        alpha.originate_notification_thread_updated(&running);
+        let id = alpha.originate("mesh/settleThread", json!({"threadId":"t1", "opId":"settle-test"})).unwrap();
+        wait_until("settlement acknowledged", || alpha.peer_answer(id).is_some());
+        assert!(alpha.peer_answer(id).unwrap().is_ok());
+        let views = c.call("hub/view/get", json!({})).unwrap();
+        assert!(views["views"].as_array().unwrap().iter().any(|v|
+            v["threadId"] == "t1" && v["settled"] == true && v["unseen"] == true && v["pinned"] == true));
+        assert!(!views["views"].as_array().unwrap().iter().any(|v| v["threadId"] == "t2" && v["settled"] == true));
+        running.state = ThreadState::Done;
+        alpha.originate_notification_thread_updated(&running);
+        // A settlement while the user is already reading the thread does not add an unread mark.
+        c.call("hub/view/showing", json!({"threads":[{"target":a, "threadId":"t2"}]})).unwrap();
+        let id = alpha.originate("mesh/settleThread", json!({"threadId":"t2", "opId":"shown"})).unwrap();
+        wait_until("shown settlement acknowledged", || alpha.peer_answer(id).is_some());
+        assert!(alpha.peer_answer(id).unwrap().is_ok());
+        assert!(!unseen(&c, "t2"));
+        hub.shutdown();
+    }
+    let hub = home.start();
+    let c = hub.client();
+    c.wait_status(&a, ConnectionStatus::Connected);
+    assert!(unseen(&c, "t1"));
+    let views = c.call("hub/view/get", json!({})).unwrap();
+    assert!(views["views"].as_array().unwrap().iter().any(|v| v["threadId"] == "t1" && v["settled"] == true));
+    c.call("hub/view/set", json!({"target":a, "threadId":"t1", "unseen":false})).unwrap();
+    assert!(!unseen(&c, "t1"));
+    c.call("hub/view/set", json!({"target":a, "threadId":"t1", "settled":false})).unwrap();
+    let id = alpha.originate("mesh/settleThread", json!({"threadId":"t1", "opId":"settle-test"})).unwrap();
+    wait_until("duplicate acknowledged", || alpha.peer_answer(id).is_some());
+    assert!(alpha.peer_answer(id).unwrap().is_ok());
+    let views = c.call("hub/view/get", json!({})).unwrap();
+    assert!(views["views"].as_array().unwrap().iter().any(|v| v["threadId"] == "t1" && v["settled"] == false && v["unseen"] == false));
+}

@@ -535,6 +535,9 @@ catalogue! {
         /// Fetch HIRD's hub-owned skill metadata or a selected bundle.
         CatalogSkills = "catalog/skills" as CATALOG_SKILLS:
             t::CatalogSkillsParams => t::CatalogSkillsResult, DaemonToHost, request Control, response Bulk;
+        /// Settle the calling agent's own thread in the hub's view preferences.
+        MeshSettleThread = "mesh/settleThread" as MESH_SETTLE_THREAD:
+            t::MeshSettleThreadParams => t::Empty, DaemonToHost, request Control, response Control, op;
         /// Manage window appearance.
         ThemeCall = "theme/call" as THEME_CALL:
             t::ThemeCallParams => t::ThemeCallResult, DaemonToHost, request Control, response Bulk;
