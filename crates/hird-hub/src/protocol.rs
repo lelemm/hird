@@ -615,7 +615,7 @@ pub struct ThreadView {
     /// Keep an idle orphan in the ordinary thread list with its attribution intact.
     #[serde(default)]
     pub kept_as_thread: bool,
-    /// Settled by the user or merge monitor; independent of pin and mute.
+    /// Settled by the user, agent or merge monitor; independent of pin and mute.
     #[serde(default)]
     pub settled: bool,
 }

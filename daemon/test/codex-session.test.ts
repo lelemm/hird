@@ -443,13 +443,16 @@ test("Codex tool images are journaled as references and read from the daemon's c
     }
     const completion = await c.waitEvent((ev) => ev.event.type === "itemCompleted" && ev.event.item.id === generatedInline.id, "all image results to arrive");
     assert.ok(completion.event.type === "itemCompleted" && completion.event.item.kind === "toolCall");
+    assert.equal(completion.event.item.tool, "image");
     assert.equal(completion.event.item.images?.[0]?.name, "Generated image");
     assert.ok(!JSON.stringify(completion).includes(data));
     const viewStart = c.events(threadId).find((e) => e.event.type === "itemStarted" && e.event.item.id === "view")?.event;
     assert.ok(viewStart?.type === "itemStarted" && viewStart.item.kind === "toolCall");
+    assert.equal(viewStart.item.tool, "image");
     assert.equal(viewStart.item.images, undefined);
     const genStart = c.events(threadId).find((e) => e.event.type === "itemStarted" && e.event.item.id === generatedInline.id)?.event;
     assert.ok(genStart?.type === "itemStarted" && genStart.item.kind === "toolCall");
+    assert.equal(genStart.item.tool, "image");
     assert.equal(genStart.item.status, "inProgress");
     assert.equal(genStart.item.images, undefined);
     assert.ok(!JSON.stringify(genStart).includes(data));
@@ -461,6 +464,7 @@ test("Codex tool images are journaled as references and read from the daemon's c
       kind: "toolCall", tool: "other", title: "imageGeneration", status: "completed", input: { ...generatedInline, result: bigResult } } });
     const replay = daemon.core.renderEvent(legacy, "image-test");
     assert.ok(replay.type === "itemCompleted" && replay.item.kind === "toolCall");
+    assert.equal(replay.item.tool, "image");
     assert.equal(replay.item.title, "Generate image");
     assert.equal(replay.item.images?.length, 1);
     const bigUpload = replay.item.images![0]!.uploadId;

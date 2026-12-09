@@ -92,7 +92,7 @@ pub(crate) struct Images {
     transfer: Option<Transfer>,
     hub_preview: Option<HubPreview>,
     working: bool,
-    wpf: bool,
+    view_frames: bool,
 }
 
 impl Images {
@@ -110,12 +110,12 @@ impl Images {
             transfer: None,
             hub_preview: None,
             working: false,
-            wpf: false,
+            view_frames: false,
         }
     }
 
-    pub(crate) fn use_wpf(&mut self) {
-        self.wpf = true;
+    pub(crate) fn use_view_frames(&mut self) {
+        self.view_frames = true;
     }
 
     pub(crate) fn open(&mut self, source: ImageSource, name: String) {
@@ -386,7 +386,7 @@ impl Images {
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         let big = job.viewer.is_some();
-        let wpf = self.wpf;
+        let view_frames = self.view_frames;
         let backup = Job {
             source: job.source.clone(),
             viewer: job.viewer,
@@ -394,7 +394,7 @@ impl Images {
         self.working = std::thread::Builder::new()
             .name("hird-image".into())
             .spawn(move || {
-                let result = decode(input, big, wpf);
+                let result = decode(input, big, view_frames);
                 let _ = tx.send(Finished { job, result });
                 ctx.request_repaint();
             })
@@ -416,7 +416,7 @@ impl Images {
         } else if self.recent.contains(&job.source) {
             let (pixels, wire) = match result {
                 Ok(decoded) => (
-                    (!self.wpf).then_some(decoded.pixels),
+                    (!self.view_frames).then_some(decoded.pixels),
                     json!({ "png": decoded.png }),
                 ),
                 Err(error) => (None, json!({ "error": error })),
@@ -433,7 +433,7 @@ impl Images {
         self.ctx.request_repaint();
     }
 
-    pub(crate) fn take_wpf(&mut self) -> Option<Value> {
+    pub(crate) fn take_viewer_frame(&mut self) -> Option<Value> {
         let viewer = self.viewer.as_mut().filter(|v| v.dirty)?;
         viewer.dirty = false;
         let mut message = json!({ "id": viewer.id, "name": viewer.name });
@@ -556,9 +556,9 @@ enum Input {
     PreviewPng(String),
 }
 
-fn decode(input: Input, big: bool, wpf: bool) -> Result<Decoded, String> {
+fn decode(input: Input, big: bool, view_frames: bool) -> Result<Decoded, String> {
     let bytes = match input {
-        Input::PreviewPng(png) => return decode_preview_png(png, wpf),
+        Input::PreviewPng(png) => return decode_preview_png(png, view_frames),
         Input::Bytes(bytes) => bytes,
         Input::Path(path) => {
             let info = std::fs::metadata(&path).map_err(|e| e.to_string())?;
@@ -611,7 +611,7 @@ fn decode(input: Input, big: bool, wpf: bool) -> Result<Decoded, String> {
     };
     let rgba = image.into_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
-    let png = if wpf {
+    let png = if view_frames {
         use image::ImageEncoder as _;
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
@@ -627,7 +627,7 @@ fn decode(input: Input, big: bool, wpf: bool) -> Result<Decoded, String> {
         None
     };
     Ok(Decoded {
-        pixels: if big && wpf {
+        pixels: if big && view_frames {
             ColorImage::default()
         } else {
             ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())
@@ -636,7 +636,7 @@ fn decode(input: Input, big: bool, wpf: bool) -> Result<Decoded, String> {
     })
 }
 
-fn decode_preview_png(png: String, wpf: bool) -> Result<Decoded, String> {
+fn decode_preview_png(png: String, view_frames: bool) -> Result<Decoded, String> {
     let invalid = || "The hub returned an invalid image preview.".to_owned();
     if png.len() > UPLOAD_PREVIEW_MAX_BYTES.div_ceil(3) * 4 {
         return Err(invalid());
@@ -651,7 +651,7 @@ fn decode_preview_png(png: String, wpf: bool) -> Result<Decoded, String> {
     limits.max_image_width = Some(UPLOAD_PREVIEW_MAX_EDGE);
     limits.max_image_height = Some(UPLOAD_PREVIEW_MAX_EDGE);
     reader.limits(limits);
-    let pixels = if wpf {
+    let pixels = if view_frames {
         reader.into_dimensions().map_err(|_| invalid())?;
         ColorImage::default()
     } else {
@@ -663,7 +663,7 @@ fn decode_preview_png(png: String, wpf: bool) -> Result<Decoded, String> {
     };
     Ok(Decoded {
         pixels,
-        png: wpf.then_some(png),
+        png: view_frames.then_some(png),
     })
 }
 
@@ -785,7 +785,7 @@ mod tests {
             hird_protocol::ClientId::new("window"),
         );
         let mut images = Images::new(&egui::Context::default());
-        images.use_wpf();
+        images.use_view_frames();
         let source = ImageSource::Target(TargetId::new("target"), UploadId::new("stored-image"));
         images.preview(source.clone());
         images.pump(&mut client);
@@ -876,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn previews_preserve_aspect_ratio_and_wpf_receives_png() {
+    fn previews_preserve_aspect_ratio_and_frames_carry_png() {
         use image::ImageEncoder as _;
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)

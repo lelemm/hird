@@ -94,9 +94,8 @@ resolved once, and a late tap on an old card cannot answer a newer request.
 
 ## How it is built (P376)
 
-The app runs **the same Rust window controller as the WPF development preview**, compiled into the
-app as a native library (`crates/hird-android`). Jetpack Compose draws the view frames that the
-controller produces, and sends back the same commands WPF sends. All the features therefore live
+The app embeds **the Rust window controller** as a native library. Compose draws the JSON
+view frames and sends commands back through JNI. Shared behavior lives
 in one place, and parity comes by construction. The controller attaches to the hub over
 Tailscale. The plan is in [plan/android.md](plan/android.md).
 
@@ -141,6 +140,11 @@ phone settings. It defaults to off. Turning it on immediately keeps the screen f
 while the activity is resumed, which uses more battery. Turning it off or leaving the activity
 restores the normal screen timeout. The activity uses Android's window flag. One preference is
 stored on the phone and used across all hubs, including when switching between them.
+
+## Resource coordination in the thread list
+
+Desktop and Android share the sidebar projection: resource coordinators appear in
+**Resource coordination** above Pinned until Done and read, then move to **Settled**.
 
 ## Project icons in the thread list
 
@@ -301,8 +305,10 @@ waiting for the hub.
 
 ### Settled threads
 
-Android shares the hub’s Settle / Unsettle flag, per-header counted Settled disclosure
-(without chevrons), and Archive all / Delete all confirmation flows. The hub setting
+Android shares the hub’s Settle / Unsettle flag, one global counted Settled disclosure
+(without chevrons), and Archive all / Delete all confirmation flows. Settled and Archived
+use ordinary thread rows with project and worktree context. Unseen settled threads
+stay in the ordinary list until read. The hub setting
 **Auto settle on PR merge** is shared with desktop. See [sidebar](07-ui.md#sidebar).
 
 ### Contextual rail
@@ -311,3 +317,12 @@ The agents pill also contains the plan revision (with the existing unread state)
 target resources. The shared Appearance setting chooses a maximum of 1–7 individual agent
 shortcuts (default 3); smaller viewports condense them into the overflow. Related agents displays
 the expanded target resource list in its footer, including every measured volume.
+
+The compact rail identifies each platform by icon and shows CPU, memory and disk icons beside numeric percentages; disk shows I/O pressure (Windows busy-time estimate), with capacity separately in the detailed volume list.
+Segmented meters remain in the expanded resource footer.
+CPU pressure, Memory and Disk pressure readings are centered within their columns. A short chat folds hardware into the sheet and retains a small square
+for warnings. The overflow harness carries the hidden count at bottom right, an unread
+ring, and the attention mark centered on the glyph. Tapping it opens the first hidden agent.
+The bounded resource footer uses the full width for one target. For WSL with a related
+Windows host, tabs switch between readings. The project volume and a distinct Git worktree volume remain visible with right-aligned Project location and Worktree location labels. Extra volumes expand below these using text-only Show more / Show fewer volumes actions, without chevrons. Short sheets use Show / Hide target resources.
+The footer respects the navigation inset and scrolls independently of the agent list.

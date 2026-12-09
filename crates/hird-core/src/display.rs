@@ -34,8 +34,6 @@ pub enum Renderer {
     /// Software rendering: Direct3D 12 on WARP on Windows; wgpu's CPU adapter (lavapipe or
     /// llvmpipe) elsewhere.
     Software,
-    /// Windows Presentation Foundation, using the HIRD window controller.
-    WindowsWpf,
 }
 
 /// Which host the window runs on (the choices differ).
@@ -61,14 +59,12 @@ pub struct Built {
     pub glow: bool,
     /// wgpu (Direct3D 12, Vulkan, OpenGL, and the software adapters).
     pub wgpu: bool,
-    /// The packaged Windows WPF window is available.
-    pub wpf: bool,
 }
 
 impl Renderer {
     /// Every renderer, in the dropdown's order.
-    pub const ALL: [Renderer; 7] =
-        [Renderer::Auto, Renderer::Direct3D12, Renderer::Vulkan, Renderer::WgpuGl, Renderer::Glow, Renderer::Software, Renderer::WindowsWpf];
+    pub const ALL: [Renderer; 6] =
+        [Renderer::Auto, Renderer::Direct3D12, Renderer::Vulkan, Renderer::WgpuGl, Renderer::Glow, Renderer::Software];
 
     /// The stored id.
     pub fn id(self) -> &'static str {
@@ -80,15 +76,11 @@ impl Renderer {
             Renderer::Glow => "glow",
             Renderer::Mesa => "mesa",
             Renderer::Software => "software",
-            Renderer::WindowsWpf => "windows-wpf",
         }
     }
 
     /// From a stored id.
     pub fn from_id(id: &str) -> Option<Renderer> {
-        if id == "windows-compat" {
-            return Some(Renderer::WindowsWpf);
-        }
         Renderer::ALL.into_iter().find(|r| r.id() == id)
     }
 
@@ -103,7 +95,6 @@ impl Renderer {
             (Renderer::Mesa, _) => "Mesa llvmpipe",
             (Renderer::Software, Host::Windows) => "Software (WARP)",
             (Renderer::Software, Host::Unix) => "Software",
-            (Renderer::WindowsWpf, _) => "Windows WPF",
         }
     }
 
@@ -115,7 +106,6 @@ impl Renderer {
             Renderer::Vulkan | Renderer::WgpuGl | Renderer::Software => built.wgpu,
             Renderer::Glow => built.glow,
             Renderer::Mesa => false,
-            Renderer::WindowsWpf => host == Host::Windows && built.wpf,
         }
     }
 
@@ -168,14 +158,6 @@ pub fn plan(choice: Renderer, host: Host, built: Built, crashed: Option<Renderer
         }
         let last = software.filter(|&r| crashed != Some(r));
         return Plan { first, fallback: Some(Renderer::Vulkan), last, skipped: None };
-    }
-    if first == Renderer::WindowsWpf {
-        let auto = Renderer::Auto.resolve(host, built);
-        let fallback = (built.wgpu || built.glow).then_some(auto);
-        if crashed == Some(first) && let Some(auto) = fallback {
-            return Plan { first: auto, fallback: software, last: None, skipped: Some(format!("{} did not finish starting last time", first.label(host))) };
-        }
-        return Plan { first, fallback, last: None, skipped: None };
     }
     if first == Renderer::Software {
         let auto = Renderer::Auto.resolve(host, built);
@@ -339,16 +321,16 @@ pub fn tray_tooltip(need_you: usize) -> String {
 mod tests {
     use super::*;
 
-    const ALL: Built = Built { glow: true, wgpu: true, wpf: true };
+    const ALL: Built = Built { glow: true, wgpu: true };
 
     #[test]
     fn the_dropdown_lists_what_the_build_and_host_offer() {
         let win = offered(Host::Windows, ALL);
         assert_eq!(win, Renderer::ALL);
         let labels: Vec<_> = win.iter().map(|r| r.label(Host::Windows)).collect();
-        assert_eq!(labels, ["Automatic", "Direct3D 12", "Vulkan", "OpenGL (wgpu)", "OpenGL (glow)", "Software (WARP)", "Windows WPF"]);
+        assert_eq!(labels, ["Automatic", "Direct3D 12", "Vulkan", "OpenGL (wgpu)", "OpenGL (glow)", "Software (WARP)"]);
         assert_eq!(offered(Host::Unix, ALL), [Renderer::Auto, Renderer::Vulkan, Renderer::WgpuGl, Renderer::Glow, Renderer::Software]);
-        assert_eq!(offered(Host::Windows, Built { glow: true, wgpu: false, wpf: false }), [Renderer::Auto, Renderer::Glow]);
+        assert_eq!(offered(Host::Windows, Built { glow: true, wgpu: false }), [Renderer::Auto, Renderer::Glow]);
         for r in Renderer::ALL {
             assert_eq!(Renderer::from_id(r.id()), Some(r));
         }
@@ -360,11 +342,11 @@ mod tests {
         assert_eq!(p, Plan { first: Renderer::Direct3D12, fallback: Some(Renderer::Software), last: None, skipped: None });
         // Automatic is OpenGL through wgpu in a build that has wgpu (D132), else glow.
         assert_eq!(plan(Renderer::Auto, Host::Windows, ALL, None).first, Renderer::WgpuGl);
-        assert_eq!(plan(Renderer::Auto, Host::Windows, Built { glow: true, wgpu: false, wpf: false }, None).first, Renderer::Glow);
+        assert_eq!(plan(Renderer::Auto, Host::Windows, Built { glow: true, wgpu: false }, None).first, Renderer::Glow);
         // Software chosen: automatic is what is left to try.
         assert_eq!(plan(Renderer::Software, Host::Windows, ALL, None).fallback, Some(Renderer::WgpuGl));
         // Without wgpu there is nothing to fall back to.
-        assert_eq!(plan(Renderer::Glow, Host::Windows, Built { glow: true, wgpu: false, wpf: false }, None).fallback, None);
+        assert_eq!(plan(Renderer::Glow, Host::Windows, Built { glow: true, wgpu: false }, None).fallback, None);
         // A choice this host cannot run (a file copied from Windows) is automatic.
         assert_eq!(plan(Renderer::Direct3D12, Host::Unix, ALL, None).first, Renderer::Glow);
     }
@@ -393,13 +375,15 @@ mod tests {
     }
 
     #[test]
-    fn wpf_is_explicit_migrates_the_legacy_id_and_can_fall_back() {
-        let compat = Renderer::WindowsWpf;
-        assert_eq!(Renderer::from_id("windows-compat"), Some(compat));
-        assert_eq!(plan(compat, Host::Windows, ALL, None), Plan { first: compat, fallback: Some(Renderer::WgpuGl), last: None, skipped: None });
-        assert_eq!(plan(compat, Host::Windows, ALL, Some(compat)).first, Renderer::WgpuGl);
-        assert_eq!(plan(compat, Host::Unix, ALL, None).first, Renderer::Glow);
-        assert_eq!(plan(compat, Host::Windows, Built { wpf: false, ..ALL }, None).first, Renderer::WgpuGl);
+    fn unknown_saved_backends_do_not_discard_known_start_markers() {
+        let mut file = DisplayFile::parse(
+            r#"{"renderer":"unknown-backend","starting":"mesa","crashed":"unknown-backend"}"#,
+        );
+        assert_eq!(file.renderer, Renderer::Auto);
+        assert_eq!(file.crashed, None);
+        file.note_unfinished_start();
+        assert_eq!(file.crashed, Some(Renderer::Mesa));
+        assert!(file.mesa_notice_pending);
     }
 
     #[test]

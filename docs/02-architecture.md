@@ -865,7 +865,7 @@ is [09 Compatibility](09-compatibility.md).
 **Decided (D135):** every build carries one **build id**, an increasing number, appended to
 each component's own version: `<version>+<id>`. All artefacts of one build share it — the
 window and the hub (one `hird.exe`), the `hirdd` bundle the hub installs on targets, and the
-installer (`HIRD-Setup-<version>+<id>.exe`, file version `<numeric version>.<id>`).
+installer (`hird-setup.exe`, file version `<numeric version>.<id>`).
 
 - `scripts/build-id.sh` allocates the next number once per build (counter in `.build/counter`,
   not committed); `scripts/build-windows.sh` passes it as `HIRD_BUILD_ID` to `npm run build`
@@ -1185,7 +1185,7 @@ writer selection, and writes. The target measures provider invocation and confir
 
 The Troubleshoot report includes message pump and frame time. For a matching Stop or approval
 event it records time from sending to receiving the event and to issuing a frame. In egui the
-frame is built on the UI thread. For WPF and Android it is the controller's view update.
+frame is built on the UI thread. For Android it is the controller's view update.
 Each process measures its durations on its own clock.
 
 The daemon's ordered persistence service groups writes for one file behind that file's data
@@ -1333,7 +1333,7 @@ Events in one platform batch share its capture time. Gesture timing uses that ti
 delivery. A batch's reported size applies after its input. Past 100 ms of queue age, later
 passes in one frame can catch up within an 8 ms budget. The queue applies its bound at 500 ms,
 when hidden, or above 256 queued events. See [Input order](07-ui.md#input-order) for what the
-user sees. WPF uses its native dispatcher for ordered event delivery and hit testing.
+user sees.
 
 ## Footprint budget
 
@@ -1504,18 +1504,11 @@ second. Interactive deadlines can wake sooner, including the focused terminal cu
 
 ### Windows compatibility
 
-Windows releases use egui (P594). A saved `windows-wpf` or `windows-compat` preference
-becomes **Automatic**, which starts with egui's Windows backend selection. Obsolete WPF
-start and crash markers are discarded.
+Windows uses egui (P594). Unknown saved renderer ids use **Automatic**; unknown
+start and crash markers are ignored.
 
-The [WPF development preview](../tools/wpf-preview/README.md) is built separately and
-requires the opt-in `wpf-preview` feature to launch from HIRD. It exchanges view updates
-and input with the Rust window controller over anonymous pipes. WPF owns the visible window
-and notification-area icon. The controller retains subscriptions, drafts, preferences, and
-the single-instance and quit signals.
-
-The controller loop does not know its transport. It reads JSON commands from a queue and
-writes one JSON view frame per line to any writer; WPF feeds it from its pipes. The Android app
+The controller loop reads JSON commands from a queue and writes one JSON view frame
+per line. The Android app
 (`crates/hird-android`, P376) runs the same loop in-process through
 `hird_app::view_protocol::ViewController`: commands and frames cross JNI over channels, and the
 last frame is `{"stopped": {"error": …}}`. That build leaves out the `desktop` feature (eframe
@@ -1523,3 +1516,54 @@ and winit, file dialogs, the system clipboard, the system font scan, the updater
 the preview host); what those did for the controller goes through
 `hird_app::platform::PlatformHooks`, which the embedder fills (P378). Its attach is to a hub by
 address over Tailscale (`AttachConfig::remote`), which it never starts, stops or replaces.
+
+## Resource pressure and persistence latency
+
+The owner requested an autonomous target-local resource coordinator (2026-12-09).
+Pressure means stalled work, not merely CPU utilisation or used disk capacity.
+On Linux the machine-wide PSI CPU, memory and I/O readings detect contention
+caused by both HIRD and unrelated processes. The detector samples PSI some avg10 every five seconds. It requires 24 consecutive
+high CPU samples (about 120 seconds), 12 high I/O samples (about 60 seconds),
+or 6 high memory samples (about 30 seconds). Thresholds are CPU 50/15%,
+I/O 25/5%, memory 10/2% (high/recovery). Recovery requires 12 consecutive
+quiet samples (about 60 seconds). Missing metrics
+are not zero. Non-Linux equivalents remain to be implemented.
+
+The Linux target daemon samples without an attached host. When it has active
+HIRD-controlled threads and an available provider advertises Full access, it
+fences one coordinator launch durably before sending it to that provider. An
+uncertain launch is not retried, even after restart, until a new pressure
+episode. The coordinator has its own root thread, with no parent delegation.
+The detector writes one HIRD-authored notice per eligible active local thread,
+including the coordinator address, into the mesh and transcript. It attempts
+steering or the provider's native mid-turn delivery; if neither is possible,
+the notice is visible immediately and stays queued for the next supported
+boundary instead of silently stopping the turn.
+
+The coordinator asks what work is in progress, identifies costly workloads,
+and introduces their threads to one another to negotiate resource-intensive
+time slots. Workers use their normal mesh permissions when reaching out to
+other workers. Outside workloads have priority; agents adapt to the resources
+left over. The coordinator can stop only a notified HIRD-owned local turn,
+with a reason and after a delivered request to cooperate. This cannot recurse
+through workers, force-stop a harness, take over a foreign session, or clear
+an outstanding question or approval. Once the incident ends or the
+coordinator finishes, the elevated mesh scope expires. The coordinator is
+visible above Pinned until Done and read, when it moves to Settled.
+
+Separately, measure and improve the HIRD control and durable event pipeline:
+provider ingress commit, processed versus checkpointed position, age of oldest
+unapplied event, journal publication, hub queue, UI receipt, and send-operation
+latency. A 2026-12-09 trace showed provider completion at 12:35:58, ingress receipt
+by 12:36:06, and incomplete UI rendering at 12:39. The cursor had hundreds of
+committed but unapplied events. Multi-second fsync stalls and synchronous
+event-loop stalls compounded the backlog. Cursor replacement coalesces at up
+to 100 ms, flushing sooner when 512 processed events await checkpointing, and
+appends already batch. The cursor still covers only a durably applied prefix;
+shutdown flushes it and recovery retains the same replay and deduplication rules.
+The operation log for control requests has bounded priority over queued ordinary
+jobs and fsyncs: after four foreground dispatches with ordinary work waiting,
+normal work gets a turn. It cannot preempt a running sync, or change the ordering
+or durability of any file. Remove unnecessary synchronous I/O from the daemon's
+live path. Never publish an uncommitted
+approval or weaken the journal/deduplication guarantees.

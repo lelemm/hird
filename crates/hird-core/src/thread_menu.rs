@@ -182,11 +182,13 @@ pub fn thread_menu(state: &AppState, key: &ThreadKey, now: i64) -> Vec<MenuEntry
     } else {
         let why = crate::moving::blocked(state, key);
         out.push(item(MenuAction::Move, "Move…", why.is_none(), why.unwrap_or("")));
-        out.push(if state.is_settled(key) {
-            item(MenuAction::Unsettle, "Unsettle", true, "")
-        } else {
-            item(MenuAction::Settle, "Settle", true, "")
-        });
+        if s.resource_incident.is_none() {
+            out.push(if state.is_settled(key) {
+                item(MenuAction::Unsettle, "Unsettle", true, "")
+            } else {
+                item(MenuAction::Settle, "Settle", true, "")
+            });
+        }
         if state.is_pinned(key) {
             out.push(item(MenuAction::Unpin, "Unpin", true, ""));
         } else {

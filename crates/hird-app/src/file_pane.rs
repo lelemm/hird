@@ -15,6 +15,7 @@ pub(crate) enum TabKind {
     Browser,
     Files,
     Plan,
+    Markdown,
     Btw(String),
     File(String),
     Diff(String),
@@ -686,6 +687,9 @@ mod tests {
             file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
+            project_clone: false,
+            worktrees: false,
+            worktree_base: false,
             terminal_unavailable_reason: None,
         });
     }

@@ -13,6 +13,22 @@ function gate() {
   return { promise, resolve, reject };
 }
 
+test("foreground persistence passes queued background work without starving it", async () => {
+  const persistence = new Persistence(() => {});
+  const active = gate();
+  const inFlight = Array.from({ length: 3 }, () => persistence.perform(() => active.promise));
+  const order: string[] = [];
+  const submit = (name: string, foreground = false) => persistence.perform(async () => {
+    order.push(name);
+  }, foreground);
+  const queued = [submit("normal"), ...Array.from({ length: 6 }, (_, n) => submit(`foreground ${n}`, true))];
+  assert.deepEqual(order, []);
+  active.resolve();
+  await Promise.all([...inFlight, ...queued]);
+  assert.deepEqual(order, ["foreground 0", "foreground 1", "foreground 2", "foreground 3", "normal", "foreground 4", "foreground 5"]);
+  assert.ok(await persistence.close());
+});
+
 /** A crash keeps only the bytes covered by a completed sync. */
 class FakeDisk implements AppendIo {
   readonly written = new Map<number, Buffer>();
@@ -125,6 +141,34 @@ test("daemon and ingress owners share a bounded fsync admission queue", async ()
     disk.releaseAll();
     await Promise.allSettled(writes);
     await Promise.all(owners.map(owner => owner.close()));
+  }
+});
+
+test("the operation log takes the next fsync slot without bypassing its barrier", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  const ingress = new Persistence(() => {}, disk);
+  const ordinary = new Persistence(() => {}, disk);
+  const configured = Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "4", 10) || 1;
+  const slots = Math.max(1, Math.min(3, configured - 1));
+  const busy = Array.from({ length: slots }, (_, fd) => ingress.syncOpenFile(fd, "fixture"));
+  const log = persistence.openAppend(file("priority"), "ops.jsonl", { foreground: true });
+  let acknowledged = false;
+  const waiting = ordinary.syncOpenFile(100, "ordinary");
+  const operation = log.append("begin\n").then(() => { acknowledged = true; });
+  try {
+    await disk.waitForSync(slots - 1);
+    // Wait for the append to reach the same sync queue before freeing a slot.
+    while (disk.written.size === 0) await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    disk.syncing[0]!.sync.resolve();
+    const next = await disk.waitForSync(slots);
+    assert.equal(disk.written.get(next.fd)?.toString(), "begin\n");
+    assert.equal(acknowledged, false);
+  } finally {
+    disk.releaseAll();
+    await Promise.allSettled([...busy, waiting, operation]);
+    await Promise.all([persistence.close(), ingress.close(), ordinary.close()]);
+    cleanup();
   }
 });
 

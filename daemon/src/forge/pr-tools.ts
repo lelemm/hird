@@ -1,5 +1,5 @@
 // The pull-request tools' handler (D121): each call is scoped to the calling thread's
-// checkout, answers in short plain text an agent can read, and never merges or approves.
+// selected worktree, answers in short plain text an agent can read, and never merges or approves.
 
 import { randomBytes } from "node:crypto";
 import type { PrSummary } from "../protocol/generated/types.js";
@@ -20,29 +20,37 @@ export class PrTools {
   constructor(private readonly forge: Forge) {}
 
   async call(rt: ThreadRuntime, tool: string, a: Record<string, unknown>): Promise<string> {
+    let context = "";
     try {
-      const t = await this.forge.forThread(rt.id);
-      switch (tool) {
-        case "pr_list":
-          return await this.list(t, a);
-        case "pr_get":
-          return await this.get(t, a);
-        case "pr_create":
-          return await this.create(t, a);
-        case "pr_checks":
-          return await this.checks(t, a);
-        case "pr_rerun_checks":
-          return await this.rerun(t, a);
-        case "pr_comments":
-          return await this.comments(t, a);
-        case "pr_reply":
-          return await this.reply(t, a);
-        default:
-          throw new PrToolError(`There is no hird tool named ${tool}.`);
+      if (a.cwd !== undefined && (typeof a.cwd !== "string" || !a.cwd.trim())) {
+        throw new PrToolError("`cwd` must be a non-empty directory path.");
       }
+      const t = await this.forge.forThread(rt.id, a.cwd);
+      context = `\nCheckout: ${t.root} (branch ${t.branch ?? "detached HEAD"})`;
+      return (await this.callIn(t, tool, a)) + context;
     } catch (e) {
-      if (e instanceof RpcError) throw new PrToolError(e.message);
-      throw e instanceof PrToolError ? e : new PrToolError((e as Error)?.message ?? String(e));
+      throw new PrToolError(((e as Error)?.message ?? String(e)) + context);
+    }
+  }
+
+  private async callIn(t: ThreadForge, tool: string, a: Record<string, unknown>): Promise<string> {
+    switch (tool) {
+      case "pr_list":
+        return this.list(t, a);
+      case "pr_get":
+        return this.get(t, a);
+      case "pr_create":
+        return this.create(t, a);
+      case "pr_checks":
+        return this.checks(t, a);
+      case "pr_rerun_checks":
+        return this.rerun(t, a);
+      case "pr_comments":
+        return this.comments(t, a);
+      case "pr_reply":
+        return this.reply(t, a);
+      default:
+        throw new PrToolError(`There is no hird tool named ${tool}.`);
     }
   }
 
@@ -62,7 +70,7 @@ export class PrTools {
     if (!branch) throw new PrToolError("This checkout is not on a branch (detached HEAD); name one with `branch`.");
     let prs: PrSummary[];
     if (branch === t.branch) {
-      const r = await this.forge.prs(t.rt.id, true);
+      const r = await this.forge.prsFor(t, true);
       if (!r.access.capabilities.includes("prList")) throw new PrToolError(r.access.reason ?? "Pull requests cannot be listed from this machine.");
       if (r.error) throw new PrToolError(r.error);
       prs = r.prs;
@@ -91,11 +99,14 @@ export class PrTools {
     const title = typeof a.title === "string" ? a.title.trim() : "";
     if (!title) throw new PrToolError("A title is required.");
     if (!t.branch) throw new PrToolError("This checkout is not on a branch (detached HEAD).");
-    const existing = (await this.forge.prs(t.rt.id, true)).prs.find((p) => p.state === "open");
+    const listed = await this.forge.prsFor(t, true);
+    if (!listed.access.capabilities.includes("prList")) throw new PrToolError(listed.access.reason ?? "Pull requests cannot be listed from this machine.");
+    if (listed.error) throw new PrToolError(listed.error);
+    const existing = listed.prs.find((p) => p.state === "open");
     if (existing) throw new PrToolError(`The branch ${t.branch} already has an open pull request: ${line(existing)}`);
     let base = typeof a.base === "string" && a.base ? a.base : null;
     if (!base) {
-      const prep = await this.forge.prepare(t.rt.id);
+      const prep = await this.forge.prepareFor(t);
       base = prep.defaultBranch ?? null;
     }
     if (!base) throw new PrToolError("The repository's default branch could not be told; pass `base`.");
@@ -103,10 +114,10 @@ export class PrTools {
     // outcome is recorded and reported, never repeated by hirdd.
     const opId = `tool-${randomBytes(8).toString("hex")}`;
     try {
-      const r = await this.forge.create({ opId, threadId: t.rt.id, base, title, body: typeof a.body === "string" ? a.body : "", draft: a.draft === true });
+      const r = await this.forge.create({ opId, threadId: t.rt.id, base, title, body: typeof a.body === "string" ? a.body : "", draft: a.draft === true }, t);
       return `${r.pushed ? `Pushed ${t.branch} first. ` : ""}Created ${line(r.pr)}`;
     } catch (e) {
-      if (e instanceof RpcError && e.code === "outcome_unknown") throw new PrToolError(`${e.message} Do not call pr_create again before checking pr_list.`);
+      if (e instanceof RpcError && e.code === "outcome_unknown") throw new PrToolError(`${e.message} Do not call pr_create again before checking pr_list with the same cwd.`);
       throw e;
     }
   }

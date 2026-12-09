@@ -374,14 +374,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           & $env:ISCC /Q "/DAppVersion=$env:VERSION+$env:BUILD" "/DNumericVersion=$numeric" "/DSourceDir=$stage" "/DIconFile=$stage\hird.ico" "/DOutputDir=$out" installer\hird.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setup = Join-Path $out "HIRD-Setup-$env:VERSION+$env:BUILD.exe"
+          $setup = Join-Path $out 'hird-setup.exe'
           if (-not (Test-Path $setup)) { throw "ISCC did not write $setup" }
           Get-Item $setup | Format-List Name, Length
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer
-          path: dist/setup/*.exe
+          path: dist/setup/hird-setup.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -529,8 +529,7 @@ jobs:
           name: linux-desktop
           path: dist/linux-desktop
 
-      # Asset names keep to letters, digits, '.', '-' and '_' (GitHub renames others), so the
-      # installer is HIRD-Setup-<version>-build.<id>.exe here.
+      # Keep the installer name stable across releases for direct download links.
       - name: Assets and manifest
         shell: bash
         env:
@@ -540,8 +539,8 @@ jobs:
         run: |
           set -eu
           mkdir -p dist/release
-          setup="dist/release/HIRD-Setup-$VERSION-build.$BUILD.exe"
-          cp "dist/setup/HIRD-Setup-$VERSION+$BUILD.exe" "$setup"
+          setup="dist/release/hird-setup.exe"
+          cp dist/setup/hird-setup.exe "$setup"
           cp dist/linux/hird-hub-linux-x86_64 dist/linux-desktop/hird-linux-x86_64.tar.gz dist/release/
           cp dist/stage/hird.exe dist/stage/hirdd.mjs dist/stage/hirdd-mcp.mjs dist/release/
           tar -czf dist/release/hird-runtime-windows-x86_64.tar.gz -C dist/stage/runtime .
@@ -567,7 +566,7 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -eu
-          notes="HIRD $VERSION+$BUILD. Install with HIRD-Setup-$VERSION-build.$BUILD.exe. The headless Linux hub is hird-hub-linux-x86_64. The Linux desktop window is hird-linux-x86_64.tar.gz. The Android app is hird-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
+          notes="HIRD $VERSION+$BUILD. Install with hird-setup.exe. The headless Linux hub is hird-hub-linux-x86_64. The Linux desktop window is hird-linux-x86_64.tar.gz. The Android app is hird-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
           gh release create "$TAG" dist/release/* \
             --target "$GITHUB_SHA" \
             --title "HIRD $VERSION+$BUILD" \

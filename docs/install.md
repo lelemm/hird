@@ -216,7 +216,7 @@ cgroup, shutting down the machine or terminating the distro can stop them.
 user, without administrator rights**. The installer is `installer/hird.iss`; it is built from
 WSL with `scripts/build-installer.sh`, which builds the release `hird.exe`
 (`scripts/build-windows.sh`), reads the version from the workspace `Cargo.toml`, and writes
-`dist/windows/HIRD-Setup-<version>+<id>.exe` (the build id, [02](02-architecture.md#build-ids)).
+`dist/windows/hird-setup.exe` (the build id, [02](02-architecture.md#build-ids)).
 Inno Setup 6 must be installed on the Windows side
 (`winget install --id JRSoftware.InnoSetup -e --scope user`); the script finds `ISCC.exe`
 there, or takes `$ISCC`. Published releases are built by CI instead ([Releases](#releases)).
@@ -326,6 +326,20 @@ existing systemd service. On Linux, removing **This PC** also disables and delet
    profile remains available for reinstall unless the user selected data removal. The user's
    own SSH configuration and each target's files remain in place.
 
+## Pull request checks
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`; a newer push to
+the same pull request cancels the older run. Nothing in it is CPU- or GPU-bound (timing budgets
+are `#[ignore]` or skipped when `CI` is set).
+
+| Job | Does |
+| --- | --- |
+| `rust` | Builds the daemon bundle, then `cargo clippy --workspace --all-targets` at the default lint levels (fails on clippy's deny-by-default lints and rustc errors, not on the workspace's warnings) and `cargo test --workspace`, which includes the generated-bindings and frozen-core checks of `hird-protocol`. |
+| `feature-builds` | `cargo check` of the headless hub (`--no-default-features --features hub`) and of `hird.exe` for `x86_64-pc-windows-gnu` with MinGW-w64, so `cfg(windows)` code is compiled on every change. |
+| `daemon` | `npm test` in `daemon/` (bundle, type check, tests) and the manifest script tests. |
+| `android` | `android/check-design-metrics.sh` against the merge base, then `./gradlew :app:testDebugUnitTest` (JVM tests; no native library). |
+| `shell` | ShellCheck (every warning for the Linux installer scripts, errors only for the build scripts) and `scripts/test-linux-install.sh` with a stand-in binary. |
+
 ## Releases
 
 **Decided** (D136): releases are made by GitHub Actions, `.github/workflows/release.yml`, on a
@@ -341,14 +355,20 @@ builds run again.
 | `build` | `ubuntu-latest` | Runs alongside the checks. Builds the daemon bundle and runs `scripts/build-windows.sh` with MinGW-w64 and the `x86_64-pc-windows-gnu` Rust target. It caches Cargo's release dependencies separately from the Linux test cache. | `hird.exe` (window and hub, with `hirdd` embedded), `hirdd.mjs`, `hirdd-mcp.mjs`, the exe's `hird.ico` |
 | `linux-hub` | `ubuntu-22.04` | Uses the same build id, embeds the daemon bundle, and builds with `--no-default-features --features hub`. | `hird-hub-linux-x86_64` |
 | `linux-desktop` | `ubuntu-22.04` | Builds the desktop with ALSA dictation capture and CEF support at the same build id. Packages the binary, launcher and icon. Stage the [Linux CEF runtime](../crates/hird-preview/README.md#dev-run-on-linux-x64) separately. | `hird-linux-x86_64.tar.gz` |
-| `installer` | `windows-latest` | `ISCC.exe installer\hird.iss` with the same `/D` defines as `scripts/build-installer.sh`. Inno Setup 6 is preinstalled on GitHub's Windows images (actions/runner-images lists it); the job installs it with Chocolatey only if it is missing | `HIRD-Setup-<version>+<id>.exe` |
+| `installer` | `windows-latest` | `ISCC.exe installer\hird.iss` with the same `/D` defines as `scripts/build-installer.sh`. Inno Setup 6 is preinstalled on GitHub's Windows images (actions/runner-images lists it); the job installs it with Chocolatey only if it is missing | `hird-setup.exe` |
 | `android` | `ubuntu-latest` | After `build`: the Rust Android targets, `cargo-ndk`, NDK 27 and the Android 36 platform (sdkmanager on the runner image), `libhird_android.so` for `arm64-v8a` only (phones; x86_64 is for the emulator and stays out of release APKs) with the same `HIRD_BUILD_ID`, then `./gradlew assembleRelease` signed with the release key from the `ANDROID_*` secrets; the APK's versionCode and signature are checked. Cargo's Android dependencies and Gradle's are cached | `hird-android-<version>-build.<id>.apk` |
 | `release` | `ubuntu-latest` | After the checks and builds succeed, runs `scripts/make-manifest.mjs`, then `gh release create <tag> … --latest` with the job's `GITHUB_TOKEN` (`contents: write`, this job only) | the release |
 
-A release holds `HIRD-Setup-<version>-build.<id>.exe` (asset names keep to letters, digits,
+A release holds `hird-setup.exe` (asset names keep to letters, digits,
 `.`, `-` and `_`, which GitHub never renames), `hird.exe`, `hird-hub-linux-x86_64`, `hird-linux-x86_64.tar.gz`, `hirdd.mjs`, `hirdd-mcp.mjs`,
 `hird-android-<version>-build.<id>.apk` (the Android app; signing and updating it are in
 [android/README.md](../android/README.md#releases-and-updates)), and `manifest.json`. Actions are pinned to commit SHAs.
+
+The Windows installer always uses the same filename, so the
+[latest installer link](https://github.com/lelemm/hird/releases/latest/download/hird-setup.exe)
+does not change between releases. Its file version and manifest still identify the build.
+The updater uses the installer entry in each release's manifest, including older releases
+whose installer filename contains the version.
 
 When the dependency hash changes, each Cargo cache can restore from a compatible runner and
 toolchain. Cargo checks which entries are still valid. Release executables and manifests
@@ -374,8 +394,8 @@ sample the Rust parser is tested against):
   "tag": "v0.1.0",
   "releasedAt": "2026-11-21T12:00:00.000Z",
   "artifacts": [
-    { "name": "HIRD-Setup-0.1.0-build.1005.exe", "component": "installer", "version": "0.1.0+1005",
-      "size": 9123456, "sha256": "<64 hex>", "url": "https://github.com/lelemm/hird/releases/download/v0.1.0/HIRD-Setup-0.1.0-build.1005.exe" },
+    { "name": "hird-setup.exe", "component": "installer", "version": "0.1.0+1005",
+      "size": 9123456, "sha256": "<64 hex>", "url": "https://github.com/lelemm/hird/releases/download/v0.1.0/hird-setup.exe" },
     { "name": "hird.exe", "component": "app", … },
     { "name": "hird-hub-linux-x86_64", "component": "hub-linux-x86_64", … },
     { "name": "hirdd.mjs", "component": "daemon", … },
@@ -661,7 +681,7 @@ Every path the installer's commands use comes from the environment, so a throwaw
 
 ```text
 HIRD_CONFIG_DIR=<tmp>\config  HIRD_DATA_DIR=<tmp>\data  HIRD_AUTOSTART_KEY=Software\HIRD-test-<n>
-HIRD-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /DIR=<tmp>\app
+hird-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /DIR=<tmp>\app
 <tmp>\app\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES [/REMOVEDATA=yes]
 ```
 
@@ -676,7 +696,7 @@ notification preferences. Uninstall removes the registration.
 ### Mermaid diagram runtime
 
 Windows Setup stages the pinned Mermaid JavaScript bundle, resvg WebAssembly converter and
-Ubuntu Sans faces in `runtime/mermaid`. Both windows use the private Node executable and the
+Ubuntu Sans faces in `runtime/mermaid`. The desktop uses the private Node executable and the
 host's Edge or Chrome in a temporary headless profile. Each diagram is laid out locally with
 network loads disabled. The renderer uses native SVG labels and converts text to paths before
 rasterization. Additional scripts such as Han use available host fonts during conversion.

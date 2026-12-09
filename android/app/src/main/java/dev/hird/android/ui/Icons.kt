@@ -144,7 +144,7 @@ fun Logo(d: String, tint: Color, modifier: Modifier = Modifier, size: Dp = 16.dp
 }
 
 
-/** The running mark, as WPF's `RunningSpinner`: an open arc turning once every 2.5 s (1.8 s in Fast, 0.35 s in Ultrafast). */
+/** The running mark: an open arc turning once every 2.5 s (1.8 s in Fast, 0.35 s in Ultrafast). */
 @Composable
 fun RunningSpinner(tint: Color, size: Dp = 16.dp, fast: Boolean = false, ultrafast: Boolean = false) {
     val period = if (ultrafast) 350 else if (fast) 1_800 else 2_500

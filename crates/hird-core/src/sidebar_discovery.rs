@@ -334,6 +334,7 @@ impl Visibility<'_> {
                 display(self.state, self.attention, key).mark,
                 Mark::Waiting | Mark::Background
             )
+            || (self.state.is_settled(key) && self.state.is_unseen(key))
             || row.selected
             || self.state.is_pinned(key)
             || summary.placement.is_some()
@@ -513,7 +514,7 @@ pub fn project(
         sections = merged;
     }
     for mut section in sections {
-        if matches!(section.kind, SectionKind::Muted | SectionKind::Archived) {
+        if matches!(section.kind, SectionKind::Muted | SectionKind::Settled | SectionKind::Archived) {
             trailing.push(section);
             continue;
         }
@@ -521,7 +522,7 @@ pub fn project(
         if section.kind == SectionKind::UnplacedWorkers && folded.contains(&section.id) {
             section.collapsed = !section.collapsed;
         }
-        if matches!(section.kind, SectionKind::UnplacedWorkers | SectionKind::ProtectedWorkers) {
+        if matches!(section.kind, SectionKind::ResourceCoordinators | SectionKind::UnplacedWorkers | SectionKind::ProtectedWorkers) {
             normal.push(section);
             continue;
         }

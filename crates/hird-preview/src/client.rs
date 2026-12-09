@@ -154,7 +154,7 @@ impl Drop for Session {
     }
 }
 
-// Keep closed-tab files available to an outstanding WPF frame lease. A worker removes
+// Keep closed-tab files available to an outstanding Android frame lease. A worker removes
 // them after the final lease drops, and removes the session after the helper exits.
 struct SurfaceFiles {
     tab: u64,

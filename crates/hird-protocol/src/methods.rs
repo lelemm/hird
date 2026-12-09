@@ -535,6 +535,9 @@ catalogue! {
         /// Fetch HIRD's hub-owned skill metadata or a selected bundle.
         CatalogSkills = "catalog/skills" as CATALOG_SKILLS:
             t::CatalogSkillsParams => t::CatalogSkillsResult, DaemonToHost, request Control, response Bulk;
+        /// Settle the calling agent's own thread in the hub's view preferences.
+        MeshSettleThread = "mesh/settleThread" as MESH_SETTLE_THREAD:
+            t::MeshSettleThreadParams => t::Empty, DaemonToHost, request Control, response Control, op;
         /// Manage window appearance.
         ThemeCall = "theme/call" as THEME_CALL:
             t::ThemeCallParams => t::ThemeCallResult, DaemonToHost, request Control, response Bulk;
@@ -608,6 +611,9 @@ catalogue! {
         /// Create a project: a folder and a name. Moves every thread inside it under it.
         ProjectCreate = "project/create" as PROJECT_CREATE:
             t::ProjectCreateParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
+        /// Clone a repository into a new folder and create a project there (`projectClone`).
+        ProjectClone = "project/clone" as PROJECT_CLONE:
+            t::ProjectCloneParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
         /// Rename a project.
         ProjectRename = "project/rename" as PROJECT_RENAME:
             t::ProjectRenameParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
@@ -620,6 +626,17 @@ catalogue! {
         /// Delete a project; its folder and threads are untouched.
         ProjectDelete = "project/delete" as PROJECT_DELETE:
             t::ProjectDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;
+
+        // ── Worktrees (P609, under the `worktrees` feature) ──────────────────────────────
+        /// The checkouts of a project's repository on the target.
+        WorktreeList = "worktree/list" as WORKTREE_LIST:
+            t::WorktreeListParams => t::WorktreeListResult, HostToDaemon, request Control, response Control;
+        /// Add a linked worktree of a project's repository under `.wt/`.
+        WorktreeCreate = "worktree/create" as WORKTREE_CREATE:
+            t::WorktreeCreateParams => t::WorktreeCreateResult, HostToDaemon, request Control, response Control, op;
+        /// The branches a new worktree can start from (P613, under `worktreeBase`).
+        WorktreeBranches = "worktree/branches" as WORKTREE_BRANCHES:
+            t::WorktreeBranchesParams => t::WorktreeBranchesResult, HostToDaemon, request Control, response Control;
 
         // ── Agent mesh ─────────────────────────────────────────────────────────────────
         /// Target → hub: carry a message to another target; answered once durably queued.

@@ -77,7 +77,7 @@ import type {
   ThreadPage,
   TurnOverrides,
 } from "../types.js";
-import { CompactionUnconfirmed, InputOutcomeUnknown, PeerInputDenied, SideChatRefused } from "../types.js";
+import { CompactionUnconfirmed, InputOutcomeUnknown, PeerInputDenied, SideChatRefused, NativeHistoryMissing } from "../types.js";
 import { peerXml, supportsPeerInput as harnessVersionAtLeast } from "../../mesh/format.js";
 import { ASK_TOOL, answeredInput, approvalRequest, approvalResult, delegablePlanExit, normaliseQuestions, proposedPlan, type ToolPermissionContext } from "./questions.js";
 import { EXECUTABLE_VAR, findExecutable, loadRealSdk, realCli, subagentFiles, type AgentEntry, type ClaudeCli, type ClaudeSdk, type SdkQuery, type SubagentFile } from "./sdk.js";
@@ -2824,10 +2824,13 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   async inspectArchiveScope(root: NativeId): Promise<NativeArchiveMember[]> {
-    if (parseSubagentNative(root)) throw new Error("Claude Code archives this subagent through its native parent.");
+    if (parseSubagentNative(root)) throw new Error("Claude Code keeps this subagent with the conversation that started it. Archive that conversation instead.");
     const info = await this.lookupThread(root);
-    if (!info?.cwd || typeof info.archived !== "boolean") {
-      throw new Error("Claude Code could not verify the archive state of this conversation.");
+    if (!info) {
+      throw new NativeHistoryMissing("Claude Code has no saved transcript for this conversation, so it cannot archive, restore or delete it. You can remove it from HIRD.");
+    }
+    if (!info.cwd || typeof info.archived !== "boolean") {
+      throw new Error("Claude Code did not report whether this conversation is archived. Try again; nothing was changed.");
     }
     const sdk = await this.sdk();
     const [ids, agents] = await Promise.all([
@@ -2835,7 +2838,7 @@ export class ClaudeProvider implements HarnessProvider {
       this.agents(true),
     ]);
     if (!Array.isArray(ids) || ids.length > 10_000 || new Set(ids).size !== ids.length) {
-      throw new Error("Claude Code returned an invalid archive inventory.");
+      throw new Error("Claude Code gave an invalid list of this conversation's subagents. Try again; nothing was changed.");
     }
     const openReason = this.live.has(root) || this.orphans.has(root) || agents.some((entry) => entry.sessionId === root)
       ? "This conversation is open in Claude Code."
@@ -2848,7 +2851,7 @@ export class ClaudeProvider implements HarnessProvider {
       { info: { ...info, archived }, scopeRoot: root, openReason },
       ...ids.map((id) => {
         const file = files.get(id);
-        if (!file) throw new Error("Claude Code could not verify a listed subagent's transcript.");
+        if (!file) throw new Error("Claude Code lists a subagent of this conversation whose transcript HIRD cannot find. Nothing was changed.");
         const child = this.subagentInfo(info, id, file);
         const outcome = this.subagentOutcome(root, id, file);
         return {
@@ -2875,12 +2878,15 @@ export class ClaudeProvider implements HarnessProvider {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
-    if (paths.length !== 1) throw new Error("Claude Code did not identify exactly one native local transcript.");
+    if (!paths.length) {
+      throw new NativeHistoryMissing("Claude Code has no saved transcript for this conversation, so HIRD cannot check what Delete would remove. You can remove it from HIRD.");
+    }
+    if (paths.length !== 1) throw new Error("Claude Code has more than one saved transcript for this conversation, so HIRD cannot tell which one Delete would remove. Nothing was changed.");
     return paths[0]!;
   }
 
   async inspectDeleteScope(root: NativeId): Promise<NativeDeleteMember[]> {
-    if (parseSubagentNative(root)) throw new Error("Claude Code can delete this native subagent only with its parent session.");
+    if (parseSubagentNative(root)) throw new Error("Claude Code deletes this subagent only together with the conversation that started it. Delete that conversation instead.");
     const members = await this.inspectArchiveScope(root);
     const projects = fs.realpathSync(path.join(this.configDir, "projects"));
     const transcript = this.deleteTranscriptPath(projects, root);
@@ -2896,7 +2902,7 @@ export class ClaudeProvider implements HarnessProvider {
       const agent = /^agent-(.+)\.jsonl$/.exec(path.basename(file.name))?.[1];
       if (!agent) continue;
       if (observed.has(agent) || !listed.has(agent)) {
-        throw new Error("Claude Code has native subagent files outside the verified Delete membership.");
+        throw new Error("Claude Code has subagent files for this conversation that HIRD did not expect, so it cannot check what Delete would remove. Nothing was changed.");
       }
       observed.set(agent, path.join(projects, file.name));
     }

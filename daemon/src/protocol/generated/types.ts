@@ -315,6 +315,25 @@ export type BackendOrigin = "foundRunning" | "startedByHird";
 export type BackendPreference = "auto" | "daemon" | "sdk";
 
 /**
+ * One branch a new worktree can start from (`worktree/branches`, P613): a local branch
+ * (`main`) or a remote-tracking one (`origin/main`).
+ */
+export interface BranchInfo {
+  /**
+   * Checked out in the project's own checkout.
+   */
+  head?: boolean;
+  /**
+   * Its short name: `main`, `origin/feature-x`.
+   */
+  name: string;
+  /**
+   * The remote of a remote-tracking branch (`origin`); absent for a local branch.
+   */
+  remote?: string | null;
+}
+
+/**
  * Browser request on the calling thread's tabs.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
@@ -750,7 +769,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -3800,6 +3819,20 @@ export interface MeshSentItem {
 }
 
 /**
+ * The calling agent declares its own thread's objective complete.
+ */
+export interface MeshSettleThreadParams {
+  /**
+   * Deduplicates a repeated request, even after the user manually unsettles.
+   */
+  opId: OpId;
+  /**
+   * Stamped by hirdd from the caller's attachment, scoped to the connected target.
+   */
+  threadId: ThreadId;
+}
+
+/**
  * `meshSpawn`: threads this agent started.
  */
 export interface MeshSpawnItem {
@@ -3979,7 +4012,7 @@ export interface MeshWaitItem {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type MessageClientKind = "egui" | "wpf" | "android";
+export type MessageClientKind = "egui" | "android";
 
 /**
  * Device identity advertised on an attach connection.
@@ -4457,6 +4490,38 @@ export interface ProjectChangeFolderParams {
   folder: TargetPath;
   opId: OpId;
   projectId: ProjectId;
+}
+
+/**
+ * `project/clone`: clone a git repository into `parent/folder_name` on the target, then create
+ * a project there exactly as `project/create` does. The target picks the sign-in from the
+ * URL: a GitHub host uses the token of the target's own `gh`, Azure DevOps an access token
+ * from the target's own `az`, anything else a plain `git clone` (the target's own git
+ * credentials). A token is handed to git for this one command only and is never written to
+ * the repository's configuration. Answered when the clone and the project are done.
+ */
+export interface ProjectCloneParams {
+  /**
+   * The clone's own folder inside `parent`: one path component that does not exist yet
+   * (or is an empty folder).
+   */
+  folderName: string;
+  /**
+   * The project's name. Free text; need not match the folder.
+   */
+  name: string;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The folder the clone goes into; must exist and be a directory.
+   */
+  parent: TargetPath;
+  /**
+   * The repository's URL, as `git clone` takes it.
+   */
+  url: string;
 }
 
 /**
@@ -6230,8 +6295,17 @@ export type TargetPath = string;
 export interface TargetTelemetry {
   cpuKind: string;
   cpuPressure?: number | null;
+  diskKind?: string | null;
+  /**
+   * PSI I/O stall time, or a Windows disk-busy estimate; absent on older targets.
+   */
+  diskPressure?: number | null;
   memoryTotal?: number | null;
   memoryUsed?: number | null;
+  /**
+   * Platform of the sampler, independent of the machine displaying the thread.
+   */
+  platform?: string | null;
   sampledAt: number;
   volumes: TelemetryVolume[];
 }
@@ -7788,6 +7862,10 @@ export interface ThreadSummary {
    */
   reportsToParent?: boolean | null;
   /**
+   * The target-local hardware pressure incident coordinated by this thread.
+   */
+  resourceIncident?: string | null;
+  /**
    * The orchestration root this thread belongs to, when it was spawned or messaged by an
    * agent.
    */
@@ -8141,7 +8219,7 @@ export interface ToolImage {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ToolKind = "command" | "fileChange" | "mcp" | "webSearch" | "subagent" | "other";
+export type ToolKind = "command" | "fileChange" | "mcp" | "image" | "webSearch" | "subagent" | "other";
 
 /**
  * One entry of a `readThread` reply.
@@ -9001,6 +9079,120 @@ export interface WorkflowStopParams {
   itemId: ItemId;
   opId: OpId;
   threadId: ThreadId;
+}
+
+/**
+ * `worktree/branches` (P613, under the `worktreeBase` feature): the branches of a project's
+ * repository a new worktree can start from — local ones first, then remote-tracking ones,
+ * each most recently committed first. Read-only. Empty outside git.
+ */
+export interface WorktreeBranchesParams {
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+}
+
+/**
+ * Result of `worktree/branches`.
+ */
+export interface WorktreeBranchesResult {
+  /**
+   * The branches, local first.
+   */
+  branches?: BranchInfo[];
+  /**
+   * Only the first branches are listed.
+   */
+  truncated?: boolean;
+}
+
+/**
+ * `worktree/create` (P609): add a linked worktree of a project's repository at
+ * `<main checkout>/.wt/<name>` (`git worktree add`), on the branch `branch` (default: `name`) —
+ * checked out when it exists, else created from the main checkout's `HEAD`, or from `base`
+ * when given (P613). `hirdd` makes sure `.wt/` is ignored through the repository's
+ * `info/exclude`, never a tracked file.
+ */
+export interface WorktreeCreateParams {
+  /**
+   * The branch a new branch starts from, under the `worktreeBase` feature (P613): a full ref
+   * (`refs/heads/…`, `refs/remotes/…`) or a short `worktree/branches` name, resolved local
+   * first; absent: the checkout's `HEAD`. Naming the branch itself
+   * checks it out; naming another while the branch exists is refused.
+   */
+  base?: string | null;
+  /**
+   * The branch; absent: `name`.
+   */
+  branch?: string | null;
+  /**
+   * The worktree's folder name under `.wt/`: one path segment.
+   */
+  name: string;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+}
+
+/**
+ * Result of `worktree/create`.
+ */
+export interface WorktreeCreateResult {
+  /**
+   * The new checkout.
+   */
+  worktree: WorktreeInfo;
+}
+
+/**
+ * One checkout of a project's repository on the target (`worktree/list`, P609): the main
+ * checkout or a linked worktree.
+ */
+export interface WorktreeInfo {
+  /**
+   * The checked-out branch, without `refs/heads/`; absent on a detached head.
+   */
+  branch?: string | null;
+  /**
+   * The project's folder inside it: the root joined with the project's path relative to
+   * its own checkout. Where a thread started "in this worktree" works.
+   */
+  folder: TargetPath;
+  /**
+   * The repository's main checkout (not a linked worktree).
+   */
+  main?: boolean;
+  /**
+   * The checkout's root (its top-level directory).
+   */
+  root: TargetPath;
+}
+
+/**
+ * `worktree/list` (P609): the checkouts of a project's repository that exist on the target
+ * (`git worktree list`), the main checkout first. Read-only. Empty outside git.
+ */
+export interface WorktreeListParams {
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+}
+
+/**
+ * Result of `worktree/list`.
+ */
+export interface WorktreeListResult {
+  /**
+   * The checkouts, the main one first, then by path.
+   */
+  worktrees?: WorktreeInfo[];
 }
 
 /**

@@ -176,7 +176,8 @@ one after the other.
 ```
 
 - **The window has no system title bar** (D104). Its **top row is the title bar**, about
-  42 px tall, like a browser's tab strip: over the sidebar it holds `HIRD`, ‹ ›, **New** and the
+  42 px tall, like a browser's tab strip: over the sidebar it holds `HIRD`, ‹ ›, **New** (a menu:
+  **Thread**, then **Project** with one row per target, P607) and the
   collapse button (over the collapsed strip, the strip's mark); over the thread, the thread's
   state mark, title and tag (the breadcrumb stays on the line below); at the far right,
   minimize, maximize (restore while maximized; the icon changes) and close, which turns the
@@ -254,6 +255,12 @@ closer to a mail client's message list than to a file explorer.
   unseen ones, each in the chosen order — and drop back once answered or seen. While the
   pointer is over the list (or a row's menu is open) a reorder waits until it leaves, so a
   row never jumps away under the pointer. The choice is remembered like the grouping.
+  The last group holds **Show only running** (D129, with its key) and **Pinned always
+  visible** (P610, off by default). With the latter on, *Pinned* is a band above the list:
+  its header and rows stay put while everything else scrolls beneath, up to 40% of the
+  list's height (beyond that its rows scroll inside the band, under its header), and pinned
+  threads are listed even when Show only running would hide them. Searching still filters
+  them; a muted pinned thread stays in *Muted*.
 - **There is no *Needs you* section** (D116): what needs the user floats to the top of its
   group and carries the red exclamation, and the **Needs-you button** (D117) — the red
   exclamation with a count, beside the back and forward buttons, shown only while something
@@ -262,7 +269,7 @@ closer to a mail client's message list than to a file explorer.
   thread is listed in its group, not under *Muted*, until it is answered.
 - **Pinned** is the first section, with the header "Pinned · 1": threads the user pinned,
   whatever their project. A pinned thread is listed here instead of under its project. Hidden
-  when empty.
+  when empty. Sticky as a whole while **Pinned always visible** (P610) is on.
 - **A project header shows the name the user gave the project** — "Billing API", not a path.
 - **A temporary project** — a folder that has discovered threads but is not a project yet —
   has its header in *italics*, with a small dashed-circle mark, showing the folder path
@@ -300,7 +307,8 @@ closer to a mail client's message list than to a file explorer.
 Unless a screen says otherwise, the sidebar shows exactly this:
 
 - `HIRD`, with the back and forward buttons beside it, then the Needs-you button with "2"; a
-  search field with the ordering and grouping buttons at its right end; a **New** button.
+  search field with the ordering and grouping buttons at its right end; a **New** button, whose
+  menu offers **Thread** and **Project ▸**, a submenu of local · devbox · gpu-box (P607).
 - **Pinned · 1**
   - running mark · Migrate auth module — orchestrator · "now" / line 2: branch `main` · 1 added · 3 modified, and a
     people icon with "3"
@@ -759,9 +767,19 @@ step.*
   install: `HIRD`, search, **New**, the three toggle chips, **no Needs-you section**, and a
   tree with only `local — connected`; the draft is not listed (D107). Footer: Settings, the
   connection icon and "↑ 1".
-- Header: "New thread", with the target **local** and the project selector **api** in the
-  breadcrumb. Choosing a project sets the target and default checkout for the draft.
-- Centre: empty, one hint line: "Describe what you want done."
+- Header: "New thread". Choosing a project sets the target and default checkout for the
+  draft.
+- Centre (P608): "Create a thread for **api ▾** in the worktree **main ▾**", centred, with
+  "local · /home/dev/api" quiet under it. The worktree menu lists the project's checkouts and
+  ends with **New worktree…** (P609), which asks for a name and creates `.wt/<name>` — and,
+  when the target has `worktreeBase` (P613), what it is **Based on**: a filter field holding
+  `main`, over a code-ground list of the local and remote branches (`main · current`,
+  `fix-login`, `origin/main`, `origin/feature/frame-decoder`). Typing `frdec` narrows the list
+  to `origin/feature/frame-decoder`; ↑ ↓ and Enter (or a click) choose it, and an empty name
+  follows it as `feature-frame-decoder`. The line under it reads "Created at
+  /home/dev/api/.wt/feature-frame-decoder on a new branch feature-frame-decoder, from
+  origin/feature/frame-decoder." Create worktree waits ("Choose the branch to start from")
+  while the filter shows something other than the chosen branch.
 - The **model picker is open**, attached directly above its trigger in the control row,
   grouped by provider instance:
   - **Codex** — gpt-6.2-sol (ticked, "default"), gpt-6.2-astra, gpt-6.1-terra
@@ -975,9 +993,6 @@ Three panels in the settings shell:
   "optional", Socket path field with placeholder "/path/to/control.sock", Harness home field
   (only for a kind that reports `configurableHome`), **Add** (disabled). Hint: "A second
   instance of a kind needs a name, its own socket, or its own harness home."
-- The WPF renderer shows the same content as Settings rows: "Harness home" with the line as
-  its detail and **Change**; the inline edit row; an "Another store" row in the warning tone
-  with **Change home** (primary) and **Keep current**.
 - Elsewhere, a thread of the old store: under its header a warning banner, "Codex now uses
   another store (/home/me/harnessess/.codex). This thread belongs to the one it used before;
   change the instance's harness home back in Settings → Providers to use it." The composer
@@ -1188,6 +1203,51 @@ often, one of its parents — into a named project in a few seconds.*
     of the folder name."
   - A line in secondary text: "3 threads in this folder will move into the project."
   - Actions: one filled button **Create project  ⏎**, and plain-text **Cancel  Esc**.
+  - Typing a relative path in Folder shows, under the field in the failure colour, "Enter a
+    full path, or one starting with ~", and Create project is unavailable.
+- When the machine can clone (`projectClone`), a selector **From** sits under "Machine":
+  *A folder on the machine* (above) or *Clone a repository* (P615). Cloning shows instead:
+  - "Repository": a text field (placeholder `https://github.com/owner/repo.git`), with beneath
+    it "GitHub and Azure DevOps sign in with gh or az on devbox when they can; any other URL is
+    cloned with git as it is."
+  - "Clone into": a text field with the parent folder and a quiet **Browse…**, which opens the
+    folder picker (29a); its **Use this folder** fills this field.
+  - "Folder": the clone's folder, the repository's name until edited, with beneath it
+    "Clones into /home/dev/src/widgets".
+  - "Name": the project's name, the folder's until edited.
+  - While it runs, an info line "Cloning on devbox… A big repository can take a while. Closing
+    this leaves the clone running; the project appears when it is done."; a failure shows git's
+    reason as an error line and keeps the draft.
+  - Actions: **Clone  ⏎** (unavailable with its reason until everything is given, and while it
+    runs; **Check and clone** after an unknown outcome) and **Cancel  Esc** (**Close** while it
+    runs).
+
+### 29a — Choosing a folder (the folder picker, P606)
+
+*Browse… beside a project's Folder. Must reach the right folder on the right machine quickly,
+by typing or by walking, and never lose what was in the dialog underneath.*
+
+- Over Create project (or Settings → Projects' plate), a second dialog of the same form width,
+  its own scrim on top: title "Choose a folder".
+  - "Machine": `devbox`.
+  - "Folder": a text field holding the folder shown, `/home/dev/scratch`, and a quiet
+    **Home** beside it. Beneath, in secondary text: "A full path, or one starting with ~. Enter
+    goes to a folder you type."
+  - "Filter" (P614): an empty field, focused, "Type to filter the folders". Typing `sp7`
+    narrows the rows to the subfolders it matches, letters in order, best first (`spike-7`),
+    and hides Parent folder; ↑ and ↓ move a cursor over the rows from the field, Enter opens
+    the row under it — or the best match, the primary then reading **Open folder  ⏎**. The
+    filter empties in the folder opened.
+  - The folder shown, in mono, over a code-ground list: **Parent folder**, then the
+    subfolders (`notes`, `spike-7`). Arrows move in the list; Enter or a click opens a row.
+  - Under the rows, in secondary text when it applies: "Reading the folder…", "No folders
+    here.", "No folders match “x”." or "Only the first entries are shown."
+  - Actions: **Use this folder  ⏎** and **Cancel  Esc**. With a different path typed in the
+    field the primary reads **Go to folder  ⏎**.
+- Typing `nowhere` and Enter: the list keeps `/home/dev/scratch`; under the field, in the
+  failure colour, "No folder at /home/dev/scratch/nowhere"; the field keeps `nowhere`.
+- Use this folder closes the picker and puts the folder in the Folder field below (and the
+  name, if the user had not typed one). Cancel leaves the dialog below as it was.
 
 ### 30 — Confirming a mode that bypasses approvals
 

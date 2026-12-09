@@ -1,4 +1,4 @@
-//! Window-local support form shared by both renderers.
+//! Window-local support form for the desktop.
 
 use std::time::{Duration, Instant};
 

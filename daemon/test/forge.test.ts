@@ -11,7 +11,7 @@ import { parseAuthHosts, checkStateOf } from "../src/forge/github.js";
 import { AzureAdapter, TENANT_KEY, clearTokenCache, voteWord } from "../src/forge/azure.js";
 import { RemoteStore } from "../src/forge/remotes.js";
 import { PR_TOOLS } from "../src/forge/tools.js";
-import { TOOLS, SERVER_INSTRUCTIONS } from "../src/mesh/tools.js";
+import { TOOLS, SERVER_INSTRUCTIONS, identityBlock } from "../src/mesh/tools.js";
 import { FakeAzure, FakeGh, fakeRunner } from "./forge-fake.js";
 import { client, opId, startDaemon, startThread, tmpHome, until, RpcFailure, waitTurnDone } from "./helpers.js";
 
@@ -166,8 +166,9 @@ function makeRepo(): { work: string; bare: string } {
   return { work, bare };
 }
 
-async function setup(gh: FakeGh) {
+async function setup(gh: FakeGh, missingRemoteHead = false) {
   const { work, bare } = makeRepo();
+  if (missingRemoteHead) git(work, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
   const daemon = await startDaemon(tmpHome(), { forge: { runner: fakeRunner(gh), minAskMs: 0, debounceMs: 50 } });
   const c = await client(daemon);
   const { threadId, turnId } = await startThread(c, "/fake say hello", { cwd: work });
@@ -182,6 +183,7 @@ test("forge/prs: the branch's pull requests, open first, with checks; badge abse
     { number: 33341, title: "Old try", state: "CLOSED", headRefName: "feature/pr-badge", baseRefName: "main" },
     { number: 33342, title: "PR badge", state: "OPEN", isDraft: true, headRefName: "feature/pr-badge", baseRefName: "main", checks: [{ name: "test", status: "COMPLETED", conclusion: "FAILURE", runId: "9001" }] },
     { number: 33343, title: "Someone else's", state: "OPEN", headRefName: "feature/pr-badge", baseRefName: "main", owner: "stranger" },
+    { number: 33344, title: "Deleted fork", state: "MERGED", headRefName: "feature/pr-badge", baseRefName: "main", owner: null },
     { number: 5, title: "Other branch", state: "OPEN", headRefName: "main", baseRefName: "main" },
   ];
   const { daemon, c, threadId, work } = await setup(gh);
@@ -190,7 +192,7 @@ test("forge/prs: the branch's pull requests, open first, with checks; badge abse
   assert.equal(r.branch, "feature/pr-badge");
   assert.deepEqual(r.access.repo, { kind: "github", host: "github.com", slug: "acme/widgets", webUrl: "https://github.com/acme/widgets", fromFork: false });
   assert.ok(r.access.capabilities.includes("prCreate"));
-  assert.deepEqual(r.prs.map((p: any) => p.number), [33342, 33341], "open first; another owner's same-named branch left out");
+  assert.deepEqual(r.prs.map((p: any) => p.number), [33342, 33341], "open first; unrelated and unverified source owners left out");
   assert.equal(r.prs[0].draft, true);
   assert.equal(r.prs[0].checks, "failing");
   const listCalls = () => gh.calls.filter((x) => x[0] === "pr" && x[1] === "list").length;
@@ -209,6 +211,20 @@ test("forge/prs: the branch's pull requests, open first, with checks; badge abse
   assert.deepEqual(none.prs, []);
   await c.close();
   await daemon.stop("test");
+});
+
+test("forge/prs identifies the default branch even without origin/HEAD", async () => {
+  const gh = new FakeGh();
+  const { daemon, c, threadId, work } = await setup(gh, true);
+  try {
+    git(work, "checkout", "main");
+    const r: any = await c.request("forge/prs", { threadId });
+    assert.equal(r.branch, "main");
+    assert.equal(r.defaultBranch, "main");
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+  }
 });
 
 test("forge/prs: not logged in and not installed give a reason; nothing is listed", async () => {
@@ -341,9 +357,15 @@ test("a fork with an upstream remote opens pull requests upstream, head owner:br
 // ── The MCP tools ───────────────────────────────────────────────────────────────────
 
 test("the hird MCP server lists the PR tools, and they do what they say", async () => {
-  for (const t of PR_TOOLS) assert.ok(TOOLS.some((x) => x.name === t.name), t.name);
+  for (const t of PR_TOOLS) {
+    assert.ok(TOOLS.some((x) => x.name === t.name), t.name);
+    assert.equal((t.inputSchema.properties.cwd as { type: string }).type, "string", t.name);
+    assert.ok(!t.inputSchema.required?.includes("cwd"), t.name);
+  }
   assert.ok(!TOOLS.some((t) => /merge|approve/.test(t.name)), "no merge, no approve");
   assert.match(SERVER_INSTRUCTIONS, /pr_create/);
+  assert.match(SERVER_INSTRUCTIONS, /Prefer the HIRD pull request tools over calling the forge CLI directly/);
+  assert.match(identityBlock({ address: null, title: null, provider: "Codex", target: "devbox" }), /Prefer the HIRD pull request tools/);
   const gh = new FakeGh();
   const { daemon, c, threadId, work } = await setup(gh);
   const rt = daemon.core.thread(threadId)!;
@@ -384,7 +406,7 @@ test("the hird MCP server lists the PR tools, and they do what they say", async 
   assert.match(r.text, /Thread PRRT_1 on src\/a\.ts:3:\n  ana: Rename this/);
   assert.doesNotMatch(r.text, /PRRT_2/);
   r = await call("pr_reply", { thread: "PRRT_1", body: "Renamed.", resolve: true });
-  assert.equal(r.text, "Replied and resolved thread PRRT_1 on #100.");
+  assert.equal(r.text, `Replied and resolved thread PRRT_1 on #100.\nCheckout: ${git(work, "rev-parse", "--show-toplevel")} (branch feature/pr-badge)`);
   assert.equal(gh.threads[0]!.isResolved, true);
   assert.equal(gh.threads[0]!.comments.at(-1)!.body, "Renamed.");
 
@@ -398,4 +420,91 @@ test("the hird MCP server lists the PR tools, and they do what they say", async 
   assert.ok(fs.existsSync(work));
   await c.close();
   await daemon.stop("test");
+});
+
+test("PR tools select another worktree without changing the caller's checkout", async () => {
+  const gh = new FakeGh();
+  gh.prs = [{ number: 42, title: "Original checkout PR", state: "OPEN", headRefName: "feature/pr-badge", baseRefName: "main",
+    checks: [{ name: "original", status: "COMPLETED", conclusion: "FAILURE", runId: "42" }] }];
+  const { daemon, c, threadId, work, bare } = await setup(gh);
+  try {
+    const rt = daemon.core.thread(threadId)!;
+    const originalCwd = rt.record.cwd;
+    const relative = path.join(".wt", "picked");
+    const picked = path.join(work, relative);
+    git(work, "worktree", "add", "-q", "-b", "feature/picked", picked, "main");
+    const subdir = path.join(picked, "src");
+    fs.mkdirSync(subdir);
+    fs.writeFileSync(path.join(subdir, "picked.txt"), "picked");
+    git(picked, "add", ".");
+    git(picked, "commit", "-q", "-m", "Picked worktree commit");
+    const context = `Checkout: ${git(picked, "rev-parse", "--show-toplevel")} (branch feature/picked)`;
+    const call = (tool: string, args: Record<string, unknown> = {}) => daemon.mesh.callTool(rt, { tool, args, meta: null });
+    const selected = async (tool: string, args: Record<string, unknown> = {}) => {
+      const r = await call(tool, { cwd: relative, ...args });
+      assert.equal(r.isError, false, r.text);
+      assert.ok(r.text.endsWith(context), r.text);
+      return r.text;
+    };
+
+    assert.match((await call("pr_list")).text, /#42 .*Original checkout PR/);
+    assert.match(await selected("pr_list", { cwd: subdir }), /No pull requests from feature\/picked/);
+    assert.match(await selected("pr_list", { branch: "feature/pr-badge" }), /#42 .*Original checkout PR/);
+    assert.match(await selected("pr_create", { title: "Picked worktree PR", body: "From picked" }), /Pushed feature\/picked first\. Created #100/);
+    const created = gh.prs.find((p) => p.number === 100)!;
+    assert.equal(created.headRefName, "feature/picked");
+    assert.equal(created.baseRefName, "main");
+    assert.equal(git(bare, "rev-parse", "refs/heads/feature/picked"), git(picked, "rev-parse", "HEAD"));
+    assert.equal(git(bare, "for-each-ref", "--format=%(refname)", "refs/heads/feature/pr-badge"), "", "the original checkout was not pushed");
+    const duplicate = await call("pr_create", { cwd: relative, title: "Duplicate" });
+    assert.equal(duplicate.isError, true);
+    assert.match(duplicate.text, /already has an open pull request: #100/);
+
+    assert.match(await selected("pr_list"), /#100 .*Picked worktree PR/);
+    assert.match(await selected("pr_get"), /#100 .*Picked worktree PR/);
+    created.checks = [{ name: "picked", status: "COMPLETED", conclusion: "FAILURE", runId: "9001" }];
+    gh.logs["9001"] = "picked failure";
+    assert.match(await selected("pr_checks"), /Checks of #100:[\s\S]*picked failure/);
+    assert.match(await selected("pr_rerun_checks"), /Asked to run again: 9001/);
+    assert.deepEqual(gh.reruns, ["9001"]);
+    gh.threads = [{ id: "PICKED", isResolved: false, comments: [{ id: "c1", author: "ana", body: "Picked review" }] }];
+    assert.match(await selected("pr_comments"), /Picked review/);
+    assert.ok(gh.calls.some((args) => args[0] === "api" && args.includes("number=100")));
+    assert.match(await selected("pr_reply", { thread: "PICKED", body: "Done", resolve: true }), /Replied and resolved thread PICKED on #100/);
+    assert.equal(gh.threads[0]!.isResolved, true);
+
+    // A missing or unrelated checkout is an error, never a fallback to the original.
+    const unrelated = makeRepo().work;
+    const plain = tmpHome("hird-forge-plain-");
+    const invalidPaths: Array<[unknown, RegExp]> = [
+      ["", /non-empty directory path/],
+      ["  ", /non-empty directory path/],
+      [null, /non-empty directory path/],
+      [123, /non-empty directory path/],
+      [path.join(work, "missing"), /no longer exists/],
+      [unrelated, /not a worktree of this thread's Git repository/],
+      [plain, /not in a Git worktree/],
+      [path.join(subdir, "picked.txt"), /not in a Git worktree/],
+    ];
+    for (const [cwd, reason] of invalidPaths) {
+      const r = await call("pr_create", { cwd, title: "Should not be created" });
+      assert.equal(r.isError, true, String(cwd));
+      assert.match(r.text, reason, "invalid cwd must not fall back to the caller's checkout");
+    }
+    assert.equal(gh.calls.filter((args) => args[0] === "pr" && args[1] === "create").length, 1);
+    git(picked, "checkout", "--detach", "-q");
+    const detached = await call("pr_create", { cwd: relative, title: "Detached" });
+    assert.equal(detached.isError, true);
+    assert.match(detached.text, /detached HEAD/);
+    assert.equal(gh.prs.length, 2);
+    assert.equal(rt.record.cwd, originalCwd);
+    assert.equal(git(work, "branch", "--show-current"), "feature/pr-badge");
+    assert.match((await call("pr_get")).text, /#42 .*Original checkout PR/);
+    const ui: any = await c.request("forge/prs", { threadId });
+    assert.equal(ui.branch, "feature/pr-badge");
+    assert.deepEqual(ui.prs.map((p: any) => p.number), [42]);
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+  }
 });

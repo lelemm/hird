@@ -42,6 +42,8 @@ pub struct WorktreeChoice {
     pub label: String,
     /// It is the project's own checkout.
     pub own: bool,
+    /// The project's folder in it: where a thread started in this checkout works.
+    pub folder: String,
 }
 
 fn sep(path: &str) -> char {
@@ -93,9 +95,17 @@ fn checkout_label(s: &ThreadSummary) -> Option<String> {
         .or_else(|| s.branch.clone())
 }
 
-/// The worktrees a project offers, its own checkout first. Empty outside git.
+/// The worktrees a project offers, its own checkout first: the checkouts its `hirdd` listed
+/// (`worktree/list`, P609) and those its threads are in or were moved to. Empty outside git.
 pub fn worktrees(state: &AppState, p: &Project) -> Vec<WorktreeChoice> {
-    let Some(repo) = &p.repo else { return Vec::new() };
+    let listed = state.worktrees.get(&p.id).map(Vec::as_slice).unwrap_or_default();
+    // Without a repository noted on the project, a listing (a folder that became a repository
+    // since) still names its checkouts.
+    let (repo_id, own_root) = match (&p.repo, listed.first()) {
+        (Some(repo), _) => (Some(repo.repo.clone()), repo.root.clone()),
+        (None, Some(main)) => (None, main.root.to_string()),
+        (None, None) => return Vec::new(),
+    };
     let mut out: Vec<WorktreeChoice> = Vec::new();
     let mut seen = BTreeSet::new();
     let mut push = |out: &mut Vec<WorktreeChoice>, root: String, label: Option<String>, own: bool| {
@@ -103,26 +113,36 @@ pub fn worktrees(state: &AppState, p: &Project) -> Vec<WorktreeChoice> {
             return;
         }
         let label = label.unwrap_or_else(|| basename(&root).to_owned());
-        out.push(WorktreeChoice { root, label, own });
+        let folder = listed
+            .iter()
+            .find(|w| w.root.as_str() == root)
+            .map_or_else(|| folder_for(p, (!own).then_some(root.as_str())), |w| w.folder.to_string());
+        out.push(WorktreeChoice { root, label, own, folder });
     };
     // The project's own checkout, named like the sidebar names it: its checkout name, or the
-    // branch a thread there reports.
-    let own_label = repo.checkout.clone().or_else(|| {
+    // branch a thread there reports, or the branch its `hirdd` listed.
+    let own_label = p.repo.as_ref().and_then(|r| r.checkout.clone()).or_else(|| {
         state
             .threads
             .iter()
             .filter(|(k, _)| k.target == p.target)
-            .find(|(_, r)| checkout_of(&r.summary).as_deref() == Some(repo.root.as_str()))
+            .find(|(_, r)| checkout_of(&r.summary).as_deref() == Some(own_root.as_str()))
             .and_then(|(_, r)| checkout_label(&r.summary))
-    });
-    push(&mut out, repo.root.clone(), own_label, true);
+    }).or_else(|| listed.iter().find(|w| w.root.as_str() == own_root).and_then(|w| if w.main { w.branch.clone() } else { None }));
+    push(&mut out, own_root, own_label, true);
     let mut others: Vec<(String, Option<String>)> = Vec::new();
+    for w in listed {
+        // A linked checkout is named by its folder, as the sidebar names it; the main one by
+        // its branch.
+        let label = if w.main { w.branch.clone() } else { Some(basename(w.root.as_str()).to_owned()) };
+        others.push((w.root.to_string(), label));
+    }
     for (k, r) in &state.threads {
         if k.target != p.target {
             continue;
         }
         let s = &r.summary;
-        let same_repo = s.repo.as_ref().is_some_and(|tr| tr.repo.as_str() == repo.repo);
+        let same_repo = repo_id.as_ref().is_some_and(|id| s.repo.as_ref().is_some_and(|tr| tr.repo.as_str() == id));
         let placed_here = s.placement.as_ref().is_some_and(|pl| pl.project.as_str() == p.wire_id && pl.worktree.is_some());
         if placed_here {
             others.push((s.placement.as_ref().and_then(|pl| pl.worktree.as_ref()).map(ToString::to_string).unwrap_or_default(), checkout_label(s)));
@@ -152,8 +172,7 @@ pub fn draft_worktrees(state: &AppState, draft: &crate::state::NewThreadDraft) -
         return Vec::new();
     };
     worktrees(state, project).into_iter().map(|worktree| {
-        let folder = folder_for(project, (!worktree.own).then_some(worktree.root.as_str()));
-        let selected = draft.cwd.as_ref().is_some_and(|cwd| cwd.as_str() == folder);
+        let selected = draft.cwd.as_ref().is_some_and(|cwd| cwd.as_str() == worktree.folder);
         (worktree, selected)
     }).collect()
 }

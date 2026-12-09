@@ -226,3 +226,84 @@ fn the_strip_follows_the_list() {
     assert_eq!(strip_order, list_order);
     assert!(e.iter().any(|x| matches!(x, S::Label { text, collapsed: true, .. } if text == "Muted")));
 }
+
+#[test]
+fn desktop_machine_headings_keep_projects_together_and_label_ungrouped_projects() {
+    use hird_core::sidebar::desktop_sections;
+    let (c, _) = boot();
+    let state = &c.state;
+    let map = AttentionMap::compute(state);
+    let make = |grouping| sections(state, &map, grouping, Ordering::default(), "", Open::default(), NOW, Zone::UTC);
+    let grouping = g(true, true, false);
+    let original = make(grouping);
+    // Simulate activity interleaving projects across machines.
+    let mut interleaved = original.clone();
+    let staging = interleaved.iter().position(|s| s.id.ends_with("|m:staging")).unwrap();
+    let section = interleaved.remove(staging);
+    interleaved.insert(2, section);
+    let projected = desktop_sections(state, grouping, interleaved, None);
+    let mut active = None;
+    let mut machines = std::collections::BTreeSet::new();
+    for s in &projected {
+        match &s.kind {
+            SectionKind::Machine(target) => {
+                assert!(machines.insert(target));
+                assert_eq!(s.header.as_ref().unwrap().left, state.target_name(target));
+                assert!(s.header.as_ref().unwrap().machine.is_none());
+                active = Some(target);
+            }
+            SectionKind::Group => {
+                let before = original.iter().find(|candidate| candidate.id == s.id).unwrap();
+                assert_eq!(s.action_keys(), before.action_keys());
+                assert_eq!(s.action_keys().first().map(|key| &key.target), active);
+                assert!(s.header.as_ref().unwrap().machine.is_none());
+                assert!(s.header.as_ref().unwrap().connection.is_none());
+            }
+            _ => active = None,
+        }
+    }
+    assert!(machines.len() > 1);
+
+    let grouping = g(false, true, false);
+    let projected = desktop_sections(state, grouping, make(grouping), None);
+    assert!(projected.iter().all(|s| !matches!(s.kind, SectionKind::Machine(_))));
+    for s in projected.iter().filter(|s| s.kind == SectionKind::Group) {
+        let keys = s.action_keys();
+        let target = &keys[0].target;
+        assert!(s.header.as_ref().unwrap().left.ends_with(&format!(" · {}", state.target_name(target))));
+    }
+}
+
+#[test]
+fn resource_coordinators_stay_above_pinned_until_done_and_read() {
+    use hird_protocol::ThreadState;
+
+    let (mut c, _) = boot();
+    let key = threads::parser();
+    let mut summary = c.state.summary(&key).unwrap().clone();
+    summary.resource_incident = Some("incident-1".into());
+    summary.state = ThreadState::Running;
+    c.state.upsert_summary(&key.target, summary.clone());
+    let list = |client: &hird_core::client::Client| sections(
+        &client.state, &AttentionMap::compute(&client.state), Grouping::default(),
+        Ordering::default(), "", Open::default(), NOW, Zone::UTC,
+    );
+    c.open(&key);
+    assert!(!c.state.is_settled(&key), "reading a running coordinator does not settle it");
+    let running = list(&c);
+    assert_eq!(running[0].kind, SectionKind::ResourceCoordinators);
+    assert_eq!(running[0].rows[0].key, key);
+    assert_eq!(running[1].kind, SectionKind::Pinned);
+
+    summary.state = ThreadState::Done;
+    c.state.upsert_summary(&key.target, summary);
+    c.set_view(&key, hird_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
+    assert_eq!(list(&c)[0].kind, SectionKind::ResourceCoordinators);
+
+    c.open(&key);
+    assert!(!c.state.is_unseen(&key));
+    assert!(c.state.is_settled(&key));
+    let read = list(&c);
+    assert_eq!(read[0].kind, SectionKind::Pinned);
+    assert!(read.iter().any(|s| s.kind == SectionKind::Settled && s.settled_rows.iter().any(|r| r.key == key)));
+}

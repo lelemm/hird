@@ -1,4 +1,4 @@
-//! What both desktop renderers (egui and the WPF view frames) show of the saved hubs (P412) and
+//! What egui and Android show of the saved hubs (P412) and
 //! of moving the hub (docs/15-hub-transfer.md): computed once here, drawn by each.
 
 use hird_core::state::HubTransferPhase;

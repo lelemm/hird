@@ -95,7 +95,9 @@ interactions where a mistake is costly get a frame of their own.
 The top bars used throughout:
 
 - **List:** the HIRD mark · the Needs-you button "(!) 2" · the search field (searches threads only)
-  · ⇅ (grouping and order) · ＋ New. At medium width the strip’s **Open thread list** control
+  · ⇅ (grouping and order) · ＋ New, which opens a sheet with **Thread** and, under a
+  **Project** heading, one row per machine; a machine that is offline is disabled with why
+  (P607). At medium width the strip’s **Open thread list** control
   presents this list with search and grouping.
 - **Thread:** ← · title, state and location · the Needs-you button · ⋮ (thread actions, the
   tool-line controls, and **Files, Terminal or Browser** when no side tab is open on a phone).
@@ -121,7 +123,9 @@ space allows. Touch and hold a row and choose Select thread to enter bulk select
   unseen turn gives the row a bold title and a 6 dp dot. Floated rows sit at the top of their
   group. Compact rows are 56 dp tall. The open thread keeps its selected tint in the list.
 - The ⇅ sheet: Machine / Project / Worktree checkboxes; Last message / A → Z / Z → A; *Keep
-  unseen finished threads at the top*; *Keep threads that need you at the top*; Show only running and Show dismissed. Show archived opens the Archived section.
+  unseen finished threads at the top*; *Keep threads that need you at the top*; Show only running, Pinned always visible (P610) and Show dismissed. Show archived opens the Archived section.
+  With Pinned always visible on, *Pinned* is drawn above the list, which scrolls beneath it;
+  past 40% of the room its rows scroll inside, under its header.
 - **Show older**, off by default in the filter sheet, reveals older-session paging and
   results at the end of sections. Search independently offers "Search older threads on *devbox*".
 - The bottom bar: ⚙ Settings, the hub status (the connection icon, ⇡ 4, ⇣ 1), and the rate-limit
@@ -406,11 +410,15 @@ only"). The footer line: "Agents keep running when you close this window."
 
 ### A16 — A new thread
 
-*Covers: 08, 09, 29; D107.* ＋ New opens a draft: "New thread", "Describe what you want done.",
-the draft bar `Project: api — local`, the model sheet as in screen 08, markdown styled as you
-type, **Send**. The initial draft has no project or checkout selected. A16a shows the draft after the owner chooses api on local. A group’s New thread can prefill these values. The control row starts with **Project** and **Worktree**, and the project picker
-ends with **New project…**, which opens the create-project sheet with the folder prefilled. Then
-the first message, sent (screen 09).
+*Covers: 08, 09, 29; D107, P608, P609.* ＋ New → **Thread** opens a draft: "New thread", and in
+the empty centre the sentence "Create a thread for **api ▾** in the worktree **main ▾**" with
+"local · /home/dev/api" quiet under it; the model sheet as in screen 08, markdown styled as you
+type, **Send**. The initial draft has no project or checkout selected ("Choose a project").
+A16a shows the draft after the owner chooses api on local. A group’s New thread can prefill these
+values. Each selector opens its sheet: the project picker ends with **New project…**, which opens
+the create-project sheet with the folder prefilled; the worktree picker lists the project's
+checkouts and ends with **New worktree…**, a one-field sheet (Name) that creates `.wt/<name>`.
+Then the first message, sent (screen 09).
 
 **Frames:** A16a the draft with the model sheet. A16b the first message sent. A16c creating a
 project from a discovered folder.

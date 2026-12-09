@@ -541,8 +541,7 @@ kind:
 Code) or `$name ` (Codex) and, under `inlineSkills`, the sent message carries a `skill` part for
 every `$name` that is a listed skill. A trigger the provider does not support keeps the text and
 shows a tooltip naming the provider ("Claude Code cannot name a skill inside a message. Start
-the message with /name to use a skill."). The shared logic is `hird_core::skills`; both windows
-(egui and WPF) draw it. The picker also takes built-in commands from its caller: `/compact`
+the message with /name to use a skill."). The shared logic is `hird_core::skills`. The picker also takes built-in commands from its caller: `/compact`
 appears under the `compact` capability.
 
 **Confirmed loads in the transcript.** A tool call is shown as a skill load only when the

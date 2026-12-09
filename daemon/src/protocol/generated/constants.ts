@@ -91,11 +91,13 @@ import type {
   MeshReceiptResult,
   MeshRelayParams,
   MeshRosterParams,
+  MeshSettleThreadParams,
   MeshUsageParams,
   MeshUsageResult,
   ModelBestUseSetParams,
   PreviewPortsResult,
   ProjectChangeFolderParams,
+  ProjectCloneParams,
   ProjectCreateParams,
   ProjectDeleteParams,
   ProjectIconCancelParams,
@@ -223,6 +225,12 @@ import type {
   VoiceStopParams,
   VoiceTranscriptParams,
   WorkflowStopParams,
+  WorktreeBranchesParams,
+  WorktreeBranchesResult,
+  WorktreeCreateParams,
+  WorktreeCreateResult,
+  WorktreeListParams,
+  WorktreeListResult,
 } from "./types.js";
 
 /** The protocol version this build speaks natively. Only the dialect module may read it. */
@@ -343,6 +351,7 @@ export const METHODS = {
   VOICE_CALL_START: "voiceCall/start",
   VOICE_CALL_END: "voiceCall/end",
   CATALOG_SKILLS: "catalog/skills",
+  MESH_SETTLE_THREAD: "mesh/settleThread",
   THEME_CALL: "theme/call",
   BROWSER_CALL: "browser/call",
   TUNNEL_OPEN: "tunnel/open",
@@ -367,10 +376,14 @@ export const METHODS = {
   PROJECT_ICON_READ: "projectIcon/read",
   PROJECT_LIST: "project/list",
   PROJECT_CREATE: "project/create",
+  PROJECT_CLONE: "project/clone",
   PROJECT_RENAME: "project/rename",
   PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
   PROJECT_DELETE: "project/delete",
+  WORKTREE_LIST: "worktree/list",
+  WORKTREE_CREATE: "worktree/create",
+  WORKTREE_BRANCHES: "worktree/branches",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
   MESH_RECEIPT: "mesh/receipt",
@@ -659,6 +672,8 @@ export interface RequestMap {
   "voiceCall/end": { params: VoiceCallEndParams; result: Empty };
   /** Fetch HIRD's hub-owned skill metadata or a selected bundle. */
   "catalog/skills": { params: CatalogSkillsParams; result: CatalogSkillsResult };
+  /** Settle the calling agent's own thread in the hub's view preferences. */
+  "mesh/settleThread": { params: MeshSettleThreadParams; result: Empty };
   /** Manage window appearance. */
   "theme/call": { params: ThemeCallParams; result: ThemeCallResult };
   /** Inspect the calling thread’s browser. */
@@ -707,6 +722,8 @@ export interface RequestMap {
   "project/list": { params: ProjectListParams; result: ProjectListResult };
   /** Create a project: a folder and a name. Moves every thread inside it under it. */
   "project/create": { params: ProjectCreateParams; result: ProjectResult };
+  /** Clone a repository into a new folder and create a project there (`projectClone`). */
+  "project/clone": { params: ProjectCloneParams; result: ProjectResult };
   /** Rename a project. */
   "project/rename": { params: ProjectRenameParams; result: ProjectResult };
   /** Turn thread discovery off or on for one project (P428). */
@@ -715,6 +732,12 @@ export interface RequestMap {
   "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
+  /** The checkouts of a project's repository on the target. */
+  "worktree/list": { params: WorktreeListParams; result: WorktreeListResult };
+  /** Add a linked worktree of a project's repository under `.wt/`. */
+  "worktree/create": { params: WorktreeCreateParams; result: WorktreeCreateResult };
+  /** The branches a new worktree can start from (P613, under `worktreeBase`). */
+  "worktree/branches": { params: WorktreeBranchesParams; result: WorktreeBranchesResult };
   /** Target → hub: carry a message to another target; answered once durably queued. */
   "mesh/relay": { params: MeshRelayParams; result: MeshReceiptResult };
   /** Hub → target: put a message into a recipient's mailbox; answered once on disk. */
@@ -917,6 +940,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "voiceCall/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "voiceCall/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "catalog/skills": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "mesh/settleThread": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "theme/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "browser/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "tunnel/open": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -941,10 +965,14 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "projectIcon/read": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "project/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "project/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/clone": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "worktree/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "worktree/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "worktree/branches": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/receipt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

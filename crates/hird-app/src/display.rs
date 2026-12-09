@@ -29,10 +29,6 @@ pub(crate) fn built() -> Built {
     Built {
         glow: cfg!(feature = "glow"),
         wgpu: cfg!(feature = "wgpu"),
-        #[cfg(all(windows, feature = "wpf-preview"))]
-        wpf: crate::view_controller::wpf_available(),
-        #[cfg(not(all(windows, feature = "wpf-preview")))]
-        wpf: false,
     }
 }
 
@@ -150,7 +146,7 @@ fn wgpu_options(r: Renderer, fail: bool) -> eframe::egui_wgpu::WgpuConfiguration
         // WARP is a Direct3D 12 adapter; elsewhere lavapipe (Vulkan) or llvmpipe (OpenGL).
         Renderer::Software if cfg!(windows) => Backends::DX12,
         Renderer::Software => Backends::VULKAN | Backends::GL,
-        Renderer::Auto | Renderer::Glow | Renderer::Mesa | Renderer::WindowsWpf => Backends::PRIMARY | Backends::GL,
+        Renderer::Auto | Renderer::Glow | Renderer::Mesa => Backends::PRIMARY | Backends::GL,
     };
     setup.native_adapter_selector = Some(Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
         if fail {
@@ -251,24 +247,11 @@ pub(crate) fn renderer_override(arg: Option<&str>) -> Option<Renderer> {
 /// Load the saved choice and plan a start before the window exists.
 #[cfg(feature = "desktop")]
 pub(crate) fn prepare_start(
-    store: &Store, override_renderer: Option<Renderer>, host: Host, built: Built, allow_wpf: bool,
+    store: &Store, override_renderer: Option<Renderer>, host: Host, built: Built,
 ) -> (DisplayFile, Renderer, Plan) {
     let mut file = store.load();
-    let wpf = Renderer::WindowsWpf;
-    let wpf_available = wpf.offered(host, built);
-    if !wpf_available {
-        // Old installations can have a WPF choice or crash marker. Preserve any egui markers.
-        if file.renderer == wpf {
-            file.renderer = Renderer::Auto;
-        }
-        file.starting = file.starting.filter(|&renderer| renderer != wpf);
-        file.crashed = file.crashed.filter(|&renderer| renderer != wpf);
-    }
     file.note_unfinished_start();
-    let mut choice = override_renderer.unwrap_or(file.renderer);
-    if choice == wpf && (!allow_wpf || !wpf_available) {
-        choice = Renderer::Auto;
-    }
+    let choice = override_renderer.unwrap_or(file.renderer);
     let plan = hird_core::display::plan(choice, host, built, file.crashed);
     (file, choice, plan)
 }
@@ -357,32 +340,6 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
         let fail = fail_first && i == 0;
         file.starting = Some(r);
         store.save(&file);
-        #[cfg(all(windows, feature = "wpf-preview"))]
-        if r == Renderer::WindowsWpf {
-            let frontend = if fail {
-                Err(std::io::Error::other("HIRD_RENDERER_FAIL is set"))
-            } else {
-                crate::view_controller::WpfFrontend::start(launch.borrow().as_ref().expect("the WPF window has not started"))
-            };
-            match frontend {
-                Ok(frontend) => {
-                    let mut launch = launch.borrow_mut().take().expect("the WPF window has not started");
-                    launch.display = DisplayState {
-                        store: store.clone(), file: file.clone(), started_with: choice, first_frame: Arc::default(),
-                        in_use: InUse { renderer: r, software: true, fell_back: why, ..InUse::default() },
-                    };
-                    return match frontend.run(launch) {
-                        Ok(()) => ExitCode::SUCCESS,
-                        Err(e) => { eprintln!("hird: WPF window: {e}"); ExitCode::FAILURE }
-                    };
-                }
-                Err(e) => {
-                    eprintln!("hird: {} failed to start: {e}", r.label(host));
-                    why = Some(format!("{} failed to start: {e}", r.label(host)));
-                    continue;
-                }
-            }
-        }
         let first_frame = Arc::new(AtomicBool::new(false));
         let (ff, reason, f) = (first_frame.clone(), why.clone(), file.clone());
         let created = std::cell::Cell::new(false);
@@ -530,38 +487,4 @@ mod tests {
         assert_eq!(timer_delay(&ctx, slow), slow);
     }
 
-    #[cfg(feature = "desktop")]
-    #[test]
-    fn migrating_wpf_keeps_an_unfinished_mesa_start() {
-        let built = Built { glow: true, wgpu: true, wpf: false };
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("display.json");
-        std::fs::write(&path, r#"{"renderer":"windows-wpf","starting":"mesa","crashed":"windows-wpf"}"#).unwrap();
-        let (file, choice, _) =
-            prepare_start(&Store::at(Some(path)), None, Host::Windows, built, true);
-        assert_eq!(choice, Renderer::Auto);
-        assert_eq!(file.crashed, Some(Renderer::Mesa));
-        assert!(file.mesa_notice_pending);
-    }
-
-    #[cfg(feature = "desktop")]
-    #[test]
-    fn saved_windows_wpf_preference_starts_with_egui() {
-        let built = Built { glow: true, wgpu: true, wpf: false };
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("display.json");
-        let store = Store::at(Some(path.clone()));
-
-        for id in ["windows-wpf", "windows-compat"] {
-            std::fs::write(&path, format!(r#"{{"renderer":"{id}","starting":"{id}","crashed":"{id}"}}"#)).unwrap();
-            let (file, choice, plan) = prepare_start(&store, None, Host::Windows, built, true);
-
-            assert_eq!(file, DisplayFile::default());
-            assert!(!file.mesa_notice_pending);
-            assert_eq!(choice, Renderer::Auto);
-            assert_eq!(plan.first, Renderer::WgpuGl);
-            assert_eq!(plan.fallback, Some(Renderer::Software));
-            assert_eq!(plan.skipped, None);
-        }
-    }
 }

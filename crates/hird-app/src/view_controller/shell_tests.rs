@@ -1,7 +1,5 @@
-//! `!command` in the WPF composer and transcript (P344, P346): what the controller sends.
+//! `!command` in the Android composer and transcript (P344, P346): what the controller sends.
 //!
-//! `HIRD_WPF_SHELL_FRAMES=<dir> cargo test -p hird-app view_controller::shell_tests::frames -- --ignored`
-//! writes the view frames the screenshots of this feature are taken from.
 
 use super::*;
 use hird_core::demo::threads;
@@ -90,14 +88,14 @@ fn a_bang_draft_on_a_capable_thread_is_a_run_composer() {
 
     set_draft(&mut app, &key, "!cargo build");
     let v = composer_view(&app);
-    assert_eq!(v["text"], "!cargo build", "the draft keeps its `!`; WPF hides it in the field");
+    assert_eq!(v["text"], "!cargo build", "the draft keeps its `!`; Android hides it in the field");
     assert_eq!(v["shellCapable"], true);
     assert!(v["shell"]["prompt"].as_str().is_some_and(|p| !p.is_empty()));
     assert_eq!(v["shell"]["history"], json!(["cargo test"]));
     assert_eq!(v["shell"]["run"]["label"], "Run");
     assert_eq!(v["shell"]["run"]["enabled"], true);
     assert!(v["shell"]["hint"].as_str().is_some_and(|h| h.starts_with("Runs here, then ")));
-    // What the composer goes back to when the user leaves the mode (WPF hides attach and
+    // What the composer goes back to when the user leaves the mode (the client hides attach and
     // Send now while in it, and swaps these back in at once).
     assert_eq!(v["send"]["label"], "Send");
     assert!(!v["attach"].is_null());
@@ -108,7 +106,7 @@ fn a_bang_draft_on_a_capable_thread_is_a_run_composer() {
     set_draft(&mut app, &key, "!");
     assert_eq!(composer_view(&app)["shell"]["run"]["enabled"], false);
 
-    // Leaving the mode (WPF sends the field without the `!`): the normal composer.
+    // Leaving the mode (the client sends the field without the `!`): the normal composer.
     let draft = DraftRef::Thread(key.clone()).store_key();
     composer::command(&mut app, "composer.edit", &json!({ "key": draft, "text": "cargo build", "caret": 0 })).unwrap();
     let v = composer_view(&app);
@@ -219,65 +217,3 @@ fn a_lone_history_call_is_a_command_block() {
     assert_eq!(block["kind"], "shell");
     assert_eq!(block["command"], "ls");
 }
-
-fn frame(app: &HirdApp) -> String {
-    let mut markdown = markdown_view::MarkdownView::default();
-    let mut preview = markdown_view::MarkdownView::default();
-    let views = view(app, None, None, 0, &mut markdown, &mut preview, None);
-    serde_json::to_string(&json!({ "views": views })).unwrap()
-}
-
-#[test]
-#[ignore = "writes screenshot frames; set HIRD_WPF_SHELL_FRAMES"]
-fn frames() {
-    let Some(dir) = std::env::var_os("HIRD_WPF_SHELL_FRAMES") else { return };
-    let dir = std::path::PathBuf::from(dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let ctx = egui::Context::default();
-    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
-        let name = theme.id();
-        let key = threads::ci();
-        let finished = vec![
-            bang("u1", "s1", "cargo test -p hird-core"),
-            run("c1", "s1", ItemStatus::Completed, "cargo test -p hird-core", &test_output(), Some(0), Some(4800)),
-            answer("a1", "s1", "All 28 tests in `hird-core` pass, including the new `shell_block` ones. Nothing to fix."),
-            bang("u2", "s2", "git diff --stat"),
-            run("c2", "s2", ItemStatus::Completed, "git diff --stat", "fatal: not a git repository (or any of the parent directories): .git", Some(128), Some(40)),
-        ];
-        let write = |file: &str, app: &HirdApp| std::fs::write(dir.join(format!("{name}-{file}.jsonl")), frame(app) + "\n").unwrap();
-
-        // Idle: a command typed, the finished blocks above.
-        let mut app = crate::app::tests::demo_app(&ctx);
-        app.ui.theme = theme;
-        open_with(&mut app, &key, finished.clone(), None);
-        set_draft(&mut app, &key, "!cargo clippy -p hird-core");
-        write("idle", &app);
-        // The same draft out of the mode: the normal composer, keeping the text.
-        set_draft(&mut app, &key, "cargo clippy -p hird-core");
-        write("reverted", &app);
-
-        // A finished block on its own: the header, the folded output, then the answer.
-        let mut app = crate::app::tests::demo_app(&ctx);
-        app.ui.theme = theme;
-        open_with(&mut app, &key, finished[..3].to_vec(), None);
-        write("finished", &app);
-
-        // A turn runs: the command block streams, and a new one would queue.
-        let mut app = crate::app::tests::demo_app(&ctx);
-        app.ui.theme = theme;
-        let mut items = finished;
-        items.push(bang("u3", "s3", "npm test"));
-        items.push(run("c3", "s3", ItemStatus::InProgress, "npm test", "> hird@0.1.0 test\n> vitest run\n\n RUN  v3.2.4 /home/dev/hird\n\n ✓ src/compose.test.ts (12 tests) 31ms\n ✓ src/queue.test.ts (8 tests) 22ms\n", None, None));
-        open_with(&mut app, &key, items, Some("s3"));
-        let t = app.client.state.transcripts.get_mut(&key).unwrap();
-        t.queued.clear();
-        t.queued.push(QueuedMessage {
-            queue_id: "sh-q1".into(), input: vec![InputPart::text("!cargo fmt --check")],
-            queued_at: hird_core::time::timestamp(1_800_000_000), model: None, effort: None, mode: None, fast: None,
-            ultrafast: None, shell_command: Some("cargo fmt --check".into()),
-        });
-        set_draft(&mut app, &key, "!git status");
-        write("running", &app);
-    }
-}
-

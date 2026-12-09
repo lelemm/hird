@@ -428,3 +428,73 @@ fn settling_is_a_view_patch_and_does_not_clear_existing_flags() {
     assert!(c.state.summary(&idle).unwrap().archived && c.state.is_settled(&idle));
     assert!(!labels(&thread_menu(&c.state, &idle, NOW)).iter().any(|label| label == "Unsettle"));
 }
+
+#[test]
+fn opening_a_settled_unread_thread_moves_it_into_the_settled_group() {
+    use hird_core::attention::Mark;
+    let (mut c, hub) = common::boot_with_independent_threads();
+    let key = threads::billing();
+    c.state.threads.get_mut(&key).unwrap().summary.state = hird_protocol::ThreadState::Done;
+    c.set_view(&key, ViewPatch { settled: Some(true), unseen: Some(true), ..Default::default() });
+    settle(&mut c, &hub);
+    let groups = |c: &hird_core::client::Client| sections(
+        &c.state, &AttentionMap::compute(&c.state), Grouping::default(), Ordering::default(),
+        "", Open::default(), NOW, Zone::UTC,
+    );
+    let before = groups(&c);
+    let row = before.iter().flat_map(|s| &s.rows).find(|r| r.key == key).unwrap();
+    assert_eq!(row.display.mark, Mark::Done);
+    assert!(row.display.unseen);
+    assert!(!before.iter().any(|s| s.settled_rows.iter().any(|r| r.key == key)));
+    c.open(&key);
+    settle(&mut c, &hub);
+    assert!(!c.state.is_unseen(&key) && c.state.is_settled(&key));
+    let after = groups(&c);
+    assert!(!after.iter().any(|s| s.rows.iter().any(|r| r.key == key)));
+    assert!(after.iter().any(|s| s.settled_rows.iter().any(|r| r.key == key)));
+}
+
+// ── P610: pinned always visible ──────────────────────────────────────────────────────────
+
+fn pinned_titles(c: &hird_core::client::Client, o: Ordering, filter: &str) -> Vec<String> {
+    let map = AttentionMap::compute(&c.state);
+    sections(&c.state, &map, Grouping::default(), o, filter, Open { muted: true, ..Open::default() }, NOW, Zone::UTC)
+        .into_iter()
+        .filter(|s| s.kind == SectionKind::Pinned)
+        .flat_map(|s| s.rows.into_iter().map(|r| r.title))
+        .collect()
+}
+
+#[test]
+fn pinned_always_visible_overrides_running_only_but_not_search_or_mute() {
+    let (mut c, hub) = common::boot_with_independent_threads();
+    // billing-service is done: Show only running hides it, pinned or not.
+    let billing = threads::billing();
+    c.set_view(&billing, ViewPatch { pinned: Some(true), ..Default::default() });
+    settle(&mut c, &hub);
+    if c.state.selected_thread() == Some(&billing) {
+        return;
+    }
+    let only = Ordering { running_only: true, unseen_first: false, needs_first: false, ..Ordering::default() };
+    assert!(pinned_titles(&c, Ordering::default(), "").contains(&"billing-service".to_owned()));
+    assert!(!pinned_titles(&c, only, "").contains(&"billing-service".to_owned()), "off: the view filter hides it");
+    let always = Ordering { pinned_visible: true, ..only };
+    assert!(pinned_titles(&c, always, "").contains(&"billing-service".to_owned()), "on: pinned is listed anyway");
+    // The unpinned threads are still filtered.
+    assert!(group_titles(&c, always, "api").iter().all(|t| t != "billing-service"));
+    // An explicit search still filters the pinned rows.
+    assert!(pinned_titles(&c, always, "no such title").is_empty());
+    assert!(pinned_titles(&c, always, "billing").contains(&"billing-service".to_owned()));
+    // Muted wins: a muted pinned thread is in Muted, never in Pinned, and Show only running
+    // still hides it.
+    c.set_muted(&billing, true);
+    settle(&mut c, &hub);
+    assert!(!pinned_titles(&c, always, "").contains(&"billing-service".to_owned()));
+    let muted = |o| {
+        let map = AttentionMap::compute(&c.state);
+        sections(&c.state, &map, Grouping::default(), o, "", Open { muted: true, ..Open::default() }, NOW, Zone::UTC)
+            .into_iter().filter(|s| s.kind == SectionKind::Muted).flat_map(|s| s.rows).any(|r| r.key == billing)
+    };
+    assert!(muted(Ordering { pinned_visible: true, ..Ordering::default() }), "listed in Muted, not Pinned");
+    assert!(!muted(always), "running only still hides a muted thread");
+}

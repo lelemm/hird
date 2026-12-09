@@ -7,6 +7,10 @@ import type { ProviderEvent } from "./types.js";
 const APPLY_BYTES = 8 * 1024 * 1024;
 const APPLY_EVENTS = 64;
 const RETAINED_BYTES = 32 * 1024 * 1024;
+// Cursor replacement syncs both a new file and its directory. Publication does
+// not depend on this cursor: it records the prefix already durably applied.
+const CHECKPOINT_MS = 100;
+const CHECKPOINT_EVENTS = 512;
 
 export interface IngressSource {
   offer(event: ProviderEvent, retained?: boolean): boolean;
@@ -111,6 +115,16 @@ export class ProviderIngress {
   }
 
   get pressure() { return { retainedBytes: this.retainedBytes, blockedCarriers: this.blockedCarriers }; }
+
+  get applicationProgress() {
+    const { committed, applied } = this.storage.progress;
+    return {
+      processed: this.processedThrough,
+      unapplied: committed - this.processedThrough,
+      uncheckpointed: this.processedThrough - applied,
+      oldestUnappliedMs: this.storage.ageAt(this.processedThrough + 1),
+    };
+  }
 
   hasPendingRequest(instance: string, store: string | null | undefined, thread: string): boolean {
     return this.pendingRequests.has(JSON.stringify([instance, store, thread]));
@@ -328,11 +342,19 @@ export class ProviderIngress {
   }
 
   private scheduleCheckpoint(): void {
-    if (this.checkpointTimer || this.checkpointWork || this.processedThrough <= this.storage.progress.applied) return;
+    const uncheckpointed = this.processedThrough - this.storage.progress.applied;
+    if (this.checkpointWork || uncheckpointed <= 0) return;
+    if (uncheckpointed >= CHECKPOINT_EVENTS) {
+      if (this.checkpointTimer) clearTimeout(this.checkpointTimer);
+      this.checkpointTimer = undefined;
+      void this.checkpoint().catch((error: unknown) => this.fence(error));
+      return;
+    }
+    if (this.checkpointTimer) return;
     this.checkpointTimer = setTimeout(() => {
       this.checkpointTimer = undefined;
       void this.checkpoint().catch((error: unknown) => this.fence(error));
-    }, 25);
+    }, CHECKPOINT_MS);
     this.checkpointTimer.unref();
   }
 

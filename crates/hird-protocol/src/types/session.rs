@@ -216,10 +216,18 @@ pub struct TroubleshootResult {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetTelemetry {
+    /// Platform of the sampler, independent of the machine displaying the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     pub sampled_at: u64,
     pub cpu_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_pressure: Option<f64>,
+    /// PSI I/O stall time, or a Windows disk-busy estimate; absent on older targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_pressure: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_total: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

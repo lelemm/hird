@@ -25,6 +25,8 @@ Read in order the first time; each doc stands alone afterwards.
 Reference:
 
 - [Decisions](decisions.md) — the decision log. **Check here before changing a design choice.**
+- [Threat model](threat-model.md) — assets, actors, trust boundaries and the security rules every
+  pull request is reviewed against.
 - [Pending definitions](pending.md) — choices made without the owner, awaiting review.
 - [Plan Mode](plan/plan-mode.md) — native planning, revision history and Diff review.
 - [Ephemeral BTW](plan/btw.md) — proposed side-chat behavior and adapter isolation gates.

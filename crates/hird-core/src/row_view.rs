@@ -1,6 +1,6 @@
 //! What a renderer paints for a sidebar thread row, a Related-agents row and a sidebar group
 //! header — decided once, here, so every renderer paints the same thing (egui from these
-//! structs, WPF from their JSON).
+//! structs, Android from their JSON).
 //!
 //! A row's meta line is an ordered list of typed [`MetaItem`]s, each with its drop priority:
 //! while the line does not fit, the item with the lowest `drop` leaves first (whole items only;
@@ -159,6 +159,7 @@ pub enum MetaKind {
     Provider { kind: Option<String>, name: Option<String> },
     /// The branch glyph and the branch; the one item that ellipsizes.
     Branch { name: String },
+    Location { name: String },
     /// The git summary, its parts in their git colours.
     Git { parts: Vec<GitPart> },
     /// The people glyph and the count.
@@ -243,7 +244,9 @@ pub fn sidebar_row(state: &AppState, section: &Section, row: &ThreadRow) -> RowV
     let (meta, meta_trailing) = match &row.line2 {
         Some(l) => {
             let mut m = vec![item(MetaKind::Provider { kind: l.kind.clone(), name: provider_name(state, &row.key) }, None)];
-            if !l.branch.is_empty() {
+            if let Some(name) = crate::sidebar::history_location(state, &row.key, section) {
+                m.push(item(MetaKind::Location { name }, None));
+            } else if !l.branch.is_empty() {
                 m.push(item(MetaKind::Branch { name: l.branch.clone() }, None));
             }
             let parts = git_parts(l);
@@ -398,7 +401,7 @@ pub fn header(section: &Section, toggles: bool) -> Option<HeaderView> {
         name,
         count: section.count,
         folded: section.collapsed
-            || (section.kind != SectionKind::DiscoveredProjects && section.discovery.is_none() && section.visible_rows().is_empty() && section.settled_rows.is_empty()),
+            || (!matches!(section.kind, SectionKind::DiscoveredProjects | SectionKind::Machine(_)) && section.discovery.is_none() && section.visible_rows().is_empty() && section.settled_rows.is_empty()),
         toggles: toggles && (section.count > 0 || section.discovery.as_ref().is_some_and(|d| d.count > 0)),
         temporary: h.temporary,
         target,
@@ -442,7 +445,7 @@ pub fn fit(items: &[MetaItem], room: f32, gap: f32, width: impl Fn(&MetaItem) ->
     let mut branch_cut = 0.0;
     let over = total(&keep) - room;
     if over > 0.0
-        && let Some(b) = items.iter().position(|it| matches!(it.kind, MetaKind::Branch { .. }))
+        && let Some(b) = items.iter().position(|it| matches!(it.kind, MetaKind::Branch { .. } | MetaKind::Location { .. }))
         && keep[b]
     {
         let w = width(&items[b]);

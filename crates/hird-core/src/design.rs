@@ -359,7 +359,7 @@ pub mod shell {
     pub const PANE_MIN: f32 = 280.0;
     /// While the agents pill floats over the content region, the column's side margin on
     /// both sides (so the column stays centred and the pill never covers it).
-    pub const PILL_GUTTER: f32 = 64.0;
+    pub const PILL_GUTTER: f32 = crate::agents::PILL_WIDTH + 20.0;
 }
 
 /// The footer's Usage and hub button (and the strip's foot): per provider its glyph and one
@@ -539,7 +539,7 @@ pub fn metrics() -> Value {
             "boundaryWidth": crate::timeline::BOUNDARY_WIDTH, "boundaryHeight": crate::timeline::BOUNDARY_HEIGHT },
         "composer": { "editorMinHeight": crate::compose::MIN_ROWS as f32 * text::MESSAGE.line,
             "editorMaxLines": crate::compose::MAX_ROWS, "chatReflowWidth": crate::shell_layout::CHAT_REFLOW_WIDTH },
-        "agentsPill": { "width": crate::agents::PILL_WIDTH, "radius": crate::agents::PILL_WIDTH / 2.0,
+        "agentsPill": { "shortHeight": 420.0, "width": crate::agents::PILL_WIDTH, "radius": crate::agents::PILL_WIDTH / 2.0,
             "padding": (crate::agents::PILL_WIDTH - row::ICON_HIT) / 2.0 - line::HAIRLINE,
             "harness": crate::agents::PILL_ICON,
             "corner": text::UI.size + 2.0 * space::HAIR,

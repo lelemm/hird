@@ -91,6 +91,8 @@ export interface ThreadRecord {
   artifacts?: GeneratedArtifact[];
   /** The agent that started this thread (set by the mesh). */
   spawnedBy?: string | null;
+  /** Target-local pressure incident for which hirdd started this coordinator. */
+  resourceIncident?: string;
   /** Existing children linked by a fork. Their original ownership stays with their parent. */
   linkedChildren?: string[];
   /**

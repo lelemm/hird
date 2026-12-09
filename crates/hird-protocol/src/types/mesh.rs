@@ -13,6 +13,16 @@ use super::{
 };
 use crate::macros::{open_enum, open_union};
 
+/// The calling agent declares its own thread's objective complete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshSettleThreadParams {
+    /// Stamped by hirdd from the caller's attachment, scoped to the connected target.
+    pub thread_id: super::ThreadId,
+    /// Deduplicates a repeated request, even after the user manually unsettles.
+    pub op_id: OpId,
+}
+
 open_enum! {
     /// What a mesh message is.
     pub enum MeshMessageKind fallback Unknown {

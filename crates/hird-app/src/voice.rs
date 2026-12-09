@@ -1,5 +1,5 @@
 //! Voice input in the window controller (docs/plan/voice.md, docs/07-ui.md#voice-input), shared
-//! by egui, WPF and Android. `hird-core` keeps the dictation (start, audio under credit, stop,
+//! by egui and Android. `hird-core` keeps the dictation (start, audio under credit, stop,
 //! the words); this decides when the microphone is offered, records it where this build can
 //! (`voice_capture`, Windows), and hands the finished words to the composer at its caret. The
 //! words are never sent by themselves, and only one dictation runs per window.
@@ -380,7 +380,7 @@ pub(crate) fn view(app: &HirdApp, key: &DraftRef) -> Value {
         "time": time,
         "format": format,
         "transcriber": label,
-        // Who records: this controller (WPF on Windows), or the renderer (Android).
+        // Who records: the desktop window or the Android client.
         "capture": capture,
         "button": { "id": id, "label": button, "enabled": enabled, "detail": detail },
     })

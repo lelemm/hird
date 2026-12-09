@@ -14,7 +14,8 @@ struct Flow {
     kind: String,
     name: String,
     folder: String,
-    browse: Option<String>,
+    /// The name last suggested for the folder (Add project, P606).
+    suggested: String,
     error: Option<String>,
     serial: u64,
     picker: Option<Arc<Mutex<Option<Result<Option<Vec<u8>>, String>>>>>,
@@ -255,16 +256,8 @@ fn flow_row(app: &HirdApp, f: &Flow, snapshot: &Value) -> Value {
     if matches!(f.kind.as_str(), "add" | "folder") {
         fields.push(field("folder", "Folder", &f.folder, "/home/dev/project"));
         actions.push(submit(action("projects.browse", "Browse…", true), false));
-        if let (Some(target), Some(path)) = (&f.target, &f.browse) {
-            let browse = hird_core::projects::browse_view(&app.client.state, target, path);
-            detail.push_str(&format!("\n{}", browse.path));
-            let ready = browse.note.is_none();
-            if let Some(note) = browse.note { detail.push_str(&format!("\n{note}")); }
-            if let Some(parent) = browse.parent {
-                actions.push(submit(action(&format!("projects.browsePath:{parent}"), "Parent folder", true), false));
-            }
-            actions.extend(browse.folders.iter().map(|(path, name)| submit(action(&format!("projects.browsePath:{path}"), name, true), false)));
-            actions.push(submit(action("projects.useFolder", "Use this folder", ready), false));
+        if let Some(error) = hird_core::folder_picker::folder_error(&f.folder) {
+            detail.push_str(&format!("\n{error}"));
         }
     }
     if let Some(p) = p {
@@ -449,6 +442,27 @@ pub(super) fn upkeep(app: &mut HirdApp) {
     if changed { save(app, f); app.ctx.request_repaint(); }
 }
 
+/// Whether the flow edits a folder (Add project, Change folder): what the folder picker writes
+/// into.
+pub(in crate::view_controller) fn editing_folder(app: &HirdApp) -> bool {
+    app.ui.settings && app.ui.settings_page == Page::Projects && matches!(flow(app).kind.as_str(), "add" | "folder")
+}
+
+/// The folder picker's choice, into the flow's Folder; in Add project the name follows it while
+/// the user has not typed one. The flow's fields are drawn again (a new serial).
+pub(in crate::view_controller) fn use_folder(app: &mut HirdApp, path: &str) {
+    let mut f = flow(app);
+    if !matches!(f.kind.as_str(), "add" | "folder") { return; }
+    f.folder = path.to_owned();
+    if f.kind == "add" && let Some(target) = &f.target {
+        let home = hird_core::folder_picker::home(&app.client.state, target);
+        hird_core::folder_picker::follow_name(&mut f.name, &mut f.suggested, &f.folder, home);
+    }
+    f.error = None;
+    f.serial += 1;
+    save(app, f);
+}
+
 fn remember_fields(f: &mut Flow, values: &Value) {
     if let Some(name) = values["name"].as_str() { f.name = name.to_owned(); }
     if let Some(folder) = values["folder"].as_str() { f.folder = folder.to_owned(); }
@@ -629,21 +643,12 @@ pub(super) fn command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(),
             f.pending_kind = "dismiss".into();
             f.error = None;
         }
-        "browse" | "browsePath" => {
+        "browse" if matches!(f.kind.as_str(), "add" | "folder") => {
             remember_fields(&mut f, values);
             let target = f.target.clone().ok_or("No target selected.")?;
-            let path = if action_id == "browsePath" { arg.to_owned() } else if f.folder.trim().is_empty() { ".".to_owned() } else { f.folder.clone() };
-            f.browse = Some(path.clone());
-            app.client.fs_list(&target, &path);
-        }
-        "useFolder" => {
-            remember_fields(&mut f, values);
-            if let (Some(path),Some(target)) = (f.browse.take(),f.target.as_ref()) {
-                let browser = hird_core::projects::browse_view(&app.client.state,target,&path);
-                if browser.note.is_some() { f.error=browser.note; f.browse=Some(path); save(app,f); return Ok(()); }
-                f.folder = browser.path;
-                f.serial += 1;
-            }
+            // The folder picker opens over the flow (P606); its choice comes back through
+            // `use_folder`.
+            crate::folder_picker::open(app, &target, &f.folder, crate::folder_picker::PickerFor::SettingsFlow);
         }
         "pick" if f.kind == "choose" && f.picker.is_none() => {
             let shared = Arc::new(Mutex::new(None));
@@ -696,16 +701,19 @@ pub(super) fn command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(),
                 f.error = Some("Enter a project name.".into());
             } else if matches!(f.kind.as_str(), "add" | "folder") && f.folder.trim().is_empty() {
                 f.error = Some("Enter a project folder.".into());
+            } else if let Some(error) = matches!(f.kind.as_str(), "add" | "folder").then(|| hird_core::folder_picker::folder_error(&f.folder)).flatten() {
+                f.error = Some(error.into());
             } else {
                 match f.kind.as_str() {
                     "add" | "rename" | "folder" | "remove" => {
                         let wire_id = project.as_deref().and_then(|id|app.client.state.project(id)).map(|p|p.wire_id.clone());
                         if f.kind != "add" && wire_id.is_none() { return Err("Project no longer exists.".into()); }
                         let op_id = app.client.op_id();
+                        let folder = hird_core::folder_picker::for_target(&app.client.state, &target, &f.folder);
                         let (method,params) = match f.kind.as_str() {
-                            "add" => ("project/create",json!({"opId":op_id,"folder":f.folder.trim(),"name":f.name.trim()})),
+                            "add" => ("project/create",json!({"opId":op_id,"folder":folder,"name":f.name.trim()})),
                             "rename" => ("project/rename",json!({"opId":op_id,"projectId":wire_id,"name":f.name.trim()})),
-                            "folder" => ("project/changeFolder",json!({"opId":op_id,"projectId":wire_id,"folder":f.folder.trim()})),
+                            "folder" => ("project/changeFolder",json!({"opId":op_id,"projectId":wire_id,"folder":folder})),
                             _ => ("project/delete",json!({"opId":op_id,"projectId":wire_id})),
                         };
                         f.pending = Some(app.client.project_registration_request(&target,method,&params));
@@ -839,4 +847,37 @@ fn target_icon_browser_is_modal_and_offline_source_has_reason() {
     assert!(action["detail"].as_str().is_some_and(|s|!s.is_empty()));
     assert!(!v["sections"].to_string().contains("flow:1"));
     assert!(command(&mut app,"projects.sourceTarget",&json!({"flowSerial":1})).is_err());
+}
+
+/// P606: Settings → Projects' Add project opens the folder picker at the home folder when
+/// Folder is empty (never the daemon's working directory); Use fills Folder and the name.
+#[cfg(test)]
+#[test]
+fn add_project_browse_opens_the_picker_at_home_and_use_fills_the_flow() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.settings = true;
+    app.ui.settings_page = Page::Projects;
+    let target = TargetId::new("devbox");
+    command(&mut app, &format!("projects.add:{target}"), &json!({})).unwrap();
+    let serial = flow(&app).serial;
+    command(&mut app, "projects.browse", &json!({ "flowSerial": serial, "name": "", "folder": "" })).unwrap();
+    for _ in 0..6 {
+        app.pump_demo();
+        crate::folder_picker::sync(&mut app);
+    }
+    let picker = app.ui.folder_picker.as_ref().expect("the picker is open");
+    assert_eq!(picker.purpose, crate::folder_picker::PickerFor::SettingsFlow);
+    let shown = picker.picker.view(&app.client.state);
+    assert_eq!(shown.folder.as_deref(), Some("/home/dev"));
+    assert!(app.demo.as_ref().unwrap().requests().iter()
+        .filter(|(_, method, _)| method == "fs/list").all(|(_, _, params)| params.get("path").is_none_or(|p| p != ".")));
+    crate::folder_picker::submit(&mut app);
+    assert!(app.ui.folder_picker.is_none());
+    let f = flow(&app);
+    assert_eq!((f.folder.as_str(), f.name.as_str()), ("/home/dev", "dev"));
+    assert_eq!(f.serial, serial + 1, "the flow's fields are drawn again");
+    // A relative folder is refused before anything is sent.
+    command(&mut app, "projects.submit", &json!({ "flowSerial": f.serial, "name": "x", "folder": "relative" })).unwrap();
+    assert_eq!(flow(&app).error.as_deref(), Some(hird_core::folder_picker::RELATIVE));
 }

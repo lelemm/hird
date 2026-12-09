@@ -33,7 +33,7 @@ async function sourceEvidence(cwd: string, symptom: string, env: NodeJS.ProcessE
   const termsOrDefault = terms.length ? terms : ["error", "status"];
   const options = { cwd, env, signal, windowsHide: true, maxBuffer: 1024 * 1024, encoding: "utf8" as const };
   const args = ["-c", "core.quotepath=false", "grep", "-n", "-I", "-i", "-F", "--max-count=5",
-    ...termsOrDefault.flatMap(term => ["-e", term]), "--", "crates", "daemon/src", "tools/wpf-preview", "docs"];
+    ...termsOrDefault.flatMap(term => ["-e", term]), "--", "crates", "daemon/src", "docs"];
   let output = "";
   try { output = (await exec("git", args, options)).stdout; } catch (error) {
     if (signal.aborted) throw error;
@@ -44,7 +44,7 @@ async function sourceEvidence(cwd: string, symptom: string, env: NodeJS.ProcessE
     const found = /^([\w./-]+):(\d+):/.exec(line);
     if (!found) continue;
     const file = found[1]!;
-    if (!/\.(rs|ts|cs|xaml|md)$/.test(file) || /\/(generated|tests|fixtures)\//.test(file)) continue;
+    if (!/\.(rs|ts|md)$/.test(file) || /\/(generated|tests|fixtures)\//.test(file)) continue;
     const hit = hits.get(file) ?? { positions: [], terms: new Set<string>() };
     const content = line.toLowerCase();
     for (const term of termsOrDefault) if (content.includes(term)) hit.terms.add(term);

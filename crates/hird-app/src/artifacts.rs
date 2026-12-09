@@ -88,6 +88,9 @@ impl ArtifactCard {
         {
             actions.push((Command::Browser, "Open in integrated browser"));
         }
+        if matches!(self.extension(), Ok("md" | "markdown")) {
+            actions.push((Command::Markdown, "Open Markdown reader"));
+        }
         if self.artifact.size <= 64 * 1024 && matches!(self.extension(), Ok("mmd" | "mermaid")) {
             actions.push((Command::Diagram, "Preview diagram"));
         }
@@ -128,8 +131,15 @@ pub(crate) enum Command {
     Download,
     Open,
     Browser,
+    Markdown,
     Diagram,
     Dismiss,
+}
+
+/// A verified immutable document, parsed off the UI thread.
+pub(crate) struct MarkdownDocument {
+    pub(crate) text: String,
+    pub(crate) blocks: Vec<crate::markdown::Block>,
 }
 
 struct Transfer {
@@ -146,6 +156,7 @@ enum ResultFile {
     Opened(NamedTempFile),
     Browser(ThreadKey, NamedTempFile, String),
     Diagram(String),
+    Markdown(ThreadKey, String, MarkdownDocument),
 }
 
 pub(crate) struct Artifacts {
@@ -220,6 +231,10 @@ impl Artifacts {
                 Err(e) => e,
                 Ok(ResultFile::Cancelled) => String::new(),
                 Ok(ResultFile::Saved) => "Downloaded".into(),
+                Ok(ResultFile::Markdown(key, name, source)) => {
+                    browsers.open_markdown(&key, name, source);
+                    String::new()
+                }
                 Ok(ResultFile::Diagram(source)) => {
                     self.diagrams.insert(id.clone(), source);
                     String::new()
@@ -299,6 +314,14 @@ fn materialize(t: Transfer) -> Result<ResultFile, String> {
     let expected = format!("u_artifact_{ext}_{:x}", Sha256::digest(&t.bytes));
     if t.card.artifact.upload_id.as_str() != expected {
         return Err("Artifact checksum mismatch".into());
+    }
+    if t.command == Command::Markdown {
+        return String::from_utf8(t.bytes)
+            .map(|text| {
+                let blocks = crate::markdown::parse(&text);
+                ResultFile::Markdown(t.viewing, t.card.artifact.name, MarkdownDocument { text, blocks })
+            })
+            .map_err(|e| e.to_string());
     }
     if t.command == Command::Diagram {
         return String::from_utf8(t.bytes)
@@ -388,6 +411,7 @@ mod tests {
             ("diagram.mmd", 65_536, true, true),
             ("diagram.MERMAID", 65_537, true, false),
             ("report.md", 300, true, false),
+            ("report.MARKDOWN", 300, true, false),
             ("runbook.html", 300, true, false),
             ("runbook.HTM", 300, true, false),
             ("data.csv", 10, true, false),
@@ -403,6 +427,8 @@ mod tests {
             };
             assert_eq!(has(Command::Browser), browser);
             assert_eq!(has(Command::Diagram), diagram);
+            assert_eq!(has(Command::Markdown), name.to_ascii_lowercase().ends_with(".md") || name.to_ascii_lowercase().ends_with(".markdown"));
+            assert_eq!(card.actions(false).iter().any(|(c, _)| *c == Command::Markdown), has(Command::Markdown));
             assert!(
                 !card
                     .actions(false)
@@ -410,6 +436,48 @@ mod tests {
                     .any(|(action, _)| *action == Command::Browser)
             );
         }
+    }
+
+    #[test]
+    fn markdown_snapshot_opens_a_local_read_only_tab() {
+        let key = hird_core::demo::threads::notes();
+        let source = "# Report\n\n**Verified**";
+        let bytes = source.as_bytes().to_vec();
+        let card = ArtifactCard {
+            worker: hird_core::demo::threads::index(),
+            artifact: GeneratedArtifact {
+                inline_preview: None,
+                upload_id: format!("u_artifact_md_{:x}", Sha256::digest(&bytes)).into(),
+                name: "report.md".into(),
+                title: "Report".into(),
+                size: bytes.len() as u64,
+                published_at: None,
+            },
+        };
+        let transfer = |bytes| Transfer {
+            token: 1,
+            viewing: key.clone(),
+            card: card.clone(),
+            command: Command::Markdown,
+            bytes,
+            deadline: Instant::now(),
+        };
+        assert!(materialize(transfer(vec![1])).is_err());
+        let Ok(ResultFile::Markdown(viewing, name, text)) = materialize(transfer(bytes)) else {
+            panic!("expected verified markdown");
+        };
+        assert_eq!(viewing, key);
+        let mut browsers = Browsers::default();
+        let id = browsers.open_markdown(&viewing, name, text);
+        let tab = browsers.tab(&viewing, id).unwrap();
+        assert_eq!(tab.kind, crate::file_pane::TabKind::Markdown);
+        assert_eq!(tab.title, "report.md");
+        assert_eq!(tab.markdown.as_ref().map(|doc| doc.text.as_str()), Some(source));
+        assert_eq!(tab.markdown.as_ref().unwrap().blocks.len(), 2);
+        assert!(!tab.markdown_raw);
+        assert_eq!(browsers.areas[&viewing].active, id);
+        browsers.close(&viewing, id);
+        assert!(browsers.tab(&viewing, id).is_none());
     }
 
     #[test]

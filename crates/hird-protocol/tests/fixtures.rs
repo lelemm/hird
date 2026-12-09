@@ -373,6 +373,7 @@ fn projects_item_read_fork_only_usage_and_context() {
           "repo": { "repo": "/srv/mono/.git", "relative": "services/billing", "root": "/srv/mono" }, "crossTargetKey": "host/mono" }
     ]}));
     let _: ProjectCreateParams = exact(json!({ "opId": "op", "folder": "/srv/x", "name": "X" }));
+    let _: ProjectCloneParams = exact(json!({ "opId": "op", "url": "https://github.com/o/r.git", "parent": "/srv", "folderName": "r", "name": "r" }));
     let _: ThreadUpdateParams = exact(json!({ "opId": "op", "threadId": "t", "agents": "ask" }));
     let _: ItemReadResult = exact(json!({ "present": true, "data": "abc", "offset": 10, "nextOffset": 13, "totalBytes": 20, "more": true }));
     let _: ThreadForkOnlyParams = exact(json!({ "opId": "op", "source": "t", "instance": "pi_1" }));
@@ -384,7 +385,7 @@ fn projects_item_read_fork_only_usage_and_context() {
     let parts: Vec<InputPart> = exact(json!([{ "type": "file", "uploadId": "u_1", "name": "notes.txt", "mediaType": "text/plain" }]));
     assert!(matches!(&parts[0], InputPart::File(FilePart { name: Some(n), .. }) if n == "notes.txt"));
     for (name, op) in [("thread/update", true), ("thread/forkOnly", true), ("item/read", false), ("project/list", false),
-        ("project/create", true), ("project/rename", true), ("project/delete", true), ("mesh/usage", false)] {
+        ("project/create", true), ("project/clone", true), ("project/rename", true), ("project/delete", true), ("mesh/usage", false)] {
         assert_eq!(hird_protocol::methods::request_info(name).unwrap().state_changing, op, "{name}");
     }
     assert!(hird_protocol::methods::notification_info("project/updated").is_some());
@@ -450,4 +451,49 @@ fn user_message_source_round_trips_and_is_optional() {
         assert!(matches!(item.body, hird_protocol::ItemBody::UserMessage(message) if message.sent_from.is_some()));
         assert_eq!(stamped, wire);
     }
+}
+
+#[test]
+fn worktree_list_and_create_from_the_docs() {
+    let _: WorktreeListParams = exact(json!({ "projectId": "pj_1" }));
+    let list: WorktreeListResult = exact(json!({ "worktrees": [
+        { "root": "/srv/mono", "folder": "/srv/mono/services/billing", "branch": "main", "main": true },
+        { "root": "/srv/mono/.wt/fix-login", "folder": "/srv/mono/.wt/fix-login/services/billing", "branch": "fix-login", "main": false },
+        { "root": "/srv/mono/.wt/detached", "folder": "/srv/mono/.wt/detached/services/billing", "main": false }
+    ]}));
+    assert!(list.worktrees[0].main);
+    assert_eq!(list.worktrees[2].branch, None);
+    // An older shape without `main` reads as a linked checkout.
+    let w: WorktreeInfo = serde_json::from_value(json!({ "root": "/r", "folder": "/r" })).unwrap();
+    assert!(!w.main);
+    let create: WorktreeCreateParams = exact(json!({ "opId": "op", "projectId": "pj_1", "name": "fix-login" }));
+    assert_eq!(create.branch, None);
+    let _: WorktreeCreateParams = exact(json!({ "opId": "op", "projectId": "pj_1", "name": "fix-login", "branch": "user/fix-login" }));
+    let _: WorktreeCreateResult = exact(json!({ "worktree":
+        { "root": "/srv/mono/.wt/fix-login", "folder": "/srv/mono/.wt/fix-login/services/billing", "branch": "fix-login", "main": false } }));
+    assert!(!hird_protocol::methods::request_info("worktree/list").unwrap().state_changing);
+    assert!(hird_protocol::methods::request_info("worktree/create").unwrap().state_changing);
+    let c: Capability = serde_json::from_value(json!("worktrees")).unwrap();
+    assert_eq!(c, Capability::Worktrees);
+}
+
+#[test]
+fn worktree_branches_and_a_base_from_the_docs() {
+    let _: WorktreeBranchesParams = exact(json!({ "projectId": "pj_1" }));
+    let r: WorktreeBranchesResult = exact(json!({ "branches": [
+        { "name": "main", "head": true },
+        { "name": "fix-login", "head": false },
+        { "name": "origin/main", "remote": "origin", "head": false }
+    ], "truncated": false }));
+    // A `hirdd` leaves `head` and `truncated` out when false.
+    let short: WorktreeBranchesResult = serde_json::from_value(json!({ "branches": [{ "name": "x" }] })).unwrap();
+    assert!(!short.branches[0].head && !short.truncated);
+    assert!(r.branches[0].head && !r.truncated);
+    assert_eq!(r.branches[2].remote.as_deref(), Some("origin"));
+    let _: WorktreeBranchesResult = exact(json!({ "branches": [], "truncated": true }));
+    let create: WorktreeCreateParams = exact(json!({ "opId": "op", "projectId": "pj_1", "name": "fix-login", "base": "origin/main" }));
+    assert_eq!(create.base.as_deref(), Some("origin/main"));
+    assert!(!hird_protocol::methods::request_info("worktree/branches").unwrap().state_changing);
+    let c: Capability = serde_json::from_value(json!("worktreeBase")).unwrap();
+    assert_eq!(c, Capability::WorktreeBase);
 }

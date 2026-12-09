@@ -189,7 +189,7 @@ fun TerminalPane(threadId: String, tab: JsonObject, screen: TermScreen?, side: S
                 modifier = Modifier.weight(1f).focusRequester(searchFocus).clip(RoundedCornerShape(metrics.xs)).background(c.input).padding(metrics.s)
                     .semantics { contentDescription = "Search the terminal" })
             T(TerminalWire.searchStatus(screen?.search, screen?.found ?: false, screen?.matches ?: 0), type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.xs))
-            // Older is up, as WPF's Enter; newer is down.
+            // Older is up; newer is down.
             ToolButton(PaneGlyph.Up, "Older match") { input("next", mapOf("backward" to true)) }
             ToolButton(PaneGlyph.Down, "Newer match") { input("next", mapOf("backward" to false)) }
             ToolButton(PaneGlyph.Close, "Close search") { query = ""; input("search", mapOf("query" to "")); searching = false; runCatching { focus.requestFocus() } }

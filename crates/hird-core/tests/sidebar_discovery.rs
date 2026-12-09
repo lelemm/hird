@@ -307,7 +307,28 @@ fn sidebar_discovery_preferences_round_trip_through_ui_state() {
 }
 
 #[test]
-fn settled_rows_keep_their_group_and_override_pin_and_mute() {
+fn settled_unread_thread_stays_visible_until_read() {
+    let mut s = state();
+    let key = ThreadKey::new("lab", "api-external");
+    s.threads.get_mut(&key).unwrap().summary.state = hird_protocol::ThreadState::Done;
+    let pref = s.view.entry(key.clone()).or_default();
+    pref.settled = true;
+    pref.unseen = true;
+    let sections = draw(&s, Grouping::default(), &Prefs::default(), &BTreeSet::new());
+    let row = sections.iter().flat_map(|sec| &sec.rows).find(|r| r.key == key).unwrap();
+    assert_eq!(row.display.mark, hird_core::attention::Mark::Done);
+    assert!(row.display.unseen);
+    assert!(!sections.iter().any(|sec| sec.settled_rows.iter().any(|r| r.key == key)));
+
+    s.view.get_mut(&key).unwrap().unseen = false;
+    let sections = draw(&s, Grouping::default(), &Prefs::default(), &BTreeSet::new());
+    assert!(!sections.iter().any(|sec| sec.rows.iter().any(|r| r.key == key)));
+    assert!(sections.iter().any(|sec| sec.settled_rows.iter().any(|r| r.key == key)));
+    assert!(s.is_settled(&key));
+}
+
+#[test]
+fn settled_rows_share_one_global_group_and_override_pin_and_mute() {
     let mut s = state();
     let pin = ThreadKey::new("lab", "api-pinned");
     let mute = ThreadKey::new("lab", "api-muted");
@@ -315,15 +336,22 @@ fn settled_rows_keep_their_group_and_override_pin_and_mute() {
     for key in [&pin, &mute, &only] {
         s.view.entry(key.clone()).or_default().settled = true;
     }
+    s.threads.get_mut(&pin).unwrap().summary.repo = Some(serde_json::from_value(json!({
+        "repo":"/api/.git", "relative":".", "root":"/worktrees/feature", "worktreeName":"feature"
+    })).unwrap());
     let sections = draw(&s, Grouping::default(), &Prefs::default(), &BTreeSet::new());
     let api = sections.iter().find(|sec| sec.settled_rows.iter().any(|r| r.key == pin)).unwrap();
+    assert_eq!(sidebar::history_location(&s, &pin, api).as_deref(), Some("API · feature"));
+    assert!(api.settled_rows.iter().all(|r| r.line2.is_some()));
     assert!(api.settled_rows.iter().any(|r| r.key == mute));
     assert!(api.action_keys().contains(&pin));
     assert!(api.action_keys().contains(&mute));
     let legacy = sections.iter().find(|sec| sec.settled_rows.iter().any(|r| r.key == only)).unwrap();
     assert!(legacy.rows.is_empty());
-    assert!(legacy.header.is_some());
-    assert!(!hird_core::row_view::header(legacy, true).unwrap().folded);
+    assert_eq!(legacy.id, "settled");
+    assert_eq!(api.id, legacy.id);
+    assert_eq!(sections.iter().filter(|sec| !sec.settled_rows.is_empty()).count(), 1);
+    assert_eq!(api.settled_rows.len(), 3);
     assert!(s.is_pinned(&pin) && s.is_muted(&mute, 0));
     assert!(!shown(&sections).contains(&"api-pinned"));
     let map = AttentionMap::compute(&s);
@@ -333,5 +361,8 @@ fn settled_rows_keep_their_group_and_override_pin_and_mute() {
     assert!(draw(&s, Grouping::default(), &Prefs::default(), &BTreeSet::new()).iter().any(|sec| sec.kind == sidebar::SectionKind::Pinned && sec.rows.iter().any(|r| r.key == pin)));
     s.threads.get_mut(&only).unwrap().summary.archived = true;
     let archived = sidebar::sections(&s, &AttentionMap::compute(&s), Grouping::default(), Ordering::default(), "", Open { archived: true, ..Default::default() }, 0, time::Zone::UTC);
-    assert!(archived.iter().any(|sec| sec.kind == sidebar::SectionKind::Archived && sec.rows.iter().any(|r| r.key == only)));
+    let history = archived.iter().find(|sec| sec.kind == sidebar::SectionKind::Archived).unwrap();
+    assert!(history.rows.iter().any(|r| r.key == only && r.line2.is_some()));
+    assert_eq!(sidebar::history_location(&s, &only, history).as_deref(), Some("Legacy"));
+    assert!(!archived.iter().any(|sec| sec.settled_rows.iter().any(|r| r.key == only)));
 }

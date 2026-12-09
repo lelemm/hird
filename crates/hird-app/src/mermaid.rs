@@ -1,4 +1,4 @@
-//! Host-side diagram preview. The WPF view runs the same private Node entry point.
+//! Host-side diagram preview. The Android view runs the same private Node entry point.
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};

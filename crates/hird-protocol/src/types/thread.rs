@@ -342,6 +342,9 @@ pub struct ThreadSummary {
     /// The target's pending self-wake, when supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<ThreadWake>,
+    /// The target-local hardware pressure incident coordinated by this thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_incident: Option<String>,
     /// The thread.
     pub id: ThreadId,
     /// Its provider instance. Never changes.

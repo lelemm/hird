@@ -162,6 +162,14 @@ export class AzureAdapter implements ForgeAdapter {
     return this.discover();
   }
 
+  /**
+   * A bearer token that reaches this organisation, for git over HTTPS (`project/clone`):
+   * the remembered tenant's, else the one discovery finds.
+   */
+  async gitToken(): Promise<string> {
+    return (await this.credentials()).token;
+  }
+
   /** One REST call. Reads re-discover the tenant once on an auth failure; writes never repeat. */
   private async call(method: string, url: string, body?: unknown, read = method === "GET"): Promise<HttpResponse> {
     let cred = await this.credentials();
@@ -241,7 +249,7 @@ export class AzureAdapter implements ForgeAdapter {
     const repo = await this.repository();
     const q = `searchCriteria.sourceRefName=${encodeURIComponent(`refs/heads/${branch}`)}&searchCriteria.status=all&$top=20&${API}`;
     const r = await this.json<{ value?: AzPr[] }>("GET", `${this.projectBase}/_apis/git/repositories/${repo.id}/pullrequests?${q}`);
-    const prs = r.value ?? [];
+    const prs = (r.value ?? []).filter((p) => p.sourceRefName === `refs/heads/${branch}`);
     const out: PrSummary[] = [];
     let policyCalls = 0;
     for (const p of prs) {

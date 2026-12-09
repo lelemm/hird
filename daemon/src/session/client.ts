@@ -111,7 +111,7 @@ export class ClientSession implements SessionHandler, ClientLink {
     const { hostname, kind } = raw as Record<string, unknown>;
     if (typeof hostname !== "string" || !hostname || Buffer.byteLength(hostname) > 253
       || hostname.trim() !== hostname || /\p{Cc}/u.test(hostname)) return;
-    if (kind !== "egui" && kind !== "wpf" && kind !== "android") return;
+    if (kind !== "egui" && kind !== "android") return;
     return { type: "device", device: { hostname, kind }, clientId: this.key };
   }
 
@@ -275,6 +275,12 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.projectChangeFolder(p as never);
       case METHODS.PROJECT_SET_DISCOVERY:
         return core.projectSetDiscovery(p as never);
+      case METHODS.WORKTREE_LIST:
+        return core.worktreeList(p as never);
+      case METHODS.WORKTREE_CREATE:
+        return core.worktreeCreate(p as never);
+      case METHODS.WORKTREE_BRANCHES:
+        return core.worktreeBranches(p as never);
       case METHODS.PROJECT_DELETE:
         await core.projectDelete(p as never);
         return {};

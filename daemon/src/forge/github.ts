@@ -176,7 +176,7 @@ export class GithubAdapter implements ForgeAdapter {
     let prs = JSON.parse(out) as GhPr[];
     // `--head` matches the branch name in any fork: keep the ones from our own.
     const owner = this.r.forkOwner ?? this.r.owner;
-    prs = prs.filter((p) => p.headRefName === branch && (!p.headRepositoryOwner?.login || p.headRepositoryOwner.login.toLowerCase() === owner.toLowerCase()));
+    prs = prs.filter((p) => p.headRefName === branch && p.headRepositoryOwner?.login?.toLowerCase() === owner.toLowerCase());
     return orderPrs(prs.map(summaryOf));
   }
 

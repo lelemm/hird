@@ -84,6 +84,7 @@ machine. With the hub down, unreachable, or never started:
 | `wait`, `read_thread`, `stop_thread`, `notify_when_done` for same-target threads | the same tools for threads on other targets |
 | `whoami`, `list_threads` and `list_models` for this target | `list_targets`, and listings of other targets — answered from the last roster the hub sent, marked as possibly stale |
 | `wake_me_in` schedules and delivers a wake to the calling thread | Wake status reaches the hub when it reconnects |
+| — | `settle_thread` needs the hub’s view store; fails clearly if disconnected, and never retries an uncertain result automatically. |
 | User questions stay recorded on this target | Question cards and notifications reach desktop and phone when the hub reconnects |
 | The permission prompt, limits, and budget for work on this target | Budget spent on other targets, reconciled when the hub returns |
 
@@ -173,7 +174,10 @@ The block is appended after the harness's own system prompt, which is kept intac
 text is fixed: there is no setting for adding to it.
 The block and the MCP server instructions tell agents to prefer HIRD workers via
 `spawn_thread` when delegating. A request for “subagents” means HIRD workers unless the
-user explicitly names the harness's built-in subagent tool.
+user explicitly names the harness's built-in subagent tool. They also tell every thread to
+create each git worktree it makes inside the project, under `.wt/<name>` in the project's root
+folder, unless the user asks for another location, and to keep `.wt/` out of version control
+through `.git/info/exclude` when the project does not ignore it already (P611).
 
 That is what "the harness knows" means: the ability is in the agent's context before the user
 asks for anything, so "send that to the Claude thread" needs no explanation.
@@ -197,6 +201,7 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `send_message` | Send a message to a thread, either **queued** (the default: it reaches the recipient at its next supported boundary without interrupting work) or **now** (it reaches the recipient at once, even mid-turn). Returns a delivery receipt. See [queued or now](#queued-or-now). |
 | `wait` | Block until something happens: a message arrives for the caller, or one of the named threads finishes its turn, needs attention, or fails. **Bounded at 45 seconds** — it then returns "nothing yet" with a cursor, and is called again. Harnesses time tool calls out (Codex defaults to 300 s; HIRD configures 60 s for this server), and a long silent call is indistinguishable from a hung one. |
 | `wake_me_in` | Schedule HIRD to wake the calling thread after a delay, even while the hub is down. See [scheduled wakes](#scheduled-wakes). |
+| `settle_thread` | Declare the calling thread’s entire objective complete, just before its final response. No arguments; never settles another thread. Requires a connected hub. |
 | `notify_when_done` | Register "when my current turn ends, send my final answer to *that* thread". `hirdd` carries it out, so it still happens if the agent forgets or is cut off. |
 | `stop_thread` | Stop a worker **and everything it spawned**, and hold them stopped. Only for threads beneath the caller. Reports what actually happened. See [stopping workers](#stopping-workers). |
 | `stop_all` | Stop every worker beneath the caller, in one call. |
@@ -323,11 +328,12 @@ resources through the consuming project's build tooling.
 
 ### Pull requests
 
-D121: the same server offers seven tools for the pull requests of the **caller's own checkout
-and branch**, run by `hirdd` on the caller's machine with that machine's `gh` or `az` login
+D121: the same server offers seven tools for pull requests of the **caller's repository and
+selected checkout's branch**, run by `hirdd` on the caller's machine with that machine's `gh` or `az` login
 ([05](05-threads.md#pull-requests)). They are allowed like the other tools here — no per-call
 approval — and each call shows in the transcript as the harness's own tool call. **Merge and
-approve are not offered.**
+approve are not offered.** The harness identity block and MCP server instructions tell agents
+to prefer the HIRD PR tools over direct forge CLI calls (gh or az).
 
 | Tool | What it does |
 | --- | --- |
@@ -339,7 +345,19 @@ approve are not offered.**
 | `pr_comments` | Review threads: id, file and line, resolved or not, comments with authors. |
 | `pr_reply` | Reply to a thread and/or resolve it. |
 
-Without a number, a tool means the branch's open pull request.
+All seven accept an optional `cwd` pointing to a directory inside a worktree of the thread's
+Git repository, as an absolute path or relative to the thread's registered working directory.
+Without it, the tools use the thread's registered checkout, not the working directory of a shell
+command. Agents that create or enter a different worktree must pass its path on **every** PR
+call (including listing before creation or after an uncertain outcome). The daemon resolves
+the selected Git root and checks its canonical Git common directory against the thread's
+repository; invalid or unrelated paths are rejected without falling back to the original.
+Listing, default PR lookup, preparation and push/create use that same checkout context.
+Each response identifies the checkout and branch. This does not move the thread or change its
+sidebar PR badge. Without a number, a tool means the selected branch's open pull request.
+
+For example, `pr_list({cwd: ".wt/my-change"})` followed by
+`pr_create({cwd: ".wt/my-change", title: "My change"})` lists and creates from that worktree.
 
 ### What the live tests changed
 
@@ -1302,6 +1320,7 @@ item kinds, no version bump.
 | Item kinds `meshSent`, `meshReceived`, `meshSpawn`, `meshWait` | What agents did with the mesh, in the transcript ([07 UI](07-ui.md#agents-in-the-thread-view)). |
 | `ThreadSummary.spawned_by`, `children`, `peers` | Relationships, for the sub-thread sidebar. |
 | `mesh/relay` (target → hub), `mesh/deliver` (hub → target), each acknowledged | Cross-target delivery. See [03](03-protocol.md#messages). |
+| `mesh/settleThread` (target → hub) | Store the caller’s hub-owned settlement flag (thread ID stamped by the daemon, operation ID deduplicated). The hub acknowledges only after persistence; an off-screen thread remains unseen until read. |
 | `mesh/query` | A tool call that needs another target (`list_threads`, `spawn_thread`, `read_thread` there), routed through the hub and answered. |
 | `mesh/roster` (hub → target) | The target's own name and the list of targets, kept current. |
 | `mesh/deliveryReceipt` (recipient target → hub) | The recipient reports the harness outcome. The hub checks which target held the mailbox and stores the receipt before acknowledging it. |
@@ -1384,7 +1403,10 @@ HTML, PDF and raster images from an isolated tab origin. HTML is rendered as a s
 document with inline CSS and embedded data images by default. The desktop browser toolbar
 shows the original filename in a read-only field and offers the user
 [JavaScript and Network permissions](11-preview.md#isolated-html-tabs-p364-p593). SVG and Office documents use Download
-or Open. File actions fetch and verify the published bytes in ranges through the originating
+or Open. Markdown artifacts (.md and .markdown, case-insensitive) additionally offer
+**Open Markdown reader**, a read-only tab named after the file with Markdown and Raw
+views, using the same renderer as Plan Mode without requiring an integrated browser.
+File actions fetch and verify the published bytes in ranges through the originating
 target's existing connection. **Dismiss** hides the card in the current conversation and
 remembers that choice on this host. Worker and ancestor copies can be dismissed independently.
 
@@ -1428,3 +1450,20 @@ folders or native slash commands.
 execute a workflow whose `agent()` calls spawn HIRD workers. Workers could use any
 supported harness (including Codex and Claude Code) on any target. The inline card for
 harness-owned workflows (P447) does not introduce this runner or MCP method.
+
+## Resource-pressure incidents
+
+On a Linux target, `hirdd` can start one [resource coordinator](02-architecture.md#resource-pressure-and-persistence-latency)
+in an advertised Full access mode during a sustained incident. It is not the
+parent of the other threads. HIRD sends and journals an attributed notice
+containing its address; the coordinator can contact notified local peers and
+they can reply. The coordinator can ask them to coordinate directly, but new
+peer-to-peer contacts still use normal agent permissions.
+
+Resource coordination uses native mid-turn steering or non-interrupting
+delivery where supported, and queues otherwise. It never interrupts a turn
+just to deliver mail or takes over an externally controlled conversation. An
+explicit, reasoned `stop_thread` is a last resort after a coordination request
+was delivered: only one notified, running local thread, with approvals and
+questions protected and no force-stop or subtree authority. This local mesh
+scope expires when the incident recovers or the coordinator finishes.

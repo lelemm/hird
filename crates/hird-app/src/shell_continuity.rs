@@ -475,7 +475,7 @@ fn the_pill_hands_the_keyboard_to_its_card() {
     settle(&ctx, &mut app);
     assert_eq!(app.ui.panel, PanelMode::Pill, "Esc closes the card");
     let on = focused(&ctx).expect("a focused widget");
-    assert!(on.left() > 1180.0 && on.width() <= 32.0, "the pill's icon has the focus: {on:?}");
+    assert!(on.left() > 1180.0 && on.width() <= hird_core::agents::PILL_WIDTH, "the pill's icon has the focus: {on:?}");
     // Down this time, then Enter on Dock.
     key(&ctx, &mut app, Key::ArrowDown, Modifiers::NONE);
     settle(&ctx, &mut app);

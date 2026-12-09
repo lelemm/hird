@@ -1,5 +1,5 @@
 //! Skills in the composer: when to open the picker, what it lists, what a pick inserts, and
-//! which skills a sent message names. Pure functions shared by every renderer (egui and WPF);
+//! which skills a sent message names. Pure functions shared by every renderer (egui);
 //! nothing here branches on the provider's kind — only on the `skills` / `inlineSkills`
 //! capabilities and the provider's display name for the tooltip (docs/04-providers.md#skills).
 //!
@@ -241,7 +241,7 @@ pub fn apply(text: &str, active: &Active, entry: &Entry, caps: SkillCaps) -> Edi
     Edit { cursor: head.len(), text: format!("{head}{}", &text[end..]) }
 }
 
-/// A UTF-16 offset (what WPF's text box counts in) as a byte offset into `text`; clamped.
+/// A UTF-16 offset (what the client's text box counts in) as a byte offset into `text`; clamped.
 pub fn byte_of_utf16(text: &str, units: usize) -> usize {
     let mut seen = 0;
     for (i, c) in text.char_indices() {

@@ -1,4 +1,4 @@
-//! Pipe projection of the shared Files controller. WPF holds only the rendered document.
+//! Pipe projection of the shared Files controller. Android holds only the rendered document.
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +24,7 @@ pub(super) fn kind(tab: &BrowserTab) -> &'static str {
     match tab.kind {
         TabKind::Browser => "browser",
         TabKind::Plan => "plan",
+        TabKind::Markdown => "markdown",
         TabKind::Btw(_) => "btw",
         TabKind::Terminal(_) => "terminal",
         TabKind::Files => "files",
@@ -125,7 +126,7 @@ impl FilesPipe {
             let (tx, rx) = mpsc::channel();
             self.worker_id = current.id;
             std::thread::Builder::new()
-                .name("hird-wpf-file".into())
+                .name("hird-view-file".into())
                 .spawn(move || {
                     let _ = tx.send(encode(&document, side_by_side));
                     wake();
@@ -169,7 +170,7 @@ impl FilesPipe {
             return Value::Null;
         };
         match &tab.kind {
-            TabKind::Browser | TabKind::Plan | TabKind::Btw(_) | TabKind::Terminal(_) => Value::Null,
+            TabKind::Browser | TabKind::Plan | TabKind::Markdown | TabKind::Btw(_) | TabKind::Terminal(_) => Value::Null,
             TabKind::Files => {
                 let tree = &area.tree;
                 let root = tree.folders.get("");
@@ -666,7 +667,7 @@ fn source(file: &Highlighted, inline: Option<&BTreeMap<usize, Vec<Range<usize>>>
             text.push('\n')
         }
         let raw = file.line_text(index);
-        // AvalonEdit sees a bare CR as another line. Keep it visible in its original column.
+        // Keep a bare CR visible in its original column without introducing a line break.
         if raw.contains('\r') {
             text.extend(raw.chars().map(|c| if c == '\r' { '␍' } else { c }));
         } else {
@@ -752,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn wpf_offsets_count_utf16_units() {
+    fn offsets_count_utf16_units() {
         let text = "x😀éz";
         let ranges = [1..5, 5..7, 7..8];
         assert_eq!(

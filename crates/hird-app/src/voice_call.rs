@@ -1,4 +1,4 @@
-//! Voice call in the window controller (docs/plan/voice-call.md), shared by egui, WPF and
+//! Voice call in the window controller (docs/plan/voice-call.md), shared by egui, Android and
 //! Android. `hird-core` keeps the call (start, the SDP answer, what was said); the renderer
 //! owns the media — its own WebRTC peer, microphone and speaker — and this decides when a call
 //! is offered and builds the composer frame's `call` object. One call per window. Leaving the
