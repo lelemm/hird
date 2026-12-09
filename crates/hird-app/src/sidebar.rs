@@ -2087,7 +2087,7 @@ pub(crate) fn settled_header(ui: &mut egui::Ui, app: &mut HirdApp, section: &Sec
         ux::glyph(ui.painter(), rect.center(), row::ICON, icon::CHECK, app.p.text2);
         rect
     } else {
-        ui.painter().text(pos2(ux::anatomy(rect, true, 0).text_x, rect.center().y),
+        ui.painter().text(pos2(ux::anatomy(rect, false, 0).text_x, rect.center().y),
             egui::Align2::LEFT_CENTER, &label, ux::font(text::CAPTION), app.p.text2)
     };
     ux_side::record_visible(ui, &anchor, Painted { visual: rect, hit: response.rect, text: Some(text_rect) });
