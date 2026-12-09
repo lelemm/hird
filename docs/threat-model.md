@@ -90,7 +90,12 @@ Review any change that touches one of these with the matching rules below.
     themes from `import_theme`, project icons).
 11. **Hub transfer** ([15](15-hub-transfer.md)): copies `hub.json`, HIRD's keys and
     `known_hosts` to another machine; WSL service install with `wsl.exe -u root`.
-12. **Forge tools** (`pr_*`): run `gh` / `az` with the target's existing login.
+12. **Forge tools** (`pr_*`): run `gh` / `az` with the target's existing login. An explicit
+    `cwd` must resolve by Git to a worktree with the same canonical Git common directory as
+    the authenticated caller's repository; missing and unrelated paths fail before forge
+    operations, without fallback. Paths are arguments to Git, not shell commands. The selected
+    context is used throughout the call, including push and PR creation; it does not change
+    the calling thread or grant access to other repositories.
 13. **CI and release workflows** (`.github/workflows/`): build and sign what every user installs.
 
 ## Rules a change must keep

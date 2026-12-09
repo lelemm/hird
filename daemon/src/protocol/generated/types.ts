@@ -315,6 +315,25 @@ export type BackendOrigin = "foundRunning" | "startedByHird";
 export type BackendPreference = "auto" | "daemon" | "sdk";
 
 /**
+ * One branch a new worktree can start from (`worktree/branches`, P613): a local branch
+ * (`main`) or a remote-tracking one (`origin/main`).
+ */
+export interface BranchInfo {
+  /**
+   * Checked out in the project's own checkout.
+   */
+  head?: boolean;
+  /**
+   * Its short name: `main`, `origin/feature-x`.
+   */
+  name: string;
+  /**
+   * The remote of a remote-tracking branch (`origin`); absent for a local branch.
+   */
+  remote?: string | null;
+}
+
+/**
  * Browser request on the calling thread's tabs.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
@@ -750,7 +769,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -3797,6 +3816,20 @@ export interface MeshSentItem {
    * The recipient, labelled.
    */
   to: MeshPeer;
+}
+
+/**
+ * The calling agent declares its own thread's objective complete.
+ */
+export interface MeshSettleThreadParams {
+  /**
+   * Deduplicates a repeated request, even after the user manually unsettles.
+   */
+  opId: OpId;
+  /**
+   * Stamped by hirdd from the caller's attachment, scoped to the connected target.
+   */
+  threadId: ThreadId;
 }
 
 /**
@@ -9049,12 +9082,46 @@ export interface WorkflowStopParams {
 }
 
 /**
+ * `worktree/branches` (P613, under the `worktreeBase` feature): the branches of a project's
+ * repository a new worktree can start from — local ones first, then remote-tracking ones,
+ * each most recently committed first. Read-only. Empty outside git.
+ */
+export interface WorktreeBranchesParams {
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+}
+
+/**
+ * Result of `worktree/branches`.
+ */
+export interface WorktreeBranchesResult {
+  /**
+   * The branches, local first.
+   */
+  branches?: BranchInfo[];
+  /**
+   * Only the first branches are listed.
+   */
+  truncated?: boolean;
+}
+
+/**
  * `worktree/create` (P609): add a linked worktree of a project's repository at
  * `<main checkout>/.wt/<name>` (`git worktree add`), on the branch `branch` (default: `name`) —
- * checked out when it exists, else created from the main checkout's `HEAD`. `hirdd` makes sure
- * `.wt/` is ignored through the repository's `info/exclude`, never a tracked file.
+ * checked out when it exists, else created from the main checkout's `HEAD`, or from `base`
+ * when given (P613). `hirdd` makes sure `.wt/` is ignored through the repository's
+ * `info/exclude`, never a tracked file.
  */
 export interface WorktreeCreateParams {
+  /**
+   * The branch a new branch starts from, under the `worktreeBase` feature (P613): a full ref
+   * (`refs/heads/…`, `refs/remotes/…`) or a short `worktree/branches` name, resolved local
+   * first; absent: the checkout's `HEAD`. Naming the branch itself
+   * checks it out; naming another while the branch exists is refused.
+   */
+  base?: string | null;
   /**
    * The branch; absent: `name`.
    */

@@ -80,6 +80,7 @@ pub(super) fn decode_peer_request(_: &Dialect, method: &str, params: Value) -> R
         names::MESH_RELAY => PeerRequest::MeshRelay(decode("mesh/relay", params)?),
         names::MESH_DELIVERY_RECEIPT => PeerRequest::MeshDeliveryReceipt(decode("mesh/deliveryReceipt", params)?),
         names::CATALOG_SKILLS => PeerRequest::CatalogSkills(decode("catalog/skills", params)?),
+        names::MESH_SETTLE_THREAD => PeerRequest::MeshSettleThread(decode("mesh/settleThread", params)?),
         names::THEME_CALL => PeerRequest::ThemeCall(decode("theme/call", params)?),
         names::BROWSER_CALL => PeerRequest::BrowserCall(decode("browser/call", params)?),
         names::MESH_QUERY => PeerRequest::MeshQuery(decode("mesh/query", params)?),

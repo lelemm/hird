@@ -197,10 +197,48 @@ pub struct WorktreeListResult {
     pub worktrees: Vec<WorktreeInfo>,
 }
 
+/// One branch a new worktree can start from (`worktree/branches`, P613): a local branch
+/// (`main`) or a remote-tracking one (`origin/main`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchInfo {
+    /// Its short name: `main`, `origin/feature-x`.
+    pub name: String,
+    /// The remote of a remote-tracking branch (`origin`); absent for a local branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// Checked out in the project's own checkout.
+    #[serde(default)]
+    pub head: bool,
+}
+
+/// `worktree/branches` (P613, under the `worktreeBase` feature): the branches of a project's
+/// repository a new worktree can start from — local ones first, then remote-tracking ones,
+/// each most recently committed first. Read-only. Empty outside git.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeBranchesParams {
+    /// The project.
+    pub project_id: ProjectId,
+}
+
+/// Result of `worktree/branches`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeBranchesResult {
+    /// The branches, local first.
+    #[serde(default)]
+    pub branches: Vec<BranchInfo>,
+    /// Only the first branches are listed.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// `worktree/create` (P609): add a linked worktree of a project's repository at
 /// `<main checkout>/.wt/<name>` (`git worktree add`), on the branch `branch` (default: `name`) —
-/// checked out when it exists, else created from the main checkout's `HEAD`. `hirdd` makes sure
-/// `.wt/` is ignored through the repository's `info/exclude`, never a tracked file.
+/// checked out when it exists, else created from the main checkout's `HEAD`, or from `base`
+/// when given (P613). `hirdd` makes sure `.wt/` is ignored through the repository's
+/// `info/exclude`, never a tracked file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeCreateParams {
@@ -213,6 +251,12 @@ pub struct WorktreeCreateParams {
     /// The branch; absent: `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The branch a new branch starts from, under the `worktreeBase` feature (P613): a full ref
+    /// (`refs/heads/…`, `refs/remotes/…`) or a short `worktree/branches` name, resolved local
+    /// first; absent: the checkout's `HEAD`. Naming the branch itself
+    /// checks it out; naming another while the branch exists is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 /// Result of `worktree/create`.

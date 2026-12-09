@@ -80,6 +80,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE thread_view ADD COLUMN kept_as_thread INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE thread_view ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
      CREATE TABLE pr_merge_baseline (target_id TEXT NOT NULL, thread_id TEXT NOT NULL, branch_key TEXT NOT NULL, epoch TEXT NOT NULL, observations TEXT NOT NULL, PRIMARY KEY(target_id, thread_id, branch_key));",
+    "CREATE TABLE mesh_settlements (target_id TEXT NOT NULL, thread_id TEXT NOT NULL, op_id TEXT NOT NULL, PRIMARY KEY(target_id, thread_id, op_id));",
 ];
 
 const DEVICE_BLOB_MAX_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
@@ -402,6 +403,22 @@ impl DraftStore {
         Ok(out)
     }
 
+    /// Persist the agent's settlement and its operation receipt atomically.
+    pub fn mesh_settle(&mut self, target: &TargetId, thread: &ThreadId, op: &OpId, unseen: bool) -> Result<Option<ThreadView>, DraftsError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let inserted = tx.execute("INSERT OR IGNORE INTO mesh_settlements (target_id, thread_id, op_id) VALUES (?1, ?2, ?3)",
+            params![target.as_str(), thread.as_str(), op.as_str()])?;
+        if inserted == 0 {
+            return Ok(None);
+        }
+        let mut view = self.view(target, thread)?;
+        view.settled = true;
+        view.unseen |= unseen;
+        self.write_view(&view)?;
+        tx.commit()?;
+        Ok(Some(view))
+    }
+
     /// Record successful observations and settle in the same transaction, so a restart
     /// cannot replay a merge the user has already manually unsettled.
     pub(crate) fn observe_prs(&mut self, target: &TargetId, thread: &ThreadId, epoch: &str,
@@ -460,6 +477,7 @@ impl DraftStore {
 
     /// A target was removed: every entry of it goes.
     pub fn view_remove_target(&mut self, target: &TargetId) -> Result<(), DraftsError> {
+        self.conn.execute("DELETE FROM mesh_settlements WHERE target_id = ?1", [target.as_str()])?;
         self.conn.execute("DELETE FROM pending_modes WHERE target = ?1", [target.as_str()])?;
         self.conn.execute("DELETE FROM pr_merge_baseline WHERE target_id = ?1", [target.as_str()])?;
         self.conn.execute("DELETE FROM thread_view WHERE target_id = ?1", params![target.as_str()])?;

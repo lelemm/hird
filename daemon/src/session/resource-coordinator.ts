@@ -2,9 +2,8 @@
 // unknown provider outcome cannot spawn another coordinator for the same pressure episode.
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { RESOURCES, ResourcePressureDetector, sampleResourcePressure, type Resource, type PressureSample } from "./resource-pressure.js";
+import { RESOURCES, PRESSURE_SAMPLE_MS, ResourcePressureDetector, sampleResourcePressure, type Resource, type PressureSample } from "./resource-pressure.js";
 
-const SAMPLE_MS = 5000;
 interface Incident {
   id: string;
   resources: Resource[];
@@ -68,7 +67,7 @@ export class ResourceCoordinator {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       void this.poll().finally(() => this.start());
-    }, SAMPLE_MS);
+    }, PRESSURE_SAMPLE_MS);
     this.timer.unref();
   }
 

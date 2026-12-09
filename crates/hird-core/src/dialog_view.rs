@@ -80,6 +80,9 @@ pub struct DialogView {
     /// Esc does not dismiss it: an agent's pending request (it has a Later, not a Cancel).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keeps_on_esc: bool,
+    /// The field it opens on, when not the first (a list's filter, P614).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
 }
 
 /// One block of a dialog's body.
@@ -157,6 +160,11 @@ pub struct ListView {
     /// Instead of rows, or under them: "Reading the folder…", an error, "Only the first …".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The field that filters it (P613, P614): while that field has the focus, Up and Down move
+    /// this list's cursor and Enter chooses the row under it (with no cursor, Enter is the
+    /// dialog's as usual); an edit of the field puts the cursor away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 /// A run of prose.
@@ -430,7 +438,7 @@ impl Block {
 
 impl DialogView {
     pub fn new(id: &str, title: impl Into<String>, width: DialogWidth) -> Self {
-        Self { id: id.into(), title: title.into(), width, body: Vec::new(), actions: Vec::new(), keeps_on_esc: false }
+        Self { id: id.into(), title: title.into(), width, body: Vec::new(), actions: Vec::new(), keeps_on_esc: false, focus: None }
     }
 
     /// Whether one of its actions needs explicit activation (it then opens on Cancel).
@@ -536,13 +544,16 @@ impl DialogView {
         self.actions.iter().find(|a| a.kind == ActionKind::Cancel).map(|a| a.name.as_str())
     }
 
-    /// What has the focus as it opens: Cancel for a destructive confirmation; else the first
-    /// field; else the primary (or the first action).
+    /// What has the focus as it opens: Cancel for a destructive confirmation; else the field
+    /// it names ([`Self::focus`]), else the first field; else the primary (or the first action).
     pub fn initial_focus(&self) -> Option<String> {
         if self.explicit() {
             // Cancel; without one (a pending request has Later), the last quiet action.
             let calm = self.actions.iter().find(|a| a.kind == ActionKind::Cancel).or_else(|| self.actions.iter().rev().find(|a| a.kind == ActionKind::Quiet && !a.explicit));
             return calm.map(|a| format!("action.{}", a.name));
+        }
+        if let Some(f) = &self.focus {
+            return Some(format!("field.{f}"));
         }
         let field = self.body.iter().find_map(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().find_map(|c| match c {

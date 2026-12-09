@@ -102,7 +102,7 @@ These are JSON-RPC 2.0 *shapes*; the `"jsonrpc": "2.0"` member is omitted, and a
 
 The host sends requests; `hirdd` sends responses and notifications. The one exception is the
 agent mesh: a target must be able to hand the host a message for another target without being
-asked, so `mesh/relay`, `mesh/deliveryReceipt`, and `mesh/query` are requests that `hirdd` originates and the host
+asked, or record its own settlement, so `mesh/relay`, `mesh/deliveryReceipt`, `mesh/query`, and `mesh/settleThread` are requests that `hirdd` originates and the host
 answers, with their own id space. Things a harness asks the
 user — approve this command, answer this question — are **not** modelled as daemon-to-UI
 requests. They are items in the thread, answered with `request/respond`
@@ -395,7 +395,7 @@ not change the chunk limits for other attachment flows.
 
 The project snapshot field and new daemon methods are additive. The target announces
 `projectChangeFolder`, `projectClone`, `projectIconGenerate` and `projectIconRead` in
-initialize features. `projectClone` offers `project/clone` (P613,
+initialize features. `projectClone` offers `project/clone` (P615,
 [05](05-threads.md#cloning-a-repository-into-a-new-project)); the hub refuses the method with
 `capability_missing` for a target without it and reports it to windows as
 `DaemonSummary.projectClone`.
@@ -436,7 +436,7 @@ pruned under the usual operation-retention rules.
 Agents reach each other through tools `hirdd` serves to the harness, not through this
 protocol. What crosses this protocol is the part that needs the host: delivery between targets,
 and keeping the UI informed. The catalogue (`mesh/relay`, `mesh/deliver`, `mesh/deliveryReceipt`, `mesh/query`,
-`mesh/roster`, `mesh/policy`) and its guarantees are in
+`mesh/roster`, `mesh/policy`, `mesh/settleThread`) and its guarantees are in
 [10 Agent mesh](10-agent-mesh.md#in-the-protocol). In state format 2, `mesh/deliver`
 answers after the recipient's complete mailbox transaction is durable. A duplicate
 message id waits for the original transaction's barrier and returns its committed
@@ -514,12 +514,14 @@ See [12 Files and diffs](12-files.md#target-methods) for containment, limits, an
 ### Worktrees
 
 Under the target's `worktrees` feature (P609); a hub refuses both with `capability_missing` to a
-`hirdd` without it, and the window then offers no New worktree.
+`hirdd` without it, and the window then offers no New worktree. `worktree/branches` and
+`worktree/create`'s `base` need `worktreeBase` too (P613), refused the same way without it.
 
 | Method | Purpose |
 | --- | --- |
 | `worktree/list` | `{ projectId }` → `{ worktrees: [{ root, folder, branch?, main }] }`: the checkouts of the project's repository on the target (`git worktree list`), the main checkout first, then by path; bare and prunable entries are left out. `folder` is the project's folder inside that checkout — where a thread started there works. Empty outside git. Read-only. |
-| `worktree/create` | `{ opId, projectId, name, branch? }` → `{ worktree }`: `git worktree add` at `<the project's checkout>/.wt/<name>` on `branch` (default `name`) — checked out when the branch exists, otherwise created from the checkout's `HEAD`. `name` is one folder name; `branch` must pass `git check-ref-format --branch`. Before adding, `hirdd` appends `/.wt/` to the repository's `info/exclude` unless `.wt/` is already ignored; it never edits a tracked file. Refusals (`invalid_params`, or `worktree_failed` for git) carry a message in words — "The branch fix-login is already checked out in …", "There is already a folder .wt/fix-login in this project.", "The repository has no commits yet …" — and forget the operation, since nothing changed. A timed-out `git worktree add` (10 minutes) is recorded as a failure, not forgotten. |
+| `worktree/branches` | Under `worktreeBase` (P613). `{ projectId }` → `{ branches: [{ name, remote?, head }], truncated }`: the branches a new worktree can start from (`git for-each-ref refs/heads refs/remotes`), local ones first, then remote-tracking ones (`origin/main`, `remote: "origin"`; a remote's `HEAD` alias left out), each most recently committed first, at most 2000. `head` marks the branch checked out in the project's own checkout. Empty outside git. Read-only. |
+| `worktree/create` | `{ opId, projectId, name, branch?, base? }` → `{ worktree }`: `git worktree add` at `<the project's checkout>/.wt/<name>` on `branch` (default `name`) — checked out when the branch exists, otherwise created from the checkout's `HEAD`, or from `base` (P613, under `worktreeBase`: a full ref — `refs/heads/<name>` or `refs/remotes/<remote>/<name>`, which tells a local branch named `origin/x` from the remote one — or a short `worktree/branches` name, resolved local first; tracked when it is the remote branch of the same name). The window sends the full ref. A `base` naming the branch itself checks it out; any other `base` while the branch exists is refused ("A branch named … already exists"), as is a `base` that is no branch. A hub refuses `base` to a `hirdd` without `worktreeBase`, which would ignore it. `name` is one folder name; `branch` must pass `git check-ref-format --branch`. Before adding, `hirdd` appends `/.wt/` to the repository's `info/exclude` unless `.wt/` is already ignored; it never edits a tracked file. Refusals (`invalid_params`, or `worktree_failed` for git) carry a message in words — "The branch fix-login is already checked out in …", "There is already a folder .wt/fix-login in this project.", "The repository has no commits yet …" — and forget the operation, since nothing changed. A timed-out `git worktree add` (10 minutes) is recorded as a failure, not forgotten. |
 
 ### Skills
 

@@ -98,6 +98,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     const init = await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
     assert.equal(init.result.serverInfo.name, "hird");
     assert.match(init.result.instructions, /running inside HIRD/);
+    assert.match(init.result.instructions, /settle_thread/);
     mcp.notify("notifications/initialized");
     const ping = await mcp.request("ping", {});
     assert.deepEqual(ping.result, {});
@@ -105,7 +106,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     assert.equal(unknown.error.code, -32601);
     const list = await mcp.request("tools/list", {});
     const names = list.result.tools.map((x: any) => x.name).sort();
-    assert.deepEqual(names, ["browser_click", "browser_close", "browser_console", "browser_eval", "browser_list", "browser_navigate", "browser_network", "browser_open", "browser_press", "browser_screenshot", "browser_snapshot", "browser_type", "decide_worker_plan", "find_thread", "import_theme", "list_models", "list_skills", "list_targets", "list_themes", "list_threads", "load_skill", "notify_when_done", "pr_checks", "pr_comments", "pr_create", "pr_get", "pr_list", "pr_reply", "pr_rerun_checks", "present_artifact", "preview_theme", "read_thread", "select_theme", "send_message", "spawn_thread", "stop_all", "stop_thread", "wait", "wake_me_in", "whoami"]);
+    assert.deepEqual(names, ["browser_click", "browser_close", "browser_console", "browser_eval", "browser_list", "browser_navigate", "browser_network", "browser_open", "browser_press", "browser_screenshot", "browser_snapshot", "browser_type", "decide_worker_plan", "find_thread", "import_theme", "list_models", "list_skills", "list_targets", "list_themes", "list_threads", "load_skill", "notify_when_done", "pr_checks", "pr_comments", "pr_create", "pr_get", "pr_list", "pr_reply", "pr_rerun_checks", "present_artifact", "preview_theme", "read_thread", "select_theme", "send_message", "settle_thread", "spawn_thread", "stop_all", "stop_thread", "wait", "wake_me_in", "whoami"]);
     const who = await mcp.request("tools/call", { name: "whoami", arguments: {}, _meta: { threadId: native } });
     assert.equal(who.result.isError, undefined);
     assert.match(who.result.content[0].text, new RegExp(`Address: local/${threadId}`));
@@ -117,6 +118,19 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     assert.equal(offline.result.isError, true);
     assert.match(offline.result.content[0].text, /No HIRD window is open/);
     await c.request("mesh/roster", { selfId: "target", selfName: "test", targets: [] });
+    const settleStart = c.messages.length;
+    const invalidSettle = await browser("settle_thread", { threadId: "someone-else" });
+    assert.equal(invalidSettle.result.isError, true);
+    assert.ok(!c.messages.slice(settleStart).some(m => m.type === "request" && m.method === "mesh/settleThread"));
+    const settling = browser("settle_thread");
+    const settleRequest = await until(() => c.messages.slice(settleStart).find(m => m.type === "request" && m.method === "mesh/settleThread"));
+    assert.ok(settleRequest.type === "request");
+    assert.equal((settleRequest.params as any).threadId, threadId);
+    assert.match((settleRequest.params as any).opId, /^settle_/);
+    c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: settleRequest.id, result: {} })));
+    const settled = (await settling).result;
+    assert.equal(settled.isError, undefined);
+    assert.match(settled.content[0].text, /Your thread is settled/);
     const skillInfo = { id: "hird.create-hird-theme", description: "Create a theme.", automatic: true, revision: "bundled1", bundled: true };
     const skillFile = "# Theme skill";
     for (const [name, args] of [["list_skills", {}], ["load_skill", { id: skillInfo.id }]] as const) {

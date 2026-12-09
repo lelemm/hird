@@ -8,6 +8,10 @@
 //! is read, or after it failed, the last folder that listed stays on screen; a failure is the
 //! path field's error, in words for people.
 //!
+//! A filter field (P614) narrows the folder shown's subfolders by fuzzy match, best first; it
+//! opens with the focus, ↑ and ↓ move through the matches, and Enter opens the one under the
+//! cursor — or the best one. Going to another folder empties it.
+//!
 //! Path rules, shared with the folder fields that open it ([`resolve`]): `~`, `~/rest` and
 //! `~\rest` are in the target user's home; an empty path is the home folder; `/…`, `\…`,
 //! `C:\…` and `\\server\share` are full paths; anything else is relative — to the folder shown
@@ -28,6 +32,9 @@ pub const FOLDER: &str = "folder:";
 pub const RELATIVE: &str = "Enter a full path, or one starting with ~";
 /// The note under a folder being read.
 pub const READING: &str = "Reading the folder…";
+/// The filter field's name and placeholder (P614).
+pub const FILTER: &str = "filter";
+pub const FILTER_PLACEHOLDER: &str = "Type to filter the folders";
 
 // ── Paths ───────────────────────────────────────────────────────────────────────────────────
 
@@ -188,7 +195,9 @@ pub struct FolderPicker {
     pub target: TargetId,
     /// The path field.
     pub field: String,
-    /// Changes whenever the picker replaces the field's text (a renderer drops its draft).
+    /// The filter field (P614): narrows the subfolders shown.
+    pub filter: String,
+    /// Changes whenever the picker replaces a field's text (a renderer drops its draft).
     pub revision: u32,
     /// The user edited the field since the picker last set it.
     typed: bool,
@@ -210,16 +219,19 @@ pub struct FolderPicker {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PickerView {
     pub field: String,
+    /// The filter field.
+    pub filter: String,
     pub error: Option<String>,
     /// The folder shown (its full path), when one has listed.
     pub folder: Option<String>,
     /// Its parent, to go up.
     pub parent: Option<String>,
-    /// Its subfolders: path and name.
+    /// Its subfolders that match the filter, best first: path and name.
     pub folders: Vec<(String, String)>,
     /// Reading, empty, or only the first entries.
     pub note: Option<String>,
-    /// The primary: `go` (Go to folder) or `use` (Use this folder), and why it is unavailable.
+    /// The primary: `go` (Go to folder), `open` (Open folder: the best match of the filter) or
+    /// `use` (Use this folder), and why it is unavailable.
     pub primary: &'static str,
     pub blocked: Option<String>,
 }
@@ -242,6 +254,7 @@ impl FolderPicker {
         Self {
             target,
             field: start.to_owned(),
+            filter: String::new(),
             revision: 0,
             typed: false,
             want: Some(start.to_owned()),
@@ -313,6 +326,11 @@ impl FolderPicker {
         match self.listing(state, &at) {
             Some(FsListingState::Ready(list)) => {
                 if self.shown.as_ref() != Some(&at) || self.seeking {
+                    if self.shown.as_ref() != Some(&at) && !self.filter.is_empty() {
+                        // Another folder: the filter was for the last one.
+                        self.filter.clear();
+                        self.revision += 1;
+                    }
                     self.shown = Some(at);
                     self.seeking = false;
                     self.error = None;
@@ -348,6 +366,24 @@ impl FolderPicker {
             self.typed = true;
             self.error = None;
         }
+    }
+
+    /// The user edited the filter field.
+    pub fn filter_edit(&mut self, text: &str) {
+        text.clone_into(&mut self.filter);
+    }
+
+    /// The subfolders of the folder shown that match the filter, best first (all of them, in
+    /// the listing's order, while it is empty).
+    fn matches<'a>(&self, list: &'a FsListResult) -> Vec<&'a hird_protocol::FsEntry> {
+        let dirs = list.entries.iter().filter(|e| e.kind == FsEntryKind::Directory);
+        let q = self.filter.trim();
+        if q.is_empty() {
+            return dirs.collect();
+        }
+        let mut scored: Vec<_> = dirs.filter_map(|e| Some((crate::commands::fuzzy_score(q, &e.name), e)).filter(|(s, _)| *s > 0)).collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0));
+        scored.into_iter().map(|(_, e)| e).collect()
     }
 
     /// Goes to the home folder.
@@ -401,6 +437,14 @@ impl FolderPicker {
             self.want = Some(self.field.clone());
             return Submit::Went;
         }
+        if !self.filter.trim().is_empty() && !self.reading() {
+            // Enter in the filter: the best match opens.
+            let best = self.shown_list(state).and_then(|l| self.matches(l).first().map(|e| e.path.to_string()));
+            if let Some(path) = best {
+                self.choose(state, &format!("{FOLDER}{path}"));
+                return Submit::Went;
+            }
+        }
         match self.shown_path(state) {
             Some(path) if !self.reading() => Submit::Use(path.to_owned()),
             _ => Submit::Went,
@@ -412,10 +456,13 @@ impl FolderPicker {
         let list = self.shown_list(state);
         let reading = self.reading();
         let folders: Vec<(String, String)> = list.map(|l| {
-            l.entries.iter().filter(|e| e.kind == FsEntryKind::Directory).map(|e| (e.path.to_string(), e.name.clone())).collect()
+            self.matches(l).into_iter().map(|e| (e.path.to_string(), e.name.clone())).collect()
         }).unwrap_or_default();
+        let filtering = !self.filter.trim().is_empty();
         let note = if reading && self.error.is_none() {
             Some(READING.to_owned())
+        } else if list.is_some() && folders.is_empty() && filtering {
+            Some(format!("No folders match “{}”.", self.filter.trim()))
         } else if list.is_some_and(|l| l.truncated) {
             Some("Only the first entries are shown.".to_owned())
         } else if list.is_some() && folders.is_empty() {
@@ -424,6 +471,7 @@ impl FolderPicker {
             None
         };
         let go = self.typed && !self.field_is_shown(state);
+        let open = !go && filtering && !folders.is_empty();
         let blocked = if go {
             (self.field.trim().is_empty() && list.is_none()).then(|| READING.to_owned())
         } else if list.is_none() {
@@ -435,12 +483,14 @@ impl FolderPicker {
         };
         PickerView {
             field: self.field.clone(),
+            filter: self.filter.clone(),
             error: self.error.clone(),
             folder: list.map(|l| l.path.to_string()),
-            parent: list.and_then(|l| l.parent.as_ref().map(ToString::to_string)),
+            // Parent folder is no match: hidden while filtering, so the best match is first.
+            parent: list.and_then(|l| l.parent.as_ref().map(ToString::to_string)).filter(|_| !filtering),
             folders,
             note,
-            primary: if go { "go" } else { "use" },
+            primary: if go { "go" } else if open { "open" } else { "use" },
             blocked,
         }
     }
@@ -449,7 +499,11 @@ impl FolderPicker {
 impl PickerView {
     /// The primary's label.
     pub fn primary_label(&self) -> &'static str {
-        if self.primary == "go" { "Go to folder" } else { "Use this folder" }
+        match self.primary {
+            "go" => "Go to folder",
+            "open" => "Open folder",
+            _ => "Use this folder",
+        }
     }
 
     /// The list's rows: Parent folder, then the subfolders.
@@ -464,9 +518,11 @@ impl PickerView {
 }
 
 /// The picker on the dialog host (screen 29a): the machine; the path field (`path`, its error
-/// the folder that could not be opened) with Home (`home`); the folder shown and its rows
-/// (`folders`: Parent folder, then subfolders — Enter or a click opens one); Go to folder or
-/// Use this folder (Enter) and Cancel (Esc: back to the dialog that opened it, unchanged).
+/// the folder that could not be opened) with Home (`home`); the filter (`filter`, focused as it
+/// opens, P614); the folder shown and its rows (`folders`: Parent folder, then subfolders — the
+/// filter's matches, best first, while it has text; Enter or a click opens one); Go to folder,
+/// Open folder or Use this folder (Enter) and Cancel (Esc: back to the dialog that opened it,
+/// unchanged).
 pub fn dialog(machine: &str, v: &PickerView) -> DialogView {
     let mut d = DialogView::new(DIALOG_ID, "Choose a folder", DialogWidth::Form);
     d.body.push(Block::fact("Machine", machine));
@@ -480,13 +536,22 @@ pub fn dialog(machine: &str, v: &PickerView) -> DialogView {
         },
         caption: Some("A full path, or one starting with ~. Enter goes to a folder you type.".into()),
     });
+    d.body.push(Block::Group {
+        label: "Filter".into(),
+        value: Value::Controls {
+            controls: vec![Control::Field { name: FILTER.into(), value: v.filter.clone(), placeholder: FILTER_PLACEHOLDER.into(), lines: 1, width: None, error: None }],
+        },
+        caption: None,
+    });
     d.body.push(Block::List(ListView {
         name: "folders".into(),
         header: v.folder.clone().unwrap_or_default(),
         action: None,
         items: v.rows(),
         note: v.note.clone(),
+        query: Some(FILTER.into()),
     }));
+    d.focus = Some(FILTER.into());
     d.actions = vec![Action::primary(v.primary, v.primary_label()).disabled(v.blocked.clone()), Action::cancel()];
     d
 }
@@ -638,6 +703,50 @@ mod tests {
         p.edit("/home/dev/");
         assert_eq!(p.view(&state).primary, "use");
         assert_eq!(p.submit(&state), Submit::Use("/home/dev".into()));
+    }
+
+    #[test]
+    fn the_filter_narrows_by_fuzzy_match_and_enter_opens_the_best() {
+        let mut state = AppState::default();
+        listed(&mut state, "/srv", "/srv", Some("/"), &["hird", "billing-service", "hird-docs", "denotes", "notes"]);
+        let mut p = FolderPicker::open(TargetId::new("m"), "/srv");
+        p.sync(&state);
+        p.sync(&state);
+        p.filter_edit("note");
+        let v = p.view(&state);
+        assert_eq!(v.parent, None, "Parent folder is hidden while filtering");
+        assert_eq!(v.rows().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["notes", "denotes"], "best first: a word's start");
+        p.filter_edit("bsvc");
+        assert_eq!(p.view(&state).rows().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["billing-service"], "letters in order");
+        assert_eq!((v.primary, v.primary_label()), ("open", "Open folder"));
+        p.filter_edit("bill");
+        assert_eq!(p.view(&state).rows(), [("folder:/srv/billing-service".into(), "billing-service".into())]);
+        p.filter_edit("zzz");
+        let v = p.view(&state);
+        assert!(v.folders.is_empty());
+        assert_eq!(v.note.as_deref(), Some("No folders match “zzz”."));
+        assert_eq!(v.primary, "use", "nothing to open: Use this folder");
+        // Enter opens the best match and the filter empties once it lists.
+        p.filter_edit("note");
+        assert_eq!(p.submit(&state), Submit::Went);
+        assert_eq!(p.sync(&state).as_deref(), Some("/srv/notes"));
+        let before = p.revision;
+        listed(&mut state, "/srv/notes", "/srv/notes", Some("/srv"), &[]);
+        p.sync(&state);
+        assert_eq!(p.filter, "");
+        assert!(p.revision > before, "a renderer drops its filter draft");
+        assert_eq!(p.view(&state).folder.as_deref(), Some("/srv/notes"));
+        // A typed path still goes first.
+        p.edit("/srv");
+        p.filter_edit("x");
+        assert_eq!(p.view(&state).primary, "go");
+    }
+
+    #[test]
+    fn the_dialog_opens_on_the_filter_that_drives_the_list() {
+        let v = dialog("m", &PickerView { filter: "a".into(), ..PickerView::default() });
+        assert_eq!(v.initial_focus().as_deref(), Some("field.filter"));
+        assert!(v.body.iter().any(|b| matches!(b, Block::List(l) if l.query.as_deref() == Some(FILTER))));
     }
 
     #[test]

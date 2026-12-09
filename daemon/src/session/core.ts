@@ -72,6 +72,7 @@ import type {
   ItemReadResult,
   Project,
   RepoLocation,
+  WorktreeBranchesResult,
   WorktreeCreateResult,
   WorktreeListResult,
   ThreadForkOnlyParams,
@@ -122,7 +123,7 @@ import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble
 import { iconRepoIdentity } from "./project-icon-identity.js";
 import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
-import { createWorktree, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
+import { createWorktree, listBranches, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
 import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
@@ -1696,8 +1697,16 @@ export class Core {
     return { worktrees: await listWorktrees(this.git, repo) };
   }
 
-  /** `worktree/create` (P609): `git worktree add` at `<checkout>/.wt/<name>`. */
-  async worktreeCreate(p: { opId: string; projectId: string; name: string; branch?: string }): Promise<WorktreeCreateResult> {
+  /** `worktree/branches` (P613): the branches a new worktree can start from. Read-only. */
+  async worktreeBranches(p: { projectId: string }): Promise<WorktreeBranchesResult> {
+    const project = this.projects.require(p.projectId);
+    const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;
+    if (!repo) return { branches: [] };
+    return listBranches(this.git, repo);
+  }
+
+  /** `worktree/create` (P609): `git worktree add` at `<checkout>/.wt/<name>`, from `base` (P613). */
+  async worktreeCreate(p: { opId: string; projectId: string; name: string; branch?: string; base?: string }): Promise<WorktreeCreateResult> {
     return this.ops.run("worktree/create", p.opId, async () => {
       let repo: RepoLocation;
       try {
@@ -1706,7 +1715,7 @@ export class Core {
         throw error instanceof RpcError ? new NotActed(error) : error;
       }
       try {
-        const worktree = await createWorktree(this.git, this.longGit, repo, p.name, p.branch);
+        const worktree = await createWorktree(this.git, this.longGit, repo, p.name, p.branch, p.base);
         this.repoLookups.delete(worktree.folder);
         return { worktree };
       } catch (error) {

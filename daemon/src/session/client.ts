@@ -279,6 +279,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.worktreeList(p as never);
       case METHODS.WORKTREE_CREATE:
         return core.worktreeCreate(p as never);
+      case METHODS.WORKTREE_BRANCHES:
+        return core.worktreeBranches(p as never);
       case METHODS.PROJECT_DELETE:
         await core.projectDelete(p as never);
         return {};

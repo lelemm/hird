@@ -602,7 +602,7 @@ const RESOURCE_COORDINATORS_ID: &str = "resource-coordinators";
 /// The section id that holds a thread, for scrolling to it.
 pub fn section_of(state: &AppState, grouping: Grouping, key: &ThreadKey) -> Option<String> {
     let s = state.summary(key)?;
-    if state.is_settled(key) && !s.archived { return Some("settled".into()); }
+    if state.is_settled(key) && !state.is_unseen(key) && !s.archived { return Some("settled".into()); }
     if s.resource_incident.is_some() && !s.archived { return Some(RESOURCE_COORDINATORS_ID.into()); }
     Some(group_of(state, key, s, grouping).0)
 }
@@ -746,7 +746,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             continue;
         }
         // Where it would be listed: muted wins over pinned (a muted pinned thread stays in
-        // Muted), and a settled thread is in its group's Settled part.
+        // Muted), and a settled thread stays in the ordinary group until read.
         let to_muted = !state.is_settled(key) && state.is_muted(key, now) && !retain && map.of(key).is_none();
         let to_pinned = !to_muted && !state.is_settled(key) && state.is_pinned(key);
         if ordering.running_only
@@ -758,7 +758,8 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         {
             continue;
         }
-        if state.is_settled(key) && !s.archived {
+        // Keep completed, unread work visible until the user reads it.
+        if state.is_settled(key) && !state.is_unseen(key) && !s.archived {
             settled.push(key.clone());
             continue;
         }
