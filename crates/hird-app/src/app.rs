@@ -5554,6 +5554,36 @@ pub(crate) mod tests {
         assert!(ctx.memory(|m| m.focused()).is_some_and(|f| f == egui::Id::unique(("ux-dialog", "paste")).with("action.cancel")), "and has the focus");
     }
 
+    #[test]
+    fn terminal_shortcut_and_icon_work_without_a_started_thread() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        with_terminals(&mut app, &fix);
+        crate::anchors::enable(true);
+        let id = app.client.new_thread(fix.target.clone(), Some(hird_protocol::TargetPath::new("/work")));
+        app.show_new_draft(id);
+        for _ in 0..4 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        let key = crate::commander::selected_terminal_key(&app).unwrap();
+        assert!(crate::anchors::snapshot(&ctx).contains_key("composer.controls.terminal"), "selection {:?}, surface {:?}, anchors {:?}", app.client.state.selection, app.surface(), crate::anchors::snapshot(&ctx).keys().collect::<Vec<_>>());
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&key));
+        assert_eq!(app.client.state.selection, hird_core::state::Selection::NewThread(id));
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL)]);
+        assert!(!app.browsers.terms.panel_open(&key));
+
+        app.client.state.selection = hird_core::state::Selection::None;
+        keys(&ctx, &mut app, vec![]);
+        let key = crate::commander::selected_terminal_key(&app).unwrap();
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&key));
+        assert_eq!(app.client.state.selection, hird_core::state::Selection::None);
+    }
+
     /// The machine of `key` offers terminals (the terminal toggle's own condition).
     fn with_terminals(app: &mut HirdApp, key: &ThreadKey) {
         for t in app.client.state.targets.iter_mut().filter(|t| t.entry.id == key.target) {

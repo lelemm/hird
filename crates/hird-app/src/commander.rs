@@ -146,6 +146,15 @@ pub(crate) fn chord_of(key: Key, m: Modifiers) -> Chord {
     Chord::key(m.command || m.ctrl, m.shift, m.alt, key.name())
 }
 
+pub(crate) fn selected_terminal_key(app: &HirdApp) -> Option<ThreadKey> {
+    if app.ui.settings { return None; }
+    let st = &app.client.state;
+    cmds::terminal_panel_key(st, st.selected_thread(), match st.selection {
+        Selection::NewThread(id) => Some(id),
+        _ => None,
+    })
+}
+
 /// The window's view of things the command table needs.
 pub(crate) fn with_ctx<R>(app: &HirdApp, card: Option<&ItemId>, f: impl FnOnce(&Ctx<'_>) -> R) -> R {
     let st = &app.client.state;
@@ -158,14 +167,15 @@ pub(crate) fn with_ctx<R>(app: &HirdApp, card: Option<&ItemId>, f: impl FnOnce(&
         _ => None,
     };
     let exists = |p: &Place| app.place_exists(p);
-    let shells: Vec<(String, String)> = match thread.and_then(|k| app.browsers.terms.shells.get(&k.target)) {
+    let terminal_key = cmds::terminal_panel_key(st, thread, draft);
+    let shells: Vec<(String, String)> = match terminal_key.as_ref().and_then(|k| app.browsers.terms.shells.get(&k.target)) {
         Some(crate::terminal::Shells::Ready(list)) => list.iter().map(|s| (s.path.clone(), s.name.clone())).collect(),
         _ => Vec::new(),
     };
     let terminal = hird_core::commands::TerminalCtx {
         shells: &shells,
-        open: thread.is_some_and(|k| app.browsers.terms.panel_open(k)),
-        any: thread.and_then(|k| app.browsers.terms.panel(k)).is_some_and(|p| !p.tabs.is_empty()),
+        open: terminal_key.as_ref().is_some_and(|k| app.browsers.terms.panel_open(k)),
+        any: terminal_key.as_ref().and_then(|k| app.browsers.terms.panel(k)).is_some_and(|p| !p.tabs.is_empty()),
     };
     let ctx = Ctx {
         state: st,
@@ -352,10 +362,11 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
     let before = actions.len();
     let d = cmds::def_of(cmd);
     let thread = app.client.state.selected_thread().cloned().filter(|_| !app.ui.settings);
+    let terminal_key = selected_terminal_key(app);
     // Unmute needs no choice; every other step opens in the Commander.
     let muted = thread.as_ref().is_some_and(|k| app.client.state.is_muted(k, app.now()));
     if cmd == Cmd::NewTerminalWithShell
-        && let Some(k) = &thread
+        && let Some(k) = &terminal_key
     {
         app.browsers.terms.shells(&mut app.client, &k.target);
     }
@@ -618,26 +629,26 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
         Cmd::Renderer => actions.push(Action::SettingsPage(hird_core::settings::Page::Window)),
         Cmd::HideToTray => app.shell.hide(ctx),
         Cmd::ToggleTerminalPanel => {
-            if let Some(k) = &thread
+            if let Some(k) = &terminal_key
                 && let Err(e) = app.browsers.toggle_terminal_panel(&app.client, k)
             {
                 app.browsers.notice = Some(e);
             }
         }
         Cmd::NewTerminal => {
-            if let Some(k) = &thread
+            if let Some(k) = &terminal_key
                 && let Err(e) = app.browsers.new_panel_terminal(&app.client, k, None)
             {
                 app.browsers.notice = Some(e);
             }
         }
         Cmd::NextTerminal | Cmd::PrevTerminal => {
-            if let Some(k) = &thread {
+            if let Some(k) = &terminal_key {
                 app.browsers.terms.panel_cycle(k, cmd == Cmd::NextTerminal);
             }
         }
         Cmd::MaximiseTerminalPanel => {
-            if let Some(k) = &thread {
+            if let Some(k) = &terminal_key {
                 app.browsers.terms.panel_maximise(k);
             }
         }
@@ -753,7 +764,7 @@ pub(crate) fn run_step(app: &mut HirdApp, cmd: Cmd, value: StepValue, actions: &
         StepValue::TargetEnabled(t, on) => actions.push(Action::TargetEnabled(t, on)),
         StepValue::Refresh(t) => actions.push(Action::RefreshProviders(t, None)),
         StepValue::Shell(path, name) => {
-            if let Some(k) = thread
+            if let Some(k) = selected_terminal_key(app)
                 && let Err(e) = app.browsers.new_panel_terminal(&app.client, &k, Some(hird_protocol::TerminalShell { path, name }))
             {
                 app.browsers.notice = Some(e);

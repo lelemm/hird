@@ -1901,32 +1901,41 @@ fn control_row(ui: &mut egui::Ui, app: &mut HirdApp, row: &ControlRow, target: &
                 actions.push(Action::OpenFork(k.clone()));
             }
         }
-        // Terminal: toggles the panel under the composer, as Ctrl+` does (P338). Hidden where
-        // the machine has no terminal feature.
-        if let Target::Thread(k) = target
-            && crate::terminal::unavailable(&app.client, k).is_none()
-        {
-            let on = app.browsers.terms.panel_open(k);
-            let keys = app.ui.bindings.label(hird_core::commands::Cmd::ToggleTerminalPanel);
-            let hover = if keys.is_empty() { "Terminal".to_owned() } else { format!("Terminal ({keys})") };
-            let r = crate::ux::icon_action(ui, &p, hird_core::design::icon::TERMINAL, &hover, true);
-            if on {
-                ui.painter().rect_filled(r.rect, hird_core::design::radius::CONTROL, p.selected.gamma_multiply(0.6));
-                crate::ux::glyph(ui.painter(), r.rect.center(), hird_core::design::row::ICON, hird_core::design::icon::TERMINAL, p.text);
-            }
-            crate::ux_side::record_visible(ui, "composer.controls.terminal", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
-            if r.clicked()
-                && let Err(e) = app.browsers.toggle_terminal_panel(&app.client, k)
-            {
-                app.browsers.notice = Some(e);
-            }
-        }
+        terminal_control(ui, app, target);
     });
     // The occupied bounds: from the row's start through its last control (both lines when it
     // wraps), not the space it was given.
     let r = wrapped.response.rect;
     let full = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), r.top()), egui::pos2(r.right().min(right), r.bottom()));
     crate::ux_side::record_visible(ui, "composer.controls", crate::anchors::Anchor { visual: full, hit: None, text: None });
+}
+
+fn terminal_control(ui: &mut egui::Ui, app: &mut HirdApp, target: &Target) {
+    let p = app.p;
+    // Terminal: toggles the panel under the composer, as Ctrl+` does (P338). Hidden where
+    // the machine has no terminal feature.
+    let terminal_key = match target {
+        Target::Thread(k) => Some(k.clone()),
+        Target::Draft(id) => hird_core::commands::terminal_panel_key(&app.client.state, None, Some(*id)),
+    };
+    if let Some(k) = terminal_key.as_ref()
+        && crate::terminal::unavailable(&app.client, k).is_none()
+    {
+        let on = app.browsers.terms.panel_open(k);
+        let keys = app.ui.bindings.label(hird_core::commands::Cmd::ToggleTerminalPanel);
+        let hover = if keys.is_empty() { "Terminal".to_owned() } else { format!("Terminal ({keys})") };
+        let r = crate::ux::icon_action(ui, &p, hird_core::design::icon::TERMINAL, &hover, true);
+        if on {
+            ui.painter().rect_filled(r.rect, hird_core::design::radius::CONTROL, p.selected.gamma_multiply(0.6));
+            crate::ux::glyph(ui.painter(), r.rect.center(), hird_core::design::row::ICON, hird_core::design::icon::TERMINAL, p.text);
+        }
+        crate::ux_side::record_visible(ui, "composer.controls.terminal", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+        if r.clicked()
+            && let Err(e) = app.browsers.toggle_terminal_panel(&app.client, k)
+        {
+            app.browsers.notice = Some(e);
+        }
+    }
 }
 
 /// A new thread before its first message.
@@ -2064,6 +2073,8 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
         if let Some(target) = &target_name {
             let row = draft_row(&providers, target, &d);
             control_row(ui, app, &row, &Target::Draft(id), actions);
+        } else {
+            terminal_control(ui, app, &Target::Draft(id));
         }
         Some(inner.response.rect)
     };

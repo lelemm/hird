@@ -280,6 +280,15 @@ the chat column, under the composer — like an editor's integrated terminal (P3
   panel.
 - **Per thread**: each thread has its own panel terminals (started in its worktree), and
   whether its panel is open. Switching threads shows that thread's panel state.
+- **Before a thread exists (Proposed, owner's request 2026-12-09)**: the new-thread composer
+  also has the terminal icon and Ctrl+` opens its panel on the draft's target, in its chosen
+  checkout. On the empty workspace, Ctrl+` opens a standalone panel on the hub's local target
+  if connected and terminal-capable, otherwise the first connected terminal-capable target.
+  A draft without a chosen target uses the same fallback. Without a chosen folder the shell
+  starts in the daemon's working directory. No conversation is started and `terminal/open`
+  omits `threadId`. When a draft disappears or changes target, its shells remain in the
+  standalone panel of their original target. Threadless shells listed after reconnect are
+  adopted into that target's standalone panel.
 - A terminal in the panel is the same terminal as in a side-pane tab — same emulator,
   renderer, toolbar actions (in its right-click menu: Copy, Paste, Clear, Search, Add to
   composer, Restart) and performance budget.
