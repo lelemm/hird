@@ -813,8 +813,10 @@ mod tests {
         let cp = app.ui.create_project.as_mut().unwrap();
         cp.choose(hird_core::projects::SOURCE, hird_core::projects::SOURCE_CLONE);
         assert_eq!(cp.parent, "/home/dev", "it clones beside the folder");
+        let revision = cp.field_revision;
         cp.edit("url", "https://github.com/acme/widgets.git".into(), None);
         assert_eq!((cp.folder_name.as_str(), cp.clone_name.as_str()), ("widgets", "widgets"));
+        assert!(cp.field_revision > revision, "a renderer keeping field drafts shows the derived folder and name");
         cp.edit("name", "Widgets".into(), None);
         cp.edit("url", "https://github.com/acme/gadgets".into(), None);
         assert_eq!((cp.folder_name.as_str(), cp.clone_name.as_str()), ("gadgets", "Widgets"), "a name the user typed stays");

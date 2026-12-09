@@ -750,7 +750,12 @@ impl CreateProject {
             "parent" => self.parent = text,
             "url" => {
                 if !self.folder_name_edited {
-                    self.folder_name = hird_core::projects::repo_folder_name(&text);
+                    let folder = hird_core::projects::repo_folder_name(&text);
+                    if folder != self.folder_name {
+                        self.folder_name = folder;
+                        // A renderer that keeps its fields' drafts drops them for the new values.
+                        self.field_revision += 1;
+                    }
                     self.follow_folder_name();
                 }
                 self.url = text;
@@ -764,9 +769,13 @@ impl CreateProject {
         }
     }
 
+    /// The clone's project name follows its folder until the user types one; a change the
+    /// window made is a new field revision.
     fn follow_folder_name(&mut self) {
-        if !self.clone_name_edited {
-            self.clone_name = self.folder_name.trim().to_owned();
+        let name = self.folder_name.trim();
+        if !self.clone_name_edited && self.clone_name != name {
+            name.clone_into(&mut self.clone_name);
+            self.field_revision += 1;
         }
     }
 

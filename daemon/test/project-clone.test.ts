@@ -60,8 +60,8 @@ test("clone sign-in: gh for GitHub over HTTPS, az for Azure DevOps, nothing for 
   noAz.installed = false;
   assert.equal(await credentialFor("https://dev.azure.com/contoso/proj/_git/widgets", deps(new FakeGh(), noAz)), null);
 
-  // SSH and other forges never get a token.
-  for (const url of ["git@github.com:acme/widgets.git", "ssh://git@github.com/acme/widgets", "git@ssh.dev.azure.com:v3/contoso/proj/widgets", "https://gitlab.com/g/r.git", "/srv/git/r.git"]) {
+  // Plain HTTP, SSH and other forges never get a token.
+  for (const url of ["http://github.com/acme/widgets.git", "http://dev.azure.com/contoso/proj/_git/widgets", "git@github.com:acme/widgets.git", "ssh://git@github.com/acme/widgets", "git@ssh.dev.azure.com:v3/contoso/proj/widgets", "https://gitlab.com/g/r.git", "/srv/git/r.git"]) {
     assert.equal(await credentialFor(url, deps(new FakeGh(), azure)), null, url);
   }
 });
@@ -74,6 +74,7 @@ test("clone helpers: the header is appended to git's own config list, folder nam
   for (const bad of ["", ".", "..", "a/b", "a\\b", " lead"]) assert.ok(!validFolderName(bad), bad);
   assert.equal(httpScope("https://user@example.com:8443/x.git"), "https://example.com:8443/");
   assert.equal(httpScope("git@example.com:x.git"), null);
+  assert.equal(httpScope("http://github.com/a/b.git"), null, "no token over plain HTTP");
   assert.equal(gitFailure("Cloning into 'x'...\nremote: Repository not found.\nfatal: repository 'https://github.com/a/b/' not found\n"), "remote: Repository not found. · fatal: repository 'https://github.com/a/b/' not found");
 });
 

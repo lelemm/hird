@@ -1,7 +1,8 @@
 // `project/clone`: clone a git repository on the target, signed in with the target's own forge
 // CLI when the URL belongs to one, then make the clone a project.
 //
-// Sign-in, from the URL (HTTPS only — an SSH URL uses the target's own SSH setup as it is):
+// Sign-in, from the URL (HTTPS only — plain HTTP never gets a token, and an SSH URL uses the
+// target's own SSH setup as it is):
 // - GitHub (github.com, or a GitHub Enterprise host the target's `gh` is signed in to): the
 //   token `gh auth token --hostname <host>` prints, sent as HTTP Basic `x-access-token:<token>`
 //   (checked against gh 2.106.0 and git 2.56.1 on 2026-12-09: accepted by github.com, and a
@@ -64,9 +65,12 @@ export function validFolderName(name: string): boolean {
   return name.length > 0 && name === name.trim() && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
 }
 
-/** `https://host[:port]/` of an HTTP(S) URL, else null (SSH, scp-like, local paths). */
+/**
+ * `https://host[:port]/` of an HTTPS URL, else null: a token is never sent over plain HTTP
+ * (`http://` gets a plain clone, as SSH, scp-like and local paths do).
+ */
 export function httpScope(url: string): string | null {
-  if (!/^https?:\/\//i.test(url.trim())) return null;
+  if (!/^https:\/\//i.test(url.trim())) return null;
   try {
     const u = new URL(url.trim());
     return `${u.protocol}//${u.host}/`;
