@@ -558,7 +558,7 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val settle = ActionItem.list(row["actions"]).firstOrNull { it.enabled && it.id in setOf("settle", "unsettle") }
-    var m = Modifier.fillMaxWidth().hoverable(hover).padding(start = if (row["settled"].flag()) metrics.s + metrics.xs else metrics.xs, end = metrics.xs).clip(shape)
+    var m = Modifier.fillMaxWidth().hoverable(hover).padding(horizontal = metrics.xs).clip(shape)
     if (selected) m = m.background(c.selection) else if (open) m = m.background(c.selected)
     val hasMark = selected || tone in setOf("running", "needs", "needsYou", "waiting", "background", "paused", "done", "failed", "offline", "off")
 
@@ -568,7 +568,7 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     Row(
         m.tapAndHold(onOpen, onHold)
             .semantics {
-                val status = listOfNotNull(row["status"].text, detail, "Settled".takeIf { row["settled"].flag() }, "Unseen activity".takeIf { unseen }, "Selected".takeIf { selected }).distinct()
+                val status = listOfNotNull(row["status"].text, detail, line2?.get("location").text, "Settled".takeIf { row["settled"].flag() }, "Unseen activity".takeIf { unseen }, "Selected".takeIf { selected }).distinct()
                 if (status.isNotEmpty()) stateDescription = status.joinToString(" · ")
             }
             .height(IntrinsicSize.Min).heightIn(min = rowHeight.coerceAtLeast(metrics.touch)).padding(end = metrics.s),
@@ -603,13 +603,16 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                         if (line2 != null) {
                             val branch = line2["branch"].text?.takeIf(String::isNotBlank)
                             line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
-                            if (branch != null) {
+                            val location = line2["location"].text
+                            if (location != null) {
+                                T(location, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            } else if (branch != null) {
                                 DesignIcon("branch", c.muted)
                                 Spacer(Modifier.width(metrics.xs))
                                 T(branch, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                             }
                             GitCounts(line2)
-                            if (branch == null && detail != null) T(detail, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            if (location == null && branch == null && detail != null) T(detail, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                         } else {
                             row["logo"].text?.let { Logo(it, parseColor(row["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
                             detail?.let { T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false)) }

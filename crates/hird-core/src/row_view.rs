@@ -159,6 +159,7 @@ pub enum MetaKind {
     Provider { kind: Option<String>, name: Option<String> },
     /// The branch glyph and the branch; the one item that ellipsizes.
     Branch { name: String },
+    Location { name: String },
     /// The git summary, its parts in their git colours.
     Git { parts: Vec<GitPart> },
     /// The people glyph and the count.
@@ -243,7 +244,9 @@ pub fn sidebar_row(state: &AppState, section: &Section, row: &ThreadRow) -> RowV
     let (meta, meta_trailing) = match &row.line2 {
         Some(l) => {
             let mut m = vec![item(MetaKind::Provider { kind: l.kind.clone(), name: provider_name(state, &row.key) }, None)];
-            if !l.branch.is_empty() {
+            if let Some(name) = crate::sidebar::history_location(state, &row.key, section) {
+                m.push(item(MetaKind::Location { name }, None));
+            } else if !l.branch.is_empty() {
                 m.push(item(MetaKind::Branch { name: l.branch.clone() }, None));
             }
             let parts = git_parts(l);
@@ -442,7 +445,7 @@ pub fn fit(items: &[MetaItem], room: f32, gap: f32, width: impl Fn(&MetaItem) ->
     let mut branch_cut = 0.0;
     let over = total(&keep) - room;
     if over > 0.0
-        && let Some(b) = items.iter().position(|it| matches!(it.kind, MetaKind::Branch { .. }))
+        && let Some(b) = items.iter().position(|it| matches!(it.kind, MetaKind::Branch { .. } | MetaKind::Location { .. }))
         && keep[b]
     {
         let w = width(&items[b]);

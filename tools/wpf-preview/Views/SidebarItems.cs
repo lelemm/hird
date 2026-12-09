@@ -226,6 +226,7 @@ internal sealed class SidebarItemState
             HarnessColor = line.Text("logoColor") is { Length: > 0 } ? ProviderLogoColor : Palette.Brush("HirdText");
         }
         Branch = line.Text("branch");
+        Location = line.Text("location");
         Added = Count(line, "added", "+");
         Modified = Count(line, "modified", "~");
         Deleted = Count(line, "deleted", "−");
@@ -279,7 +280,8 @@ internal sealed class SidebarItemState
     public Geometry? ProviderLogo { get; }
     public Brush? ProviderLogoColor { get; }
     public string Branch { get; } = "";
-    public string BranchLabel => Branch.Length == 0 ? "" : $"⑂ {Branch}";
+    public string Location { get; } = "";
+    public string BranchLabel => Location.Length > 0 ? Location : Branch.Length == 0 ? "" : $"⑂ {Branch}";
     public string Added { get; } = "";
     public string Modified { get; } = "";
     public string Deleted { get; } = "";

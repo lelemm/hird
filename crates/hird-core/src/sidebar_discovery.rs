@@ -513,7 +513,7 @@ pub fn project(
         sections = merged;
     }
     for mut section in sections {
-        if matches!(section.kind, SectionKind::Muted | SectionKind::Archived) {
+        if matches!(section.kind, SectionKind::Muted | SectionKind::Settled | SectionKind::Archived) {
             trailing.push(section);
             continue;
         }

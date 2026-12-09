@@ -662,7 +662,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                     .map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()));
                 json!({
                     "provider": l.kind, "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
-                    "branch": l.branch, "added": l.added, "modified": l.modified,
+                    "branch": l.branch, "location": sidebar::history_location(state, &r.key, s), "added": l.added, "modified": l.modified,
                     "deleted": l.deleted, "ahead": l.ahead, "behind": l.behind, "workers": l.workers,
                 })
             });

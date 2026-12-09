@@ -593,6 +593,7 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
             y += h;
         }
         if !s.collapsed && !s.settled_rows.is_empty() {
+            if y > 0.0 { y += HEAD_GAP; }
             lines.push((y, HEAD, Line::Settled(s)));
             y += HEAD;
             if settled_visible(app, s, &app.ui.search) {
@@ -719,7 +720,7 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
                     }
                     Line::Row(s, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
                     Line::Settled(s) => settled_header(ui, app, s, rect, actions),
-                    Line::SettledRow(s, r) => thread_row(ui, app, s, &s.settled_rows[*r], rect, selected.as_ref(), now, actions, 1),
+                    Line::SettledRow(s, r) => thread_row(ui, app, s, &s.settled_rows[*r], rect, selected.as_ref(), now, actions, 0),
                     Line::Older(s, scope, line) => older_line(ui, app, s, scope, line, rect, actions),
                 }
             }
@@ -1922,6 +1923,9 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
     let settle_hit = settle.map(|_| Rect::from_min_size(pos2(rect.right() - row::ICON_HIT, rect.top()), vec2(row::ICON_HIT, ROW)));
     let painted = ux_side::view_row_with_action(ui, &p, rect, st, &view, depth, settle_hit.map_or(0.0, |_| row::ICON_HIT));
     ux_side::record_visible(ui, anchor, painted.row);
+    if let Some(location) = hird_core::sidebar::history_location(&app.client.state, &row.key, s) {
+        resp.clone().on_hover_text(location);
+    }
     mark_tip(ui, &app.client.state, &row.key, &row.display, painted.lead);
     let key = row.key.clone();
     if app.startup_stale() {

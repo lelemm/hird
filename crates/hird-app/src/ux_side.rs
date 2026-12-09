@@ -341,6 +341,7 @@ fn meta_width(ui: &Ui, it: &MetaItem) -> f32 {
     let f = font(text::CAPTION);
     match &it.kind {
         MetaKind::Provider { .. } => META_GLYPH,
+        MetaKind::Location { name } => width(ui, name, f),
         MetaKind::Branch { name } => META_GLYPH + space::XS + width(ui, name, f),
         MetaKind::Git { parts } => parts.iter().map(|g| symbols_width(ui, &g.text, &f)).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
         MetaKind::Workers { count } => META_GLYPH + space::XS + width(ui, &count.to_string(), f),
@@ -368,6 +369,7 @@ fn meta_item(ui: &Ui, p: &Palette, x: f32, top: f32, it: &MetaItem, room: Option
             }
             Rect::from_min_size(pos2(x, top), vec2(META_GLYPH, h))
         }
+        MetaKind::Location { name } => put(painter, elided(ui, name, &f, c2, room.unwrap_or_else(|| width(ui, name, f.clone())).max(0.0)), x, top, h, c2),
         MetaKind::Branch { name } => {
             ux::glyph(painter, pos2(x + META_GLYPH / 2.0, mid), META_GLYPH, icon::BRANCH, c2);
             let tx = x + META_GLYPH + space::XS;
@@ -412,6 +414,10 @@ fn branch_min(ui: &Ui, items: &[MetaItem]) -> f32 {
     items
         .iter()
         .find_map(|it| match &it.kind {
+            MetaKind::Location { name } => {
+                let short: String = name.chars().take(row_view::BRANCH_MIN_CHARS).collect();
+                Some(width(ui, &format!("{short}…"), font(text::CAPTION)))
+            }
             MetaKind::Branch { name } => {
                 let short: String = name.chars().take(row_view::BRANCH_MIN_CHARS).collect();
                 Some(META_GLYPH + space::XS + width(ui, &format!("{short}…"), font(text::CAPTION)))
@@ -440,7 +446,7 @@ fn meta_line(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[MetaI
             x -= space::S - space::XS;
         }
         let (cut, w) = match &it.kind {
-            MetaKind::Branch { name } => (Some(width(ui, name, font(text::CAPTION)) - f.branch_cut), meta_width(ui, it) - f.branch_cut),
+            MetaKind::Branch { name } | MetaKind::Location { name } => (Some(width(ui, name, font(text::CAPTION)) - f.branch_cut), meta_width(ui, it) - f.branch_cut),
             _ => (None, meta_width(ui, it)),
         };
         let r = meta_item(ui, p, x, top, it, cut, st);

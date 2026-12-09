@@ -223,6 +223,8 @@ pub enum SectionKind {
     DiscoveredSessions,
     /// "Muted · N", collapsed unless opened.
     Muted,
+    /// One global settled disclosure.
+    Settled,
     /// "Archived · N", the last, collapsed unless opened.
     Archived,
 }
@@ -263,7 +265,7 @@ pub struct Section {
     pub collapsed: bool,
     /// Rows in display order. Discovery may hold some of the eligible keys separately.
     pub rows: Vec<ThreadRow>,
-    /// Settled rows, a separately collapsible subgroup within this section.
+    /// Rows in the global Settled disclosure, retained even when folded.
     pub settled_rows: Vec<ThreadRow>,
     /// Rows it holds, collapsed or not.
     pub count: usize,
@@ -505,6 +507,19 @@ fn branch_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary) -> Option<Str
         .or_else(|| s.branch.clone())
 }
 
+/// Full location for rows outside their project/worktree grouping.
+pub fn history_location(state: &AppState, key: &ThreadKey, section: &Section) -> Option<String> {
+    if !matches!(section.kind, SectionKind::Settled | SectionKind::Archived) { return None; }
+    let s = state.summary(key)?;
+    let project = state.project_of(key).map(|p| p.name.clone())
+        .or_else(|| s.project.as_ref().map(|p| p.display_name.clone()))
+        .unwrap_or_else(|| s.cwd.to_string());
+    let mut parts = vec![project];
+    if let Some(worktree) = branch_of(state, key, s).or_else(|| s.worktree.as_ref().and_then(|w| w.path.as_str().trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().map(str::to_owned))) { parts.push(worktree); }
+    if let Some(branch) = line2_of(state, key).map(|l| l.branch).filter(|b| !b.is_empty() && !parts.contains(b)) { parts.push(branch); }
+    Some(parts.join(" · "))
+}
+
 /// A row's second line: the harness logo, then (in git) the branch and the counts.
 pub fn line2_of(state: &AppState, key: &ThreadKey) -> Option<Line2> {
     let s = state.summary(key)?;
@@ -578,6 +593,7 @@ fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
 /// The section id that holds a thread, for scrolling to it.
 pub fn section_of(state: &AppState, grouping: Grouping, key: &ThreadKey) -> Option<String> {
     let s = state.summary(key)?;
+    if state.is_settled(key) && !s.archived { return Some("settled".into()); }
     Some(group_of(state, key, s, grouping).0)
 }
 
@@ -644,7 +660,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     };
     let row = |key: &ThreadKey, right: RowRight, two_lines: bool| -> ThreadRow {
         let s = state.summary(key);
-        // Every row outside Muted and Archived has a second line: the harness logo, then (in
+        // Every row outside Muted has a second line: the harness logo, then (in
         // git) the branch and the counts.
         let line2 = if two_lines { line2_of(state, key) } else { None };
         ThreadRow {
@@ -669,6 +685,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut muted: Vec<ThreadKey> = Vec::new();
     let mut archived: Vec<ThreadKey> = Vec::new();
+    let mut settled: Vec<ThreadKey> = Vec::new();
     let mut unplaced_workers: BTreeMap<Option<TargetId>, Vec<ThreadKey>> = BTreeMap::new();
     let mut protected_workers = Vec::new();
     let mut ancestors = Ancestors::default();
@@ -711,6 +728,10 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             && !shown_when_running_only(state, map, key, ordering)
             && !(s.origin_kind != hird_protocol::OriginKind::Hird && map.of(key).is_some())
         {
+            continue;
+        }
+        if state.is_settled(key) && !s.archived {
+            settled.push(key.clone());
             continue;
         }
         // A blocked thread is never hidden: a muted (or dismissed) one that needs the user is
@@ -772,8 +793,8 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     groups.sort_by(|a, b| latest(&b.1.1).cmp(&latest(&a.1.1)).then_with(|| a.0.cmp(&b.0)));
     for (id, (header, mut keys)) in groups {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
-        let (settled_rows, rows): (Vec<_>, Vec<_>) = keys.iter().map(|k| row(k, age(k), true)).partition(|r| state.is_settled(&r.key) && !state.summary(&r.key).is_some_and(|s| s.archived));
-        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len() + settled_rows.len(), discovery: None, rows, settled_rows });
+        let rows: Vec<_> = keys.iter().map(|k| row(k, age(k), true)).collect();
+        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), discovery: None, rows, settled_rows: Vec::new() });
     }
     let worker_section = |kind, id, name: String, mut keys: Vec<ThreadKey>| {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
@@ -842,6 +863,11 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             settled_rows: Vec::new(),
         });
     }
+    if !settled.is_empty() {
+        newest_first(&mut settled);
+        let count = settled.len();
+        out.push(Section { id: "settled".into(), kind: SectionKind::Settled, header: None, collapsed: false, count, rows: Vec::new(), settled_rows: settled.iter().map(|k| row(k, age(k), true)).collect(), discovery: None });
+    }
     if !archived.is_empty() {
         newest_first(&mut archived);
         let count = archived.len();
@@ -850,7 +876,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             kind: SectionKind::Archived,
             header: Some(simple_header(format!("Archived · {count}"))),
             collapsed: !open.archived,
-            rows: if open.archived { archived.iter().map(|k| row(k, age(k), false)).collect() } else { Vec::new() },
+            rows: if open.archived { archived.iter().map(|k| row(k, age(k), true)).collect() } else { Vec::new() },
             count,
             discovery: None,
             settled_rows: Vec::new(),
