@@ -5,7 +5,7 @@ use crate::settings::{RevokePanel, SshPanel};
 use hird_core::attention::Mark;
 use hird_core::commands::{self as keys, Scope};
 use hird_core::components::{self, Component, ComponentStatus};
-use hird_core::display::{Host, Renderer, in_use_line, offered};
+use hird_core::display::{Host, in_use_line};
 use hird_core::first_run;
 use hird_core::keys::{Chord, MouseButton, canonical_key, format_chords};
 use hird_core::prefs::SendKey;
@@ -170,10 +170,10 @@ fn native_preferences(app: &HirdApp, page: Page) -> Option<model::preferences::P
         Page::Terminal => preferences::terminal(app.ui.terminal),
         Page::Approvals => preferences::approvals(&app.client.state),
         Page::Window => preferences::window(preferences::WindowInput {
-            host: host(app), built: crate::display::built(), tray_supported: app.shell.has_tray(),
+            host: host(app), tray_supported: app.shell.has_tray(),
             tray_on_close: app.ui.tray_on_close, voice_language: &app.ui.voice_language,
             device_language: crate::voice_language::settings_device_language(app).as_deref(),
-            display: &app.display.file, in_use: &app.display.in_use, started_with: app.display.started_with,
+            display: &app.display.file, in_use: &app.display.in_use,
         }),
         _ => return None,
     })
@@ -223,7 +223,7 @@ pub(super) fn view(app: &HirdApp, target: Option<&TargetId>) -> Value {
         Page::Targets => targets(app),
         Page::Projects => projects::view(app),
         Page::Providers => providers(app, target),
-        Page::Skills => crate::catalog_settings::wpf_view(app),
+        Page::Skills => crate::catalog_settings::settings_view(app),
         Page::Appearance if app.ui.platform != hird_core::input::Platform::Android => appearance_surface::view(app),
         Page::Appearance => appearance(app),
         Page::Window => window(app),
@@ -1124,16 +1124,13 @@ fn appearance(app: &HirdApp) -> Value {
         {"id":"custom-themes","title":"Custom themes","detail":app.theme_import.error,
          "actions":[action("appearance.importTheme","Import JSON…",!app.theme_import.importing() && !app.theme_import.exporting())],
          "cards":app.ui.themes.entries.values().map(|t| {
-            let mut card = app.theme_import.wpf_card(t, app.ui.theme == ThemeChoice::Custom && app.ui.themes.selected == t.name);
-            // The phone cannot render the desktop's offscreen demo; it draws the preview itself
-            // from the theme's colours, with its own components (the same map as `customPalette`).
-            if app.ui.platform == hird_core::input::Platform::Android {
-                card["palette"] = json!(crate::theme::Palette::custom(t).wpf_colors());
-                card["status"] = json!("");
-                card["exportAction"] = args(action("appearance.exportTheme", hird_core::settings::appearance::EXPORT_THEME,
-                    !app.theme_import.importing() && !app.theme_import.exporting()), json!({"name": t.name}));
-            }
-            card
+            json!({
+                "name": t.name,
+                "selected": app.ui.theme == ThemeChoice::Custom && app.ui.themes.selected == t.name,
+                "palette": crate::theme::Palette::custom(t).view_colors(),
+                "exportAction": args(action("appearance.exportTheme", hird_core::settings::appearance::EXPORT_THEME,
+                    !app.theme_import.importing() && !app.theme_import.exporting()), json!({"name": t.name})),
+            })
         }).collect::<Vec<_>>()}
     ] })
 }
@@ -1151,16 +1148,7 @@ fn window(app: &HirdApp) -> Value {
         return android_window(app);
     }
     let host = host(app);
-    let current = app.display.file.renderer;
-    let options = offered(host, crate::display::built())
-        .into_iter()
-        .map(|r| action(r.id(), r.label(host), true))
-        .collect();
-    let mut rows = vec![json!({
-        "id": "renderer", "detail": "A change applies when HIRD starts again.",
-        "fields": [choice("renderer", "Renderer", Some(current.id()), "window.renderer", options)]
-    })];
-    rows.push(json!({ "id": "current", "detail": in_use_line(&app.display.in_use, host) }));
+    let mut rows = vec![json!({ "id": "current", "detail": in_use_line(&app.display.in_use, host) })];
     if app.display.restart_needed() {
         rows.push(json!({ "id": "restart", "status": "Applies when HIRD starts again." }));
     }
@@ -1774,7 +1762,7 @@ pub(super) fn command(
         return projects::command(app, id, values);
     }
     if id.starts_with("catalog.") {
-        return crate::catalog_settings::wpf_command(app, id, values);
+        return crate::catalog_settings::settings_command(app, id, values);
     }
     let action = match id {
         "first.start" if first_run::first_run(&app.client.state).can_start => Action::StartFirstThread,
@@ -2111,15 +2099,8 @@ pub(super) fn command(
             };
             return Ok(());
         }
-        "window.renderer" | "window.retryRenderer" => {
-            let renderer = if id == "window.retryRenderer" {
-                app.display.file.renderer
-            } else {
-                Renderer::from_id(string(values, "renderer"))
-                    .filter(|r| r.offered(host(app), crate::display::built()))
-                    .ok_or("This renderer is unavailable.")?
-            };
-            app.display.choose(renderer);
+        "window.retryRenderer" => {
+            app.display.choose(app.display.file.renderer);
             return Ok(());
         }
         "approvals.main" | "approvals.fallback" => {
@@ -2234,7 +2215,7 @@ pub(super) fn command(
         }
         "about.diagnose" => {
             app.troubleshoot.symptom = string(values, "symptom").to_owned();
-            app.troubleshoot.start(&mut app.client, "WPF", app.host_windows);
+            app.troubleshoot.start(&mut app.client, "Android", app.host_windows);
             return Ok(());
         }
         "update.download" => {

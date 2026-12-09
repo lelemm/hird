@@ -263,7 +263,7 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
         snapshotFlow { sheet.currentValue }.first { it != SheetValue.Hidden }
         sheet.expand()
     }
-    // Open at the first hidden agent when "more" was tapped (WPF ScheduleCardPosition).
+    // Open at the first hidden agent when "more" was tapped.
     var scrolledToHidden by remember { mutableStateOf(!atHidden) }
     val hiddenTop = firstHidden?.let { rowTops[it] }
     LaunchedEffect(hiddenTop) {

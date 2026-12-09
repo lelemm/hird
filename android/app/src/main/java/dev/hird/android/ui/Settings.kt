@@ -486,7 +486,7 @@ private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<Stri
                     else drafts[prefix + id] = option.id
                 }
             }
-            // A key binding is recorded by pressing it, as WPF does: tap the key cap, press the
+            // A key binding is recorded by pressing it: tap the key cap, press the
             // chord. Esc cancels; Backspace or Delete clears. Without a hardware keyboard there is
             // nothing to press, so the binding is only shown.
             "progress" -> {
@@ -558,7 +558,7 @@ private fun chord(key: String, e: android.view.KeyEvent) = mapOf(
     "key" to key, "ctrl" to e.isCtrlPressed, "alt" to e.isAltPressed, "shift" to e.isShiftPressed, "command" to e.isMetaPressed,
 )
 
-/** The key names WPF's `CanonicalKey` produces, from Android key codes. Modifiers alone are not keys. */
+/** Maps Android key codes to canonical shortcut names. Modifiers alone are not keys. */
 private fun canonicalKey(e: android.view.KeyEvent): String? {
     val k = e.keyCode
     return when (k) {

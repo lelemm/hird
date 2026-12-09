@@ -162,8 +162,7 @@ Details that matter:
   worker pool to decode and resize it. It returns `{pngBase64}` in the bulk queue, capped at
   a 220-pixel long edge and 72 KiB before base64. With a hub that lacks this method, the window
   reads and decodes the original as before. Opening the viewer reads the original in bounded
-  chunks (`upload/read`). Codex's **Generate image** tool uses the same viewer in egui
-  and WPF. `hirdd` snapshots the image when Codex supplies a saved path or inline image bytes,
+  chunks (`upload/read`). Codex's **Generate image** tool uses the same viewer in egui. `hirdd` snapshots the image when Codex supplies a saved path or inline image bytes,
   and keeps the reference in the transcript. Older recorded calls can recover their preview
   from the saved file or inline result that is still available.
 
@@ -244,7 +243,7 @@ report dropped files on Wayland.
 
 ### Viewing images
 
-Click a draft image's thumbnail or name to open HIRD's image viewer in egui or WPF.
+Click a draft image's thumbnail or name to open HIRD's image viewer on desktop.
 Expanded tool calls show a clickable preview when the harness supplies an image result.
 Native image calls and tool calls with image previews always have their own activity line,
 including when the rest of the run or turn is folded.

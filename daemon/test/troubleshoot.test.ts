@@ -21,7 +21,7 @@ test("developer handoff retains source references and removes common private det
 test("diagnosis rejects an unavailable model or oversized symptom before preparing source", async () => {
   const registry = { get: () => undefined } as unknown as ProviderRegistry;
   const troubleshooter = new Troubleshooter(registry);
-  const params = { instance: "fixture", model: "fixture", effort: "medium", symptom: "A symptom", build: "0.1.0+1042", environment: "WPF" };
+  const params = { instance: "fixture", model: "fixture", effort: "medium", symptom: "A symptom", build: "0.1.0+1042", environment: "egui" };
   await assert.rejects(troubleshooter.run(params), { code: "capability_missing" });
   await assert.rejects(troubleshooter.run({ ...params, symptom: "👍".repeat(2001) }), { code: "invalid_params" });
 });

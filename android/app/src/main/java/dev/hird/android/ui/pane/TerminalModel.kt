@@ -10,8 +10,8 @@ import kotlinx.serialization.json.longOrNull
 
 /*
  * The terminal's pure logic, kept free of Compose and Android so it runs in JVM unit tests:
- * the `terminalFrame` wire (crates/hird-app/src/view_controller/terminal.rs, decoded as WPF's
- * TerminalFrame.cs does), the screen it builds up, hardware-key routing (K04), touch
+ * the `terminalFrame` wire (crates/hird-app/src/view_controller/terminal.rs).
+ * It builds the screen and handles hardware-key routing (K04), touch
  * gestures (cells, scrollback swipes) and paste.
  */
 
@@ -74,7 +74,7 @@ object TerminalWire {
             f["mouse"].bool(), f["selection"].bool())
     }
 
-    /** WPF's search status: "No results", "N here" (matches on screen), or nothing. */
+    /** Search status: "No results", "N here" (matches on screen), or nothing. */
     fun searchStatus(search: String?, found: Boolean, matches: Int): String = when {
         search.isNullOrEmpty() -> ""
         !found -> "No results"
@@ -116,7 +116,7 @@ data class TermScreen(
     }
 }
 
-/** A command bound in Settings → Keyboard (the `shortcuts` view, WPF's `Shortcut`). */
+/** A command bound in Settings → Keyboard (the `shortcuts` view). */
 data class Shortcut(val id: String, val key: String, val ctrl: Boolean, val shift: Boolean, val alt: Boolean, val inTerminal: Boolean, val repeat: Boolean) {
     companion object {
         fun list(view: JsonElement?): List<Shortcut> = (view as? JsonArray).orEmpty().mapNotNull { e ->
@@ -144,7 +144,7 @@ sealed interface KeyRoute {
 /**
  * Android key codes (`android.view.KeyEvent.KEYCODE_*`, stable public constants) mapped to the
  * names the controller reads: the terminal's keys (view_controller/terminal/input.rs `key`) and the key
- * bindings' canonical names (WPF's `CanonicalKey`, as Settings records them).
+ * bindings' canonical names.
  */
 object TermKeys {
     const val A = 29; const val Z = 54; const val D0 = 7; const val D9 = 16
@@ -185,7 +185,7 @@ object TermKeys {
         else -> null
     }
 
-    /** The name a chord with Ctrl or Alt sends to the shell: WPF lowercases letters without Shift; space is " ". */
+    /** The name a chord with Ctrl or Alt sends to the shell: lowercase letters without Shift; space is " ". */
     private fun chordName(code: Int, shift: Boolean, char: Char?): String? = when (code) {
         in A..Z -> ('a' + (code - A)).let { if (shift) it.uppercaseChar() else it }.toString()
         in D0..D9 -> (code - D0).toString()
@@ -197,7 +197,7 @@ object TermKeys {
 
     /**
      * A key pressed while the terminal has focus. Bindings marked Works in the terminal run their
-     * command; every other key reaches the shell (WPF `InvokeShortcut` with `TerminalFocused`).
+     * command; every other key reaches the shell.
      * [char] is the key's character without Ctrl/Alt (for punctuation chords).
      */
     fun route(code: Int, char: Char?, shift: Boolean, alt: Boolean, ctrl: Boolean, meta: Boolean, repeat: Boolean, shortcuts: List<Shortcut>): KeyRoute {
@@ -214,7 +214,7 @@ object TermKeys {
     }
 }
 
-/** A touch on the grid, as the cell under it and whether it is on the cell's right half (WPF `MouseAction`). */
+/** A touch on the grid, as the cell under it and whether it is on the cell's right half. */
 data class Cell(val col: Int, val row: Int, val right: Boolean)
 
 object TermGestures {

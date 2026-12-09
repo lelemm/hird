@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonObject
  * The pure part of an external dialog (docs/16-external-dialogs.md) on the phone: the values a
  * layout starts with, and what is sent with a button. The controller validates and answers; the
  * phone only keeps what the user entered (in memory, secret values too) and sends it with the
- * button pressed, as WPF's `DialogLayoutView` does.
+ * pressed button.
  */
 object DialogValues {
     /** Input node types; anything else carries no value. */

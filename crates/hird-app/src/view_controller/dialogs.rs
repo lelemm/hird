@@ -103,7 +103,7 @@ fn settings_dialog(app: &HirdApp) -> Option<Value> {
     Some(described(&id, view))
 }
 
-/// New worktree (P609): the shared presentation for WPF; Android's sheet reads `fields`,
+/// New worktree (P609): the Android sheet reads `fields`,
 /// `body` and `hint`.
 fn new_worktree_view(app: &HirdApp, d: &hird_core::worktrees::NewWorktree) -> Value {
     let view = d.view(d.root(&app.client.state).as_deref());
@@ -402,7 +402,7 @@ fn project_view(app: &HirdApp, d: &crate::app::CreateProject) -> Value {
     form
 }
 
-/// The folder picker (P606): WPF draws the shared descriptor; Android a form with the path
+/// The folder picker (P606): Android draws a form with the path
 /// field, Home, and the folder's rows (`folders`).
 fn picker_view(app: &HirdApp, d: &crate::folder_picker::PickerDialog) -> Value {
     let state = &app.client.state;
@@ -435,7 +435,7 @@ fn pull_request_view(app: &HirdApp, d: &CreatePr) -> Value {
     if app.ui.platform != hird_core::input::Platform::Android {
         let mut form = described("pullRequest", d.view(state));
         form["instance"] = json!(format!("pullRequest:{}", d.key.address()));
-        form["editRevision"] = json!(app.ui.wpf_pr_edit);
+        form["editRevision"] = json!(app.ui.pr_edit_revision);
         form["creating"] = json!(d.creating);
         form["writing"] = json!(matches!(d.agent, Some(AgentDraft::Sending | AgentDraft::Writing(_))));
         return form;
@@ -493,7 +493,7 @@ fn pull_request_view(app: &HirdApp, d: &CreatePr) -> Value {
         "prTitle": d.title,
         "description": d.body,
         "draft": d.draft,
-        "editRevision": app.ui.wpf_pr_edit,
+        "editRevision": app.ui.pr_edit_revision,
     })
 }
 
@@ -782,7 +782,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         "providerHome" => current["submitBlocked"].is_null().then_some(Action::ConfirmInstanceHome),
         "removeSkill" => {
             if current["submitBlocked"].is_null() {
-                crate::catalog_settings::wpf_command(app, "catalog.remove", &Value::Null)?;
+                crate::catalog_settings::settings_command(app, "catalog.remove", &Value::Null)?;
             }
             None
         }
@@ -953,9 +953,9 @@ fn pull_request_command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), 
     let v = &p["values"];
     if name == "dialog.change"
         && let Some(revision) = p["editRevision"].as_u64()
-        && revision > app.ui.wpf_pr_edit
+        && revision > app.ui.pr_edit_revision
     {
-        app.ui.wpf_pr_edit = revision;
+        app.ui.pr_edit_revision = revision;
         if !d.creating
             && !matches!(d.agent, Some(AgentDraft::Sending | AgentDraft::Writing(_)))
             && let (Some(title), Some(body)) = (v["title"].as_str(), v["body"].as_str())

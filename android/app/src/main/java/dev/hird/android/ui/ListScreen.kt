@@ -176,7 +176,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         // Top bar: hub badge · mark · Needs you · search · grouping and order · New.
         else Row(Modifier.fillMaxWidth().heightIn(min = metrics.twoLine.coerceAtLeast(metrics.touch)).padding(start = metrics.m, end = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             if (onClose != null) IconButton(YIcon.Back, "Close thread list", size = metrics.actionIcon, onClick = onClose)
-            // In the demo, touch and hold the mark for the scenes (WPF's Scenes button).
+            // In the demo, touch and hold the mark for the scenes.
             var scenes by remember { mutableStateOf(false) }
             val sceneList = shell["scenes"].objects
             // The selected hub's mark, attached to the HIRD mark, when there are several (P404).

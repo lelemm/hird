@@ -682,7 +682,7 @@ notification preferences. Uninstall removes the registration.
 ### Mermaid diagram runtime
 
 Windows Setup stages the pinned Mermaid JavaScript bundle, resvg WebAssembly converter and
-Ubuntu Sans faces in `runtime/mermaid`. Both windows use the private Node executable and the
+Ubuntu Sans faces in `runtime/mermaid`. The desktop uses the private Node executable and the
 host's Edge or Chrome in a temporary headless profile. Each diagram is laid out locally with
 network loads disabled. The renderer uses native SVG labels and converts text to paths before
 rasterization. Additional scripts such as Han use available host fonts during conversion.

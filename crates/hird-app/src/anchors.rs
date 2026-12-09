@@ -1,5 +1,5 @@
 //! Anchors: stable semantic ids and the boxes painted for them, in points (logical units),
-//! written beside each screenshot as `<png name>.anchors.json` so the egui and WPF renderings
+//! written beside each screenshot as `<png name>.anchors.json` so the egui renderings
 //! of one scene can be diffed. Recording is off except in screenshot mode: a painter's
 //! [`record`] is one relaxed atomic load then.
 //!

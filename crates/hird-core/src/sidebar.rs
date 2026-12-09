@@ -1272,19 +1272,3 @@ pub fn usage_popover(body: Option<SurfaceRect>) -> UsagePopover {
         body_position: Some([body.left + space::S, body.top + space::S]),
     }
 }
-
-/// Size and place the measured Usage and hub surface within the window.
-pub fn usage_surface(window: SurfaceRect, anchor: SurfaceRect, content_height: f32, compact: bool) -> [f32; 4] {
-    use crate::design::{shell, space};
-    let body = (compact && crate::shell_layout::one_view(window.width)).then(|| SurfaceRect {
-        top: window.top + shell::TITLEBAR,
-        height: window.height - shell::TITLEBAR,
-        ..window
-    });
-    let layout = usage_popover(body);
-    let pad = 2.0 * space::S;
-    let width = (layout.content_width + pad).min((window.width - pad).max(0.0));
-    let height = (content_height.min(layout.max_content_height) + pad).min((window.height - pad).max(0.0));
-    let [x, y] = layout.body_position.unwrap_or_else(|| anchored_surface(window, anchor, [width, height], false));
-    [x, y, width, height]
-}

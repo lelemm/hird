@@ -29,7 +29,6 @@ open_enum! {
     /// Renderer on the device that submitted a message.
     pub enum MessageClientKind fallback Unknown {
         Egui = "egui",
-        Wpf = "wpf",
         Android = "android",
     }
 }

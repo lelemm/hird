@@ -14,19 +14,13 @@ Call `set_hidden(true)` when the page is covered by another tab or its window is
 Drawing the widget restores rendering. Set `preview.devtools_title` before `inspect(None)`.
 Use `navigate`, `back`, `forward`, `reload`, `stop` and `state` for the toolbar.
 
-## Controller and WPF
+## Controller
 
 `BrowserHost::open(url, Some(target_socks_port), wake)` returns immediately. Use `None` for a
 direct, standalone demo. The wake callback runs on a worker thread. Drain `Tab::try_update()`
 after a wake. Send navigation, input and geometry with `Tab::send(wire::Action)`.
 `Update::Frame` leases a complete premultiplied BGRA surface. Its dirty rectangles and dimensions
 are physical pixels; popup placement, pointer coordinates and view dimensions are DIPs.
-
-For WPF, pass `frame.path`, size and dirty rectangles over the controller's existing pipe.
-Open a read-only file mapping with `FileShare.ReadWrite | FileShare.Delete`. Copy the changed
-rows into a `WriteableBitmap` with `PixelFormats.Pbgra32` (stride = width × 4), close the
-mapping and acknowledge the copy before dropping the Rust frame. Hold one lease per view or
-popup. A renderer switching to an existing tab can send `Action::Invalidate` to refresh it.
 
 `Tab::devtools_command(method, params)` sends a CDP command to that browser and returns an id.
 The result or protocol error arrives in `Event::DevTools`. `Runtime.evaluate`,

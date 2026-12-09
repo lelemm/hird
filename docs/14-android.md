@@ -94,9 +94,8 @@ resolved once, and a late tap on an old card cannot answer a newer request.
 
 ## How it is built (P376)
 
-The app runs **the same Rust window controller as the WPF development preview**, compiled into the
-app as a native library (`crates/hird-android`). Jetpack Compose draws the view frames that the
-controller produces, and sends back the same commands WPF sends. All the features therefore live
+The app embeds **the Rust window controller** as a native library. Compose draws the JSON
+view frames and sends commands back through JNI. Shared behavior lives
 in one place, and parity comes by construction. The controller attaches to the hub over
 Tailscale. The plan is in [plan/android.md](plan/android.md).
 

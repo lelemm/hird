@@ -64,8 +64,8 @@ pub(super) fn menu(app: &HirdApp, key: &ThreadKey) -> Vec<Value> {
     }).collect()
 }
 
-/// The New button's menu (P607): **Thread**, then **Project** with a child per target. WPF
-/// shows the children as a submenu; Android as a group under the Project header.
+/// The New button's menu (P607): **Thread**, then **Project** with a child per target.
+/// Android displays the children as a group under the Project header.
 fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
     use hird_core::sidebar as side;
     let targets = side::new_project_targets(&app.client.state);
@@ -160,7 +160,7 @@ fn settled_disclosure_is_folded_searchable_and_has_scoped_actions() {
 
 #[cfg(test)]
 #[test]
-fn wpf_bulk_archive_requires_family_capability() {
+fn bulk_archive_requires_family_capability() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let keys = [hird_core::demo::threads::users(), hird_core::demo::threads::billing()];
@@ -182,7 +182,7 @@ fn wpf_bulk_archive_requires_family_capability() {
 
 #[cfg(test)]
 #[test]
-fn wpf_machine_headers_pin_above_projects_and_can_collapse() {
+fn machine_headers_pin_above_projects_and_can_collapse() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let key = hird_core::demo::threads::fix();
@@ -244,7 +244,7 @@ fn a_blocked_review_whose_history_is_lost_opens_remove_from_hird() {
             })),
         });
     };
-    // Desktop (egui's view controller, WPF): a quiet action beside Close.
+    // Desktop view projection: a quiet action beside Close.
     lost(&mut app);
     let frame = super::dialogs::view(&app);
     assert_eq!(frame["id"], "familyArchiveBlocked");
@@ -271,7 +271,7 @@ fn a_blocked_review_whose_history_is_lost_opens_remove_from_hird() {
 
 #[cfg(test)]
 #[test]
-fn wpf_project_header_turns_discovery_off_and_on_again() {
+fn project_header_turns_discovery_off_and_on_again() {
     use hird_core::projects::{DISABLE_DISCOVERY, RESUME_DISCOVERY};
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
@@ -302,7 +302,7 @@ fn wpf_project_header_turns_discovery_off_and_on_again() {
     assert_eq!(item(&app), None);
 }
 
-/// P607: WPF and Android get New's menu — Thread, then Project whose children are the targets
+/// P607: Android gets New's menu — Thread, then Project whose children are the targets
 /// (an offline one disabled with why) — and choosing a target opens Create project on it.
 #[cfg(test)]
 #[test]
@@ -339,7 +339,7 @@ fn new_menu_offers_thread_and_project_on_each_target() {
 
 #[cfg(test)]
 #[test]
-fn wpf_collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout() {
+fn collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let key = hird_core::demo::threads::fix();
@@ -451,7 +451,7 @@ fn android_sidebar_labels_count_closed_groups_and_keep_their_actions() {
 
 #[cfg(test)]
 #[test]
-fn wpf_first_run_disables_sidebar_search() {
+fn first_run_disables_sidebar_search() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     app.client.state.threads.clear();
@@ -536,7 +536,7 @@ fn footer(app: &HirdApp, now: i64) -> Value {
 
 #[cfg(test)]
 #[test]
-fn wpf_sidebar_footer_keeps_the_hub_and_projects_each_accounts_tightest_bar() {
+fn sidebar_footer_keeps_the_hub_and_projects_each_accounts_tightest_bar() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let now = app.now();
@@ -573,7 +573,7 @@ fn wpf_sidebar_footer_keeps_the_hub_and_projects_each_accounts_tightest_bar() {
 
 #[cfg(test)]
 #[test]
-fn wpf_sidebar_footer_update_action_requires_outdated_components() {
+fn sidebar_footer_update_action_requires_outdated_components() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let params = json!({ "id": sidebar::FooterAction::Updates.id() });
@@ -1177,27 +1177,6 @@ fn section_action(app: &mut HirdApp, id: &str, p: &Value) -> Option<Action> {
         _ => {}
     }
     None
-}
-
-pub(super) fn usage_surface(payload: &Value) -> Option<[f32; 4]> {
-    use hird_core::sidebar::SurfaceRect;
-    fn point(value: &Value) -> Option<f32> {
-        let point = value.as_f64()?;
-        (-100_000.0..100_000.0).contains(&point).then_some(point as f32)
-    }
-
-    let window = SurfaceRect { left: 0.0, top: 0.0,
-        width: point(&payload["width"])?,
-        height: point(&payload["height"])?,
-    };
-    let anchor = &payload["anchor"];
-    let anchor = SurfaceRect {
-        left: point(&anchor["left"])?,
-        top: point(&anchor["top"])?,
-        width: point(&anchor["width"])?,
-        height: point(&anchor["height"])?,
-    };
-    Some(hird_core::sidebar::usage_surface(window, anchor, point(&payload["contentHeight"])?, payload["compact"] == true))
 }
 
 /// The initial saved view may include hundreds of rows. Refer to each inline provider

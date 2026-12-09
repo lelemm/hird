@@ -226,8 +226,8 @@ pub(crate) struct UiState {
     pub pr_more: Option<((ThreadKey, String), egui::Rect)>,
     /// The threads whose rows were drawn this frame (their pull requests are kept fresh).
     pub pr_visible: Vec<ThreadKey>,
-    /// The last WPF pull request text edit acknowledged by the controller.
-    pub wpf_pr_edit: u64,
+    /// The last Android pull request text edit acknowledged by the controller.
+    pub pr_edit_revision: u64,
     /// Screenshots only: show this sidebar row's `+N` list as if hovered.
     pub pr_more_force: Option<ThreadKey>,
     /// Screenshots only: show this account's rate-limit tooltip as if hovered (D161).
@@ -260,12 +260,12 @@ pub(crate) struct UiState {
     pub ime_composing: bool,
     /// The skill picker over the composer (`/` and `$`).
     pub(crate) skills: crate::skills_ui::Picker,
-    /// The same picker over the WPF composer.
-    pub(crate) wpf_skills: crate::skills_ui::WpfSkills,
+    /// The same picker over the Android composer.
+    pub(crate) view_skills: crate::skills_ui::ViewSkills,
     /// Last renderer stop receipts (composer key, local token), not hub acknowledgements.
     pub(crate) voice_stop_token: Option<(String, String)>,
     pub(crate) turn_stop_token: Option<(String, String)>,
-    pub(crate) wpf_text: std::cell::RefCell<crate::view_controller::TextUpdates>,
+    pub(crate) view_text: std::cell::RefCell<crate::view_controller::TextUpdates>,
     pub settings: bool,
     pub settings_page: Page,
     /// Settings → Advanced → Hub → Transfer hub to…: the destination picked, and whether the
@@ -282,7 +282,7 @@ pub(crate) struct UiState {
     /// Settings → Hubs → Remove This PC, open (P435).
     #[cfg(feature = "hub")]
     pub remove_local: Option<local_choice::RemoveLocal>,
-    /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, WPF dialog).
+    /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, Android dialog).
     pub hub_rename: Option<(String, String)>,
     pub reclaim_confirm: Option<String>,
     /// Settings → Advanced → Hub → Update HIRD on <pc>…, confirming (P453).
@@ -302,7 +302,7 @@ pub(crate) struct UiState {
     pub dialog_drafts: HashMap<(TargetId, hird_protocol::ThreadId, RequestId), hird_core::dialogs::DialogDraft>,
     /// The inbox dialog shown over the shell (opened from Needs you or a notification).
     pub inbox_dialog: Option<(TargetId, RequestId)>,
-    /// The last WPF draft edit acknowledged for a hosted request.
+    /// The last Android draft edit acknowledged for a hosted request.
     pub inbox_edit_revision: Option<(TargetId, RequestId, u64)>,
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
     pub focus_search: bool,
@@ -470,7 +470,7 @@ impl UiState {
             list_focus: false,
             pr_more: None,
             pr_visible: Vec::new(),
-            wpf_pr_edit: 0,
+            pr_edit_revision: 0,
             pr_more_force: None,
             limits_tip_force: None,
             focus_card: None,
@@ -485,10 +485,10 @@ impl UiState {
             scroll_anchor: None,
             ime_composing: false,
             skills: Default::default(),
-            wpf_skills: Default::default(),
+            view_skills: Default::default(),
             voice_stop_token: None,
             turn_stop_token: None,
-            wpf_text: Default::default(),
+            view_text: Default::default(),
             settings: false,
             settings_page: Page::Targets,
             transfer_target: None,
@@ -2891,7 +2891,7 @@ impl HirdApp {
                             let selection = lp.target.as_ref().and_then(|t| t.selection);
                             self.insert_into_draft(&lp.draft, &lp.text, selection);
                         } else {
-                            // The WPF shell inserts it into the box that asked itself.
+                            // The Android shell inserts it into the box that asked itself.
                             self.files.paste_events.push((None, egui::Event::Paste(lp.text)));
                             self.ctx.request_repaint();
                         }
@@ -2924,7 +2924,7 @@ impl HirdApp {
                 Action::OpenCreatePr(k) => {
                     self.ui.menu = None;
                     if self.client.state.create_pr.is_none() {
-                        self.ui.wpf_pr_edit = 0;
+                        self.ui.pr_edit_revision = 0;
                         self.client.open_create_pr(&k);
                     }
                 }
@@ -3996,7 +3996,7 @@ impl eframe::App for HirdApp {
         #[cfg(feature = "preview")]
         let next = self.browser_agent.step(&mut self.client, &mut self.browsers, &mut self.preview_ui, std::time::Instant::now());
         #[cfg(not(feature = "preview"))]
-        let next = self.browser_agent.step(&mut self.client, &mut self.browsers, std::time::Instant::now());
+        let next = self.browser_agent.step_view(&mut self.client, &mut self.browsers, std::time::Instant::now());
         if let Some(delay) = next {
             ctx.request_repaint_after(delay);
         }

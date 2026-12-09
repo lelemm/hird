@@ -304,7 +304,7 @@ fun ThreadScreen(
                     }
                 }
             }
-            // The request cards on screen, so the hub does not notify them (as WPF reports them).
+            // The request cards on screen, so the hub does not notify them.
             val currentSend by androidx.compose.runtime.rememberUpdatedState(send)
             if (!covered && !startup.readOnly) {
                 LaunchedEffect(listState, threadId, startup) {

@@ -2,11 +2,9 @@
 
 The Android client ([docs/14-android.md](../docs/14-android.md), plan in
 [docs/plan/android.md](../docs/plan/android.md), work package A3). It is a thin view over the
-HIRD window controller, the same one the Windows WPF renderer drives
-(`crates/hird-app/src/view_controller.rs`). The controller sends JSON view frames and receives JSON commands
-(`{"command": "...", "payload": {...}}`). This app draws the frames with Jetpack Compose and
-sends the commands WPF sends. The reference for every view is its counterpart in
-`tools/wpf-preview`.
+HIRD window controller (`crates/hird-app/src/view_controller.rs`). The controller sends JSON
+view frames and receives JSON commands (`{"command": "...", "payload": {...}}`).
+Jetpack Compose draws those frames and sends commands over JNI.
 
 ## Build
 
@@ -137,7 +135,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 
 | File | What |
 | --- | --- |
-| `core/ViewStore.kt` | Frame merging as WPF does it: each view replaces the previous one; the transcript's `rowChanges` patch rows by id and `order` reorders; a transcript without `prompts` keeps the old index. Only changed views are republished, so Compose recomposes only on change. |
+| `core/ViewStore.kt` | Frame merging: each view replaces the previous one; the transcript's `rowChanges` patch rows by id and `order` reorders; a transcript without `prompts` keeps the old index. Only changed views are republished, so Compose recomposes only on change. |
 | `core/Transport.kt`, `core/NativeController.kt` | The two transports. |
 | `ui/Theme.kt`, `ui/Design.kt` | Resolved `shell.palette`, initial-frame `designMetrics`, Android width groups, bundled fonts, and pressed fills. |
 | `ui/ListScreen.kt` | A01: the list (sidebar frame). |
@@ -184,8 +182,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
   Every change is reported with `sidebar.selection`; `selectionReset` clears it. Selected rows
   have a drag handle: dragging it over a group outlines the group and shows "Move to …" or the
   controller's refusal; a drop sends `section.drop` with the ids.
-- **The composer's text.** The field is the source of truth while typing. As in WPF's
-  `UpdateText`, the controller's `text` is ignored when it is an echo of one of our own edits
+- **The composer's text.** The field is the source of truth while typing. The controller's `text` is ignored when it is an echo of one of our own edits
   and adopted otherwise (sent, cleared, a queued message opened for editing).
 - **The controller belongs to the process** (`HirdRuntime`), not to the activity. Closing the
   window keeps it, and its attach, alive while Keep running in the background is on; Quit (in
@@ -216,12 +213,12 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
   state badge (tap opens; touch and hold shows the row card), the rate-limit bars and Settings.
   Expanded width (≥ 840 dp) shows the full list.
 - **Dialogs** use the full width on a phone (Fork carries long previews); Create pull request has
-  its own form (Into, Title, Description, Draft, Ask the agent), as WPF's `PullRequestForm`.
+  its own form (Into, Title, Description, Draft, Ask the agent).
 - **Window notices:** `shell.status` (Dismiss → `shell.dismissStatus`) and a card per stopped
   WSL distro (`shell.stoppedWsl`, Start it → `shell.startWsl`) on the list; the thread shows
   the status as a banner.
 - **Key bindings** are recorded with a hardware keyboard: tap the key cap, press the chord
-  (`settings.action{id, values:{key, ctrl, alt, shift, command}}`, WPF's key names); Esc
+  (`settings.action{id, values:{key, ctrl, alt, shift, command}}`, canonical key names); Esc
   cancels, Backspace or Delete clears.
 - **Testing:** see "Testing on the emulator" for the emulator settings this needs.
 - **Theme.** Dark, light, system (`shell.systemTheme` on every UI-mode change) and custom

@@ -12,9 +12,7 @@ import kotlinx.serialization.json.JsonObject
 
 /*
  * The agents view (`crates/hird-app/src/view_controller/agents.rs`) read into plain values, with no Compose in
- * sight, so the ordering, folding, overflow and time-limit rules are unit-tested on the JVM. The
- * rules are those of `tools/wpf-preview/Views/AgentsView.xaml.cs` (BuildPill, ReadGroups,
- * OpenBudgetTimeMenu) and `AgentsItems.cs` (AgentsData).
+ * sight, so the ordering, folding, overflow and time-limit rules are unit-tested on the JVM.
  */
 
 /** All rows the agents view knows, by id: the groups' rows first, then siblings not already in a group. */
@@ -25,7 +23,7 @@ fun agentRows(view: JsonElement?): Map<String, JsonObject> {
     return out
 }
 
-/** The default heading and glyph of a cluster when the frame leaves them out (WPF ReadGroups). */
+/** The default heading and glyph of a cluster when the frame leaves them out. */
 fun clusterDefaults(id: String): Pair<String, String> = when (id) {
     "spawnedBy" -> "Spawned by" to "↑"
     "workers" -> "Workers" to "⑂"
@@ -77,7 +75,7 @@ sealed interface PillEntry {
     data object Related : PillEntry
 }
 
-/** The pill as WPF's BuildPill builds it: clusters in group order, each in the pill's own order. */
+/** Pill order: clusters in group order, each in the pill's own order. */
 fun pillEntries(view: JsonElement?, variant: JsonElement? = null): List<PillEntry> {
     val out = mutableListOf<PillEntry>()
     val budget = view["budget"]
@@ -137,7 +135,7 @@ sealed interface SheetEntry {
 /**
  * The sheet's rows, the docked order (A08b): *Siblings* (self marked), each cluster in its docked
  * order with inactive agents folded unless [unfolded] holds the section,
- * then *Spawned by* at the foot (WPF BuildDock and BuildDockParent).
+ * then *Spawned by* at the foot.
  */
 fun sheetEntries(view: JsonElement?, unfolded: Set<String>): List<SheetEntry> {
     val out = mutableListOf<SheetEntry>()
@@ -239,7 +237,7 @@ data class TimeMenu(val title: String, val unavailable: String?, val choices: Li
             )
         }
 
-        /** Hours typed into the custom field: digits only, 1 to 10 000, or null (WPF's Submit). */
+        /** Hours typed into the custom field: digits only, 1 to 10 000, or null. */
         fun hours(text: String): Int? {
             val t = text.trim()
             if (t.isEmpty() || !t.all { it in '0'..'9' }) return null

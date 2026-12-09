@@ -1,6 +1,6 @@
 //! What a renderer paints for a sidebar thread row, a Related-agents row and a sidebar group
 //! header — decided once, here, so every renderer paints the same thing (egui from these
-//! structs, WPF from their JSON).
+//! structs, Android from their JSON).
 //!
 //! A row's meta line is an ordered list of typed [`MetaItem`]s, each with its drop priority:
 //! while the line does not fit, the item with the lowest `drop` leaves first (whole items only;

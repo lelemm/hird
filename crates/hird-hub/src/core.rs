@@ -1808,7 +1808,7 @@ impl Core {
                     let name = &device.hostname;
                     !name.is_empty() && name.len() <= 253 && name.trim() == name
                         && !name.chars().any(char::is_control)
-                        && matches!(device.kind, hird_protocol::MessageClientKind::Egui | hird_protocol::MessageClientKind::Wpf | hird_protocol::MessageClientKind::Android)
+                        && matches!(device.kind, hird_protocol::MessageClientKind::Egui | hird_protocol::MessageClientKind::Android)
                 });
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
             }

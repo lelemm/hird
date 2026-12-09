@@ -133,7 +133,7 @@ pub(super) fn upkeep(app: &mut HirdApp) {
     }
 }
 
-/// Bytes of composer text the markdown styler reads; the rest stays plain. WPF needs it to know
+/// Bytes of composer text the markdown styler reads; the rest stays plain. Android needs it to know
 /// which styled lines of an older text still hold for the text it is showing (P317).
 const MARKDOWN_BUDGET: usize = 64 * 1024;
 const MARKDOWN_PAUSE: Duration = Duration::from_millis(150);
@@ -175,7 +175,7 @@ impl TextUpdates {
         buffer.text.clear();
         buffer.text.push_str(text);
         buffer.local = true;
-        // WPF supplies an edit id so that spans can reference the exact text in its
+        // Android supplies an edit id so that spans can reference the exact text in its
         // pending edits. Android's field currently draws the draft as plain text.
         buffer.markdown = payload["editId"].as_u64().map(|id| (Instant::now() + MARKDOWN_PAUSE, id));
     }
@@ -211,7 +211,7 @@ impl TextUpdates {
 }
 
 pub(super) fn markdown_deadline(app: &HirdApp) -> Option<Instant> {
-    app.ui.wpf_text.borrow().buffer.as_ref()?.markdown.map(|(at, _)| at)
+    app.ui.view_text.borrow().buffer.as_ref()?.markdown.map(|(at, _)| at)
 }
 
 fn set_markdown(view: &mut Value, text: &str) {
@@ -231,7 +231,7 @@ fn markdown_spans(text: &str) -> Vec<Value> {
     use hird_core::markstyle::{self, Style};
     let mut offset = 0;
     markstyle::style(text, MARKDOWN_BUDGET).into_iter().filter_map(|span| {
-        // WPF indexes UTF-16; the parser gives contiguous UTF-8 byte ranges.
+        // Android indexes UTF-16; the parser gives contiguous UTF-8 byte ranges.
         let style = match span.style {
             Style::Plain if span.range.end == text.len() => return None,
             Style::Plain => None,
@@ -241,7 +241,7 @@ fn markdown_spans(text: &str) -> Vec<Value> {
             Style::Italic => Some("italic"),
             Style::Code => Some("code"),
             // Kept apart from inline code: a line wholly inside a fence stays code while it is
-            // edited, so WPF can keep it styled until this text's own spans arrive.
+            // edited, so Android can keep it styled until this text's own spans arrive.
             Style::CodeBlock => Some("block"),
         };
         let start = offset;
@@ -294,7 +294,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
         .open_composer()
         .or_else(|| selected_thread(app).cloned().map(DraftRef::Thread))
     else {
-        app.ui.wpf_text.borrow_mut().invalidate();
+        app.ui.view_text.borrow_mut().invalidate();
         return json!({ "showEditor": false });
     };
     let state = &app.client.state;
@@ -378,7 +378,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                     "actions": stopped.then(|| action("startWsl", header::START_STOPPED_TARGET, !app.client.start_target_pending(&key.target))).into_iter().collect::<Vec<_>>()
                 }));
                 v["notices"] = json!(notices);
-                app.ui.wpf_text.borrow_mut().fields(&mut v, &draft, text, Instant::now());
+                app.ui.view_text.borrow_mut().fields(&mut v, &draft, text, Instant::now());
                 return v;
             }
             let compacting = app.client.compacting(&key);
@@ -476,7 +476,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                         }
                         v["shellCapable"] = json!(shell_capable(state, &key));
                         if let Some(mode) = &shell {
-                            // `send`, `hint`, Send now and attach stay those of a message: WPF
+                            // `send`, `hint`, Send now and attach stay those of a message: the client
                             // shows these instead while in the mode, and goes back to them the
                             // moment the user leaves it, before this view is redrawn (P346).
                             let mut view = shell_view(state, &key, mode);
@@ -514,7 +514,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
         }
         DraftRef::New(id) => {
             let Some(d) = state.new_threads.iter().find(|d| d.id == id) else {
-                app.ui.wpf_text.borrow_mut().invalidate();
+                app.ui.view_text.borrow_mut().invalidate();
                 return Value::Null;
             };
             // The empty state's sentence (P608): "Create a thread for ‹project› in the worktree
@@ -630,14 +630,14 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
             DraftRef::New(id) => state.new_threads.iter().find(|d| d.id == *id).and_then(|d| hird_core::skills::for_new_thread(state, d)),
         };
         if let Some(c) = comp {
-            v["skills"] = app.ui.wpf_skills.view(&draft_key, text, &c, state);
+            v["skills"] = app.ui.view_skills.view(&draft_key, text, &c, state);
         }
     }
-    app.ui.wpf_text.borrow_mut().fields(&mut v, &draft, editor_text, Instant::now());
+    app.ui.view_text.borrow_mut().fields(&mut v, &draft, editor_text, Instant::now());
     v
 }
 
-/// Whether a leading `!` in this thread's composer runs a command (P344): WPF enters `!` mode
+/// Whether a leading `!` in this thread's composer runs a command (P344): Android enters `!` mode
 /// the moment one is typed at the start, before the controller echoes the edit.
 fn shell_capable(state: &hird_core::state::AppState, key: &ThreadKey) -> bool {
     state.transcripts.get(key).and_then(|t| t.effective.as_ref()).is_some_and(|e| {
@@ -646,7 +646,7 @@ fn shell_capable(state: &hird_core::state::AppState, key: &ThreadKey) -> bool {
 }
 
 /// The `!`-mode composer (P346): the prompt row, and the thread's earlier commands newest
-/// first for ↑. The draft text keeps its `!`; WPF shows the field without it.
+/// first for ↑. The draft text keeps its `!`; Android shows the field without it.
 fn shell_view(state: &hird_core::state::AppState, key: &ThreadKey, mode: &header::ShellMode) -> Value {
     let mut history = hird_core::compose::shell_history(state, key);
     history.reverse();
@@ -712,9 +712,9 @@ fn skills_of(app: &HirdApp, draft: &DraftRef) -> Option<(hird_core::skills::Comp
 fn follow_caret(app: &mut HirdApp, draft: &DraftRef, p: &Value) {
     let Some(caret) = p["caret"].as_u64() else { return };
     let key = draft.store_key();
-    app.ui.wpf_skills.caret(&key, usize::try_from(caret).unwrap_or(usize::MAX));
+    app.ui.view_skills.caret(&key, usize::try_from(caret).unwrap_or(usize::MAX));
     if let Some((comp, text)) = skills_of(app, draft)
-        && let Some(scope) = app.ui.wpf_skills.settle(&key, &text, &comp, &app.client.state)
+        && let Some(scope) = app.ui.view_skills.settle(&key, &text, &comp, &app.client.state)
     {
         app.client.skills_list(&scope, false);
     }
@@ -850,7 +850,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             let queue_id = thread.as_ref().and_then(|key| app.client.state.queue_edits.get(key))
                 .map(|edit| edit.queue_id.as_str());
             if p["local"] == true && (p["textKey"].as_str() != queue_id
-                || p["textRevision"].as_u64().unwrap_or_default() != app.ui.wpf_text.borrow().revision)
+                || p["textRevision"].as_u64().unwrap_or_default() != app.ui.view_text.borrow().revision)
             {
                 return Ok(());
             }
@@ -859,11 +859,11 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                 DraftRef::Thread(k) => {
                     if let Some(edit) = app.client.state.queue_edits.get_mut(k) {
                         edit.text = text.to_owned();
-                        app.ui.wpf_text.borrow_mut().record(&draft, Some(&edit.queue_id), text, p);
+                        app.ui.view_text.borrow_mut().record(&draft, Some(&edit.queue_id), text, p);
                         return Ok(());
                     }
                     if crate::btw::edit(app,k,text) {
-                        app.ui.wpf_text.borrow_mut().record(&draft,None,text,p);
+                        app.ui.view_text.borrow_mut().record(&draft,None,text,p);
                         follow_caret(app, &draft, p);
                         return Ok(());
                     }
@@ -886,7 +886,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                     }
                 }
             }
-            app.ui.wpf_text.borrow_mut().record(&draft, None, text, p);
+            app.ui.view_text.borrow_mut().record(&draft, None, text, p);
             follow_caret(app, &draft, p);
             Some(Action::DraftEdited(draft))
         }
@@ -896,7 +896,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         }
         "composer.skillDismiss" => {
             if let Some((comp, text)) = skills_of(app, &draft) {
-                app.ui.wpf_skills.dismiss(&draft.store_key(), &text, &comp);
+                app.ui.view_skills.dismiss(&draft.store_key(), &text, &comp);
             }
             None
         }
@@ -930,7 +930,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             "paste" => {
                 use chrono::{Datelike as _, Timelike as _};
                 let t = chrono::Local::now();
-                // The WPF shell routes the reply to the composer that asked itself.
+                // The Android shell routes the reply to the composer that asked itself.
                 app.files.paste(
                     Some(draft),
                     None,
@@ -1162,14 +1162,14 @@ mod tests {
         edit["text"] = json!("**draft**");
         command(&mut app, "composer.edit", &edit).unwrap();
         // Place the wake in the future to keep this assertion independent of machine speed.
-        app.ui.wpf_text.borrow_mut().buffer.as_mut().unwrap().markdown =
+        app.ui.view_text.borrow_mut().buffer.as_mut().unwrap().markdown =
             Some((Instant::now() + Duration::from_secs(60), 2));
         let typing = view(&app, &map, None);
         assert!(typing.get("text").is_none());
         assert!(typing.get("markdown").is_none());
         assert_eq!(app.client.draft(&draft).unwrap().text, "**draft**");
 
-        app.ui.wpf_text.borrow_mut().buffer.as_mut().unwrap().markdown = Some((Instant::now(), 2));
+        app.ui.view_text.borrow_mut().buffer.as_mut().unwrap().markdown = Some((Instant::now(), 2));
         let settled = view(&app, &map, None);
         assert!(settled.get("text").is_none());
         assert_eq!(settled["markdownEditId"], 2);
@@ -1255,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn exposes_file_choices_and_manual_compaction_to_wpf() {
+    fn exposes_file_choices_and_manual_compaction() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
         let key = hird_core::demo::threads::users();

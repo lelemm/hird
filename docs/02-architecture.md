@@ -1185,7 +1185,7 @@ writer selection, and writes. The target measures provider invocation and confir
 
 The Troubleshoot report includes message pump and frame time. For a matching Stop or approval
 event it records time from sending to receiving the event and to issuing a frame. In egui the
-frame is built on the UI thread. For WPF and Android it is the controller's view update.
+frame is built on the UI thread. For Android it is the controller's view update.
 Each process measures its durations on its own clock.
 
 The daemon's ordered persistence service groups writes for one file behind that file's data
@@ -1333,7 +1333,7 @@ Events in one platform batch share its capture time. Gesture timing uses that ti
 delivery. A batch's reported size applies after its input. Past 100 ms of queue age, later
 passes in one frame can catch up within an 8 ms budget. The queue applies its bound at 500 ms,
 when hidden, or above 256 queued events. See [Input order](07-ui.md#input-order) for what the
-user sees. WPF uses its native dispatcher for ordered event delivery and hit testing.
+user sees.
 
 ## Footprint budget
 
@@ -1504,18 +1504,11 @@ second. Interactive deadlines can wake sooner, including the focused terminal cu
 
 ### Windows compatibility
 
-Windows releases use egui (P594). A saved `windows-wpf` or `windows-compat` preference
-becomes **Automatic**, which starts with egui's Windows backend selection. Obsolete WPF
-start and crash markers are discarded.
+Windows uses egui (P594). Unknown saved renderer ids use **Automatic**; unknown
+start and crash markers are ignored.
 
-The [WPF development preview](../tools/wpf-preview/README.md) is built separately and
-requires the opt-in `wpf-preview` feature to launch from HIRD. It exchanges view updates
-and input with the Rust window controller over anonymous pipes. WPF owns the visible window
-and notification-area icon. The controller retains subscriptions, drafts, preferences, and
-the single-instance and quit signals.
-
-The controller loop does not know its transport. It reads JSON commands from a queue and
-writes one JSON view frame per line to any writer; WPF feeds it from its pipes. The Android app
+The controller loop reads JSON commands from a queue and writes one JSON view frame
+per line. The Android app
 (`crates/hird-android`, P376) runs the same loop in-process through
 `hird_app::view_protocol::ViewController`: commands and frames cross JNI over channels, and the
 last frame is `{"stopped": {"error": …}}`. That build leaves out the `desktop` feature (eframe
