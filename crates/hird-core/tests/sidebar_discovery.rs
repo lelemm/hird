@@ -306,6 +306,27 @@ fn sidebar_discovery_preferences_round_trip_through_ui_state() {
 }
 
 #[test]
+fn settled_unread_thread_stays_visible_until_read() {
+    let mut s = state();
+    let key = ThreadKey::new("lab", "api-external");
+    s.threads.get_mut(&key).unwrap().summary.state = hird_protocol::ThreadState::Done;
+    let pref = s.view.entry(key.clone()).or_default();
+    pref.settled = true;
+    pref.unseen = true;
+    let sections = draw(&s, Grouping::default(), &Prefs::default(), &BTreeSet::new());
+    let row = sections.iter().flat_map(|sec| &sec.rows).find(|r| r.key == key).unwrap();
+    assert_eq!(row.display.mark, hird_core::attention::Mark::Done);
+    assert!(row.display.unseen);
+    assert!(!sections.iter().any(|sec| sec.settled_rows.iter().any(|r| r.key == key)));
+
+    s.view.get_mut(&key).unwrap().unseen = false;
+    let sections = draw(&s, Grouping::default(), &Prefs::default(), &BTreeSet::new());
+    assert!(!sections.iter().any(|sec| sec.rows.iter().any(|r| r.key == key)));
+    assert!(sections.iter().any(|sec| sec.settled_rows.iter().any(|r| r.key == key)));
+    assert!(s.is_settled(&key));
+}
+
+#[test]
 fn settled_rows_keep_their_group_and_override_pin_and_mute() {
     let mut s = state();
     let pin = ThreadKey::new("lab", "api-pinned");

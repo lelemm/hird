@@ -728,6 +728,24 @@ export class Mesh implements CoreMeshHooks {
           text = await this.publishArtifact(rt, bytes, name, title);
           break;
         }
+        case "settle_thread": {
+          if (Object.keys(a).length) throw new ToolError("settle_thread takes no arguments and only settles your own thread.");
+          if (rt.record.archived || this.core.retentionFencesThread(rt.id)) {
+            throw new ToolError("This thread cannot be settled while archived or reserved.");
+          }
+          const hub = this.hub;
+          if (!hub || hub.isClosed) throw new ToolError("The HIRD hub is not connected; settlement was not recorded.");
+          try {
+            await hub.requestHost("mesh/settleThread", { threadId: rt.id, opId: randomId("settle_", 12) }, 30_000);
+          } catch (e) {
+            if (e instanceof RpcError && ["connection_closed", "timeout"].includes(e.code)) {
+              throw new ToolError("Settlement outcome is unknown; HIRD did not receive confirmation. Do not retry automatically.");
+            }
+            throw e;
+          }
+          text = "Your thread is settled. Finish your response normally; the user can still read it.";
+          break;
+        }
         case "whoami":
           text = this.whoami(rt);
           break;

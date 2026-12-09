@@ -302,7 +302,8 @@ waiting for the hub.
 ### Settled threads
 
 Android shares the hub’s Settle / Unsettle flag, per-header counted Settled disclosure
-(without chevrons), and Archive all / Delete all confirmation flows. The hub setting
+(without chevrons), and Archive all / Delete all confirmation flows. Unseen settled threads
+stay in the ordinary list until read. The hub setting
 **Auto settle on PR merge** is shared with desktop. See [sidebar](07-ui.md#sidebar).
 
 ### Contextual rail

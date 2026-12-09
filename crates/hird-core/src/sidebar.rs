@@ -664,7 +664,11 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     groups.sort_by(|a, b| latest(&b.1.1).cmp(&latest(&a.1.1)).then_with(|| a.0.cmp(&b.0)));
     for (id, (header, mut keys)) in groups {
         keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
-        let (settled_rows, rows): (Vec<_>, Vec<_>) = keys.iter().map(|k| row(k, age(k), true)).partition(|r| state.is_settled(&r.key) && !state.summary(&r.key).is_some_and(|s| s.archived));
+        // Completion remains in the ordinary list until the user has seen it. The
+        // durable settlement flag itself is unchanged by marking the thread read.
+        let (settled_rows, rows): (Vec<_>, Vec<_>) = keys.iter().map(|k| row(k, age(k), true))
+            .partition(|r| state.is_settled(&r.key) && !state.is_unseen(&r.key)
+                && !state.summary(&r.key).is_some_and(|s| s.archived));
         out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len() + settled_rows.len(), discovery: None, rows, settled_rows });
     }
     let worker_section = |kind, id, name: String, mut keys: Vec<ThreadKey>| {

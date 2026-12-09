@@ -428,3 +428,28 @@ fn settling_is_a_view_patch_and_does_not_clear_existing_flags() {
     assert!(c.state.summary(&idle).unwrap().archived && c.state.is_settled(&idle));
     assert!(!labels(&thread_menu(&c.state, &idle, NOW)).iter().any(|label| label == "Unsettle"));
 }
+
+#[test]
+fn opening_a_settled_unread_thread_moves_it_into_the_settled_group() {
+    use hird_core::attention::Mark;
+    let (mut c, hub) = common::boot_with_independent_threads();
+    let key = threads::billing();
+    c.state.threads.get_mut(&key).unwrap().summary.state = hird_protocol::ThreadState::Done;
+    c.set_view(&key, ViewPatch { settled: Some(true), unseen: Some(true), ..Default::default() });
+    settle(&mut c, &hub);
+    let groups = |c: &hird_core::client::Client| sections(
+        &c.state, &AttentionMap::compute(&c.state), Grouping::default(), Ordering::default(),
+        "", Open::default(), NOW, Zone::UTC,
+    );
+    let before = groups(&c);
+    let row = before.iter().flat_map(|s| &s.rows).find(|r| r.key == key).unwrap();
+    assert_eq!(row.display.mark, Mark::Done);
+    assert!(row.display.unseen);
+    assert!(!before.iter().any(|s| s.settled_rows.iter().any(|r| r.key == key)));
+    c.open(&key);
+    settle(&mut c, &hub);
+    assert!(!c.state.is_unseen(&key) && c.state.is_settled(&key));
+    let after = groups(&c);
+    assert!(!after.iter().any(|s| s.rows.iter().any(|r| r.key == key)));
+    assert!(after.iter().any(|s| s.settled_rows.iter().any(|r| r.key == key)));
+}

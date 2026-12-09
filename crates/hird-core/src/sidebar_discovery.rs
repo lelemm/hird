@@ -334,6 +334,7 @@ impl Visibility<'_> {
                 display(self.state, self.attention, key).mark,
                 Mark::Waiting | Mark::Background
             )
+            || (self.state.is_settled(key) && self.state.is_unseen(key))
             || row.selected
             || self.state.is_pinned(key)
             || summary.placement.is_some()
