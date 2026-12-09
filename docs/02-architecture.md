@@ -1522,9 +1522,11 @@ address over Tailscale (`AttachConfig::remote`), which it never starts, stops or
 The owner requested an autonomous target-local resource coordinator (2026-12-09).
 Pressure means stalled work, not merely CPU utilisation or used disk capacity.
 On Linux the machine-wide PSI CPU, memory and I/O readings detect contention
-caused by both HIRD and unrelated processes. The initial detector uses three
-consecutive high samples and six quiet samples to recover; proposed thresholds
-are CPU 50/15%, I/O 25/5%, memory 10/2% at a five-second cadence. Missing metrics
+caused by both HIRD and unrelated processes. The detector samples PSI some avg10 every five seconds. It requires 24 consecutive
+high CPU samples (about 120 seconds), 12 high I/O samples (about 60 seconds),
+or 6 high memory samples (about 30 seconds). Thresholds are CPU 50/15%,
+I/O 25/5%, memory 10/2% (high/recovery). Recovery requires 12 consecutive
+quiet samples (about 60 seconds). Missing metrics
 are not zero. Non-Linux equivalents remain to be implemented.
 
 The Linux target daemon samples without an attached host. When it has active
