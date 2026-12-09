@@ -669,6 +669,9 @@ pub(crate) struct CreateProject {
     pub clone_name_edited: bool,
     /// The last clone sent, followed in `AppState::project_clones`.
     pub clone_op: Option<hird_protocol::OpId>,
+    /// What that clone was sent with ([`Self::clone_details`]): an operation id is only ever
+    /// asked again with the same details.
+    pub clone_sent: Option<[String; 4]>,
 }
 
 impl CreateProject {
@@ -690,6 +693,7 @@ impl CreateProject {
             clone_name: String::new(),
             clone_name_edited: false,
             clone_op: None,
+            clone_sent: None,
         }
     }
 
@@ -779,12 +783,28 @@ impl CreateProject {
         }
     }
 
+    /// The clone's details as typed: URL, where it goes, its folder, the project's name.
+    pub(crate) fn clone_details(&self) -> [String; 4] {
+        [self.url.trim(), self.parent.trim(), self.folder_name.trim(), self.clone_name.trim()].map(str::to_owned)
+    }
+
+    /// The operation to ask again: the last clone's, when its outcome is unknown and nothing
+    /// was changed since — the target then answers with what happened instead of cloning
+    /// twice. Changed details are a new clone.
+    pub(crate) fn clone_to_check(&self, state: &hird_core::state::AppState) -> Option<hird_protocol::OpId> {
+        use hird_core::state::CloneStatus;
+        self.clone_op.clone()
+            .filter(|op| matches!(state.project_clones.get(op), Some(CloneStatus::Failed { unknown: true, .. })))
+            .filter(|_| self.clone_sent.as_ref() == Some(&self.clone_details()))
+    }
+
     pub(crate) fn clone_progress<'a>(&self, state: &'a hird_core::state::AppState) -> hird_core::projects::CloneProgress<'a> {
         use hird_core::projects::CloneProgress;
         use hird_core::state::CloneStatus;
         match self.clone_op.as_ref().and_then(|op| state.project_clones.get(op)) {
             Some(CloneStatus::Running) => CloneProgress::Running,
-            Some(CloneStatus::Failed { message, unknown, .. }) => CloneProgress::Failed { message, unknown: *unknown },
+            // "Check and clone" only while the details are the ones sent.
+            Some(CloneStatus::Failed { message, unknown, .. }) => CloneProgress::Failed { message, unknown: *unknown && self.clone_to_check(state).is_some() },
             Some(CloneStatus::Done) | None => CloneProgress::Idle,
         }
     }
@@ -2243,9 +2263,9 @@ impl HirdApp {
     /// twice; otherwise a new one.
     /// `~` and `~/…` in where the clone goes are resolved when the home folder is known.
     fn clone_project(&mut self) {
-        use hird_core::state::CloneStatus;
         let Some(cp) = self.ui.create_project.as_ref() else { return };
-        let reuse = cp.clone_op.clone().filter(|op| matches!(self.client.state.project_clones.get(op), Some(CloneStatus::Failed { unknown: true, .. })));
+        let reuse = cp.clone_to_check(&self.client.state);
+        let details = cp.clone_details();
         let op = reuse.unwrap_or_else(|| self.client.op_id());
         let (target, url, parent, folder, name, for_draft) =
             (cp.target.clone(), cp.url.trim().to_owned(), hird_core::folder_picker::for_target(&self.client.state, &cp.target, &cp.parent), cp.folder_name.trim().to_owned(), cp.clone_name.trim().to_owned(), cp.for_draft);
@@ -2255,6 +2275,7 @@ impl HirdApp {
         self.client.clone_project(&target, &op, &url, &parent, &folder, &name, for_draft);
         if let Some(cp) = self.ui.create_project.as_mut() {
             cp.clone_op = Some(op);
+            cp.clone_sent = Some(details);
         }
     }
 

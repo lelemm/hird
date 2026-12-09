@@ -884,7 +884,9 @@ The dialog stays open while the clone runs, shows that it is running, and closes
 project exists. Closing it early leaves the clone running on the target; the project appears
 when it is done, and a failure is shown as a notice. The operation id makes the request safe
 to repeat: after an unknown outcome the dialog's **Check and clone** sends the same id, and the
-target answers with what happened instead of cloning twice.
+target answers with what happened instead of cloning twice. That id goes again only with the
+details it was sent with; once any of them changes, the button reads **Clone** and sends a new
+one. A token is never sent over plain `http://`: such a URL is cloned with git as it is.
 
 #### Project registration and icon
 

@@ -838,6 +838,35 @@ mod tests {
         assert!(app.client.state.project_clones.is_empty());
     }
 
+    /// After an unknown outcome the same operation is asked again only with the same details;
+    /// changed details are a new clone with a new operation id.
+    #[test]
+    fn an_unknown_clone_is_checked_with_its_own_details_only() {
+        use hird_core::state::CloneStatus;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let target = hird_protocol::TargetId::new("devbox");
+        let mut cp = crate::sidebar::create_project_for(&app, &target, "/home/dev/api");
+        cp.cloning = true;
+        cp.edit("url", "https://github.com/acme/widgets.git".into(), None);
+        let first = hird_protocol::OpId::new("op-first");
+        cp.clone_op = Some(first.clone());
+        cp.clone_sent = Some(cp.clone_details());
+        app.ui.create_project = Some(cp);
+        app.client.state.project_clones.insert(first.clone(), CloneStatus::Failed { message: "lost".into(), unknown: true, shown: false });
+        let cp = app.ui.create_project.as_ref().unwrap();
+        assert_eq!(cp.clone_to_check(&app.client.state), Some(first.clone()), "the same details: ask the same operation");
+        assert!(matches!(cp.clone_progress(&app.client.state), hird_core::projects::CloneProgress::Failed { unknown: true, .. }));
+        app.ui.create_project.as_mut().unwrap().edit("url", "https://github.com/acme/gadgets.git".into(), None);
+        let cp = app.ui.create_project.as_ref().unwrap();
+        assert_eq!(cp.clone_to_check(&app.client.state), None, "changed details are a new clone");
+        assert!(matches!(cp.clone_progress(&app.client.state), hird_core::projects::CloneProgress::Failed { unknown: false, .. }), "the button says Clone again");
+        app.apply(vec![Action::CloneProject]);
+        let cp = app.ui.create_project.as_ref().unwrap();
+        assert_ne!(cp.clone_op.as_ref(), Some(&first));
+        assert_eq!(cp.clone_sent.as_ref().map(|d| d[0].as_str()), Some("https://github.com/acme/gadgets.git"));
+    }
+
     /// Esc in the picker goes back to Create project unchanged (Create project stays open);
     /// the repository root still fills the folder; a relative folder is a field error that
     /// blocks Create.
