@@ -1432,3 +1432,20 @@ folders or native slash commands.
 execute a workflow whose `agent()` calls spawn HIRD workers. Workers could use any
 supported harness (including Codex and Claude Code) on any target. The inline card for
 harness-owned workflows (P447) does not introduce this runner or MCP method.
+
+## Resource-pressure incidents
+
+On a Linux target, `hirdd` can start one [resource coordinator](02-architecture.md#resource-pressure-and-persistence-latency)
+in an advertised Full access mode during a sustained incident. It is not the
+parent of the other threads. HIRD sends and journals an attributed notice
+containing its address; the coordinator can contact notified local peers and
+they can reply. The coordinator can ask them to coordinate directly, but new
+peer-to-peer contacts still use normal agent permissions.
+
+Resource coordination uses native mid-turn steering or non-interrupting
+delivery where supported, and queues otherwise. It never interrupts a turn
+just to deliver mail or takes over an externally controlled conversation. An
+explicit, reasoned `stop_thread` is a last resort after a coordination request
+was delivered: only one notified, running local thread, with approvals and
+questions protected and no force-stop or subtree authority. This local mesh
+scope expires when the incident recovers or the coordinator finishes.

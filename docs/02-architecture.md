@@ -1523,3 +1523,52 @@ and winit, file dialogs, the system clipboard, the system font scan, the updater
 the preview host); what those did for the controller goes through
 `hird_app::platform::PlatformHooks`, which the embedder fills (P378). Its attach is to a hub by
 address over Tailscale (`AttachConfig::remote`), which it never starts, stops or replaces.
+
+## Resource pressure and persistence latency
+
+The owner requested an autonomous target-local resource coordinator (2026-12-09).
+Pressure means stalled work, not merely CPU utilisation or used disk capacity.
+On Linux the machine-wide PSI CPU, memory and I/O readings detect contention
+caused by both HIRD and unrelated processes. The initial detector uses three
+consecutive high samples and six quiet samples to recover; proposed thresholds
+are CPU 50/15%, I/O 25/5%, memory 10/2% at a five-second cadence. Missing metrics
+are not zero. Non-Linux equivalents remain to be implemented.
+
+The Linux target daemon samples without an attached host. When it has active
+HIRD-controlled threads and an available provider advertises Full access, it
+fences one coordinator launch durably before sending it to that provider. An
+uncertain launch is not retried, even after restart, until a new pressure
+episode. The coordinator has its own root thread, with no parent delegation.
+The detector writes one HIRD-authored notice per eligible active local thread,
+including the coordinator address, into the mesh and transcript. It attempts
+steering or the provider's native mid-turn delivery; if neither is possible,
+the notice is visible immediately and stays queued for the next supported
+boundary instead of silently stopping the turn.
+
+The coordinator asks what work is in progress, identifies costly workloads,
+and introduces their threads to one another to negotiate resource-intensive
+time slots. Workers use their normal mesh permissions when reaching out to
+other workers. Outside workloads have priority; agents adapt to the resources
+left over. The coordinator can stop only a notified HIRD-owned local turn,
+with a reason and after a delivered request to cooperate. This cannot recurse
+through workers, force-stop a harness, take over a foreign session, or clear
+an outstanding question or approval. Once the incident ends or the
+coordinator finishes, the elevated mesh scope expires. The coordinator is
+visible above Pinned until Done and read, when it moves to Settled.
+
+Separately, measure and improve the HIRD control and durable event pipeline:
+provider ingress commit, processed versus checkpointed position, age of oldest
+unapplied event, journal publication, hub queue, UI receipt, and send-operation
+latency. A 2026-12-09 trace showed provider completion at 12:35:58, ingress receipt
+by 12:36:06, and incomplete UI rendering at 12:39. The cursor had hundreds of
+committed but unapplied events. Multi-second fsync stalls and synchronous
+event-loop stalls compounded the backlog. Cursor replacement coalesces at up
+to 100 ms, flushing sooner when 512 processed events await checkpointing, and
+appends already batch. The cursor still covers only a durably applied prefix;
+shutdown flushes it and recovery retains the same replay and deduplication rules.
+The operation log for control requests has bounded priority over queued ordinary
+jobs and fsyncs: after four foreground dispatches with ordinary work waiting,
+normal work gets a turn. It cannot preempt a running sync, or change the ordering
+or durability of any file. Remove unnecessary synchronous I/O from the daemon's
+live path. Never publish an uncommitted
+approval or weaken the journal/deduplication guarantees.

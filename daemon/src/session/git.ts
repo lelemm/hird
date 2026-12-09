@@ -38,35 +38,32 @@ function slash(p: string): string {
   return p.split(path.sep).join("/");
 }
 
+async function exists(dir: string): Promise<boolean> {
+  return fs.promises.access(dir).then(() => true, () => false);
+}
+
 /** Where `dir` sits in a git repository; null outside git, when git is absent, or on any failure. */
 export async function resolveRepo(git: GitRunner, dir: string): Promise<RepoLocation | null> {
-  if (!fs.existsSync(dir)) return null;
+  if (!await exists(dir)) return null;
   const top = await git(dir, ["rev-parse", "--show-toplevel"]);
   if (!top.ok) return null;
   const root = top.out.trim();
   const common = await git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   const gitDir = await git(dir, ["rev-parse", "--path-format=absolute", "--git-dir"]);
   if (!common.ok || !root) return null;
-  const realPath = (input: string) => {
+  const realPath = async (input: string) => {
     const absolute = path.resolve(dir, input);
-    try { return fs.realpathSync.native(absolute); } catch { return absolute; }
+    return fs.promises.realpath(absolute).catch(() => absolute);
   };
-  const repo = realPath(common.out.trim());
-  let real = dir;
-  try {
-    real = fs.realpathSync(dir);
-  } catch {
-    /* keep it as given */
-  }
-  let realRoot = root;
-  try {
-    realRoot = fs.realpathSync(root);
-  } catch {
-    /* keep it as given */
-  }
+  const [repo, real, realRoot, localGitDir] = await Promise.all([
+    realPath(common.out.trim()),
+    fs.promises.realpath(dir).catch(() => dir),
+    fs.promises.realpath(root).catch(() => root),
+    gitDir.ok ? realPath(gitDir.out.trim()) : null,
+  ]);
   const rel = slash(path.relative(realRoot, real)) || ".";
   const loc: RepoLocation = { repo, relative: rel === ".." || rel.startsWith("../") ? "." : rel, root };
-  const linked = gitDir.ok && realPath(gitDir.out.trim()) !== repo;
+  const linked = localGitDir !== null && localGitDir !== repo;
   if (linked) loc.worktreeName = path.basename(root);
   return loc;
 }
@@ -164,6 +161,8 @@ export class GitStatusStore {
   private data: StoreFile;
   private inFlight = new Map<string, Promise<GitStatus | null>>();
   private saveTimer: NodeJS.Timeout | null = null;
+  private saving: Promise<void> | null = null;
+  private dirty = false;
   private closed = false;
 
   constructor(
@@ -196,7 +195,7 @@ export class GitStatusStore {
     if (running) return running;
     const p = this.limiter.run(async () => {
       let next: GitStatus | null;
-      if (!fs.existsSync(root)) {
+      if (!await exists(root)) {
         const prev = this.data.checkouts[root];
         next = prev ? { ...prev, removed: true } : null;
       } else {
@@ -207,6 +206,7 @@ export class GitStatusStore {
       if (next) this.data.checkouts[root] = next;
       else delete this.data.checkouts[root];
       if (JSON.stringify(this.stable(next ?? undefined)) !== before) {
+        this.dirty = true;
         this.scheduleSave();
         this.onChange(root);
       }
@@ -224,20 +224,38 @@ export class GitStatusStore {
   }
 
   private scheduleSave(): void {
-    if (this.saveTimer || this.closed) return;
+    if (this.saveTimer || this.saving || this.closed) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.save();
+      void this.save();
     }, 200);
+    this.saveTimer.unref();
   }
 
-  save(): void {
-    if (this.closed) return;
+  save(): Promise<void> {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    this.persistence.replaceSync(this.file, "git-status.json", JSON.stringify(this.data), false);
+    if (this.saving) return this.saving;
+    if (!this.dirty) return Promise.resolve();
+    this.saving = this.writeLatest();
+    return this.saving;
+  }
+
+  private async writeLatest(): Promise<void> {
+    try {
+      while (this.dirty) {
+        this.dirty = false;
+        // Cache only: an atomic async rename is sufficient. Losing a snapshot
+        // on power failure is harmless; the checkout is refreshed on demand.
+        // A failure must not stop a turn or spin on a saturated persistence queue.
+        await this.persistence.replace(this.file, "git-status.json", JSON.stringify(this.data), false)
+          .catch(() => {});
+      }
+    } finally {
+      this.saving = null;
+    }
   }
 
   /** Resolves once nothing is being computed (tests, shutdown). */
@@ -245,8 +263,8 @@ export class GitStatusStore {
     while (this.inFlight.size > 0) await Promise.all([...this.inFlight.values()]);
   }
 
-  close(): void {
-    this.save();
+  close(): Promise<void> {
     this.closed = true;
+    return this.save();
   }
 }

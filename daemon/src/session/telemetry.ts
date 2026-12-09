@@ -4,6 +4,7 @@ import { totalmem, freemem, availableParallelism } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { TargetTelemetry } from "../protocol/generated/types.js";
+import { sampleResourcePressure } from "./resource-pressure.js";
 
 const run = promisify(execFile);
 const INTERVAL = 5000;
@@ -59,13 +60,12 @@ async function collect(): Promise<TargetTelemetry> {
     : process.platform === "linux" && process.env.WSL_DISTRO_NAME ? "wsl" : process.platform;
   const result: TargetTelemetry = { sampledAt, platform, cpuKind: "unavailable", volumes: [] };
   if (process.platform === "linux") {
-    const [psi, mem, mounts] = await Promise.all([
-      readFile("/proc/pressure/cpu", "utf8").catch(() => ""),
+    const [pressure, mem, mounts] = await Promise.all([
+      sampleResourcePressure(),
       readFile("/proc/meminfo", "utf8").catch(() => ""),
       readFile("/proc/self/mountinfo", "utf8").catch(() => ""),
     ]);
-    const pressure = psi.match(/^some .*avg10=([\d.]+)/m);
-    if (pressure) { result.cpuPressure = Number(pressure[1]); result.cpuKind = "psi"; }
+    if (pressure.cpu !== undefined) { result.cpuPressure = pressure.cpu; result.cpuKind = "psi"; }
     const available = mem.match(/^MemAvailable:\s+(\d+)\s+kB/m);
     result.memoryTotal = totalmem();
     if (available) result.memoryUsed = Math.max(0, result.memoryTotal - Number(available[1]) * 1024);

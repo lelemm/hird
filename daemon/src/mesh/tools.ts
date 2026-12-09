@@ -228,10 +228,10 @@ const MESH_TOOLS: ToolDef[] = [
   },
   {
     name: "stop_thread",
-    description: "Stop a thread working for you — one of your workers, or theirs (any thread beneath you) — and everything it spawned, unless `subtree` is false. A stopped thread is held: it does not start again by itself, and messages to it wait, until you (or the user) send it a message. Reports, per thread: stopped, was not running, or did not respond.",
+    description: "Stop a thread working for you — one of your workers, or theirs (any thread beneath you) — and everything it spawned, unless `subtree` is false. A stopped thread is held: it does not start again by itself, and messages to it wait, until you (or the user) send it a message. HIRD resource coordinators may stop one notified local incident peer as a last resort after a cooperation request, and must give a reason.",
     inputSchema: {
       type: "object",
-      properties: { thread: str("The worker's address."), subtree: bool("Also stop every thread it spawned, and theirs (default true). false: just this one.") },
+      properties: { thread: str("The worker's address."), subtree: bool("Also stop every thread it spawned, and theirs (default true). false: just this one."), reason: str("For HIRD resource coordinators: why stopping is necessary and what cooperation was already attempted.") },
       required: ["thread"],
       additionalProperties: false,
     },

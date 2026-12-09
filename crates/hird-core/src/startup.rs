@@ -142,6 +142,7 @@ impl Snapshot {
                 running_commands: None,
                 artifacts: None,
                 wake: None,
+                resource_incident: s.resource_incident.clone(),
             };
             (key.target.clone(), summary, state.view.get(key).cloned().unwrap_or_default())
         }).collect();

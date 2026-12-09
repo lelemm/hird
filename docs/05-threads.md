@@ -79,6 +79,7 @@ pub struct ThreadSummary {
     pub control: Control,            // Free | Mine | OtherClient | External
     pub forked_from: Option<ThreadId>,
     pub spawned_by: Option<Address>, // the agent that started this thread, possibly on another target
+    pub resource_incident: Option<String>, // target-local incident, for resource coordinators only
     pub children: u32,               // threads this one spawned; listed on demand
     pub peers: u32,                  // threads it has exchanged messages with but did not spawn
     pub root: Option<Address>,       // the orchestration this thread belongs to, if any

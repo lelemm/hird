@@ -7792,6 +7792,10 @@ export interface ThreadSummary {
    */
   reportsToParent?: boolean | null;
   /**
+   * The target-local hardware pressure incident coordinated by this thread.
+   */
+  resourceIncident?: string | null;
+  /**
    * The orchestration root this thread belongs to, when it was spawned or messaged by an
    * agent.
    */

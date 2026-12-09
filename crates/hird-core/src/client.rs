@@ -1776,6 +1776,7 @@ impl Client {
                 };
                 let more = r.more;
                 self.state.apply_sync(&t, r, &live);
+                self.clear_shown_unseen();
                 if connected && !more
                     && let Some(target) = self.state.target_mut(&t).filter(|target| target.connected())
                 {
@@ -1933,6 +1934,7 @@ impl Client {
                     let now = Timestamp::new("");
                     let summary = ThreadSummary {
                         wake: None,
+                        resource_incident: None,
                         id: thread_id,
                         instance: draft.instance.clone().unwrap_or_default(),
                         title,
@@ -2991,7 +2993,11 @@ impl Client {
                     {
                         t.sync_token = p.token;
                     }
+                    let coordinator = p.thread.resource_incident.is_some().then(|| ThreadKey::new(target.clone(), p.thread.id.clone()));
                     self.state.upsert_summary(&target, p.thread);
+                    if let Some(key) = coordinator && self.showing.iter().flatten().any(|shown| *shown == key) {
+                        self.mark_thread_read(&key);
+                    }
                 }
             }
             m::THREAD_REMOVED => {
@@ -3328,9 +3334,15 @@ impl Client {
 
     /// A thread on screen is seen: its unseen mark goes (here and in the hub).
     fn clear_shown_unseen(&mut self) {
-        let shown: Vec<ThreadKey> = self.showing.iter().flatten().filter(|k| self.state.is_unseen(k)).cloned().collect();
-        for k in shown {
-            self.set_view(&k, crate::state::ViewPatch { unseen: Some(false), ..Default::default() });
+        let shown: Vec<ThreadKey> = self.showing.iter().flatten().cloned().collect();
+        for key in shown {
+            self.mark_thread_read(&key);
+        }
+    }
+
+    fn mark_thread_read(&mut self, key: &ThreadKey) {
+        if self.state.is_unseen(key) || self.state.should_settle_resource(key) {
+            self.set_view(key, crate::state::ViewPatch { unseen: Some(false), ..Default::default() });
         }
     }
 
@@ -3457,9 +3469,7 @@ impl Client {
     pub fn open(&mut self, key: &ThreadKey) {
         self.state.selection = Selection::Thread(key.clone());
         self.state.clear_arrival(key);
-        if self.state.is_unseen(key) {
-            self.set_view(key, crate::state::ViewPatch { unseen: Some(false), ..Default::default() });
-        }
+        self.mark_thread_read(key);
         self.watch_transcript(key);
     }
 
@@ -4066,13 +4076,15 @@ impl Client {
 
     /// Apply a patch locally; the wire entry for it.
     fn view_entry(&mut self, key: &ThreadKey, patch: &crate::state::ViewPatch) -> Value {
+        let settled = patch.settled.or_else(|| (patch.unseen == Some(false)
+            && self.state.should_settle_resource(key)).then_some(true));
         let v = self.state.view.entry(key.clone()).or_default();
         let mut params = json!({ "target": key.target, "threadId": key.thread });
         if let Some(p) = patch.pinned {
             v.pinned = p;
             params["pinned"] = json!(p);
         }
-        if let Some(settled) = patch.settled {
+        if let Some(settled) = settled {
             v.settled = settled;
             params["settled"] = json!(settled);
         }

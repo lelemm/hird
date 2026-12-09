@@ -521,7 +521,7 @@ pub fn project(
         if section.kind == SectionKind::UnplacedWorkers && folded.contains(&section.id) {
             section.collapsed = !section.collapsed;
         }
-        if matches!(section.kind, SectionKind::UnplacedWorkers | SectionKind::ProtectedWorkers) {
+        if matches!(section.kind, SectionKind::ResourceCoordinators | SectionKind::UnplacedWorkers | SectionKind::ProtectedWorkers) {
             normal.push(section);
             continue;
         }

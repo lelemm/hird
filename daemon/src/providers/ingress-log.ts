@@ -53,6 +53,7 @@ interface Location {
   segment: Segment;
   offset: number;
   bytes: number;
+  observedAt: number;
 }
 
 interface IngressLimits {
@@ -135,6 +136,11 @@ export class IngressLog<T> {
       pendingBytes: this.outstandingBytes, diskBytes: this.storedBytes,
       failure: this.failure && String(this.failure.error),
     };
+  }
+
+  ageAt(position: number): number | undefined {
+    const observed = this.entries.get(position)?.observedAt;
+    return observed === undefined || !Number.isFinite(observed) ? undefined : Math.max(0, Date.now() - observed);
   }
 
   hasCarrierSpace(payloadBytes: number): boolean {
@@ -284,7 +290,7 @@ export class IngressLog<T> {
         segment.through = record.position;
         if (record.position > this.appliedThrough) {
           if (record.position !== this.sealedThrough + 1) throw new Error(`missing ingress position before ${record.position}`);
-          this.entries.set(record.position, { segment, offset, bytes });
+          this.entries.set(record.position, { segment, offset, bytes, observedAt: Date.parse(record.observedAt) });
           this.sealedThrough = record.position;
         }
         segment.charge += bytes + RECORD_OVERHEAD;
@@ -353,7 +359,7 @@ export class IngressLog<T> {
     this.assignedThrough = position;
     const write = large ? segment.largeWrite! : segment.open!.then(writer => writer.append(line));
     const saved = write.then(() => {
-      this.entries.set(position, { segment, offset, bytes });
+      this.entries.set(position, { segment, offset, bytes, observedAt: Date.parse(record.observedAt) });
       while (this.entries.has(this.sealedThrough + 1)) this.sealedThrough++;
       return position;
     }, (error: unknown) => {

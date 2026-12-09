@@ -207,7 +207,9 @@ pub struct ThreadRow {
 /// What a section is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SectionKind {
-    /// "Pinned · N", second.
+    /// Special hardware resource coordinators, above Pinned.
+    ResourceCoordinators,
+    /// "Pinned · N".
     Pinned,
     /// A desktop heading for the project/worktree sections of a target.
     Machine(TargetId),
@@ -590,10 +592,13 @@ fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
     (id, Some(header))
 }
 
+const RESOURCE_COORDINATORS_ID: &str = "resource-coordinators";
+
 /// The section id that holds a thread, for scrolling to it.
 pub fn section_of(state: &AppState, grouping: Grouping, key: &ThreadKey) -> Option<String> {
     let s = state.summary(key)?;
     if state.is_settled(key) && !s.archived { return Some("settled".into()); }
+    if s.resource_incident.is_some() && !s.archived { return Some(RESOURCE_COORDINATORS_ID.into()); }
     Some(group_of(state, key, s, grouping).0)
 }
 
@@ -678,9 +683,10 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
 
     let mut out = Vec::new();
 
-    // Pinned, then groups, then muted. There is no Needs-you section (D116): a thread that
+    // Resource coordinators, then Pinned, groups, and muted. There is no Needs-you section (D116): a thread that
     // needs the user floats to the top of its own group, and the title row's button (D117)
     // goes to it.
+    let mut coordinators: Vec<ThreadKey> = Vec::new();
     let mut pinned: Vec<ThreadKey> = Vec::new();
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut muted: Vec<ThreadKey> = Vec::new();
@@ -691,6 +697,18 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     let mut ancestors = Ancestors::default();
     for (key, rec) in &state.threads {
         let s = &rec.summary;
+        if s.resource_incident.is_some() && !s.archived {
+            if text_matches(s) {
+                if state.is_settled(key) && map.of(key).is_none() {
+                    if !ordering.running_only || selected == Some(key) || shown_when_running_only(state, map, key, ordering) {
+                        settled.push(key.clone());
+                    }
+                } else {
+                    coordinators.push(key.clone());
+                }
+            }
+            continue;
+        }
         if worker_family::is_worker(s) {
             let kept = worker_family::kept(state, key);
             let (parent, ancestry) = ancestors.of(state, s);
@@ -748,6 +766,20 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         groups.entry(id).or_insert_with(|| (header, Vec::new())).1.push(key.clone());
     }
     let newest_first = |v: &mut Vec<ThreadKey>| v.sort_by(|a, b| updated(state, b).cmp(&updated(state, a)).then_with(|| a.cmp(b)));
+    if !coordinators.is_empty() {
+        coordinators.sort_by(|a, b| row_order(state, map, ordering, a, b));
+        let rows: Vec<ThreadRow> = coordinators.iter().map(|k| row(k, age(k), true)).collect();
+        out.push(Section {
+            id: RESOURCE_COORDINATORS_ID.into(),
+            kind: SectionKind::ResourceCoordinators,
+            header: Some(simple_header(format!("Resource coordination · {}", rows.len()))),
+            collapsed: false,
+            count: rows.len(),
+            discovery: None,
+            settled_rows: Vec::new(),
+            rows,
+        });
+    }
     if !pinned.is_empty() {
         pinned.sort_by(|a, b| row_order(state, map, ordering, a, b));
         let rows: Vec<ThreadRow> = pinned.iter().map(|k| row(k, age(k), true)).collect();

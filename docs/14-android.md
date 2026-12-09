@@ -142,6 +142,11 @@ while the activity is resumed, which uses more battery. Turning it off or leavin
 restores the normal screen timeout. The activity uses Android's window flag. One preference is
 stored on the phone and used across all hubs, including when switching between them.
 
+## Resource coordination in the thread list
+
+Desktop and Android share the sidebar projection: resource coordinators appear in
+**Resource coordination** above Pinned until Done and read, then move to **Settled**.
+
 ## Project icons in the thread list
 
 **Confirmed (owner, 2026-12-03), P476.** Android shows project icons in its thread list

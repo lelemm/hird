@@ -1934,7 +1934,7 @@ export class Core {
    * background agents run — is waiting on them, as on mesh workers (D188), until they end
    * and the harness resumes it.
    */
-  private hasPendingUserWork(rt: ThreadRuntime): boolean {
+  hasPendingUserWork(rt: ThreadRuntime): boolean {
     return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
       || this.journalHasUnverifiedRequest(rt);
   }
@@ -1955,7 +1955,7 @@ export class Core {
     if (this.subagentsWorking(rt, depth)) return "waiting";
     if (rt.lastStatus === "failed") return "failed";
     return (r.subagent ? subagentState(r.subagent.status) : null) ??
-      (rt.lastStatus === "completed" && (r.spawnedBy || r.subagent) ? "done" : "idle");
+      (rt.lastStatus === "completed" && (r.spawnedBy || r.subagent || r.resourceIncident) ? "done" : "idle");
   }
 
   private publishedTurn(rt: ThreadRuntime): TurnId | null {
@@ -2042,6 +2042,7 @@ export class Core {
     if (r.linkedChildren?.length) s.linkedChildren = r.linkedChildren;
     if (r.artifacts?.length) s.artifacts = [...r.artifacts];
     if (r.spawnedBy) s.spawnedBy = r.spawnedBy;
+    if (r.resourceIncident) s.resourceIncident = r.resourceIncident;
     this.mesh?.decorate(rt, s);
     // A harness's own sub-agent (D151) is listed under its parent like a worker; a parent
     // counts its sub-agents among its children.
@@ -4206,14 +4207,15 @@ ${plan.markdown}` : p.feedback!;
     overrides: TurnOverrides,
     driver: Driver | null,
     origin: TurnOrigin,
-    extra: { journalItems?: Item[]; mesh?: MeshInputMessage[]; onStarted?: (turnId: TurnId, outcome: TurnStartOutcome) => void | Promise<void>; beforeStart?: () => void | Promise<void>; opId?: string } = {},
+    extra: { journalItems?: Item[]; mesh?: MeshInputMessage[]; onStarted?: (turnId: TurnId, outcome: TurnStartOutcome) => void | Promise<void>; beforeStart?: () => void | Promise<void>; opId?: string; resourceNotice?: boolean } = {},
   ): Promise<TurnStartResult> {
     if (origin === "mesh" && rt.dispatchHeld) throw notActed("thread_in_use", "the recipient is held or its hold is changing");
     if (rt.claimed) throw notActed("turn_in_progress", "another message is being handed to this thread");
     if (rt.compactDriver) throw notActed("turn_in_progress", "context is being compacted");
     const provider = this.provider(rt);
     const turn = rt.activeTurn;
-    const requestBlocks = () => origin === "user" ? this.composerBlockedByRequest(rt) : rt.pendingRequestCount() > 0;
+    const requestBlocks = () => origin === "user" ? this.composerBlockedByRequest(rt)
+      : extra.resourceNotice ? this.hasPendingUserWork(rt) : rt.pendingRequestCount() > 0;
     if (turn && (await this.canSteer(rt))) {
       if (rt.claimed || rt.activeTurn !== turn || requestBlocks()) throw notActed("turn_in_progress", "the recipient changed before the message could be delivered");
       const input = await this.buildInput(rt.uploadsKey, parts, origin, true);
@@ -4245,6 +4247,7 @@ ${plan.markdown}` : p.feedback!;
     }
     let interrupted = false;
     if (rt.activeTurn || rt.dispatching) {
+      if (extra.resourceNotice) throw notActed("turn_in_progress", "this harness cannot steer; a resource notice never interrupts the turn");
       if (origin === "mesh" && rt.dispatchHeld) throw notActed("thread_in_use", "the recipient is held or its hold is changing");
       rt.claimed = true;
       try {
@@ -4275,10 +4278,11 @@ ${plan.markdown}` : p.feedback!;
 
   /** Offer mail only to the same owned turn, with the ownership and approval checks repeated at handoff. */
   async deliverPeer(rt: ThreadRuntime, dispatch: AgentDispatch, beforeSend: () => boolean | Promise<boolean>,
-    beforeFollowOn: (turnId: TurnId) => void | Promise<void>): Promise<TurnId | null> {
+    beforeFollowOn: (turnId: TurnId) => void | Promise<void>, resourceNotice = false): Promise<TurnId | null> {
     const provider = this.provider(rt);
     const turn = rt.activeTurn;
-    const blocked = () => rt.activeTurn !== turn || rt.deleted || rt.dispatching || rt.compactDriver || rt.dispatchHeld || rt.external.external || rt.pendingRequestCount() > 0;
+    const blocked = () => rt.activeTurn !== turn || rt.deleted || rt.dispatching || rt.compactDriver || rt.dispatchHeld || rt.external.external
+      || (resourceNotice ? this.hasPendingUserWork(rt) : rt.pendingRequestCount() > 0);
     if (!provider.deliverPeer || !turn || rt.claimed || blocked()) return null;
     rt.claimed = true;
     try {
@@ -4466,10 +4470,19 @@ ${plan.markdown}` : p.feedback!;
    * `wasNotRunning`, or `didNotRespond` (the turn had not ended after `waitMs`; then, where
    * hirdd owns the harness process, it attempts to end it).
    */
-  async stopAndHold(rt: ThreadRuntime, hold: ThreadHold, waitMs: number): Promise<{ outcome: "stopped" | "wasNotRunning" | "didNotRespond"; detail?: string }> {
+  async stopAndHold(rt: ThreadRuntime, hold: ThreadHold, waitMs: number, resource?: {
+    expectedTurn: TurnId; reason: string; authorised(): boolean;
+  }): Promise<{ outcome: "stopped" | "wasNotRunning" | "didNotRespond"; detail?: string }> {
+    const stillEligible = () => !resource || (resource.authorised() && rt.activeTurn === resource.expectedTurn
+      && !rt.external.external && !this.hasPendingUserWork(rt));
+    if (!stillEligible()) return { outcome: "wasNotRunning", detail: "the incident or recipient turn changed before the stop" };
     await this.setHold(rt, hold);
+    if (!stillEligible()) {
+      if (rt.record.hold === hold) await this.releaseHold(rt);
+      return { outcome: "wasNotRunning", detail: "the incident or recipient turn changed before the stop" };
+    }
     const stopped = (detail?: string) => {
-      this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
+      this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.${resource ? ` Reason: ${resource.reason}` : ""}`);
       return { outcome: "stopped" as const, detail };
     };
     const turn = rt.activeTurn;
@@ -4483,6 +4496,7 @@ ${plan.markdown}` : p.feedback!;
     // A turn the harness is not running at all (its process is gone) cannot answer a Stop.
     if (await this.endLostTurn(rt, turn, waitMs)) return stopped(LOST_TURN_STOPPED);
     if (rt.activeTurn !== turn) return stopped();
+    if (resource) return { outcome: "didNotRespond", detail: "HIRD could not confirm that the turn ended; a resource coordinator never force-stops a harness" };
     if (typeof provider.forceStop === "function") {
       await Promise.race([provider.forceStop(rt.record.native).catch(() => {}), sleepMs(waitMs)]);
       const until = Date.now() + waitMs;
@@ -5408,7 +5422,8 @@ ${plan.markdown}` : p.feedback!;
     parts: InputPart[];
     journalItems: Item[];
     mesh: MeshInputMessage[];
-    spawnedBy: string;
+    spawnedBy?: string;
+    resourceIncident?: string;
     /** Resolved by the local mesh attachment. A caller on another target has no local runtime. */
     parent?: ThreadRuntime | null;
     /** Records the mesh relationship before buffered provider events are published. */
@@ -5420,6 +5435,9 @@ ${plan.markdown}` : p.feedback!;
     this.checkModelEnabled(instance, p.model);
     this.checkModel(instance.descriptor, p.model);
     const uploadsKey = `spawn:${randomId("s", 12)}`;
+    const origin = p.resourceIncident ? "hird" : "mesh";
+    // On the wire this is an attributed mesh frame, not the separate "mode changed"
+    // provider continuation used by an existing HIRD-owned conversation.
     const input = await this.buildInput(uploadsKey, p.parts, "mesh");
     input.mesh = p.mesh;
     // Only a folder of a user's project: an agent's arbitrary path keeps the harness's behaviour.
@@ -5435,7 +5453,8 @@ ${plan.markdown}` : p.feedback!;
       const model = this.newThreadModel(instance, p.model);
       advertisedModel = model ?? instance.descriptor.models?.find((m) => m.isDefault)?.id ?? null;
       started = await provider.startThread({
-        cwd: p.cwd, model, effort: p.effort ?? null, mode: p.mode ?? null, spawnedBy: p.spawnedBy,
+        cwd: p.cwd, model, effort: p.effort ?? null, mode: p.mode ?? null,
+        ...(p.spawnedBy ? { spawnedBy: p.spawnedBy } : {}),
         ...(beforeFirstPrompt ? { beforeFirstPrompt } : {}),
       }, input);
     } catch (e) {
@@ -5457,6 +5476,8 @@ ${plan.markdown}` : p.feedback!;
         model: advertisedModel,
         uploadsKey,
         spawnedBy: p.spawnedBy,
+        ...(p.resourceIncident ? { resourceIncident: p.resourceIncident, titleOverride: p.title,
+          ...(p.mode ? { selectedMode: p.mode } : {}) } : {}),
         ...(p.agents ? { agents: p.agents } : {}),
       },
       true,
@@ -5466,7 +5487,7 @@ ${plan.markdown}` : p.feedback!;
       try {
         await p.onStarted?.(rt, started.turn);
       } finally {
-        await this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
+        await this.turnBegan(rt, started.turn, origin, p.parts, null, p.journalItems);
       }
       this.trustNotice(rt, trusted);
     });
@@ -8297,8 +8318,10 @@ ${plan.markdown}` : p.feedback!;
     if (!this.providerIngress) return [];
     const progress = this.providerIngress.storage.progress;
     const pressure = this.providerIngress.pressure;
+    const application = this.providerIngress.applicationProgress;
     return [
       `provider ingress: disk bytes=${progress.diskBytes} queued bytes=${progress.pendingBytes} committed=${progress.committed} applied=${progress.applied}`,
+      `provider ingress application: processed=${application.processed} unapplied=${application.unapplied} uncheckpointed=${application.uncheckpointed} oldest unapplied ms=${application.oldestUnappliedMs ?? "n/a"}`,
       `provider ingress ${pressure.blockedCarriers ? "behind" : "ready"}: retained bytes=${pressure.retainedBytes} blocked carriers=${pressure.blockedCarriers}`,
       `provider decode: reserved bytes=${this.providerDecode.progress.bytes} peak reserved bytes=${this.providerDecode.progress.peak} blocked=${this.providerDecode.progress.blocked}`,
       ...(this.providerDetachIssue ? [`provider shutdown: ${this.providerDetachIssue}`] : []),
@@ -8315,7 +8338,7 @@ ${plan.markdown}` : p.feedback!;
     this.terminals.shutdown();
     this.voice.shutdown();
     this.calls.shutdown();
-    this.gitStatus.close();
+    await this.gitStatus.close();
     await this.index.close(false);
     for (const rt of this.threads.values()) {
       await rt.journal?.drain();
@@ -8395,7 +8418,7 @@ ${plan.markdown}` : p.feedback!;
     this.terminals.shutdown();
     this.voice.shutdown();
     this.calls.shutdown();
-    this.gitStatus.close();
+    await this.gitStatus.close();
     let journalsSealed = providersQuiesced && !this.providerInputFailed;
     let legacyReplaySafe = true;
     let unmergedPendingWork = false;

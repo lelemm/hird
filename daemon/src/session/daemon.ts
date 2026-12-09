@@ -38,6 +38,7 @@ import { PrTools } from "../forge/pr-tools.js";
 import { Skills } from "./skills.js";
 import { RateLimits } from "./ratelimits.js";
 import { HubHost, type HubHostOptions } from "./hub-host.js";
+import { ResourceCoordinator } from "./resource-coordinator.js";
 
 /** The on-disk state format. Separate from the protocol version and the build. */
 export const STATE_FORMAT = 2;
@@ -355,6 +356,7 @@ export class Daemon implements FrozenCoreHost {
   private readonly logFile: string;
   private readonly startedAt = Date.now();
   private readonly load: ReturnType<typeof monitorLoad>;
+  private readonly resourceCoordinator?: ResourceCoordinator;
   private loadDumpPending: Promise<void> | undefined;
   private readonly clientOptions: ClientOptions;
   private readonly hubHost?: HubHost;
@@ -414,6 +416,17 @@ export class Daemon implements FrozenCoreHost {
     for (const [method, handler] of this.projectIconGeneration.methods()) this.extraMethods.set(method, handler);
     // The agent mesh (WP7): its tools, mailbox, and the daemon side of the hub's relay.
     this.mesh = new Mesh(this.core, { ...config.mesh, log: (l) => this.log(l), socketPath: this.socketPath, home: config.home, env: config.env }, meshStore);
+    if (config.env.HIRD_FAKE_PROVIDER !== "1" && process.platform === "linux") {
+      const file = path.join(config.home, "resource-incident.json");
+      this.resourceCoordinator = new ResourceCoordinator({
+        file,
+        save: data => persistence.replace(file, "resource incident", data),
+        setIncident: id => this.mesh.setResourceIncident(id),
+        prepare: (id, resources, sample) => this.mesh.prepareResourceCoordinator(id, resources, sample),
+        notify: (id, resources) => this.mesh.notifyResourcePressure(id, resources),
+        log: line => this.log(line),
+      });
+    }
     for (const [method, handler] of this.mesh.methods()) this.extraMethods.set(method, handler);
     // Pull requests (D119–D121): the forge methods and the agents' PR tools.
     this.forge = new Forge(this.core, { home: config.home, env: config.env, targetName: () => this.mesh.selfName(), log: (l) => this.log(l), ...config.forge });
@@ -509,6 +522,7 @@ export class Daemon implements FrozenCoreHost {
         await persistence.replace(stateFile, "state.json", JSON.stringify({ ...opening, restoreFence: daemon.restoreFence }));
       }
       await daemon.mesh.start();
+      await daemon.resourceCoordinator?.restore();
       if (server) await daemon.startChannels();
       const startupError = startupErrorPath(config.home);
       if (fs.lstatSync(startupError, { throwIfNoEntry: false })) {
@@ -516,6 +530,7 @@ export class Daemon implements FrozenCoreHost {
         syncDirectory(runDir);
       }
       daemon.markReady();
+      daemon.resourceCoordinator?.start();
       void daemon.dumpLoad(daemon.load.lines());
       daemon.log(`serving build ${config.build} on ${socket}`);
       daemon.checkIdle();
@@ -537,6 +552,7 @@ export class Daemon implements FrozenCoreHost {
       for (const link of daemon?.localLinks ?? []) link.destroy();
       server?.close();
       daemon?.core.stopAdmission();
+      daemon?.resourceCoordinator?.stopAdmission();
       daemon?.mesh.stopDispatching();
       await daemon?.projectIconGeneration.close();
       daemon?.forge.close();
@@ -796,12 +812,14 @@ export class Daemon implements FrozenCoreHost {
         phaseStarted = now;
       };
       this.core.stopAdmission();
+      this.resourceCoordinator?.stopAdmission();
       this.mesh.stopDispatching();
       const connections = [...this.connections];
       let interrupted = true;
       if (this.idleTimer) clearTimeout(this.idleTimer);
       this.server?.close();
       this.channelServer?.close();
+      await this.resourceCoordinator?.drain();
       if (interrupt) {
         try {
           await this.core.interruptAllForUpdate();

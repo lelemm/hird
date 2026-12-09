@@ -337,6 +337,7 @@ impl Fleet {
         let cwd = format!("/home/dev/{proj}");
         let summary = ThreadSummary {
             wake: None,
+            resource_incident: None,
             id: key.thread.clone(),
             instance: InstanceId::new(instance),
             title: title.to_owned(),
