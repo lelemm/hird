@@ -663,6 +663,10 @@ pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &
     let cap = font(text::CAPTION);
     let retry = group_retry_hit(ui, rect, h);
     let mut right = retry.map_or(a.right, |hit| hit.left() + control::PAD_X_SMALL - row::GAP);
+    let count = (h.toggles && !h.expanded && h.count > 0).then(|| format!(" · {}", h.count));
+    let count_w = count.as_ref().map_or(0.0, |c| width(ui, c, cap.clone()));
+    let mark_w = if h.temporary { space::XS + META_GLYPH } else { 0.0 };
+    let name_x = a.text_x + if h.project_icon { 24.0 } else { 0.0 };
     let more = (more_hot || st.hovered || st.focused || st.open)
         .then(|| group_more_hit(ui, rect, h)).flatten();
     if let Some(hit) = more {
@@ -671,7 +675,11 @@ pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &
     } else {
         let target = group_target(h);
         if !target.is_empty() {
-            let label = galley(ui, &target, cap.clone(), p.text2);
+            // Leave room for the leading name even when a target name is very long.
+            let warning = if h.older { META_GLYPH + row::GAP } else { 0.0 };
+            let available = right - name_x - count_w - mark_w - warning - row::GAP;
+            let target_budget = available - (available / 2.0).min(width(ui, h.name, cap.clone()));
+            let label = elided(ui, &target, &cap, p.text2, target_budget);
             right = put_right(painter, label, right, a.line_top, lh, p.text2).left() - row::GAP;
         }
         if h.older {
@@ -679,10 +687,6 @@ pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &
             right -= META_GLYPH + row::GAP;
         }
     }
-    let count = (h.toggles && !h.expanded && h.count > 0).then(|| format!(" · {}", h.count));
-    let count_w = count.as_ref().map_or(0.0, |c| width(ui, c, cap.clone()));
-    let mark_w = if h.temporary { space::XS + META_GLYPH } else { 0.0 };
-    let name_x = a.text_x + if h.project_icon { 24.0 } else { 0.0 };
     let nr = put(painter, elided(ui, h.name, &cap, p.text2, right - name_x - count_w - mark_w), name_x, a.line_top, lh, p.text2);
     let mut x = nr.right();
     // The label's text box: the name and its count as drawn (the temporary mark is not text).
@@ -1849,6 +1853,34 @@ pub(crate) fn passive(p: Painted) -> crate::anchors::Anchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_group_header_keeps_project_name_visible_with_long_target() {
+        let ctx = egui::Context::default();
+        let _app = crate::app::tests::demo_app(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(200.0, row::ONE));
+            let h = GroupHead {
+                name: "Portal",
+                project_icon: true,
+                count: 4,
+                toggles: true,
+                expanded: false,
+                temporary: false,
+                target: "a-very-long-machine-name-that-cannot-fit-in-the-sidebar",
+                connection: None,
+                older: false,
+                retry: false,
+                menu: true,
+            };
+            let painted = group_head(ui, &Palette::DARK, rect, Interaction::default(), &h, false);
+            let label = painted.whole.text.unwrap();
+            let expected = width(ui, "Portal · 4", font(text::CAPTION));
+            assert!((label.width() - expected).abs() < 1.0, "{label:?}");
+            assert!(label.right() < rect.right());
+        });
+        out.textures_delta.clear();
+    }
 
     #[test]
     fn right_anchored_selector_aligns_its_right_edge_and_clears_the_title_bar() {
