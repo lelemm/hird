@@ -152,10 +152,6 @@ fn snapshot(
             2
         }
     });
-    let disk = worktree
-        .or(project)
-        .and_then(|i| sample.volumes.get(i))
-        .or_else(|| sample.volumes.first());
     let memory = sample
         .memory_used
         .zip(sample.memory_total)
@@ -165,15 +161,16 @@ fn snapshot(
         Some(n) if n >= warn => "warning",
         _ => "normal",
     };
-    let disk_used = disk
-        .filter(|v| v.total > 0)
-        .map(|v| percent(v.total.saturating_sub(v.available), v.total));
-    json!({"name":name,"platform":platform,"cpuPercent":sample.cpu_pressure,"ramPercent":memory.map(|(u,t)|percent(u,t)),"diskPercent":disk_used,"available":true,"cpu":sample.cpu_pressure.map(|v|format!("{v:.0}%")).unwrap_or("—".into()),
+    let disk_pressure = sample
+        .disk_pressure
+        .filter(|n| n.is_finite() && (0.0..=100.0).contains(n));
+    let estimated_disk = sample.disk_kind.as_deref() == Some("busyEstimate");
+    json!({"name":name,"platform":platform,"cpuPercent":sample.cpu_pressure,"ramPercent":memory.map(|(u,t)|percent(u,t)),"diskPercent":disk_pressure,"diskKind":sample.disk_kind,"available":true,"cpu":sample.cpu_pressure.map(|v|format!("{v:.0}%")).unwrap_or("—".into()),
         "cpuKind":sample.cpu_kind,"ram":memory.map(|(u,t)|format!("{:.0}%",percent(u,t))).unwrap_or("—".into()),
         "ramDetail":memory.map(|(u,t)|format!("{} / {}",capacity(u),capacity(t))).unwrap_or("—".into()),
         "cpuLevel":level(sample.cpu_pressure,10.0,50.0),"ramLevel":level(memory.map(|(u,t)|percent(u,t)),80.0,95.0),
-        "diskLevel":level(disk_used,90.0,95.0),
-        "disk":disk.map(|v|capacity(v.available)).unwrap_or("—".into()),
+        "diskLevel":if estimated_disk { level(disk_pressure,80.0,95.0) } else { level(disk_pressure,5.0,25.0) },
+        "disk":disk_pressure.map(|v|format!("{v:.0}%")).unwrap_or("—".into()),
         "extra":sample.volumes.len().saturating_sub(1),"critical":volumes.iter().any(|v|v["critical"].as_bool()==Some(true)),"volumes":volumes})
 }
 
@@ -267,6 +264,14 @@ fn mini(painter: &egui::Painter, p: &Palette, system: &Value, field: &str, rect:
     );
 }
 
+fn disk_label(s: &Value) -> &'static str {
+    if s["diskKind"] == "busyEstimate" {
+        "Disk busy (est.)"
+    } else {
+        "Disk pressure"
+    }
+}
+
 fn description(s: &Value) -> String {
     let text = |k: &str| s[k].as_str().unwrap_or("—");
     if s["available"] != true {
@@ -277,8 +282,9 @@ fn description(s: &Value) -> String {
     } else {
         "CPU pressure"
     };
+    let disk = disk_label(s);
     format!(
-        "{} · {cpu} {} · Memory {} · Disk {} free",
+        "{} · {cpu} {} · Memory {} · {disk} {}",
         text("name"),
         text("cpu"),
         text("ram"),
@@ -324,13 +330,17 @@ pub(super) fn rail(ui: &mut egui::Ui, p: &Palette, view: &Value) {
                 color,
             );
             let row = Rect::from_center_size(pos2(r.center().x, y), vec2(r.width(), 14.0));
-            let unit = if *field == "disk" { " used" } else { "" };
+            let label = if *field == "disk" {
+                disk_label(s)
+            } else {
+                *label
+            };
             ui.interact(
                 row,
                 ui.id().with(("resource", s["name"].as_str(), field)),
                 Sense::hover(),
             )
-            .on_hover_text(format!("{label} · {percent}{unit}"));
+            .on_hover_text(format!("{label} · {percent}"));
         }
         resp.on_hover_text(description(s));
     }
@@ -462,7 +472,7 @@ fn system_detail(ui: &mut egui::Ui, p: &Palette, s: &Value) {
         return;
     }
     ui.add_space(4.0);
-    ui.columns(2, |cols| {
+    ui.columns(3, |cols| {
         for (col, (field, label)) in cols.iter_mut().zip([
             (
                 "cpu",
@@ -473,9 +483,21 @@ fn system_detail(ui: &mut egui::Ui, p: &Palette, s: &Value) {
                 },
             ),
             ("ram", "Memory"),
+            ("disk", disk_label(s)),
         ]) {
             col.vertical_centered(|col| {
-                caption(col, label, p.text2);
+                let short = if col.available_width() < 90.0 {
+                    match field {
+                        "cpu" if s["cpuKind"] == "queueEstimate" => "CPU (est.)",
+                        "cpu" => "CPU",
+                        "disk" if s["diskKind"] == "busyEstimate" => "I/O (est.)",
+                        "disk" => "I/O",
+                        _ => label,
+                    }
+                } else {
+                    label
+                };
+                caption(col, short, p.text2).on_hover_text(label);
                 let color = ink(p, &s[format!("{field}Level")]);
                 col.label(
                     egui::RichText::new(s[field].as_str().unwrap_or("—"))
@@ -832,7 +854,7 @@ mod tests {
         app.client.state.hub.reconnecting = false;
         let mut guest = target("guest", json!({"kind":"wsl","distro":"Ubuntu"}));
         let sample = serde_json::from_value(json!({
-            "sampledAt":1, "cpuKind":"psi", "cpuPressure":0.0,
+            "sampledAt":1, "cpuKind":"psi", "cpuPressure":0.0, "diskKind":"psi", "diskPressure":12.5,
             "volumes":[{"paths":["/boot"],"total":100,"available":95},
                        {"paths":["/"],"total":100,"available":7}]
         }))
@@ -841,15 +863,19 @@ mod tests {
         let v = snapshot(&app, &guest, "/work/project", None);
         assert_eq!(v["cpuPercent"], 0.0);
         assert!(v["ramPercent"].is_null());
-        assert_eq!(v["diskPercent"], 93.0);
+        assert_eq!(v["diskPercent"], 12.5);
+        assert_eq!(v["diskLevel"], "warning");
+        assert_eq!(v["volumes"][0]["used"], 93.0);
         assert_eq!(v["volumes"][0]["label"], "/");
         assert_eq!(v["volumes"][0]["project"], true);
         let split = snapshot(&app, &guest, "/work/project", Some("/boot/checkout"));
         assert_eq!(split["volumes"][0]["project"], true);
         assert_eq!(split["volumes"][1]["worktree"], true);
-        assert_eq!(split["diskPercent"], 5.0);
+        assert_eq!(split["diskPercent"], 12.5);
         let same = snapshot(&app, &guest, "/work/project", Some("/work/checkout"));
         assert_eq!(same["volumes"][0]["worktree"], false);
+        guest.telemetry.as_mut().unwrap().1.disk_pressure = None;
+        assert!(snapshot(&app, &guest, "/work", None)["diskPercent"].is_null());
         guest.telemetry.as_mut().unwrap().0 -= std::time::Duration::from_secs(17);
         assert_eq!(snapshot(&app, &guest, "/work", None)["available"], false);
     }

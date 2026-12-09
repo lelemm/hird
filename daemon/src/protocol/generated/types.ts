@@ -6230,6 +6230,11 @@ export type TargetPath = string;
 export interface TargetTelemetry {
   cpuKind: string;
   cpuPressure?: number | null;
+  diskKind?: string | null;
+  /**
+   * PSI I/O stall time, or a Windows disk-busy estimate; absent on older targets.
+   */
+  diskPressure?: number | null;
   memoryTotal?: number | null;
   memoryUsed?: number | null;
   /**

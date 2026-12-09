@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mountPaths, telemetry, windowsVolumes } from "../src/session/telemetry.js";
+import { mountPaths, telemetry, windowsVolumes, windowsDiskPressure } from "../src/session/telemetry.js";
 
 test("Windows storage excludes hidden GUID volumes and keeps named drive paths", () => {
   const volume = (Name: string, Capacity = 1000, FreeSpace = 400) => ({ Name, Capacity, FreeSpace });
@@ -36,4 +36,16 @@ test("concurrent callers share one cached target snapshot", async () => {
   assert.equal(await telemetry(), a);
   assert.ok(a.sampledAt > 0);
   assert.ok(a.volumes.every(volume => volume.total > 0));
+});
+
+
+test("Windows disk pressure estimates the busiest physical disk and distinguishes missing from zero", () => {
+  assert.equal(windowsDiskPressure([{ Name: "0 C:", PercentIdleTime: 100 }]), 0);
+  assert.equal(windowsDiskPressure([
+    { Name: "_Total", PercentIdleTime: 0 },
+    { Name: "0 C:", PercentIdleTime: 80 },
+    { Name: "1 D:", PercentIdleTime: "12" },
+  ]), 88);
+  assert.equal(windowsDiskPressure([{ Name: "_Total", PercentIdleTime: 0 }, { Name: "0 C:", PercentIdleTime: null }]), undefined);
+  assert.equal(windowsDiskPressure(undefined), undefined);
 });

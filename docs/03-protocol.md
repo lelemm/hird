@@ -1114,7 +1114,7 @@ show as-is.
 ### Target telemetry
 
 `target/telemetry` returns a volatile resource snapshot (sample time, optional sampler platform, CPU pressure kind and
-optional value, optional memory counts and local storage volumes with mount aliases). It is
+optional value, optional disk pressure kind and percent (PSI or busy-time estimate), optional memory counts and local storage volumes with mount aliases). It is
 a read-only additive request. The hub polls each live connection once per five seconds,
 does not issue overlapping reads, and stops polling legacy daemons that return
 `method_not_found`. It broadcasts the response using the existing target-routed attach

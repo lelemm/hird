@@ -54,6 +54,17 @@ export function windowsVolumes(value: unknown): TargetTelemetry["volumes"] {
   });
 }
 
+/** The busiest physical disk's active time, a saturation proxy rather than PSI. */
+export function windowsDiskPressure(value: unknown): number | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const idle = value.flatMap(disk => {
+    if (!disk || typeof disk.Name !== "string" || disk.Name === "_Total" || disk.PercentIdleTime == null) return [];
+    const n = Number(disk.PercentIdleTime);
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? [n] : [];
+  });
+  return idle.length ? 100 - Math.min(...idle) : undefined;
+}
+
 async function collect(): Promise<TargetTelemetry> {
   const sampledAt = Date.now();
   const platform = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos"
@@ -65,6 +76,7 @@ async function collect(): Promise<TargetTelemetry> {
       readFile("/proc/meminfo", "utf8").catch(() => ""),
       readFile("/proc/self/mountinfo", "utf8").catch(() => ""),
     ]);
+    if (pressure.io !== undefined) { result.diskPressure = pressure.io; result.diskKind = "psi"; }
     if (pressure.cpu !== undefined) { result.cpuPressure = pressure.cpu; result.cpuKind = "psi"; }
     const available = mem.match(/^MemAvailable:\s+(\d+)\s+kB/m);
     result.memoryTotal = totalmem();
@@ -86,13 +98,15 @@ async function collect(): Promise<TargetTelemetry> {
     // CIM class names are locale independent. One bounded process per target snapshot.
     try {
       const { stdout } = await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-        '$q=(Get-CimInstance Win32_PerfFormattedData_PerfOS_System).ProcessorQueueLength; $v=@(Get-CimInstance Win32_Volume -Filter "DriveType=3" | Select-Object Name,Capacity,FreeSpace); @{queue=$q;volumes=$v}|ConvertTo-Json -Compress -Depth 3'],
+        '$q=(Get-CimInstance Win32_PerfFormattedData_PerfOS_System).ProcessorQueueLength; $d=@(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction SilentlyContinue | Select-Object Name,PercentIdleTime); $v=@(Get-CimInstance Win32_Volume -Filter "DriveType=3" | Select-Object Name,Capacity,FreeSpace); @{queue=$q;disks=$d;volumes=$v}|ConvertTo-Json -Compress -Depth 3'],
         { timeout: 4000, windowsHide: true, maxBuffer: 256 * 1024 });
       const data = JSON.parse(stdout);
       if (typeof data.queue === "number") {
         result.cpuKind = "queueEstimate";
         result.cpuPressure = Math.min(100, 100 * data.queue / availableParallelism());
       }
+      const disk = windowsDiskPressure(data.disks);
+      if (disk !== undefined) { result.diskPressure = disk; result.diskKind = "busyEstimate"; }
       result.volumes = windowsVolumes(data.volumes);
     } catch { /* leave unsupported metrics absent */ }
   }

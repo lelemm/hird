@@ -223,6 +223,11 @@ pub struct TargetTelemetry {
     pub cpu_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_pressure: Option<f64>,
+    /// PSI I/O stall time, or a Windows disk-busy estimate; absent on older targets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_pressure: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_total: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1191,6 +1191,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if path == "/" {volumes.push(hird_protocol::TelemetryVolume {paths:vec!["/boot".into()],total:2*gib,available:gib});}
             Some((std::time::Instant::now(),hird_protocol::TargetTelemetry {
                 platform:Some(String::from(platform)), sampled_at:0, cpu_kind:String::from(kind), cpu_pressure:Some(cpu),
+                disk_pressure:Some(12.0), disk_kind:Some(if platform == "windows" { "busyEstimate" } else { "psi" }.into()),
                 memory_total:Some(32*gib), memory_used:Some(ram*gib), volumes,
             }))
         };

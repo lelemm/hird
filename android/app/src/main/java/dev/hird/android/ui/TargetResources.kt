@@ -136,7 +136,7 @@ internal fun TargetResourceFooter(telemetry: JsonElement, modifier: Modifier = M
                             weight = if (i == selected) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
                         if (i != selected) alert(system)?.let { (field,level) ->
                             val value = system[field + "Percent"].double
-                            val label = if (field == "disk") "Disk" else field.uppercase()
+                            val label = if (field == "disk") { if (system["diskKind"].text == "busyEstimate") "Disk (est.)" else "Disk pressure" } else field.uppercase()
                             if (value != null) T("$label ${value.toInt()}%", type.small, c.resourceInk(level), maxLines = 1)
                         }
                     }
@@ -148,7 +148,7 @@ internal fun TargetResourceFooter(telemetry: JsonElement, modifier: Modifier = M
             return@Column
         }
         Row(Modifier.fillMaxWidth()) {
-            for ((field, label) in listOf("cpu" to if (s["cpuKind"].text == "queueEstimate") "CPU (est.)" else "CPU pressure", "ram" to "Memory")) {
+            for ((field, label) in listOf("cpu" to if (s["cpuKind"].text == "queueEstimate") "CPU (est.)" else "CPU pressure", "ram" to "Memory", "disk" to if (s["diskKind"].text == "busyEstimate") "Disk busy (est.)" else "Disk pressure")) {
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(m.xs)) {
                     val ink = c.resourceInk(s[field + "Level"].text)
                     T(label, type.small, c.muted)
