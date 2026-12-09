@@ -2189,15 +2189,41 @@ export class CodexProvider implements HarnessProvider {
     return threads;
   }
 
+  /** An active root Codex reads but does not list: accepted only when it has no messages. */
+  private async readUnlistedArchiveRoot(conn: CodexConnection, root: NativeId): Promise<Thread> {
+    let thread: (Thread & { turns?: unknown[] }) | undefined;
+    try {
+      ({ thread } = await conn.request("thread/read", { threadId: root, includeTurns: true }) as {
+        thread: Thread & { turns?: unknown[] };
+      });
+    } catch (error) {
+      if (error instanceof CodexRpcError && /missing source rollout|no rollout/i.test(error.message)) {
+        throw new Error("Codex no longer has this conversation's history on disk, so it cannot archive it.");
+      }
+      if (error instanceof CodexRpcError && /not found|not loaded/i.test(error.message)) {
+        throw new Error("Codex no longer knows this conversation, so it cannot archive it.");
+      }
+      throw error;
+    }
+    if (thread?.id !== root) throw new Error("Codex could not verify the requested native archive root.");
+    if (thread.preview || !Array.isArray(thread.turns) || thread.turns.length) {
+      throw new Error("Codex reads this conversation but leaves it out of its thread list, so HIRD cannot verify what archiving it would include.");
+    }
+    return thread;
+  }
+
   async inspectArchiveScope(root: NativeId, archive: boolean): Promise<NativeArchiveMember[]> {
     const conn = await this.ensure();
     const listed = (archived: boolean, filter: Record<string, unknown>) => this.listRetentionThreads(conn, archived, filter);
     const roots = await Promise.all([listed(false, { includedThreadIds: [root] }), listed(true, { includedThreadIds: [root] })]);
-    if (roots.flat().length !== 1 || roots.flat()[0]?.id !== root) {
+    if (roots.flat().length > 1 || roots.flat().some((thread) => thread.id !== root)) {
       throw new Error("Codex could not verify the requested native archive root.");
     }
     const rootArchived = roots[1].length !== 0;
-    const parent = roots[rootArchived ? 1 : 0][0]!;
+    // Codex (verified on 0.175.0) leaves a conversation with no messages out of its active
+    // listing, yet reads and archives it. Such a root cannot have spawned descendants; the
+    // ancestry and attachment listings below still run and fail closed if a filter is ignored.
+    const parent = roots.flat()[0] ?? await this.readUnlistedArchiveRoot(conn, root);
     if (parent.attachedToThreadId || parent.ephemeral) {
       throw new Error("Codex cannot verify a separate archive scope for an attached or temporary thread.");
     }

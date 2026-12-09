@@ -131,6 +131,36 @@ test("Codex retention releases only its idle subscriber and verifies the complet
   }
 });
 
+test("Codex archives an empty conversation it leaves out of its active listing", async () => {
+  const r = await rig();
+  try {
+    let read: Record<string, unknown> = { id: THREAD_ID, preview: "", turns: [], status: { type: "notLoaded" },
+      cwd: "/work/fixture", source: "vscode", ephemeral: false, attachedToThreadId: null, parentThreadId: null };
+    r.fake.handlers.set("thread/read", () => {
+      return "__error" in read ? read : { thread: read };
+    });
+    // Codex 0.175.0 lists no empty conversation in the active partition, with or without filters.
+    r.fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+    r.fake.handlers.set("thread/loaded/list", () => ({ data: [], nextCursor: null }));
+    const scope = await r.provider.inspectArchiveScope(THREAD_ID, true);
+    assert.deepEqual(scope.map((member) => [member.info.native, member.info.archived, member.scopeRoot, member.openReason]),
+      [[THREAD_ID, false, THREAD_ID, null]]);
+    assert.equal(r.fake.requests("thread/read").at(-1)?.params.includeTurns, true);
+
+    read = { ...read, preview: "Clonar repositório", turns: [{ id: TURN_ID }] };
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /leaves it out of its thread list/);
+    read = rpcError(-32600, `invalid paginated history lineage for ${THREAD_ID}: missing source rollout`);
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /no longer has this conversation's history on disk/);
+    // An ignored ancestry filter returns every thread and still fails closed.
+    read = { id: THREAD_ID, preview: "", turns: [], status: { type: "notLoaded" } };
+    const other = { id: CHILD_ID, preview: "Other", status: { type: "idle" }, cwd: "/work/fixture", source: "vscode" };
+    r.fake.handlers.set("thread/list", (params) => ({ data: params.archived || params.includedThreadIds ? [] : [other], nextCursor: null }));
+    await assert.rejects(r.provider.inspectArchiveScope(THREAD_ID, true), /inconsistent native archive members/);
+  } finally {
+    await r.done();
+  }
+});
+
 test("Codex resolves a fork's session and waits for the worker launch hook", async () => {
   const r = await rig();
   let allow!: () => void;
