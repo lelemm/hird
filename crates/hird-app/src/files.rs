@@ -100,7 +100,7 @@ pub(crate) enum Outcome {
     /// The file picker closed (`None`: cancelled, or no picker is available).
     Picked(DraftRef, Option<Vec<PathBuf>>),
     /// A paste into a composer (`Some`), or into another text field (`None`: text only), for
-    /// the destination that asked (`None`: the caller routes it itself, as the WPF shell does).
+    /// the destination that asked (`None`: the caller routes it itself, as the Android shell does).
     Pasted(Option<DraftRef>, Option<PasteTarget>, Clip),
     /// A long text, made into a file.
     Encoded(Encoded),
@@ -268,7 +268,7 @@ impl Files {
         }
     }
 
-    /// WPF consumes the same display-sized pixels directly as premultiplied BGRA.
+    /// Android consumes the same display-sized pixels directly as premultiplied BGRA.
     pub(crate) fn wire_thumb(&self, key: &ThumbKey) -> Option<&serde_json::Value> {
         let Some(Thumb::Ready { image, wire, .. }) = self.thumbs.get(key) else { return None };
         Some(wire.get_or_init(|| {

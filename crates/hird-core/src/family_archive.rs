@@ -7,6 +7,19 @@ use hird_protocol::{HousekeepingStatusResult, ThreadFamilyAction, ThreadFamilyFo
 pub const REVIEW_DIALOG_ID: &str = "family-archive-review";
 pub const REPORT_DIALOG_ID: &str = "family-archive-report";
 
+/// The dialog action that offers to remove the selected thread from HIRD (P612).
+pub const FORGET_ACTION: &str = "forget";
+
+/// Blockers that clear by themselves or once the user finishes something elsewhere: only these
+/// earn "yet" in the title. Anything else says what to do instead (P612).
+const WAITABLE_BLOCKERS: &[&str] = &[
+    "turn_in_progress", "awaiting_user", "worker_waiting", "queued_work", "pending_work_unknown",
+    "native_view", "open_view", "orchestration_live", "target_offline", "admission_unavailable",
+];
+
+/// The harness no longer has the conversation's history: only removing HIRD's record helps.
+pub const HISTORY_MISSING: &str = "history_missing";
+
 #[derive(Clone, Debug)]
 pub struct FamilyArchiveReview {
     pub request_id: i64,
@@ -30,6 +43,8 @@ pub struct ReviewDialog {
     /// Blockers, member rows, and notices in separate display groups.
     pub groups: Vec<Vec<String>>,
     pub confirm: Option<&'static str>,
+    /// The thread to offer **Remove from HIRD…** for, when its harness has lost its history.
+    pub forget: Option<crate::key::ThreadKey>,
 }
 
 impl ReviewDialog {
@@ -49,6 +64,9 @@ impl ReviewDialog {
             });
             view.actions.push(Action::cancel());
         } else {
+            if self.forget.is_some() {
+                view.actions.push(Action::quiet(FORGET_ACTION, "Remove from HIRD…"));
+            }
             view.actions.push(Action::close());
         }
         view
@@ -68,10 +86,13 @@ impl FamilyArchiveReview {
         } else {
             format!("{verb} “{}”?", self.root_title)
         };
-        let blocked_title = if self.bulk {
-            format!("Cannot {} the selected threads yet", verb.to_lowercase())
-        } else {
-            format!("Cannot {} {} yet", verb.to_lowercase(), self.root_title)
+        let blocked_title = |waitable: bool| {
+            let yet = if waitable { " yet" } else { "" };
+            if self.bulk {
+                format!("Cannot {} the selected threads{yet}", verb.to_lowercase())
+            } else {
+                format!("Cannot {} {}{yet}", verb.to_lowercase(), self.root_title)
+            }
         };
         let review = match &self.result {
             None => {
@@ -79,13 +100,15 @@ impl FamilyArchiveReview {
                     title: "Checking dependencies".into(),
                     groups: Vec::new(),
                     confirm: None,
+                    forget: None,
                 };
             }
             Some(Err(error)) => {
                 return ReviewDialog {
-                    title: blocked_title,
+                    title: blocked_title(false),
                     groups: vec![vec![error.clone()]],
                     confirm: None,
+                    forget: None,
                 };
             }
             Some(Ok(review)) => review,
@@ -97,8 +120,11 @@ impl FamilyArchiveReview {
             .iter()
             .filter(|member| member.address != review.selection.root)
             .count();
+        let codes = || review.blockers.iter()
+            .chain(review.members.iter().flat_map(|member| &member.blockers));
         let title = if !can_confirm {
-            blocked_title
+            blocked_title(codes().next().is_some()
+                && codes().all(|blocker| WAITABLE_BLOCKERS.contains(&blocker.code.as_str())))
         } else if self.bulk {
             format!("{verb} {} reviewed threads?", review.members.len())
         } else {
@@ -167,10 +193,15 @@ impl FamilyArchiveReview {
                 .unwrap_or_default();
             notices.push(format!("The hub checks for work immediately before sending. Full protection needs the newer hirdd on {target}."));
         }
+        let root = &self.selection.root;
+        let forget = (!can_confirm && !self.bulk
+            && codes().any(|blocker| blocker.code == HISTORY_MISSING && blocker.address == *root))
+            .then(|| crate::key::ThreadKey::from_address(root)).flatten();
         ReviewDialog {
             title,
             groups: [blockers, rows, notices].into_iter().filter(|group| !group.is_empty()).collect(),
             confirm: can_confirm.then_some(verb),
+            forget,
         }
     }
 }
@@ -298,9 +329,51 @@ mod tests {
 
         review.result = Some(Err("A worker is still running.".into()));
         let error = review.dialog(|_| "Local".into());
-        assert_eq!(error.title, "Cannot archive the selected threads yet");
+        assert_eq!(error.title, "Cannot archive the selected threads");
         assert_eq!(error.body(), "A worker is still running.");
         assert_eq!(error.confirm, None);
+    }
+
+    fn blocked(code: &str, bulk: bool) -> FamilyArchiveReview {
+        let root = Address::new(&TargetId::new("local"), &ThreadId::new("root"));
+        let selection = ThreadFamilyForecastParams { root: root.clone(), action: ThreadFamilyAction::Archive };
+        FamilyArchiveReview {
+            request_id: 1,
+            selection: selection.clone(),
+            root_title: "Clonar repositório".into(),
+            bulk,
+            result: Some(Ok(HubThreadFamilyForecastResult {
+                selection,
+                members: vec![],
+                blockers: vec![hird_protocol::ThreadFamilyBlocker {
+                    address: root,
+                    code: code.into(),
+                    detail: "Codex no longer has this conversation's saved history. You can remove it from HIRD.".into(),
+                }],
+                digest: None,
+                windows_host_disk_unmeasured: None,
+                legacy_write: None,
+            })),
+        }
+    }
+
+    #[test]
+    fn a_lost_history_says_what_to_do_and_offers_remove_from_hird() {
+        let review = blocked(HISTORY_MISSING, false).dialog(|_| "Local".into());
+        assert_eq!(review.title, "Cannot archive Clonar repositório");
+        assert_eq!(review.forget, Some(crate::key::ThreadKey::new(TargetId::new("local"), ThreadId::new("root"))));
+        let actions: Vec<_> = review.presentation().actions.iter().map(|a| (a.name.clone(), a.label.clone())).collect();
+        assert_eq!(actions, [(FORGET_ACTION.to_owned(), "Remove from HIRD…".to_owned()), ("close".into(), "Close".into())]);
+        // A bulk review names no single thread to remove.
+        assert_eq!(blocked(HISTORY_MISSING, true).dialog(|_| "Local".into()).forget, None);
+        // A scope the harness cannot report: no "yet", nothing to remove.
+        let scope = blocked("archive_scope_unavailable", false).dialog(|_| "Local".into());
+        assert_eq!(scope.title, "Cannot archive Clonar repositório");
+        assert_eq!(scope.forget, None);
+        assert_eq!(scope.presentation().actions.len(), 1);
+        // Waiting unblocks a running turn: "yet" stays.
+        assert_eq!(blocked("turn_in_progress", false).dialog(|_| "Local".into()).title,
+            "Cannot archive Clonar repositório yet");
     }
 
     #[test]

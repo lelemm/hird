@@ -249,7 +249,7 @@ export class AzureAdapter implements ForgeAdapter {
     const repo = await this.repository();
     const q = `searchCriteria.sourceRefName=${encodeURIComponent(`refs/heads/${branch}`)}&searchCriteria.status=all&$top=20&${API}`;
     const r = await this.json<{ value?: AzPr[] }>("GET", `${this.projectBase}/_apis/git/repositories/${repo.id}/pullrequests?${q}`);
-    const prs = r.value ?? [];
+    const prs = (r.value ?? []).filter((p) => p.sourceRefName === `refs/heads/${branch}`);
     const out: PrSummary[] = [];
     let policyCalls = 0;
     for (const p of prs) {

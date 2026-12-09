@@ -160,3 +160,65 @@ pub struct ProjectChangeFolderParams {
     pub project_id: ProjectId,
     pub folder: TargetPath,
 }
+
+/// One checkout of a project's repository on the target (`worktree/list`, P609): the main
+/// checkout or a linked worktree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    /// The checkout's root (its top-level directory).
+    pub root: TargetPath,
+    /// The project's folder inside it: the root joined with the project's path relative to
+    /// its own checkout. Where a thread started "in this worktree" works.
+    pub folder: TargetPath,
+    /// The checked-out branch, without `refs/heads/`; absent on a detached head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The repository's main checkout (not a linked worktree).
+    #[serde(default)]
+    pub main: bool,
+}
+
+/// `worktree/list` (P609): the checkouts of a project's repository that exist on the target
+/// (`git worktree list`), the main checkout first. Read-only. Empty outside git.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeListParams {
+    /// The project.
+    pub project_id: ProjectId,
+}
+
+/// Result of `worktree/list`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeListResult {
+    /// The checkouts, the main one first, then by path.
+    #[serde(default)]
+    pub worktrees: Vec<WorktreeInfo>,
+}
+
+/// `worktree/create` (P609): add a linked worktree of a project's repository at
+/// `<main checkout>/.wt/<name>` (`git worktree add`), on the branch `branch` (default: `name`) —
+/// checked out when it exists, else created from the main checkout's `HEAD`. `hirdd` makes sure
+/// `.wt/` is ignored through the repository's `info/exclude`, never a tracked file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCreateParams {
+    /// Operation id.
+    pub op_id: OpId,
+    /// The project.
+    pub project_id: ProjectId,
+    /// The worktree's folder name under `.wt/`: one path segment.
+    pub name: String,
+    /// The branch; absent: `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+/// Result of `worktree/create`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCreateResult {
+    /// The new checkout.
+    pub worktree: WorktreeInfo,
+}

@@ -9,7 +9,7 @@ import kotlinx.serialization.json.longOrNull
 
 /*
  * File and diff tabs' pure logic (A23): the assembled `filesDocument`
- * (crates/hird-app/src/view_controller/files.rs `WireDocument`) laid out as WPF's FileDocument.Layout does,
+ * (crates/hird-app/src/view_controller/files.rs `WireDocument`),
  * with unfolded regions, the selection → `files.add` data (`excerpt`/`diff_selection`), and
  * change navigation (`files.change` / `filesChange`).
  */

@@ -19,8 +19,8 @@ path = "src/main.rs"
 default = ["desktop", "glow", "wgpu", "hub"]
 # The desktop window and what it asks of a desktop OS: eframe and winit, the file dialogs
 # (rfd), the system clipboard (arboard), the system font scan, the updater's HTTPS client
-# (ureq). Without it the crate builds only the window controller that the WPF and
-# Android front ends drive (`view_protocol`); each missing piece is a hook in `platform`.
+# (ureq). Without it the crate builds only the window controller that the
+# Android frontend drives (`view_protocol`); each missing piece is a hook in `platform`.
 # Android and the headless Linux hub build it with `default-features = false, features = ["hub"]`.
 desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:flate2", "dep:rustix", "dep:tar", "fontdb/fontconfig"]
 # The real hub: `hird hub` and attaching to it. Without it the binary runs only `--demo`
@@ -29,9 +29,6 @@ hub = ["dep:hird-hub", "dep:ureq"]
 # Offline Windows capture only. The normal renderer-selection path remains in use.
 renderer-benchmark = ["preview", "glow", "wgpu", "hird-core/renderer-benchmark", "hird-winsys/renderer-benchmark"]
 preview = ["desktop", "dep:hird-preview"]
-# Development only: launch the WPF frontend beside hird.exe. The controller it shares
-# with Android is available independently of this feature.
-wpf-preview = ["desktop"]
 # Both renderers are built in and chosen at start (D128, docs/02-architecture.md#the-renderer):
 # OpenGL through glow, the default (smaller and lighter);
 glow = ["desktop", "eframe/glow"]

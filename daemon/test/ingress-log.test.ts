@@ -52,15 +52,22 @@ test("a raised request blocks Delete from carrier admission through destination 
     assert.equal(ingress.hasPendingRequest("provider", "store", "thread"), true);
     assert.equal(ingress.hasPendingRequest("provider", "other-store", "thread"), false);
     await atDestination;
+    assert.equal(ingress.applicationProgress.unapplied, 1);
+    assert.equal(ingress.applicationProgress.uncheckpointed, 0);
+    assert.ok((ingress.applicationProgress.oldestUnappliedMs ?? -1) >= 0);
     assert.equal(ingress.hasPendingRequest("provider", "store", "thread"), true);
     assert.equal(committed, false);
     release();
     await confirmation;
+    await ingress.drain();
+    assert.equal(ingress.applicationProgress.unapplied, 0);
+    assert.equal(ingress.applicationProgress.oldestUnappliedMs, undefined);
     assert.equal(ingress.hasPendingRequest("provider", "store", "thread"), false);
   } finally {
     release();
     await source.close(true);
-    await ingress.close();
+    assert.ok(await ingress.close());
+    assert.equal(ingress.applicationProgress.uncheckpointed, 0);
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

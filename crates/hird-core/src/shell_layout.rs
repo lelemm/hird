@@ -319,8 +319,8 @@ fn action_breakpoints_match_the_shared_layout_at_intermediate_widths() {
 #[test]
 fn chat_split_reserves_the_pill_then_uses_the_compact_trigger_and_tabs() {
     use ChatSplit::{Split, Tabs};
-    assert_eq!(chat_split(900., 0.32, true), Split { chat: 448., compact_agents: false });
-    assert_eq!(chat_split(728., 0.80, true), Split { chat: 448., compact_agents: false });
+    assert_eq!(chat_split(900., 0.32, true), Split { chat: AGENTS_FLOATING_MIN, compact_agents: false });
+    assert_eq!(chat_split(728., 0.80, true), Split { chat: AGENTS_FLOATING_MIN, compact_agents: false });
     assert_eq!(chat_split(727., 0.32, true), Split { chat: 368., compact_agents: true });
     assert_eq!(chat_split(648., 0.80, true), Split { chat: 368., compact_agents: true });
     assert_eq!(chat_split(647., 0.50, true), Tabs);

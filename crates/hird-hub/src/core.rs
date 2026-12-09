@@ -1808,7 +1808,7 @@ impl Core {
                     let name = &device.hostname;
                     !name.is_empty() && name.len() <= 253 && name.trim() == name
                         && !name.chars().any(char::is_control)
-                        && matches!(device.kind, hird_protocol::MessageClientKind::Egui | hird_protocol::MessageClientKind::Wpf | hird_protocol::MessageClientKind::Android)
+                        && matches!(device.kind, hird_protocol::MessageClientKind::Egui | hird_protocol::MessageClientKind::Android)
                 });
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
             }
@@ -2636,6 +2636,7 @@ impl Core {
         let file_view = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::FileView));
         let budget_time_limit = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::BudgetTimeLimit));
         let project_clone = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone));
+        let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
         let new = ConnectionState {
@@ -2653,6 +2654,7 @@ impl Core {
                 terminal,
                 budget_time_limit,
                 project_clone,
+                worktrees,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
             update: None,
@@ -3736,6 +3738,11 @@ impl Core {
         }
         if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
+        }
+        if matches!(method, names::WORKTREE_LIST | names::WORKTREE_CREATE)
+            && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot list or create worktrees yet; update it.")));
         }
         if method == names::REQUEST_DISMISS
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RequestDismiss))

@@ -552,9 +552,18 @@ mod tests {
         assert_eq!(m.build, 1005);
         assert_eq!(m.label(), "0.1.0+1005");
         let i = m.installer().unwrap();
-        assert_eq!(i.name, "HIRD-Setup-0.1.0-build.1005.exe");
+        assert_eq!(i.name, "hird-setup.exe");
         assert_eq!(i.version, "0.1.0+1005");
         assert_eq!(m.artifacts.iter().map(|a| a.component.as_str()).collect::<Vec<_>>(), ["installer", "app", "daemon", "daemon-mcp"]);
+    }
+
+    #[test]
+    fn an_older_release_can_still_name_its_installer_by_version() {
+        let legacy = SAMPLE.replace("hird-setup.exe", "HIRD-Setup-0.1.0-build.1005.exe");
+        let manifest = Manifest::parse(&legacy).unwrap();
+        let installer = manifest.installer().unwrap();
+        assert_eq!(installer.name, "HIRD-Setup-0.1.0-build.1005.exe");
+        assert!(installer.url.ends_with(&installer.name));
     }
 
     #[test]
@@ -572,7 +581,7 @@ mod tests {
             apk["component"] = "android".into();
             v["artifacts"].as_array_mut().unwrap().push(apk);
         }).unwrap();
-        assert_eq!(with_apk.installer().unwrap().name, "HIRD-Setup-0.1.0-build.1005.exe");
+        assert_eq!(with_apk.installer().unwrap().name, "hird-setup.exe");
         assert!(edit(&|v| v["schema"] = 2.into()).unwrap_err().contains("schema"));
         assert!(edit(&|v| v["build"] = 0.into()).is_err());
         assert!(edit(&|v| v["artifacts"][0]["sha256"] = "abc".into()).unwrap_err().contains("SHA-256"));

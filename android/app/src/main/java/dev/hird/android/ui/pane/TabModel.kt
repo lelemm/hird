@@ -58,6 +58,7 @@ object Tabs {
                 TabInfo(t.l("id"), kind, TabIcon.Terminal, t.s("title") ?: t.s("shell") ?: "Terminal", folder(t.s("cwd")), mark, null, exit, t.s("error"))
             }
             "files" -> TabInfo(t.l("id"), kind, TabIcon.Files, "Files", null, TabMark.None, null, null, t.s("error"))
+            "markdown" -> TabInfo(t.l("id"), kind, TabIcon.File, t.s("title") ?: "Markdown", null, TabMark.None, null, null, t.s("error"))
             "file", "diff" -> {
                 val path = t.s("path") ?: ""
                 val name = path.substringAfterLast('/')
@@ -73,7 +74,7 @@ object Tabs {
         }
     }
 
-    /** What the terminal's status bar says (WPF TerminalPane.Bind): the exit, or the error, or nothing. */
+    /** What the terminal's status bar says: the exit, or the error, or nothing. */
     fun terminalStatus(info: TabInfo): String? = info.exitCode?.let { "Process exited with code $it" } ?: info.error
 
     /** Whether Restart is offered: after the shell exits or fails to start. */

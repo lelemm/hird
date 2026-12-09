@@ -23,7 +23,7 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * Where the transcript should be put: the top of row [id] scrolled [offsetDp] above the top of
- * the viewport (WPF's `ScrollPin(id, -offset)`).
+ * the viewport.
  */
 data class Pin(val id: String, val offsetDp: Float)
 

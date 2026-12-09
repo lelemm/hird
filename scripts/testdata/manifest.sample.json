@@ -6,12 +6,12 @@
   "releasedAt": "2026-11-21T12:00:00.000Z",
   "artifacts": [
     {
-      "name": "HIRD-Setup-0.1.0-build.1005.exe",
+      "name": "hird-setup.exe",
       "component": "installer",
       "version": "0.1.0+1005",
       "size": 11,
       "sha256": "e6a3e3c8bfa2b2bf5ef11b1aa9f0fdd5a4b8b23b4bd7f8c3f0d2de6d8f8e6f00",
-      "url": "https://github.com/lelemm/hird/releases/download/v0.1.0/HIRD-Setup-0.1.0-build.1005.exe"
+      "url": "https://github.com/lelemm/hird/releases/download/v0.1.0/hird-setup.exe"
     },
     {
       "name": "hird.exe",

@@ -1,15 +1,13 @@
-//! Shared window controller for Android and the opt-in WPF preview.
+//! Window controller for Android.
 //! Its view protocol carries view state and UI input independently of the hub protocol.
 //!
 //! The controller loop ([`serve`]) does not know its transport: commands arrive on a
 //! [`Connection`] (fed by a pipe reader thread, or directly through a channel) and view frames
-//! leave through any [`Write`], one JSON object per line. The WPF window uses its process's
-//! pipes; the Android library uses channels (`crate::view_protocol`).
+//! leave through any [`Write`], one JSON object per line. Android uses channels
+//! (`crate::view_protocol`); the demo can use standard input and output.
 
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-#[cfg(all(windows, feature = "wpf-preview"))]
-use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -44,22 +42,18 @@ mod transcript;
 mod terminal;
 #[cfg(test)]
 mod shell_tests;
+
+/// Settings → Projects' flow edits a folder: what the folder picker writes into (P606).
+pub(crate) fn settings_projects_editing_folder(app: &HirdApp) -> bool {
+    settings::projects::editing_folder(app)
+}
+
+/// The folder picker's choice, into Settings → Projects' flow.
+pub(crate) fn settings_projects_use_folder(app: &mut HirdApp, path: &str) {
+    settings::projects::use_folder(app, path);
+}
 #[cfg(test)]
 mod background_tests;
-
-#[cfg(all(windows, feature = "wpf-preview"))]
-fn wpf_executable() -> Option<std::path::PathBuf> {
-    let executable = std::env::current_exe().ok()?;
-    let base = executable.parent()?;
-    [base.join("wpf").join("Hird.WpfPreview.exe"), base.join("Hird.WpfPreview.exe")]
-        .into_iter().find(|path| path.is_file())
-}
-
-#[cfg(all(windows, feature = "wpf-preview"))]
-pub(super) fn wpf_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| wpf_executable().is_some())
-}
 
 fn scenario_name(scenario: Scenario) -> &'static str {
     match scenario {
@@ -68,66 +62,8 @@ fn scenario_name(scenario: Scenario) -> &'static str {
     }
 }
 
-#[cfg(all(windows, feature = "wpf-preview"))]
-pub(super) struct WpfFrontend {
-    child: Child,
-    commands: Connection,
-    views: ChildStdin,
-    tray: bool,
-}
-
-#[cfg(all(windows, feature = "wpf-preview"))]
-impl WpfFrontend {
-    pub(super) fn start(launch: &crate::Launch) -> io::Result<Self> {
-        Self::start_with_capture(launch, None)
-    }
-
-    fn start_with_capture(launch: &crate::Launch, capture: Option<&std::path::Path>) -> io::Result<Self> {
-        let path = wpf_executable().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the WPF window is missing"))?;
-        let mut command = Command::new(path);
-        command.args(["--pipe", "--theme", launch.theme.id()])
-            .stdin(Stdio::piped()).stdout(Stdio::piped());
-        if launch.tray { command.arg("--tray"); }
-        if let Some(output) = capture { command.arg("--capture-ui").arg(output); }
-        if let Some(scenario) = launch.demo {
-            command.args(["--demo", scenario_name(scenario)]);
-        }
-        let mut child = command.spawn()?;
-        let views = child.stdin.take().expect("piped WPF input");
-        let commands = Connection::new(io::BufReader::new(child.stdout.take().expect("piped WPF output")));
-        let ready = commands.receiver.recv_timeout(Duration::from_secs(12));
-        if let Ok(Input::Command(frame)) = ready
-            && string(&frame, "command") == "shell.ready"
-        {
-            return Ok(Self { child, commands, views, tray: frame["payload"]["tray"] == true });
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        Err(io::Error::other("the WPF window did not finish starting"))
-    }
-
-    pub(super) fn run(self, launch: crate::Launch) -> io::Result<()> {
-        self.run_with_theme(launch, None)
-    }
-
-    fn run_with_theme(mut self, mut launch: crate::Launch, capture_theme: Option<crate::theme_capture::ThemeInput>) -> io::Result<()> {
-        launch.tray = false;
-        launch.shell.external_tray = self.tray;
-        let result = serve(launch, self.commands, io::BufWriter::new(self.views), capture_theme, false);
-        if result.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::BrokenPipe) {
-            let _ = self.child.kill();
-        }
-        let exit = self.child.wait()?;
-        match result {
-            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
-            _ if !exit.success() => Err(io::Error::other(format!("the WPF window exited with {exit}"))),
-            _ => Ok(()),
-        }
-    }
-}
-
 /// Serve a demo controller over standard input and output.
-pub(super) fn stdio_main(scenario: Option<&str>, theme: Option<&str>, scene: Option<&str>) -> ExitCode {
+pub(super) fn stdio_main(scenario: Option<&str>, theme: Option<&str>) -> ExitCode {
     let scenario = match scenario {
         Some("fleet") => Scenario::Fleet,
         Some("fresh") => Scenario::Fresh,
@@ -143,7 +79,7 @@ pub(super) fn stdio_main(scenario: Option<&str>, theme: Option<&str>, scene: Opt
     };
     let launch = demo_launch(scenario, theme);
     let commands = Connection::new(io::BufReader::new(io::stdin()));
-    match serve_scene(launch, commands, io::stdout().lock(), None, scene, false) {
+    match serve(launch, commands, io::stdout().lock(), false) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
@@ -216,19 +152,9 @@ impl Connection {
     }
 }
 
-#[cfg(all(windows, feature = "wpf-preview"))]
-pub(super) fn capture_wpf(theme: crate::theme_capture::ThemeInput, output: &std::path::Path) -> io::Result<()> {
-    let launch = demo_launch(Scenario::Fleet, ThemeChoice::Dark);
-    WpfFrontend::start_with_capture(&launch, Some(output))?.run_with_theme(launch, Some(theme))
-}
-
 /// Runs the window controller until the input closes or the window quits. Each view frame is
 /// written to `stdout` as one line of JSON and flushed.
-pub(crate) fn serve(launch: crate::Launch, commands: Connection, stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>, startup_cache: bool) -> io::Result<()> {
-    serve_scene(launch, commands, stdout, capture_theme, None, startup_cache)
-}
-
-fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>, scene: Option<&str>, startup_cache: bool) -> io::Result<()> {
+pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: impl Write, startup_cache: bool) -> io::Result<()> {
     let Connection { sender, receiver } = commands;
     let browser_dirty = Arc::new(AtomicBool::new(false));
     let wake_browser = {
@@ -254,25 +180,13 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
             let _ = sender.try_send(Input::Wake);
         }
     });
-    let kind = if cfg!(target_os = "android") {
-        hird_protocol::MessageClientKind::Android
-    } else {
-        hird_protocol::MessageClientKind::Wpf
-    };
+    let kind = hird_protocol::MessageClientKind::Android;
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("message-client-kind"), kind));
     let mut app = HirdApp::from_ctx(&ctx, launch);
-    if let Some(theme) = capture_theme {
-        theme.apply(&mut app);
-    }
-    if let Some(scene) = scene {
-        crate::anchors::enable(true);
-        crate::screenshot::setup(&mut app, scene);
-        app.ui.theme = crate::screenshot::scene_theme(scene, app.ui.theme);
-        app.ui.layout_size = Some(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]).into());
-    }
     let mut pane_focus = std::collections::HashMap::new();
     app.display.first_frame();
-    app.images.use_wpf();
+    app.images.use_view_frames();
+    app.browsers.host_error = Some("This build has no browser host".into());
     let mut previous = Map::new();
     let mut commander_reply = None;
     let mut composer_history: Option<Arc<[String]>> = None;
@@ -309,7 +223,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 *next = None;
             }
             drop(next);
-            app.client.set_showing(presented_thread(&app, window_shown || scene.is_some(),
+            app.client.set_showing(presented_thread(&app, window_shown,
                 android_visible_thread.as_ref()).into_iter().collect());
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -353,7 +267,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 },
             );
             app.persist_prefs();
-            if let Some(image) = app.images.take_wpf() {
+            if let Some(image) = app.images.take_viewer_frame() {
                 write_frame(&mut stdout, &json!({ "imageViewer": image }))?;
             }
             output.textures_delta.clear();
@@ -415,13 +329,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 let one_view = hird_core::shell_layout::one_view(size.x);
                 app.browsers.one_view = one_view;
                 if let Some(thread) = selected_thread(&app).cloned() {
-                    let mut focused = pane_focus.get(&thread).copied().unwrap_or_default();
-                    if let Some(scene) = scene {
-                        if scene.starts_with("narrow-") && (scene.ends_with("-files") || scene.ends_with("-browser") ||
-                            scene.ends_with("-browser-update") || scene.ends_with("-many-tabs")) {
-                            focused = crate::preview_controller::ViewFocus::Pane;
-                        }
-                    }
+                    let focused = pane_focus.get(&thread).copied().unwrap_or_default();
                     app.browsers.fit_window(&thread, one_view, focused);
                 }
             }
@@ -438,7 +346,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 if app.ui.platform == hird_core::input::Platform::Android
                     && let Some(shell) = current.get_mut("shell")
                 {
-                    shell["palette"] = app.palette_for(&ctx).wpf_colors();
+                    shell["palette"] = app.palette_for(&ctx).view_colors();
                 }
                 current
             });
@@ -483,33 +391,6 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                 let mut frame = json!({ "views": changes });
                 if previous.is_empty() {
                     frame["designMetrics"] = hird_core::design::metrics();
-                    frame["designPalettes"] = json!([crate::theme::Palette::DARK.wpf_colors(), crate::theme::Palette::LIGHT.wpf_colors()]);
-                    frame["browserTools"] = browser::tools();
-                    if let Some(scene) = scene {
-                        frame["captureSize"] = json!(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]));
-                        frame["captureDrawer"] = json!(app.ui.sidebar_drawer.is_some());
-                        frame["captureSettingsPages"] = json!(app.ui.menu == Some(crate::app::Menu::SettingsPages));
-                        frame["captureSettingsScroll"] = json!(crate::ux_side::take_scroll(&ctx, "settings.scroll"));
-                        frame["captureSettingsChoice"] = json!(match &app.ui.menu {
-                            Some(crate::app::Menu::Preference(id)) => Some(id.as_str()),
-                            Some(crate::app::Menu::WslDistro) => Some("wsl"),
-                            _ => None,
-                        });
-                        let document_menu = crate::ux_side::forced(hird_core::pane_view::DOCUMENT_MENU);
-                        if document_menu.open {
-                            frame["captureDocumentMenu"] = json!(document_menu.selected);
-                        }
-                        frame["capturePaneAdd"] = json!(crate::ux_side::forced("pane.add").open);
-                        let tabs_scroll = crate::ux_side::forced(&hird_core::pane_view::TabScope::Pane.scroll_anchor());
-                        frame["capturePaneTabScroll"] = json!(if tabs_scroll.hovered { "hover" }
-                            else if tabs_scroll.selected { "rest" } else { "" });
-                        frame["captureBrowserTools"] = json!(crate::ux_side::forced(hird_core::pane_view::Tool::BrowserMore.view().0).open);
-                        frame["captureSectionMenu"] = json!(match &app.ui.menu {
-                            Some(crate::app::Menu::Header(section)) => Some(section),
-                            _ => None,
-                        });
-                        frame["captureCommanderScroll"] = json!(crate::ux_side::take_scroll(&ctx, crate::commander::SCROLL_ID));
-                    }
                 }
                 if let Some(reply) = commander_reply.take() {
                     frame["commanderReply"] = reply;
@@ -525,7 +406,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
             || browser_deadline.is_some_and(|at| at <= Instant::now())
         {
             browser_deadline = browser
-                .update(&mut app, window_shown || scene.is_some(), wake_browser.clone(), &mut stdout)?
+                .update(&mut app, window_shown, wake_browser.clone(), &mut stdout)?
                 .and_then(|delay| Instant::now().checked_add(delay));
         }
         // A demo hub answers in place and has no waker: when the browser's requests (a folder,
@@ -584,20 +465,6 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     once = true;
                     continue;
                 }
-                if command == "shell.windowGeometry" {
-                    if let Some(geometry) = fit_windows_frame(payload) {
-                        write_frame(&mut stdout, &json!({ "windowGeometry": geometry }))?;
-                    }
-                    continue;
-                }
-                if command == "sidebar.usageLayout" {
-                    if let Some(request) = payload["request"].as_u64() {
-                        write_frame(&mut stdout, &json!({ "sidebarUsageLayout": {
-                            "request": request, "bounds": sidebar_view::usage_surface(payload),
-                        } }))?;
-                    }
-                    continue;
-                }
                 if command == "shell.viewport" {
                     if let (Some(width), Some(height)) = (payload["width"].as_f64(), payload["height"].as_f64())
                         && (0.0..100_000.0).contains(&width) && (0.0..100_000.0).contains(&height)
@@ -635,7 +502,7 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     continue;
                 }
                 if command.starts_with("browser.") || command.starts_with("files.") || command.starts_with("terminal.") {
-                    match browser.command(&mut app, window_shown || scene.is_some(), command, payload) {
+                    match browser.command(&mut app, window_shown, command, payload) {
                         Ok(changed) => {
                             refresh_browser |= changed;
                             once |= changed && matches!(command, "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
@@ -730,31 +597,12 @@ fn voice_insert(app: &mut HirdApp, insert: &mut Option<(String, Value)>) {
     if insert.is_none() && let Some(key) = &open {
         let store = key.store_key();
         let text = app.client.draft(key).map(|d| d.text.clone()).unwrap_or_default();
-        let before = app.ui.wpf_skills.before_caret(&store, &text).to_owned();
+        let before = app.ui.view_skills.before_caret(&store, &text).to_owned();
         if let Some(words) = crate::voice::take_for(app, key, &before) {
             let id = crate::voice::insert_id(app);
             *insert = Some((store, json!({ "id": id, "text": words })));
         }
     }
-}
-
-fn fit_windows_frame(payload: &Value) -> Option<Value> {
-    use hird_core::window_geometry::{Rect, fit};
-    let rect = |value: &Value| -> Option<Rect> {
-        let finite = |name: &str| value[name].as_f64().filter(|n| n.is_finite());
-        Some(Rect { left: finite("left")?, top: finite("top")?, width: finite("width")?, height: finite("height")? })
-    };
-    let work = rect(&payload["work"])?;
-    let frame = rect(&payload["frame"])?;
-    let scale = payload["dpi"].as_f64().filter(|scale| (0.25..=10.0).contains(scale))?;
-    let insets = [payload["insetWidth"].as_f64()?.max(0.0), payload["insetHeight"].as_f64()?.max(0.0)];
-    let placement = fit(work, frame, insets, scale);
-    let rect = placement.visible_frame;
-    Some(json!({
-        "request": payload["request"].as_u64()?,
-        "minimumClient": placement.minimum_client,
-        "frame": { "left": rect.left, "top": rect.top, "width": rect.width, "height": rect.height },
-    }))
 }
 
 fn write_frame(stdout: &mut impl Write, frame: &Value) -> io::Result<()> {
@@ -884,7 +732,7 @@ fn view(
         },
         "theme": app.ui.theme.id(),
         "customPalette": (app.ui.theme == ThemeChoice::Custom).then(|| app.ui.themes.current()).flatten()
-            .map(|t| crate::theme::Palette::custom(t).wpf_colors()),
+            .map(|t| crate::theme::Palette::custom(t).view_colors()),
         "fontScale": app.ui.font_size / crate::theme::size::UI,
         "fonts": app.fonts.native,
         "commander": navigation::command_view(app),
@@ -898,8 +746,7 @@ fn view(
             "actions": [sidebar_view::action(&public_notice_action(notice), hird_core::shell_layout::DISMISS_NOTICE, true)],
         })).collect::<Vec<_>>());
     }
-    // Only for a client that asked for it (`shell.requestFeed`, the Android client): the
-    // WPF window's frames are unchanged.
+    // Request feeds are opt-in (`shell.requestFeed`).
     if let Some(feed) = &state.hub.request_feed {
         shell["requests"] = requests_view(feed);
     }
@@ -1018,7 +865,7 @@ fn caption_update_tracks_the_shared_update_phases() {
 
 #[cfg(test)]
 #[test]
-fn a_wpf_pill_move_updates_the_window_preference_and_agents_view() {
+fn a_pill_move_updates_the_window_preference_and_agents_view() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     for (input, expected) in [(-1.0, 0.0), (0.25, 0.25), (2.0, 1.0)] {

@@ -219,6 +219,7 @@ impl UiPrefs {
                 "unseenFirst": self.ordering.unseen_first,
                 "needsFirst": self.ordering.needs_first,
                 "runningOnly": self.ordering.running_only,
+                "pinnedVisible": self.ordering.pinned_visible,
             }),
             keys::AGENTS_DOCKED => json!(self.docked),
             keys::THEME if !self.themes.entries.is_empty() => json!({"mode": self.theme.id(), "catalog": &*self.themes}),
@@ -280,6 +281,7 @@ impl UiPrefs {
                 o.unseen_first = b("unseenFirst", o.unseen_first);
                 o.needs_first = b("needsFirst", o.needs_first);
                 o.running_only = b("runningOnly", o.running_only);
+                o.pinned_visible = b("pinnedVisible", o.pinned_visible);
             }
             keys::AGENTS_DOCKED => self.docked = v.as_bool().unwrap_or(self.docked),
             keys::TRAY_ON_CLOSE => self.tray_on_close = v.as_bool().unwrap_or(self.tray_on_close),

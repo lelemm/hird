@@ -11,19 +11,61 @@ import { RpcError } from "../protocol/rpc.js";
 
 export const FS_LIST_MAX = 2000;
 
-/** The bare home alias is resolved by the daemon on the selected target. */
-export function expandHomeAlias(folder: string): string {
-  return folder === "~" ? os.homedir() : folder;
+/**
+ * The home alias, resolved by the daemon on the selected target (P606): `~` is the target
+ * user's home and `~/rest` (also `~\rest` on Windows) a path inside it. `~user` and every
+ * other path are returned unchanged.
+ */
+export function expandHomeAlias(folder: string, platform: NodeJS.Platform = process.platform): string {
+  if (folder === "~") return os.homedir();
+  const windows = platform === "win32";
+  if (folder.startsWith("~/") || (windows && folder.startsWith("~\\"))) {
+    const rest = folder.slice(2);
+    return windows ? path.win32.join(os.homedir(), rest) : path.posix.join(os.homedir(), rest);
+  }
+  return folder;
 }
 
+/** Why a folder could not be opened, in words for people (P606). */
+export function folderError(dir: string, e: unknown): string {
+  const code = (e as NodeJS.ErrnoException).code;
+  switch (code) {
+    case "ENOENT": return `No folder at ${dir}`;
+    case "ENOTDIR": return `${dir} is not a folder`;
+    case "EACCES":
+    case "EPERM": return `No permission to open ${dir}`;
+    default: return `Cannot open ${dir}: ${code ?? (e as Error).message}`;
+  }
+}
+
+/**
+ * A project folder as the user gave it (`~`, `~/rest` or a full path): the absolute folder, or
+ * why it cannot be one, in words for people.
+ */
+export function projectFolder(folder: unknown): { folder: string } | { error: string } {
+  const requested = typeof folder === "string" ? expandHomeAlias(folder.trim()) : "";
+  if (!path.isAbsolute(requested)) return { error: "Enter a full path, or one starting with ~" };
+  const dir = path.resolve(requested);
+  let stat: fs.Stats | undefined;
+  try {
+    stat = fs.statSync(dir);
+  } catch (e) {
+    return { error: folderError(dir, e) };
+  }
+  return stat.isDirectory() ? { folder: dir } : { error: `${dir} is not a folder` };
+}
+
+/** An empty path or none is the home folder; a relative path is refused (it would be relative
+ * to wherever the daemon happens to run). */
 export function fsList(params: FsListParams): FsListResult {
-  const dir = path.resolve(expandHomeAlias(params.path ?? "~"));
+  const requested = expandHomeAlias(params.path || "~");
+  if (!path.isAbsolute(requested)) throw new RpcError("invalid_params", "Enter a full path, or one starting with ~");
+  const dir = path.resolve(requested);
   let names: fs.Dirent[];
   try {
     names = fs.readdirSync(dir, { withFileTypes: true });
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    throw new RpcError("invalid_params", `cannot list ${dir}: ${code ?? (e as Error).message}`);
+    throw new RpcError("invalid_params", folderError(dir, e));
   }
   const entries: FsEntry[] = [];
   for (const d of names) {
@@ -62,7 +104,7 @@ export function normaliseRemote(url: string): string {
 export async function projectResolve(dir: string): Promise<ProjectResolveResult> {
   if (typeof dir !== "string" || dir.length === 0) throw new RpcError("invalid_params", "path is required");
   const abs = path.resolve(expandHomeAlias(dir));
-  if (!fs.existsSync(abs)) throw new RpcError("invalid_params", `${abs} does not exist`);
+  if (!fs.existsSync(abs)) throw new RpcError("invalid_params", `No folder at ${abs}`);
   const top = await git(abs, ["rev-parse", "--show-toplevel"]);
   if (!top) return { project: { path: abs, displayName: path.basename(abs) || abs } };
   const common = await git(abs, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);

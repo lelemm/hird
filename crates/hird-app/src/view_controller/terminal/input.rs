@@ -1,4 +1,4 @@
-//! WPF key names and physical modifier bits; the shared emulator encodes the bytes.
+//! Android key names and physical modifier bits; the shared emulator encodes the bytes.
 use serde_json::Value;
 use hird_term::{Key, KeypadKey, Mods, MouseAction, MouseButton};
 

@@ -452,3 +452,27 @@ fn user_message_source_round_trips_and_is_optional() {
         assert_eq!(stamped, wire);
     }
 }
+
+#[test]
+fn worktree_list_and_create_from_the_docs() {
+    let _: WorktreeListParams = exact(json!({ "projectId": "pj_1" }));
+    let list: WorktreeListResult = exact(json!({ "worktrees": [
+        { "root": "/srv/mono", "folder": "/srv/mono/services/billing", "branch": "main", "main": true },
+        { "root": "/srv/mono/.wt/fix-login", "folder": "/srv/mono/.wt/fix-login/services/billing", "branch": "fix-login", "main": false },
+        { "root": "/srv/mono/.wt/detached", "folder": "/srv/mono/.wt/detached/services/billing", "main": false }
+    ]}));
+    assert!(list.worktrees[0].main);
+    assert_eq!(list.worktrees[2].branch, None);
+    // An older shape without `main` reads as a linked checkout.
+    let w: WorktreeInfo = serde_json::from_value(json!({ "root": "/r", "folder": "/r" })).unwrap();
+    assert!(!w.main);
+    let create: WorktreeCreateParams = exact(json!({ "opId": "op", "projectId": "pj_1", "name": "fix-login" }));
+    assert_eq!(create.branch, None);
+    let _: WorktreeCreateParams = exact(json!({ "opId": "op", "projectId": "pj_1", "name": "fix-login", "branch": "user/fix-login" }));
+    let _: WorktreeCreateResult = exact(json!({ "worktree":
+        { "root": "/srv/mono/.wt/fix-login", "folder": "/srv/mono/.wt/fix-login/services/billing", "branch": "fix-login", "main": false } }));
+    assert!(!hird_protocol::methods::request_info("worktree/list").unwrap().state_changing);
+    assert!(hird_protocol::methods::request_info("worktree/create").unwrap().state_changing);
+    let c: Capability = serde_json::from_value(json!("worktrees")).unwrap();
+    assert_eq!(c, Capability::Worktrees);
+}

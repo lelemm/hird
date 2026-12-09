@@ -58,7 +58,7 @@ export class OpLog {
 
   private async open(dirtyStart: boolean, cutoff: number): Promise<DurableLog> {
     const rotated = await this.prune(cutoff);
-    const writer = this.persistence.openAppend(this.file, "ops.jsonl", { recoverExisting: dirtyStart && !rotated });
+    const writer = this.persistence.openAppend(this.file, "ops.jsonl", { recoverExisting: dirtyStart && !rotated, foreground: true });
     try {
       await writer.ready;
       return writer;

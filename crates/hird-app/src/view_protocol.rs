@@ -1,7 +1,7 @@
 //! The view protocol over channels for the Android library (`crates/hird-android`)
 //! and other in-process embedders of the window controller.
 //!
-//! The controller runs `view_controller::serve`, the same loop as the WPF preview. UI commands
+//! The controller runs `view_controller::serve`, the same loop as the Android preview. UI commands
 //! go in as JSON objects (`{"command": "sidebar.open", "payload": {…}}`), and
 //! view frames come out as JSON objects (`{"views": {…}}` with only the views that changed,
 //! the transcript as a diff, and the one-off frames such as `{"copy": …}` or `{"error": …}`).
@@ -159,7 +159,7 @@ impl ViewController {
         let thread = std::thread::Builder::new().name("hird-view-controller".into()).spawn(move || {
             let mut sink = sink;
             let startup_cache = options.platform == "android";
-            let ended = crate::view_controller::serve(launch(options), connection, &mut sink, None, startup_cache);
+            let ended = crate::view_controller::serve(launch(options), connection, &mut sink, startup_cache);
             let error = match ended {
                 Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Some(e.to_string()),
                 _ => None,
@@ -252,7 +252,7 @@ mod tests {
         // An input that ends at once: the loop writes its first frame, then sees the close.
         let commands = Connection::new(io::BufReader::new(io::empty()));
         let mut out = Vec::new();
-        crate::view_controller::serve(launch, commands, &mut out, None, false).unwrap();
+        crate::view_controller::serve(launch, commands, &mut out, false).unwrap();
         let first = out.split(|&b| b == b'\n').next().unwrap();
         serde_json::from_slice(first).unwrap()
     }
@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn the_request_list_is_sent_only_when_asked_and_answers_with_its_revision() {
         let plain = first_frame_through_channel();
-        assert!(plain["views"]["shell"].get("requests").is_none(), "the WPF frames do not change");
+        assert!(plain["views"]["shell"].get("requests").is_none(), "request feeds are opt-in");
 
         let options = Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "touch".into(), requests: true, platform: String::new(), browser_host: false, custom_fonts: true };
         let controller = ViewController::start(options).unwrap();

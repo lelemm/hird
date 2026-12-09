@@ -28,7 +28,7 @@ import type {
 } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import type { Core } from "../session/core.js";
-import { expandHomeAlias } from "../session/fsinfo.js";
+import { projectFolder } from "../session/fsinfo.js";
 import { NotActed } from "../session/ops.js";
 import type { ThreadRuntime } from "../session/thread.js";
 import { Limiter } from "../util/exec.js";
@@ -159,9 +159,9 @@ export class Forge {
   clone(p: Record<string, unknown>): Promise<{ project: Project }> {
     return this.core.ops.run("project/clone", p.opId, async () => {
       if (typeof p.name !== "string" || !p.name.trim()) throw new NotActed(new RpcError("invalid_params", "name is required"));
-      const requested = typeof p.parent === "string" ? expandHomeAlias(p.parent.trim()) : "";
-      if (!path.isAbsolute(requested)) throw new NotActed(new RpcError("invalid_params", "the parent folder must be an absolute path on this target"));
-      const parent = path.resolve(requested);
+      const resolved = projectFolder(p.parent);
+      if ("error" in resolved) throw new NotActed(new RpcError("invalid_params", resolved.error));
+      const parent = resolved.folder;
       const done = await cloneRepository({ url: p.url, parent, folderName: p.folderName }, {
         cli: this.cli,
         http: this.http,
@@ -311,6 +311,11 @@ export class Forge {
     if (e.inflight) return e.inflight;
     const p = (async () => {
       const access = await this.access(ctx);
+      // A checkout created without clone may have no origin/HEAD. Ask the forge once,
+      // so shared-default-branch badges can still be suppressed.
+      if (!ctx.defaultBranch && access.capabilities.includes("prList")) {
+        ctx.defaultBranch = await this.limiter.run(() => ctx.adapter!.defaultBranch(), true).catch(() => null);
+      }
       const before = JSON.stringify(stable(e.result));
       const next: ForgePrsResult = { root: e.root, branch: e.branch, access, prs: e.result.prs, ...(ctx.defaultBranch ? { defaultBranch: ctx.defaultBranch } : {}) };
       const host = ctx.repo!.host;

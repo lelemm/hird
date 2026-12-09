@@ -22,6 +22,8 @@ const ROW2: f32 = row::TWO;
 /// A group header, and the space above every header but the first.
 const HEAD: f32 = row::ONE;
 const HEAD_GAP: f32 = space::S;
+/// The most of the list's height the Pinned band takes when it is always visible (P610).
+const PINNED_SHARE: f32 = 0.4;
 /// A row's inset from the panel's edges.
 const INSET: f32 = row::INSET;
 
@@ -112,7 +114,27 @@ fn older_button(ui: &egui::Ui, p: &crate::theme::Palette, anchor: &str, label: &
 }
 
 pub(crate) fn window_sections(app: &HirdApp, map: &AttentionMap, now: i64) -> Vec<Section> {
-    sections_for_query(app, map, now, &app.ui.search)
+    let sections = sections_for_query(app, map, now, &app.ui.search);
+    if app.ui.platform == hird_core::input::Platform::Android {
+        sections
+    } else {
+        hird_core::sidebar::desktop_sections(&app.client.state, app.ui.grouping, sections,
+            app.ui.search.trim().is_empty().then_some(&app.ui.collapsed_groups))
+    }
+}
+
+pub(crate) fn machine_child(app: &HirdApp, section: &Section) -> bool {
+    let grouping = app.ui.grouping;
+    section.kind == SectionKind::Group && grouping.machine && (grouping.project || grouping.worktree)
+}
+
+pub(crate) fn header_retry_target<'a>(state: &'a hird_core::state::AppState, section: &'a Section) -> Option<&'a hird_protocol::TargetId> {
+    if let SectionKind::Machine(target) = &section.kind {
+        return Some(target);
+    }
+    let header = section.header.as_ref()?;
+    let name = header.machine.as_deref().unwrap_or(&header.left);
+    state.targets.iter().find(|t| t.entry.name.as_str() == name).map(|t| &t.entry.id)
 }
 
 pub(crate) fn new_thread_in_section(app: &HirdApp, section: &Section) -> Option<Action> {
@@ -177,7 +199,7 @@ pub(crate) fn toggle_settled(app: &mut HirdApp, section: &Section) {
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
-    section.header.is_some() && matches!(section.kind, SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers)
+    section.header.is_some() && matches!(section.kind, SectionKind::Machine(_) | SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers)
 }
 
 pub(crate) fn can_toggle_section(app: &HirdApp, section: &Section) -> bool {
@@ -196,8 +218,12 @@ pub(crate) fn toggle_section(app: &mut HirdApp, section: &Section) {
             app.ui.sidebar_discovery.toggle_sessions(sidebar_discovery::SESSIONS);
         }
         _ if is_collapsible_group(section) => {
-            if !app.ui.collapsed_groups.remove(&section.id) {
-                app.ui.collapsed_groups.insert(section.id.clone());
+            let key = match &section.kind {
+                SectionKind::Machine(target) => hird_core::sidebar::machine_fold_key(target),
+                _ => section.id.clone(),
+            };
+            if !app.ui.collapsed_groups.remove(&key) {
+                app.ui.collapsed_groups.insert(key);
             }
         }
         _ => return,
@@ -380,7 +406,7 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut HirdApp, body: Rect, map:
         });
 
     if actions[before..].iter().any(|action| matches!(action,
-        Action::Open(_) | Action::OpenRequest(_) | Action::NewThread | Action::NewAt { .. }
+        Action::Open(_) | Action::OpenRequest(_) | Action::NewThread | Action::NewProject(_) | Action::NewAt { .. }
         | Action::Nav(_) | Action::NeedsNext | Action::Settings(true) | Action::SettingsPage(_)))
     {
         close_drawer(app, &ctx);
@@ -470,12 +496,7 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     }
     let size = ux_side::quiet_size(ui, "New");
     let new = Rect::from_min_size(pos2(collapse.left() - size.x, cy - size.y / 2.0), size);
-    let resp = ui.interact(new, egui::Id::unique("sidebar-new"), Sense::click());
-    let painted = ux_side::quiet(ui, &p, new, ux_side::state(&resp, "sidebar.bar.new"), "New");
-    crate::anchors::record(ui.ctx(), "sidebar.bar.new", painted);
-    if resp.on_hover_text(crate::commander::tip(app, "New thread", Cmd::NewThread)).clicked() {
-        actions.push(Action::NewThread);
-    }
+    new_menu(ui, app, new, actions);
     let needs = app.needs_count(map, now);
     let needs_w = if needs > 0 { ux_side::needs_width(ui, needs) } else { 0.0 };
     if x + row::ICON_HIT * 2.0 + needs_w + space::S <= new.left() {
@@ -488,6 +509,59 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     } else {
         overflow(ui, app, ux_side::icon_hit(x, cy), needs, actions);
     }
+}
+
+/// The bar's **New** (P607): a menu with **Thread** (its key) and **Project ▸**, whose
+/// submenu lists the targets; an offline target is disabled with why.
+fn new_menu(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let resp = ui.interact(rect, egui::Id::unique("sidebar-new"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New"));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let st = ux_side::or(ux_side::state(&resp, "sidebar.bar.new"), Interaction { open, ..Interaction::default() });
+    let painted = ux_side::quiet(ui, &p, rect, st, "New");
+    crate::anchors::record(ui.ctx(), "sidebar.bar.new", painted);
+    let resp = resp.on_hover_text(hird_core::sidebar::NEW_TIP);
+    new_menu_popup(app, &resp, actions);
+}
+
+/// The New menu (P607) under `resp`: the sidebar bar's **New** and the collapsed strip's `+`.
+pub(crate) fn new_menu_popup(app: &HirdApp, resp: &egui::Response, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let entries = new_menu_entries(app);
+    ux_side::placed(ux_side::popup(egui::Popup::menu(resp)), resp.rect).show_surface("sidebar", |ui| {
+        let path = ux_side::menu_body_path(ui, &p, egui::Id::unique("sidebar-new-menu"), &entries, 160.0, resp.id);
+        match path.as_deref().and_then(|path| ux_side::chosen_path_id(&entries, path)) {
+            Some(hird_core::sidebar::NEW_THREAD_ID) => actions.push(Action::NewThread),
+            Some(id) => {
+                if let Some(target) = hird_core::sidebar::new_project_choice(&app.client.state, id) {
+                    actions.push(Action::NewProject(target));
+                }
+            }
+            None => {}
+        }
+    });
+}
+
+/// The New menu's rows (P607): **Thread**, then **Project**, a submenu of the targets.
+pub(crate) fn new_menu_entries(app: &HirdApp) -> Vec<Entry> {
+    use hird_core::sidebar as side;
+    let targets = side::new_project_targets(&app.client.state);
+    let mut submenu = vec![Entry::Scope("sidebar.new.project".into())];
+    submenu.extend(targets.iter().map(|t| {
+        Entry::Item(MenuRow { disabled: t.reason.is_some(), reason: t.reason.clone(), ..MenuRow::new(t.label.clone()).id(t.id()) })
+    }));
+    let project = MenuRow {
+        disabled: targets.is_empty(),
+        reason: targets.is_empty().then(|| side::NO_TARGETS.to_owned()),
+        submenu,
+        ..MenuRow::new(side::NEW_PROJECT_LABEL).id(side::NEW_PROJECT_ID)
+    };
+    vec![
+        Entry::Scope("sidebar.new".into()),
+        Entry::Item(MenuRow::new(side::NEW_THREAD_LABEL).trailing(app.ui.bindings.label(Cmd::NewThread)).id(side::NEW_THREAD_ID)),
+        Entry::Item(project),
+    ]
 }
 
 /// The Needs-you count (D117): the `!` mark and the number, shown only while some thread needs
@@ -530,7 +604,6 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, acti
 
 /// The list's rows and headers, virtualised, with sticky headers and the painted scrollbar.
 fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area: Rect, actions: &mut Vec<Action>) {
-    let p = app.p;
     let fresh = window_sections(app, map, now);
     // Rows do not jump under the pointer (D116): while it is over the list, or a row's menu
     // is open, a reorder waits until it leaves.
@@ -545,11 +618,41 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
     app.ui.list_sel.retain_listed(&order);
     list_keys(ui.ctx(), app, &order);
     app.ui.list_order = order;
-    let mut lines: Vec<(f32, f32, Line<'_>)> = Vec::new();
+    app.ui.list_rows.clear();
+    app.ui.list_heads.clear();
+    app.ui.drop_zones.clear();
+    app.ui.header_menu_drawn = false;
+    let tint = ui.painter_at(area);
+    let drop_fill = tint.add(egui::Shape::Noop);
+    let older_reveal = app.ui.sidebar_older_reveal.take();
+    // Pinned always visible (P610): the Pinned section is a band of its own above the list,
+    // which scrolls beneath it. The band is at most `PINNED_SHARE` of the list's height (never
+    // less than its header and one row); past that, it scrolls inside itself.
+    let split = app.ui.ordering.pinned_visible && secs.first().is_some_and(|s| s.kind == SectionKind::Pinned);
+    let (pinned, rest) = secs.split_at(usize::from(split));
+    let mut list_rect = None;
+    let rest_area = if split {
+        let natural = list_lines(app, pinned).1;
+        let cap = (area.height() * PINNED_SHARE).max(HEAD + ROW2);
+        let band = Rect::from_min_size(area.min, vec2(area.width(), natural.min(cap).min(area.height())));
+        list_rect = Some(pane(ui, app, now, pinned, band, true, None, actions));
+        Rect::from_min_max(pos2(area.left(), (band.bottom() + HEAD_GAP).min(area.bottom())), area.max)
+    } else {
+        area
+    };
+    let shown = pane(ui, app, now, rest, rest_area, false, older_reveal, actions);
+    app.ui.list_rect = Some(list_rect.map_or(shown, |band: Rect| band.union(shown)));
+    drag_overlay(ui, app, &secs, &tint, drop_fill, actions);
+}
+
+/// A section's lines (headers, rows, captions), each at its top with its height, and their
+/// total height.
+fn list_lines<'a>(app: &HirdApp, secs: &'a [Section]) -> (Vec<(f32, f32, Line<'a>)>, f32) {
+    let mut lines: Vec<(f32, f32, Line<'a>)> = Vec::new();
     let mut y = 0.0;
     let mut first = true;
     let mut older_scopes = std::collections::BTreeSet::new();
-    for s in &secs {
+    for s in secs {
         if s.header.is_some() {
             if !first {
                 y += HEAD_GAP;
@@ -569,6 +672,7 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
             y += h;
         }
         if !s.collapsed && !s.settled_rows.is_empty() {
+            if y > 0.0 { y += HEAD_GAP; }
             lines.push((y, HEAD, Line::Settled(s)));
             y += HEAD;
             if settled_visible(app, s, &app.ui.search) {
@@ -589,31 +693,38 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
             }
         }
     }
-    let total = y;
+    (lines, y)
+}
+
+/// One scrolling part of the list, virtualised, with sticky headers and the painted scrollbar:
+/// the whole list, or (P610) the Pinned band (`band`) or the rest below it. Its visible rect.
+#[allow(clippy::too_many_arguments, reason = "a part of the list is drawn from all of these")]
+fn pane(ui: &mut egui::Ui, app: &mut HirdApp, now: i64, secs: &[Section], area: Rect, band: bool, older_reveal: Option<OlderScope>, actions: &mut Vec<Action>) -> Rect {
+    let p = app.p;
+    let (lines, total) = list_lines(app, secs);
+    let (salt, anchor, scope) = if band {
+        ("sidebar-pinned", "sidebar.pinned.scroll", "sidebar-pinned-scope")
+    } else {
+        ("sidebar-list", "sidebar.scroll", "sidebar-list-scope")
+    };
+    let zones_from = app.ui.drop_zones.len();
     let list_h = area.height();
     let selected = app.client.state.selected_thread().cloned();
     let mut sa = egui::ScrollArea::vertical()
-        .id_salt("sidebar-list")
+        .id_salt(salt)
         .max_height(list_h)
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-    if let Some(v) = ux_side::take_scroll(ui.ctx(), "sidebar.scroll") {
+    if let Some(v) = ux_side::take_scroll(ui.ctx(), anchor) {
         sa = sa.vertical_scroll_offset(v);
     }
-    if app.ui.sidebar_to_end {
+    if !band && app.ui.sidebar_to_end {
         // Held for the screenshot's settle frames (the area learns its size on the first).
         app.ui.sidebar_to_end = app.shots.is_some();
         sa = sa.vertical_scroll_offset((total - list_h).max(0.0));
     }
-    app.ui.list_rows.clear();
-    app.ui.list_heads.clear();
-    app.ui.drop_zones.clear();
-    app.ui.header_menu_drawn = false;
-    let tint = ui.painter_at(area);
-    let drop_fill = tint.add(egui::Shape::Noop);
-    let older_reveal = app.ui.sidebar_older_reveal.take();
     let saved = app.startup_stale();
-    let shown = HirdApp::saved_scroll_ui(ui, saved, area, "sidebar-list-scope", |ui| {
+    let shown = HirdApp::saved_scroll_ui(ui, saved, area, scope, |ui| {
         ui.set_clip_rect(area);
         sa.show_viewport(ui, |ui, view| {
             if saved { ui.disable(); ui.set_opacity(1.0); }
@@ -629,14 +740,45 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
             {
                 ui.scroll_to_rect(Rect::from_min_size(pos2(left, origin + top), vec2(width, *height)), Some(egui::Align::Center));
             }
+            // The active project pins below its machine. The next project pushes just
+            // that lower header away; the next top-level section pushes the whole stack.
+            let heads: Vec<_> = lines.iter().filter_map(|(ly, _, line)| match line {
+                Line::Head(s) => Some((*ly, *s)),
+                _ => None,
+            }).collect();
+            let at = view.top();
+            let root = heads.iter().rposition(|(y, s)| *y <= at && !machine_child(app, s));
+            let mut sticky = [None, None];
+            if let Some(root) = root {
+                let (y, section) = heads[root];
+                let end = heads[root + 1..].iter().position(|(_, s)| !machine_child(app, s))
+                    .map_or(heads.len(), |i| root + 1 + i);
+                let children = &heads[root + 1..end];
+                let child = if matches!(section.kind, SectionKind::Machine(_)) {
+                    children.iter().rposition(|(y, _)| *y <= at + HEAD)
+                } else { None };
+                let boundary = heads.get(end).map_or(f32::INFINITY, |(y, _)| *y - HEAD_GAP);
+                let top = at.min(boundary - if child.is_some() { HEAD * 2.0 } else { HEAD });
+                let rect_at = |y| Rect::from_min_size(pos2(left, origin + y), vec2(width, HEAD));
+                if y <= at {
+                    sticky[0] = Some((section, rect_at(top)));
+                }
+                if let Some(child) = child {
+                    let next = children.get(child + 1).map_or(boundary, |(y, _)| *y - HEAD_GAP);
+                    sticky[1] = Some((children[child].1, rect_at((top + HEAD).min(next - HEAD))));
+                }
+            }
+            let clip = ui.clip_rect();
+            let covered = sticky.iter().flatten().map(|(_, rect)| rect.bottom()).fold(clip.top(), f32::max);
+            ui.set_clip_rect(clip.with_min_y(covered));
             // Rows, only those in view.
             for (ly, h, line) in &lines {
-                if ly + h < view.top() || *ly > view.bottom() {
+                if origin + ly + h <= ui.clip_rect().top() || *ly > view.bottom() {
                     continue;
                 }
                 // The sticky painter owns the header once its natural top is above the clip.
                 // One widget keeps the same keyboard focus while its visible position changes.
-                if matches!(line, Line::Head(_)) && *ly < view.top() {
+                if matches!(line, Line::Head(s) if sticky.iter().flatten().any(|(pinned, _)| pinned.id == s.id)) {
                     continue;
                 }
                 let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
@@ -644,9 +786,10 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
                     Line::Head(s) | Line::Discovered(s) | Line::Row(s, _) | Line::Settled(s) | Line::SettledRow(s, _) | Line::Older(s, ..) => &s.id,
                 };
                 // Where each section is, for dropping dragged rows on it (D144).
+                let drop_rect = rect.intersect(ui.clip_rect());
                 match app.ui.drop_zones.last_mut() {
-                    Some((last, zone)) if last == id => *zone = zone.union(rect),
-                    _ => app.ui.drop_zones.push((id.clone(), rect)),
+                    Some((last, zone)) if last == id => *zone = zone.union(drop_rect),
+                    _ => app.ui.drop_zones.push((id.clone(), drop_rect)),
                 }
                 match line {
                     Line::Head(s) => {
@@ -663,37 +806,35 @@ fn list(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, area
                     }
                     Line::Row(s, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
                     Line::Settled(s) => settled_header(ui, app, s, rect, actions),
-                    Line::SettledRow(s, r) => thread_row(ui, app, s, &s.settled_rows[*r], rect, selected.as_ref(), now, actions, 1),
+                    Line::SettledRow(s, r) => thread_row(ui, app, s, &s.settled_rows[*r], rect, selected.as_ref(), now, actions, 0),
                     Line::Older(s, scope, line) => older_line(ui, app, s, scope, line, rect, actions),
                 }
             }
-            // Sticky header: the section being read stays pinned until the next pushes it away.
-            let heads: Vec<(f32, &Section)> = lines.iter().filter_map(|(ly, _, l)| match l { Line::Head(s) => Some((*ly, *s)), _ => None }).collect();
-            if let Some(pos) = heads.iter().rposition(|(hy, _)| *hy <= view.top()) {
-                let (hy, s) = heads[pos];
-                if hy < view.top() {
-                    let next = heads.get(pos + 1).map_or(f32::INFINITY, |(n, _)| *n - HEAD_GAP);
-                    let top = view.top().min(next - HEAD);
-                    let rect = Rect::from_min_size(pos2(left, origin + top), vec2(width, HEAD));
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(left - INSET, rect.top()), pos2(left + width + INSET, rect.bottom())), 0.0, p.panel);
-                    app.ui.list_heads.push((s.id.clone(), rect));
-                    if let Some((_, zone)) = app.ui.drop_zones.iter_mut().find(|(id, _)| *id == s.id) {
-                        *zone = zone.union(rect);
-                    } else {
-                        app.ui.drop_zones.insert(0, (s.id.clone(), rect));
-                    }
-                    header(ui, app, s, rect, actions);
+            for (i, (s, rect)) in sticky.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))) {
+                let anchor_clip = if i == 1 {
+                    clip.with_min_y(sticky[0].map_or(clip.top(), |(_, r)| r.bottom().max(clip.top())))
+                } else { clip };
+                let visible = rect.intersect(anchor_clip);
+                if !visible.is_positive() { continue; }
+                ui.set_clip_rect(anchor_clip);
+                ui.painter().rect_filled(Rect::from_min_max(pos2(left - INSET, rect.top()), pos2(left + width + INSET, rect.bottom())), 0.0, p.panel);
+                app.ui.list_heads.push((s.id.clone(), rect));
+                if let Some((_, zone)) = app.ui.drop_zones[zones_from..].iter_mut().find(|(id, _)| *id == s.id) {
+                    *zone = zone.union(visible);
+                } else {
+                    app.ui.drop_zones.insert(zones_from, (s.id.clone(), visible));
                 }
+                header(ui, app, s, rect, actions);
             }
+            ui.set_clip_rect(clip);
         })
     });
-    app.ui.list_rect = Some(shown.inner_rect);
-    ux_side::scrollbar(ui, &p, area, &shown, "sidebar.scroll");
-    // Keep the zones inside the list's visible area.
-    for (_, z) in &mut app.ui.drop_zones {
+    ux_side::scrollbar(ui, &p, area, &shown, anchor);
+    // Keep this part's zones inside its visible area.
+    for (_, z) in &mut app.ui.drop_zones[zones_from..] {
         *z = z.intersect(shown.inner_rect);
     }
-    drag_overlay(ui, app, &secs, &tint, drop_fill, actions);
+    shown.inner_rect
 }
 
 /// A sidebar report stays reachable when the sidebar folds to its strip.
@@ -1091,7 +1232,16 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &HirdApp, panel: &hird_cor
                 let shown = egui::ScrollArea::vertical().max_height(max_height).animated(false)
                     .min_scrolled_height(0.0).auto_shrink([false, true])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| status_popover(ui, app, panel, resp.id, actions));
+                    .show(ui, |ui| {
+                        let top = ui.cursor().top();
+                        let demo = status_popover(ui, app, panel, resp.id, actions);
+                        // The first menu action is below the readings. A pointer opening the
+                        // surface should start at Usage, while keyboard navigation reveals its row.
+                        if resp.clicked_by(egui::PointerButton::Primary) {
+                            ui.scroll_to_rect(ui.min_rect().with_max_y(top), Some(egui::Align::TOP));
+                        }
+                        demo
+                    });
                 ux_side::scrollbar(ui, &app.p.on_raised(), shown.inner_rect, &shown, "menu.sidebar.usage.scroll");
                 demo = shown.inner;
             } else {
@@ -1127,19 +1277,28 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &HirdApp, panel: &hird_core
         head(ui, USAGE_HEADING);
     }
     for g in &panel.groups {
-        for b in &g.bars {
-            let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
-            let a = ux::anatomy(r, true, 0);
-            ux::provider_glyph(ui.painter(), a.lead.center(), row::ICON, g.kind.as_str(), g.stale, &p);
-            let lab = ux_side::put(ui.painter(), ux_side::galley(ui, &b.label, ux::font(text::UI), p.text), a.text_x, a.line_top, text::UI.line, p.text);
+        let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
+        let a = ux::anatomy(r, true, 0);
+        ux::provider_glyph(ui.painter(), a.lead.center(), row::ICON, g.kind.as_str(), g.stale, &p);
+        let name = if g.account.is_empty() { g.kind.as_str() } else { &g.account };
+        let who = ux_side::elided(ui, name, &ux::font(text::UI), p.text, a.right-a.text_x);
+        ux_side::put(ui.painter(), who, a.text_x, a.line_top, text::UI.line, p.text);
+        for (b, reset) in &g.windows {
+            let (r, _) = ui.allocate_exact_size(vec2(w, text::UI.line), Sense::hover());
+            let right = r.right() - row::PAD_X;
+            let x = r.left() + row::PAD_X;
+            let amount = format!("{}%",b.percent);
+            let c = if b.near { p.failed } else { p.text };
+            let number = ux_side::galley(ui,&amount,ux::font(text::UI),c);
+            let meter_x = right-number.size().x-40.0;
+            let label = ux_side::elided(ui,&b.label,&ux::font(text::UI),p.text,(meter_x-x-row::GAP).max(0.0));
+            ux_side::put(ui.painter(),label,x,r.top(),r.height(),p.text);
             let u = ux_side::Usage { kind: g.kind.as_str(), percent: b.percent, segments: b.segments, text: &b.text, stale: g.stale };
-            ux_side::usage_bar(ui.painter(), &p, lab.right() + row::GAP, r.center().y, &u);
-            let c = if b.near { p.failed } else { p.text2 };
-            ux_side::put_right(ui.painter(), ux_side::galley(ui, &b.text, ux::font(text::CAPTION), c), a.right, a.line_top, text::UI.line, c);
+            ux_side::usage_bar(ui.painter(), &p, meter_x, r.center().y, &u);
+            ux_side::put_right(ui.painter(),number,right,r.top(),r.height(),c);
+            line(ui,reset,p.text2);
         }
-        for l in g.tooltip.lines() {
-            line(ui, l, p.text2);
-        }
+        for source in &g.sources { line(ui,source,p.text2); }
         ui.add_space(space::S);
     }
     let f = hub_footer(&app.client.state);
@@ -1346,6 +1505,10 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
         || ui.memory(|m| m.has_focus(eye_id) || m.has_focus(more_id));
     let mut painted = ux_side::group_head_with_eye(ui, &p, rect, st, &g, eye, more_hot);
     painted.whole.hit = group_hit;
+    if matches!(s.kind, SectionKind::Machine(_)) {
+        let line = hird_core::design::line::HAIRLINE;
+        ui.painter().hline(rect.x_range(), rect.bottom() - line / 2.0, egui::Stroke::new(line, p.border));
+    }
     if let Some(project) = h.project.as_deref().and_then(|id| app.client.state.project(id)) {
         let a = ux::anatomy(rect, false, 0);
         let icon = Rect::from_min_size(egui::pos2(a.text_x, rect.center().y - 8.0), egui::Vec2::splat(16.0));
@@ -1406,10 +1569,9 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
             ux::focus_ring(ui.painter(), r, p.focus);
         }
         if rr.clicked()
-            && let Some(m) = &h.machine
-            && let Some(t) = app.client.state.targets.iter().find(|t| t.entry.name.as_str() == m)
+            && let Some(target) = header_retry_target(&app.client.state, s)
         {
-            actions.push(Action::Retry(t.entry.id.clone()));
+            actions.push(Action::Retry(target.clone()));
         }
     }
     if let Some(more) = more.as_ref().filter(|response| response.clicked()) {
@@ -1709,6 +1871,7 @@ fn modal_open(app: &HirdApp) -> bool {
         || u.rename.is_some()
         || u.fork.is_some()
         || u.create_project.is_some()
+        || u.folder_picker.is_some()
         || u.quit_confirm
 }
 
@@ -1795,7 +1958,8 @@ pub(crate) fn create_project_for(app: &HirdApp, target: &hird_protocol::TargetId
         .find_map(|(_, r)| r.summary.project.as_ref())
         .map(|p| p.path.as_str().trim_end_matches("/.git").to_owned())
         .filter(|root| root != folder);
-    crate::app::CreateProject::new(target.clone(), folder, repo_root)
+    let name = hird_core::folder_picker::suggested_name(folder, hird_core::folder_picker::home(&app.client.state, target));
+    crate::app::CreateProject::new(target.clone(), folder, name, repo_root)
 }
 
 #[allow(clippy::too_many_arguments, reason = "a row is drawn from all of these")]
@@ -1810,7 +1974,7 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
     // A row can be dragged to another group (D144) while the grouping has a project or
     // worktree level; an archived one cannot move.
     let draggable = hird_core::moving::can_drag(app.ui.grouping) && !row.archived;
-    let resp = ui.interact(rect, id, if draggable { Sense::click_and_drag() } else { Sense::click() });
+    let resp = ux::interact(ui, rect, id, if draggable { Sense::click_and_drag() } else { Sense::click() });
     if draggable && resp.drag_started() {
         let keys = if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&row.key) { app.ui.list_sel.in_order(&app.ui.list_order) } else { vec![row.key.clone()] };
         app.ui.drag = Some(crate::app::DragRows { keys, force_over: None });
@@ -1838,6 +2002,9 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
     let settle_hit = settle.map(|_| Rect::from_min_size(pos2(rect.right() - row::ICON_HIT, rect.top()), vec2(row::ICON_HIT, ROW)));
     let painted = ux_side::view_row_with_action(ui, &p, rect, st, &view, depth, settle_hit.map_or(0.0, |_| row::ICON_HIT));
     ux_side::record_visible(ui, anchor, painted.row);
+    if let Some(location) = hird_core::sidebar::history_location(&app.client.state, &row.key, s) {
+        resp.clone().on_hover_text(location);
+    }
     mark_tip(ui, &app.client.state, &row.key, &row.display, painted.lead);
     let key = row.key.clone();
     if app.startup_stale() {
@@ -1848,10 +2015,10 @@ pub(crate) fn thread_row(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, row:
         crate::pr_ui::link(ui, app, &key, b, pr, painted.pr_more, "side", actions);
     }
     // `⋯` in the trailing slot (hover or focus): the row's menu, as a right-click would.
-    let more = ui.interact(painted.more, id.with("more"), Sense::click());
+    let more = ux::interact(ui, painted.more, id.with("more"), Sense::click());
     let settled_clicked = if let Some((hit, (action, _))) = settle_hit.zip(settle) {
         let label = if action == MenuAction::Settle { "Settle" } else { "Unsettle" };
-        let response = ui.interact(hit, id.with("settle"), Sense::click()).on_hover_text(label);
+        let response = ux::interact(ui, hit, id.with("settle"), Sense::click()).on_hover_text(label);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         let anchor = format!("sidebar.row.{}.settle", row.key);
         let painted = ux_side::icon_action(ui.painter(), &p, hit, ux_side::state(&response, &anchor),
@@ -1912,7 +2079,7 @@ pub(crate) fn settled_header(ui: &mut egui::Ui, app: &mut HirdApp, section: &Sec
         ux::glyph(ui.painter(), rect.center(), row::ICON, icon::CHECK, app.p.text2);
         rect
     } else {
-        ui.painter().text(pos2(ux::anatomy(rect, true, 0).text_x, rect.center().y),
+        ui.painter().text(pos2(ux::anatomy(rect, false, 0).text_x, rect.center().y),
             egui::Align2::LEFT_CENTER, &label, ux::font(text::CAPTION), app.p.text2)
     };
     ux_side::record_visible(ui, &anchor, Painted { visual: rect, hit: response.rect, text: Some(text_rect) });

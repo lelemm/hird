@@ -19,13 +19,12 @@ to the thread and are not restored after a restart, like browser tabs. Files app
 ## Visual design of the side pane
 
 Owner's verdict on the first version: "probably the worst tab experience I've ever seen".
-Rules, the same in egui and WPF (P330):
+Rules (P330):
 
 - **Icons, not words**, for every toolbar action that has a common icon; the hover text names
   the action and its shortcut. Words only where no icon is clear (the diff mode switch).
   Buttons are quiet: no outline, a faint fill on hover, the selected fill while pressed, the
-  same as the app's other icon buttons (`widgets::icon_button` in egui, `HirdQuietButton` in
-  WPF). Disabled icons use the unavailable colour.
+  same as the app's other icon buttons (`widgets::icon_button` in egui). Disabled icons use the unavailable colour.
 - **One row of tabs, then one row of toolbar**, never wrapping. Narrow panes shrink tabs and
   let the address field shrink; nothing moves to a second line.
 
@@ -43,8 +42,6 @@ column — pill or docked panel included — fills the pane.
   Related agents moves to a compact control when the pill cannot fit. If the split cannot fit,
   **Conversation** and the pane tabs share the full region. Widening the window restores the
   split when the user had chosen it.
-- WPF reserves 360 points for chat and 280 points for the pane. A docked panel gives way
-  first and becomes the floating pill when needed.
 
 In egui the split divider reaches the top of the window through the caption. Resize it below
 the caption. Add pane and the window controls stay at the right over the pane.
@@ -183,8 +180,8 @@ chip. The draft keeps the excerpt alongside a compact inline reference. The wind
   modeline); an unknown language is shown plain.
 - The shared Rust crate `hird-code` loads the syntax set once on the first background job.
   Colouring runs once per loaded text. It yields **spans** with line-relative UTF-8 byte ranges
-  and theme classes for both renderers, like the composer's Markdown styling (P317). The egui
-  window draws them in its own viewer. WPF converts the ranges to UTF-16 for AvalonEdit.
+  and theme classes, like the composer's Markdown styling (P317). The egui
+  window draws them in its own viewer.
   Lines longer than 20 000 bytes are shown plain. Closing or reloading a tab drops its job
   and cancels any remaining work at the next cancellation check.
 - The background job builds both layouts with `similar`, first comparing lines and then
@@ -193,29 +190,6 @@ chip. The draft keeps the excerpt alongside a compact inline reference. The wind
   return a coarser result.
 - The egui tree draws its own rows (virtualised), which the folder icons and the row layout
   above need; it no longer uses `egui_ltreeview`.
-
-## Windows WPF
-
-WPF hosts the existing chat column, including its transcript, composer and floating agents list,
-under the pinned Chat tab in full screen. Restore returns the column to the splitter. The Files tab uses a virtualized,
-recycling `TreeView` with lazy folder children from the Rust controller. File and Diff tabs use
-read-only AvalonEdit (MIT). A document transformer applies HIRD's light and dark palette to the
-Rust syntax spans and changed-word ranges. Diff gutters show the original line numbers and
-change signs. Both editors in side-by-side mode have aligned rows and share a vertical scroll
-position. Clicking a folded row expands it, and its gutter control collapses it again.
-
-The side-pane view over the existing WPF pipe carries tab kind, path, tree and toolbar state, and
-the active document revision. Text, diff rows and UTF-16 span coordinates carry that revision
-in separate `filesDocument` messages with UTF-8-safe chunks of up to 24 KiB before JSON framing.
-The controller produces the projection on a worker and sends one chunk between controller
-events. WPF assembles and prepares the editor document off the dispatcher. A superseded
-revision can no longer update the view or supply a composer selection.
-
-WPF sends `files.*` commands for tree actions, opening and reloading tabs, diff mode and change
-navigation, and adding a selection. The controller returns the destination of a navigation
-command in a `filesChange` message. For Add to composer, WPF sends the selected line range and
-UTF-16 columns in the active revision. The controller extracts the original text, formats the
-chip and inserts it at the composer's caret.
 
 ## Target methods
 

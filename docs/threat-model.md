@@ -1,0 +1,248 @@
+# Threat model
+
+This file is read by the automated security review on every pull request and by people
+reviewing a change. It states what HIRD protects, from whom, where the trust boundaries are, and
+the rules a change must keep. The design details live in the linked documents; where this file
+and a design document disagree, the design document is the specification and this file must be
+corrected in the same change.
+
+A finding is worth reporting when a change lets a party in the [actors](#actors) table do
+something its row says it cannot, or breaks one of the [rules](#rules-a-change-must-keep).
+Accepted risks are listed at the end and are not findings.
+
+## What HIRD is, for security purposes
+
+HIRD drives coding agents (Codex, Claude Code) that already run with the user's own privileges
+on the user's own machines. Agents can run shell commands, read and write files, and reach the
+network as that user. **HIRD does not sandbox agents and does not try to.** What HIRD adds, and
+must not weaken, is:
+
+- the way the user reaches those machines (hub, window, phone, SSH, WSL);
+- the user's control over agents (approvals, questions, modes, stop);
+- the honesty of what the user and the agents are shown (who said what, what was approved);
+- the integrity of what HIRD installs and updates on each machine.
+
+Processes ([02 Architecture](02-architecture.md#processes)):
+
+| Process | Runs on | Talks to |
+| --- | --- | --- |
+| `hird` (window) | the host | the hub, over the attach protocol only |
+| `hird hub` | the host (or a Linux / WSL machine after a [move](15-hub-transfer.md)) | every target over one stream each; windows and phones over the attach protocol |
+| `hirdd` | each target (a user on a machine) | the hub over that one stream; the Codex daemon and Claude Agent SDK; MCP bridges and external dialog clients over local sockets |
+| `hirdd mcp` bridge | each target, started by a harness per thread | `hirdd`, over its local socket, with the thread's attachment ticket |
+| Android app | the user's phone | one or more hubs, over Tailscale |
+
+## Assets
+
+| Asset | Where | Why it matters |
+| --- | --- | --- |
+| Code execution as the user on each target | every target | Whoever can start a turn, answer an approval or open a terminal runs code as that user. |
+| HIRD's generated SSH private keys | host `<data>/ssh/keys/<server>/` (user-only); copied on a hub move | Password-less login to the user's servers. |
+| Harness credentials (Codex, Claude Code logins, `gh` / `az` logins) | each target, owned by those tools | HIRD must never copy, store, return or log them. The one exception is the Claude voice fallback (P390): read, held for one handshake, discarded. |
+| Transcripts, journals, uploads, drafts, the host cache and startup snapshot | targets and host | May contain source code, secrets pasted by the user, customer data. |
+| Pending approvals and questions | `hirdd` journal | Answering one is the user's decision; a forged or auto answer is code execution. |
+| Agent identity (`from` on mesh messages, `spawnedBy`) | stamped by `hirdd` | A parent's messages act for the user (P442); forging that identity is privilege escalation. |
+| Release artefacts and `manifest.json` | GitHub releases, the updater, stage 0 | What runs on every machine after an update. |
+| The pinned runtime checksums | compiled into HIRD (`hird-transport/src/runtime.rs`) | Decide which Node.js binary runs `hirdd` on a target. |
+
+## Actors
+
+| Actor | Trust | Can | Must not be able to |
+| --- | --- | --- | --- |
+| The user, at a window or phone attached to their hub | Full | Everything HIRD offers. | — |
+| A device of the **same** Tailscale login | Same as the user (by design) | Attach to the hub over TCP 47380 when `tailscaleAttach` is on; request a hub update. | `hub/shutdown`, change `always` / `idleExitSecs` (`remote_not_allowed`). |
+| Another Tailscale user, a shared-in or tagged node | None | Nothing. | Reach any attach method; the hub closes the connection before reading a byte. |
+| Another local OS user on the host or a target | None | Nothing beyond what the OS grants. | Connect to the hub socket, `hirdd`'s socket, the MCP bridge socket or the external-dialog channel; read HIRD's data, keys, uploads or snapshot. |
+| Any local process of the **same** OS user | Same as the user | Use loopback preview proxies and forwards while they are open (accepted, below). | — (the OS user boundary is the boundary). |
+| A coding agent (any thread) | **Untrusted input**, acting only as itself | Call the `hird` MCP tools with its own ticket; message, spawn, read threads, stop its **own** workers. | Act as another thread; forge `from`; answer an approval or question meant for the user; be presented to another agent as the user; approve or merge a PR; raise its worker's permission tier above its own. |
+| A worker's verified direct parent | Acts for the user **in the task it gave** (P442) | Instruct the worker; decide a HIRD-identified delegated plan exit (`decide_worker_plan`). | Answer the worker's ordinary approvals, questions, forms or logins. |
+| Content an agent produces or reads (web pages, files, tool output, markdown, HTML artifacts, PR comments) | **Untrusted** | Be displayed. | Trigger network fetches, navigation or script execution without the user's explicit action; escape an isolated HTML tab. |
+| An external-dialog integrator ([16](16-external-dialogs.md)) | Same OS user as `hirdd` | Register a channel and show dialogs; receive results only for its own channel. | Read other channels' results; reach any other `hirdd` method through that socket. |
+| An SSH server the user added | Trusted only after host-key confirmation | Run `hirdd` for that user. | Be silently swapped: an unknown or changed host key fails. |
+| The network between host and targets, the phone's network | Hostile | — | Read or alter traffic: all of it rides SSH, WSL's local channel or Tailscale. |
+| GitHub releases, nodejs.org | Trusted for availability, verified for content | Serve artefacts. | Get an artefact installed that does not match `manifest.json` (size, SHA-256) or the pinned runtime checksum. |
+
+## Trust boundaries and entry points
+
+Review any change that touches one of these with the matching rules below.
+
+1. **Attach protocol** (`crates/hird-hub`, `hird-core` client, `hird-protocol`): user-only Unix
+   socket (`0600` in a `0700` directory) or a named pipe restricted to the current user; optional
+   TCP on Tailscale addresses only, with the `tailscale whois` login check before any read.
+2. **HIRD protocol, hub ↔ `hirdd`** (`hird-protocol`, `daemon/`): one stream per target over
+   the local process, `ssh`, or `wsl.exe`. Frames are size-limited; versions are negotiated once
+   in `initialize` ([03](03-protocol.md), [09](09-compatibility.md)).
+3. **`hirdd`'s local sockets**: the serving socket and the MCP bridge (user-only, `0600`), the
+   external-dialog channel (`~/.hird/run/channel.sock`, `0600`; on Windows the per-user pipe).
+4. **MCP tools** (`daemon/` mesh and tool handlers): every call is authenticated by the
+   thread's attachment ticket, and for Codex also by the thread id in the call metadata.
+5. **Stage 0 and bootstrap** (`hird-transport`): a shell loader passed through the target
+   user's login shell, then `GET`/`PUT runtime` with a pinned SHA-256.
+6. **SSH setup and Revoke** (`hird-transport/src/ssh.rs`, hub setup flow): `SSH_ASKPASS` through
+   a one-shot user-only socket, host-key confirmation, `authorized_keys` edits.
+7. **Updater and installers** (`hird-app` updater, `scripts/make-manifest.mjs`,
+   `installer/`, Android `Updates.kt`): download, verify against `manifest.json`, install,
+   roll back.
+8. **Preview tunnels and the browser host** (`hirdd` `tunnel/*`, hub `hub/preview/*`,
+   `hird-preview`, CEF, Android WebView): SOCKS5 and forwards on `127.0.0.1`; isolated HTML tabs.
+9. **File view, terminal, uploads** (`fs/*`, `git/fileDiff`, terminal methods, upload store).
+10. **Rendering untrusted content** in egui and on Android (markdown, images, artifacts,
+    themes from `import_theme`, project icons).
+11. **Hub transfer** ([15](15-hub-transfer.md)): copies `hub.json`, HIRD's keys and
+    `known_hosts` to another machine; WSL service install with `wsl.exe -u root`.
+12. **Forge tools** (`pr_*`): run `gh` / `az` with the target's existing login.
+13. **CI and release workflows** (`.github/workflows/`): build and sign what every user installs.
+
+## Rules a change must keep
+
+Each rule names the invariant in [`CLAUDE.md`](../CLAUDE.md) or the decision it comes from.
+A change that breaks one is a finding unless the same change adds a decision that replaces it.
+
+### Network exposure
+
+- `hirdd` never listens on TCP. The hub listens on TCP only when `tailscaleAttach` is on, only on
+  the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
+  address — and only after `tailscale whois` names the **same login** (case-insensitive). A
+  peer that cannot be named within the deadline is refused. The pending-check limit stays.
+- Methods refused to remote (Tailscale) clients stay refused; a new hub lifecycle or settings
+  method that can stop the hub, keep it alive forever, or change its exposure must be refused
+  to remote clients unless a decision says otherwise.
+- Preview proxies and forwards bind `127.0.0.1` only. A proxy reaches what the **target** user
+  reaches; it never reaches the host's own network.
+- Every local socket and pipe is user-only. A new one must set the mode (`0600` in a `0700`
+  directory) or the pipe's security explicitly, never rely on the umask or a default
+  descriptor that grants other users read/write.
+
+### One connection, one route (invariants 1 and 14)
+
+- No second SSH session, `wsl.exe` or side channel to a target, except the short sessions the
+  invariant lists. The window owns no target connection.
+- Cross-target traffic passes only through the user's own hub, between targets the user added.
+
+### Authentication of agents (invariant 13, P442, D183)
+
+- Every MCP tool call is checked against the bound attachment ticket (and the Codex thread id
+  where present) before it does anything. A new tool must not skip this check or take a thread,
+  sender or parent from its arguments.
+- `from` is stamped by `hirdd`; nothing in a body, a title, a tool argument or a file can set it.
+  Text that looks like a HIRD header is text.
+- Parenthood is decided from the stamped sender and the recipient's `spawnedBy`, never from
+  message content.
+- `stop_thread` acts only on the caller's own workers; `decide_worker_plan` only on a plan exit
+  HIRD identified for that caller's direct worker.
+- An agent's message is never shown to another agent as the user's, and never resolves a pending
+  approval, question, form or login.
+
+### The user's control (invariants 8 and 10)
+
+- Approvals and questions are journaled before anything else happens to them and are never
+  dropped, auto-answered or timed out — except a tool approval in a thread the **user** put in
+  the provider's never-ask mode, which is approved, recorded and shown (P342). Code that
+  auto-approves must check that the mode was chosen by the user (or inherited under D146) and
+  must record the approval.
+- A worker never gets a more permissive tier than its parent (D146, P437). Mapping between
+  providers rounds **down**.
+- Questions, forms and logins always reach the user, whatever the mode.
+- State-changing requests carry an operation id; an uncertain outcome is shown, never re-sent.
+  A stale notification revision answers nothing.
+- One writer per thread (invariant 9): read-only takeover rules must not let two writers in.
+
+### Secrets (invariant 12)
+
+- No password is stored, logged, journaled, cached or sent to an agent. SSH passwords and
+  passphrases are used once, in memory, through `SSH_ASKPASS`.
+- HIRD never copies, installs or removes the user's own SSH keys; Revoke removes only what HIRD
+  added. HIRD's own keys keep user-only permissions wherever they are written, including after
+  a hub move.
+- Harness and forge credentials are never read by HIRD except the Claude voice fallback (P390),
+  which holds the token only for the handshake and never returns, copies, refreshes or logs it.
+- Logs, errors, diagnostics, telemetry, the startup snapshot and the Android cache contain no
+  credentials, tokens, attachment tickets or full request bodies.
+- Attachment tickets reach the bridge only through its environment or stdin, never on a command
+  line (visible to other users through `ps`) or in a file readable by others.
+
+### Code that HIRD runs on a target
+
+- Stage 0 and every remote command HIRD builds must quote every value that comes from the
+  user, a target, a path or the network. No string concatenation into `sh -c` without quoting.
+- The runtime is accepted only when its SHA-256 matches the checksum compiled into the build;
+  both the target download and the host upload path check it.
+- `ssh` always runs with `StrictHostKeyChecking=yes`, `BatchMode=yes` for normal connections,
+  and no `ControlMaster` sharing; a new host key is confirmed by the user before any login.
+- `authorized_keys` edits only append HIRD's own line when absent, and only remove that line.
+
+### Updates and releases (D135, D136, [17](17-updates.md))
+
+- Every downloaded artefact (installer, `hird.exe`, Linux binary and tarball, `hirdd`, APK,
+  runtime archive) is checked against `manifest.json` — entry present, size, SHA-256 — just
+  before it is installed. A failed or missing check installs nothing.
+- An update never moves a client or hub to an **older** build, and never to a build chosen by
+  an untrusted party; the target build comes from the user's own hubs or GitHub's latest
+  release.
+- Rollback must not depend on the new binary working.
+- `install.sh` / `uninstall.sh` touch only paths they recorded; `--purge` needs confirmation.
+- Workflows keep `permissions: contents: read` by default and grant `contents: write` only to
+  the release job. Third-party actions stay pinned to commit SHAs. Secrets (`ANDROID_*`) are
+  used only in the job that signs, are not echoed, and are never available to
+  `pull_request` runs from forks. No workflow runs untrusted PR code with secrets
+  (`pull_request_target` with a checkout of the head is a finding).
+
+### Files, uploads and terminal
+
+- `fs/*` and `git/fileDiff` resolve paths inside the given root and do not follow symlinks out
+  of it. A new file method must do the same, including for renames.
+- Uploaded file names are sanitised on the target and land only inside the upload store;
+  the store and the per-thread temp folders are created user-only.
+- `import_theme` with a `path` reads only a worktree-relative path on the caller's target.
+- Catalog skills are extracted beneath the calling thread's private temp directory and are
+  never executed by HIRD.
+- The terminal runs the target user's own shell as that user; no change may make a terminal
+  reachable by anyone who could not already attach to the hub.
+
+### Untrusted content in the UI
+
+- Markdown and transcripts do no network fetches; links open only on an explicit click.
+- Isolated HTML tabs keep their opaque origin. JavaScript and Network start **off** per tab;
+  with Network off the context uses an unreachable proxy; `file:` and internal schemes are
+  blocked; only the snapshot is served. `browser_eval` on an isolated tab needs JavaScript on.
+- An agent cannot make the window or the phone navigate, download, install or open an external
+  program without a user action.
+- Parsing untrusted data (frames, JSON, images, themes, icons, archives, terminal escape
+  sequences) must be bounded: size limits, no unbounded recursion or allocation, no panics on
+  malformed input (a panic in the hub stops every target's connection).
+
+### Compatibility code (invariant 5)
+
+- Nothing outside the dialect module reads a protocol version. A dialect step that adapts an
+  older peer must not drop an authentication or permission check the newer method performs.
+
+### Android
+
+- The phone attaches only over Tailscale to the hub's same-login check; nothing is paired and
+  no key, token or device list is stored by the hub.
+- The APK update path verifies size and SHA-256 from the manifest before installing through the
+  FileProvider; drafts and the startup cache stay in app-private storage.
+
+## Accepted risks (not findings)
+
+- Agents run with the user's privileges, can read anything the user can, and can reach the
+  network. Prompt injection through files, web pages or messages can make an agent misbehave
+  within the mode the user chose. HIRD's controls are the approval modes, visibility and stop.
+- In a never-ask mode, tool approvals are approved by HIRD (P342), and workers inherit the
+  parent's tier (D146). The user chose the mode; it is shown under the composer.
+- `read_thread` lets any attached agent read a bounded excerpt of any addressable thread on the
+  user's reachable targets (D183).
+- Preview SOCKS proxies and forwards on `127.0.0.1` have no authentication (Chromium cannot
+  authenticate to SOCKS); any process of any local user on the host can use one while it is
+  open, as with `ssh -D` and `ssh -L` ([11](11-preview.md#hub-attach-protocol)).
+- A device signed in to the user's own Tailscale login is the user.
+- On Windows, the external-dialog pipe uses libuv's default descriptor: other users may get
+  read access but cannot open it read/write or register ([16](16-external-dialogs.md#connecting)).
+- HIRD's generated SSH key is a user-only file, not in the OS credential store (later hardening).
+- Release artefacts are trusted through GitHub's TLS and the manifest in the same release; there
+  is no separate code signature on the manifest.
+- `pr_*` tools run without per-call approval with the target's existing `gh` / `az` login; merge
+  and approve are not offered.
+- A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
+  runs and see that target's threads; it must not be able to reach other targets or the host
+  except through the mesh tools every agent has.

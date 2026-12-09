@@ -50,7 +50,7 @@ class AgentsModelTest {
     }
 
     @Test
-    fun missingGlyphsFallBackToWpfDefaults() {
+    fun missingGlyphsFallBackToDefaults() {
         val v = json("""{"groups":[{"id":"contacts","rows":[{"id":"c"}]}],"pill":{"rowIds":["c"]}}""")
         assertEquals(PillEntry.Cluster("contacts", "⇄", "In contact with"), pillEntries(v).first())
     }

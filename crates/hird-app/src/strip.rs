@@ -73,9 +73,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
         }
         y += CELL;
     }
-    if button(ui, cell(y), "new", &crate::commander::tip(app, "New thread", Cmd::NewThread), icon::ADD).clicked() {
-        actions.push(Action::NewThread);
-    }
+    // The same New menu as the sidebar's bar (P607).
+    let new = button(ui, cell(y), "new", hird_core::sidebar::NEW_TIP, icon::ADD);
+    crate::sidebar::new_menu_popup(app, &new, actions);
     y += CELL;
     crate::nav::button(ui, app, cell(y), false, actions);
     y += CELL;

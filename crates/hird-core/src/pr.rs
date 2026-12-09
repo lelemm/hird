@@ -200,7 +200,7 @@ pub fn create_entry(state: &AppState, key: &ThreadKey) -> Option<Result<(), &'st
     if s.git.is_none() && s.repo.is_none() {
         return None;
     }
-    let r = state.prs.of(key)?;
+    let r = current_branch_result(state, key)?;
     r.access.repo.as_ref()?;
     let caps = &r.access.capabilities;
     Some(if caps.is_empty() {
@@ -214,24 +214,39 @@ pub fn create_entry(state: &AppState, key: &ThreadKey) -> Option<Result<(), &'st
     })
 }
 
+/// Do not use an answer for the previous branch after a checkout change.
+fn current_branch_result<'a>(state: &'a AppState, key: &ThreadKey) -> Option<&'a ForgePrsResult> {
+    let r = state.prs.of(key)?;
+    if let Some(git) = state.summary(key)?.git.as_ref()
+        && (git.removed || git.branch != r.branch)
+    {
+        return None;
+    }
+    Some(r)
+}
+
 /// The badge model with or without a pull request (the create placeholder before D143).
 fn forge_badge(state: &AppState, key: &ThreadKey) -> Option<PrBadge> {
     let s = state.summary(key)?;
     if s.git.is_none() && s.repo.is_none() {
         return None;
     }
-    let r = state.prs.of(key)?;
+    let r = current_branch_result(state, key)?;
     r.access.repo.as_ref()?;
     let caps = &r.access.capabilities;
     let can_list = caps.contains(&ForgeCapability::PrList);
     let enabled = !caps.is_empty();
     let reason = (!enabled).then(|| r.access.reason.clone().unwrap_or_else(|| "Pull requests are not available on this target".into()));
     // The badge stands for the open pull request when there is one, else the most recent.
-    let mut prs = if can_list { r.prs.clone() } else { Vec::new() };
-    // The default branch itself: no create badge, only a pull request from it (P48).
-    if prs.is_empty() && enabled && r.branch.is_some() && r.branch == r.default_branch {
+    // The shared default branch is not a task branch: never attribute its PRs to a row.
+    if r.branch.is_none() || r.branch == r.default_branch {
         return None;
     }
+    let mut prs = if can_list {
+        r.prs.iter().filter(|p| Some(&p.head) == r.branch.as_ref()).cloned().collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let first = prs.iter().position(|p| p.state == PrState::Open).unwrap_or(0);
     let primary = (!prs.is_empty()).then(|| prs.remove(first));
     Some(PrBadge {

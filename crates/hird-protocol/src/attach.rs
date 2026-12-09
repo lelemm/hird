@@ -868,6 +868,10 @@ pub struct DaemonSummary {
     /// The daemon can clone a repository into a new project (`project/clone`).
     #[serde(default)]
     pub project_clone: bool,
+    /// The daemon lists and creates a project's worktrees (`worktree/list`,
+    /// `worktree/create`, P609).
+    #[serde(default)]
+    pub worktrees: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,

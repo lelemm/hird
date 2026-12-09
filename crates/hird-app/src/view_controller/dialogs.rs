@@ -1,7 +1,7 @@
 use super::*;
 use hird_core::pr::{AgentDraft, CreatePr, Prepare};
 use hird_core::{dialog_view, fork, mode_confirm, mute};
-use hird_protocol::{FsEntryKind, InstanceId, ModelId};
+use hird_protocol::{InstanceId, ModelId};
 
 fn form(id: &str, title: &str, body: &str, submit: &str, fields: Vec<Value>) -> Value {
     json!({ "id": id, "title": title, "body": body, "submit": submit, "fields": Value::Array(fields) })
@@ -59,6 +59,15 @@ pub(super) fn upkeep(app: &mut HirdApp) {
     if state.mode_confirm.as_ref().is_some_and(|d| !mode_confirm::still_relevant(state, d)) {
         app.apply(vec![Action::CancelMode]);
     }
+    // Create project: the home folder resolves `~` and names a project in it (P606).
+    if let Some(target) = app.ui.create_project.as_ref().map(|d| d.target.clone()) {
+        crate::folder_picker::ensure_home(app, &target);
+        let home = hird_core::folder_picker::home(&app.client.state, &target);
+        if let Some(d) = app.ui.create_project.as_mut() {
+            d.folder_changed(home);
+        }
+    }
+    crate::folder_picker::sync(app);
 }
 
 fn settings_dialog(app: &HirdApp) -> Option<Value> {
@@ -94,11 +103,33 @@ fn settings_dialog(app: &HirdApp) -> Option<Value> {
     Some(described(&id, view))
 }
 
+/// New worktree (P609): the Android sheet reads `fields`,
+/// `body` and `hint`.
+fn new_worktree_view(app: &HirdApp, d: &hird_core::worktrees::NewWorktree) -> Value {
+    let view = d.view(d.root(&app.client.state).as_deref());
+    let mut v = described("newWorktree", view.clone());
+    if app.ui.platform == hird_core::input::Platform::Android {
+        v["fields"] = json!([live_field("name", "Name", &d.name)]);
+        v["body"] = json!(view.body.iter().find_map(|b| match b {
+            dialog_view::Block::Status { tone: dialog_view::Tone::Info, text } => Some(text.clone()),
+            _ => None,
+        }));
+        if let hird_core::worktrees::Status::Failed(why) = &d.status {
+            v["hint"] = json!(why);
+        }
+    }
+    v
+}
+
 pub(super) fn view(app: &HirdApp) -> Value {
     let u = &app.ui;
     let state = &app.client.state;
     if let Some(scene) = &u.scene_dialog {
         described("scene", scene.clone())
+    } else if let Some(d) = &u.folder_picker
+        && crate::folder_picker::owner_open(app, d.purpose)
+    {
+        picker_view(app, d)
     } else if let Some(dialog) = settings_dialog(app) {
         dialog
     } else if let Some(notice) = &app.updater.notice {
@@ -109,6 +140,8 @@ pub(super) fn view(app: &HirdApp) -> Value {
         pull_request_view(app, d)
     } else if let Some((_, title)) = &u.rename {
         described("rename", dialog_view::rename(title))
+    } else if let Some(d) = &state.new_worktree {
+        new_worktree_view(app, d)
     } else if !(u.settings && u.settings_page == hird_core::settings::Page::Hubs &&
         u.platform != hird_core::input::Platform::Android)
         && let Some((name, own_name)) = u.hub_rename.as_ref().and_then(|(key, _)| hub_rename_names(app, key))
@@ -129,7 +162,9 @@ pub(super) fn view(app: &HirdApp) -> Value {
             None => "familyArchiveBlocked",
         };
         if u.platform == hird_core::input::Platform::Android {
-            let mut frame = form(id, &view.title, &view.body(), view.confirm.unwrap_or(""), vec![]);
+            // A blocked review has no submit of its own: P612's Remove from HIRD takes that place.
+            let submit = view.confirm.or(view.forget.as_ref().map(|_| "Remove from HIRD…")).unwrap_or("");
+            let mut frame = form(id, &view.title, &view.body(), submit, vec![]);
             if id == "familyDelete" { frame["explicit"] = json!(true); }
             frame
         } else {
@@ -336,12 +371,10 @@ pub(super) fn view(app: &HirdApp) -> Value {
 }
 
 fn project_view(app: &HirdApp, d: &crate::app::CreateProject) -> Value {
-    use hird_core::state::FsListingState;
     let state = &app.client.state;
     let count = crate::shell::project_thread_count(app, &d.target, d.folder.trim());
     if app.ui.platform != hird_core::input::Platform::Android {
-        let browse = d.browse.as_deref().map(|path| hird_core::projects::browse_view(state, &d.target, path));
-        let mut form = described("project", d.view(state, count, browse.as_ref()));
+        let mut form = described("project", d.view(state, count));
         form["instance"] = json!(format!("project:{}:{}", d.target, d.for_draft.unwrap_or_default()));
         form["fieldRevision"] = json!(d.field_revision);
         return form;
@@ -354,33 +387,44 @@ fn project_view(app: &HirdApp, d: &crate::app::CreateProject) -> Value {
     form["hint"] = json!(format!("{} in this folder will move into the project.", hird_core::bulk::threads(count)));
     if d.folder.trim().is_empty() {
         form["submitBlocked"] = json!("Enter the project folder.");
+    } else if let Some(error) = hird_core::folder_picker::folder_error(&d.folder) {
+        form["submitBlocked"] = json!(error);
     } else if d.name.trim().is_empty() {
         form["submitBlocked"] = json!("Enter a project name.");
     }
-    let browse = if d.browse.is_some() { "Close browser" } else { "Browse…" };
-    let mut actions = vec![sidebar_view::action("browse", browse, true)];
-    if let Some(root) = &d.repo_root && root != &d.folder {
+    let mut actions = vec![sidebar_view::action("browse", "Browse…", true)];
+    if let Some(root) = &d.repo_root && !hird_core::folder_picker::same_folder(root, &d.folder) {
         actions.push(sidebar_view::action("repoRoot", &format!("Use repository root · {root}"), true));
     }
     form["auxiliaryActions"] = json!(actions);
-    if let Some(path) = &d.browse {
-        let listing = match state.fs_listings.get(&(d.target.clone(), path.clone())) {
-            None | Some(FsListingState::Loading) => json!({ "text": "Reading the folder…" }),
-            Some(FsListingState::Failed(error)) => json!({ "text": error }),
-            Some(FsListingState::Ready(list)) => {
-                let mut entries = vec![sidebar_view::action("useFolder", "Use this folder", true)];
-                let folder = |p: &str, label: &str| {
-                    json!({ "id": "folder", "label": label, "path": p, "enabled": true })
-                };
-                entries.extend(list.parent.as_ref().map(|p| folder(p.as_str(), "Parent folder")));
-                entries.extend(list.entries.iter().filter(|e| e.kind == FsEntryKind::Directory)
-                    .map(|e| folder(e.path.as_str(), &e.name)));
-                json!({ "text": list.path, "entries": entries,
-                    "hint": list.truncated.then_some("Only the first entries are shown.") })
-            }
-        };
-        form["folders"] = listing;
+    form
+}
+
+/// The folder picker (P606): Android draws a form with the path
+/// field, Home, and the folder's rows (`folders`).
+fn picker_view(app: &HirdApp, d: &crate::folder_picker::PickerDialog) -> Value {
+    let state = &app.client.state;
+    let machine = state.target_name(&d.picker.target);
+    let v = d.picker.view(state);
+    let instance = json!(format!("folderPicker:{}:{:?}", d.picker.target, d.purpose));
+    if app.ui.platform != hird_core::input::Platform::Android {
+        let mut form = described("folderPicker", hird_core::folder_picker::dialog(&machine, &v));
+        form["instance"] = instance;
+        form["fieldRevision"] = json!(d.picker.revision);
+        return form;
     }
+    let mut form = form("folderPicker", "Choose a folder",
+        &format!("On {machine}\nA full path, or one starting with ~."), v.primary_label(),
+        vec![live_field("path", "Folder", &v.field)]);
+    form["instance"] = instance;
+    form["fieldRevision"] = json!(d.picker.revision);
+    form["submitBlocked"] = json!(v.blocked);
+    form["hint"] = json!(v.error);
+    form["auxiliaryActions"] = json!([sidebar_view::action("home", "Home", true)]);
+    let entries: Vec<Value> = v.rows().into_iter()
+        .map(|(id, label)| json!({ "id": "folder", "label": label, "path": id, "enabled": true }))
+        .collect();
+    form["folders"] = json!({ "text": v.folder, "entries": entries, "hint": v.note });
     form
 }
 
@@ -389,7 +433,7 @@ fn pull_request_view(app: &HirdApp, d: &CreatePr) -> Value {
     if app.ui.platform != hird_core::input::Platform::Android {
         let mut form = described("pullRequest", d.view(state));
         form["instance"] = json!(format!("pullRequest:{}", d.key.address()));
-        form["editRevision"] = json!(app.ui.wpf_pr_edit);
+        form["editRevision"] = json!(app.ui.pr_edit_revision);
         form["creating"] = json!(d.creating);
         form["writing"] = json!(matches!(d.agent, Some(AgentDraft::Sending | AgentDraft::Writing(_))));
         return form;
@@ -447,7 +491,7 @@ fn pull_request_view(app: &HirdApp, d: &CreatePr) -> Value {
         "prTitle": d.title,
         "description": d.body,
         "draft": d.draft,
-        "editRevision": app.ui.wpf_pr_edit,
+        "editRevision": app.ui.pr_edit_revision,
     })
 }
 
@@ -476,7 +520,7 @@ fn update_mute(d: &mut mute::MuteDialog, v: &Value) {
     }
 }
 
-fn update_project(d: &mut crate::app::CreateProject, v: &Value) {
+fn update_project(d: &mut crate::app::CreateProject, v: &Value, home: Option<&str>) {
     if let (Some(selector), Some(item)) = (v["selector"].as_str(), v["choice"].as_str()) {
         d.choose(selector, item);
     }
@@ -493,53 +537,57 @@ fn update_project(d: &mut crate::app::CreateProject, v: &Value) {
             _ => &d.folder_name,
         };
         if current != text {
-            d.edit(field, text.to_owned());
+            d.edit(field, text.to_owned(), home);
         }
     }
 }
 
-fn project_action(app: &mut HirdApp, p: &Value) -> Option<Action> {
-    use hird_core::state::FsListingState;
-    let d = app.ui.create_project.as_mut()?;
-    update_project(d, &p["values"]);
-    let state = &app.client.state;
-    let action = string(p, "action");
-    let path = match action {
+fn project_action(app: &mut HirdApp, p: &Value) {
+    let home = app.ui.create_project.as_ref().and_then(|d| hird_core::folder_picker::home(&app.client.state, &d.target)).map(str::to_owned);
+    let Some(d) = app.ui.create_project.as_mut() else { return };
+    update_project(d, &p["values"], home.as_deref());
+    match string(p, "action") {
         "browse" => {
-            if d.browse.take().is_some() { return None; }
-            d.browse_start()
+            let (target, start) = (d.target.clone(), d.browse_start());
+            crate::folder_picker::open(app, &target, &start, crate::folder_picker::PickerFor::CreateProject);
         }
         "repoRoot" | "root" => {
-            d.folder = d.repo_root.clone()?;
-            if action == "repoRoot" { d.browse = None; }
+            let Some(root) = d.repo_root.clone() else { return };
+            d.folder = root;
             d.field_revision += 1;
-            return None;
+            d.folder_changed(home.as_deref());
         }
-        "folder" | "useFolder" | "use" => {
-            let current = d.browse.as_ref()?;
-            let Some(FsListingState::Ready(list)) = state.fs_listings.get(&(d.target.clone(), current.clone())) else { return None };
-            if matches!(action, "useFolder" | "use") {
-                let path = list.path.to_string();
-                d.use_folder(&path);
-                return None;
-            }
-            let selected = if p["item"] == hird_core::projects::BROWSE_PARENT {
-                list.parent.as_ref()?.as_str()
-            } else {
-                string(p, "item").strip_prefix("browse.").unwrap_or_else(|| string(p, "path"))
-            };
-            if !list.parent.as_ref().is_some_and(|p| p.as_str() == selected)
-                && !list.entries.iter().any(|e| e.kind == FsEntryKind::Directory && e.path.as_str() == selected) {
-                return None;
-            }
-            let path = selected.to_owned();
-            d.navigate_folder(path.clone());
-            return Some(Action::FsList(d.target.clone(), path));
+        _ => {}
+    }
+}
+
+/// The folder picker's commands: the path typed, Home, a row, the primary, Cancel.
+fn picker_command(app: &mut HirdApp, name: &str, p: &Value) {
+    let v = &p["values"];
+    let Some(d) = app.ui.folder_picker.as_mut() else { return };
+    if let Some(path) = v["path"].as_str() {
+        d.picker.edit(path);
+    }
+    match name {
+        "dialog.cancel" => {
+            app.ui.folder_picker = None;
+            return;
         }
-        _ => return None,
-    };
-    d.browse = Some(path.clone());
-    Some(Action::FsList(d.target.clone(), path))
+        "dialog.action" => match string(p, "action") {
+            "home" => d.picker.home(),
+            "folder" => {
+                let item = p["item"].as_str().unwrap_or_else(|| string(p, "path"));
+                d.picker.choose(&app.client.state, item);
+            }
+            _ => {}
+        },
+        "dialog.submit" => {
+            crate::folder_picker::submit(app);
+            return;
+        }
+        _ => {}
+    }
+    crate::folder_picker::sync(app);
 }
 
 pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), String> {
@@ -552,6 +600,10 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         return Ok(());
     }
     let v = &p["values"];
+    if id == "folderPicker" {
+        picker_command(app, name, p);
+        return Ok(());
+    }
     if id == "settingsTarget" {
         let decision = match name {
             "dialog.cancel" => "cancel",
@@ -577,6 +629,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         let u = &mut app.ui;
         match id {
             "rename" => u.rename = None,
+            "newWorktree" => app.client.state.new_worktree = None,
             "hubRename" => u.hub_rename = None,
             "archive" => u.archive = None,
             "familyArchive" | "familyDelete" | "familyArchiveBlocked" => app.client.family_archive_review = None,
@@ -613,10 +666,14 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         app.ui.mode_workers_open = !app.ui.mode_workers_open;
         return Ok(());
     }
-    if name == "dialog.action" && id == "project" {
-        if let Some(action) = project_action(app, p) {
+    if name == "dialog.action" && id == "familyArchiveBlocked" && p["action"] == hird_core::family_archive::FORGET_ACTION {
+        if let Some(action) = forget_from_review(app) {
             app.apply(vec![action]);
         }
+        return Ok(());
+    }
+    if name == "dialog.action" && id == "project" {
+        project_action(app, p);
         return Ok(());
     }
     if name == "dialog.action" && id == "fork" && p["action"] == "preview" {
@@ -630,6 +687,15 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             "rename" => {
                 if let Some((_, title)) = &mut app.ui.rename && let Some(text) = v["title"].as_str() {
                     *title = text.to_owned();
+                }
+            }
+            "newWorktree" => {
+                if let Some(d) = app.client.state.new_worktree.as_mut().filter(|d| d.status != hird_core::worktrees::Status::Creating)
+                    && let Some(text) = v["name"].as_str()
+                    && text != d.name
+                {
+                    d.name = text.to_owned();
+                    d.status = hird_core::worktrees::Status::Editing;
                 }
             }
             "openAddress" => {
@@ -652,8 +718,9 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                 }
             }
             "project" => {
+                let home = app.ui.create_project.as_ref().and_then(|d| hird_core::folder_picker::home(&app.client.state, &d.target)).map(str::to_owned);
                 if let Some(d) = &mut app.ui.create_project {
-                    update_project(d, v);
+                    update_project(d, v, home.as_deref());
                 }
             }
             "move" => {
@@ -725,7 +792,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         "providerHome" => current["submitBlocked"].is_null().then_some(Action::ConfirmInstanceHome),
         "removeSkill" => {
             if current["submitBlocked"].is_null() {
-                crate::catalog_settings::wpf_command(app, "catalog.remove", &Value::Null)?;
+                crate::catalog_settings::settings_command(app, "catalog.remove", &Value::Null)?;
             }
             None
         }
@@ -734,6 +801,17 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             let key = app.ui.hub_remove_confirm.take();
             key.and_then(|key| app.hub_rows().into_iter().find(|h| h.key == key && h.removable && !h.local))
                 .map(|h| Action::RemoveHub(h.index))
+        }
+        "newWorktree" => {
+            // The dialog stays open until the target answers; its refusal shows there.
+            let Some(d) = app.client.state.new_worktree.as_mut() else { return Ok(()) };
+            if let Some(name) = v["name"].as_str().filter(|_| d.status != hird_core::worktrees::Status::Creating) {
+                d.name = name.to_owned();
+            }
+            if let Some(why) = hird_core::worktrees::invalid_name(&d.name) {
+                return Err(format!("{why}."));
+            }
+            Some(Action::CreateWorktree)
         }
         "rename" => {
             let value = string(v, "title").trim();
@@ -764,6 +842,8 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             .as_ref()
             .map(|d| Action::Archive(d.key.clone())),
         "familyArchive" | "familyDelete" => Some(Action::ConfirmFamilyArchive),
+        // Android's form puts P612's Remove from HIRD on its submit; elsewhere it is an action.
+        "familyArchiveBlocked" if app.ui.platform == hird_core::input::Platform::Android => forget_from_review(app),
         "familyArchiveBlocked" => {
             app.client.family_archive_review = None;
             None
@@ -804,8 +884,9 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         }
         "project" if app.ui.create_project.as_ref().is_some_and(|d| d.cloning && d.can_clone(&app.client.state)) => {
             // The dialog stays open while the clone runs, and closes when it is done.
+            let home = app.ui.create_project.as_ref().and_then(|d| hird_core::folder_picker::home(&app.client.state, &d.target)).map(str::to_owned);
             let d = app.ui.create_project.as_mut().expect("checked above");
-            update_project(d, v);
+            update_project(d, v, home.as_deref());
             let d = app.ui.create_project.as_ref().expect("checked above");
             if let Some(why) = hird_core::projects::clone_blocked(&hird_core::projects::CloneView {
                 machine: "", url: &d.url, parent: &d.parent, folder_name: &d.folder_name, name: &d.clone_name, progress: d.clone_progress(&app.client.state),
@@ -818,6 +899,9 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             let folder = string(v, "folder").trim();
             if folder.is_empty() {
                 return Err("Enter the project folder.".into());
+            }
+            if let Some(error) = hird_core::folder_picker::folder_error(folder) {
+                return Err(error.into());
             }
             let name = string(v, "name").trim();
             if name.is_empty() {
@@ -892,9 +976,9 @@ fn pull_request_command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), 
     let v = &p["values"];
     if name == "dialog.change"
         && let Some(revision) = p["editRevision"].as_u64()
-        && revision > app.ui.wpf_pr_edit
+        && revision > app.ui.pr_edit_revision
     {
-        app.ui.wpf_pr_edit = revision;
+        app.ui.pr_edit_revision = revision;
         if !d.creating
             && !matches!(d.agent, Some(AgentDraft::Sending | AgentDraft::Writing(_)))
             && let (Some(title), Some(body)) = (v["title"].as_str(), v["body"].as_str())
@@ -937,6 +1021,13 @@ fn pull_request_command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), 
     Ok(())
 }
 
+/// P612: close a blocked review whose harness lost the history and open the ordinary
+/// **Remove from HIRD** confirmation for its thread.
+fn forget_from_review(app: &mut HirdApp) -> Option<Action> {
+    let review = app.client.family_archive_review.take()?;
+    review.dialog(|_| String::new()).forget.map(Action::ForgetThread)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -958,57 +1049,119 @@ mod tests {
         assert_eq!(calls.iter().filter(|(_, method, _)| method == "thread/setMode").count(), workers.lines().count() + 1);
     }
 
-    #[test]
-    fn project_browsing_only_accepts_listed_directories_and_requires_a_name() {
-        use hird_core::state::FsListingState;
-        let ctx = egui::Context::default();
-        let mut app = crate::app::tests::demo_app(&ctx);
-        let target = threads::billing().target;
-        app.ui.create_project = Some(crate::sidebar::create_project_for(&app, &target, "/project"));
-        let instance = view(&app)["instance"].clone();
-        let args = json!({ "id": "project", "instance": instance, "values": { "name": "" } });
-        command(&mut app, "dialog.change", &args).unwrap();
-        assert_eq!(view(&app)["submitBlocked"], "Name the project");
-        assert!(matches!(project_action(&mut app, &json!({ "action": "browse" })), Some(Action::FsList(_, path)) if path == "/project"));
-        app.client.state.fs_listings.insert((target, "/project".to_owned()), FsListingState::Ready(
-            serde_json::from_value(json!({
-                "path": "/project", "parent": "/", "entries": [
-                    { "path": "/project/src", "name": "src", "kind": "directory" },
-                    { "path": "/project/readme", "name": "readme", "kind": "file" }
-                ]
-            })).unwrap()
-        ));
-        assert_eq!(view(&app)["presentation"]["body"][2]["items"].as_array().unwrap().len(), 2);
-        assert!(project_action(&mut app, &json!({ "action": "folder", "path": "/project/readme" })).is_none());
-        project_action(&mut app, &json!({ "action": "useFolder" }));
-        let result = view(&app);
-        assert_eq!(result["presentation"]["body"][1]["value"]["controls"][0]["value"], "/project/");
-        assert!(result["presentation"]["body"].as_array().unwrap().iter().any(|block| {
-            block["label"] == "Name" && block["value"]["controls"][0]["value"] == "project"
-        }));
-        assert_eq!(result["fieldRevision"], 1);
-        assert!(result["submitBlocked"].is_null());
+    fn settle(app: &mut HirdApp) {
+        for _ in 0..6 {
+            app.pump_demo();
+            upkeep(app);
+        }
     }
 
+    fn send(app: &mut HirdApp, name: &str, mut payload: Value) {
+        let current = view(app);
+        payload["id"] = current["id"].clone();
+        payload["instance"] = current["instance"].clone();
+        command(app, name, &payload).unwrap();
+    }
+
+    /// P606: Browse… opens the folder picker as its own dialog; only listed folders open;
+    /// typing goes; only Use this folder writes Create project's Folder (and the name follows
+    /// it when it was emptied); Cancel goes back unchanged.
     #[test]
-    fn project_browser_opens_tilde_at_home_and_inserts_absolute_paths_on_navigation() {
-        use hird_core::state::FsListingState;
+    fn project_folder_picker_is_its_own_dialog_and_only_use_fills_the_folder() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
-        let target = threads::billing().target;
+        let target = hird_protocol::TargetId::new("devbox");
+        app.ui.create_project = Some(crate::sidebar::create_project_for(&app, &target, "/home/dev/api"));
+        settle(&mut app);
+        send(&mut app, "dialog.change", json!({ "values": { "name": "" } }));
+        assert_eq!(view(&app)["submitBlocked"], "Name the project");
+        send(&mut app, "dialog.action", json!({ "action": "browse" }));
+        settle(&mut app);
+        let picker = view(&app);
+        assert_eq!(picker["id"], "folderPicker");
+        assert_eq!(picker["presentation"]["body"][2]["header"], "/home/dev/api");
+        assert_eq!(picker["presentation"]["body"][2]["items"], json!([["parent", "Parent folder"]]));
+        assert_eq!(picker["submit"], "Use this folder");
+        send(&mut app, "dialog.action", json!({ "action": "folder", "item": "folder:/etc" }));
+        settle(&mut app);
+        assert_eq!(view(&app)["presentation"]["body"][2]["header"], "/home/dev/api", "only listed rows open");
+        send(&mut app, "dialog.action", json!({ "action": "folder", "item": "parent" }));
+        settle(&mut app);
+        let up = view(&app);
+        assert_eq!(up["presentation"]["body"][2]["header"], "/home/dev");
+        assert_eq!(up["presentation"]["body"][1]["value"]["controls"][0]["value"], "/home/dev");
+        assert!(up["fieldRevision"].as_u64().unwrap() > picker["fieldRevision"].as_u64().unwrap());
+        // Typing a folder (relative to the one shown) goes there; a missing one is explained.
+        send(&mut app, "dialog.change", json!({ "values": { "path": "nowhere" } }));
+        assert_eq!(view(&app)["submit"], "Go to folder");
+        send(&mut app, "dialog.submit", json!({ "values": { "path": "nowhere" } }));
+        settle(&mut app);
+        let missing = view(&app);
+        assert_eq!(missing["presentation"]["body"][1]["value"]["controls"][0]["error"], "No folder at /home/dev/nowhere");
+        assert_eq!(missing["presentation"]["body"][2]["header"], "/home/dev", "the folder shown stays");
+        send(&mut app, "dialog.submit", json!({ "values": { "path": "scratch" } }));
+        settle(&mut app);
+        assert_eq!(view(&app)["presentation"]["body"][2]["header"], "/home/dev/scratch");
+        assert_eq!(app.ui.create_project.as_ref().unwrap().folder, "/home/dev/api", "browsing leaves the field alone");
+        // Cancel: back to Create project, unchanged.
+        send(&mut app, "dialog.cancel", json!({}));
+        let back = view(&app);
+        assert_eq!(back["id"], "project");
+        assert_eq!(back["presentation"]["body"][1]["value"]["controls"][0]["value"], "/home/dev/api");
+        // Again, and Use.
+        let revision = back["fieldRevision"].as_u64().unwrap();
+        send(&mut app, "dialog.action", json!({ "action": "browse" }));
+        settle(&mut app);
+        send(&mut app, "dialog.action", json!({ "action": "folder", "item": "parent" }));
+        settle(&mut app);
+        send(&mut app, "dialog.submit", json!({ "values": { "path": "/home/dev" } }));
+        let used = view(&app);
+        assert_eq!(used["id"], "project");
+        assert_eq!(used["presentation"]["body"][1]["value"]["controls"][0]["value"], "/home/dev");
+        assert!(used["fieldRevision"].as_u64().unwrap() > revision);
+        assert!(used["presentation"]["body"].as_array().unwrap().iter().any(|block| {
+            block["label"] == "Name" && block["value"]["controls"][0]["value"] == "dev"
+        }), "an emptied name follows the chosen folder");
+        assert!(used["submitBlocked"].is_null());
+    }
+
+    /// Android: `~` names the project after the home folder; the picker is a form with the
+    /// folder's rows and Home; a relative folder is refused.
+    #[test]
+    fn android_project_picker_rows_home_and_relative_folders() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = hird_core::input::Platform::Android;
+        let target = hird_protocol::TargetId::new("devbox");
         app.ui.create_project = Some(crate::sidebar::create_project_for(&app, &target, "~"));
-        assert!(matches!(project_action(&mut app, &json!({ "action": "browse" })), Some(Action::FsList(_, path)) if path.is_empty()));
-        app.client.state.fs_listings.insert((target, String::new()), FsListingState::Ready(
-            serde_json::from_value(json!({
-                "path": "/home/user", "parent": "/home",
-                "entries": [{ "path": "/home/user/work", "name": "work", "kind": "directory" }]
-            })).unwrap()
-        ));
-        assert_eq!(view(&app)["presentation"]["body"][1]["value"]["controls"][0]["value"], "~");
-        let nav = json!({ "action": "folder", "path": "/home/user/work" });
-        assert!(matches!(project_action(&mut app, &nav), Some(Action::FsList(_, path)) if path == "/home/user/work"));
-        assert_eq!(view(&app)["presentation"]["body"][1]["value"]["controls"][0]["value"], "/home/user/work");
-        assert_eq!(view(&app)["fieldRevision"], 1);
+        settle(&mut app);
+        assert_eq!(app.ui.create_project.as_ref().unwrap().name, "dev", "`~` is named after the home folder");
+        send(&mut app, "dialog.action", json!({ "action": "browse" }));
+        settle(&mut app);
+        let picker = view(&app);
+        assert_eq!(picker["id"], "folderPicker");
+        assert_eq!(picker["folders"]["text"], "/home/dev");
+        assert!(picker["folders"]["entries"].as_array().unwrap().iter().any(|e| e["path"] == "folder:/home/dev/hird"));
+        send(&mut app, "dialog.action", json!({ "action": "folder", "path": "folder:/home/dev/hird" }));
+        settle(&mut app);
+        assert_eq!(view(&app)["folders"]["text"], "/home/dev/hird");
+        send(&mut app, "dialog.action", json!({ "action": "home" }));
+        settle(&mut app);
+        assert_eq!(view(&app)["folders"]["text"], "/home/dev");
+        send(&mut app, "dialog.cancel", json!({}));
+        assert_eq!(view(&app)["id"], "project");
+        send(&mut app, "dialog.change", json!({ "values": { "folder": "projects/x" } }));
+        assert_eq!(view(&app)["submitBlocked"], hird_core::folder_picker::RELATIVE);
+        let current = view(&app);
+        let refused = command(&mut app, "dialog.submit", &json!({ "id": "project", "instance": current["instance"],
+            "values": { "folder": "projects/x", "name": "X" } }));
+        assert_eq!(refused, Err(hird_core::folder_picker::RELATIVE.to_owned()));
+        // `~/…` is sent resolved.
+        let current = view(&app);
+        command(&mut app, "dialog.submit", &json!({ "id": "project", "instance": current["instance"],
+            "values": { "folder": "~/hird", "name": "HIRD" } })).unwrap();
+        let sent = app.demo.as_ref().unwrap().requests();
+        assert!(sent.iter().any(|(_, method, params)| method == "project/create" && params["folder"] == "/home/dev/hird"), "{sent:?}");
     }
 
     #[test]
@@ -1083,3 +1236,4 @@ mod tests {
         assert!(view(&app).is_null());
     }
 }
+

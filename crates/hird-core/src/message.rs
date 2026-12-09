@@ -222,7 +222,6 @@ pub fn source_details(
         MessageSource::Device { device, client_id } if state.client_id.as_ref() == Some(client_id) => {
             let kind = match device.kind {
                 MessageClientKind::Egui => "egui",
-                MessageClientKind::Wpf => "WPF",
                 MessageClientKind::Android => "Android",
                 _ => return None,
             };
@@ -248,7 +247,7 @@ mod source_tests {
         let key = crate::ThreadKey::new("target", "thread");
         let client_id = ClientId::new("owner");
         state.client_id = Some(client_id.clone());
-        for (kind, label) in [(MessageClientKind::Egui, "egui"), (MessageClientKind::Wpf, "WPF"), (MessageClientKind::Android, "Android")] {
+        for (kind, label) in [(MessageClientKind::Egui, "egui"), (MessageClientKind::Android, "Android")] {
             let item: Item = serde_json::from_value(serde_json::json!({
                 "kind": "userMessage", "id": "message", "turnId": "turn", "status": "completed", "parts": [],
                 "sentFrom": MessageSource::Device {

@@ -173,7 +173,10 @@ The block is appended after the harness's own system prompt, which is kept intac
 text is fixed: there is no setting for adding to it.
 The block and the MCP server instructions tell agents to prefer HIRD workers via
 `spawn_thread` when delegating. A request for “subagents” means HIRD workers unless the
-user explicitly names the harness's built-in subagent tool.
+user explicitly names the harness's built-in subagent tool. They also tell every thread to
+create each git worktree it makes inside the project, under `.wt/<name>` in the project's root
+folder, unless the user asks for another location, and to keep `.wt/` out of version control
+through `.git/info/exclude` when the project does not ignore it already (P611).
 
 That is what "the harness knows" means: the ability is in the agent's context before the user
 asks for anything, so "send that to the Claude thread" needs no explanation.
@@ -327,7 +330,8 @@ D121: the same server offers seven tools for the pull requests of the **caller's
 and branch**, run by `hirdd` on the caller's machine with that machine's `gh` or `az` login
 ([05](05-threads.md#pull-requests)). They are allowed like the other tools here — no per-call
 approval — and each call shows in the transcript as the harness's own tool call. **Merge and
-approve are not offered.**
+approve are not offered.** The harness identity block and MCP server instructions tell agents
+to prefer the HIRD PR tools over direct forge CLI calls (gh or az).
 
 | Tool | What it does |
 | --- | --- |
@@ -1384,7 +1388,10 @@ HTML, PDF and raster images from an isolated tab origin. HTML is rendered as a s
 document with inline CSS and embedded data images by default. The desktop browser toolbar
 shows the original filename in a read-only field and offers the user
 [JavaScript and Network permissions](11-preview.md#isolated-html-tabs-p364-p593). SVG and Office documents use Download
-or Open. File actions fetch and verify the published bytes in ranges through the originating
+or Open. Markdown artifacts (.md and .markdown, case-insensitive) additionally offer
+**Open Markdown reader**, a read-only tab named after the file with Markdown and Raw
+views, using the same renderer as Plan Mode without requiring an integrated browser.
+File actions fetch and verify the published bytes in ranges through the originating
 target's existing connection. **Dismiss** hides the card in the current conversation and
 remembers that choice on this host. Worker and ancestor copies can be dismissed independently.
 
@@ -1428,3 +1435,20 @@ folders or native slash commands.
 execute a workflow whose `agent()` calls spawn HIRD workers. Workers could use any
 supported harness (including Codex and Claude Code) on any target. The inline card for
 harness-owned workflows (P447) does not introduce this runner or MCP method.
+
+## Resource-pressure incidents
+
+On a Linux target, `hirdd` can start one [resource coordinator](02-architecture.md#resource-pressure-and-persistence-latency)
+in an advertised Full access mode during a sustained incident. It is not the
+parent of the other threads. HIRD sends and journals an attributed notice
+containing its address; the coordinator can contact notified local peers and
+they can reply. The coordinator can ask them to coordinate directly, but new
+peer-to-peer contacts still use normal agent permissions.
+
+Resource coordination uses native mid-turn steering or non-interrupting
+delivery where supported, and queues otherwise. It never interrupts a turn
+just to deliver mail or takes over an externally controlled conversation. An
+explicit, reasoned `stop_thread` is a last resort after a coordination request
+was delivered: only one notified, running local thread, with approvals and
+questions protected and no force-stop or subtree authority. This local mesh
+scope expires when the incident recovers or the coordinator finishes.

@@ -342,7 +342,7 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
     }
     case "imageView": {
       const image = final === "inProgress" ? null : imagePath(storeImage, it.path);
-      return { ...base, status: final, kind: "toolCall", tool: "other", title: "View image",
+      return { ...base, status: final, kind: "toolCall", tool: "image", title: "View image",
         output: str(it.path) ?? "", ...(image ? { images: [image] } : {}) };
     }
     case "imageGeneration": {
@@ -350,7 +350,7 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
       const image = status === "completed"
         ? imagePath(storeImage, it.savedPath) ?? base64Image(storeImage, it.result, "Generated image")
         : null;
-      return { ...base, status, kind: "toolCall", tool: "other", title: "Generate image",
+      return { ...base, status, kind: "toolCall", tool: "image", title: "Generate image",
         ...(image ? { images: [image] } : {}),
         ...(status === "completed" && !image ? { output: "Image preview unavailable." } : {}),
         input: { revisedPrompt: it.revisedPrompt ?? null, failure: it.failure ?? null },

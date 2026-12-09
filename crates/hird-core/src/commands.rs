@@ -100,6 +100,7 @@ pub enum Cmd {
     UnseenFirst,
     NeedsFirst,
     RunningOnly,
+    PinnedVisible,
     ShowDismissed,
     ShowArchived,
     Theme,
@@ -351,6 +352,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(Cmd::UnseenFirst, "unseen-first", "Keep unseen at the top", "Unseen finished threads stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
     def(Cmd::NeedsFirst, "needs-first", "Keep needs-you at the top", "Threads that need you stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
     def(Cmd::RunningOnly, "running-only", "Show only running", "List only running threads (and those kept at the top).", &["filter", "active", "busy"], G::View, &["Ctrl+Shift+R"]),
+    def(Cmd::PinnedVisible, "pinned-visible", "Pinned always visible", "Keep the Pinned section at the top while the list scrolls, and list pinned threads whatever the view filters hide (P610).", &["sticky", "pin", "filter"], G::View, &[]),
     def(Cmd::ShowDismissed, "show-dismissed", "Show dismissed", "List dismissed threads too.", &["hidden"], G::View, &[]),
     def(Cmd::ShowArchived, "show-archived", "Show archived", "Open the Archived section.", &["hidden"], G::View, &[]),
     step(def(Cmd::Theme, "theme", "Theme: system / light / dark…", "Choose the colours.", &["dark mode", "light mode", "appearance", "colors", "colours"], G::View, &[]), StepKind::Theme),
@@ -762,8 +764,8 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         Cmd::TargetEnable => when(!st.targets.is_empty(), "No targets yet"),
         Cmd::RefreshProviders => when(st.targets.iter().any(|t| t.connected()), "No target is connected"),
         Cmd::HideToTray => when(ctx.has_tray, "There is no tray icon on this system"),
-        Cmd::ToggleTerminalPanel | Cmd::NewTerminal | Cmd::NewTerminalWithShell => match key.as_ref() {
-            None => off("Open a thread first"),
+        Cmd::ToggleTerminalPanel | Cmd::NewTerminal | Cmd::NewTerminalWithShell => match terminal_panel_key(st, thread, ctx.draft).as_ref() {
+            None => off("Choose a connected machine first"),
             Some(k) => terminal_avail(st, k),
         },
         Cmd::NextTerminal | Cmd::PrevTerminal => when(ctx.terminal.open && ctx.terminal.any, "The terminal panel is closed"),
@@ -783,6 +785,7 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         | Cmd::UnseenFirst
         | Cmd::NeedsFirst
         | Cmd::RunningOnly
+        | Cmd::PinnedVisible
         | Cmd::ShowDismissed
         | Cmd::ShowArchived
         | Cmd::Theme
@@ -791,6 +794,35 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         | Cmd::Quit
         | Cmd::Renderer => Avail::Enabled,
     }
+}
+
+/// Local panel identities for drafts and the empty workspace; never sent as conversation ids.
+pub const STANDALONE_TERMINAL: &str = "";
+pub const DRAFT_TERMINAL_PREFIX: &str = "hird:terminal-draft:";
+
+pub fn terminal_panel_key(st: &AppState, thread: Option<&ThreadKey>, draft: Option<u64>) -> Option<ThreadKey> {
+    if let Some(key) = thread {
+        return Some(key.clone());
+    }
+    let available = |t: &&crate::state::TargetRecord| t.connected() && t.entry.state.daemon.as_ref().is_some_and(|d| d.terminal);
+    let default_target = || st.targets.iter().filter(available).find(|t| t.hosts_hub())
+        .or_else(|| st.targets.iter().find(available)).map(|t| t.entry.id.clone());
+    if let Some(id) = draft {
+        let d = st.new_threads.iter().find(|d| d.id == id)?;
+        return Some(ThreadKey::new(d.target.clone().or_else(default_target)?, format!("{DRAFT_TERMINAL_PREFIX}{id}")));
+    }
+    if !matches!(st.selection, crate::state::Selection::None) {
+        return None;
+    }
+    Some(ThreadKey::new(default_target()?, STANDALONE_TERMINAL))
+}
+
+pub fn terminal_draft_id(key: &ThreadKey) -> Option<u64> {
+    key.thread.as_str().strip_prefix(DRAFT_TERMINAL_PREFIX)?.parse().ok()
+}
+
+pub fn standalone_terminal(key: &ThreadKey) -> bool {
+    key.thread.as_str().is_empty() || terminal_draft_id(key).is_some()
 }
 
 /// Whether a thread's machine can run terminals (its daemon's `terminal` feature).
@@ -842,6 +874,7 @@ pub fn checked(cmd: Cmd, ctx: &Ctx<'_>) -> Option<bool> {
         Cmd::UnseenFirst => Some(ctx.ordering.unseen_first),
         Cmd::NeedsFirst => Some(ctx.ordering.needs_first),
         Cmd::RunningOnly => Some(ctx.ordering.running_only),
+        Cmd::PinnedVisible => Some(ctx.ordering.pinned_visible),
         Cmd::ShowDismissed => Some(ctx.grouping.show_dismissed),
         Cmd::ShowArchived => Some(ctx.archived_open),
         _ => None,

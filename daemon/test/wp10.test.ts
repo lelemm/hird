@@ -188,7 +188,7 @@ test("git status: clean, modified, added, deleted, ahead, behind, no upstream, n
   const gone = await store.refresh(wt);
   assert.equal(gone?.removed, true);
   assert.equal(gone?.branch, "feature");
-  store.close();
+  await store.close();
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(plain, { recursive: true, force: true });
 });
@@ -217,7 +217,7 @@ test("git status in summaries: once per checkout, refreshed when a turn ends the
   assert.equal(s1.branch, "main");
   assert.equal(s1.modified, 0);
   await until(async () => (await summary(b.threadId))?.git, "git status of the second thread");
-  daemon.core.gitStatus.save();
+  await daemon.core.gitStatus.save();
   const stored = JSON.parse(fs.readFileSync(path.join(home, "git-status.json"), "utf8"));
   assert.deepEqual(Object.keys(stored.checkouts), [work], "one entry per checkout, not per thread");
   assert.equal((await summary(a.threadId)).repo.root, work);

@@ -190,10 +190,10 @@ fn popup(ctx: &egui::Context, id: egui::Id, origin: egui::Pos2, p: &Palette, add
     out.response.rect
 }
 
-/// The WPF composer's side of the picker: where its caret is (it reports it with each edit) and
+/// The Android composer's side of the picker: where its caret is (it reports it with each edit) and
 /// what the user did to the picker. The decisions are the same `hird_core::skills` ones.
 #[derive(Debug, Default)]
-pub(crate) struct WpfSkills {
+pub(crate) struct ViewSkills {
     /// The composer the caret is in (its draft key).
     key: String,
     /// The caret, in UTF-16 units of the text box.
@@ -201,11 +201,11 @@ pub(crate) struct WpfSkills {
     state: PickerState,
 }
 
-impl WpfSkills {
+impl ViewSkills {
     /// The caret moved or the text changed in composer `key`.
     pub(crate) fn caret(&mut self, key: &str, caret: usize) {
         if self.key != key {
-            *self = WpfSkills { key: key.to_owned(), ..WpfSkills::default() };
+            *self = ViewSkills { key: key.to_owned(), ..ViewSkills::default() };
         }
         self.caret = caret;
         // A new word, or the trigger gone, ends a dismissal; `view` clears it when it no longer applies.

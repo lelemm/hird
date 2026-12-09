@@ -125,3 +125,28 @@ internal fun PlanningPane(plan: JsonElement?, send: (String, Any?) -> Unit) {
         }
     }
 }
+
+/** Read-only published Markdown snapshot, independent of planning revisions. */
+@Composable
+internal fun ArtifactMarkdownPane(document: JsonElement?) {
+    val c = LocalHird.current
+    val type = LocalType.current
+    val metrics = LocalMetrics.current
+    val markdown = document["text"].text
+    var raw by remember(document["id"]) { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(horizontal = metrics.m)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(metrics.xs)) {
+            TextAction("Markdown", color = if (!raw) c.accent else c.text) { raw = false }
+            TextAction("Raw", color = if (raw) c.accent else c.text) { raw = true }
+        }
+        key(document["id"], raw) {
+            SelectionContainer(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(metrics.s)) {
+                when {
+                    markdown == null -> T("Loading document…", type.ui, c.muted)
+                    raw -> T(markdown, type.small.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace), c.text)
+                    else -> Blocks(document["blocks"], markdown, type.ui, c.text)
+                }
+            }
+        }
+    }
+}

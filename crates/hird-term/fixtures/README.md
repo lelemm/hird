@@ -2,8 +2,7 @@
 
 Raw output streams recorded from the real programs on a PTY of **69 × 28** cells, the grid the
 side pane holds at the screenshot size (960 × 587 points at 150 %, chat ratio 0.32). Tests
-replay them (`src/tests.rs`), and both front ends replay them for the screenshots, so the egui
-and WPF pictures compare cell for cell.
+replay them (`src/tests.rs`), and both front ends replay them for the screenshots, so the egui screenshots can be compared cell for cell.
 
 Recorded with `examples/record.rs` (Linux; bash, vim, less, pwsh and htop on `PATH` or given by
 `HTOP`/`HTOP_LIBS`), which answers the programs' queries — cursor position, device attributes,

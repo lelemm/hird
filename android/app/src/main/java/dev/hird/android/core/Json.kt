@@ -11,7 +11,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
-/** Lenient readers over view frames, with the same fallbacks the WPF renderer uses. */
+/** Lenient readers over view frames. */
 val FrameJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
 operator fun JsonElement?.get(key: String): JsonElement? = (this as? JsonObject)?.get(key)
@@ -20,14 +20,14 @@ val JsonElement?.obj: JsonObject? get() = this as? JsonObject
 val JsonElement?.list: List<JsonElement> get() = (this as? JsonArray) ?: emptyList()
 val JsonElement?.objects: List<JsonObject> get() = list.mapNotNull { it as? JsonObject }
 
-/** A non-empty string, or null (WPF's `OptionalText`). */
+/** A non-empty string, or null. */
 val JsonElement?.text: String?
     get() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
 
-/** A string, or "" (WPF's `Text`). */
+/** A string, or "". */
 val JsonElement?.str: String get() = text ?: ""
 
-/** A number rendered as text, or a non-empty string (WPF's `Scalar`). */
+/** A number rendered as text, or a non-empty string. */
 val JsonElement?.scalar: String?
     get() = (this as? JsonPrimitive)?.let { if (it.isString) it.content.takeIf { s -> s.isNotEmpty() } else if (it is JsonNull) null else it.content }
 

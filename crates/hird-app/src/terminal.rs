@@ -1,7 +1,7 @@
 //! Terminal sessions, renderer-neutral (docs/13-terminal.md): opening, attaching and resizing
 //! through the hub's `hub/terminal/*` methods, the data stream and its credit, reattaching
 //! after a reconnect, per-session state for the tab (title, exit code, new-output dot, bell),
-//! and the terminal panel under the composer (P338). egui and WPF both draw from here.
+//! and the terminal panel under the composer (P338). egui both draw from here.
 //!
 //! A [`Session`] is one shell on the target. Side-pane tabs (`TabKind::Terminal`) and panel
 //! tabs both point at sessions by id; neither owns the emulator.
@@ -238,6 +238,13 @@ pub(crate) fn unavailable(client: &Client, key: &ThreadKey) -> Option<String> {
 
 /// The folder a thread's shells start in: its worktree, else its project, else its cwd.
 pub(crate) fn folder(client: &Client, key: &ThreadKey) -> Option<String> {
+    if let Some(id) = hird_core::commands::terminal_draft_id(key) {
+        let d = client.state.new_threads.iter().find(|d| d.id == id)?;
+        return Some(d.cwd.as_ref().map_or_else(|| ".".to_owned(), ToString::to_string));
+    }
+    if hird_core::commands::standalone_terminal(key) {
+        return Some(".".into());
+    }
     let s = client.state.summary(key)?;
     Some(
         s.worktree
@@ -379,10 +386,12 @@ impl Terminals {
         let mut params = json!({
             "target": s.key.target,
             "cwd": s.cwd,
-            "threadId": s.key.thread,
             "cols": cols,
             "rows": rows,
         });
+        if !hird_core::commands::standalone_terminal(&s.key) {
+            params["threadId"] = json!(s.key.thread);
+        }
         if let Some(shell) = &s.shell {
             params["shell"] = json!(shell.path);
         }
@@ -561,6 +570,27 @@ impl Terminals {
     /// Output, notifications, credit, the emulators' replies, reattaching. Runs every frame,
     /// for every session (hidden ones too: they parse, and their credit keeps flowing).
     pub(crate) fn tick(&mut self, client: &mut Client, now: Instant) -> Option<Duration> {
+        // A sent or discarded draft no longer has a chat column. Keep its shells reachable
+        // from the standalone panel, rather than leaving hidden PTYs behind.
+        let orphaned: Vec<_> = self.panels.keys().filter(|key| {
+            hird_core::commands::terminal_draft_id(key).is_some_and(|id| {
+                hird_core::commands::terminal_panel_key(&client.state, None, Some(id)).as_ref() != Some(*key)
+            })
+        }).cloned().collect();
+        for key in orphaned {
+            let Some(old) = self.panels.remove(&key) else { continue };
+            let standalone = ThreadKey::new(key.target.clone(), hird_core::commands::STANDALONE_TERMINAL);
+            for id in &old.tabs {
+                if let Some(session) = self.sessions.get_mut(id) {
+                    session.key = standalone.clone();
+                }
+            }
+            let panel = self.panels.entry(standalone).or_default();
+            if panel.tabs.is_empty() {
+                panel.active = old.active;
+            }
+            panel.tabs.extend(old.tabs);
+        }
         self.shown_last = std::mem::take(&mut self.shown_now);
         for id in std::mem::take(&mut self.closing) {
             self.close(client, id);
@@ -667,7 +697,7 @@ impl Terminals {
     pub(crate) fn adopt(&mut self, target: &TargetId, running: Vec<hird_protocol::TerminalInfo>) {
         for info in running {
             let known = self.sessions.values().any(|s| &s.key.target == target && s.remote.as_deref() == Some(info.terminal.as_str()));
-            let Some(thread) = info.thread_id.clone() else { continue };
+            let thread = info.thread_id.clone().unwrap_or_else(|| hird_core::commands::STANDALONE_TERMINAL.into());
             if known {
                 continue;
             }
@@ -901,6 +931,7 @@ mod tests {
             terminal: true,
             budget_time_limit: false,
             project_clone: false,
+            worktrees: false,
             terminal_unavailable_reason: None,
         });
         (client, hub, Browsers::default(), key)
@@ -952,6 +983,39 @@ mod tests {
         let credit = hub.notifications().into_iter().find(|(m, _)| m == "stream/credit").unwrap().1;
         assert_eq!(credit["bytes"].as_u64(), Some(OUTPUT_CREDIT));
         assert!(screen(&mut b, id).iter().any(|l| l.starts_with("dev@demo:~/work$")));
+    }
+
+    #[test]
+    fn standalone_panel_opens_without_a_conversation_id() {
+        let (mut client, hub, mut b, _) = rig();
+        client.state.selection = hird_core::state::Selection::None;
+        let key = hird_core::commands::terminal_panel_key(&client.state, None, None).unwrap();
+        assert!(b.toggle_terminal_panel(&client, &key).unwrap());
+        let id = b.terms.panel(&key).unwrap().active;
+        b.terms.resize(&mut client, id, 80, 24);
+        let open = opened(&hub);
+        assert_eq!(open.len(), 1);
+        assert!(open[0].get("threadId").is_none());
+        assert!(!b.toggle_terminal_panel(&client, &key).unwrap());
+        assert!(b.toggle_terminal_panel(&client, &key).unwrap());
+        assert_eq!(b.terms.panel(&key).unwrap().active, id);
+    }
+
+    #[test]
+    fn draft_panel_uses_the_draft_folder_without_a_conversation_id() {
+        let (mut client, hub, mut b, thread) = rig();
+        let id = client.new_thread(thread.target, Some(hird_protocol::TargetPath::new("/work/draft")));
+        let key = hird_core::commands::terminal_panel_key(&client.state, None, Some(id)).unwrap();
+        assert!(b.toggle_terminal_panel(&client, &key).unwrap());
+        let session = b.terms.panel(&key).unwrap().active;
+        b.terms.resize(&mut client, session, 80, 24);
+        let open = opened(&hub);
+        assert_eq!(open[0]["cwd"], "/work/draft");
+        assert!(open[0].get("threadId").is_none());
+        client.state.new_threads.clear();
+        b.terms.tick(&mut client, Instant::now());
+        let standalone = ThreadKey::new(key.target, "");
+        assert_eq!(b.terms.panel(&standalone).unwrap().active, session);
     }
 
     /// The session behind a Terminal tab.

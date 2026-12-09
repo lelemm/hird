@@ -51,4 +51,5 @@ fn a_budget_result_says_when_a_person_last_acted() {
 fn an_older_hub_summary_cannot_set_the_time_limit() {
     let legacy: DaemonSummary = serde_json::from_value(json!({"build":"old","older":true,"schemaHashMatches":true})).unwrap();
     assert!(!legacy.budget_time_limit);
+    assert!(!legacy.worktrees, "an older hub's summary offers no New worktree (P609)");
 }

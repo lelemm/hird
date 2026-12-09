@@ -684,7 +684,7 @@ fn import_font(root: Option<&Path>, source: &Path) -> Result<PathBuf, String> {
         return Err("HIRD could not read a font in this file.".into());
     }
     fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    // WPF locates OpenType collections through the .ttc extension.
+    // Android locates OpenType collections through the .ttc extension.
     let ext = if ext == "otc" { "ttc" } else { ext.as_str() };
     let dest = folder.join(format!("font.{ext}"));
     if !dest.is_file() {

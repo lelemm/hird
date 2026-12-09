@@ -17,13 +17,13 @@ import kotlinx.serialization.json.JsonElement
 
 /**
  * The header's budget text: the controller's reason (`budgetReason`, sent whenever the
- * thread's budget ran out), else WPF's words while `budget` holds; null otherwise.
+ * thread's budget ran out), else the active budget label while `budget` holds; null otherwise.
  */
 fun budgetReason(shell: JsonElement?): String? =
     shell["budgetReason"].text ?: if (shell["budget"].flag()) "Agent budget reached" else null
 
 /**
- * The header's budget state (T01, WPF `HeaderBudget`): why the orchestration is paused and
+ * The header's budget state (T01): why the orchestration is paused and
  * **Continue** (`header.action` `continue`) below the title and status.
  */
 @Composable

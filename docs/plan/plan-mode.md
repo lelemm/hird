@@ -47,8 +47,7 @@ and GPT-6.2-Astra workers. The provider checks below are release gates, not supp
   mechanism and notifications. A pending question takes precedence over automatic plan
   tab opening. The plan tab is not an alternative answer surface.
 - **Layouts.** In egui and expanded Android use the thread side pane. On compact
-  Android, Plan occupies the chat area, and Back returns to the chat. WPF can use the
-  same presentation contract to reach parity rather than translating provider events.
+  Android, Plan occupies the chat area, and Back returns to the chat.
 
 ## Capability, storage and actions
 

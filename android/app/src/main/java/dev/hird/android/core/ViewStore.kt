@@ -13,8 +13,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * One-shot effects a frame carries beside its views (the WPF renderer handles them in
- * `MainWindow.Receive`).
+ * One-shot effects a frame carries beside its views.
  */
 sealed interface FrameEffect {
     data class Copy(val text: String) : FrameEffect
@@ -32,7 +31,7 @@ sealed interface FrameEffect {
 }
 
 /**
- * The views the controller has sent, merged exactly as WPF merges them:
+ * The views the controller has sent, after applying frame updates:
  *
  * - each key under `views` replaces that whole view (`shell`, `sidebar`, `composer`, …);
  * - except `transcript` and `transcriptPreview`, whose rows may come as `rowChanges` (`{rows: changed, order?}`): the
@@ -46,7 +45,7 @@ sealed interface FrameEffect {
 class FrameUpdate(val views: List<Pair<String, JsonElement?>>, val effects: List<FrameEffect>, val stopped: String?)
 
 /**
- * Merges frames exactly as WPF does (pure, so it can be tested off-device):
+ * Merges controller frames (pure, so it can be tested off-device):
  *
  * - each key under `views` replaces that whole view (`shell`, `sidebar`, `composer`, …);
  * - except `transcript` and `transcriptPreview`, whose rows may come as `rowChanges` (`{rows: changed, order?}`): the
@@ -295,7 +294,7 @@ internal fun startupPreviewCommand(stale: Boolean, command: String): String? =
 internal fun startupChat(shell: JsonElement?): Boolean =
     shell["startupChat"].flag() && shell["threadId"].text != null
 
-/** Sends the commands WPF sends: `{"command": name, "payload": …}`. */
+/** Sends controller commands: `{"command": name, "payload": …}`. */
 class Controller(private val transport: FrameTransport, val store: ViewStore) {
     private val main = Handler(Looper.getMainLooper())
     private var stopped = false

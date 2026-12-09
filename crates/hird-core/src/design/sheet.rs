@@ -426,7 +426,7 @@ pub struct ControlRow {
     pub fork: String,
 }
 
-/// A flat menu, grouped by section headers. No submenus.
+/// A flat menu, grouped by section headers. (Live menus may open one level of submenu, P607.)
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Menu {
@@ -494,7 +494,7 @@ pub fn page(id: &str) -> Option<Page> {
     }
 }
 
-/// The page as the WPF renderer receives it; `null` for an unknown page.
+/// The page as the Android renderer receives it; `null` for an unknown page.
 pub fn view(page_id: &str) -> Value {
     page(page_id).map_or(Value::Null, |p| serde_json::to_value(p).unwrap_or(Value::Null))
 }

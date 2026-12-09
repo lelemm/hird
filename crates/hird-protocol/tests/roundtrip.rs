@@ -284,15 +284,20 @@ fn telemetry_pressure_accepts_integer_and_fractional_json_numbers() {
     use hird_protocol::TargetTelemetry;
     for pressure in [json!(25), json!(25.0), json!(25.125)] {
         let input = json!({
-            "cpuKind": "psi", "cpuPressure": pressure,
+            "cpuKind": "psi", "cpuPressure": pressure, "diskKind": "psi", "diskPressure": pressure,
             "sampledAt": 1, "volumes": [],
         });
         let snapshot: TargetTelemetry = serde_json::from_value(input).unwrap();
         assert_eq!(snapshot.cpu_pressure, pressure.as_f64());
+        assert_eq!(snapshot.disk_pressure, pressure.as_f64());
         let output = serde_json::to_value(snapshot).unwrap();
         assert_eq!(output["cpuPressure"].as_f64(), pressure.as_f64());
+        assert_eq!(output["diskPressure"].as_f64(), pressure.as_f64());
         assert_eq!(output["sampledAt"], 1);
     }
+    let old: TargetTelemetry = serde_json::from_value(json!({"cpuKind":"psi", "sampledAt":1, "volumes":[]})).unwrap();
+    assert_eq!(old.disk_pressure, None);
+    assert_eq!(old.disk_kind, None);
 }
 
 #[test]

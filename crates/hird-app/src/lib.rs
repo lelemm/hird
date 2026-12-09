@@ -75,6 +75,7 @@ mod images;
 mod input_queue;
 mod artifacts;
 mod first_run;
+mod folder_picker;
 mod icons;
 mod keyboard;
 mod limits_ui;
@@ -172,11 +173,10 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(code) = hird_hub::ssh::askpass::client_main() {
         return code;
     }
-    if matches!(args.first().map(String::as_str), Some("--view-controller" | "--wpf-controller")) {
+    if matches!(args.first().map(String::as_str), Some("--view-controller")) {
         return view_controller::stdio_main(
             args.get(1).map(String::as_str),
             args.get(2).map(String::as_str),
-            args.get(3).map(String::as_str),
         );
     }
     if args.first().is_some_and(|a| a == "--version" || a == "-V") {
@@ -290,8 +290,7 @@ fn run_window(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "--help" | "-h" => {
-                let wpf = if cfg!(all(windows, feature = "wpf-preview")) { "|windows-wpf" } else { "" };
-                println!("hird [--hub <host[:port]>] | hird hub [--activate|--retire|--reclaim|--load] | hird --version | hird import-yaac <export/hub> | hird quit [--wait-for <exe>] | hird autostart on|off|status|sync [--start] | hird remove-data | hird --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software{wpf}] | hird --view-controller <fleet|fresh> <theme>");
+                println!("hird [--hub <host[:port]>] | hird hub [--activate|--retire|--reclaim|--load] | hird --version | hird import-yaac <export/hub> | hird quit [--wait-for <exe>] | hird autostart on|off|status|sync [--start] | hird remove-data | hird --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software] | hird --view-controller <fleet|fresh> <theme>");
                 return ExitCode::SUCCESS;
             }
             other => eprintln!("ignoring unknown argument {other}"),
@@ -313,7 +312,7 @@ fn run_window(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
         return theme_capture::capture_cli(
-            &output, theme_file.as_deref(), theme, renderer_arg.as_deref(),
+            &output, theme_file.as_deref(), theme,
         );
     }
     let screenshot_theme = match theme_file.as_deref().filter(|_| shots_dir.is_some()) {
@@ -441,7 +440,7 @@ fn run_window(args: &[String]) -> ExitCode {
     let store = display::Store::at(display_path);
     let (file, choice, plan) = display::prepare_start(
         &store, display::renderer_override(renderer_arg.as_deref()),
-        hird_core::display::Host::current(), display::built(), shots.is_none(),
+        hird_core::display::Host::current(), display::built(),
     );
     let size = if shots.is_some() { [1600.0, 1000.0] } else { [1440.0, 900.0] };
     let maximized = shots.is_none() && !titlebar::compositor_managed();

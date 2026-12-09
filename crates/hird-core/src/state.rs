@@ -581,6 +581,11 @@ pub struct AppState {
     /// The projects of every target (`project/list`, `project/updated`), with window-unique
     /// ids (see [`crate::projects::Project`]).
     pub projects: Vec<crate::projects::Project>,
+    /// The checkouts each project's `hirdd` listed (`worktree/list`, P609), by window-unique
+    /// project id. Absent: not asked yet.
+    pub worktrees: BTreeMap<String, Vec<hird_protocol::WorktreeInfo>>,
+    /// The New worktree dialog (P609).
+    pub new_worktree: Option<crate::worktrees::NewWorktree>,
     pub project_icons: Option<hird_protocol::attach::HubProjectIconListResult>,
     /// `hub/threads/find` results for the sidebar search, when attached to a real hub.
     pub find: Option<FindState>,
@@ -610,6 +615,8 @@ pub struct AppState {
     pub fs_listings: BTreeMap<(TargetId, String), FsListingState>,
     /// `project/clone` requests from this window, by operation id.
     pub project_clones: BTreeMap<hird_protocol::OpId, CloneStatus>,
+    /// Listings asked for again while their last answer stays on screen.
+    pub fs_reloading: std::collections::BTreeSet<(TargetId, String)>,
     /// Metadata for the installation's skills, shared across composers.
     pub catalog_skills: Vec<hird_protocol::CatalogSkillInfo>,
     /// Why the hub's skill index could not be read.
@@ -1039,7 +1046,16 @@ impl AppState {
 
     /// Whether a thread is settled.
     pub fn is_settled(&self, key: &ThreadKey) -> bool {
-        self.view.get(key).is_some_and(|v| v.settled)
+        self.view.get(key).is_some_and(|v| v.settled
+            && self.summary(key).is_none_or(|s| s.resource_incident.is_none()
+                || (s.state == hird_protocol::ThreadState::Done && !v.unseen)))
+    }
+
+    /// Coordinators settle after the user has seen their completed turn, not while in progress.
+    pub(crate) fn should_settle_resource(&self, key: &ThreadKey) -> bool {
+        self.summary(key).is_some_and(|s| s.resource_incident.is_some()
+            && s.state == hird_protocol::ThreadState::Done && !s.archived)
+            && !self.is_settled(key)
     }
 
     /// Whether a thread's last turn ended while no window showed it (D114).

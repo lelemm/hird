@@ -1,4 +1,4 @@
-//! Adapt the shared Targets page to the WPF Settings controls.
+//! Adapt the shared Targets page to the Android Settings controls.
 use super::*;
 use hird_core::settings::targets_page::{
     self as shared, ActionId, ActionStyle, ActionView, DistroControl, DistroInput, FieldId, SectionId, Step, Tone,

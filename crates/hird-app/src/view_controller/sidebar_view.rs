@@ -64,6 +64,24 @@ pub(super) fn menu(app: &HirdApp, key: &ThreadKey) -> Vec<Value> {
     }).collect()
 }
 
+/// The New button's menu (P607): **Thread**, then **Project** with a child per target.
+/// Android displays the children as a group under the Project header.
+fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
+    use hird_core::sidebar as side;
+    let targets = side::new_project_targets(&app.client.state);
+    let children: Vec<Value> = targets.iter().map(|t| {
+        json!({ "id": t.id(), "label": t.label, "enabled": !stale && t.reason.is_none(), "detail": t.reason })
+    }).collect();
+    let mut thread = action(side::NEW_THREAD_ID, side::NEW_THREAD_LABEL, !stale && !targets.is_empty());
+    thread["trailing"] = json!(app.ui.bindings.label(hird_core::commands::Cmd::NewThread));
+    let mut project = json!({ "id": side::NEW_PROJECT_ID, "label": side::NEW_PROJECT_LABEL,
+        "enabled": !stale && !targets.is_empty(), "children": children });
+    if targets.is_empty() {
+        project["detail"] = json!(side::NO_TARGETS);
+    }
+    vec![thread, project]
+}
+
 fn sections(app: &HirdApp, map: &AttentionMap) -> Vec<Section> {
     crate::sidebar::window_sections(app, map, app.now())
 }
@@ -142,7 +160,7 @@ fn settled_disclosure_is_folded_searchable_and_has_scoped_actions() {
 
 #[cfg(test)]
 #[test]
-fn wpf_bulk_archive_requires_family_capability() {
+fn bulk_archive_requires_family_capability() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let keys = [hird_core::demo::threads::users(), hird_core::demo::threads::billing()];
@@ -152,7 +170,7 @@ fn wpf_bulk_archive_requires_family_capability() {
     let ids = keys.iter().map(ThreadKey::address).collect::<Vec<_>>();
     command(&mut app, &ctx, "sidebar.action", &json!({ "action": "bulk.archive", "ids": ids })).unwrap();
     let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
-    assert_eq!(review.title, "Cannot archive the selected threads yet");
+    assert_eq!(review.title, "Cannot archive the selected threads");
     assert_eq!(review.confirm, None);
     assert!(review.body().contains("Update the hub"));
     super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "familyArchiveBlocked" })).unwrap();
@@ -164,7 +182,96 @@ fn wpf_bulk_archive_requires_family_capability() {
 
 #[cfg(test)]
 #[test]
-fn wpf_project_header_turns_discovery_off_and_on_again() {
+fn machine_headers_pin_above_projects_and_can_collapse() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let key = hird_core::demo::threads::fix();
+    let snapshot = |app: &HirdApp| view(app, &AttentionMap::compute(&app.client.state), 0);
+    let grouped = snapshot(&app);
+    let sections = grouped["sections"].as_array().unwrap();
+    let project_id = sidebar::section_of(&app.client.state, app.ui.grouping, &key).unwrap();
+    let project = sections.iter().position(|s| s["id"] == project_id).unwrap();
+    let machine_id = format!("machine:{}", key.target);
+    let machine = sections.iter().position(|s| s["id"] == machine_id).unwrap();
+    assert!(machine < project);
+    assert_eq!(sections[machine]["header"]["label"], app.client.state.target_name(&key.target));
+    assert_eq!(sections[machine]["header"]["machineChild"], false);
+    assert_eq!(sections[project]["header"]["machineChild"], true);
+    assert!(sections[project]["header"]["machine"].is_null());
+
+    let toggle = |app: &mut HirdApp| command(app, &ctx, "sidebar.action",
+        &json!({ "action": "section.toggle", "sectionId": machine_id })).unwrap();
+    assert_eq!(sections[machine]["header"]["toggle"]["id"], "section.toggle");
+    toggle(&mut app);
+    let folded = snapshot(&app);
+    let groups = folded["sections"].as_array().unwrap();
+    assert!(groups.iter().all(|s| s["id"] != project_id));
+    assert_eq!(groups.iter().find(|s| s["id"] == machine_id).unwrap()["collapsed"], true);
+    toggle(&mut app);
+    assert!(snapshot(&app)["sections"].as_array().unwrap().iter().any(|s| s["id"] == project_id));
+
+
+    app.ui.grouping.machine = false;
+    let ungrouped = snapshot(&app);
+    let sections = ungrouped["sections"].as_array().unwrap();
+    let project_id = sidebar::section_of(&app.client.state, app.ui.grouping, &key).unwrap();
+    assert!(sections.iter().all(|s| s["id"] != machine_id));
+    let header = &sections.iter().find(|s| s["id"] == project_id).unwrap()["header"];
+    assert_eq!(header["machineChild"], false);
+    assert_eq!(header["label"], format!("hird · {}", app.client.state.target_name(&key.target)));
+}
+
+#[cfg(test)]
+#[test]
+fn a_blocked_review_whose_history_is_lost_opens_remove_from_hird() {
+    use hird_core::family_archive::{FamilyArchiveReview, FORGET_ACTION, HISTORY_MISSING};
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let key = hird_core::demo::threads::users();
+    let title = app.client.state.summary(&key).unwrap().title.clone();
+    let lost = |app: &mut HirdApp| {
+        let selection = hird_protocol::ThreadFamilyForecastParams {
+            root: key.address(), action: hird_protocol::ThreadFamilyAction::Archive,
+        };
+        app.client.family_archive_review = Some(FamilyArchiveReview {
+            request_id: 1, selection: selection.clone(), root_title: title.clone(), bulk: false,
+            result: Some(Ok(hird_protocol::attach::HubThreadFamilyForecastResult {
+                selection, members: vec![], digest: None, windows_host_disk_unmeasured: None, legacy_write: None,
+                blockers: vec![hird_protocol::ThreadFamilyBlocker {
+                    address: key.address(), code: HISTORY_MISSING.into(),
+                    detail: "Codex no longer has this conversation's saved history. You can remove it from HIRD.".into(),
+                }],
+            })),
+        });
+    };
+    // Desktop view projection: a quiet action beside Close.
+    lost(&mut app);
+    let frame = super::dialogs::view(&app);
+    assert_eq!(frame["id"], "familyArchiveBlocked");
+    assert!(frame["presentation"]["actions"].as_array().unwrap().iter().any(|a| a["name"] == FORGET_ACTION));
+    super::dialogs::command(&mut app, "dialog.action", &json!({ "id": "familyArchiveBlocked", "action": FORGET_ACTION })).unwrap();
+    assert!(app.client.family_archive_review.is_none());
+    let remove = app.ui.delete.take().expect("the Remove from HIRD confirmation");
+    assert_eq!(remove.key, key);
+    assert_eq!(remove.title, format!("Remove “{title}” from HIRD?"));
+    assert!(remove.harness_label.is_none() && !remove.also_in_harness);
+    // Plain Close only closes.
+    lost(&mut app);
+    super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "familyArchiveBlocked" })).unwrap();
+    assert!(app.client.family_archive_review.is_none() && app.ui.delete.is_none());
+    // Android: the form's submit is Remove from HIRD.
+    app.ui.platform = hird_core::input::Platform::Android;
+    lost(&mut app);
+    assert_eq!(super::dialogs::view(&app)["submit"], "Remove from HIRD…");
+    super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "familyArchiveBlocked" })).unwrap();
+    assert_eq!(app.ui.delete.as_ref().map(|d| &d.key), Some(&key));
+    assert!(app.demo.as_ref().unwrap().requests().iter().all(|(_, method, _)|
+        method != hird_protocol::methods::names::THREAD_DELETE));
+}
+
+#[cfg(test)]
+#[test]
+fn project_header_turns_discovery_off_and_on_again() {
     use hird_core::projects::{DISABLE_DISCOVERY, RESUME_DISCOVERY};
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
@@ -195,9 +302,44 @@ fn wpf_project_header_turns_discovery_off_and_on_again() {
     assert_eq!(item(&app), None);
 }
 
+/// P607: Android gets New's menu — Thread, then Project whose children are the targets
+/// (an offline one disabled with why) — and choosing a target opens Create project on it.
 #[cfg(test)]
 #[test]
-fn wpf_collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout() {
+fn new_menu_offers_thread_and_project_on_each_target() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let targets = hird_core::sidebar::new_project_targets(&app.client.state);
+    let snapshot = view(&app, &AttentionMap::compute(&app.client.state), 0);
+    let menu = snapshot["newMenu"].as_array().unwrap();
+    assert_eq!((menu[0]["id"].as_str(), menu[0]["label"].as_str()), (Some("new.thread"), Some("Thread")));
+    assert_eq!((menu[1]["id"].as_str(), menu[1]["label"].as_str()), (Some("new.project"), Some("Project")));
+    let children = menu[1]["children"].as_array().unwrap();
+    assert_eq!(children.len(), targets.len());
+    for (child, t) in children.iter().zip(&targets) {
+        assert_eq!(child["id"], t.id());
+        assert_eq!(child["label"], t.label);
+        assert_eq!(child["enabled"], t.reason.is_none());
+        assert_eq!(child["detail"].as_str(), t.reason.as_deref());
+    }
+    assert_eq!(snapshot["newThread"]["detail"], hird_core::sidebar::NEW_TIP);
+
+    if let Some(off) = targets.iter().find(|t| t.reason.is_some()) {
+        command(&mut app, &ctx, "sidebar.action", &json!({ "action": off.id(), "ids": [] })).unwrap();
+        assert!(app.ui.create_project.is_none(), "an offline target is not chosen");
+    }
+    let on = targets.iter().find(|t| t.reason.is_none()).unwrap();
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": on.id(), "ids": [] })).unwrap();
+    let d = app.ui.create_project.as_ref().expect("Create project opened");
+    assert_eq!((&d.target, d.folder.as_str()), (&on.target, "~"));
+    app.ui.create_project = None;
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "new.thread", "ids": [] })).unwrap();
+    assert!(matches!(app.client.state.selection, Selection::NewThread(_)));
+}
+
+#[cfg(test)]
+#[test]
+fn collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let key = hird_core::demo::threads::fix();
@@ -231,7 +373,8 @@ fn wpf_collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout()
     assert_eq!(draft.project.as_deref(), Some(project.as_str()));
     assert_eq!(draft.cwd.as_ref().unwrap().as_str(), format!("{linked}/src"));
     let composer = super::composer::view(&app, &AttentionMap::compute(&app.client.state), None);
-    assert_eq!(composer["worktree"]["label"], "Worktree: protocol");
+    assert_eq!(composer["worktree"]["label"], "protocol", "the sentence says \"in the worktree\" (P608)");
+    assert_eq!(composer["sentence"]["join"], "in the worktree");
     for root in [main, linked] {
         super::composer::command(&mut app, "composer.action", &json!({ "key": draft_key, "id": format!("worktree:{root}") })).unwrap();
         assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), format!("{root}/src"));
@@ -308,7 +451,7 @@ fn android_sidebar_labels_count_closed_groups_and_keep_their_actions() {
 
 #[cfg(test)]
 #[test]
-fn wpf_first_run_disables_sidebar_search() {
+fn first_run_disables_sidebar_search() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     app.client.state.threads.clear();
@@ -342,6 +485,8 @@ fn footer(app: &HirdApp, now: i64) -> Value {
         });
         let colour = crate::limits_ui::colour(group.kind.as_str(), &palette);
         Some(json!({
+            "key":group.key, "account":group.account, "sources":group.sources,
+            "windows":group.windows.iter().map(|(b,reset)| { let mut v = bar_view(b); v["reset"] = json!(reset); v }).collect::<Vec<_>>(),
             "label": group.kind, "tooltip": group.tooltip, "opacity": if group.stale { usage::STALE } else { 1.0 },
             "bars": group.bars.iter().map(bar_view).collect::<Vec<_>>(), "tightest": bar_view(tightest), "color": hex(colour),
             "logo": logo.map(|(logo, _)| crate::logos::source(logo).0),
@@ -391,7 +536,7 @@ fn footer(app: &HirdApp, now: i64) -> Value {
 
 #[cfg(test)]
 #[test]
-fn wpf_sidebar_footer_keeps_the_hub_and_projects_each_accounts_tightest_bar() {
+fn sidebar_footer_keeps_the_hub_and_projects_each_accounts_tightest_bar() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let now = app.now();
@@ -428,7 +573,7 @@ fn wpf_sidebar_footer_keeps_the_hub_and_projects_each_accounts_tightest_bar() {
 
 #[cfg(test)]
 #[test]
-fn wpf_sidebar_footer_update_action_requires_outdated_components() {
+fn sidebar_footer_update_action_requires_outdated_components() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let params = json!({ "id": sidebar::FooterAction::Updates.id() });
@@ -522,7 +667,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 };
                 json!({ "id": "section.toggle", "label": label, "detail": label, "enabled": !stale })
             });
-            let target = h.machine.as_ref().and_then(|name| state.targets.iter().find(|t| t.entry.name.as_str() == name)).map(|t| &t.entry.id);
+            let target = crate::sidebar::header_retry_target(state, s);
             let retry = (!stale && h.retry).then(|| target.map(|t| action(&format!("target.retry:{t}"), "Retry", true))).flatten();
             let mut actions = Vec::new();
             if crate::sidebar::new_thread_in_section(app, s).is_some() {
@@ -603,6 +748,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "tone": h.connection.as_ref().map(|(mark, _)| tone(*mark)), "temporary": h.temporary,
                 "olderDaemon": h.older_daemon, "toggle": toggle, "primary": retry, "actions": actions,
                 "inlineHeader": desktop && !rail, "targetLabel": metrics.target, "sessionToggle": session_toggle,
+                "machineHeading": matches!(s.kind, SectionKind::Machine(_)),
+                "machineChild": desktop && !rail && crate::sidebar::machine_child(app, s),
             })
         });
         let rows: Vec<_> = s.visible_rows().iter().chain(s.settled_rows.iter().filter(|_| crate::sidebar::settled_visible(app,s,if rail { "" } else { &app.ui.search }))).map(|r| {
@@ -617,7 +764,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                     .map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()));
                 json!({
                     "provider": l.kind, "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
-                    "branch": l.branch, "added": l.added, "modified": l.modified,
+                    "branch": l.branch, "location": sidebar::history_location(state, &r.key, s), "added": l.added, "modified": l.modified,
                     "deleted": l.deleted, "ahead": l.ahead, "behind": l.behind, "workers": l.workers,
                 })
             });
@@ -706,9 +853,13 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         bulk.insert(0, action("bulk.delete", "Delete…", true));
         bulk.insert(1, action("bulk.keep", "Keep as threads", true));
     }
+    let mut new_button = action("new", "New", !stale && !state.targets.is_empty());
+    new_button["detail"] = json!(hird_core::sidebar::NEW_TIP);
     json!({
         "search": app.ui.search, "searchEnabled": search_enabled(app), "sections": groups, "selectionReset": selection_epoch.to_string(),
         "railSections": rail_groups,
+        // Pinned always visible (P610): the first section is drawn as a band above the list.
+        "pinnedSticky": ordering.pinned_visible && find.is_none() && sections.first().is_some_and(|s| s.kind == SectionKind::Pinned),
         "searchResults": find.is_some(), "searchRows": find.map(|f| search_rows(app, map, f)),
         "searchStatus": find.map(|f| {
             if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("{} found", f.total) }
@@ -716,7 +867,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         "searchError": find.and_then(|f| f.error.as_deref()),
         "searchEmpty": find.is_some_and(|f| f.results.is_empty() && !f.loading && f.error.is_none()),
         "searchMore": find.filter(|f| f.cursor.is_some() && !f.loading).map(|_| action("search.more", "More results", true)),
-        "newThread": action("new", "New", !stale && !state.targets.is_empty()),
+        "newThread": new_button,
+        "newMenu": new_menu(app, stale),
         "grouping": [
             check("group.machine", "Group by machine", grouping.machine),
             check("group.project", "Group by project", grouping.project),
@@ -730,6 +882,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
             check("order.unseen", "Unseen first", ordering.unseen_first),
             check("order.needs", "Needs you first", ordering.needs_first),
             check("order.running", "Show only running", ordering.running_only),
+            check("order.pinned", "Pinned always visible", ordering.pinned_visible),
         ],
         "bulkActions": bulk, "footer": footer(app, now),
         "notice": app.client.move_notice.as_ref().map(|n| json!({
@@ -852,6 +1005,10 @@ pub(super) fn command(
             ordering.running_only = !ordering.running_only;
             None
         }
+        "order.pinned" => {
+            ordering.pinned_visible = !ordering.pinned_visible;
+            None
+        }
         "bulk.archive" => Some(Action::OpenBulkArchive(selection(app, p))),
         "bulk.delete" => Some(Action::OpenBulkDelete(selection(app, p))),
         "bulk.keep" => Some(Action::KeepOrphans(selection(app, p), true)),
@@ -859,6 +1016,10 @@ pub(super) fn command(
         "bulk.unmute" => Some(Action::UnmuteMany(selection(app, p))),
         "move.undo" => Some(Action::UndoMove),
         "move.dismiss" => Some(Action::DismissMoveNotice),
+        hird_core::sidebar::NEW_THREAD_ID => Some(Action::NewThread),
+        s if s.starts_with(hird_core::sidebar::NEW_PROJECT_ID) => {
+            hird_core::sidebar::new_project_choice(&app.client.state, s).map(Action::NewProject)
+        }
         s if s.starts_with("target.retry:") => {
             Some(Action::Retry(TargetId::from(&s["target.retry:".len()..])))
         }
@@ -909,8 +1070,12 @@ fn section_action(app: &mut HirdApp, id: &str, p: &Value) -> Option<Action> {
     let attention = AttentionMap::compute(state);
     let from_rail = p["rail"] == true;
     let query = if from_rail { "" } else { &app.ui.search };
-    let section = crate::sidebar::sections_for_query(app, &attention, app.now(), query)
-        .into_iter()
+    let sections = if from_rail {
+        crate::sidebar::sections_for_query(app, &attention, app.now(), query)
+    } else {
+        crate::sidebar::window_sections(app, &attention, app.now())
+    };
+    let section = sections.into_iter()
         .find(|s| s.id == string(p, "sectionId"))?;
     if app.ui.platform == hird_core::input::Platform::Android && section_action_needs_revision(id)
         && string(p, "action").split_once('@').map(|(_, revision)| revision) != Some(section_revision(state, &section).as_str())
@@ -1012,27 +1177,6 @@ fn section_action(app: &mut HirdApp, id: &str, p: &Value) -> Option<Action> {
         _ => {}
     }
     None
-}
-
-pub(super) fn usage_surface(payload: &Value) -> Option<[f32; 4]> {
-    use hird_core::sidebar::SurfaceRect;
-    fn point(value: &Value) -> Option<f32> {
-        let point = value.as_f64()?;
-        (-100_000.0..100_000.0).contains(&point).then_some(point as f32)
-    }
-
-    let window = SurfaceRect { left: 0.0, top: 0.0,
-        width: point(&payload["width"])?,
-        height: point(&payload["height"])?,
-    };
-    let anchor = &payload["anchor"];
-    let anchor = SurfaceRect {
-        left: point(&anchor["left"])?,
-        top: point(&anchor["top"])?,
-        width: point(&anchor["width"])?,
-        height: point(&anchor["height"])?,
-    };
-    Some(hird_core::sidebar::usage_surface(window, anchor, point(&payload["contentHeight"])?, payload["compact"] == true))
 }
 
 /// The initial saved view may include hundreds of rows. Refer to each inline provider
