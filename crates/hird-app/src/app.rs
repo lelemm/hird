@@ -10091,6 +10091,8 @@ pub(crate) mod tests {
         use hird_protocol::rpc::{ErrorCode, ErrorObject};
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
+        app.ui.grouping.show_older = true;
+        keys(&ctx, &mut app, vec![]);
         let hub = app.demo.clone().unwrap();
         let target = TargetId::new("devbox");
         let warehouse = OlderScope { target: target.clone(), folder: "/work/data/warehouse".into() };
@@ -10246,6 +10248,15 @@ pub(crate) mod tests {
             app.pump_demo();
             keys(&ctx, app, vec![]);
         };
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(&fetch));
+        discovery_click(&ctx, &mut app, "sidebar.group.g|p:devbox/warehouse|m:devbox", egui::PointerButton::Secondary);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("menu.item.section.showOlder"));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        discovery_click(&ctx, &mut app, "sidebar.search.group", egui::PointerButton::Primary);
+        discovery_click(&ctx, &mut app, "menu.item.group.older", egui::PointerButton::Primary);
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(app.ui.grouping.show_older);
+        assert!(rpc().is_empty(), "revealing the controls does not fetch pages");
         click(&mut app, &fetch);
         assert_eq!(rpc(), vec![("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"}))]);
         assert_eq!(app.client.state.sidebar_older[&scope].error.as_ref().map(|error| error.reason.as_str()), Some("The session index is temporarily busy."));
@@ -10266,6 +10277,14 @@ pub(crate) mod tests {
         assert_eq!(app.client.state.sidebar_older[&scope].rows.len(), 1, "a repeated cursor result is deduplicated");
         assert!(app.client.state.sidebar_older[&scope].cursor.is_none());
 
+        for enabled in [false, true] {
+            discovery_click(&ctx, &mut app, "sidebar.search.group", egui::PointerButton::Primary);
+            discovery_click(&ctx, &mut app, "menu.item.group.older", egui::PointerButton::Primary);
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            assert_eq!(app.ui.grouping.show_older, enabled);
+            assert_eq!(crate::anchors::snapshot(&ctx).contains_key(&format!("{path}.result.{key}")), enabled);
+            assert_eq!(rpc().len(), 3, "toggling the filter preserves loaded pages");
+        }
         assert!(!app.client.state.is_pinned(&key));
         click(&mut app, &format!("{path}.result.{key}.pin"));
         assert!(app.client.state.is_pinned(&key));
@@ -10317,6 +10336,8 @@ pub(crate) mod tests {
         use egui::{Event, PointerButton};
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
+        app.ui.grouping.show_older = true;
+        keys(&ctx, &mut app, vec![]);
         let hub = app.demo.clone().unwrap();
         let key = ThreadKey::new("devbox", "older-strip-result");
         let mut summary = app.client.state.summary(&threads::fix()).unwrap().clone();

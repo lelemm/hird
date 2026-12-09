@@ -122,7 +122,8 @@ space allows. Touch and hold a row and choose Select thread to enter bulk select
   group. Compact rows are 56 dp tall. The open thread keeps its selected tint in the list.
 - The ⇅ sheet: Machine / Project / Worktree checkboxes; Last message / A → Z / Z → A; *Keep
   unseen finished threads at the top*; *Keep threads that need you at the top*; Show only running and Show dismissed. Show archived opens the Archived section.
-- "Show older" ends a section, and search offers "Search older threads on *devbox*".
+- **Show older**, off by default in the filter sheet, reveals older-session paging and
+  results at the end of sections. Search independently offers "Search older threads on *devbox*".
 - The bottom bar: ⚙ Settings, the hub status (the connection icon, ⇡ 4, ⇣ 1), and the rate-limit
   groups (logo, a segmented bar per window, "55% · 2d").
 - An offline machine says "offline". An older daemon has the warning mark.

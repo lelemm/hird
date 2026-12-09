@@ -112,6 +112,7 @@ fn a_discovered_thread_needing_the_user_is_visible_under_every_fold_and_grouping
                     project,
                     worktree,
                     show_dismissed: false,
+                    show_older: false,
                 };
                 let mut ids = BTreeSet::from([SESSIONS.into(), "pinned".into()]);
                 ids.extend(

@@ -28,7 +28,7 @@ fn project_id(state: &AppState, k: &ThreadKey) -> String {
     state.project_of(k).expect("a project").wire_id.clone()
 }
 
-const BY_PROJECT: Grouping = Grouping { machine: true, project: true, worktree: false, show_dismissed: false };
+const BY_PROJECT: Grouping = Grouping { machine: true, project: true, worktree: false, show_dismissed: false, show_older: false };
 
 #[test]
 fn a_row_drops_on_another_project_of_its_machine_and_nowhere_else() {
@@ -70,8 +70,8 @@ fn grouped_by_machine_alone_there_is_nothing_to_move_to() {
     let (c, _) = boot();
     let st = &c.state;
     for g in [
-        Grouping { machine: true, project: false, worktree: false, show_dismissed: false },
-        Grouping { machine: false, project: false, worktree: false, show_dismissed: false },
+        Grouping { machine: true, project: false, worktree: false, show_dismissed: false, show_older: false },
+        Grouping { machine: false, project: false, worktree: false, show_dismissed: false, show_older: false },
     ] {
         assert!(!can_drag(g));
         for s in secs(st, g) {
@@ -79,14 +79,14 @@ fn grouped_by_machine_alone_there_is_nothing_to_move_to() {
         }
     }
     assert!(can_drag(BY_PROJECT));
-    assert!(can_drag(Grouping { machine: false, project: false, worktree: true, show_dismissed: false }));
+    assert!(can_drag(Grouping { machine: false, project: false, worktree: true, show_dismissed: false, show_older: false }));
 }
 
 #[test]
 fn without_the_machine_level_a_group_is_still_one_machines_project() {
     let (c, _) = common::boot_with_independent_threads();
     let st = &c.state;
-    let g = Grouping { machine: false, project: true, worktree: false, show_dismissed: false };
+    let g = Grouping { machine: false, project: true, worktree: false, show_dismissed: false, show_older: false };
     // "api" exists on local and on devbox: two groups, each of its own machine.
     let users_api = group_of(st, g, &threads::users());
     assert!(matches!(drop_on(st, g, &users_api, &[threads::fix()]), Drop::Refused(w) if w == OTHER_MACHINE));
@@ -107,7 +107,7 @@ fn by_worktree_a_drop_names_the_checkout_and_the_selection_moves_together() {
         s.repo = Some(hird_protocol::RepoLocation { repo: "/home/dev/hird/.git".into(), relative: ".".into(), root: root.into(), worktree_name: name.map(str::to_owned) });
     }
     let st = &c.state;
-    let g = Grouping { machine: true, project: true, worktree: true, show_dismissed: false };
+    let g = Grouping { machine: true, project: true, worktree: true, show_dismissed: false, show_older: false };
     let wt = group_of(st, g, &fix);
     match drop_on(st, g, &wt, &[threads::billing(), threads::ci()]) {
         Drop::Move { keys, to, label, confirm } => {
