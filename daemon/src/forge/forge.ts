@@ -163,13 +163,28 @@ export class Forge {
     return hosts;
   }
 
-  /** Resolves a thread to its checkout, branch, and forge. */
-  async forThread(threadId: string): Promise<ThreadForge> {
+  /** Resolves a thread to its checkout, branch, and forge. MCP callers can explicitly
+   * select another worktree of the same repository without changing the thread. */
+  async forThread(threadId: string, cwdOverride?: string): Promise<ThreadForge> {
     const rt = this.core.thread(threadId);
     if (!rt || rt.deleted) throw new RpcError("thread_not_found", `no thread ${threadId}`);
-    const cwd = rt.record.cwd;
+    const cwd = cwdOverride === undefined ? rt.record.cwd : path.resolve(rt.record.cwd, cwdOverride);
     if (!fs.existsSync(cwd)) throw new RpcError("invalid_params", `${cwd} no longer exists`);
-    const root = rt.record.repo?.root ?? (await this.gitOut(cwd, ["rev-parse", "--show-toplevel"]));
+    // A selected directory must be resolved by Git, not by the cached thread checkout.
+    const root = cwdOverride === undefined
+      ? rt.record.repo?.root ?? (await this.gitOut(cwd, ["rev-parse", "--show-toplevel"]))
+      : await this.gitOut(cwd, ["rev-parse", "--show-toplevel"]);
+    if (cwdOverride !== undefined) {
+      if (!root) throw new RpcError("invalid_params", `${cwd} is not in a Git worktree.`);
+      const commonDir = async (dir: string): Promise<string | null> => {
+        const common = await this.gitOut(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        return common ? fs.promises.realpath(path.resolve(dir, common)).catch(() => null) : null;
+      };
+      const [selected, original] = await Promise.all([commonDir(root), commonDir(rt.record.cwd)]);
+      if (!selected || !original || path.relative(original, selected) !== "") {
+        throw new RpcError("invalid_params", `${cwd} is not a worktree of this thread's Git repository.`);
+      }
+    }
     if (!root) return { rt, cwd, root: cwd, branch: null, ctx: { root: cwd, remote: "origin", defaultBranch: null, origin: null, parsed: null, repo: null, adapter: null, at: this.now() } };
     const branch = (await this.gitOut(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])) || null;
     return { rt, cwd, root, branch, ctx: await this.context(root) };
@@ -248,7 +263,10 @@ export class Forge {
   // ── forge/prs ────────────────────────────────────────────────────────────────────
 
   async prs(threadId: string, refresh = false): Promise<ForgePrsResult> {
-    const t = await this.forThread(threadId);
+    return this.prsFor(await this.forThread(threadId), refresh);
+  }
+
+  async prsFor(t: ThreadForge, refresh = false): Promise<ForgePrsResult> {
     if (!t.ctx.repo) return { root: t.root, ...(t.branch ? { branch: t.branch } : {}), access: { capabilities: [] }, prs: [] };
     if (!t.branch) return { root: t.root, access: await this.access(t.ctx), prs: [] };
     const e = this.entry(t.root, t.branch);
@@ -327,7 +345,10 @@ export class Forge {
   // ── forge/prepare ────────────────────────────────────────────────────────────────
 
   async prepare(threadId: string, base?: string): Promise<ForgePrepareResult> {
-    const t = await this.forThread(threadId);
+    return this.prepareFor(await this.forThread(threadId), base);
+  }
+
+  async prepareFor(t: ThreadForge, base?: string): Promise<ForgePrepareResult> {
     const access = await this.access(t.ctx);
     const out: ForgePrepareResult = { access, branches: [], title: "", body: "", push: await this.pushState(t) };
     if (t.branch) out.branch = t.branch;
@@ -392,19 +413,20 @@ export class Forge {
 
   // ── forge/pr/create ──────────────────────────────────────────────────────────────
 
-  create(p: ForgePrCreateParams): Promise<ForgePrCreateResult> {
+  // The resolved context is internal to MCP; the UI wire method stays thread-scoped.
+  create(p: ForgePrCreateParams, context?: ThreadForge): Promise<ForgePrCreateResult> {
     return this.core.ops.run("forge/pr/create", p.opId, async () => {
       if (typeof p.threadId !== "string" || typeof p.base !== "string" || typeof p.title !== "string") {
         throw new NotActed(new RpcError("invalid_params", "threadId, base, and title are required"));
       }
       if (!p.title.trim()) throw new NotActed(new RpcError("invalid_params", "a title is required"));
-      return this.createNow({ threadId: p.threadId, base: p.base, title: p.title.trim(), body: p.body ?? "", draft: !!p.draft });
+      return this.createNow({ threadId: p.threadId, base: p.base, title: p.title.trim(), body: p.body ?? "", draft: !!p.draft }, context);
     });
   }
 
   /** Creates the pull request (pushing first when needed). Throws `outcome_unknown` when it cannot tell. */
-  async createNow(req: { threadId: string; base: string; title: string; body: string; draft: boolean }): Promise<ForgePrCreateResult> {
-    const t = await this.forThread(req.threadId).catch((e) => {
+  async createNow(req: { threadId: string; base: string; title: string; body: string; draft: boolean }, context?: ThreadForge): Promise<ForgePrCreateResult> {
+    const t = context ?? await this.forThread(req.threadId).catch((e) => {
       throw new NotActed(e instanceof RpcError ? e : new RpcError("internal_error", String(e)));
     });
     const notActed = (code: string, message: string) => new NotActed(new RpcError(code, message));
@@ -413,6 +435,10 @@ export class Forge {
     if (t.branch === req.base) throw notActed("invalid_params", `The pull request would merge ${t.branch} into itself.`);
     const access = await this.access(t.ctx);
     if (!access.capabilities.includes("prCreate")) throw notActed("capability_missing", access.reason ?? "Pull requests cannot be created from this target.");
+    // Do not silently switch branches if a checkout changed during preparation.
+    if (await this.gitOut(t.root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) !== t.branch) {
+      throw notActed("invalid_params", "The checkout's branch changed during PR preparation. Check the branch and try again.");
+    }
     // Push first when the branch has unpushed commits or no upstream (D120).
     const push = await this.pushState(t);
     let pushed = false;
@@ -473,7 +499,9 @@ export class Forge {
   /** The thread's open pull request (the most recent), for tools called without a number. */
   async currentPr(t: ThreadForge): Promise<PrSummary | null> {
     if (!t.branch) return null;
-    const r = await this.prs(t.rt.id, true);
+    const r = await this.prsFor(t, true);
+    if (!r.access.capabilities.includes("prList")) throw new RpcError("capability_missing", r.access.reason ?? "Pull requests cannot be listed from this checkout.");
+    if (r.error) throw new RpcError("forge_failed", r.error);
     return r.prs.find((p) => p.state === "open") ?? r.prs[0] ?? null;
   }
 
