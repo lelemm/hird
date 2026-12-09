@@ -2644,6 +2644,7 @@ impl Core {
         let file_bytes = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::FileBytes));
         let file_view = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::FileView));
         let budget_time_limit = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::BudgetTimeLimit));
+        let project_clone = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone));
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let port_forward = self.preview_check(id).is_ok();
@@ -2662,6 +2663,7 @@ impl Core {
                 file_bytes,
                 terminal,
                 budget_time_limit,
+                project_clone,
                 worktrees,
                 worktree_base,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
@@ -3744,6 +3746,9 @@ impl Core {
         }
         if method == names::PROJECT_CHANGE_FOLDER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectChangeFolder)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support changing project folders.")));
+        }
+        if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
         }
         if matches!(method, names::WORKTREE_LIST | names::WORKTREE_CREATE)
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees))

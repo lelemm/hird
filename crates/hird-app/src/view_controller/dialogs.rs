@@ -386,9 +386,7 @@ fn project_view(app: &HirdApp, d: &crate::app::CreateProject) -> Value {
     let state = &app.client.state;
     let count = crate::shell::project_thread_count(app, &d.target, d.folder.trim());
     if app.ui.platform != hird_core::input::Platform::Android {
-        let mut form = described("project", hird_core::projects::create_dialog(
-            &state.target_name(&d.target), &d.folder, &d.name, d.repo_root.as_deref(), count,
-        ));
+        let mut form = described("project", d.view(state, count));
         form["instance"] = json!(format!("project:{}:{}", d.target, d.for_draft.unwrap_or_default()));
         form["fieldRevision"] = json!(d.field_revision);
         return form;
@@ -535,12 +533,24 @@ fn update_mute(d: &mut mute::MuteDialog, v: &Value) {
 }
 
 fn update_project(d: &mut crate::app::CreateProject, v: &Value, home: Option<&str>) {
-    if let Some(folder) = v["folder"].as_str() && d.folder != folder {
-        d.folder = folder.to_owned();
-        d.folder_changed(home);
+    if let (Some(selector), Some(item)) = (v["selector"].as_str(), v["choice"].as_str()) {
+        d.choose(selector, item);
     }
-    if let Some(name) = v["name"].as_str() {
-        d.name = name.to_owned();
+    // Every field comes back each time: only a changed one is an edit (the clone's folder and
+    // name follow the URL until the user changes them).
+    for field in ["folder", "name", "url", "parent", "folderName"] {
+        let Some(text) = v[field].as_str() else { continue };
+        let current = match field {
+            "folder" => &d.folder,
+            "name" if d.cloning => &d.clone_name,
+            "name" => &d.name,
+            "url" => &d.url,
+            "parent" => &d.parent,
+            _ => &d.folder_name,
+        };
+        if current != text {
+            d.edit(field, text.to_owned(), home);
+        }
     }
 }
 
@@ -550,7 +560,7 @@ fn project_action(app: &mut HirdApp, p: &Value) {
     update_project(d, &p["values"], home.as_deref());
     match string(p, "action") {
         "browse" => {
-            let (target, start) = (d.target.clone(), d.folder.clone());
+            let (target, start) = (d.target.clone(), d.browse_start());
             crate::folder_picker::open(app, &target, &start, crate::folder_picker::PickerFor::CreateProject);
         }
         "repoRoot" | "root" => {
@@ -903,6 +913,19 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                 mute::MuteOutcome::Mute(until) => Some(Action::MuteMany(d.many.clone(), until)),
                 mute::MuteOutcome::Unavailable(reason) => return Err(reason),
             }
+        }
+        "project" if app.ui.create_project.as_ref().is_some_and(|d| d.cloning && d.can_clone(&app.client.state)) => {
+            // The dialog stays open while the clone runs, and closes when it is done.
+            let home = app.ui.create_project.as_ref().and_then(|d| hird_core::folder_picker::home(&app.client.state, &d.target)).map(str::to_owned);
+            let d = app.ui.create_project.as_mut().expect("checked above");
+            update_project(d, v, home.as_deref());
+            let d = app.ui.create_project.as_ref().expect("checked above");
+            if let Some(why) = hird_core::projects::clone_blocked(&hird_core::projects::CloneView {
+                machine: "", url: &d.url, parent: &d.parent, folder_name: &d.folder_name, name: &d.clone_name, progress: d.clone_progress(&app.client.state),
+            }) {
+                return Err(why.into());
+            }
+            Some(Action::CloneProject)
         }
         "project" => {
             let folder = string(v, "folder").trim();

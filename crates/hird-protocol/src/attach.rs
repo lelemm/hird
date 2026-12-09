@@ -865,6 +865,9 @@ pub struct DaemonSummary {
     /// `setTimeLimit`, P352).
     #[serde(default)]
     pub budget_time_limit: bool,
+    /// The daemon can clone a repository into a new project (`project/clone`).
+    #[serde(default)]
+    pub project_clone: bool,
     /// The daemon lists and creates a project's worktrees (`worktree/list`,
     /// `worktree/create`, P609).
     #[serde(default)]

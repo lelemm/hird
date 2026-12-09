@@ -844,6 +844,58 @@ the user, with a name the user gives it. The name is free — "Billing API" rath
 Projects are stored on the target, like the rest of the thread registry, so every host sees
 the same ones.
 
+#### Cloning a repository into a new project
+
+***Proposed (P615).*** Create project can also start from a repository instead of a folder
+that is already on the machine. When the target announces `projectClone`, the dialog has a
+**From** selector: *A folder on the machine* (the flow below) or *Clone a repository*. Cloning
+asks for:
+
+```
+Repository   https://github.com/acme/widgets.git
+Clone into   ~/src                               ← the parent folder; Browse… opens the folder picker
+Folder       widgets                             ← the repository's name until the user changes it
+Name         widgets                             ← the folder's name until the user changes it
+```
+
+The parent is prefilled with the folder that holds the dialog's prefilled folder (`~` when that
+is the home directory); `~` and `~/…` follow the same rule as the Folder field (P606).
+`project/clone { opId, url, parent, folderName, name }` runs on the
+target: `hirdd` clones into `parent/folderName` (which must not exist, or be an empty folder)
+and then creates the project exactly as `project/create` does. The sign-in comes from the URL,
+with the target's own tools:
+
+- **GitHub** (github.com, or a GitHub Enterprise host the target's `gh` is signed in to), over
+  HTTPS: the token `gh auth token --hostname <host>` prints.
+- **Azure DevOps** (`dev.azure.com`, `*.visualstudio.com`), over HTTPS: a temporary Microsoft
+  Entra token from the target's `az`, for the tenant that reaches the organisation — the same
+  discovery the pull-request support uses ([D119](decisions.md)).
+- **Anything else**, an SSH URL, or no `gh`/`az` sign-in: a plain `git clone`, with whatever
+  credentials the target's git already has.
+
+The token is handed to git for that one command through its environment
+(`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` as `http.<scheme>://<host>/.extraHeader`):
+it is sent to that host only, never appears on a command line, and is never written into the
+clone. The URL is read once and strictly: the host the forge is told from, the host the header
+is scoped to and the host git connects to must be the same, and a URL with a query, fragment,
+port, password, backslash or space gets no token (`https://github.com.evil.tld?@github.com/o/r`
+is not GitHub). The remote keeps the URL as given, so later fetches use the target's own
+credentials.
+When the signed-in clone is refused, a plain clone is tried once. A failed clone leaves nothing
+behind (git removes what it created) and the dialog shows git's reason. When git fetched but
+could not finish — a checkout that failed (a required LFS or smudge filter), or a clone stopped
+half-way — the folder stays: that outcome is recorded (asking again answers the same), no project
+is created, and the error names the folder and says to finish it there and add it as a folder,
+or delete it to clone again.
+
+The dialog stays open while the clone runs, shows that it is running, and closes when the
+project exists. Closing it early leaves the clone running on the target; the project appears
+when it is done, and a failure is shown as a notice. The operation id makes the request safe
+to repeat: after an unknown outcome the dialog's **Check and clone** sends the same id, and the
+target answers with what happened instead of cloning twice. That id goes again only with the
+details it was sent with; once any of them changes, the button reads **Clone** and sends a new
+one. A token is never sent over plain `http://`: such a URL is cloned with git as it is.
+
 #### Project registration and icon
 
 **Confirmed (owner, 2026-12-03), P476–P478.** Settings → Projects creates, renames, changes
@@ -1058,7 +1110,9 @@ too, so the stored folder is always absolute. The name follows the folder — ch
 `~` (the home folder's own name) — only while it is empty or still the last suggestion; a name
 the user typed is never replaced.
 
-In egui **Create project…** shows the machine, folder, name and number of affected threads.
+In egui **Create project…** shows the machine, where the project comes from when the target
+can clone ([Cloning a repository](#cloning-a-repository-into-a-new-project)), folder, name and
+number of affected threads.
 **Browse…** opens the **folder picker** (P606, screen 29a) as its own dialog on top of Create
 project — the same component in egui and Android, and for Settings → Projects' Add
 project and Change folder: a path field with **Home**, a **Filter** field (P614, focused as it

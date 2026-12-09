@@ -611,6 +611,9 @@ catalogue! {
         /// Create a project: a folder and a name. Moves every thread inside it under it.
         ProjectCreate = "project/create" as PROJECT_CREATE:
             t::ProjectCreateParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
+        /// Clone a repository into a new folder and create a project there (`projectClone`).
+        ProjectClone = "project/clone" as PROJECT_CLONE:
+            t::ProjectCloneParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
         /// Rename a project.
         ProjectRename = "project/rename" as PROJECT_RENAME:
             t::ProjectRenameParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;

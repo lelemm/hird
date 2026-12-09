@@ -81,6 +81,10 @@ export class FakeGh {
     };
     const repo = (flag("-R") ?? "").split("/").slice(-2).join("/");
     const [a, b] = args;
+    if (a === "auth" && b === "token") {
+      if (!this.loggedIn) return { code: 1, stdout: "", stderr: "no oauth token found for github.com\n" };
+      return this.ok("gho_fake_token\n");
+    }
     if (a === "auth" && b === "status") {
       if (!this.loggedIn) return { code: 1, stdout: "", stderr: "You are not logged into any GitHub hosts. To log in, run: gh auth login\n" };
       return this.ok(this.hosts.map((h) => `${h}\n  ✓ Logged in to ${h} account lelemm (keyring)\n  - Active account: true\n`).join(""));
@@ -197,6 +201,6 @@ export function fakeRunner(gh: FakeGh, azure?: FakeAzure, env: NodeJS.ProcessEnv
   return async (program, args, opts = {}) => {
     if (program === "gh") return gh.handle(args);
     if (program === "az") return azure ? azure.az(program, args, opts) : { code: null, stdout: "", stderr: "", failure: "ENOENT" };
-    return run(program, args, { env: childEnv, cwd: opts.cwd, timeoutMs: opts.timeoutMs ?? 30_000 });
+    return run(program, args, { env: opts.env ? { ...childEnv, ...opts.env } : childEnv, cwd: opts.cwd, timeoutMs: opts.timeoutMs ?? 30_000 });
   };
 }

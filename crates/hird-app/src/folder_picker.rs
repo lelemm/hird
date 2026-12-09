@@ -84,9 +84,7 @@ fn use_folder(app: &mut HirdApp, purpose: PickerFor, path: &str) {
     match purpose {
         PickerFor::CreateProject => {
             let Some(cp) = app.ui.create_project.as_mut() else { return };
-            cp.folder = path.to_owned();
-            cp.field_revision += 1;
-            cp.folder_changed(core::home(&app.client.state, &cp.target));
+            cp.use_folder(path, core::home(&app.client.state, &cp.target));
         }
         PickerFor::SettingsEdit => crate::settings::projects::use_folder(app, path),
         PickerFor::SettingsFlow => crate::view_controller::settings_projects_use_folder(app, path),

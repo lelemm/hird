@@ -1205,6 +1205,22 @@ often, one of its parents — into a named project in a few seconds.*
   - Actions: one filled button **Create project  ⏎**, and plain-text **Cancel  Esc**.
   - Typing a relative path in Folder shows, under the field in the failure colour, "Enter a
     full path, or one starting with ~", and Create project is unavailable.
+- When the machine can clone (`projectClone`), a selector **From** sits under "Machine":
+  *A folder on the machine* (above) or *Clone a repository* (P615). Cloning shows instead:
+  - "Repository": a text field (placeholder `https://github.com/owner/repo.git`), with beneath
+    it "GitHub and Azure DevOps sign in with gh or az on devbox when they can; any other URL is
+    cloned with git as it is."
+  - "Clone into": a text field with the parent folder and a quiet **Browse…**, which opens the
+    folder picker (29a); its **Use this folder** fills this field.
+  - "Folder": the clone's folder, the repository's name until edited, with beneath it
+    "Clones into /home/dev/src/widgets".
+  - "Name": the project's name, the folder's until edited.
+  - While it runs, an info line "Cloning on devbox… A big repository can take a while. Closing
+    this leaves the clone running; the project appears when it is done."; a failure shows git's
+    reason as an error line and keeps the draft.
+  - Actions: **Clone  ⏎** (unavailable with its reason until everything is given, and while it
+    runs; **Check and clone** after an unknown outcome) and **Cancel  Esc** (**Close** while it
+    runs).
 
 ### 29a — Choosing a folder (the folder picker, P606)
 

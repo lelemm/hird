@@ -68,6 +68,9 @@ open_enum! {
         /// The hub and daemon can review and reserve a verified thread family together.
         MessageSource = "messageSource",
         ProjectChangeFolder = "projectChangeFolder",
+        /// `hirdd` answers `project/clone`: it clones a repository on the target (with the
+        /// target's own `gh` or `az` sign-in when the URL is theirs) and makes it a project.
+        ProjectClone = "projectClone",
         /// As a daemon feature: `hirdd` implements `worktree/list` and `worktree/create` (P609).
         Worktrees = "worktrees",
         /// As a daemon feature: `hirdd` implements `worktree/branches` and `worktree/create`'s

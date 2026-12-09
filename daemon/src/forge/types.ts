@@ -5,7 +5,8 @@ import type { CheckState, ForgeAccess, PrCheck, PrReviewer, PrSummary } from "..
 import { run, type RunResult } from "../util/exec.js";
 
 export interface CliRunner {
-  (program: string, args: string[], opts?: { cwd?: string; timeoutMs?: number; maxBytes?: number }): Promise<RunResult>;
+  /** `env` adds to (or overrides) the runner's environment for this one command. */
+  (program: string, args: string[], opts?: { cwd?: string; timeoutMs?: number; maxBytes?: number; env?: NodeJS.ProcessEnv }): Promise<RunResult>;
 }
 
 /** Runs the target's own CLIs: never interactive, never a pager, never colour. */
@@ -26,7 +27,7 @@ export function cliRunner(env: NodeJS.ProcessEnv): CliRunner {
     AZURE_CORE_COLLECT_TELEMETRY: "false",
     LC_ALL: "C",
   };
-  return (program, args, opts = {}) => run(program, args, { env: childEnv, cwd: opts.cwd, timeoutMs: opts.timeoutMs ?? 30_000, maxBytes: opts.maxBytes ?? 8 * 1024 * 1024 });
+  return (program, args, opts = {}) => run(program, args, { env: opts.env ? { ...childEnv, ...opts.env } : childEnv, cwd: opts.cwd, timeoutMs: opts.timeoutMs ?? 30_000, maxBytes: opts.maxBytes ?? 8 * 1024 * 1024 });
 }
 
 export interface HttpResponse {

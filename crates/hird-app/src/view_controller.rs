@@ -319,6 +319,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             crate::btw::upkeep(&mut app,window_shown);
             crate::planning::upkeep(&mut app,window_shown);
             app.client.poll_create_pr();
+            app.settle_clone_dialog();
             sidebar_view::upkeep_search(&mut app);
             if window_shown {
                 composer::upkeep(&mut app);
