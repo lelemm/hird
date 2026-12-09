@@ -971,6 +971,9 @@ indicator on the icon.
 - **Proposed — discovery state.** Save both disclosures per hub view, keep protected sessions
   visible, and use the project menu or Commander to reveal indexed sessions. **Show older**
   uses a separate page and cursor. Exact lookup can surface its result until that lookup ends.
+- **Proposed — older-session filter (owner request, 2026-12-09).** Hide older-session controls,
+  statuses and results in group sections by default; a global Show older checkbox in the
+  grouping/filter menu reveals them. Keep explicit folder-scoped paging and search unchanged.
 - **Proposed — floating controls.** The agents pill hands focus to the card with Enter or
   Down and restores it on Esc. Menus take focus from their trigger while open and return it
   on Esc.
@@ -1032,4 +1035,4 @@ indicator on the icon.
 
 | PR tools worktree selection | **Proposed (owner request, 2026-12-09; amends P52).** All seven PR MCP tools accept optional `cwd` within the caller's local Git repository, validated by the canonical Git common directory. The thread's registered checkout remains the default. Use the same resolved context for PR lookup, preparation, push and creation; report the checkout and branch and never fall back after an invalid override. The thread and its sidebar badge are not moved. | Prevent PR operations against the wrong branch when an agent works in another worktree. | [10](10-agent-mesh.md#pull-requests) |
 
-| Older-session filter | **Proposed (owner request, 2026-12-09).** Hide older-session controls, statuses and results in group sections by default; a global Show older checkbox in the grouping/filter menu reveals them. Keep the explicit folder-scoped paging and search unchanged. | Keep the sidebar clean without losing access to older sessions. | [07](07-ui.md) |
+| Agent maintenance of catalog skills | **Proposed (owner request, 2026-12-09; extends P370).** Add read/create/update/remove catalog MCP tools. Writes require a matching HIRD client confirmation scoped to the exact proposal and recheck the revision on the hub store worker. Preserve auxiliary files on updates and keep loaded revisions pinned. | A user should be able to ask an agent to retain a reusable workflow in the shared catalog without editing temporary files or opening another connection. | [10](10-agent-mesh.md#maintaining-catalog-skills) |

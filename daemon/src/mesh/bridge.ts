@@ -17,7 +17,7 @@ import { connectDaemonSocket } from "../session/server.js";
 import { BRIDGE_MAGIC } from "./link.js";
 import { recordQuestionReceipt, type QuestionReceipt } from "./question-receipt.js";
 import { serveStdioMcp } from "./stdio-mcp.js";
-import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS, meshTools, PROJECT_ICON_FEATURE_QUERY } from "./tools.js";
+import { CATALOG_WRITE_TOOLS, SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS, meshTools, PROJECT_ICON_FEATURE_QUERY } from "./tools.js";
 import { ASK_USER_QUESTIONS, QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TOOL } from "./user-questions.js";
 
 interface Pending {
@@ -122,7 +122,9 @@ class DaemonLink {
       const remaining = deadline - performance.now();
       if (!s || remaining <= 0) return failed("Connecting to hirdd exceeded the tool deadline.");
       if (s.destroyed || !s.writable) continue;
-      const result = await this.send(s, call, retryable ? Math.min(32_000, remaining) : remaining, retryable);
+      // Mutations can wait for a person, but are never retried/replayed on disconnect.
+      const timeout = CATALOG_WRITE_TOOLS.has(call.tool) ? null : retryable ? Math.min(32_000, remaining) : remaining;
+      const result = await this.send(s, call, timeout, retryable);
       if (result) return result;
       if (!retryable) {
         return failed("The connection to hirdd closed during this call; its outcome is unknown. Check before repeating it.");

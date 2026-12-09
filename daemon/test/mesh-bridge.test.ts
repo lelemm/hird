@@ -94,6 +94,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     const stdio = att.stdio();
     assert.ok(path.isAbsolute(stdio.args.find((a) => a.endsWith(".js") || a.endsWith(".mjs")) ?? stdio.command), "launched by absolute path");
     assert.equal(stdio.env.HIRD_MCP_TICKET, att.ticket);
+    assert.ok(att.toolTimeoutSec > 30 * 60, "the harness can wait for a human to review a catalog proposal");
     mcp = new McpProcess({ PATH: process.env.PATH, HIRD_MCP_TICKET: att.ticket, HIRD_SOCKET: d.socketPath, HIRD_HOME: home }, args());
     const init = await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
     assert.equal(init.result.serverInfo.name, "hird");
@@ -106,7 +107,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     assert.equal(unknown.error.code, -32601);
     const list = await mcp.request("tools/list", {});
     const names = list.result.tools.map((x: any) => x.name).sort();
-    assert.deepEqual(names, ["browser_click", "browser_close", "browser_console", "browser_eval", "browser_list", "browser_navigate", "browser_network", "browser_open", "browser_press", "browser_screenshot", "browser_snapshot", "browser_type", "decide_worker_plan", "find_thread", "import_theme", "list_models", "list_skills", "list_targets", "list_themes", "list_threads", "load_skill", "notify_when_done", "pr_checks", "pr_comments", "pr_create", "pr_get", "pr_list", "pr_reply", "pr_rerun_checks", "present_artifact", "preview_theme", "read_thread", "select_theme", "send_message", "settle_thread", "spawn_thread", "stop_all", "stop_thread", "wait", "wake_me_in", "whoami"]);
+    assert.deepEqual(names, ["browser_click", "browser_close", "browser_console", "browser_eval", "browser_list", "browser_navigate", "browser_network", "browser_open", "browser_press", "browser_screenshot", "browser_snapshot", "browser_type", "create_skill", "decide_worker_plan", "find_thread", "import_theme", "list_models", "list_skills", "list_targets", "list_themes", "list_threads", "load_skill", "notify_when_done", "pr_checks", "pr_comments", "pr_create", "pr_get", "pr_list", "pr_reply", "pr_rerun_checks", "present_artifact", "preview_theme", "read_skill", "read_thread", "remove_skill", "select_theme", "send_message", "settle_thread", "spawn_thread", "stop_all", "stop_thread", "update_skill", "wait", "wake_me_in", "whoami"]);
     const who = await mcp.request("tools/call", { name: "whoami", arguments: {}, _meta: { threadId: native } });
     assert.equal(who.result.isError, undefined);
     assert.match(who.result.content[0].text, new RegExp(`Address: local/${threadId}`));
@@ -133,7 +134,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     assert.match(settled.content[0].text, /Your thread is settled/);
     const skillInfo = { id: "hird.create-hird-theme", description: "Create a theme.", automatic: true, revision: "bundled1", bundled: true };
     const skillFile = "# Theme skill";
-    for (const [name, args] of [["list_skills", {}], ["load_skill", { id: skillInfo.id }]] as const) {
+    for (const [name, args] of [["list_skills", {}], ["load_skill", { id: skillInfo.id }], ["read_skill", { id: skillInfo.id }]] as const) {
       const start = c.messages.length;
       const pending = browser(name, args);
       const req = await until(() => c.messages.slice(start).find(m => m.type === "request" && m.method === "catalog/skills"));
@@ -150,6 +151,10 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
         const match = response.content[0].text.match(/Read (".*?") and follow/);
         assert.ok(match);
         assert.equal(fs.readFileSync(JSON.parse(match[1]), "utf8"), skillFile);
+      } else if (name === "read_skill") {
+        const read = JSON.parse(response.content[0].text);
+        assert.equal(read.revision, skillInfo.revision);
+        assert.equal(fs.readFileSync(read.entrypoint, "utf8"), skillFile);
       }
     }
     const spoof = await browser("browser_list", { threadId: "other" });
@@ -355,6 +360,63 @@ test("a foreground question reattaches over the same stdio session after hirdd r
     await mcp?.close();
     await c.close();
     await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("catalog writes send the proposed content once and submit only after the user chooses Apply", async (t) => {
+  if (!fs.existsSync(SMALL)) return t.skip("the small MCP bundle is not built");
+  const home = tmpHome("ymb-catalog-");
+  const d = await startDaemon(home, { mesh: { tickMs: 0 } });
+  const c = await client(d);
+  let mcp: McpProcess | undefined;
+  try {
+    const { threadId } = await startThread(c, "/fake sleep 30000", { cwd: home });
+    const att = fakeOf(d).meshAttachment(d.core.thread(threadId)!.record.native)!;
+    await c.request("mesh/roster", { selfId: "target", selfName: "test", targets: [] });
+    mcp = new McpProcess({ ...process.env, ...att.stdio().env }, [SMALL]);
+    const peerRequest = async (method: string, from: number) => {
+      const req = await until(() => c.messages.slice(from).find(m => m.type === "request" && m.method === method));
+      assert.ok(req.type === "request");
+      return req;
+    };
+    const reply = (id: string | number, result: unknown) =>
+      c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id, result })));
+    for (const approved of [false, true]) {
+      const start = c.messages.length;
+      const call: Promise<{ result: { isError?: boolean; content: Array<{ text: string }> } }> = mcp.request("tools/call", { name: "create_skill", arguments: {
+        id: "hird.notes", description: "Notes workflow", markdown: "# Notes",
+      } });
+      reply((await peerRequest("catalog/skills", start)).id, { skills: [] });
+      const proposal = await peerRequest("catalog/skill/change", start);
+      const params = proposal.params as { opId: string; threadId: string; requestId: string; edit: unknown };
+      assert.equal(params.threadId, threadId);
+      assert.deepEqual(params.edit, { id: "hird.notes", description: "Notes workflow",
+        markdown: "# Notes", automatic: null, previousRevision: null });
+      const afterProposal = c.messages.length;
+      const label = "Create hird.notes";
+      reply(proposal.id, { confirmation: label, revision: null });
+      await until(async () => (await kinds(c, threadId, "request")).find(i => i.requestId === params.requestId));
+      assert.ok(!c.messages.slice(afterProposal).some(m => m.type === "request" && m.method === "catalog/skill/change"));
+      await c.request("request/respond", { opId: opId(), threadId, requestId: params.requestId,
+        response: { requestKind: "question", answers: { q1: { selected: [approved ? label : "Cancel"] } } } });
+      if (approved) {
+        const commit = await peerRequest("catalog/skill/change", afterProposal);
+        assert.deepEqual(commit.params, { ...params, edit: null });
+        reply(commit.id, { confirmation: null, revision: params.opId });
+        const { result } = await call;
+        assert.equal(result.isError, undefined);
+        assert.equal(JSON.parse(result.content[0]!.text).revision, params.opId);
+      } else {
+        const { result } = await call;
+        assert.equal(result.isError, true);
+        assert.ok(!c.messages.slice(afterProposal).some(m => m.type === "request" && m.method === "catalog/skill/change"));
+      }
+    }
+  } finally {
+    await mcp?.close();
+    await c.close();
+    await d.stop("replace");
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

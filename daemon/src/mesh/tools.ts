@@ -16,8 +16,11 @@ export function catalogSkillId(value: unknown): string | null {
 }
 /** `wait` never blocks longer than this (N24). */
 export const WAIT_MAX_SECS = 45;
-/** The tool-call timeout configured for the server (N24). */
+/** Deadline for ordinary tool calls (N24). */
 export const TOOL_TIMEOUT_SECS = 60;
+/** Allow a human to review a catalog proposal (30-minute hub lifetime), plus transport overhead. */
+export const MESH_HARNESS_TIMEOUT_SECS = 31 * 60;
+export const CATALOG_WRITE_TOOLS = new Set<string>(["create_skill", "update_skill", "remove_skill"]);
 
 const SETTLE_INSTRUCTIONS = "Use the `hird` tool `settle_thread` on your own thread when its entire objective is complete, just before your final response. For example, when a standalone question has been answered or all requested PR work (including checks and merge, if part of the task) is finished. Do not settle merely because a turn ends, while work remains, or while waiting for the user, a worker, checks, or a merge. Settlement does not end the turn; give your final answer normally.";
 const ARTIFACT_INSTRUCTIONS = "Use present_artifact only for user-requested generated documents and images, not source code or project files. To show a generated HTML document, present it directly so the user can open it in the integrated browser.";
@@ -81,6 +84,19 @@ const MESH_TOOLS: ToolDef[] = [
   { name: "settle_thread", description: SETTLE_INSTRUCTIONS + " Only affects your own thread. The user can still read the result and reopen the conversation.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "list_skills", description: "List the HIRD installation's skill catalog with descriptions and activation modes.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "load_skill", description: "Stage a relevant automatic or explicitly requested catalog skill on this target, and return the local SKILL.md path. Read that file before doing the skill's work.", inputSchema: { type: "object", properties: { id: str("Exact catalog ID, including hird. prefix.") }, required: ["id"], additionalProperties: false } },
+  { name: "read_skill", description: "Inspect the latest HIRD catalog bundle without activating it. Returns revision metadata and a local SKILL.md path with supporting files beside it.", inputSchema: { type: "object", properties: { id: str("Exact hird. catalog ID.") }, required: ["id"], additionalProperties: false } },
+  { name: "create_skill", description: "Propose a new HIRD catalog skill containing SKILL.md. Writes only after the user confirms in HIRD.", inputSchema: { type: "object", properties: {
+    id: str("New exact hird. catalog ID."), description: str("Discovery description (1–240 bytes)."),
+    markdown: str("Complete SKILL.md text."), automatic: bool("Activate when relevant (default: false)."),
+  }, required: ["id", "description", "markdown"], additionalProperties: false } },
+  { name: "update_skill", description: "Propose replacing SKILL.md at the revision returned by read_skill. Keeps supporting files and omitted metadata. Writes only after HIRD confirmation.", inputSchema: { type: "object", properties: {
+    id: str("Exact hird. catalog ID."), revision: str("Revision returned by read_skill."),
+    markdown: str("Complete revised SKILL.md text."), description: str("New discovery description."),
+    automatic: bool("New automatic activation setting."),
+  }, required: ["id", "revision", "markdown"], additionalProperties: false } },
+  { name: "remove_skill", description: "Propose removing a user catalog entry at the revision returned by read_skill. Removing an override restores the bundled version. Requires HIRD confirmation.", inputSchema: { type: "object", properties: {
+    id: str("Exact hird. catalog ID."), revision: str("Revision returned by read_skill."),
+  }, required: ["id", "revision"], additionalProperties: false } },
   { name: "list_themes", description: "List the HIRD window's themes and current selection.", inputSchema: {type:"object",properties:{},additionalProperties:false} },
   { name: "select_theme", description: "Apply a theme in the HIRD window immediately.", inputSchema: {type:"object",properties:{name:str("Exact name from list_themes.")},required:["name"],additionalProperties:false} },
   { name: "preview_theme", description: "Capture the full HIRD demo window with this theme and show the PNG in this conversation.", inputSchema: {type:"object",properties:{name:str("Exact name from list_themes.")},required:["name"],additionalProperties:false} },

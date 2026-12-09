@@ -83,6 +83,50 @@ impl DraftStore {
         }
     }
 
+    /// Apply only the editable fields; never round-trip supporting files through an agent.
+    pub(crate) fn edit_catalog_skill(
+        &self,
+        op_id: hird_protocol::OpId,
+        edit: hird_protocol::CatalogSkillEdit,
+    ) -> Result<Option<String>, String> {
+        let current = self.catalog_skill(&edit.id)?;
+        if current.as_ref().map(|s| &s.info.revision) != edit.previous_revision.as_ref() {
+            return Err("The skill changed. Read it again before editing.".into());
+        }
+        let Some(markdown) = edit.markdown else {
+            let previous_revision = edit.previous_revision
+                .ok_or_else(|| "Removal requires an existing revision.".to_owned())?;
+            self.remove_catalog_skill(&CatalogSkillRemove { op_id, id: edit.id, previous_revision })?;
+            return Ok(None);
+        };
+        let mut skill = match current {
+            Some(skill) => skill,
+            None => CatalogSkill {
+                info: CatalogSkillInfo {
+                    id: edit.id,
+                    description: edit.description.clone().ok_or("A new skill requires a description.")?,
+                    automatic: false,
+                    revision: String::new(),
+                    bundled: false,
+                },
+                files: vec![CatalogSkillFile {
+                    path: "SKILL.md".into(), data_base64: String::new(), executable: false,
+                }],
+            },
+        };
+        if let Some(description) = edit.description {
+            skill.info.description = description;
+        }
+        if let Some(automatic) = edit.automatic {
+            skill.info.automatic = automatic;
+        }
+        let file = skill.files.iter_mut().find(|f| f.path == "SKILL.md")
+            .ok_or("The current skill has no SKILL.md.")?;
+        file.data_base64 = STANDARD.encode(markdown);
+        self.save_catalog_skill(CatalogSkillSave { op_id, previous_revision: edit.previous_revision, skill })
+            .map(|skill| Some(skill.info.revision))
+    }
+
     pub(crate) fn save_catalog_skill(
         &self,
         mut request: CatalogSkillSave,
@@ -238,6 +282,41 @@ fn portable_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_edits_compare_revisions_and_preserve_the_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DraftStore::open(&dir.path().join("drafts.sqlite")).unwrap();
+        let mut skill = built_in();
+        let bundled_revision = skill.info.revision.clone();
+        let reference = CatalogSkillFile {
+            path: "references/rules.txt".into(),
+            data_base64: STANDARD.encode("reference"),
+            executable: true,
+        };
+        skill.files.push(reference.clone());
+        let op_id = hird_protocol::OpId::new;
+        let original = store.save_catalog_skill(CatalogSkillSave {
+            op_id: op_id("override"), previous_revision: Some(bundled_revision.clone()), skill,
+        }).unwrap();
+        let mut edit = hird_protocol::CatalogSkillEdit {
+            id: THEME_ID.into(), previous_revision: Some(original.info.revision),
+            markdown: Some("# Revised".into()), description: None, automatic: None,
+        };
+        let revision = store.edit_catalog_skill(op_id("updated"), edit.clone()).unwrap().unwrap();
+        assert!(store.edit_catalog_skill(op_id("stale"), edit.clone()).is_err());
+        let updated = store.catalog_skill(THEME_ID).unwrap().unwrap();
+        assert_eq!(updated.files[1], reference);
+        assert_eq!(updated.info.description, original.info.description);
+        assert_eq!(updated.info.automatic, original.info.automatic);
+        assert_eq!(STANDARD.decode(&updated.files[0].data_base64).unwrap(), b"# Revised");
+        edit.previous_revision = Some(revision);
+        edit.markdown = None;
+        assert_eq!(store.edit_catalog_skill(op_id("removed"), edit.clone()).unwrap(), None);
+        assert_eq!(store.catalog_skill(THEME_ID).unwrap().unwrap().info.revision, bundled_revision);
+        edit.previous_revision = Some(bundled_revision);
+        assert!(store.edit_catalog_skill(op_id("bundled"), edit).is_err());
+    }
 
     #[test]
     fn catalog_edits_are_durable_and_reject_stale_or_escaping_files() {
