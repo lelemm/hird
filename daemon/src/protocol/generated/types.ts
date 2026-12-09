@@ -786,6 +786,47 @@ export interface CatalogSkill {
 }
 
 /**
+ * Two phases of a catalog edit. The hub stores the exact edit until confirmation.
+ */
+export interface CatalogSkillChangeParams {
+  /**
+   * Present to propose, absent to commit.
+   */
+  edit?: CatalogSkillEdit | null;
+  opId: OpId;
+  requestId: RequestId;
+  threadId: ThreadId;
+}
+
+/**
+ * The proposed confirmation or the revision stored by a successful commit.
+ */
+export interface CatalogSkillChangeResult {
+  /**
+   * Set by the hub when proposing; the window must select this exact label.
+   */
+  confirmation?: string | null;
+  revision?: string | null;
+}
+
+/**
+ * Proposed catalog edit, bound to one user confirmation.
+ */
+export interface CatalogSkillEdit {
+  automatic?: boolean | null;
+  description?: string | null;
+  id: string;
+  /**
+   * None removes the entry (requires a previous revision).
+   */
+  markdown?: string | null;
+  /**
+   * None creates a new entry, otherwise compare against this revision.
+   */
+  previousRevision?: string | null;
+}
+
+/**
  * A regular file of a catalog skill, relative to the root of the bundle.
  */
 export interface CatalogSkillFile {

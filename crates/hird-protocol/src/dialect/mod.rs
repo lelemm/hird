@@ -482,6 +482,7 @@ pub enum PeerRequest {
     BrowserCall(crate::BrowserCallParams),
     /// Read the hub's skill catalog.
     CatalogSkills(crate::CatalogSkillsParams),
+    CatalogSkillChange(crate::CatalogSkillChangeParams),
     /// Settle the calling agent’s thread.
     MeshSettleThread(crate::MeshSettleThreadParams),
     /// Window appearance operation.

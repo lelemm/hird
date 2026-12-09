@@ -132,11 +132,11 @@ pub struct CatalogSkillsResult {
     pub skill: Option<CatalogSkill>,
 }
 
-/// A user edits a catalog entry in the attached window.
+/// A revision-checked save of a complete catalog bundle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogSkillSave {
-    /// Set by the window, also used as the stored revision.
+    /// Operation identity, also used as the stored revision.
     pub op_id: crate::OpId,
     /// The version the user edited, absent for a new entry.
     pub previous_revision: Option<String>,
@@ -154,6 +154,39 @@ pub struct CatalogSkillRemove {
     pub id: String,
     /// The version confirmed for removal.
     pub previous_revision: String,
+}
+
+/// Proposed catalog edit, bound to one user confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSkillEdit {
+    pub id: String,
+    /// None creates a new entry, otherwise compare against this revision.
+    pub previous_revision: Option<String>,
+    /// None removes the entry (requires a previous revision).
+    pub markdown: Option<String>,
+    pub description: Option<String>,
+    pub automatic: Option<bool>,
+}
+
+/// Two phases of a catalog edit. The hub stores the exact edit until confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSkillChangeParams {
+    pub op_id: crate::OpId,
+    pub thread_id: crate::ThreadId,
+    pub request_id: crate::RequestId,
+    /// Present to propose, absent to commit.
+    pub edit: Option<CatalogSkillEdit>,
+}
+
+/// The proposed confirmation or the revision stored by a successful commit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogSkillChangeResult {
+    /// Set by the hub when proposing; the window must select this exact label.
+    pub confirmation: Option<String>,
+    pub revision: Option<String>,
 }
 
 /// Maximum decoded bytes in one transferable catalog bundle.

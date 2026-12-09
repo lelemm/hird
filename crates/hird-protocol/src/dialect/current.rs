@@ -79,6 +79,7 @@ pub(super) fn decode_peer_request(_: &Dialect, method: &str, params: Value) -> R
     Ok(match method {
         names::MESH_RELAY => PeerRequest::MeshRelay(decode("mesh/relay", params)?),
         names::MESH_DELIVERY_RECEIPT => PeerRequest::MeshDeliveryReceipt(decode("mesh/deliveryReceipt", params)?),
+        names::CATALOG_SKILL_CHANGE => PeerRequest::CatalogSkillChange(decode("catalog/skill/change", params)?),
         names::CATALOG_SKILLS => PeerRequest::CatalogSkills(decode("catalog/skills", params)?),
         names::MESH_SETTLE_THREAD => PeerRequest::MeshSettleThread(decode("mesh/settleThread", params)?),
         names::THEME_CALL => PeerRequest::ThemeCall(decode("theme/call", params)?),

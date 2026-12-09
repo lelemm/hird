@@ -14,6 +14,8 @@ import type {
   BtwSendParams,
   BtwSnapshot,
   BtwStartParams,
+  CatalogSkillChangeParams,
+  CatalogSkillChangeResult,
   CatalogSkillsParams,
   CatalogSkillsResult,
   ChannelClosedParams,
@@ -351,6 +353,7 @@ export const METHODS = {
   VOICE_CALL_START: "voiceCall/start",
   VOICE_CALL_END: "voiceCall/end",
   CATALOG_SKILLS: "catalog/skills",
+  CATALOG_SKILL_CHANGE: "catalog/skill/change",
   MESH_SETTLE_THREAD: "mesh/settleThread",
   THEME_CALL: "theme/call",
   BROWSER_CALL: "browser/call",
@@ -672,6 +675,8 @@ export interface RequestMap {
   "voiceCall/end": { params: VoiceCallEndParams; result: Empty };
   /** Fetch HIRD's hub-owned skill metadata or a selected bundle. */
   "catalog/skills": { params: CatalogSkillsParams; result: CatalogSkillsResult };
+  /** Propose or commit a user-confirmed catalog mutation. */
+  "catalog/skill/change": { params: CatalogSkillChangeParams; result: CatalogSkillChangeResult };
   /** Settle the calling agent's own thread in the hub's view preferences. */
   "mesh/settleThread": { params: MeshSettleThreadParams; result: Empty };
   /** Manage window appearance. */
@@ -940,6 +945,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "voiceCall/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "voiceCall/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "catalog/skills": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "catalog/skill/change": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/settleThread": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "theme/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "browser/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },

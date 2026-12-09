@@ -18,7 +18,7 @@ import type { Socket } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
-import { SERVER_INSTRUCTIONS, SERVER_NAME, meshTools, TOOL_NAMES } from "./tools.js";
+import { CATALOG_WRITE_TOOLS, TOOL_TIMEOUT_SECS, SERVER_INSTRUCTIONS, SERVER_NAME, meshTools, TOOL_NAMES } from "./tools.js";
 
 import { BRIDGE_DISCONNECTED, BRIDGE_MAGIC, readable } from "./link.js";
 
@@ -39,7 +39,10 @@ export function createMeshServer(call: ToolCaller, version = "1", iconAvailable 
     const meta = (req.params._meta ?? null) as Record<string, unknown> | null;
     let result: MeshToolResult;
     try {
-      result = await call({ tool: name, args, meta, signal: extra.signal });
+      // The in-process SDK server has no stdio bridge to apply the ordinary deadline.
+      const signal = CATALOG_WRITE_TOOLS.has(name) ? extra.signal :
+        AbortSignal.any([extra.signal, AbortSignal.timeout(TOOL_TIMEOUT_SECS * 1000)]);
+      result = await call({ tool: name, args, meta, signal });
     } catch (e) {
       result = { text: readable(e), isError: true };
     }
