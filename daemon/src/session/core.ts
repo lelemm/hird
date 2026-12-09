@@ -118,7 +118,7 @@ import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision,
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
 import { iconRepoIdentity } from "./project-icon-identity.js";
-import { expandHomeAlias, normaliseRemote } from "./fsinfo.js";
+import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
 import { FolderTrust } from "./trust.js";
@@ -1634,17 +1634,10 @@ export class Core {
 
   async projectCreate(p: { opId: string; folder: string; name: string }): Promise<{ project: Project }> {
     return this.ops.run("project/create", p.opId, async () => {
-      const requested = typeof p.folder === "string" ? expandHomeAlias(p.folder) : "";
-      if (!path.isAbsolute(requested)) throw notActed("invalid_params", "folder must be an absolute path on this target");
+      const resolved = projectFolder(p.folder);
+      if ("error" in resolved) throw notActed("invalid_params", resolved.error);
       if (typeof p.name !== "string" || !p.name.trim()) throw notActed("invalid_params", "name is required");
-      const folder = path.resolve(requested);
-      let isDir = false;
-      try {
-        isDir = fs.statSync(folder).isDirectory();
-      } catch {
-        isDir = false;
-      }
-      if (!isDir) throw notActed("invalid_params", `${folder} is not a folder on this target`);
+      const folder = resolved.folder;
       const repo = await this.repoOf(folder, true);
       let key: string | null = null;
       if (repo) {
@@ -1659,10 +1652,9 @@ export class Core {
 
   async projectChangeFolder(p: { opId: string; projectId: string; folder: string }): Promise<{ project: Project }> {
     return this.ops.run("project/changeFolder", p.opId, async () => {
-      const requested = typeof p.folder === "string" ? expandHomeAlias(p.folder) : "";
-      if (!path.isAbsolute(requested)) throw notActed("invalid_params", "folder must be an absolute path on this target");
-      const folder = path.resolve(requested);
-      if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw notActed("invalid_params", "folder must exist on this target");
+      const resolved = projectFolder(p.folder);
+      if ("error" in resolved) throw notActed("invalid_params", resolved.error);
+      const folder = resolved.folder;
       this.projects.require(p.projectId);
       this.repoLookups.delete(folder);
       const repo = await this.repoOf(folder, true);

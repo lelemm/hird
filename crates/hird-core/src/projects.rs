@@ -142,71 +142,27 @@ pub fn suggested_name(folder: &str) -> String {
     components(folder).last().map_or_else(|| folder.to_owned(), |s| (*s).to_owned())
 }
 
-/// What the Create project dialog shows of its folder browser.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Browse {
-    /// The folder shown.
-    pub path: String,
-    /// Its parent, to go up.
-    pub parent: Option<String>,
-    /// Its subfolders: path and name.
-    pub folders: Vec<(String, String)>,
-    /// Still reading it, or why it could not be read.
-    pub note: Option<String>,
-    /// Only the first entries came back.
-    pub truncated: bool,
-}
-
-/// The id of the browser row that goes up a folder.
-pub const BROWSE_PARENT: &str = "browse.parent";
-
-pub fn browse_view(state: &crate::state::AppState, target: &TargetId, path: &str) -> Browse {
-    use crate::state::FsListingState;
-    match state.fs_listings.get(&(target.clone(), path.to_owned())) {
-        Some(FsListingState::Ready(list)) => Browse {
-            path: list.path.to_string(),
-            parent: list.parent.as_ref().map(ToString::to_string),
-            folders: list.entries.iter().filter(|entry| entry.kind == hird_protocol::FsEntryKind::Directory)
-                .map(|entry| (entry.path.to_string(), entry.name.clone())).collect(),
-            note: None,
-            truncated: list.truncated,
-        },
-        Some(FsListingState::Failed(error)) => Browse { path: path.to_owned(), note: Some(error.clone()), ..Default::default() },
-        _ => Browse { path: path.to_owned(), note: Some("Reading the folder…".into()), ..Default::default() },
-    }
-}
-
-/// Create project (screen 29) on the dialog host: the machine as a fact; the folder (`folder`)
-/// with Browse… (`browse`) and, when open, the folder browser (`folders`: its rows choose a
-/// subfolder, "Use this folder" (`use`) takes the one shown); "Use the repository root"
-/// (`root`) when the folder is inside one; the name (`name`); how many threads move into it;
-/// Create project (Enter, unavailable until both are given) and Cancel.
-#[allow(clippy::too_many_arguments, reason = "the dialog's draft, given as plain values")]
-pub fn create_dialog(machine: &str, folder: &str, name: &str, repo_root: Option<&str>, moving: usize, browse: Option<&Browse>) -> crate::dialog_view::DialogView {
-    use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, ListView, Value};
+/// Create project (screen 29) on the dialog host: the machine as a fact; the folder (`folder`,
+/// `~` and `~/…` allowed, a relative path refused with a field error) with Browse… (`browse`,
+/// which opens the folder picker over it, P606); "Use the repository root" (`root`) when the
+/// folder is inside one; the name (`name`); how many threads move into it; Create project
+/// (Enter, unavailable until both are given) and Cancel.
+pub fn create_dialog(machine: &str, folder: &str, name: &str, repo_root: Option<&str>, moving: usize) -> crate::dialog_view::DialogView {
+    use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, Value};
+    let error = crate::folder_picker::folder_error(folder);
     let mut v = DialogView::new("create-project", "Create project", DialogWidth::Form);
     v.body.push(Block::fact("Machine", machine));
     v.body.push(Block::Group {
         label: "Folder".into(),
         value: Value::Controls {
             controls: vec![
-                Control::Field { name: "folder".into(), value: folder.into(), placeholder: "/home/dev/project".into(), lines: 1, width: None, error: None },
+                Control::Field { name: "folder".into(), value: folder.into(), placeholder: "~/projects/billing".into(), lines: 1, width: None, error: error.map(str::to_owned) },
                 Control::Button { name: "browse".into(), label: "Browse…".into() },
             ],
         },
         caption: Some("Prefilled from the thread's folder. Shorten it if the project is a parent folder.".into()),
     });
-    if let Some(b) = browse {
-        let mut items: Vec<(String, String)> = Vec::new();
-        if b.parent.is_some() {
-            items.push((BROWSE_PARENT.into(), "Parent folder".into()));
-        }
-        items.extend(b.folders.iter().map(|(path, name)| (format!("browse.{path}"), name.clone())));
-        let note = b.note.clone().or_else(|| b.truncated.then(|| "Only the first entries are shown.".to_owned()));
-        let action = b.note.is_none().then(|| ("use".to_owned(), "Use this folder".to_owned()));
-        v.body.push(Block::List(ListView { name: "folders".into(), header: b.path.clone(), action, items, note }));
-    }
-    if let Some(root) = repo_root.filter(|r| *r != folder) {
+    if let Some(root) = repo_root.filter(|r| !crate::folder_picker::same_folder(r, folder)) {
         v.body.push(Block::Button { name: "root".into(), label: "Use the repository root".into(), caption: Some(root.to_owned()) });
     }
     v.body.push(Block::field("Name", "name", name, "billing-service"));
@@ -214,6 +170,8 @@ pub fn create_dialog(machine: &str, folder: &str, name: &str, repo_root: Option<
     v.body.push(Block::info(format!("{moving} {noun} in this folder will move into the project.")));
     let why = if folder.trim().is_empty() {
         Some("Choose a folder")
+    } else if let Some(error) = error {
+        Some(error)
     } else if name.trim().is_empty() {
         Some("Name the project")
     } else {

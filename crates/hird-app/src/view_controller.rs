@@ -44,6 +44,16 @@ mod transcript;
 mod terminal;
 #[cfg(test)]
 mod shell_tests;
+
+/// Settings → Projects' flow edits a folder: what the folder picker writes into (P606).
+pub(crate) fn settings_projects_editing_folder(app: &HirdApp) -> bool {
+    settings::projects::editing_folder(app)
+}
+
+/// The folder picker's choice, into Settings → Projects' flow.
+pub(crate) fn settings_projects_use_folder(app: &mut HirdApp, path: &str) {
+    settings::projects::use_folder(app, path);
+}
 #[cfg(test)]
 mod background_tests;
 

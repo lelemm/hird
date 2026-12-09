@@ -1683,6 +1683,7 @@ impl Client {
                     Ok(r) => FsListingState::Ready(r),
                     Err(e) => FsListingState::Failed(e.to_string()),
                 };
+                self.state.fs_reloading.remove(&(target.clone(), path.clone()));
                 self.state.fs_listings.insert((target, path), state);
             }
             Call::Skills(key) => {
@@ -2680,6 +2681,7 @@ impl Client {
                 self.state.fork_previews.insert((key, instance), ForkPreviewState::Failed(error.message.clone()));
             }
             Call::FsList { target, path } => {
+                self.state.fs_reloading.remove(&(target.clone(), path.clone()));
                 self.state.fs_listings.insert((target, path), FsListingState::Failed(error.message.clone()));
             }
             Call::Skills(key) => {
@@ -4734,6 +4736,25 @@ impl Client {
             return;
         }
         self.state.fs_listings.insert(slot, FsListingState::Loading);
+        let params = if path.is_empty() { json!({}) } else { json!({ "path": path }) };
+        self.routed(target, m::FS_LIST, params, Call::FsList { target: target.clone(), path: path.to_owned() });
+    }
+
+    /// As [`Self::fs_list`], asking again for a folder already listed (the folder picker
+    /// navigating to it, P606): the last answer stays in place until the new one comes back.
+    pub fn fs_list_fresh(&mut self, target: &TargetId, path: &str) {
+        let slot = (target.clone(), path.to_owned());
+        match self.state.fs_listings.get(&slot) {
+            Some(FsListingState::Loading) => return,
+            Some(FsListingState::Ready(_)) => {
+                if !self.state.fs_reloading.insert(slot) {
+                    return;
+                }
+            }
+            _ => {
+                self.state.fs_listings.insert(slot, FsListingState::Loading);
+            }
+        }
         let params = if path.is_empty() { json!({}) } else { json!({ "path": path }) };
         self.routed(target, m::FS_LIST, params, Call::FsList { target: target.clone(), path: path.to_owned() });
     }

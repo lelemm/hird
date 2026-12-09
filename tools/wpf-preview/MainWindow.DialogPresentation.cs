@@ -181,7 +181,7 @@ public partial class MainWindow
                                             Send("dialog.change", new { id = identifier, instance,
                                                 editRevision = ++sharedPullRequestEdit,
                                                 values = fieldValues.ToDictionary(field => field.Key, field => field.Value()) });
-                                        else if (identifier is "mute" or "fork" or "project")
+                                        else if (identifier is "mute" or "fork" or "project" or "folderPicker")
                                             Send("dialog.change", new { id = identifier, instance,
                                                 values = new Dictionary<string, string> { [field] = input.Text } });
                                         else if (dialogSubmit is not null)

@@ -1597,14 +1597,14 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
-        // Create project with its folder browser open at the home folder.
+        // Create project with the folder picker open over it at the home folder (P606).
         "29@browse" => {
-            if let Some(cp) = app.ui.create_project.as_mut() {
-                let start = "/home/dev".to_owned();
-                cp.browse = Some(start.clone());
-                let target = cp.target.clone();
-                app.apply(vec![crate::app::Action::FsList(target, start)]);
-                app.pump_demo();
+            if let Some(target) = app.ui.create_project.as_ref().map(|cp| cp.target.clone()) {
+                crate::folder_picker::open(app, &target, "~", crate::folder_picker::PickerFor::CreateProject);
+                for _ in 0..3 {
+                    app.pump_demo();
+                    crate::folder_picker::sync(app);
+                }
             }
         }
         // The same with a row under the pointer: the raised hover fill on the popover.

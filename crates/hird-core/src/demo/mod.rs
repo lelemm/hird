@@ -2206,20 +2206,38 @@ impl Inner {
     }
 
     fn fs_list(&mut self, id: RpcId, p: &Value) {
-        let path = p.get("path").and_then(Value::as_str).unwrap_or("/home/dev").trim_end_matches('/').to_owned();
-        let path = if path.is_empty() { "/".to_owned() } else { path };
-        let children: &[&str] = match path.as_str() {
-            "/" => &["home", "srv", "tmp"],
-            "/home" => &["dev"],
-            "/home/dev" => &["api", "docs", "scratch", "search", "spike", "hird"],
-            "/home/dev/scratch" => &["spike-7", "notes"],
-            "/home/dev/hird" => &["crates", "daemon", "docs"],
-            _ => &[],
+        // As `hirdd` does (P606): no path or `~` is the home folder, `~/x` is in it, a
+        // relative path is refused, a folder that is not there is explained.
+        const HOME: &str = "/home/dev";
+        let raw = p.get("path").and_then(Value::as_str).unwrap_or_default();
+        let raw = match raw {
+            "" | "~" => HOME.to_owned(),
+            r => r.strip_prefix("~/").map_or_else(|| r.to_owned(), |rest| format!("{HOME}/{rest}")),
         };
+        if !raw.starts_with('/') {
+            self.ready.push_back(error(id, ErrorCode::InvalidParams, crate::folder_picker::RELATIVE));
+            return;
+        }
+        let path = raw.trim_end_matches('/').to_owned();
+        let path = if path.is_empty() { "/".to_owned() } else { path };
+        let tree: &[(&str, &[&str])] = &[
+            ("/", &["home", "srv", "tmp"]),
+            ("/home", &["dev"]),
+            (HOME, &["api", "docs", "scratch", "search", "spike", "hird"]),
+            ("/home/dev/scratch", &["spike-7", "notes"]),
+            ("/home/dev/hird", &["crates", "daemon", "docs"]),
+        ];
+        let child = |dir: &str, c: &str| if dir == "/" { format!("/{c}") } else { format!("{dir}/{c}") };
+        let exists = tree.iter().any(|(dir, children)| *dir == path || children.iter().any(|c| child(dir, c) == path));
+        if !exists {
+            self.ready.push_back(error(id, ErrorCode::InvalidParams, &format!("No folder at {path}")));
+            return;
+        }
+        let children = tree.iter().find(|(dir, _)| *dir == path).map_or(&[][..], |(_, c)| *c);
         let parent = (path != "/").then(|| path.rsplit_once('/').map_or("/".to_owned(), |(a, _)| if a.is_empty() { "/".to_owned() } else { a.to_owned() }));
         let entries: Vec<Value> = children
             .iter()
-            .map(|c| json!({ "name": c, "path": if path == "/" { format!("/{c}") } else { format!("{path}/{c}") }, "kind": "directory" }))
+            .map(|c| json!({ "name": c, "path": child(&path, c), "kind": "directory" }))
             .collect();
         let mut res = json!({ "path": path, "entries": entries });
         if let Some(pp) = parent {
