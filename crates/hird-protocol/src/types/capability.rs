@@ -68,6 +68,9 @@ open_enum! {
         /// The hub and daemon can review and reserve a verified thread family together.
         MessageSource = "messageSource",
         ProjectChangeFolder = "projectChangeFolder",
+        /// `hirdd` answers `project/clone`: it clones a repository on the target (with the
+        /// target's own `gh` or `az` sign-in when the URL is theirs) and makes it a project.
+        ProjectClone = "projectClone",
         ThreadWake = "threadWake",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.

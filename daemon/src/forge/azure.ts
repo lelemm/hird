@@ -162,6 +162,14 @@ export class AzureAdapter implements ForgeAdapter {
     return this.discover();
   }
 
+  /**
+   * A bearer token that reaches this organisation, for git over HTTPS (`project/clone`):
+   * the remembered tenant's, else the one discovery finds.
+   */
+  async gitToken(): Promise<string> {
+    return (await this.credentials()).token;
+  }
+
   /** One REST call. Reads re-discover the tenant once on an auth failure; writes never repeat. */
   private async call(method: string, url: string, body?: unknown, read = method === "GET"): Promise<HttpResponse> {
     let cred = await this.credentials();

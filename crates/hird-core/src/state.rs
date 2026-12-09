@@ -520,6 +520,18 @@ pub enum ForkPreviewState {
 }
 
 /// An `fs/list` in flight or answered.
+/// Where a `project/clone` this window asked for stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloneStatus {
+    /// Sent; the target is cloning.
+    Running,
+    /// The project exists.
+    Done,
+    /// It did not happen, or (`unknown`) it is not known whether it did. `shown`: the dialog
+    /// that sent it has shown it (else it becomes a notice once nobody follows it).
+    Failed { message: String, unknown: bool, shown: bool },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FsListingState {
     /// Asked; no answer yet.
@@ -596,6 +608,8 @@ pub struct AppState {
     pub fork_previews: BTreeMap<(ThreadKey, InstanceId), ForkPreviewState>,
     /// `fs/list` answers, by target and directory asked for ("" for the home directory).
     pub fs_listings: BTreeMap<(TargetId, String), FsListingState>,
+    /// `project/clone` requests from this window, by operation id.
+    pub project_clones: BTreeMap<hird_protocol::OpId, CloneStatus>,
     /// Metadata for the installation's skills, shared across composers.
     pub catalog_skills: Vec<hird_protocol::CatalogSkillInfo>,
     /// Why the hub's skill index could not be read.

@@ -832,6 +832,47 @@ the user, with a name the user gives it. The name is free — "Billing API" rath
 Projects are stored on the target, like the rest of the thread registry, so every host sees
 the same ones.
 
+#### Cloning a repository into a new project
+
+***Proposed (P606).*** Create project can also start from a repository instead of a folder
+that is already on the machine. When the target announces `projectClone`, the dialog has a
+**From** selector: *A folder on the machine* (the flow below) or *Clone a repository*. Cloning
+asks for:
+
+```
+Repository   https://github.com/acme/widgets.git
+Clone into   /home/dev/src                       ← the parent folder; Browse… picks it on the target
+Folder       widgets                             ← the repository's name until the user changes it
+Name         widgets                             ← the folder's name until the user changes it
+```
+
+The parent is prefilled with the folder that holds the dialog's prefilled folder (`~` when that
+is the home directory). `project/clone { opId, url, parent, folderName, name }` runs on the
+target: `hirdd` clones into `parent/folderName` (which must not exist, or be an empty folder)
+and then creates the project exactly as `project/create` does. The sign-in comes from the URL,
+with the target's own tools:
+
+- **GitHub** (github.com, or a GitHub Enterprise host the target's `gh` is signed in to), over
+  HTTPS: the token `gh auth token --hostname <host>` prints.
+- **Azure DevOps** (`dev.azure.com`, `*.visualstudio.com`), over HTTPS: a temporary Microsoft
+  Entra token from the target's `az`, for the tenant that reaches the organisation — the same
+  discovery the pull-request support uses ([D119](decisions.md)).
+- **Anything else**, an SSH URL, or no `gh`/`az` sign-in: a plain `git clone`, with whatever
+  credentials the target's git already has.
+
+The token is handed to git for that one command through its environment
+(`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` as `http.<scheme>://<host>/.extraHeader`):
+it is sent to that host only, never appears on a command line, and is never written into the
+clone — the remote keeps the URL as given, so later fetches use the target's own credentials.
+When the signed-in clone is refused, a plain clone is tried once. A failed clone leaves nothing
+behind (git removes what it created) and the dialog shows git's reason.
+
+The dialog stays open while the clone runs, shows that it is running, and closes when the
+project exists. Closing it early leaves the clone running on the target; the project appears
+when it is done, and a failure is shown as a notice. The operation id makes the request safe
+to repeat: after an unknown outcome the dialog's **Check and clone** sends the same id, and the
+target answers with what happened instead of cloning twice.
+
 #### Project registration and icon
 
 **Confirmed (owner, 2026-12-03), P476–P478.** Settings → Projects creates, renames, changes
@@ -1009,7 +1050,9 @@ A folder entered as `~` opens the browser at the selected target user's home dir
 Navigating to a folder inserts its absolute path. Saving with `~` stores the absolute home path
 on the target.
 
-In egui **Create project…** shows the machine, folder, name and number of affected threads.
+In egui **Create project…** shows the machine, where the project comes from when the target
+can clone ([Cloning a repository](#cloning-a-repository-into-a-new-project)),
+folder, name and number of affected threads.
 The inline folder browser supports arrow keys, Enter and **Use this folder**, and **Use the
 repository root** can fill the folder. The create action explains which required value is
 missing before it can activate.

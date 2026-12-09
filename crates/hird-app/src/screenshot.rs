@@ -1205,6 +1205,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 file_view: false, file_bytes: false,
                 terminal: false,
                 budget_time_limit: false,
+                project_clone: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -3509,6 +3510,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
+            project_clone: false,
             terminal_unavailable_reason: None,
         });
     }
@@ -3635,6 +3637,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             file_view: true, file_bytes: true,
             terminal: true,
             budget_time_limit: false,
+            project_clone: false,
             terminal_unavailable_reason: None,
         });
     }

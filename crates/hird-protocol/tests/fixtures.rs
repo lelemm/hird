@@ -373,6 +373,7 @@ fn projects_item_read_fork_only_usage_and_context() {
           "repo": { "repo": "/srv/mono/.git", "relative": "services/billing", "root": "/srv/mono" }, "crossTargetKey": "host/mono" }
     ]}));
     let _: ProjectCreateParams = exact(json!({ "opId": "op", "folder": "/srv/x", "name": "X" }));
+    let _: ProjectCloneParams = exact(json!({ "opId": "op", "url": "https://github.com/o/r.git", "parent": "/srv", "folderName": "r", "name": "r" }));
     let _: ThreadUpdateParams = exact(json!({ "opId": "op", "threadId": "t", "agents": "ask" }));
     let _: ItemReadResult = exact(json!({ "present": true, "data": "abc", "offset": 10, "nextOffset": 13, "totalBytes": 20, "more": true }));
     let _: ThreadForkOnlyParams = exact(json!({ "opId": "op", "source": "t", "instance": "pi_1" }));
@@ -384,7 +385,7 @@ fn projects_item_read_fork_only_usage_and_context() {
     let parts: Vec<InputPart> = exact(json!([{ "type": "file", "uploadId": "u_1", "name": "notes.txt", "mediaType": "text/plain" }]));
     assert!(matches!(&parts[0], InputPart::File(FilePart { name: Some(n), .. }) if n == "notes.txt"));
     for (name, op) in [("thread/update", true), ("thread/forkOnly", true), ("item/read", false), ("project/list", false),
-        ("project/create", true), ("project/rename", true), ("project/delete", true), ("mesh/usage", false)] {
+        ("project/create", true), ("project/clone", true), ("project/rename", true), ("project/delete", true), ("mesh/usage", false)] {
         assert_eq!(hird_protocol::methods::request_info(name).unwrap().state_changing, op, "{name}");
     }
     assert!(hird_protocol::methods::notification_info("project/updated").is_some());

@@ -15,6 +15,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
+  Project,
   ForgeAccess,
   ForgePrCreateParams,
   ForgePrCreateResult,
@@ -27,11 +28,13 @@ import type {
 } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import type { Core } from "../session/core.js";
+import { expandHomeAlias } from "../session/fsinfo.js";
 import { NotActed } from "../session/ops.js";
 import type { ThreadRuntime } from "../session/thread.js";
 import { Limiter } from "../util/exec.js";
 import { nowIso } from "../util/fsx.js";
 import { AzureAdapter } from "./azure.js";
+import { cloneRepository } from "./clone.js";
 import { parseRemote, slugOf, webUrlOf, type ParsedRemote } from "./detect.js";
 import { GithubAdapter, parseAuthHosts } from "./github.js";
 import { RemoteStore } from "./remotes.js";
@@ -62,6 +65,8 @@ export interface ForgeOptions {
   minAskMs?: number;
   /** How long after a git change the forge is asked again (tests shorten it). */
   debounceMs?: number;
+  /** How long a clone may run (tests shorten it). */
+  cloneTimeoutMs?: number;
 }
 
 interface RepoCtx {
@@ -140,7 +145,41 @@ export class Forge {
       if (typeof p.number !== "number") throw new RpcError("invalid_params", "number is required");
       return this.get(threadIdOf(p), p.number);
     });
+    m.set("project/clone", (_c, p) => this.clone(p));
     return m;
+  }
+
+  // ── project/clone ─────────────────────────────────────────────────────────────────
+
+  /**
+   * Clones a repository into `parent/folderName` (signed in with the target's `gh` or `az` when
+   * the URL is theirs, `clone.ts`) and creates a project there, under one operation record: a
+   * repeated `opId` gets the same project, never a second clone.
+   */
+  clone(p: Record<string, unknown>): Promise<{ project: Project }> {
+    return this.core.ops.run("project/clone", p.opId, async () => {
+      if (typeof p.name !== "string" || !p.name.trim()) throw new NotActed(new RpcError("invalid_params", "name is required"));
+      const requested = typeof p.parent === "string" ? expandHomeAlias(p.parent.trim()) : "";
+      if (!path.isAbsolute(requested)) throw new NotActed(new RpcError("invalid_params", "the parent folder must be an absolute path on this target"));
+      const parent = path.resolve(requested);
+      const done = await cloneRepository({ url: p.url, parent, folderName: p.folderName }, {
+        cli: this.cli,
+        http: this.http,
+        remotes: this.remotes,
+        env: this.opts.env,
+        githubHosts: () => this.githubHosts(),
+        targetName: this.opts.targetName,
+        log: this.opts.log,
+        ...(this.opts.cloneTimeoutMs ? { timeoutMs: this.opts.cloneTimeoutMs } : {}),
+      });
+      try {
+        return await this.core.createProjectAt(done.folder, p.name);
+      } catch (e) {
+        // The clone is there now: this one is not "nothing happened".
+        const reason = e instanceof NotActed ? e.error.message : (e as Error)?.message ?? String(e);
+        throw new RpcError("internal_error", `Cloned into ${done.folder}, but the project could not be created: ${reason}`);
+      }
+    });
   }
 
   // ── Context: checkout, branch, remote, forge ─────────────────────────────────────

@@ -404,22 +404,22 @@ pub(crate) fn empty_workspace(app: &HirdApp) -> String {
 }
 
 
-/// Create project (screen 29) on the dialog host (`hird_core::projects::create_dialog`): the
-/// machine shown, the folder with Browse… and its folder browser (the target's `fs/list`),
-/// the repository root, the name; Create project (Enter) or Cancel.
+/// Create project (screen 29) on the dialog host (`CreateProject::view`): the machine shown,
+/// where the project comes from when the target can clone, the folder with Browse… and its
+/// folder browser (the target's `fs/list`), the repository root, the name — or the repository's
+/// URL, where to clone it and its folder; Create project / Clone (Enter) or Cancel. A clone
+/// keeps the dialog open until it is done ([`HirdApp::settle_clone_dialog`]).
 fn create_project_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(mut cp) = app.ui.create_project.take() else { return };
-    let machine = app.client.state.target_name(&cp.target);
-    let moving = project_thread_count(app, &cp.target, &cp.folder);
+    let moving = if cp.cloning { 0 } else { project_thread_count(app, &cp.target, &cp.folder) };
     let browse = cp.browse.as_deref().map(|path| hird_core::projects::browse_view(&app.client.state, &cp.target, path));
-    let view = hird_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving, browse.as_ref());
+    let view = cp.view(&app.client.state, moving, browse.as_ref());
     let mut keep = true;
     for e in crate::ux_dialog::show(ctx, &p, &view) {
         use crate::ux_dialog::Event;
         match e {
-            Event::Edit(name, text) if name == "name" => cp.name = text,
-            Event::Edit(_, text) => cp.folder = text,
+            Event::Edit(name, text) => cp.edit(&name, text),
             Event::Press(name, _) => match name.as_str() {
                 "browse" => {
                     if cp.browse.take().is_none() {
@@ -430,8 +430,7 @@ fn create_project_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut V
                 }
                 "use" => {
                     if let Some(b) = &browse {
-                        cp.folder = format!("{}/", b.path.trim_end_matches('/'));
-                        cp.name = hird_core::projects::suggested_name(&b.path);
+                        cp.use_folder(&b.path);
                     }
                     cp.browse = None;
                 }
@@ -441,6 +440,7 @@ fn create_project_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut V
                     }
                 }
             },
+            Event::Choose(selector, item) if selector == hird_core::projects::SOURCE => cp.choose(&selector, &item),
             Event::Choose(_, item) => {
                 let to = if item == hird_core::projects::BROWSE_PARENT { browse.as_ref().and_then(|b| b.parent.clone()) } else { item.strip_prefix("browse.").map(str::to_owned) };
                 if let Some(g) = to {
@@ -448,11 +448,11 @@ fn create_project_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut V
                     cp.navigate_folder(g);
                 }
             }
-            Event::Action(a) if a == "create" => {
-                let now = hird_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving, browse.as_ref());
-                if crate::ux_dialog::allowed(&now, "create") {
-                    actions.push(Action::CreateProject(cp.clone()));
-                    keep = false;
+            Event::Action(a) if a == "create" || a == "clone" => {
+                if let Some(action) = cp.submit(&app.client.state, moving) {
+                    // A clone keeps the dialog: it shows how the clone goes, and closes when done.
+                    keep = matches!(action, Action::CloneProject);
+                    actions.push(action);
                 }
             }
             Event::Action(_) => keep = false,
@@ -695,6 +695,52 @@ mod tests {
         assert!(at(&ctx, "field.name"));
         let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
         assert!(matches!(acts.as_slice(), [Action::CreateProject(_)]), "{acts:?}");
+    }
+
+    /// Clone a repository: offered only when the target can clone; "From" switches the dialog;
+    /// the folder and the name follow the URL; Enter clones and the dialog stays until the
+    /// project is there, then closes.
+    #[test]
+    fn create_project_by_cloning_a_repository() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let target = hird_protocol::TargetId::new("devbox");
+        app.ui.create_project = Some(crate::sidebar::create_project_for(&app, &target, "/home/dev/api"));
+        let source = |app: &HirdApp| {
+            let cp = app.ui.create_project.as_ref().unwrap();
+            serde_json::to_string(&cp.view(&app.client.state, 0, None)).unwrap().contains("Clone a repository")
+        };
+        assert!(!source(&app), "not offered by a hirdd that cannot clone");
+        app.client.state.targets.iter_mut().find(|t| t.entry.id == target).unwrap().entry.state.daemon = Some(hird_protocol::attach::DaemonSummary {
+            build: "test".into(), older: false, can_update: false, schema_hash_matches: true, port_forward: false, file_view: false, file_bytes: false,
+            terminal: false, budget_time_limit: false, project_clone: true, terminal_unavailable_reason: None,
+        });
+        assert!(source(&app));
+
+        let cp = app.ui.create_project.as_mut().unwrap();
+        cp.choose(hird_core::projects::SOURCE, hird_core::projects::SOURCE_CLONE);
+        assert_eq!(cp.parent, "/home/dev", "it clones beside the folder");
+        cp.edit("url", "https://github.com/acme/widgets.git".into());
+        assert_eq!((cp.folder_name.as_str(), cp.clone_name.as_str()), ("widgets", "widgets"));
+        cp.edit("name", "Widgets".into());
+        cp.edit("url", "https://github.com/acme/gadgets".into());
+        assert_eq!((cp.folder_name.as_str(), cp.clone_name.as_str()), ("gadgets", "Widgets"), "a name the user typed stays");
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[]);
+        }
+        assert!(at(&ctx, "field.url"), "it opens in the URL");
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
+        assert!(matches!(acts.as_slice(), [Action::CloneProject]), "{acts:?}");
+        assert!(app.ui.create_project.is_some(), "the dialog stays while it clones");
+        app.apply(acts);
+        let op = app.ui.create_project.as_ref().and_then(|c| c.clone_op.clone()).expect("sent");
+        assert_eq!(app.client.state.project_clones.get(&op), Some(&hird_core::state::CloneStatus::Running));
+        assert!(pass(&ctx, &mut app, &[(egui::Key::Enter, N)]).is_empty(), "not sent twice while it runs");
+        app.pump_demo();
+        assert!(app.settle_clone_dialog());
+        assert!(app.ui.create_project.is_none(), "closed once the project is there");
+        assert!(app.client.state.projects.iter().any(|p| p.folder == "/home/dev/gadgets" && p.name == "Widgets"));
+        assert!(app.client.state.project_clones.is_empty());
     }
 
     #[test]

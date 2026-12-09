@@ -865,6 +865,9 @@ pub struct DaemonSummary {
     /// `setTimeLimit`, P352).
     #[serde(default)]
     pub budget_time_limit: bool,
+    /// The daemon can clone a repository into a new project (`project/clone`).
+    #[serde(default)]
+    pub project_clone: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,

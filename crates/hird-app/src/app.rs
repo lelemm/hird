@@ -650,20 +650,167 @@ pub(crate) struct CreateProject {
     pub browse: Option<String>,
     /// Changes only when a folder-picker action replaces text in the WPF fields.
     pub field_revision: u32,
+    /// "From: Clone a repository" (offered when the target can clone, `projectClone`).
+    pub cloning: bool,
+    /// The repository's URL.
+    pub url: String,
+    /// The folder the clone goes into.
+    pub parent: String,
+    /// The clone's own folder: the repository's name until the user changes it.
+    pub folder_name: String,
+    pub folder_name_edited: bool,
+    /// The project's name when cloning: the folder's until the user changes it.
+    pub clone_name: String,
+    pub clone_name_edited: bool,
+    /// The last clone sent, followed in `AppState::project_clones`.
+    pub clone_op: Option<hird_protocol::OpId>,
 }
 
 impl CreateProject {
+    /// A draft for `folder` on `target`; cloning goes beside it.
+    pub(crate) fn new(target: TargetId, folder: &str, repo_root: Option<String>) -> Self {
+        Self {
+            target,
+            folder: folder.to_owned(),
+            name: hird_core::projects::suggested_name(folder),
+            repo_root,
+            for_draft: None,
+            browse: None,
+            field_revision: 0,
+            cloning: false,
+            url: String::new(),
+            parent: hird_core::projects::parent_folder(folder),
+            folder_name: String::new(),
+            folder_name_edited: false,
+            clone_name: String::new(),
+            clone_name_edited: false,
+            clone_op: None,
+        }
+    }
+
+    /// The folder field the browser fills: the project's folder, or where the clone goes.
+    fn browsed_field(&self) -> &str {
+        if self.cloning { &self.parent } else { &self.folder }
+    }
+
     pub(crate) fn browse_start(&self) -> String {
-        match self.folder.trim() {
+        match self.browsed_field().trim() {
             "~" => String::new(),
             path => path.to_owned(),
         }
     }
 
     pub(crate) fn navigate_folder(&mut self, path: String) {
-        self.folder.clone_from(&path);
+        if self.cloning {
+            self.parent.clone_from(&path);
+        } else {
+            self.folder.clone_from(&path);
+        }
         self.browse = Some(path);
         self.field_revision += 1;
+    }
+
+    /// "Use this folder" in the browser.
+    pub(crate) fn use_folder(&mut self, path: &str) {
+        let path = path.trim_end_matches('/');
+        if self.cloning {
+            path.clone_into(&mut self.parent);
+        } else {
+            self.folder = format!("{path}/");
+            self.name = hird_core::projects::suggested_name(path);
+        }
+        self.browse = None;
+        self.field_revision += 1;
+    }
+
+    /// Whether the target can clone into a new project.
+    pub(crate) fn can_clone(&self, state: &hird_core::state::AppState) -> bool {
+        state.target(&self.target).and_then(|t| t.entry.state.daemon.as_ref()).is_some_and(|d| d.project_clone)
+    }
+
+    /// The source selector chose `item`.
+    pub(crate) fn choose(&mut self, selector: &str, item: &str) {
+        if selector != hird_core::projects::SOURCE {
+            return;
+        }
+        let cloning = item == hird_core::projects::SOURCE_CLONE;
+        if cloning != self.cloning {
+            self.cloning = cloning;
+            self.browse = None;
+            self.field_revision += 1;
+        }
+    }
+
+    /// A field's text changed. The clone's folder follows the URL, and its project name the
+    /// folder, until the user types their own.
+    pub(crate) fn edit(&mut self, field: &str, text: String) {
+        match field {
+            "name" if self.cloning => {
+                self.clone_name_edited = !text.trim().is_empty();
+                self.clone_name = text;
+            }
+            "name" => self.name = text,
+            "folder" => self.folder = text,
+            "parent" => self.parent = text,
+            "url" => {
+                if !self.folder_name_edited {
+                    self.folder_name = hird_core::projects::repo_folder_name(&text);
+                    self.follow_folder_name();
+                }
+                self.url = text;
+            }
+            "folderName" => {
+                self.folder_name_edited = !text.trim().is_empty();
+                self.folder_name = text;
+                self.follow_folder_name();
+            }
+            _ => {}
+        }
+    }
+
+    fn follow_folder_name(&mut self) {
+        if !self.clone_name_edited {
+            self.clone_name = self.folder_name.trim().to_owned();
+        }
+    }
+
+    pub(crate) fn clone_progress<'a>(&self, state: &'a hird_core::state::AppState) -> hird_core::projects::CloneProgress<'a> {
+        use hird_core::projects::CloneProgress;
+        use hird_core::state::CloneStatus;
+        match self.clone_op.as_ref().and_then(|op| state.project_clones.get(op)) {
+            Some(CloneStatus::Running) => CloneProgress::Running,
+            Some(CloneStatus::Failed { message, unknown, .. }) => CloneProgress::Failed { message, unknown: *unknown },
+            Some(CloneStatus::Done) | None => CloneProgress::Idle,
+        }
+    }
+
+    /// The dialog (screen 29): from a folder, or — when the target can clone — from a repository.
+    pub(crate) fn view(&self, state: &hird_core::state::AppState, moving: usize, browse: Option<&hird_core::projects::Browse>) -> hird_core::dialog_view::DialogView {
+        let machine = state.target_name(&self.target);
+        let can_clone = self.can_clone(state);
+        if can_clone && self.cloning {
+            let c = hird_core::projects::CloneView {
+                machine: &machine,
+                url: &self.url,
+                parent: &self.parent,
+                folder_name: &self.folder_name,
+                name: &self.clone_name,
+                progress: self.clone_progress(state),
+            };
+            return hird_core::projects::clone_dialog(&c, browse);
+        }
+        let mut v = hird_core::projects::create_dialog(&machine, &self.folder, &self.name, self.repo_root.as_deref(), moving, browse);
+        if can_clone {
+            v.body.insert(1, hird_core::projects::source_selector(false));
+        }
+        v
+    }
+
+    /// What pressing the primary action does now, if it can be pressed.
+    pub(crate) fn submit(&self, state: &hird_core::state::AppState, moving: usize) -> Option<Action> {
+        let action = if self.cloning && self.can_clone(state) { "clone" } else { "create" };
+        let view = self.view(state, moving, None);
+        crate::ux_dialog::allowed(&view, action).then(|| if action == "clone" { Action::CloneProject } else { Action::CreateProject(self.clone()) })
     }
 }
 
@@ -764,6 +911,8 @@ pub(crate) enum Action {
     SetPinned(ThreadKey, bool),
     SetSettled(ThreadKey, bool),
     CreateProject(CreateProject),
+    /// Clone the repository of the open Create project dialog (it stays open while it runs).
+    CloneProject,
     DraftProject(u64, String),
     DraftWorktree(u64, String),
     Archive(ThreadKey),
@@ -2067,6 +2216,39 @@ impl HirdApp {
         self.ui.history.visit(Place::Draft(id), None);
     }
 
+    /// Sends the clone of the open Create project dialog. After an unknown outcome the same
+    /// operation id goes again, so the target answers with what happened instead of cloning
+    /// twice; otherwise a new one.
+    fn clone_project(&mut self) {
+        use hird_core::state::CloneStatus;
+        let Some(cp) = self.ui.create_project.as_ref() else { return };
+        let reuse = cp.clone_op.clone().filter(|op| matches!(self.client.state.project_clones.get(op), Some(CloneStatus::Failed { unknown: true, .. })));
+        let op = reuse.unwrap_or_else(|| self.client.op_id());
+        let (target, url, parent, folder, name, for_draft) =
+            (cp.target.clone(), cp.url.trim().to_owned(), cp.parent.trim().to_owned(), cp.folder_name.trim().to_owned(), cp.clone_name.trim().to_owned(), cp.for_draft);
+        if let Some(old) = cp.clone_op.as_ref().filter(|old| **old != op) {
+            self.client.state.project_clones.remove(old);
+        }
+        self.client.clone_project(&target, &op, &url, &parent, &folder, &name, for_draft);
+        if let Some(cp) = self.ui.create_project.as_mut() {
+            cp.clone_op = Some(op);
+        }
+    }
+
+    /// Closes Create project once the clone it sent made the project; says how a clone ended
+    /// whose dialog was closed while it ran.
+    pub(crate) fn settle_clone_dialog(&mut self) -> bool {
+        if self.client.state.project_clones.is_empty() {
+            return false;
+        }
+        let followed = self.ui.create_project.as_ref().and_then(|cp| cp.clone_op.clone());
+        let before = self.client.state.project_clones.len();
+        if self.client.settle_project_clones(followed.as_ref()) {
+            self.ui.create_project = None;
+        }
+        self.client.state.project_clones.len() != before
+    }
+
     pub(crate) fn create_project_for_draft(&mut self, id: u64, target: &TargetId) {
         let state = &self.client.state;
         if state.target(target).is_none() {
@@ -2505,6 +2687,7 @@ impl HirdApp {
                     // The draft (if any) is put in the project once the target created it.
                     self.client.create_project(&cp.target, cp.folder.trim(), &cp.name, cp.for_draft);
                 }
+                Action::CloneProject => self.clone_project(),
                 Action::DraftProject(d, p) => self.client.set_draft_project(d, &p),
                 Action::DraftWorktree(d, root) => self.client.set_draft_worktree(d, &root),
                 Action::Archive(k) => {
@@ -4188,7 +4371,7 @@ impl HirdApp {
             self.client.forge_visible(&visible, now);
             ctx.request_repaint_after(std::time::Duration::from_secs(u64::try_from(hird_core::pr::VISIBLE_REFRESH_SECS).unwrap_or(300)));
         }
-        if self.client.poll_create_pr() {
+        if self.client.poll_create_pr() | self.settle_clone_dialog() {
             ctx.request_repaint();
         }
         if self.startup_handoff == Some(ctx.cumulative_frame_nr()) {
@@ -5533,6 +5716,7 @@ pub(crate) mod tests {
                 file_view: false, file_bytes: false,
                 terminal: true,
                 budget_time_limit: false,
+                project_clone: false,
                 terminal_unavailable_reason: None,
             });
         }

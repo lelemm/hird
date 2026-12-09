@@ -199,6 +199,8 @@ enum Call {
     ProjectIconStatus(RpcId, OpId),
     ProjectIconList,
     ProjectCreate { target: TargetId, for_draft: Option<u64> },
+    /// `project/clone`: the operation, to follow it in [`AppState::project_clones`].
+    ProjectClone { target: TargetId, for_draft: Option<u64>, op: OpId },
     Find { query: String },
     SidebarOlder(OlderScope),
     Shutdown,
@@ -1737,6 +1739,21 @@ impl Client {
                     self.set_draft_project(d, &id);
                 }
             }
+            Call::ProjectClone { target, for_draft, op } => {
+                let Ok(r) = serde_json::from_value::<hird_protocol::ProjectResult>(result) else {
+                    self.state.project_clones.insert(op, crate::state::CloneStatus::Failed { message: "The machine's answer could not be read.".into(), unknown: true, shown: false });
+                    return;
+                };
+                let p = crate::projects::Project::from_wire(&target, r.project);
+                let id = p.id.clone();
+                if !self.state.projects.iter().any(|x| x.id == id) {
+                    self.state.projects.push(p);
+                }
+                if let Some(d) = for_draft {
+                    self.set_draft_project(d, &id);
+                }
+                self.state.project_clones.insert(op, crate::state::CloneStatus::Done);
+            }
             Call::Find { query } => self.on_find(&query, &result),
             Call::SidebarOlder(scope) => {
                 if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
@@ -2681,6 +2698,16 @@ impl Client {
             }
             Call::FsList { target, path } => {
                 self.state.fs_listings.insert((target, path), FsListingState::Failed(error.message.clone()));
+            }
+            // Shown in the dialog that started it; never sent again by itself (invariant 10).
+            Call::ProjectClone { op, .. } => {
+                let unknown = error.code == ErrorCode::OutcomeUnknown;
+                let message = if unknown {
+                    format!("Whether the clone finished is not known: {} Cloning again with the same details will not clone twice.", error.message)
+                } else {
+                    error.message.clone()
+                };
+                self.state.project_clones.insert(op, crate::state::CloneStatus::Failed { message, unknown, shown: false });
             }
             Call::Skills(key) => {
                 self.state.skills.insert(key, crate::skills::SkillsState::Failed(error.message.clone()));
@@ -4411,6 +4438,40 @@ impl Client {
         let op = self.op_id();
         let params = json!({ "opId": op, "folder": folder, "name": name });
         self.routed(target, m::PROJECT_CREATE, params, Call::ProjectCreate { target: target.clone(), for_draft });
+    }
+
+    /// Clone a repository into `parent/folder_name` on a target and make it a project
+    /// (`project/clone`, under `projectClone`). `op` is the caller's, so it can follow the clone
+    /// in [`AppState::project_clones`] and, after an unknown outcome, ask again with the same
+    /// operation id — the target then answers with what happened instead of cloning twice.
+    #[allow(clippy::too_many_arguments, reason = "the clone's details, as the dialog holds them")]
+    pub fn clone_project(&mut self, target: &TargetId, op: &OpId, url: &str, parent: &str, folder_name: &str, name: &str, for_draft: Option<u64>) {
+        let params = json!({ "opId": op, "url": url, "parent": parent, "folderName": folder_name, "name": name });
+        self.state.project_clones.insert(op.clone(), crate::state::CloneStatus::Running);
+        self.routed(target, m::PROJECT_CLONE, params, Call::ProjectClone { target: target.clone(), for_draft, op: op.clone() });
+    }
+
+    /// Clears the clones nobody follows any more: a dialog closed while its clone ran says how
+    /// it ended as a notice (the project itself appears in the sidebar). True when `followed`
+    /// (the open dialog's clone) is done; it is then cleared too.
+    pub fn settle_project_clones(&mut self, followed: Option<&OpId>) -> bool {
+        use crate::state::CloneStatus;
+        if let Some(CloneStatus::Failed { shown, .. }) = followed.and_then(|op| self.state.project_clones.get_mut(op)) {
+            *shown = true;
+        }
+        let ended: Vec<OpId> = self.state.project_clones.iter()
+            .filter(|(op, status)| **status != CloneStatus::Running && (Some(*op) != followed || **status == CloneStatus::Done))
+            .map(|(op, _)| op.clone())
+            .collect();
+        let mut done = false;
+        for op in ended {
+            match self.state.project_clones.remove(&op) {
+                Some(CloneStatus::Done) => done |= Some(&op) == followed,
+                Some(CloneStatus::Failed { message, shown: false, .. }) => self.error(None, format!("The repository was not cloned: {message}")),
+                _ => {}
+            }
+        }
+        done
     }
 
     pub fn project_icons_list(&mut self) {

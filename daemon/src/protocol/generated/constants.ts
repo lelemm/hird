@@ -96,6 +96,7 @@ import type {
   ModelBestUseSetParams,
   PreviewPortsResult,
   ProjectChangeFolderParams,
+  ProjectCloneParams,
   ProjectCreateParams,
   ProjectDeleteParams,
   ProjectIconCancelParams,
@@ -367,6 +368,7 @@ export const METHODS = {
   PROJECT_ICON_READ: "projectIcon/read",
   PROJECT_LIST: "project/list",
   PROJECT_CREATE: "project/create",
+  PROJECT_CLONE: "project/clone",
   PROJECT_RENAME: "project/rename",
   PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
@@ -707,6 +709,8 @@ export interface RequestMap {
   "project/list": { params: ProjectListParams; result: ProjectListResult };
   /** Create a project: a folder and a name. Moves every thread inside it under it. */
   "project/create": { params: ProjectCreateParams; result: ProjectResult };
+  /** Clone a repository into a new folder and create a project there (`projectClone`). */
+  "project/clone": { params: ProjectCloneParams; result: ProjectResult };
   /** Rename a project. */
   "project/rename": { params: ProjectRenameParams; result: ProjectResult };
   /** Turn thread discovery off or on for one project (P428). */
@@ -941,6 +945,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "projectIcon/read": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "project/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "project/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/clone": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

@@ -1795,15 +1795,7 @@ pub(crate) fn create_project_for(app: &HirdApp, target: &hird_protocol::TargetId
         .find_map(|(_, r)| r.summary.project.as_ref())
         .map(|p| p.path.as_str().trim_end_matches("/.git").to_owned())
         .filter(|root| root != folder);
-    crate::app::CreateProject {
-        target: target.clone(),
-        folder: folder.to_owned(),
-        name: hird_core::projects::suggested_name(folder),
-        repo_root,
-        for_draft: None,
-        browse: None,
-        field_revision: 0,
-    }
+    crate::app::CreateProject::new(target.clone(), folder, repo_root)
 }
 
 #[allow(clippy::too_many_arguments, reason = "a row is drawn from all of these")]

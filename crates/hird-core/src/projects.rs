@@ -183,7 +183,7 @@ pub fn browse_view(state: &crate::state::AppState, target: &TargetId, path: &str
 /// Create project (Enter, unavailable until both are given) and Cancel.
 #[allow(clippy::too_many_arguments, reason = "the dialog's draft, given as plain values")]
 pub fn create_dialog(machine: &str, folder: &str, name: &str, repo_root: Option<&str>, moving: usize, browse: Option<&Browse>) -> crate::dialog_view::DialogView {
-    use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, ListView, Value};
+    use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, Value};
     let mut v = DialogView::new("create-project", "Create project", DialogWidth::Form);
     v.body.push(Block::fact("Machine", machine));
     v.body.push(Block::Group {
@@ -197,14 +197,7 @@ pub fn create_dialog(machine: &str, folder: &str, name: &str, repo_root: Option<
         caption: Some("Prefilled from the thread's folder. Shorten it if the project is a parent folder.".into()),
     });
     if let Some(b) = browse {
-        let mut items: Vec<(String, String)> = Vec::new();
-        if b.parent.is_some() {
-            items.push((BROWSE_PARENT.into(), "Parent folder".into()));
-        }
-        items.extend(b.folders.iter().map(|(path, name)| (format!("browse.{path}"), name.clone())));
-        let note = b.note.clone().or_else(|| b.truncated.then(|| "Only the first entries are shown.".to_owned()));
-        let action = b.note.is_none().then(|| ("use".to_owned(), "Use this folder".to_owned()));
-        v.body.push(Block::List(ListView { name: "folders".into(), header: b.path.clone(), action, items, note }));
+        v.body.push(browse_block(b));
     }
     if let Some(root) = repo_root.filter(|r| *r != folder) {
         v.body.push(Block::Button { name: "root".into(), label: "Use the repository root".into(), caption: Some(root.to_owned()) });
@@ -220,6 +213,146 @@ pub fn create_dialog(machine: &str, folder: &str, name: &str, repo_root: Option<
         None
     };
     v.actions = vec![Action::primary("create", "Create project").disabled(why), Action::cancel()];
+    v
+}
+
+/// The folder browser of Create project: its rows choose a subfolder, "Use this folder" (`use`)
+/// takes the one shown.
+fn browse_block(b: &Browse) -> crate::dialog_view::Block {
+    use crate::dialog_view::{Block, ListView};
+    let mut items: Vec<(String, String)> = Vec::new();
+    if b.parent.is_some() {
+        items.push((BROWSE_PARENT.into(), "Parent folder".into()));
+    }
+    items.extend(b.folders.iter().map(|(path, name)| (format!("browse.{path}"), name.clone())));
+    let note = b.note.clone().or_else(|| b.truncated.then(|| "Only the first entries are shown.".to_owned()));
+    let action = b.note.is_none().then(|| ("use".to_owned(), "Use this folder".to_owned()));
+    Block::List(ListView { name: "folders".into(), header: b.path.clone(), action, items, note })
+}
+
+/// The selector of Create project's source (`source`): a folder already on the machine
+/// (`source.folder`), or a repository to clone (`source.clone`). Offered only when the target
+/// can clone (`projectClone`).
+pub const SOURCE: &str = "source";
+pub const SOURCE_FOLDER: &str = "source.folder";
+pub const SOURCE_CLONE: &str = "source.clone";
+
+pub fn source_selector(cloning: bool) -> crate::dialog_view::Block {
+    use crate::dialog_view::{Block, MenuEntry, Selector};
+    let choices = [(SOURCE_FOLDER, "A folder on the machine", !cloning), (SOURCE_CLONE, "Clone a repository", cloning)];
+    let value = choices.iter().find(|c| c.2).map_or("", |c| c.1);
+    let menu = choices.iter().map(|(id, label, checked)| MenuEntry::Item { id: (*id).into(), label: (*label).into(), checked: *checked, trailing: None, detail: None, disabled: None }).collect();
+    Block::Selector(Selector { name: SOURCE.into(), label: "From".into(), value: value.into(), reason: None, menu, caption: None })
+}
+
+/// The folder `git clone` would make for `url`: its last path segment without `.git`
+/// (`https://github.com/o/widgets.git` → `widgets`, `git@host:o/r` → `r`,
+/// `https://dev.azure.com/o/p/_git/widgets` → `widgets`). Empty when there is none.
+pub fn repo_folder_name(url: &str) -> String {
+    let u = url.trim().trim_end_matches(['/', '\\']);
+    let u = u.strip_suffix(".git").unwrap_or(u).trim_end_matches(['/', '\\']);
+    let last = u.rsplit(['/', '\\', ':']).next().unwrap_or("");
+    if last.contains('@') || last.is_empty() || last == "." || last == ".." { String::new() } else { last.to_owned() }
+}
+
+/// Whether `name` is one folder: not empty, not `.`/`..`, no separator (as `hirdd` checks).
+pub fn valid_folder_name(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+
+/// The folder that holds `folder` (`/home/dev/api` → `/home/dev`, `~/x` → `~`); `~` for `~`.
+pub fn parent_folder(folder: &str) -> String {
+    let f = folder.trim();
+    let f = if f.len() > 1 { f.trim_end_matches(['/', '\\']) } else { f };
+    if f.is_empty() || f == "~" {
+        return "~".into();
+    }
+    match f.rfind(['/', '\\']) {
+        Some(0) => "/".into(),
+        Some(i) if f[..i].ends_with(':') => f[..=i].to_owned(),
+        Some(i) => f[..i].to_owned(),
+        None => "~".into(),
+    }
+}
+
+/// Where a clone this window asked for stands, as the dialog shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloneProgress<'a> {
+    Idle,
+    Running,
+    Failed { message: &'a str, unknown: bool },
+}
+
+/// What the clone half of Create project holds.
+#[derive(Clone, Copy, Debug)]
+pub struct CloneView<'a> {
+    pub machine: &'a str,
+    pub url: &'a str,
+    pub parent: &'a str,
+    pub folder_name: &'a str,
+    pub name: &'a str,
+    pub progress: CloneProgress<'a>,
+}
+
+/// Why Clone cannot be pressed yet, if it cannot.
+pub fn clone_blocked(v: &CloneView<'_>) -> Option<&'static str> {
+    if v.progress == CloneProgress::Running {
+        Some("Cloning…")
+    } else if v.url.trim().is_empty() {
+        Some("Enter the repository's URL")
+    } else if v.parent.trim().is_empty() {
+        Some("Choose where to clone it")
+    } else if !valid_folder_name(v.folder_name.trim()) {
+        Some("Name its folder: one folder, without / or \\")
+    } else if v.name.trim().is_empty() {
+        Some("Name the project")
+    } else {
+        None
+    }
+}
+
+/// Create project from a repository (screen 29, "From: Clone a repository"): the machine; the
+/// source selector; the repository's URL (`url`); where it is cloned (`parent`) with Browse…
+/// (`browse`) and its folder browser; the clone's folder (`folderName`, the repository's name
+/// unless changed); the project's name (`name`); how the clone is going; Clone (`clone`, Enter,
+/// unavailable until everything is given and while it runs) and Cancel.
+pub fn clone_dialog(c: &CloneView<'_>, browse: Option<&Browse>) -> crate::dialog_view::DialogView {
+    use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, Tone, Value};
+    let mut v = DialogView::new("create-project", "Create project", DialogWidth::Form);
+    v.body.push(Block::fact("Machine", c.machine));
+    v.body.push(source_selector(true));
+    let field = |name: &str, value: &str, placeholder: &str| Control::Field { name: name.into(), value: value.into(), placeholder: placeholder.into(), lines: 1, width: None, error: None };
+    v.body.push(Block::Group {
+        label: "Repository".into(),
+        value: Value::Controls { controls: vec![field("url", c.url, "https://github.com/owner/repo.git")] },
+        caption: Some(format!("GitHub and Azure DevOps sign in with gh or az on {} when they can; any other URL is cloned with git as it is.", c.machine)),
+    });
+    v.body.push(Block::Group {
+        label: "Clone into".into(),
+        value: Value::Controls { controls: vec![field("parent", c.parent, "/home/dev/src"), Control::Button { name: "browse".into(), label: "Browse…".into() }] },
+        caption: None,
+    });
+    if let Some(b) = browse {
+        v.body.push(browse_block(b));
+    }
+    let folder = c.folder_name.trim();
+    let into = (!c.parent.trim().is_empty() && valid_folder_name(folder)).then(|| format!("Clones into {}/{folder}", c.parent.trim().trim_end_matches(['/', '\\'])));
+    v.body.push(Block::Group { label: "Folder".into(), value: Value::Controls { controls: vec![field("folderName", c.folder_name, "repo")] }, caption: into });
+    v.body.push(Block::field("Name", "name", c.name, "billing-service"));
+    match c.progress {
+        CloneProgress::Idle => {}
+        CloneProgress::Running => v.body.push(Block::info(format!(
+            "Cloning on {}… A big repository can take a while. Closing this leaves the clone running; the project appears when it is done.",
+            c.machine
+        ))),
+        CloneProgress::Failed { message, .. } => v.body.push(Block::Status { tone: Tone::Error, text: message.to_owned() }),
+    }
+    let label = if matches!(c.progress, CloneProgress::Failed { unknown: true, .. }) { "Check and clone" } else { "Clone" };
+    let mut close = Action::cancel();
+    if c.progress == CloneProgress::Running {
+        close.label = "Close".into();
+    }
+    v.actions = vec![Action::primary("clone", label).disabled(clone_blocked(c)), close];
     v
 }
 
@@ -286,5 +419,48 @@ mod tests {
         other.target = TargetId::new("elsewhere");
         assert_eq!(project_for(std::slice::from_ref(&hird), &other), None);
         assert_eq!(suggested_name("~/projects/abc/123"), "123");
+    }
+
+    #[test]
+    fn a_clone_is_named_after_its_repository_and_goes_beside_the_folder() {
+        for (url, want) in [
+            ("https://github.com/acme/widgets.git", "widgets"),
+            ("https://github.com/acme/widgets/", "widgets"),
+            ("git@github.com:acme/widgets.git", "widgets"),
+            ("https://contoso@dev.azure.com/contoso/Big%20Project/_git/widgets", "widgets"),
+            ("/srv/git/widgets.git", "widgets"),
+            ("https://github.com/", "github.com"),
+            ("git@host:", ""),
+            ("", ""),
+        ] {
+            assert_eq!(repo_folder_name(url), want, "{url}");
+        }
+        for (folder, want) in [("/home/dev/api", "/home/dev"), ("/home/dev/api/", "/home/dev"), ("/srv", "/"), ("~", "~"), ("~/x", "~"), ("C:\\src\\api", "C:\\src"), ("C:\\api", "C:\\")] {
+            assert_eq!(parent_folder(folder), want, "{folder}");
+        }
+        assert!(valid_folder_name("widgets") && !valid_folder_name("a/b") && !valid_folder_name("..") && !valid_folder_name(" x"));
+    }
+
+    #[test]
+    fn clone_is_offered_once_everything_is_given_and_not_while_it_runs() {
+        let mut c = CloneView { machine: "devbox", url: "", parent: "/home/dev", folder_name: "", name: "", progress: CloneProgress::Idle };
+        assert_eq!(clone_blocked(&c), Some("Enter the repository's URL"));
+        c.url = "https://github.com/acme/widgets.git";
+        c.folder_name = "a/b";
+        assert!(clone_blocked(&c).is_some_and(|why| why.starts_with("Name its folder")));
+        c.folder_name = "widgets";
+        c.name = "widgets";
+        assert_eq!(clone_blocked(&c), None);
+        let v = clone_dialog(&c, None);
+        assert_eq!(v.enter_action(), Some("clone"));
+        assert_eq!(v.initial_focus().as_deref(), Some("field.url"));
+        let j = serde_json::to_string(&v).unwrap();
+        assert!(j.contains("Clones into /home/dev/widgets"), "{j}");
+        c.progress = CloneProgress::Running;
+        let running = clone_dialog(&c, None);
+        assert_eq!(running.enter_action(), None);
+        assert_eq!(running.actions[1].label, "Close");
+        c.progress = CloneProgress::Failed { message: "lost", unknown: true };
+        assert_eq!(clone_dialog(&c, None).actions[0].label, "Check and clone");
     }
 }

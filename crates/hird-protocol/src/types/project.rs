@@ -75,6 +75,28 @@ pub struct ProjectCreateParams {
     pub name: String,
 }
 
+/// `project/clone`: clone a git repository into `parent/folder_name` on the target, then create
+/// a project there exactly as `project/create` does. The target picks the sign-in from the
+/// URL: a GitHub host uses the token of the target's own `gh`, Azure DevOps an access token
+/// from the target's own `az`, anything else a plain `git clone` (the target's own git
+/// credentials). A token is handed to git for this one command only and is never written to
+/// the repository's configuration. Answered when the clone and the project are done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCloneParams {
+    /// Operation id.
+    pub op_id: OpId,
+    /// The repository's URL, as `git clone` takes it.
+    pub url: String,
+    /// The folder the clone goes into; must exist and be a directory.
+    pub parent: TargetPath,
+    /// The clone's own folder inside `parent`: one path component that does not exist yet
+    /// (or is an empty folder).
+    pub folder_name: String,
+    /// The project's name. Free text; need not match the folder.
+    pub name: String,
+}
+
 /// `project/rename`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

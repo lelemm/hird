@@ -1633,28 +1633,34 @@ export class Core {
   }
 
   async projectCreate(p: { opId: string; folder: string; name: string }): Promise<{ project: Project }> {
-    return this.ops.run("project/create", p.opId, async () => {
-      const requested = typeof p.folder === "string" ? expandHomeAlias(p.folder) : "";
-      if (!path.isAbsolute(requested)) throw notActed("invalid_params", "folder must be an absolute path on this target");
-      if (typeof p.name !== "string" || !p.name.trim()) throw notActed("invalid_params", "name is required");
-      const folder = path.resolve(requested);
-      let isDir = false;
-      try {
-        isDir = fs.statSync(folder).isDirectory();
-      } catch {
-        isDir = false;
-      }
-      if (!isDir) throw notActed("invalid_params", `${folder} is not a folder on this target`);
-      const repo = await this.repoOf(folder, true);
-      let key: string | null = null;
-      if (repo) {
-        const origin = await this.git(folder, ["config", "--get", "remote.origin.url"]);
-        if (origin.ok && origin.out.trim()) key = normaliseRemote(origin.out.trim());
-      }
-      const project = await this.projects.create(folder, p.name.trim(), repo, key, await iconRepoIdentity(this.git, folder));
-      this.projectsChanged();
-      return { project };
-    });
+    return this.ops.run("project/create", p.opId, () => this.createProjectAt(p.folder, p.name));
+  }
+
+  /**
+   * Creates a project from an existing folder: the body of `project/create`, without its
+   * operation record, so `project/clone` can finish with it under its own.
+   */
+  async createProjectAt(requestedFolder: unknown, name: unknown): Promise<{ project: Project }> {
+    const requested = typeof requestedFolder === "string" ? expandHomeAlias(requestedFolder) : "";
+    if (!path.isAbsolute(requested)) throw notActed("invalid_params", "folder must be an absolute path on this target");
+    if (typeof name !== "string" || !name.trim()) throw notActed("invalid_params", "name is required");
+    const folder = path.resolve(requested);
+    let isDir = false;
+    try {
+      isDir = fs.statSync(folder).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) throw notActed("invalid_params", `${folder} is not a folder on this target`);
+    const repo = await this.repoOf(folder, true);
+    let key: string | null = null;
+    if (repo) {
+      const origin = await this.git(folder, ["config", "--get", "remote.origin.url"]);
+      if (origin.ok && origin.out.trim()) key = normaliseRemote(origin.out.trim());
+    }
+    const project = await this.projects.create(folder, name.trim(), repo, key, await iconRepoIdentity(this.git, folder));
+    this.projectsChanged();
+    return { project };
   }
 
   async projectChangeFolder(p: { opId: string; projectId: string; folder: string }): Promise<{ project: Project }> {

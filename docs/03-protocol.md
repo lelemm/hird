@@ -394,7 +394,11 @@ about 98 ms, leaving about 54 ms after one such frame in each direction for the
 not change the chunk limits for other attachment flows.
 
 The project snapshot field and new daemon methods are additive. The target announces
-`projectChangeFolder`, `projectIconGenerate` and `projectIconRead` in initialize features.
+`projectChangeFolder`, `projectClone`, `projectIconGenerate` and `projectIconRead` in
+initialize features. `projectClone` offers `project/clone` (P606,
+[05](05-threads.md#cloning-a-repository-into-a-new-project)); the hub refuses the method with
+`capability_missing` for a target without it and reports it to windows as
+`DaemonSummary.projectClone`.
 The hub offers `projectIconRead` through an optional `InitializeParams.clientFeatures`
 entry. The daemon exposes the reverse mesh tool only while both peers advertise support.
 The provider descriptor adds
