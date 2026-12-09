@@ -2,7 +2,9 @@
 // CLI when the URL belongs to one, then make the clone a project.
 //
 // Sign-in, from the URL (HTTPS only — plain HTTP never gets a token, and an SSH URL uses the
-// target's own SSH setup as it is):
+// target's own SSH setup as it is). The URL is read once, strictly (`strictHttps`): the host the
+// forge is told from, the host the header is scoped to, and the host git connects to are one
+// and the same, and anything a parser could read two ways gets no token:
 // - GitHub (github.com, or a GitHub Enterprise host the target's `gh` is signed in to): the
 //   token `gh auth token --hostname <host>` prints, sent as HTTP Basic `x-access-token:<token>`
 //   (checked against gh 2.106.0 and git 2.56.1 on 2026-12-09: accepted by github.com, and a
@@ -66,35 +68,55 @@ export function validFolderName(name: string): boolean {
 }
 
 /**
- * `https://host[:port]/` of an HTTPS URL, else null: a token is never sent over plain HTTP
- * (`http://` gets a plain clone, as SSH, scp-like and local paths do).
+ * An HTTPS URL whose host cannot be read two ways, or null. A credential is only ever attached
+ * to such a URL: `https://[user@]host/path`, nothing else. Query, fragment, port, password,
+ * backslash, whitespace or anything git and a URL parser could disagree on means no token —
+ * `https://github.com.evil.tld?@github.com/o/r` is the host `github.com.evil.tld` to git, not
+ * GitHub. The forge is then told from `https://host/path` only, so the host it names is the one
+ * git connects to and the one the header is scoped to.
  */
-export function httpScope(url: string): string | null {
-  if (!/^https:\/\//i.test(url.trim())) return null;
+export function strictHttps(url: string): { host: string; scope: string; canonical: string } | null {
+  const m = /^https:\/\/(?:[A-Za-z0-9._~-]+@)?([A-Za-z0-9.-]+)(\/[A-Za-z0-9._~%!$&'()*+,;=:@/-]*)$/.exec(url.trim());
+  if (!m) return null;
+  const host = m[1]!.toLowerCase();
+  let parsed: URL;
   try {
-    const u = new URL(url.trim());
-    return `${u.protocol}//${u.host}/`;
+    parsed = new URL(url.trim());
   } catch {
     return null;
   }
+  if (parsed.hostname !== host || parsed.port || parsed.password || parsed.search || parsed.hash) return null;
+  return { host, scope: `https://${host}/`, canonical: `https://${host}${m[2]!}` };
+}
+
+/** `https://host/` a credential for `url` would be scoped to, or null (see [`strictHttps`]). */
+export function httpScope(url: string): string | null {
+  return strictHttps(url)?.scope ?? null;
+}
+
+/** The forge that hosts `host` itself: GitHub's host, or Azure DevOps' (`dev.azure.com`, `*.visualstudio.com`). */
+function sameHost(kind: "github" | "azureDevOps", parsedHost: string, host: string): boolean {
+  if (kind === "github") return parsedHost.toLowerCase() === host;
+  return host === "dev.azure.com" || /^[a-z0-9-]+\.visualstudio\.com$/.test(host);
 }
 
 /** The sign-in for `url`, or null for a plain clone. Never throws: a missing CLI is just no sign-in. */
 export async function credentialFor(url: string, deps: CloneDeps): Promise<Credential | null> {
-  const scope = httpScope(url);
-  if (!scope) return null;
-  const parsed = parseRemote(url) ?? parseRemote(url, await deps.githubHosts().catch(() => []));
-  if (!parsed) return null;
+  const https = strictHttps(url);
+  if (!https) return null;
+  const { host, scope, canonical } = https;
+  const parsed = parseRemote(canonical) ?? parseRemote(canonical, await deps.githubHosts().catch(() => []));
+  if (!parsed || !sameHost(parsed.kind, parsed.host, host)) return null;
   if (parsed.kind === "github") {
-    const r = await deps.cli("gh", ["auth", "token", "--hostname", parsed.host], { timeoutMs: 15_000 });
+    const r = await deps.cli("gh", ["auth", "token", "--hostname", host], { timeoutMs: 15_000 });
     const token = r.code === 0 ? r.stdout.trim() : "";
     if (!token) {
-      deps.log(`clone: no gh sign-in for ${parsed.host}; cloning with git's own credentials`);
+      deps.log(`clone: no gh sign-in for ${host}; cloning with git's own credentials`);
       return null;
     }
     return { via: "gh", scope, header: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` };
   }
-  const azure = new AzureAdapter(deps.cli, deps.http, deps.remotes, { org: parsed.org, project: parsed.project, repo: parsed.repo, remote: url }, deps.targetName(), deps.log);
+  const azure = new AzureAdapter(deps.cli, deps.http, deps.remotes, { org: parsed.org, project: parsed.project, repo: parsed.repo, remote: canonical }, deps.targetName(), deps.log);
   try {
     return { via: "az", scope, header: `Authorization: Bearer ${await azure.gitToken()}` };
   } catch (e) {

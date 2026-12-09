@@ -60,6 +60,28 @@ test("clone sign-in: gh for GitHub over HTTPS, az for Azure DevOps, nothing for 
   noAz.installed = false;
   assert.equal(await credentialFor("https://dev.azure.com/contoso/proj/_git/widgets", deps(new FakeGh(), noAz)), null);
 
+  // A URL whose host could be read two ways never gets a token: the host git connects to is
+  // the one the forge is told from, or nothing is sent.
+  const crafted = [
+    "https://github.com.attacker.tld?@github.com/acme/widgets",
+    "https://127.0.0.1:18444?@github.com/acme/widgets",
+    "https://attacker.tld#@github.com/acme/widgets",
+    "https://github.com\\@attacker.tld/acme/widgets",
+    "https://github.com:8443/acme/widgets",
+    "https://user:secret@github.com/acme/widgets",
+    "https://github.com/acme/widgets?x=1",
+    "https://github.com/acme/widgets#readme",
+    "https://attacker.tld/github.com/acme/widgets",
+    "https://dev.azure.com.attacker.tld?@dev.azure.com/contoso/proj/_git/widgets",
+    "https://github.com /acme/widgets",
+  ];
+  const ghCalls = new FakeGh();
+  for (const url of crafted) {
+    assert.equal(await credentialFor(url, deps(ghCalls, azure)), null, url);
+  }
+  assert.ok(!ghCalls.calls.some((c) => c[0] === "auth" && c[1] === "token"), "gh is not even asked for a token");
+  assert.equal((await credentialFor("https://GitHub.com/acme/widgets", deps(new FakeGh())))?.scope, "https://github.com/", "the host is compared as git sees it");
+
   // Plain HTTP, SSH and other forges never get a token.
   for (const url of ["http://github.com/acme/widgets.git", "http://dev.azure.com/contoso/proj/_git/widgets", "git@github.com:acme/widgets.git", "ssh://git@github.com/acme/widgets", "git@ssh.dev.azure.com:v3/contoso/proj/widgets", "https://gitlab.com/g/r.git", "/srv/git/r.git"]) {
     assert.equal(await credentialFor(url, deps(new FakeGh(), azure)), null, url);
@@ -72,7 +94,8 @@ test("clone helpers: the header is appended to git's own config list, folder nam
   assert.deepEqual(headerEnv(cred, { GIT_CONFIG_COUNT: "2" }), { GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_2: "http.https://github.com/.extraHeader", GIT_CONFIG_VALUE_2: "Authorization: Basic x" });
   for (const ok of ["widgets", "my repo", "a.b"]) assert.ok(validFolderName(ok), ok);
   for (const bad of ["", ".", "..", "a/b", "a\\b", " lead"]) assert.ok(!validFolderName(bad), bad);
-  assert.equal(httpScope("https://user@example.com:8443/x.git"), "https://example.com:8443/");
+  assert.equal(httpScope("https://user@example.com/x.git"), "https://example.com/");
+  assert.equal(httpScope("https://example.com:8443/x.git"), null, "a port means no token");
   assert.equal(httpScope("git@example.com:x.git"), null);
   assert.equal(httpScope("http://github.com/a/b.git"), null, "no token over plain HTTP");
   assert.equal(gitFailure("Cloning into 'x'...\nremote: Repository not found.\nfatal: repository 'https://github.com/a/b/' not found\n"), "remote: Repository not found. · fatal: repository 'https://github.com/a/b/' not found");

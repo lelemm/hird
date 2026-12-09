@@ -876,7 +876,11 @@ with the target's own tools:
 The token is handed to git for that one command through its environment
 (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` as `http.<scheme>://<host>/.extraHeader`):
 it is sent to that host only, never appears on a command line, and is never written into the
-clone — the remote keeps the URL as given, so later fetches use the target's own credentials.
+clone. The URL is read once and strictly: the host the forge is told from, the host the header
+is scoped to and the host git connects to must be the same, and a URL with a query, fragment,
+port, password, backslash or space gets no token (`https://github.com.evil.tld?@github.com/o/r`
+is not GitHub). The remote keeps the URL as given, so later fetches use the target's own
+credentials.
 When the signed-in clone is refused, a plain clone is tried once. A failed clone leaves nothing
 behind (git removes what it created) and the dialog shows git's reason. When git fetched but
 could not finish — a checkout that failed (a required LFS or smudge filter), or a clone stopped
