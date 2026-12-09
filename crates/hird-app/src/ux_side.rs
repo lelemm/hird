@@ -812,6 +812,9 @@ pub(crate) struct MenuRow {
     pub checkable: bool,
     /// Its stable action id: anchored as `menu.item.<anchor>`.
     pub anchor: Option<String>,
+    /// A submenu (P607): the row shows `›`, opens these entries beside it, and chooses nothing
+    /// itself. Only [`menu_body_path`] reports a choice inside it.
+    pub submenu: Vec<Entry>,
 }
 
 impl MenuRow {
@@ -863,7 +866,7 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
             Entry::Gap | Entry::Scope(_) | Entry::Width(_) => 0.0,
             Entry::Item(r) => {
                 let lead = if checks { menu::CHECK_LEAD } else { 0.0 };
-                let t = r.trailing.as_ref().map_or(0.0, |t| menu::TRAILING_GAP + symbols_width(ui, t, &font(text::CAPTION)));
+                let t = trailing_of(r).map_or(0.0, |t| menu::TRAILING_GAP + symbols_width(ui, t, &font(text::CAPTION)));
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
                 menu::ITEM_HORIZONTAL_PADDING + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
             }
@@ -914,13 +917,37 @@ fn scope_of(entries: &[Entry]) -> Option<&str> {
 /// with the keyboard ([`menu_rows`]). `trigger` is the control that opened it: Esc closes the
 /// menu and gives it the focus back. Returns the index (into `entries`) of the row chosen.
 pub(crate) fn menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], min_w: f32, trigger: egui::Id) -> Option<usize> {
+    top_level(menu_body_path(ui, p, id, entries, min_w, trigger))
+}
+
+/// [`menu_body`] for a menu with submenus: the chosen row's path, `[row]` or `[row, child]`.
+pub(crate) fn menu_body_path(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], min_w: f32, trigger: egui::Id) -> Option<Vec<usize>> {
     // Never taller than the window less 8 at each end: beyond that its rows scroll, with the
     // painted scrollbar.
     let max_h = ui.ctx().content_rect().height() - space::S * 2.0;
     paint_menu_body(ui, p, id, entries, menu_size(ui, entries, min_w), max_h, trigger)
 }
 
-fn paint_menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], size: Vec2, max_h: f32, trigger: egui::Id) -> Option<usize> {
+/// The action id of the row a [`menu_body_path`] path chose, at any depth.
+pub(crate) fn chosen_path_id<'a>(entries: &'a [Entry], path: &[usize]) -> Option<&'a str> {
+    match path {
+        [i] => chosen_id(entries, *i),
+        [i, rest @ ..] => match entries.get(*i) {
+            Some(Entry::Item(r)) => chosen_path_id(&r.submenu, rest),
+            _ => None,
+        },
+        [] => None,
+    }
+}
+
+fn top_level(path: Option<Vec<usize>>) -> Option<usize> {
+    path.and_then(|path| match path[..] {
+        [i] => Some(i),
+        _ => None,
+    })
+}
+
+fn paint_menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], size: Vec2, max_h: f32, trigger: egui::Id) -> Option<Vec<usize>> {
     if size.y > max_h {
         let (rect, _) = ui.allocate_exact_size(vec2(size.x, max_h), egui::Sense::hover());
         ux::popup_surface(ui.painter(), p, rect);
@@ -937,7 +964,7 @@ fn paint_menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], si
             if let Some(offset) = take_scroll(ui.ctx(), "menu.scroll") {
                 area = area.vertical_scroll_offset(offset);
             }
-            area.show(ui, |ui| menu_list(ui, p, id, entries, inner.width() - scroll::GUTTER, trigger))
+            area.show(ui, |ui| menu_list_path(ui, p, id, entries, inner.width() - scroll::GUTTER, trigger))
         });
         scrollbar(ui, p, inner, &out.inner, "menu.scroll");
         return out.inner.inner;
@@ -952,6 +979,10 @@ fn paint_menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], si
 
 /// A menu's rows in `inner` (no surface: inside a popover that has one).
 pub(crate) fn menu_list(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], width: f32, trigger: egui::Id) -> Option<usize> {
+    top_level(menu_list_path(ui, p, id, entries, width, trigger))
+}
+
+fn menu_list_path(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], width: f32, trigger: egui::Id) -> Option<Vec<usize>> {
     let h: f32 = entries.iter().map(entry_h).sum();
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), egui::Sense::hover());
     menu_rows(ui, p, id, entries, rect, trigger)
@@ -977,22 +1008,215 @@ pub(crate) fn menu_choices(entries: &[Entry]) -> (Vec<bool>, Option<usize>) {
 }
 
 /// A menu's rows, with a cursor managed here unless a caller already marks its own rows.
-fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
+/// Returns the chosen row's path: `[row]`, or `[row, child]` inside a submenu.
+fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<Vec<usize>> {
     // A dialog opened from this menu gives the focus back to its trigger.
     crate::ux_dialog::note_menu_choice(ui.ctx(), trigger);
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
+    let nested = !external && entries.iter().any(|e| matches!(e, Entry::Item(r) if !r.submenu.is_empty()));
+    let mut sub = if nested { Submenu::load(ui.ctx(), id) } else { Submenu::default() };
+    // Keys for an open submenu are taken before the menu's own keyboard sees them.
+    let child_nav = if nested { sub.keys_before(ui, id, entries) } else { None };
     let (enabled, checked) = menu_choices(entries);
     let mut keys = if external { MenuKeys::default() } else { menu_keys(ui, id, &enabled, checked, trigger) };
     if !external && entries.iter().any(|entry| matches!(entry, Entry::Item(row) if row.native_label.is_some())) {
         menu_type_ahead(ui, id, entries, &mut keys);
     }
     let mode = if external { MenuCursor::External } else { MenuCursor::Menu };
-    let picked = paint_menu_rows(ui, p, id, entries, inner, &mut keys, mode);
+    let mut picked = paint_menu_rows(ui, p, id, entries, inner, &mut keys, mode).map(|i| vec![i]);
+    if nested {
+        let row = picked.as_ref().map(|path| path[0]);
+        if let Some(i) = row.filter(|&i| opens_submenu(entries, i)) {
+            // A submenu row opens its submenu; it chooses nothing.
+            sub.open(i, keys.chosen == Some(i));
+            picked = None;
+        }
+        sub.follow_cursor(ui, entries, &keys);
+        if let Some(child) = sub.show(ui, p, id, entries, inner, child_nav) {
+            picked = Some(child);
+        }
+        if picked.is_some() {
+            // The parent's own click-to-close is held while a submenu is open.
+            ui.close();
+        }
+        sub.store(ui.ctx(), id);
+    }
     menu_cursor_store(ui, id, keys.cursor);
     if !external {
         ui.data_mut(|d| d.insert_temp(id.with("by-keys"), keys.by_keys));
     }
     picked
+}
+
+fn opens_submenu(entries: &[Entry], i: usize) -> bool {
+    matches!(entries.get(i), Some(Entry::Item(r)) if !r.submenu.is_empty() && !r.disabled)
+}
+
+/// An entry's rect among the rows laid out from `inner.top()`.
+fn entry_rect(inner: Rect, entries: &[Entry], i: usize) -> Rect {
+    let top = inner.top() + entries[..i].iter().map(entry_h).sum::<f32>();
+    Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), entries.get(i).map_or(0.0, entry_h)))
+}
+
+/// The open submenu of a menu (P607): one level, beside its row. Pointer hover, Right, Enter or
+/// a click on the row opens it; hovering another row or moving the menu's cursor closes it;
+/// Left or Esc closes only it and gives the keyboard back to the menu.
+#[derive(Clone, Copy, Debug, Default)]
+struct Submenu {
+    row: Option<usize>,
+    /// The keyboard is in the submenu.
+    keys: bool,
+    /// Just opened from the keyboard: the cursor goes to its first row.
+    fresh: bool,
+    /// Where it was drawn last frame (for the pointer moving towards it).
+    rect: Option<Rect>,
+    pass: u64,
+}
+
+impl Submenu {
+    fn load(ctx: &egui::Context, id: egui::Id) -> Self {
+        let stored: Self = ctx.data(|d| d.get_temp(id.with("submenu"))).unwrap_or_default();
+        // A menu closed for a frame opens again with no submenu.
+        if stored.pass + 1 < ctx.cumulative_pass_nr() { Self::default() } else { stored }
+    }
+
+    fn store(mut self, ctx: &egui::Context, id: egui::Id) {
+        self.pass = ctx.cumulative_pass_nr();
+        if self.row.is_none() {
+            self.rect = None;
+        }
+        ctx.data_mut(|d| d.insert_temp(id.with("submenu"), self));
+    }
+
+    fn open(&mut self, row: usize, keys: bool) {
+        if self.row != Some(row) || keys {
+            *self = Self { row: Some(row), keys, fresh: keys, rect: None, pass: self.pass };
+        }
+    }
+
+    fn close(&mut self) {
+        self.row = None;
+        self.keys = false;
+        self.fresh = false;
+    }
+
+    /// Esc and Left close an open submenu; Right enters it, or opens the one under the cursor.
+    /// While the keyboard is in it, its navigation keys are taken here.
+    fn keys_before(&mut self, ui: &mut Ui, id: egui::Id, entries: &[Entry]) -> Option<MenuNav> {
+        if ui.ctx().text_edit_focused() {
+            return None;
+        }
+        let n = egui::Modifiers::NONE;
+        if self.row.is_some() {
+            let back = ui.input_mut(|i| i.consume_key(n, egui::Key::Escape) | i.consume_key(n, egui::Key::ArrowLeft));
+            if back {
+                self.close();
+                // The menu's cursor stays on the row, shown as the keyboard's.
+                ui.data_mut(|d| d.insert_temp(id.with("by-keys"), true));
+                return None;
+            }
+            if self.keys {
+                ui.input_mut(|i| i.consume_key(n, egui::Key::ArrowRight));
+                return Some(ui.input_mut(|i| MenuNav::take(i, true)));
+            }
+            if ui.input_mut(|i| i.consume_key(n, egui::Key::ArrowRight)) {
+                self.keys = true;
+                self.fresh = true;
+            }
+            return None;
+        }
+        if let Some(row) = menu_cursor_index(ui.ctx(), id).filter(|&row| opens_submenu(entries, row))
+            && ui.input_mut(|i| i.consume_key(n, egui::Key::ArrowRight))
+        {
+            self.open(row, true);
+        }
+        None
+    }
+
+    /// Hovering a submenu row opens it; hovering another row closes it unless the pointer is on
+    /// its way into the submenu; the menu's keyboard cursor leaving the row closes it.
+    fn follow_cursor(&mut self, ui: &Ui, entries: &[Entry], keys: &MenuKeys) {
+        let Some(cursor) = keys.cursor else { return };
+        let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+        if moved && !keys.by_keys {
+            if opens_submenu(entries, cursor) {
+                self.open(cursor, false);
+            } else if self.row.is_some_and(|row| row != cursor)
+                && !self.rect.is_some_and(|r| ui.input(|i| i.pointer.is_moving_towards_rect(&r)))
+            {
+                self.close();
+            }
+        } else if keys.by_keys && !self.keys && self.row.is_some_and(|row| row != cursor) {
+            self.close();
+        }
+    }
+
+    /// Draws the open submenu beside its row, flipping to the menu's left when the window has
+    /// no room on its right. Returns `[row, child]` when one of its rows is chosen.
+    fn show(&mut self, ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, nav: Option<MenuNav>) -> Option<Vec<usize>> {
+        let row = self.row?;
+        let Some(Entry::Item(item)) = entries.get(row) else {
+            self.close();
+            return None;
+        };
+        let children = &item.submenu;
+        let ctx = ui.ctx().clone();
+        let child_id = id.with(("submenu", row));
+        let size = menu_size(ui, children, 0.0);
+        let win = ctx.content_rect();
+        let surface = inner.expand(menu::PAD);
+        let anchor = entry_rect(inner, entries, row);
+        let mut x = surface.right() + space::XS;
+        if x + size.x > win.right() - space::S {
+            x = surface.left() - space::XS - size.x;
+        }
+        let x = x.max(win.left() + space::S);
+        let y = (anchor.top() - menu::PAD).min(win.bottom() - space::S - size.y).max(win.top() + space::S);
+        let (enabled, _) = menu_choices(children);
+        let stored = menu_cursor_index(&ctx, child_id);
+        let first = enabled.iter().position(|e| *e);
+        let cursor = if self.fresh { first } else { stored.filter(|&i| enabled.get(i) == Some(&true)) };
+        let mut keys = MenuKeys { cursor, by_keys: self.keys, chosen: None, reveal: false };
+        self.fresh = false;
+        if let Some(nav) = nav {
+            nav.apply(&mut keys, &enabled);
+        }
+        let parent = ui.layer_id();
+        let shown = egui::Area::new(child_id)
+            .kind(egui::UiKind::Menu)
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(x, y))
+            .constrain(false)
+            .show(&ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ux::popup_surface(ui.painter(), p, rect);
+                if let Some(scope) = scope_of(children) {
+                    crate::anchors::record(ui.ctx(), format!("menu.surface.{scope}"), crate::anchors::Anchor { visual: rect, hit: None, text: None });
+                }
+                paint_menu_rows(ui, p, child_id, children, rect.shrink(menu::PAD), &mut keys, MenuCursor::Menu)
+            });
+        ctx.move_to_top(shown.response.layer_id);
+        let rect = shown.response.rect;
+        self.rect = Some(rect);
+        let hover = ctx.pointer_hover_pos();
+        if hover.is_some_and(|pt| rect.contains(pt)) && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+            // The pointer in the submenu takes the keyboard there too.
+            self.keys = true;
+        }
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(child_id.with("cursor"), (keys.cursor, pass)));
+        // The parent popup leaves click-to-close to this submenu while it is open.
+        egui::containers::menu::MenuState::from_id(&ctx, parent.id, |state| state.open_item = Some(child_id));
+        egui::containers::menu::MenuState::mark_shown(&ctx, child_id);
+        let clicked_outside = ctx.input(|i| i.pointer.any_click())
+            && hover.is_none_or(|pt| !rect.contains(pt) && !surface.contains(pt));
+        if clicked_outside {
+            ui.close();
+        }
+        #[cfg(feature = "desktop")]
+        ctx.accesskit_node_builder(id.with(row), |node| node.set_expanded(true));
+        shown.inner.map(|child| vec![row, child])
+    }
 }
 
 fn menu_type_ahead(ui: &Ui, id: egui::Id, entries: &[Entry], keys: &mut MenuKeys) {
@@ -1335,7 +1559,7 @@ fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, chec
     if m.checked {
         ux::glyph(painter, pos2(a.lead.center().x, top + lh / 2.0), row::ICON, icon::CHECK, ink(p, st));
     }
-    let trailing = m.trailing.as_ref().map(|label| put_right(painter, menu_caption(ui, label, ink2(p, st)), a.right, top, lh, ink2(p, st)));
+    let trailing = trailing_of(m).map(|label| put_right(painter, menu_caption(ui, label, ink2(p, st)), a.right, top, lh, ink2(p, st)));
     let end = trailing.map_or(a.right, |bounds| bounds.left() - row::GAP);
     let c = if st.disabled {
         p.unavailable
@@ -1360,6 +1584,13 @@ fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, chec
     }
     (painted(rect, rect, Some(t)), trailing)
 }
+
+/// The caption at a row's end: its own, or `›` on a row that opens a submenu.
+fn trailing_of(m: &MenuRow) -> Option<&str> {
+    m.trailing.as_deref().or_else(|| (!m.submenu.is_empty()).then_some(SUBMENU_MARK))
+}
+
+const SUBMENU_MARK: &str = "›";
 
 /// A popup with no frame of its own: [`menu_body`] paints the surface and its shadow.
 pub(crate) fn popup(popup: egui::Popup<'_>) -> egui::Popup<'_> {
@@ -1412,7 +1643,7 @@ pub(crate) fn selector_menu(
         .kind(egui::PopupKind::Menu).open_bool(open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| paint_menu_body(ui, p, response.id.with("options"), entries, size, max_h, response.id))
-        .and_then(|output| output.inner)
+        .and_then(|output| top_level(output.inner))
 }
 
 /// `popup` placed for `anchor` by [`place`], from its size last frame.

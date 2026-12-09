@@ -1083,6 +1083,92 @@ pub fn navigation_entries(back: bool, forward: bool, needs: usize) -> [Navigatio
     ]
 }
 
+/// The New button's menu (P607): **Thread**, then **Project** with one entry per target.
+/// Choosing a target opens Create project on it.
+pub const NEW_THREAD_ID: &str = "new.thread";
+pub const NEW_THREAD_LABEL: &str = "Thread";
+pub const NEW_PROJECT_ID: &str = "new.project";
+pub const NEW_PROJECT_LABEL: &str = "Project";
+/// The New button's tooltip and accessible description.
+pub const NEW_TIP: &str = "New thread or project";
+/// Why **Project** has no targets to offer.
+pub const NO_TARGETS: &str = "Add a machine in Settings first";
+
+/// One target under **Project** in the New menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewProjectTarget {
+    pub target: TargetId,
+    /// The target's display name.
+    pub label: String,
+    /// Why it cannot be chosen now: its off detail, or "Offline". `None` when connected.
+    pub reason: Option<String>,
+}
+
+impl NewProjectTarget {
+    /// The menu action id: `new.project:<target>`.
+    pub fn id(&self) -> String {
+        format!("{NEW_PROJECT_ID}:{}", self.target)
+    }
+}
+
+/// The targets offered under **Project**, in the hub's order. A target must be connected: the
+/// dialog browses its folders.
+pub fn new_project_targets(state: &AppState) -> Vec<NewProjectTarget> {
+    state
+        .targets
+        .iter()
+        .map(|t| NewProjectTarget {
+            target: t.entry.id.clone(),
+            label: t.entry.name.to_string(),
+            reason: (!t.connected()).then(|| t.off_detail().map_or_else(|| "Offline".to_owned(), str::to_owned)),
+        })
+        .collect()
+}
+
+/// The target a `new.project:<target>` action names, when it is still offered and connected.
+pub fn new_project_choice(state: &AppState, id: &str) -> Option<TargetId> {
+    let target = id.strip_prefix(NEW_PROJECT_ID)?.strip_prefix(':')?;
+    new_project_targets(state).into_iter().find(|t| t.target.as_str() == target && t.reason.is_none()).map(|t| t.target)
+}
+
+#[cfg(test)]
+mod new_menu_tests {
+    use hird_protocol::TargetId;
+    use hird_protocol::attach::TargetEntry;
+    use serde_json::json;
+
+    use crate::state::AppState;
+
+    fn entry(id: &str, name: &str, enabled: bool, status: &str, detail: Option<&str>) -> TargetEntry {
+        let state = json!({ "status": status, "detail": detail });
+        serde_json::from_value(json!({ "id": id, "name": name, "transport": { "kind": "local" }, "enabled": enabled, "state": state })).unwrap()
+    }
+
+    /// P607: Project lists every target by name; an offline or turned-off one is shown,
+    /// disabled, with why, and cannot be chosen.
+    #[test]
+    fn new_menu_offers_project_on_each_target() {
+        let mut s = AppState::new();
+        assert!(super::new_project_targets(&s).is_empty());
+        s.set_targets(vec![
+            entry("a", "arch", true, "connected", None),
+            entry("b", "devbox", true, "offline", None),
+            entry("c", "laptop", false, "disabled", Some("Turned off when the hub moved")),
+        ]);
+        let targets = super::new_project_targets(&s);
+        let rows: Vec<_> = targets.iter().map(|t| (t.id(), t.label.as_str(), t.reason.as_deref())).collect();
+        assert_eq!(rows, [
+            ("new.project:a".to_owned(), "arch", None),
+            ("new.project:b".to_owned(), "devbox", Some("Offline")),
+            ("new.project:c".to_owned(), "laptop", Some("Turned off when the hub moved")),
+        ]);
+        assert_eq!(super::new_project_choice(&s, "new.project:a"), Some(TargetId::new("a")));
+        assert_eq!(super::new_project_choice(&s, "new.project:b"), None, "offline: not chosen");
+        assert_eq!(super::new_project_choice(&s, "new.project:zz"), None, "gone: not chosen");
+        assert_eq!(super::new_project_choice(&s, "new.thread"), None);
+    }
+}
+
 #[cfg(test)]
 mod moved_off_tests {
     use serde_json::json;

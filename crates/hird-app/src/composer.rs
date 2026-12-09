@@ -2032,7 +2032,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
                             ui.close();
                         }
                     }
-                    // New project…: on the draft's target, or one row per target (no submenus).
+                    // New project…: on the draft's target, or one row per target.
                     let targets: Vec<(hird_protocol::TargetId, String)> = match &d.target {
                         Some(t) => vec![(t.clone(), "New project…".to_owned())],
                         None => app.client.state.targets.iter().map(|t| (t.entry.id.clone(), format!("New project on {}…", t.entry.name))).collect(),
