@@ -94,6 +94,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     const stdio = att.stdio();
     assert.ok(path.isAbsolute(stdio.args.find((a) => a.endsWith(".js") || a.endsWith(".mjs")) ?? stdio.command), "launched by absolute path");
     assert.equal(stdio.env.HIRD_MCP_TICKET, att.ticket);
+    assert.ok(att.toolTimeoutSec > 30 * 60, "the harness can wait for a human to review a catalog proposal");
     mcp = new McpProcess({ PATH: process.env.PATH, HIRD_MCP_TICKET: att.ticket, HIRD_SOCKET: d.socketPath, HIRD_HOME: home }, args());
     const init = await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } });
     assert.equal(init.result.serverInfo.name, "hird");

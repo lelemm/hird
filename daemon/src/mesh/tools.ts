@@ -16,8 +16,11 @@ export function catalogSkillId(value: unknown): string | null {
 }
 /** `wait` never blocks longer than this (N24). */
 export const WAIT_MAX_SECS = 45;
-/** The tool-call timeout configured for the server (N24). */
+/** Deadline for ordinary tool calls (N24). */
 export const TOOL_TIMEOUT_SECS = 60;
+/** Allow a human to review a catalog proposal (30-minute hub lifetime), plus transport overhead. */
+export const MESH_HARNESS_TIMEOUT_SECS = 31 * 60;
+export const CATALOG_WRITE_TOOLS = new Set<string>(["create_skill", "update_skill", "remove_skill"]);
 
 const SETTLE_INSTRUCTIONS = "Use the `hird` tool `settle_thread` on your own thread when its entire objective is complete, just before your final response. For example, when a standalone question has been answered or all requested PR work (including checks and merge, if part of the task) is finished. Do not settle merely because a turn ends, while work remains, or while waiting for the user, a worker, checks, or a merge. Settlement does not end the turn; give your final answer normally.";
 const ARTIFACT_INSTRUCTIONS = "Use present_artifact only for user-requested generated documents and images, not source code or project files. To show a generated HTML document, present it directly so the user can open it in the integrated browser.";

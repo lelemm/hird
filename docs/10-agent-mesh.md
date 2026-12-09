@@ -1461,8 +1461,9 @@ Each write first proposes an immutable change to the hub over the existing conne
 HIRD asks the user to confirm the named action with a preview; cancel leaves the catalog
 unchanged. Only a matching answer routed from an attached HIRD client authorizes the hub
 to apply the proposal once. The tool call must still be active to submit it. Proposals are
-connection-scoped and expire after 30 minutes; neither a disconnected call nor a lost commit
-reply is retried. On an unknown outcome, inspect the catalog before attempting another change.
+connection-scoped and expire after 30 minutes. The harness allows that review window;
+ordinary tool calls keep their short bridge deadline. Neither a disconnected call nor a lost
+commit reply is retried. On an unknown outcome, inspect the catalog before attempting another change.
 The hub compares the revision at write time, including against edits made in Settings, and
 notifies all clients on success. Older hubs retain the read/load behavior; use Settings for
 writes or update the hub.

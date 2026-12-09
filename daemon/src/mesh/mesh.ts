@@ -66,7 +66,7 @@ import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transact
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { ProjectIconExports } from "./project-icons.js";
-import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
+import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 import type { PressureSample, Resource } from "../session/resource-pressure.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
@@ -588,7 +588,7 @@ export class Mesh implements CoreMeshHooks {
     return {
       ticket: t,
       identity,
-      toolTimeoutSec: TOOL_TIMEOUT_SECS,
+      toolTimeoutSec: MESH_HARNESS_TIMEOUT_SECS,
       bind: (native) => this.store.edit(draft => {
         const rec = draft.row("tickets", t);
         if (!rec) return;
@@ -790,7 +790,7 @@ export class Mesh implements CoreMeshHooks {
     ].filter(Boolean).join("\n\n");
     const question = parseQuestions([{
       header: "HIRD catalog",
-      question: `${label}? This changes the shared skill catalog for all targets. Confirm while the tool call is active.${details ? `\n\n${details}` : ""}`,
+      question: `${label}? This changes the shared skill catalog for all targets. Confirm within 30 minutes while the tool call is active.${details ? `\n\n${details}` : ""}`,
       multiSelect: false,
       options: [
         { label: "Cancel", description: "Leave the catalog unchanged." },
