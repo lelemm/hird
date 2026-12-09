@@ -217,7 +217,7 @@ public partial class MainWindow
                 buttons.Children.Add(all);
             }
             targetConfirmAlternate = null;
-            if (id == "settingsTarget" && actions.FirstOrDefault(action => Text(action, "kind") == "quiet") is
+            if (id is ("settingsTarget" or "familyArchiveBlocked") && actions.FirstOrDefault(action => Text(action, "kind") == "quiet") is
                 { ValueKind: JsonValueKind.Object } alternate)
             {
                 var alternateName = Text(alternate, "name");
@@ -300,7 +300,7 @@ public partial class MainWindow
             surface.Show();
             if (dialogExplicit) FocusDialogWhenArranged(surface, cancel);
         }
-        if (id == "settingsTarget" && targetConfirmAlternate is { } alternateButton)
+        if (id is ("settingsTarget" or "familyArchiveBlocked") && targetConfirmAlternate is { } alternateButton)
         {
             var item = descriptor.Value("actions").Elements().FirstOrDefault(action => Text(action, "kind") == "quiet");
             alternateButton.ToolTip = item.Value("disabled").OptionalText();

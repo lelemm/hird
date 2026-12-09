@@ -1168,6 +1168,17 @@ was opened directly.
   record and rollout while the parent's state and rollout remained. The subsequent
   parent deletion removed its record and rollout. These are observed rollouts, not an exhaustive
   contract for attached threads or generated and companion artifacts.
+- **Codex 0.175.0, empty and stale conversations (2026-12-09).** A private stdio
+  server with an isolated `CODEX_HOME`: a conversation started with `thread/start`
+  and never given a message (named or not) is absent from the active `thread/list`
+  partition, even with `includedThreadIds` and explicit source kinds, while
+  `thread/read` returns it with an empty `preview` and no turns. `thread/archive`
+  succeeds on it and it then appears in the archived partition. Read-only probes
+  of a real store showed the same for two empty conversations and also hid 96
+  index rows whose rollout file was gone; `thread/read` with `includeTurns` fails
+  on those with `invalid paginated history lineage … missing source rollout`.
+  HIRD's Codex archive review accepts an unlisted active root only when
+  `thread/read` shows no preview and no turns, and names the missing-history case.
 - **Claude Code 2.1.332 and Agent SDK 0.3.329.** The local SDK found one isolated
   parent fixture and its child via `getSessionInfo` and `listSubagents`.
   `archiveSession` and `unarchiveSession` changed the parent's `archived` state;

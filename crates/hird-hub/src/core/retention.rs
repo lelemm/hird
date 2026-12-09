@@ -1871,7 +1871,7 @@ impl Forecast {
             self.block(
                 root,
                 "limit_exceeded",
-                "This family exceeds the supported review size.",
+                "This thread has too many workers for HIRD to check at once. Nothing was changed.",
             );
             return;
         }
@@ -1880,7 +1880,7 @@ impl Forecast {
                 self.block(
                     member.address.clone(),
                     "family_changed",
-                    "Two reviewed family branches overlap.",
+                    "A worker appears under two threads. Try again; nothing was changed.",
                 );
             } else {
                 self.members.insert(member.address.clone(), member.clone());
@@ -1892,7 +1892,7 @@ impl Forecast {
                 self.block(
                     edge.worker.clone(),
                     "family_changed",
-                    "The family has a repeated branch or exceeds the supported review size.",
+                    "This thread has repeated workers or too many to check at once. Nothing was changed.",
                 );
             } else {
                 self.pending
@@ -1962,7 +1962,7 @@ fn verify_branch(
 ) -> Result<(), &'static str> {
     let target = root.target();
     if branch.root != *root || branch.action != selection.action || target.is_none() {
-        return Err("The target answered for a different family or action.");
+        return Err("A computer answered about a different thread or action. Try again; nothing was changed.");
     }
     let members: BTreeMap<_, _> = branch.members.iter().map(|m| (&m.address, m)).collect();
     if members.len() != branch.members.len()
@@ -1975,21 +1975,21 @@ fn verify_branch(
                 || !members.contains_key(&m.native_scope)
         })
     {
-        return Err("The target supplied inconsistent family identities.");
+        return Err("A computer gave an inconsistent list of this thread's workers. Try again; nothing was changed.");
     }
     if let Some(member) = members.get(root) {
         if parent.is_some() && member.parent.as_ref() != parent {
-            return Err("The worker's target could not confirm the parent's ownership.");
+            return Err("A worker's computer no longer reports it as part of this thread. Try again; nothing was changed.");
         }
         if member
             .parent
             .as_ref()
             .is_some_and(|ancestor| members.contains_key(ancestor))
         {
-            return Err("The target reported a cycle at the root of its worker family.");
+            return Err("A computer reported workers that loop back to this thread. Try again; nothing was changed.");
         }
     } else if branch.blockers.is_empty() {
-        return Err("The target did not account for its branch root.");
+        return Err("A computer did not report on the thread it was asked about. Try again; nothing was changed.");
     }
     let mut connected = BTreeSet::from([root]);
     for address in members.keys() {
@@ -1997,12 +1997,12 @@ fn verify_branch(
         let mut current = *address;
         while !connected.contains(current) {
             if !path.insert(current) {
-                return Err("The target reported a cycle in the worker family.");
+                return Err("A computer reported workers that loop back on each other. Try again; nothing was changed.");
             }
             current = members
                 .get(current)
                 .and_then(|member| member.parent.as_ref())
-                .ok_or("A member's path to the reviewed root could not be verified.")?;
+                .ok_or("HIRD could not tell which thread a worker belongs to. Try again; nothing was changed.")?;
         }
         connected.extend(path);
     }
@@ -2011,7 +2011,7 @@ fn verify_branch(
             || edge.worker.target().is_none()
             || edge.worker.target() == target
     }) {
-        return Err("The target supplied an invalid remote ownership edge.");
+        return Err("A computer reported an invalid worker on another computer. Try again; nothing was changed.");
     }
     Ok(())
 }
@@ -2211,7 +2211,7 @@ impl Core {
             forecast.block(
                 root,
                 "target_offline",
-                "The target could not be asked to verify its part of the family.",
+                "A computer with workers of this thread is offline. Connect it, then try again.",
             );
         }
         let client = forecast.client;
@@ -2289,7 +2289,7 @@ impl Core {
                 Err(_) => forecast.block(
                     root,
                     "family_changed",
-                    "The target returned an invalid family forecast.",
+                    "A computer gave an invalid answer while HIRD checked this thread. Try again; nothing was changed.",
                 ),
             },
             Err(error) => forecast.block(root, error.code.as_str(), error.message),
@@ -2310,7 +2310,7 @@ impl Core {
                     forecast.block(
                         forecast.selection.root.clone(),
                         "target_offline",
-                        "A family participant did not finish its review.",
+                        "A computer with workers of this thread did not answer in time. Try again when it is connected.",
                     );
                     let review = forecast.finish(vec![], now);
                     if let Some(bulk) = self.retention.bulk.get_mut(&id) {
@@ -2323,7 +2323,7 @@ impl Core {
                         forecast.reply,
                         Err(err(
                             ErrorCode::TargetOffline,
-                            "A family participant did not finish its review.",
+                            "A computer with workers of this thread did not answer in time. Try again when it is connected.",
                         )),
                     );
                 }
@@ -2368,7 +2368,7 @@ fn merge_bulk_reviews(reviews: Vec<Review>, now: Instant) -> Review {
             blockers.push(ThreadFamilyBlocker {
                 address: root.clone(),
                 code: "protected_worker".into(),
-                detail: "Select the worker's parent to bulk archive the family.".into(),
+                detail: "Select the thread that started this worker instead; its workers follow it.".into(),
             });
             continue;
         }
@@ -2394,7 +2394,7 @@ fn merge_bulk_reviews(reviews: Vec<Review>, now: Instant) -> Review {
                 address: root.clone(),
                 code: "family_changed".into(),
                 detail:
-                    "The selected family overlaps another review or exceeds the supported size."
+                    "The selected threads share workers, or there are too many to check at once. Select fewer threads."
                         .into(),
             });
             continue;

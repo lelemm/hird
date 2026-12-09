@@ -284,6 +284,12 @@ A reference in a fork is not an ownership edge. Restoring the parent restores th
 whole reviewed family, including separately archived workers (P514). If a participant
 cannot be coordinated, show it and leave the family unchanged (P515).
 
+A blocked review says why in plain words and what the user can do (P612). Its
+title says "yet" only when waiting can unblock it. When the harness no longer has
+a conversation's saved history, the review of that thread offers **Remove from
+HIRD…**, the ordinary Forget confirmation. A Codex conversation with no messages
+is absent from Codex's own list but can still be archived, restored and deleted.
+
 P545 and P546 are **Confirmed** by the owner (2026-12-03). For a manual family action the initiating window
 releases its view before reservation. A view in another window or on a phone still
 protects the family and is named in the confirmation. Housekeeping keeps its full

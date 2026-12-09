@@ -170,7 +170,7 @@ fn wpf_bulk_archive_requires_family_capability() {
     let ids = keys.iter().map(ThreadKey::address).collect::<Vec<_>>();
     command(&mut app, &ctx, "sidebar.action", &json!({ "action": "bulk.archive", "ids": ids })).unwrap();
     let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
-    assert_eq!(review.title, "Cannot archive the selected threads yet");
+    assert_eq!(review.title, "Cannot archive the selected threads");
     assert_eq!(review.confirm, None);
     assert!(review.body().contains("Update the hub"));
     super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "familyArchiveBlocked" })).unwrap();
@@ -219,6 +219,54 @@ fn wpf_machine_headers_pin_above_projects_and_can_collapse() {
     let header = &sections.iter().find(|s| s["id"] == project_id).unwrap()["header"];
     assert_eq!(header["machineChild"], false);
     assert_eq!(header["label"], format!("hird · {}", app.client.state.target_name(&key.target)));
+}
+
+#[cfg(test)]
+#[test]
+fn a_blocked_review_whose_history_is_lost_opens_remove_from_hird() {
+    use hird_core::family_archive::{FamilyArchiveReview, FORGET_ACTION, HISTORY_MISSING};
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let key = hird_core::demo::threads::users();
+    let title = app.client.state.summary(&key).unwrap().title.clone();
+    let lost = |app: &mut HirdApp| {
+        let selection = hird_protocol::ThreadFamilyForecastParams {
+            root: key.address(), action: hird_protocol::ThreadFamilyAction::Archive,
+        };
+        app.client.family_archive_review = Some(FamilyArchiveReview {
+            request_id: 1, selection: selection.clone(), root_title: title.clone(), bulk: false,
+            result: Some(Ok(hird_protocol::attach::HubThreadFamilyForecastResult {
+                selection, members: vec![], digest: None, windows_host_disk_unmeasured: None, legacy_write: None,
+                blockers: vec![hird_protocol::ThreadFamilyBlocker {
+                    address: key.address(), code: HISTORY_MISSING.into(),
+                    detail: "Codex no longer has this conversation's saved history. You can remove it from HIRD.".into(),
+                }],
+            })),
+        });
+    };
+    // Desktop (egui's view controller, WPF): a quiet action beside Close.
+    lost(&mut app);
+    let frame = super::dialogs::view(&app);
+    assert_eq!(frame["id"], "familyArchiveBlocked");
+    assert!(frame["presentation"]["actions"].as_array().unwrap().iter().any(|a| a["name"] == FORGET_ACTION));
+    super::dialogs::command(&mut app, "dialog.action", &json!({ "id": "familyArchiveBlocked", "action": FORGET_ACTION })).unwrap();
+    assert!(app.client.family_archive_review.is_none());
+    let remove = app.ui.delete.take().expect("the Remove from HIRD confirmation");
+    assert_eq!(remove.key, key);
+    assert_eq!(remove.title, format!("Remove “{title}” from HIRD?"));
+    assert!(remove.harness_label.is_none() && !remove.also_in_harness);
+    // Plain Close only closes.
+    lost(&mut app);
+    super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "familyArchiveBlocked" })).unwrap();
+    assert!(app.client.family_archive_review.is_none() && app.ui.delete.is_none());
+    // Android: the form's submit is Remove from HIRD.
+    app.ui.platform = hird_core::input::Platform::Android;
+    lost(&mut app);
+    assert_eq!(super::dialogs::view(&app)["submit"], "Remove from HIRD…");
+    super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "familyArchiveBlocked" })).unwrap();
+    assert_eq!(app.ui.delete.as_ref().map(|d| &d.key), Some(&key));
+    assert!(app.demo.as_ref().unwrap().requests().iter().all(|(_, method, _)|
+        method != hird_protocol::methods::names::THREAD_DELETE));
 }
 
 #[cfg(test)]
