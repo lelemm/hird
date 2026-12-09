@@ -173,7 +173,10 @@ The block is appended after the harness's own system prompt, which is kept intac
 text is fixed: there is no setting for adding to it.
 The block and the MCP server instructions tell agents to prefer HIRD workers via
 `spawn_thread` when delegating. A request for “subagents” means HIRD workers unless the
-user explicitly names the harness's built-in subagent tool.
+user explicitly names the harness's built-in subagent tool. They also tell every thread to
+create each git worktree it makes inside the project, under `.wt/<name>` in the project's root
+folder, unless the user asks for another location, and to keep `.wt/` out of version control
+through `.git/info/exclude` when the project does not ignore it already (P611).
 
 That is what "the harness knows" means: the ability is in the agent's context before the user
 asks for anything, so "send that to the Claude thread" needs no explanation.
