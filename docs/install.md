@@ -326,6 +326,20 @@ existing systemd service. On Linux, removing **This PC** also disables and delet
    profile remains available for reinstall unless the user selected data removal. The user's
    own SSH configuration and each target's files remain in place.
 
+## Pull request checks
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`; a newer push to
+the same pull request cancels the older run. Nothing in it is CPU- or GPU-bound (timing budgets
+are `#[ignore]` or skipped when `CI` is set).
+
+| Job | Does |
+| --- | --- |
+| `rust` | Builds the daemon bundle, then `cargo clippy --workspace --all-targets` at the default lint levels (fails on clippy's deny-by-default lints and rustc errors, not on the workspace's warnings) and `cargo test --workspace`, which includes the generated-bindings and frozen-core checks of `hird-protocol`. |
+| `feature-builds` | `cargo check` of the headless hub (`--no-default-features --features hub`) and of `hird.exe` for `x86_64-pc-windows-gnu` with MinGW-w64, so `cfg(windows)` code is compiled on every change. |
+| `daemon` | `npm test` in `daemon/` (bundle, type check, tests) and the manifest script tests. |
+| `android` | `android/check-design-metrics.sh` against the merge base, then `./gradlew :app:testDebugUnitTest` (JVM tests; no native library). |
+| `shell` | ShellCheck (every warning for the Linux installer scripts, errors only for the build scripts) and `scripts/test-linux-install.sh` with a stand-in binary. |
+
 ## Releases
 
 **Decided** (D136): releases are made by GitHub Actions, `.github/workflows/release.yml`, on a

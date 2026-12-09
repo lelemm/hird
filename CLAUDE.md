@@ -68,6 +68,8 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
 ## Working here
 
 - Keep the docs true. A change to behaviour updates the matching doc in the same change.
+- A change that adds or moves a trust boundary (a listener, a socket, an MCP tool, a remote
+  command, an update path) updates `docs/threat-model.md`; PR security review reads it.
 - New design choices go in `docs/decisions.md` as *Proposed* until the owner confirms them.
 - Facts about Codex or Claude Code interfaces must be verified against the installed tools, not
   recalled — see `docs/research/harness-surfaces.md` for how. Both change often.

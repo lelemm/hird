@@ -1,0 +1,225 @@
+# Checks on every pull request and every push to main. Each job is something a change can
+# break without the release workflow noticing until a tag is pushed.
+#
+# No CPU- or GPU-bound test runs here (CLAUDE.md): timing budgets are `#[ignore]` or assert
+# only when CI is unset, and GitHub sets CI=true on every runner.
+#
+# Actions are pinned to commit SHAs (the tag is in the comment), the same as release.yml.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: Rust workspace (clippy, tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: daemon/package-lock.json
+
+      - name: Linux desktop audio dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+
+      - name: Rust toolchain
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          echo "version=$(rustc -Vv | sed -n 's/^commit-hash: //p')" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Rust build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+          key: ci-rust-v1-${{ runner.arch }}-${{ steps.rust.outputs.image }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ci-rust-v1-${{ runner.arch }}-${{ steps.rust.outputs.image }}-${{ steps.rust.outputs.version }}-
+
+      # The hub embeds the daemon bundle, and the Rust integration tests drive it.
+      - name: Daemon bundle
+        working-directory: daemon
+        run: |
+          npm ci
+          npm run build
+
+      # Default lint levels: the workspace lints stay warnings, so this fails only on clippy's
+      # deny-by-default lints (correctness) and on rustc errors such as `unsafe_code = "forbid"`.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked
+
+      # Includes tests/generated.rs (the TypeScript bindings and the JSON schema match the Rust
+      # types) and tests/frozen_core.rs (the frozen protocol core is unchanged).
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  feature-builds:
+    name: Feature builds (headless hub, Windows)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: daemon/package-lock.json
+
+      - name: Rust and the MinGW-w64 cross toolchain
+        id: rust
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+          echo "version=$(rustc -Vv | sed -n 's/^commit-hash: //p')" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Rust check cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git/db
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            target/x86_64-pc-windows-gnu/debug/.fingerprint
+            target/x86_64-pc-windows-gnu/debug/build
+            target/x86_64-pc-windows-gnu/debug/deps
+          key: ci-features-v1-${{ runner.arch }}-${{ steps.rust.outputs.image }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          restore-keys: |
+            ci-features-v1-${{ runner.arch }}-${{ steps.rust.outputs.image }}-${{ steps.rust.outputs.version }}-
+
+      - name: Daemon bundle
+        working-directory: daemon
+        run: |
+          npm ci
+          npm run build
+
+      # The headless Linux hub of the release (no desktop feature).
+      - name: Check the headless hub
+        run: cargo check --locked -p hird-app --bin hird --no-default-features --features hub
+
+      # hird.exe as scripts/build-windows.sh builds it: catches cfg(windows) code that the
+      # Linux tests never compile.
+      - name: Check hird.exe (x86_64-pc-windows-gnu)
+        run: cargo check --locked --target x86_64-pc-windows-gnu -p hird-app --features preview
+
+  daemon:
+    name: Daemon and manifest tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: daemon/package-lock.json
+
+      - name: Daemon dependencies
+        working-directory: daemon
+        run: npm ci
+
+      # Builds the bundle, type-checks the sources and the tests, then runs them.
+      - name: Daemon tests
+        working-directory: daemon
+        run: npm test
+
+      - name: Manifest script tests
+        run: node --test scripts/make-manifest.test.mjs
+
+  android:
+    name: Android (unit tests, design metrics)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # check-design-metrics.sh diffs against the merge base with the target branch.
+          fetch-depth: 0
+
+      # New Kotlin UI lines use named design metrics, not literal dp/sp (android/README.md).
+      - name: Design metrics
+        if: github.event_name == 'pull_request'
+        run: ./android/check-design-metrics.sh "$(git merge-base HEAD "origin/$BASE_REF")"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/wrapper/gradle-wrapper.properties
+
+      - name: Android SDK
+        run: |
+          set -eu
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          echo "sdk.dir=$ANDROID_HOME" > android/local.properties
+
+      # JVM unit tests only; they do not load libhird_android.so.
+      - name: Unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+  shell:
+    name: Shell scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # install.sh and uninstall.sh are POSIX sh and held to every warning, as in release.yml;
+      # the build scripts fail only on errors.
+      - name: ShellCheck
+        run: |
+          shellcheck -s sh installer/linux/install.sh installer/linux/uninstall.sh scripts/test-linux-install.sh
+          shellcheck -S error scripts/*.sh android/check-design-metrics.sh
+
+      - name: Install and uninstall (stand-in binary)
+        run: sh scripts/test-linux-install.sh
