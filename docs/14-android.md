@@ -318,5 +318,5 @@ CPU pressure and Memory readings are centered within their columns. A short chat
 for warnings. The overflow harness carries the hidden count at bottom right, an unread
 ring, and the attention mark centered on the glyph. Tapping it opens the first hidden agent.
 The bounded resource footer uses the full width for one target. For WSL with a related
-Windows host, tabs switch between readings. Extra volumes expand below the project volume.
+Windows host, tabs switch between readings. The project volume and a distinct Git worktree volume remain visible with right-aligned Project location and Worktree location labels. Extra volumes expand below these using text-only Show more / Show fewer volumes actions, without chevrons. Short sheets use Show / Hide target resources.
 The footer respects the navigation inset and scrolls independently of the agent list.

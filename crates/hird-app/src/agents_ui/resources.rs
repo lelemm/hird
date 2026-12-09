@@ -66,19 +66,29 @@ pub(crate) fn telemetry_view(app: &HirdApp, key: &hird_core::ThreadKey) -> Value
     let Some(target) = state.target(&key.target) else {
         return Value::Null;
     };
-    let cwd = state
-        .summary(key)
-        .map(|s| s.cwd.to_string())
-        .unwrap_or_default();
-    let mut view = snapshot(app, target, &cwd);
+    let summary = state.summary(key);
+    let project = summary
+        .and_then(|s| s.project.as_ref())
+        .map(|p| p.path.as_str())
+        .or_else(|| summary.map(|s| s.cwd.as_str()))
+        .unwrap_or("");
+    let worktree = summary
+        .and_then(|s| s.worktree.as_ref())
+        .map(|w| w.path.as_str());
+    let mut view = snapshot(app, target, project, worktree);
     view["targetId"] = json!(target.entry.id);
     if let Some(host) = windows_host(state, target) {
-        view["host"] = snapshot(app, host, "");
+        view["host"] = snapshot(app, host, "", None);
     }
     view
 }
 
-fn snapshot(app: &HirdApp, target: &TargetRecord, cwd: &str) -> Value {
+fn snapshot(
+    app: &HirdApp,
+    target: &TargetRecord,
+    project_path: &str,
+    worktree_path: Option<&str>,
+) -> Value {
     let name = target.entry.name.as_str();
     let platform = platform(&app.client.state, target);
     let Some((received, sample)) = target.telemetry.as_ref().filter(|(received, _)| {
@@ -108,27 +118,42 @@ fn snapshot(app: &HirdApp, target: &TargetRecord, cwd: &str) -> Value {
             path.to_owned()
         }
     };
-    let cwd = normalized(cwd);
-    let project = sample
-        .volumes
-        .iter()
-        .enumerate()
-        .flat_map(|(i, v)| v.paths.iter().map(move |p| (i, p)))
-        .filter_map(|(i, p)| {
-            let path = normalized(p);
-            let prefix = path.trim_end_matches('/');
-            (!cwd.is_empty() && (cwd == prefix || cwd.starts_with(&format!("{prefix}/"))))
-                .then_some((prefix.len(), i))
-        })
-        .max()
-        .map(|(_, i)| i);
+    let locate = |location: &str| {
+        let cwd = normalized(location);
+        sample
+            .volumes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, v)| v.paths.iter().map(move |p| (i, p)))
+            .filter_map(|(i, p)| {
+                let path = normalized(p);
+                let prefix = path.trim_end_matches('/');
+                (!cwd.is_empty() && (cwd == prefix || cwd.starts_with(&format!("{prefix}/"))))
+                    .then_some((prefix.len(), i))
+            })
+            .max()
+            .map(|(_, i)| i)
+    };
+    let project = locate(project_path);
+    let worktree = worktree_path
+        .and_then(locate)
+        .filter(|i| Some(*i) != project);
     let mut volumes: Vec<_> = sample.volumes.iter().enumerate().map(|(i,v)| json!({
         "label":v.paths.first().cloned().unwrap_or_default(), "free": capacity(v.available),
-        "used":percent(v.total.saturating_sub(v.available), v.total), "project":project==Some(i),
+        "used":percent(v.total.saturating_sub(v.available), v.total), "project":project==Some(i), "worktree":worktree==Some(i),
         "critical":v.total>0 && percent(v.available,v.total)<=5.0
     })).collect();
-    volumes.sort_by_key(|volume| volume["project"] != true);
-    let disk = project
+    volumes.sort_by_key(|v| {
+        if v["project"] == true {
+            0
+        } else if v["worktree"] == true {
+            1
+        } else {
+            2
+        }
+    });
+    let disk = worktree
+        .or(project)
         .and_then(|i| sample.volumes.get(i))
         .or_else(|| sample.volumes.first());
     let memory = sample
@@ -369,14 +394,9 @@ fn volume(ui: &mut egui::Ui, p: &Palette, v: &Value) {
     let amount = used.map_or_else(|| "—".to_owned(), |n| format!("{n:.0}% used"));
     let value = ui.painter().layout_no_wrap(amount, theme::ui(11.0), color);
     let left = line.right() - value.size().x;
-    let suffix = if v["project"] == true {
-        " · project"
-    } else {
-        ""
-    };
     let name = ux_side::elided(
         ui,
-        &format!("{label}{suffix}"),
+        label,
         &theme::ui(11.0),
         p.text2,
         (left - line.left() - 4.0).max(0.0),
@@ -400,11 +420,35 @@ fn volume(ui: &mut egui::Ui, p: &Palette, v: &Value) {
         color,
         ((r.width() / 8.0) as usize).clamp(5, 48),
     );
-    caption(
-        ui,
-        &format!("{} free", v["free"].as_str().unwrap_or("—")),
-        p.text2,
-    );
+    let free = format!("{} free", v["free"].as_str().unwrap_or("—"));
+    let location = if v["project"] == true {
+        "Project location"
+    } else if v["worktree"] == true {
+        "Worktree location"
+    } else {
+        ""
+    };
+    ui.horizontal(|ui| {
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 17.0), Sense::hover());
+        let loc = ux_side::elided(ui, location, &theme::ui(11.0), p.text2, line.width());
+        let right = line.right() - loc.size().x;
+        let free = ux_side::elided(
+            ui,
+            &free,
+            &theme::ui(11.0),
+            p.text2,
+            (right - line.left() - 4.0).max(0.0),
+        );
+        ux_side::put(
+            ui.painter(),
+            free,
+            line.left(),
+            line.top(),
+            line.height(),
+            p.text2,
+        );
+        ux_side::put(ui.painter(), loc, right, line.top(), line.height(), p.text2);
+    });
 }
 
 fn system_detail(ui: &mut egui::Ui, p: &Palette, s: &Value) {
@@ -446,23 +490,49 @@ fn system_detail(ui: &mut egui::Ui, p: &Palette, s: &Value) {
             });
         }
     });
-    if let Some((first, rest)) = s["volumes"].as_array().and_then(|v| v.split_first()) {
+    if let Some(volumes) = s["volumes"].as_array().filter(|v| !v.is_empty()) {
         ui.add_space(6.0);
-        volume(ui, p, first);
-        if !rest.is_empty() {
-            let label = format!(
-                "{} more volume{}",
-                rest.len(),
-                if rest.len() == 1 { "" } else { "s" }
-            );
-            egui::CollapsingHeader::new(label)
-                .id_salt(("volumes", &s["name"].as_str()))
-                .show(ui, |ui| {
-                    for v in rest {
-                        volume(ui, p, v);
-                    }
-                });
+        let primary = volumes
+            .iter()
+            .take_while(|v| v["project"] == true || v["worktree"] == true)
+            .count()
+            .max(1);
+        let (visible, rest) = volumes.split_at(primary);
+        for v in visible {
+            volume(ui, p, v);
         }
+        if !rest.is_empty() {
+            let id = ui.make_persistent_id(("volumes", s["name"].as_str()));
+            let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            if open {
+                for v in rest {
+                    volume(ui, p, v);
+                }
+            }
+            let label = if open {
+                "Show fewer volumes".to_owned()
+            } else {
+                format!(
+                    "Show {} more volume{}",
+                    rest.len(),
+                    if rest.len() == 1 { "" } else { "s" }
+                )
+            };
+            disclosure(ui, p, id, open, &label);
+        }
+    }
+}
+
+// Match the Related agents fold: a text action, with hover and keyboard focus, no glyph.
+fn disclosure(ui: &mut egui::Ui, p: &Palette, id: egui::Id, open: bool, label: &str) {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), rowm::ONE));
+    let resp = ux::interact(ui, rect, id, Sense::click());
+    let mut st = ux::interaction(&resp);
+    st.open = open;
+    ux::disclosure_line(ui, p, rect, st, label);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(id, !open));
     }
 }
 
@@ -481,11 +551,16 @@ fn narrow(view: &Value, width: f32) -> bool {
 
 // Width is part of the measurement: a narrow card lays out the same systems differently.
 fn card_height_id(view: &Value, width: f32) -> egui::Id {
-    egui::Id::unique(("agents-card-resources-height", view["targetId"].as_str(), width.round() as i32))
+    egui::Id::unique((
+        "agents-card-resources-height",
+        view["targetId"].as_str(),
+        width.round() as i32,
+    ))
 }
 
 pub(super) fn card_height(ctx: &egui::Context, view: &Value, width: f32) -> f32 {
-    ctx.data(|d| d.get_temp(card_height_id(view, width))).unwrap_or_else(|| detail_height(view))
+    ctx.data(|d| d.get_temp(card_height_id(view, width)))
+        .unwrap_or_else(|| detail_height(view))
 }
 
 pub(super) fn card_detail(ui: &mut egui::Ui, p: &Palette, view: &Value, width: f32, limit: f32) {
@@ -504,13 +579,22 @@ pub(super) fn card_detail(ui: &mut egui::Ui, p: &Palette, view: &Value, width: f
     let previous = card_height(ui.ctx(), view, width);
     if (actual - previous).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(card_height_id(view, width), actual));
-        ui.ctx().request_discard("the floating target resources changed height");
+        ui.ctx()
+            .request_discard("the floating target resources changed height");
         if !ui.ctx().will_discard() {
             ui.ctx().request_repaint();
         }
     }
-    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), "agents.card.resources",
-        crate::anchors::Anchor { visual: shown.inner_rect, hit: None, text: None });
+    crate::anchors::record_visible(
+        ui.ctx(),
+        ui.clip_rect(),
+        "agents.card.resources",
+        crate::anchors::Anchor {
+            visual: shown.inner_rect,
+            hit: None,
+            text: None,
+        },
+    );
 }
 
 /// Measure the footer's natural height and anchor it to the panel's lower edge.
@@ -585,16 +669,13 @@ pub(super) fn detail(ui: &mut egui::Ui, p: &Palette, view: &Value, height: f32) 
                 summary(ui, p, view);
                 if height >= 62.0 {
                     let id = storage_open_id(view);
-                    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                    let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
                     let label = if open {
-                        "▾ Target resources"
+                        "Hide target resources"
                     } else {
-                        "▸ Target resources"
+                        "Show target resources"
                     };
-                    if ui.small_button(label).clicked() {
-                        open = !open;
-                        ui.data_mut(|d| d.insert_temp(id, open));
-                    }
+                    disclosure(ui, p, id, open, label);
                     if open {
                         for s in systems(view) {
                             system_detail(ui, p, s);
@@ -668,7 +749,7 @@ mod tests {
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) if t.galley.text() == "1 more volume" => {
+                    egui::Shape::Text(t) if t.galley.text() == "Show 1 more volume" => {
                         Some(t.pos + t.galley.size() / 2.0)
                     }
                     _ => None,
@@ -757,14 +838,20 @@ mod tests {
         }))
         .unwrap();
         guest.telemetry = Some((std::time::Instant::now(), sample));
-        let v = snapshot(&app, &guest, "/work/project");
+        let v = snapshot(&app, &guest, "/work/project", None);
         assert_eq!(v["cpuPercent"], 0.0);
         assert!(v["ramPercent"].is_null());
         assert_eq!(v["diskPercent"], 93.0);
         assert_eq!(v["volumes"][0]["label"], "/");
         assert_eq!(v["volumes"][0]["project"], true);
+        let split = snapshot(&app, &guest, "/work/project", Some("/boot/checkout"));
+        assert_eq!(split["volumes"][0]["project"], true);
+        assert_eq!(split["volumes"][1]["worktree"], true);
+        assert_eq!(split["diskPercent"], 5.0);
+        let same = snapshot(&app, &guest, "/work/project", Some("/work/checkout"));
+        assert_eq!(same["volumes"][0]["worktree"], false);
         guest.telemetry.as_mut().unwrap().0 -= std::time::Duration::from_secs(17);
-        assert_eq!(snapshot(&app, &guest, "/work")["available"], false);
+        assert_eq!(snapshot(&app, &guest, "/work", None)["available"], false);
     }
 
     #[test]

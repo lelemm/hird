@@ -1460,7 +1460,7 @@ mod tests {
         let closed_card = anchors["agents.floating.card"].visual;
         let closed_resources = anchors["agents.card.resources"].visual;
         let at = output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Text(t) if t.galley.text() == "2 more volumes" => {
+            egui::Shape::Text(t) if t.galley.text() == "Show 2 more volumes" => {
                 assert!(shape.clip_rect.contains_rect(t.visual_bounding_rect()));
                 Some(t.pos + t.galley.size() / 2.0)
             }

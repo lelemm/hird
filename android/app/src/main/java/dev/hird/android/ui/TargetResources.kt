@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import dev.hird.android.core.double
 import dev.hird.android.core.flag
@@ -116,10 +117,9 @@ internal fun TargetResourceFooter(telemetry: JsonElement, modifier: Modifier = M
         .padding(horizontal = m.panelInset, vertical = m.xs), verticalArrangement = Arrangement.spacedBy(m.xs)) {
         if (short) {
             val level = systems.mapNotNull { alert(it)?.second }.let { if ("critical" in it) "critical" else it.firstOrNull() }
-            Row(Modifier.fillMaxWidth().heightIn(min = m.touch).clickable { expanded = !expanded },
+            Row(Modifier.fillMaxWidth().heightIn(min = m.touch).clickable { expanded = !expanded }.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.s)) {
-                DesignIcon(if (expanded) "down" else "forward", c.muted, size = m.m)
-                T("Target resources", type.ui)
+                T(if (expanded) "Hide target resources" else "Show target resources", type.ui, c.muted)
                 if (level != null) Box(Modifier.size(m.xs).background(c.resourceInk(level)))
             }
             if (!expanded) return@Column
@@ -160,24 +160,30 @@ internal fun TargetResourceFooter(telemetry: JsonElement, modifier: Modifier = M
         }
         val volumes = s["volumes"].objects
         var allVolumes by remember(s["name"].text) { mutableStateOf(false) }
-        for (v in if (allVolumes) volumes else volumes.take(1)) {
+        val primary = volumes.takeWhile { it["project"].flag() || it["worktree"].flag() }.size.coerceAtLeast(1)
+        for (v in if (allVolumes) volumes else volumes.take(primary)) {
             val used = v["used"].double
             val ink = when { v["critical"].flag() -> c.failure; used != null && used >= 90 -> c.warning; else -> c.muted }
             Row {
-                val label = v["label"].text.orEmpty() + if (v["project"].flag()) " · project" else ""
+                val label = v["label"].text.orEmpty()
                 T(label, type.small, c.text, Modifier.weight(1f), maxLines = 1)
                 T(used?.let { "${it.toInt()}% used" } ?: "—", type.small, ink)
             }
             Meter(used, ink, Modifier.fillMaxWidth(), storage = true)
-            T("${v["free"].text ?: "—"} free", type.small, c.muted)
+            Row(Modifier.fillMaxWidth()) {
+                T("${v["free"].text ?: "—"} free", type.small, c.muted, Modifier.weight(1f))
+                when {
+                    v["project"].flag() -> T("Project location", type.small, c.muted)
+                    v["worktree"].flag() -> T("Worktree location", type.small, c.muted)
+                }
+            }
         }
-        if (volumes.size > 1) {
-            val n = volumes.size - 1
-            val label = if (allVolumes) "Fewer volumes" else "$n more volume" + if (n == 1) "" else "s"
-            Row(Modifier.fillMaxWidth().heightIn(min = m.touch).clickable { allVolumes = !allVolumes },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.s)) {
-                DesignIcon(if (allVolumes) "down" else "forward", c.muted, size = m.m)
-                T(label, type.small, c.muted)
+        if (volumes.size > primary) {
+            val n = volumes.size - primary
+            val label = if (allVolumes) "Show fewer volumes" else "Show $n more volume" + if (n == 1) "" else "s"
+            TextAction(label, color = c.muted, style = type.ui, modifier = Modifier
+                .heightIn(min = m.touch).semantics { stateDescription = if (allVolumes) "Expanded" else "Collapsed" }) {
+                allVolumes = !allVolumes
             }
         }
     }
