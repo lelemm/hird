@@ -176,12 +176,16 @@ An older hub leaves it out, and an unknown value reads as `unknown`.
 | `hubKind` | The hub is… | Updated by |
 | --- | --- | --- |
 | `standalone` | started by hand, by the window, or by an XDG login entry | hand; a window here migrates it (below) |
-| `userUnit` | the main process of a `systemd --user` unit | P453 |
+| `userUnit` | the main process of a `systemd --user` unit, including in WSL | P453 |
 | `systemUnit` | the main process of a system unit on Linux, outside WSL | P453 |
 | `wsl` | the system unit of a hub inside a WSL distro (P416) | P423/P432, or P453 without a Windows target |
 | `windows` | a native Windows hub | Setup |
 
-A Linux hub reads its kind from `/proc/self/cgroup`. A system unit inside WSL is `wsl`.
+A Linux hub reads its kind from `/proc/self/cgroup` and verifies the unit's main PID.
+A system unit inside WSL is `wsl`; a user unit there remains `userUnit`, even
+with a `windowsInterop` target. Updating that user unit replaces only the Linux
+hub binary and never runs Windows Setup. A separately managed Windows daemon
+bundle remains the responsibility of its launcher or installer.
 A Windows hub sets `windows`.
 
 ### On this computer, on Linux

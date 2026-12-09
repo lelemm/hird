@@ -500,6 +500,11 @@ come from your package manager.*
 
 ### Updating with the hub in WSL
 
+A hub installed directly in WSL as a `systemd --user` service uses the
+[Linux hub update](#updating-a-linux-hub-service-p453), even if it connects to a
+Windows target. It does not need or update a Windows `hird.exe`. The coupled
+Windows Setup flow below is for a hub moved from Windows into a WSL system service.
+
 When the PC's hub runs in WSL, the interop bridge uses the installed Windows `hird.exe`.
 Setup holds a session-local event to release that bridge and keep it from opening a replacement
 connection during the install. Setup also supports older bridges through the existing
@@ -596,7 +601,7 @@ hub by itself: there is no background updater, only the button.
 
 The hub supports it only when it is the **main process of a systemd unit** (read from
 `/proc/self/cgroup` and confirmed with `systemctl [--user] show --property=MainPID`) and runs
-`<data>/bin/hird`, not a link. A hub started by hand answers `update_unsupported`. A hub in WSL
+`<data>/bin/hird`, not a link. A hub started by hand answers `update_unsupported`. A hub moved from Windows into a WSL system service
 that serves its PC's Windows takes [the P432 path](15-hub-transfer.md#updating-from-a-phone-p432)
 instead.
 
