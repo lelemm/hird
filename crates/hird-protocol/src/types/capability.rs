@@ -70,6 +70,9 @@ open_enum! {
         ProjectChangeFolder = "projectChangeFolder",
         /// As a daemon feature: `hirdd` implements `worktree/list` and `worktree/create` (P609).
         Worktrees = "worktrees",
+        /// As a daemon feature: `hirdd` implements `worktree/branches` and `worktree/create`'s
+        /// `base` (P613).
+        WorktreeBase = "worktreeBase",
         ThreadWake = "threadWake",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.

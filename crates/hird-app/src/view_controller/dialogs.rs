@@ -104,12 +104,24 @@ fn settings_dialog(app: &HirdApp) -> Option<Value> {
 }
 
 /// New worktree (P609): the Android sheet reads `fields`,
-/// `body` and `hint`.
+/// `body`, `hint` and, under `worktreeBase` (P613), the branches as `folders` rows.
 fn new_worktree_view(app: &HirdApp, d: &hird_core::worktrees::NewWorktree) -> Value {
+    use hird_core::worktrees::{BASE, BRANCHES, Branches};
     let view = d.view(d.root(&app.client.state).as_deref());
     let mut v = described("newWorktree", view.clone());
+    v["instance"] = json!(format!("newWorktree:{}:{}", d.draft, d.project));
+    v["fieldRevision"] = json!(d.revision);
     if app.ui.platform == hird_core::input::Platform::Android {
-        v["fields"] = json!([live_field("name", "Name", &d.name)]);
+        let mut fields = vec![live_field("name", "Name", &d.name)];
+        if d.branches != Branches::Unsupported {
+            fields.push(live_field(BASE, "Based on", &d.base));
+            if let Some(dialog_view::Block::List(l)) = view.body.iter().find(|b| matches!(b, dialog_view::Block::List(l) if l.name == BRANCHES)) {
+                let entries: Vec<Value> = l.items.iter().map(|(id, label)| json!({ "id": "branch", "label": label, "path": id, "enabled": true })).collect();
+                v["folders"] = json!({ "text": l.header, "entries": entries, "hint": l.note });
+            }
+        }
+        v["fields"] = json!(fields);
+        v["submitBlocked"] = json!(d.blocked());
         v["body"] = json!(view.body.iter().find_map(|b| match b {
             dialog_view::Block::Status { tone: dialog_view::Tone::Info, text } => Some(text.clone()),
             _ => None,
@@ -417,7 +429,7 @@ fn picker_view(app: &HirdApp, d: &crate::folder_picker::PickerDialog) -> Value {
     }
     let mut form = form("folderPicker", "Choose a folder",
         &format!("On {machine}\nA full path, or one starting with ~."), v.primary_label(),
-        vec![live_field("path", "Folder", &v.field)]);
+        vec![live_field("path", "Folder", &v.field), live_field(hird_core::folder_picker::FILTER, "Filter", &v.filter)]);
     form["instance"] = instance;
     form["fieldRevision"] = json!(d.picker.revision);
     form["submitBlocked"] = json!(v.blocked);
@@ -558,6 +570,9 @@ fn picker_command(app: &mut HirdApp, name: &str, p: &Value) {
     if let Some(path) = v["path"].as_str() {
         d.picker.edit(path);
     }
+    if let Some(filter) = v[hird_core::folder_picker::FILTER].as_str() {
+        d.picker.filter_edit(filter);
+    }
     match name {
         "dialog.cancel" => {
             app.ui.folder_picker = None;
@@ -590,6 +605,15 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         return Ok(());
     }
     let v = &p["values"];
+    if id == "newWorktree" && name == "dialog.action" && string(p, "action") == "branch" {
+        if let Some(d) = app.client.state.new_worktree.as_mut() {
+            if let Some(text) = v["name"].as_str() {
+                d.edit_name(text);
+            }
+            d.choose(p["item"].as_str().unwrap_or_else(|| string(p, "path")));
+        }
+        return Ok(());
+    }
     if id == "folderPicker" {
         picker_command(app, name, p);
         return Ok(());
@@ -680,12 +704,13 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                 }
             }
             "newWorktree" => {
-                if let Some(d) = app.client.state.new_worktree.as_mut().filter(|d| d.status != hird_core::worktrees::Status::Creating)
-                    && let Some(text) = v["name"].as_str()
-                    && text != d.name
-                {
-                    d.name = text.to_owned();
-                    d.status = hird_core::worktrees::Status::Editing;
+                if let Some(d) = app.client.state.new_worktree.as_mut() {
+                    if let Some(text) = v["name"].as_str() {
+                        d.edit_name(text);
+                    }
+                    if let Some(text) = v[hird_core::worktrees::BASE].as_str() {
+                        d.edit_base(text);
+                    }
                 }
             }
             "openAddress" => {
@@ -795,11 +820,18 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         "newWorktree" => {
             // The dialog stays open until the target answers; its refusal shows there.
             let Some(d) = app.client.state.new_worktree.as_mut() else { return Ok(()) };
-            if let Some(name) = v["name"].as_str().filter(|_| d.status != hird_core::worktrees::Status::Creating) {
-                d.name = name.to_owned();
+            if let Some(name) = v["name"].as_str() {
+                d.edit_name(name);
             }
-            if let Some(why) = hird_core::worktrees::invalid_name(&d.name) {
-                return Err(format!("{why}."));
+            if let Some(base) = v[hird_core::worktrees::BASE].as_str() {
+                d.edit_base(base);
+            }
+            // A narrowed branch filter chooses its best match first (P613).
+            if !d.submit() {
+                return match d.blocked() {
+                    Some(why) if d.status != hird_core::worktrees::Status::Creating => Err(format!("{why}.")),
+                    _ => Ok(()),
+                };
             }
             Some(Action::CreateWorktree)
         }
@@ -1056,16 +1088,16 @@ mod tests {
         settle(&mut app);
         let picker = view(&app);
         assert_eq!(picker["id"], "folderPicker");
-        assert_eq!(picker["presentation"]["body"][2]["header"], "/home/dev/api");
-        assert_eq!(picker["presentation"]["body"][2]["items"], json!([["parent", "Parent folder"]]));
+        assert_eq!(picker["presentation"]["body"][3]["header"], "/home/dev/api");
+        assert_eq!(picker["presentation"]["body"][3]["items"], json!([["parent", "Parent folder"]]));
         assert_eq!(picker["submit"], "Use this folder");
         send(&mut app, "dialog.action", json!({ "action": "folder", "item": "folder:/etc" }));
         settle(&mut app);
-        assert_eq!(view(&app)["presentation"]["body"][2]["header"], "/home/dev/api", "only listed rows open");
+        assert_eq!(view(&app)["presentation"]["body"][3]["header"], "/home/dev/api", "only listed rows open");
         send(&mut app, "dialog.action", json!({ "action": "folder", "item": "parent" }));
         settle(&mut app);
         let up = view(&app);
-        assert_eq!(up["presentation"]["body"][2]["header"], "/home/dev");
+        assert_eq!(up["presentation"]["body"][3]["header"], "/home/dev");
         assert_eq!(up["presentation"]["body"][1]["value"]["controls"][0]["value"], "/home/dev");
         assert!(up["fieldRevision"].as_u64().unwrap() > picker["fieldRevision"].as_u64().unwrap());
         // Typing a folder (relative to the one shown) goes there; a missing one is explained.
@@ -1075,10 +1107,10 @@ mod tests {
         settle(&mut app);
         let missing = view(&app);
         assert_eq!(missing["presentation"]["body"][1]["value"]["controls"][0]["error"], "No folder at /home/dev/nowhere");
-        assert_eq!(missing["presentation"]["body"][2]["header"], "/home/dev", "the folder shown stays");
+        assert_eq!(missing["presentation"]["body"][3]["header"], "/home/dev", "the folder shown stays");
         send(&mut app, "dialog.submit", json!({ "values": { "path": "scratch" } }));
         settle(&mut app);
-        assert_eq!(view(&app)["presentation"]["body"][2]["header"], "/home/dev/scratch");
+        assert_eq!(view(&app)["presentation"]["body"][3]["header"], "/home/dev/scratch");
         assert_eq!(app.ui.create_project.as_ref().unwrap().folder, "/home/dev/api", "browsing leaves the field alone");
         // Cancel: back to Create project, unchanged.
         send(&mut app, "dialog.cancel", json!({}));
@@ -1102,6 +1134,49 @@ mod tests {
         assert!(used["submitBlocked"].is_null());
     }
 
+    /// P613 on Android: New worktree has a Based on field over the branches (as rows); a row
+    /// chooses one and the name follows it; Create sends it as the base.
+    #[test]
+    fn android_new_worktree_is_based_on_a_branch() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.platform = hird_core::input::Platform::Android;
+        for _ in 0..6 {
+            app.pump_demo();
+        }
+        let devbox = hird_protocol::TargetId::new("devbox");
+        let t = app.client.state.targets.iter_mut().find(|t| t.entry.id == devbox).unwrap();
+        t.entry.state.daemon = Some(serde_json::from_value(json!({
+            "build": "demo", "older": false, "schemaHashMatches": true, "worktrees": true, "worktreeBase": true
+        })).unwrap());
+        let project = app.client.state.projects.iter().find(|p| p.target == devbox && p.name == "hird").unwrap().id.clone();
+        let d = app.client.new_thread(devbox, None);
+        app.client.set_draft_project(d, &project);
+        app.client.open_new_worktree(d);
+        settle(&mut app);
+        let v = view(&app);
+        assert_eq!(v["id"], "newWorktree");
+        assert_eq!(v["fields"][1]["id"], hird_core::worktrees::BASE);
+        assert_eq!(v["fields"][1]["value"], "main");
+        let rows: Vec<String> = v["folders"]["entries"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap().to_owned()).collect();
+        assert!(rows.contains(&"branch:origin/feature/frame-decoder".to_owned()), "{rows:?}");
+        assert_eq!(v["submitBlocked"], "Name the worktree");
+        send(&mut app, "dialog.change", json!({ "values": { "base": "frame" } }));
+        let narrowed = view(&app);
+        assert_eq!(narrowed["folders"]["entries"].as_array().unwrap().len(), 1);
+        send(&mut app, "dialog.action", json!({ "action": "branch", "path": "branch:origin/feature/frame-decoder", "values": { "name": "" } }));
+        let chosen = view(&app);
+        assert_eq!(chosen["fields"][0]["value"], "feature-frame-decoder", "the name follows the branch");
+        assert_eq!(chosen["fields"][1]["value"], "origin/feature/frame-decoder");
+        assert!(chosen["fieldRevision"].as_u64().unwrap() > v["fieldRevision"].as_u64().unwrap());
+        assert!(chosen["submitBlocked"].is_null());
+        let current = view(&app);
+        command(&mut app, "dialog.submit", &json!({ "id": "newWorktree", "instance": current["instance"],
+            "values": { "name": "feature-frame-decoder", "base": "origin/feature/frame-decoder" } })).unwrap();
+        let sent = app.demo.as_ref().unwrap().requests();
+        assert!(sent.iter().any(|(_, method, params)| method == "worktree/create" && params["base"] == "origin/feature/frame-decoder"), "{sent:?}");
+    }
+
     /// Android: `~` names the project after the home folder; the picker is a form with the
     /// folder's rows and Home; a relative folder is refused.
     #[test]
@@ -1119,6 +1194,20 @@ mod tests {
         assert_eq!(picker["id"], "folderPicker");
         assert_eq!(picker["folders"]["text"], "/home/dev");
         assert!(picker["folders"]["entries"].as_array().unwrap().iter().any(|e| e["path"] == "folder:/home/dev/hird"));
+        // P614: the filter narrows the rows (no Parent folder), and submitting opens the best.
+        send(&mut app, "dialog.change", json!({ "values": { "filter": "hrd" } }));
+        let filtered = view(&app);
+        let entries = filtered["folders"]["entries"].as_array().unwrap();
+        assert_eq!(entries.first().map(|e| e["path"].clone()), Some(json!("folder:/home/dev/hird")), "{entries:?}");
+        assert!(entries.iter().all(|e| e["path"] != "parent"));
+        assert_eq!(filtered["submit"], "Open folder");
+        send(&mut app, "dialog.submit", json!({ "values": { "filter": "hrd" } }));
+        settle(&mut app);
+        let inside = view(&app);
+        assert_eq!(inside["folders"]["text"], "/home/dev/hird");
+        assert_eq!(inside["fields"][1]["value"], "", "the filter empties in another folder");
+        send(&mut app, "dialog.action", json!({ "action": "home" }));
+        settle(&mut app);
         send(&mut app, "dialog.action", json!({ "action": "folder", "path": "folder:/home/dev/hird" }));
         settle(&mut app);
         assert_eq!(view(&app)["folders"]["text"], "/home/dev/hird");

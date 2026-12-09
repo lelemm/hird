@@ -109,12 +109,13 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut HirdApp, purpose: PickerFor) {
         let state = &app.client.state;
         let Some(d) = app.ui.folder_picker.as_mut() else { return };
         match e {
+            Event::Edit(name, text) if name == core::FILTER => d.picker.filter_edit(&text),
             Event::Edit(_, text) => d.picker.edit(&text),
             Event::Press(name, _) if name == "home" => d.picker.home(),
             Event::Choose(_, item) => {
                 d.picker.choose(state, &item);
             }
-            Event::Action(a) if a == "go" || a == "use" => submit(app),
+            Event::Action(a) if a == "go" || a == "open" || a == "use" => submit(app),
             Event::Action(_) => app.ui.folder_picker = None,
             _ => {}
         }

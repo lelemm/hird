@@ -901,6 +901,7 @@ mod tests {
             terminal: true,
             budget_time_limit: false,
             worktrees: false,
+            worktree_base: false,
             terminal_unavailable_reason: None,
         });
         (client, hub, Browsers::default(), key)

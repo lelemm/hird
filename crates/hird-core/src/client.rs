@@ -203,6 +203,8 @@ enum Call {
     WorktreeList(String),
     /// `worktree/create` from the New worktree dialog of `draft`.
     WorktreeCreate { draft: u64, project: String },
+    /// `worktree/branches` for the New worktree dialog of `draft` (P613).
+    WorktreeBranches { draft: u64, project: String },
     Find { query: String },
     SidebarOlder(OlderScope),
     Shutdown,
@@ -1746,6 +1748,12 @@ impl Client {
                 let list = serde_json::from_value::<hird_protocol::WorktreeListResult>(result).map(|r| r.worktrees).unwrap_or_default();
                 self.state.worktrees.insert(project, list);
             }
+            Call::WorktreeBranches { draft, project } => {
+                let read = serde_json::from_value::<hird_protocol::WorktreeBranchesResult>(result).map_err(|_| "The machine's answer could not be read.".to_owned());
+                if let Some(d) = self.state.new_worktree.as_mut().filter(|d| d.draft == draft && d.project == project) {
+                    d.branches_read(read);
+                }
+            }
             Call::WorktreeCreate { draft, project } => {
                 let Ok(r) = serde_json::from_value::<hird_protocol::WorktreeCreateResult>(result) else {
                     self.worktree_failed(draft, &project, "The machine's answer could not be read.".to_owned());
@@ -2333,6 +2341,11 @@ impl Client {
                     format!("Could not {action} on {name}: {}", error.message)
                 };
                 self.error(None, text);
+            }
+            Call::WorktreeBranches { draft, project } => {
+                if let Some(d) = self.state.new_worktree.as_mut().filter(|d| d.draft == draft && d.project == project) {
+                    d.branches_read(Err(format!("Could not read the branches: {}", error.message.trim_end_matches('.')) + "."));
+                }
             }
             Call::WorktreeList(project) => {
                 // Answered, if only with an error: not asked again until the draft changes.
@@ -4678,23 +4691,33 @@ impl Client {
         if !crate::worktrees::supported(&self.state, &p.target) {
             return;
         }
-        self.state.new_worktree = Some(crate::worktrees::NewWorktree { draft, project, name: String::new(), status: crate::worktrees::Status::Editing });
+        let with_base = crate::worktrees::base_supported(&self.state, &p.target);
+        let (target, wire) = (p.target.clone(), p.wire_id.clone());
+        self.state.new_worktree = Some(crate::worktrees::NewWorktree::new(draft, project.clone(), with_base));
+        if with_base {
+            // Read afresh on every opening: branches come and go between two worktrees.
+            self.routed(&target, m::WORKTREE_BRANCHES, json!({ "projectId": wire }), Call::WorktreeBranches { draft, project });
+        }
     }
 
     /// Create the dialog's worktree (`worktree/create`, with a fresh operation id). Once the
     /// target answers, the draft starts in it; an error stays in the dialog, in words.
     pub fn create_worktree(&mut self) {
         let Some(d) = self.state.new_worktree.as_mut() else { return };
-        if d.status == crate::worktrees::Status::Creating || crate::worktrees::invalid_name(&d.name).is_some() {
+        if d.blocked().is_some() {
             return;
         }
         let Some(p) = self.state.projects.iter().find(|p| p.id == d.project) else { return };
         let (target, wire) = (p.target.clone(), p.wire_id.clone());
         d.name = d.name.trim().to_owned();
         d.status = crate::worktrees::Status::Creating;
-        let (draft, project, name) = (d.draft, d.project.clone(), d.name.clone());
+        let (draft, project, name, base) = (d.draft, d.project.clone(), d.name.clone(), d.base_to_send());
         let op = self.op_id();
-        self.routed(&target, m::WORKTREE_CREATE, json!({ "opId": op, "projectId": wire, "name": name }), Call::WorktreeCreate { draft, project });
+        let mut params = json!({ "opId": op, "projectId": wire, "name": name });
+        if let Some(base) = base {
+            params["base"] = json!(base);
+        }
+        self.routed(&target, m::WORKTREE_CREATE, params, Call::WorktreeCreate { draft, project });
     }
 
     fn worktree_failed(&mut self, draft: u64, project: &str, text: String) {

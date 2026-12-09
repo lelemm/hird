@@ -1,4 +1,4 @@
-//! The new-thread sentence and New worktree (P608, P609) against the demo hub.
+//! The new-thread sentence and New worktree (P608, P609, P613) against the demo hub.
 
 mod common;
 
@@ -7,10 +7,94 @@ use hird_core::worktrees::{self, Status};
 use hird_protocol::TargetId;
 
 fn enable(c: &mut hird_core::client::Client, target: &TargetId, on: bool) {
+    enable_base(c, target, on, false);
+}
+
+fn enable_base(c: &mut hird_core::client::Client, target: &TargetId, on: bool, base: bool) {
     let t = c.state.targets.iter_mut().find(|t| &t.entry.id == target).unwrap();
     t.entry.state.daemon = Some(serde_json::from_value(serde_json::json!({
-        "build": "demo", "older": false, "schemaHashMatches": true, "worktrees": on
+        "build": "demo", "older": false, "schemaHashMatches": true, "worktrees": on, "worktreeBase": base
     })).unwrap());
+}
+
+fn items(view: &hird_core::dialog_view::DialogView) -> Vec<String> {
+    view.body.iter().find_map(|b| match b {
+        hird_core::dialog_view::Block::List(l) if l.name == worktrees::BRANCHES => Some(l.items.iter().map(|i| i.1.clone()).collect()),
+        _ => None,
+    }).unwrap_or_default()
+}
+
+/// P613: New worktree asks what the new branch is based on — the project's local and remote
+/// branches, narrowed by fuzzy match, the checkout's own chosen first.
+#[test]
+fn new_worktree_starts_from_a_branch_found_by_fuzzy_match() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable_base(&mut c, &devbox, true, true);
+    let project = c.state.projects.iter().find(|p| p.target == devbox && p.name == "hird").unwrap().id.clone();
+    let d = c.new_thread(devbox.clone(), None);
+    c.set_draft_project(d, &project);
+    settle(&mut c, &hub);
+    c.open_new_worktree(d);
+    let w = c.state.new_worktree.clone().unwrap();
+    assert_eq!(w.branches, worktrees::Branches::Reading);
+    assert_eq!(w.view(None).actions[0].disabled.as_deref(), Some("Name the worktree"));
+    settle(&mut c, &hub);
+    let w = c.state.new_worktree.clone().unwrap();
+    assert_eq!((w.base.as_str(), w.chosen.as_deref()), ("main", Some("main")), "the checkout's own branch first");
+    let view = w.view(None);
+    assert_eq!(items(&view), ["main · current", "origin/main", "origin/feature/frame-decoder", "origin/release/1.4"], "all of them while it shows the chosen one");
+    assert_eq!(view.initial_focus().as_deref(), Some("field.name"), "the name first");
+
+    // Typing narrows by letters in order; Create waits for a choice; Enter picks the best.
+    let w = c.state.new_worktree.as_mut().unwrap();
+    w.edit_base("frdec");
+    assert_eq!(items(&w.view(None)), ["origin/feature/frame-decoder"]);
+    assert_eq!(w.blocked(), Some("Name the worktree"));
+    w.edit_name("decoder");
+    assert_eq!(w.blocked(), Some("Choose the branch to start from"));
+    assert!(!w.submit(), "Enter chooses, it does not create");
+    assert_eq!(w.chosen.as_deref(), Some("origin/feature/frame-decoder"));
+    assert_eq!(w.name, "decoder", "a typed name stays");
+    assert_eq!(w.blocked(), None);
+    assert_eq!(w.base_to_send().as_deref(), Some("origin/feature/frame-decoder"));
+    assert!(w.view(Some("/home/dev/hird")).body.iter().any(|b| matches!(b, hird_core::dialog_view::Block::Status { text, .. } if text == "Created at /home/dev/hird/.wt/decoder on a new branch decoder, from origin/feature/frame-decoder.")));
+
+    // An emptied name follows a chosen branch, without its remote.
+    w.edit_name("");
+    assert!(w.choose("branch:origin/release/1.4"));
+    assert_eq!(w.name, "release-1.4", "one folder name");
+    assert!(w.choose("branch:origin/main"));
+    assert_eq!(w.name, "main", "still the suggestion: it follows");
+    assert!(!w.choose("branch:nope"), "only listed branches");
+    // The name of an existing local branch checks it out as it is: no base is sent.
+    assert_eq!(w.base_to_send(), None);
+    w.edit_name("later");
+    w.edit_base("zzz");
+    assert!(items(&w.view(None)).is_empty());
+    assert!(!w.submit(), "nothing matches: nothing chosen, nothing created");
+    w.edit_base("origin/release/1.4");
+    assert!(!w.submit(), "an exact name is chosen first");
+    assert_eq!((w.chosen.as_deref(), w.name.as_str()), (Some("origin/release/1.4"), "later"));
+    assert!(w.submit(), "then Enter creates");
+    c.create_worktree();
+    settle(&mut c, &hub);
+    assert!(c.state.new_worktree.is_none(), "created");
+    assert_eq!(c.state.new_threads.iter().find(|x| x.id == d).unwrap().cwd.as_ref().map(|p| p.as_str()), Some("/home/dev/hird/.wt/later"));
+}
+
+/// P613: a target that cannot list the branches still creates from the current checkout.
+#[test]
+fn branches_that_cannot_be_read_leave_the_checkout_as_the_start() {
+    let mut w = worktrees::NewWorktree::new(1, "p".into(), true);
+    w.edit_name("x");
+    assert_eq!(w.blocked(), Some("Reading the branches…"));
+    w.branches_read(Err("Could not read the branches: git is missing.".into()));
+    assert_eq!(w.blocked(), None);
+    assert_eq!(w.base_to_send(), None);
+    let old = worktrees::NewWorktree::new(1, "p".into(), false);
+    assert!(items(&old.view(None)).is_empty());
+    assert!(!old.view(None).body.iter().any(|b| matches!(b, hird_core::dialog_view::Block::List(_))), "an older hirdd: the name only");
 }
 
 #[test]
@@ -36,7 +120,7 @@ fn the_sentence_lists_the_checkouts_and_new_worktree_starts_the_draft_there() {
     let view = dialog.view(dialog.root(&c.state).as_deref());
     assert!(!crate_allowed(&view), "Create waits for a name");
     // A name with a slash is refused before anything is sent.
-    c.state.new_worktree.as_mut().unwrap().name = "fix/login".into();
+    c.state.new_worktree.as_mut().unwrap().edit_name("fix/login");
     c.create_worktree();
     assert_eq!(c.state.new_worktree.as_ref().unwrap().status, Status::Editing);
     c.state.new_worktree.as_mut().unwrap().name = " fix-login ".into();

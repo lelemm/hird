@@ -771,7 +771,15 @@ step.*
   draft.
 - Centre (P608): "Create a thread for **api ▾** in the worktree **main ▾**", centred, with
   "local · /home/dev/api" quiet under it. The worktree menu lists the project's checkouts and
-  ends with **New worktree…** (P609), which asks for a name and creates `.wt/<name>`.
+  ends with **New worktree…** (P609), which asks for a name and creates `.wt/<name>` — and,
+  when the target has `worktreeBase` (P613), what it is **Based on**: a filter field holding
+  `main`, over a code-ground list of the local and remote branches (`main · current`,
+  `fix-login`, `origin/main`, `origin/feature/frame-decoder`). Typing `frdec` narrows the list
+  to `origin/feature/frame-decoder`; ↑ ↓ and Enter (or a click) choose it, and an empty name
+  follows it as `feature-frame-decoder`. The line under it reads "Created at
+  /home/dev/api/.wt/feature-frame-decoder on a new branch feature-frame-decoder, from
+  origin/feature/frame-decoder." Create worktree waits ("Choose the branch to start from")
+  while the filter shows something other than the chosen branch.
 - The **model picker is open**, attached directly above its trigger in the control row,
   grouped by provider instance:
   - **Codex** — gpt-6.2-sol (ticked, "default"), gpt-6.2-astra, gpt-6.1-terra
@@ -1206,13 +1214,18 @@ by typing or by walking, and never lose what was in the dialog underneath.*
 - Over Create project (or Settings → Projects' plate), a second dialog of the same form width,
   its own scrim on top: title "Choose a folder".
   - "Machine": `devbox`.
-  - "Folder": a text field holding the folder shown, `/home/dev/scratch`, focused, and a quiet
+  - "Folder": a text field holding the folder shown, `/home/dev/scratch`, and a quiet
     **Home** beside it. Beneath, in secondary text: "A full path, or one starting with ~. Enter
     goes to a folder you type."
+  - "Filter" (P614): an empty field, focused, "Type to filter the folders". Typing `sp7`
+    narrows the rows to the subfolders it matches, letters in order, best first (`spike-7`),
+    and hides Parent folder; ↑ and ↓ move a cursor over the rows from the field, Enter opens
+    the row under it — or the best match, the primary then reading **Open folder  ⏎**. The
+    filter empties in the folder opened.
   - The folder shown, in mono, over a code-ground list: **Parent folder**, then the
     subfolders (`notes`, `spike-7`). Arrows move in the list; Enter or a click opens a row.
   - Under the rows, in secondary text when it applies: "Reading the folder…", "No folders
-    here." or "Only the first entries are shown."
+    here.", "No folders match “x”." or "Only the first entries are shown."
   - Actions: **Use this folder  ⏎** and **Cancel  Esc**. With a different path typed in the
     field the primary reads **Go to folder  ⏎**.
 - Typing `nowhere` and Enter: the list keeps `/home/dev/scratch`; under the field, in the

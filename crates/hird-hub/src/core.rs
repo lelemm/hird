@@ -2636,6 +2636,7 @@ impl Core {
         let file_view = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::FileView));
         let budget_time_limit = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::BudgetTimeLimit));
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
+        let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
         let new = ConnectionState {
@@ -2653,6 +2654,7 @@ impl Core {
                 terminal,
                 budget_time_limit,
                 worktrees,
+                worktree_base,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
             update: None,
@@ -3738,6 +3740,12 @@ impl Core {
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees))
         {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot list or create worktrees yet; update it.")));
+        }
+        // An older hirdd would ignore `base` and start the branch from HEAD: refused instead (P613).
+        if (method == names::WORKTREE_BRANCHES || (method == names::WORKTREE_CREATE && request.params.get("base").is_some_and(|b| !b.is_null())))
+            && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot start a worktree from another branch yet; update it.")));
         }
         if method == names::REQUEST_DISMISS
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RequestDismiss))
