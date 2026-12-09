@@ -354,6 +354,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
 
     rename_dialog(ui.ctx(), app, actions);
     create_project_dialog(ui.ctx(), app, actions);
+    crate::folder_picker::show(ui.ctx(), app, crate::folder_picker::PickerFor::CreateProject);
     crate::dialogs::fork(ui.ctx(), app, actions);
     crate::dialogs::delete(ui.ctx(), app, actions);
     crate::dialogs::archive(ui.ctx(), app, actions);
@@ -425,51 +426,38 @@ pub(crate) fn empty_workspace(app: &HirdApp) -> String {
 
 
 /// Create project (screen 29) on the dialog host (`hird_core::projects::create_dialog`): the
-/// machine shown, the folder with Browse… and its folder browser (the target's `fs/list`),
-/// the repository root, the name; Create project (Enter) or Cancel.
+/// machine shown, the folder (Browse… opens the folder picker over it, P606), the repository
+/// root, the name; Create project (Enter) or Cancel.
 fn create_project_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let p = app.p;
+    let Some(target) = app.ui.create_project.as_ref().map(|cp| cp.target.clone()) else { return };
+    // The home folder resolves `~` and names a project in it.
+    crate::folder_picker::ensure_home(app, &target);
     let Some(mut cp) = app.ui.create_project.take() else { return };
+    let home = hird_core::folder_picker::home(&app.client.state, &cp.target).map(str::to_owned);
+    cp.folder_changed(home.as_deref());
     let machine = app.client.state.target_name(&cp.target);
     let moving = project_thread_count(app, &cp.target, &cp.folder);
-    let browse = cp.browse.as_deref().map(|path| hird_core::projects::browse_view(&app.client.state, &cp.target, path));
-    let view = hird_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving, browse.as_ref());
+    let view = hird_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving);
     let mut keep = true;
+    let mut browse = false;
     for e in crate::ux_dialog::show(ctx, &p, &view) {
         use crate::ux_dialog::Event;
         match e {
             Event::Edit(name, text) if name == "name" => cp.name = text,
-            Event::Edit(_, text) => cp.folder = text,
-            Event::Press(name, _) => match name.as_str() {
-                "browse" => {
-                    if cp.browse.take().is_none() {
-                        let start = cp.browse_start();
-                        actions.push(Action::FsList(cp.target.clone(), start.clone()));
-                        cp.browse = Some(start);
-                    }
-                }
-                "use" => {
-                    if let Some(b) = &browse {
-                        cp.folder = format!("{}/", b.path.trim_end_matches('/'));
-                        cp.name = hird_core::projects::suggested_name(&b.path);
-                    }
-                    cp.browse = None;
-                }
-                _ => {
-                    if let Some(root) = cp.repo_root.clone() {
-                        cp.folder = root;
-                    }
-                }
-            },
-            Event::Choose(_, item) => {
-                let to = if item == hird_core::projects::BROWSE_PARENT { browse.as_ref().and_then(|b| b.parent.clone()) } else { item.strip_prefix("browse.").map(str::to_owned) };
-                if let Some(g) = to {
-                    actions.push(Action::FsList(cp.target.clone(), g.clone()));
-                    cp.navigate_folder(g);
+            Event::Edit(_, text) => {
+                cp.folder = text;
+                cp.folder_changed(home.as_deref());
+            }
+            Event::Press(name, _) if name == "browse" => browse = true,
+            Event::Press(..) => {
+                if let Some(root) = cp.repo_root.clone() {
+                    cp.folder = root;
+                    cp.folder_changed(home.as_deref());
                 }
             }
             Event::Action(a) if a == "create" => {
-                let now = hird_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving, browse.as_ref());
+                let now = hird_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving);
                 if crate::ux_dialog::allowed(&now, "create") {
                     actions.push(Action::CreateProject(cp.clone()));
                     keep = false;
@@ -480,18 +468,22 @@ fn create_project_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut V
         }
     }
     if keep {
+        let start = cp.folder.clone();
         app.ui.create_project = Some(cp);
+        if browse {
+            crate::folder_picker::open(app, &target, &start, crate::folder_picker::PickerFor::CreateProject);
+        }
     }
 }
 
 pub(crate) fn project_thread_count(app: &HirdApp, target: &hird_protocol::TargetId, folder: &str) -> usize {
-    let folder = folder.trim();
-    let folder = match (folder, app.client.state.fs_listings.get(&(target.clone(), String::new()))) {
-        ("~", Some(hird_core::state::FsListingState::Ready(home))) => home.path.as_str(),
-        _ => folder,
+    use hird_core::folder_picker::{Resolution, home, resolve};
+    let folder = match resolve(folder, home(&app.client.state, target), None) {
+        Resolution::Full(path) => path,
+        _ => folder.trim().to_owned(),
     };
     app.client.state.threads.iter().filter(|(key, record)| {
-        &key.target == target && hird_core::projects::contains(folder, record.summary.cwd.as_str())
+        &key.target == target && hird_core::projects::contains(&folder, record.summary.cwd.as_str())
             && app.client.state.project_of(key).is_none()
     }).count()
 }
@@ -660,6 +652,7 @@ fn resize_edge(ui: &mut egui::Ui, app: &mut HirdApp, side: egui::Rect) {
 mod tests {
     use super::*;
 
+    /// One window pass over Create project and the folder picker, with the keyboard gate.
     fn pass(ctx: &egui::Context, app: &mut HirdApp, keys: &[(egui::Key, egui::Modifiers)]) -> Vec<Action> {
         let mut acts = Vec::new();
         let input = egui::RawInput {
@@ -668,7 +661,9 @@ mod tests {
             ..Default::default()
         };
         ctx.run_ui(input, |ui| {
+            crate::ux_dialog::hold_keys(ui.ctx(), &app.requested_dialogs());
             create_project_dialog(ui.ctx(), app, &mut acts);
+            crate::folder_picker::show(ui.ctx(), app, crate::folder_picker::PickerFor::CreateProject);
             crate::ux_dialog::end_pass(ui.ctx());
         })
         .textures_delta
@@ -676,96 +671,140 @@ mod tests {
         acts
     }
 
+    /// Passes with the demo target answering in between, until the picker's folder has listed.
+    fn settle(ctx: &egui::Context, app: &mut HirdApp) {
+        for _ in 0..6 {
+            app.pump_demo();
+            pass(ctx, app, &[]);
+        }
+    }
+
+    fn focused(ctx: &egui::Context, dialog: &str, part: &str) -> bool {
+        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", dialog)).with(part))
+    }
+
     fn at(ctx: &egui::Context, part: &str) -> bool {
-        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", "create-project")).with(part))
+        focused(ctx, "create-project", part)
+    }
+
+    fn in_picker(ctx: &egui::Context, part: &str) -> bool {
+        focused(ctx, hird_core::folder_picker::DIALOG_ID, part)
+    }
+
+    fn picker_view(app: &HirdApp) -> hird_core::folder_picker::PickerView {
+        app.ui.folder_picker.as_ref().expect("the picker is open").picker.view(&app.client.state)
     }
 
     const N: egui::Modifiers = egui::Modifiers::NONE;
 
-    /// Create project by keyboard: it opens in the folder; Tab to Browse…, Space opens the
-    /// browser; in the list Down and Enter go into a subfolder; Enter in the name creates.
+    /// Create project by keyboard (P606): it opens in the folder; Tab to Browse…, Space opens
+    /// the folder picker over it at that folder, its path field focused; in the list Down and
+    /// Enter go up a folder (the Folder field behind stays as it was); Enter in the path field
+    /// uses the folder shown; the name follows; Enter in the name creates.
     #[test]
     fn create_project_by_keyboard() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
         app.ui.create_project = Some(crate::sidebar::create_project_for(&app, &"devbox".into(), "~/scratch/spike-7"));
-        for _ in 0..2 {
-            pass(&ctx, &mut app, &[]);
-        }
+        settle(&ctx, &mut app);
         assert!(at(&ctx, "field.folder"), "it opens in the folder");
+        assert_eq!(app.ui.create_project.as_ref().unwrap().name, "spike-7");
         pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
         assert!(at(&ctx, "field.browse"));
-        let acts = pass(&ctx, &mut app, &[(egui::Key::Space, N)]);
-        assert!(matches!(acts.as_slice(), [Action::FsList(..)]), "{acts:?}");
-        let start = app.ui.create_project.as_ref().and_then(|c| c.browse.clone()).expect("the browser is open");
-        app.apply(acts);
-        app.pump_demo();
-        pass(&ctx, &mut app, &[]);
-        // Browse… → Use this folder → the list.
-        pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
-        pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
-        assert!(at(&ctx, "field.folders"));
-        pass(&ctx, &mut app, &[(egui::Key::ArrowDown, N)]);
+        pass(&ctx, &mut app, &[(egui::Key::Space, N)]);
+        assert!(app.ui.folder_picker.is_some(), "Browse… opens the picker");
+        settle(&ctx, &mut app);
+        assert!(in_picker(&ctx, "field.path"), "the picker opens in its path field");
+        let v = picker_view(&app);
+        assert_eq!(v.folder.as_deref(), Some("/home/dev/scratch/spike-7"), "`~/…` opens in the home folder");
+        assert_eq!(v.field, "/home/dev/scratch/spike-7");
+        for _ in 0..4 {
+            if in_picker(&ctx, "field.folders") { break; }
+            pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        }
+        assert!(in_picker(&ctx, "field.folders"));
         pass(&ctx, &mut app, &[(egui::Key::ArrowDown, N)]);
         let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
-        assert!(matches!(acts.as_slice(), [Action::FsList(_, to)] if *to != start), "{acts:?}");
-        assert!(app.ui.create_project.is_some(), "Enter in the list does not create");
-        // Tab: the name, after the list.
-        pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        assert!(acts.is_empty(), "Enter in the list neither creates nor chooses: {acts:?}");
+        settle(&ctx, &mut app);
+        assert_eq!(picker_view(&app).folder.as_deref(), Some("/home/dev/scratch"), "Parent folder");
+        assert_eq!(app.ui.create_project.as_ref().unwrap().folder, "~/scratch/spike-7", "browsing does not write the Folder field");
+        for _ in 0..4 {
+            if in_picker(&ctx, "field.path") { break; }
+            pass(&ctx, &mut app, &[(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        }
+        assert!(in_picker(&ctx, "field.path"));
+        pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
+        assert!(app.ui.folder_picker.is_none(), "Use this folder closes the picker");
+        let cp = app.ui.create_project.as_ref().unwrap();
+        assert_eq!(cp.folder, "/home/dev/scratch");
+        assert_eq!(cp.name, "scratch", "the suggested name follows the folder");
+        pass(&ctx, &mut app, &[]);
+        for _ in 0..6 {
+            if at(&ctx, "field.name") { break; }
+            pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        }
         assert!(at(&ctx, "field.name"));
         let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
-        assert!(matches!(acts.as_slice(), [Action::CreateProject(_)]), "{acts:?}");
+        assert!(matches!(acts.as_slice(), [Action::CreateProject(cp)] if cp.folder == "/home/dev/scratch"), "{acts:?}");
     }
 
+    /// Esc in the picker goes back to Create project unchanged (Create project stays open);
+    /// the repository root still fills the folder; a relative folder is a field error that
+    /// blocks Create.
     #[test]
-    fn shell_project_folder_browser_goes_to_parent_and_applies_the_browsed_path_or_root() {
+    fn escape_from_the_picker_keeps_create_project_and_relative_folders_are_refused() {
         use egui::Key;
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
         let target = hird_protocol::TargetId::new("devbox");
         let mut project = crate::sidebar::create_project_for(&app, &target, "/home/dev/scratch/");
         project.repo_root = Some("/home/dev/hird/".into());
+        project.name = "Typed by me".into();
         app.ui.create_project = Some(project);
-        for _ in 0..2 { pass(&ctx, &mut app, &[]); }
-        assert!(app.ui.create_project.as_ref().unwrap().browse.is_none());
+        settle(&ctx, &mut app);
         pass(&ctx, &mut app, &[(Key::Tab, N)]);
         assert!(at(&ctx, "field.browse"));
-        let actions = pass(&ctx, &mut app, &[(Key::Space, N)]);
-        assert!(matches!(actions.as_slice(), [Action::FsList(t, path)] if *t == target && path == "/home/dev/scratch/"), "{actions:?}");
-        app.apply(actions);
-        app.pump_demo();
-        pass(&ctx, &mut app, &[]);
-        assert_eq!(app.ui.create_project.as_ref().unwrap().browse.as_deref(), Some("/home/dev/scratch/"));
-
-        pass(&ctx, &mut app, &[(Key::Tab, N)]);
-        pass(&ctx, &mut app, &[(Key::Tab, N)]);
-        assert!(at(&ctx, "field.folders"));
-        pass(&ctx, &mut app, &[(Key::ArrowDown, N)]);
-        let actions = pass(&ctx, &mut app, &[(Key::Enter, N)]);
-        assert!(matches!(actions.as_slice(), [Action::FsList(t, path)] if *t == target && path == "/home/dev"));
-        app.apply(actions);
-        app.pump_demo();
-        pass(&ctx, &mut app, &[]);
-        let current = app.ui.create_project.as_ref().unwrap();
-        assert_eq!(current.browse.as_deref(), Some("/home/dev"));
-        assert_eq!(current.folder, "/home/dev", "navigation updates the folder field as in the release");
-
-        pass(&ctx, &mut app, &[(Key::Tab, egui::Modifiers::SHIFT)]);
-        assert!(at(&ctx, "field.use"));
         pass(&ctx, &mut app, &[(Key::Space, N)]);
-        let current = app.ui.create_project.as_ref().unwrap();
-        assert!(current.browse.is_none());
-        assert_eq!(current.folder, "/home/dev/");
-        assert_eq!(current.name, "dev");
+        settle(&ctx, &mut app);
+        assert_eq!(picker_view(&app).folder.as_deref(), Some("/home/dev/scratch"));
+        // Into a subfolder, then Esc.
+        for _ in 0..4 {
+            if in_picker(&ctx, "field.folders") { break; }
+            pass(&ctx, &mut app, &[(Key::Tab, N)]);
+        }
+        pass(&ctx, &mut app, &[(Key::ArrowDown, N)]);
+        pass(&ctx, &mut app, &[(Key::ArrowDown, N)]);
+        pass(&ctx, &mut app, &[(Key::Enter, N)]);
+        settle(&ctx, &mut app);
+        assert_eq!(picker_view(&app).folder.as_deref(), Some("/home/dev/scratch/spike-7"));
+        pass(&ctx, &mut app, &[(Key::Escape, N)]);
+        assert!(app.ui.folder_picker.is_none());
+        let cp = app.ui.create_project.as_ref().expect("Create project stays open");
+        assert_eq!(cp.folder, "/home/dev/scratch/");
+        assert_eq!(cp.name, "Typed by me");
+        pass(&ctx, &mut app, &[]);
 
-        let root = egui::Id::unique(("ux-dialog", "create-project")).with("field.root");
         for _ in 0..8 {
             if at(&ctx, "field.root") { break; }
             pass(&ctx, &mut app, &[(Key::Tab, N)]);
         }
-        assert_eq!(ctx.memory(|m| m.focused()), Some(root));
+        assert!(at(&ctx, "field.root"));
         pass(&ctx, &mut app, &[(Key::Space, N)]);
-        assert_eq!(app.ui.create_project.as_ref().unwrap().folder, "/home/dev/hird/");
+        let cp = app.ui.create_project.as_ref().unwrap();
+        assert_eq!(cp.folder, "/home/dev/hird/");
+        assert_eq!(cp.name, "Typed by me", "a typed name is never replaced");
+
+        app.ui.create_project.as_mut().unwrap().folder = "projects/x".into();
+        let cp = app.ui.create_project.as_ref().unwrap();
+        let view = hird_core::projects::create_dialog("devbox", &cp.folder, &cp.name, None, 0);
+        assert!(!crate::ux_dialog::allowed(&view, "create"));
+        for _ in 0..8 {
+            if at(&ctx, "field.name") { break; }
+            pass(&ctx, &mut app, &[(Key::Tab, N)]);
+        }
+        let acts = pass(&ctx, &mut app, &[(Key::Enter, N)]);
+        assert!(acts.is_empty(), "a relative folder does not create: {acts:?}");
     }
 
     #[test]

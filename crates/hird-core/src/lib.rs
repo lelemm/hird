@@ -39,6 +39,7 @@ pub mod dialogs;
 pub mod diff;
 pub mod display;
 pub mod first_run;
+pub mod folder_picker;
 pub mod fork;
 pub mod header;
 pub mod wake;

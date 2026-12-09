@@ -1786,6 +1786,7 @@ fn modal_open(app: &HirdApp) -> bool {
         || u.rename.is_some()
         || u.fork.is_some()
         || u.create_project.is_some()
+        || u.folder_picker.is_some()
         || u.quit_confirm
 }
 
@@ -1872,13 +1873,14 @@ pub(crate) fn create_project_for(app: &HirdApp, target: &hird_protocol::TargetId
         .find_map(|(_, r)| r.summary.project.as_ref())
         .map(|p| p.path.as_str().trim_end_matches("/.git").to_owned())
         .filter(|root| root != folder);
+    let name = hird_core::folder_picker::suggested_name(folder, hird_core::folder_picker::home(&app.client.state, target));
     crate::app::CreateProject {
         target: target.clone(),
         folder: folder.to_owned(),
-        name: hird_core::projects::suggested_name(folder),
+        suggested: name.clone(),
+        name,
         repo_root,
         for_draft: None,
-        browse: None,
         field_revision: 0,
     }
 }

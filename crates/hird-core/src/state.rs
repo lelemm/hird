@@ -596,6 +596,8 @@ pub struct AppState {
     pub fork_previews: BTreeMap<(ThreadKey, InstanceId), ForkPreviewState>,
     /// `fs/list` answers, by target and directory asked for ("" for the home directory).
     pub fs_listings: BTreeMap<(TargetId, String), FsListingState>,
+    /// Listings asked for again while their last answer stays on screen.
+    pub fs_reloading: std::collections::BTreeSet<(TargetId, String)>,
     /// Metadata for the installation's skills, shared across composers.
     pub catalog_skills: Vec<hird_protocol::CatalogSkillInfo>,
     /// Why the hub's skill index could not be read.

@@ -75,6 +75,7 @@ mod images;
 mod input_queue;
 mod artifacts;
 mod first_run;
+mod folder_picker;
 mod icons;
 mod keyboard;
 mod limits_ui;

@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { FAKE, TestClient, emitLateDeletedQuestion, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until, waitTurnDone, RpcFailure } from "./helpers.js";
 import type { InboxListResult } from "../src/protocol/generated/types.js";
 import { AlreadyServing } from "../src/session/server.js";
-import { normaliseRemote } from "../src/session/fsinfo.js";
+import { expandHomeAlias, normaliseRemote } from "../src/session/fsinfo.js";
 
 const code = (c: string) => (e: unknown) => e instanceof RpcFailure && e.code === c;
 
@@ -544,6 +544,46 @@ test("a bare tilde lists and saves the target user's absolute home", async () =>
   } finally {
     await daemon.stop("test");
   }
+});
+
+test("a path inside the home alias lists and saves; missing and relative folders are explained (P606)", async () => {
+  const daemon = await startDaemon(tmpHome());
+  const inside = fs.mkdtempSync(path.join(os.homedir(), ".hird-p606-"));
+  const name = path.basename(inside);
+  try {
+    const c = await client(daemon);
+    const listed: any = await c.request("fs/list", { path: `~/${name}` });
+    assert.equal(listed.path, inside);
+    const empty: any = await c.request("fs/list", { path: "" });
+    assert.equal(empty.path, path.resolve(os.homedir()), "an empty path is the home folder, not the daemon's cwd");
+    const message = async (p: Promise<unknown>) => {
+      try { await p; } catch (e) { return (e as Error).message; }
+      assert.fail("expected a failure");
+    };
+    assert.match(await message(c.request("fs/list", { path: path.join(inside, "missing") })), /No folder at /);
+    assert.match(await message(c.request("fs/list", { path: "relative/x" })), /full path/);
+    fs.writeFileSync(path.join(inside, "file"), "");
+    assert.match(await message(c.request("fs/list", { path: path.join(inside, "file") })), /is not a folder$/);
+    const { project } = await c.request("project/create", { opId: opId(), folder: `~/${name}`, name: "Inside" });
+    assert.equal(project.folder, inside);
+    assert.match(await message(c.request("project/create", { opId: opId(), folder: "relative", name: "R" })), /full path/);
+    assert.match(await message(c.request("project/create", { opId: opId(), folder: `~/${name}/missing`, name: "M" })), /No folder at /);
+    const moved = path.join(inside, "moved");
+    fs.mkdirSync(moved);
+    const changed: any = await c.request("project/changeFolder", { opId: opId(), projectId: project.id, folder: `~/${name}/moved` });
+    assert.equal(changed.project.folder, moved);
+  } finally {
+    fs.rmSync(inside, { recursive: true, force: true });
+    await daemon.stop("test");
+  }
+});
+
+test("the home alias expands per platform", () => {
+  assert.equal(expandHomeAlias("~/a/b", "linux"), path.posix.join(os.homedir(), "a/b"));
+  assert.equal(expandHomeAlias("~\\a", "linux"), "~\\a", "a backslash is a file name character off Windows");
+  assert.equal(expandHomeAlias("~\\a", "win32"), path.win32.join(os.homedir(), "a"));
+  assert.equal(expandHomeAlias("~someone/a", "linux"), "~someone/a");
+  assert.equal(expandHomeAlias("/abs", "linux"), "/abs");
 });
 
 test("one serving daemon per user; idle exit; hand-over when idle", async () => {

@@ -312,6 +312,8 @@ pub(crate) struct UiState {
     pub focus_composer: bool,
     pub rename: Option<(ThreadKey, String)>,
     pub create_project: Option<CreateProject>,
+    /// The folder picker (P606), over what opened it.
+    pub folder_picker: Option<crate::folder_picker::PickerDialog>,
     pub fork: Option<ForkDialog>,
     /// Narrow layout: the thread list is open as an overlay.
     pub threads_overlay: bool,
@@ -518,6 +520,7 @@ impl UiState {
             focus_composer: false,
             rename: None,
             create_project: None,
+            folder_picker: None,
             fork: None,
             threads_overlay: false,
             drop_preview: false,
@@ -646,24 +649,21 @@ pub(crate) struct CreateProject {
     pub repo_root: Option<String>,
     /// The draft to put in the project once created ("New project…" from a draft).
     pub for_draft: Option<u64>,
-    /// The folder browser is open at this directory ("" for the home directory).
-    pub browse: Option<String>,
-    /// Changes only when a folder-picker action replaces text in the WPF fields.
+    /// The name last suggested for the folder: a name still equal to it (or empty) follows
+    /// the folder; one the user typed does not.
+    pub suggested: String,
+    /// Changes when the window replaces text in the fields (the picker's folder, the
+    /// suggested name): a renderer drops its draft.
     pub field_revision: u32,
 }
 
 impl CreateProject {
-    pub(crate) fn browse_start(&self) -> String {
-        match self.folder.trim() {
-            "~" => String::new(),
-            path => path.to_owned(),
+    /// After the folder changed (typed, chosen, or `~` learned): the name follows it while the
+    /// user has not typed one.
+    pub(crate) fn folder_changed(&mut self, home: Option<&str>) {
+        if hird_core::folder_picker::follow_name(&mut self.name, &mut self.suggested, &self.folder, home) {
+            self.field_revision += 1;
         }
-    }
-
-    pub(crate) fn navigate_folder(&mut self, path: String) {
-        self.folder.clone_from(&path);
-        self.browse = Some(path);
-        self.field_revision += 1;
     }
 }
 
@@ -884,7 +884,6 @@ pub(crate) enum Action {
     /// Confirmed: move the hub to the picked target.
     TransferStart,
     TransferConfirmRoutes(bool),
-    FsList(TargetId, String),
     /// `skills/list` for a composer's picker; `true`: ask again (Retry).
     Skills(hird_core::skills::SkillScopeKey, bool),
     Scene(Scene),
@@ -1435,6 +1434,7 @@ pub(crate) enum Modal {
     Mute,
     Rename,
     CreateProject,
+    FolderPicker,
     CreatePr,
     UpdateNow,
     UpdateNotice,
@@ -1468,7 +1468,7 @@ impl HirdApp {
 }
 
 impl Modal {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::UltrafastConsent,
         Self::ModeConfirm,
         Self::Fork,
@@ -1480,6 +1480,7 @@ impl Modal {
         Self::Mute,
         Self::Rename,
         Self::CreateProject,
+        Self::FolderPicker,
         Self::CreatePr,
         Self::UpdateNow,
         Self::UpdateNotice,
@@ -1542,6 +1543,12 @@ impl HirdApp {
             Modal::Mute => ui.mute.is_some(),
             Modal::Rename => shell && ui.rename.is_some(),
             Modal::CreateProject => shell && ui.create_project.is_some(),
+            Modal::FolderPicker => ui.folder_picker.as_ref().is_some_and(|d| match d.purpose {
+                crate::folder_picker::PickerFor::CreateProject => shell && ui.create_project.is_some(),
+                crate::folder_picker::PickerFor::SettingsEdit => self.surface() == Surface::Settings && ui.settings_page == Page::Projects
+                    && crate::settings::projects::editing_folder(self),
+                crate::folder_picker::PickerFor::SettingsFlow => false,
+            }),
             Modal::CreatePr => state.create_pr.is_some(),
             Modal::UpdateNow => ui.update_now.is_some(),
             Modal::UpdateNotice => self.updater.notice.is_some(),
@@ -1578,6 +1585,7 @@ impl HirdApp {
             Modal::Mute => "mute",
             Modal::Rename => "rename",
             Modal::CreateProject => "create-project",
+            Modal::FolderPicker => hird_core::folder_picker::DIALOG_ID,
             Modal::CreatePr => "create-pr",
             Modal::UpdateNow => "update-now",
             Modal::UpdateNotice => "update-notice",
@@ -2503,7 +2511,8 @@ impl HirdApp {
                 Action::SetSettled(k, v) => self.client.set_settled(&k, v),
                 Action::CreateProject(cp) => {
                     // The draft (if any) is put in the project once the target created it.
-                    self.client.create_project(&cp.target, cp.folder.trim(), &cp.name, cp.for_draft);
+                    let folder = hird_core::folder_picker::for_target(&self.client.state, &cp.target, &cp.folder);
+                    self.client.create_project(&cp.target, &folder, cp.name.trim(), cp.for_draft);
                 }
                 Action::DraftProject(d, p) => self.client.set_draft_project(d, &p),
                 Action::DraftWorktree(d, root) => self.client.set_draft_worktree(d, &root),
@@ -2830,7 +2839,6 @@ impl HirdApp {
                         self.client.start_hub_transfer(&target);
                     }
                 }
-                Action::FsList(t, path) => self.client.fs_list(&t, &path),
                 Action::Skills(scope, force) => self.client.skills_list(&scope, force),
                 Action::Scene(s) => {
                     if let Some(h) = &self.demo {

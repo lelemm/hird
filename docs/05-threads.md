@@ -1009,14 +1009,29 @@ Folder   /home/user1/projects/abc/123/        ← prefilled from the thread
 Name     abc                                  ← prefilled from the last folder name; editable
 ```
 
-A folder entered as `~` opens the browser at the selected target user's home directory.
-Navigating to a folder inserts its absolute path. Saving with `~` stores the absolute home path
-on the target.
+The Folder field takes a full path (`/srv/api`, `C:\code\api`, `\\server\share`), `~` or a
+path starting with `~/` (`~\` on Windows) — both in the selected target user's home folder.
+A relative path is a field error ("Enter a full path, or one starting with ~") and Create
+project stays unavailable. `~` and `~/…` are resolved to the absolute path before they are
+sent once the window knows the target's home folder (an empty `fs/list`); `hirdd` expands them
+too, so the stored folder is always absolute. The name follows the folder — chosen, typed or
+`~` (the home folder's own name) — only while it is empty or still the last suggestion; a name
+the user typed is never replaced.
 
 In egui **Create project…** shows the machine, folder, name and number of affected threads.
-The inline folder browser supports arrow keys, Enter and **Use this folder**, and **Use the
-repository root** can fill the folder. The create action explains which required value is
-missing before it can activate.
+**Browse…** opens the **folder picker** (P606, screen 29a) as its own dialog on top of Create
+project — the same component in egui, WPF and Android, and for Settings → Projects' Add
+project and Change folder: a path field with **Home**, the folder shown with **Parent folder**
+and its subfolders (Enter or a click opens one), and one primary — **Go to folder** while the
+field holds a typed path other than the folder shown (relative to that folder), else **Use
+this folder**. A folder that does not exist (a name typed for a new project) opens at its
+nearest existing parent. While a folder is read, or after it failed, the last folder that
+listed stays on screen; the failure is the path field's error in words ("No folder at …",
+"… is not a folder", "No permission to open …"). Every navigation asks the target again
+(`fs/list`), keeping the old listing on screen meanwhile. Navigating never touches the Folder
+field behind: only **Use this folder** writes it; Cancel or Esc returns to Create project
+unchanged. **Use the repository root** can fill the folder. The create action explains which
+required value is missing before it can activate.
 
 Once created, every thread whose folder falls inside it moves under the new project at once —
 including the ones that were sitting in other temporary projects beneath that folder.

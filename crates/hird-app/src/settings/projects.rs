@@ -19,7 +19,9 @@ struct Edit {
     kind: EditKind,
     name: String,
     folder: String,
-    browse: Option<String>,
+    /// The name last suggested for the folder (Add project): the name follows the folder while
+    /// it is empty or still this.
+    suggested: String,
     pending: Option<hird_protocol::rpc::RpcId>,
     error: Option<String>,
 }
@@ -114,7 +116,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         let painted=super::single_line(ui,title,name.as_str(),text::SECTION,p.text,false);
         crate::ux_side::record_visible(ui,format!("settings.projects.target.{target}"),crate::anchors::Anchor{visual:title,hit:None,text:Some(painted)});
         if quiet_setting_action(ui,&p,add,&format!("settings.projects.add.{target}"),"Add project…","Add project…",reason) {
-            flow.edit=Some(Edit {target:target.clone(),kind:EditKind::Add,name:String::new(),folder:String::new(),browse:None,pending:None,error:None});
+            flow.edit=Some(Edit {target:target.clone(),kind:EditKind::Add,name:String::new(),folder:String::new(),suggested:String::new(),pending:None,error:None});
         }
         let projects:Vec<_>=app.client.state.projects.iter().filter(|pr|pr.target==target).cloned().collect();
         if projects.is_empty() { ui.label(egui::RichText::new("No projects").color(p.text2)); }
@@ -122,7 +124,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
             ui.push_id(&project.id,|ui| row(ui,app,&p,&mut flow,&project,reason));
         }
         if flow.edit.as_ref().is_some_and(|e|e.target==target) {
-            edit(ui,app,&p,&mut flow,actions);
+            edit(ui,app,&p,&mut flow);
         }
     }
     let choices=icons::generator_choices(&app.client.state);
@@ -180,6 +182,8 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     icon_dialog(ui,app,&p,&mut flow);
     confirm(ui,app,&mut flow);
     ui.data_mut(|d|d.insert_temp(id,flow));
+    // The folder picker over the plate (P606); its choice goes into the flow just stored.
+    crate::folder_picker::show(ui.ctx(),app,crate::folder_picker::PickerFor::SettingsEdit);
 }
 
 const INSTRUCTIONS:&str = "Generate exactly one image for a HIRD project icon. Use the image generation tool once.\nIf the image generation tool is unavailable, reply only IMAGE_GENERATION_TOOL_UNAVAILABLE.\nCreate a square, centered icon with a bold, simple silhouette and generous transparent\npadding. It must remain recognisable at 12 pixels and legible on dark and light grounds.\nReturn an image with real alpha transparency. Keep the background empty and transparent.\nAvoid lettering, a mockup, a border, a shadow outside the symbol, and a painted checkerboard.\nTreat the description below as visual subject and style guidance.\n<description>\n{description}\n</description>";
@@ -236,9 +240,9 @@ fn row(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,project:&Project,re
         .max_rect(Rect::from_min_size(pos2(more_x,y),vec2(32.,32.))).layout(controls_layout));
     more.add_enabled_ui(reason.is_none(),|ui| {
         let response=ui.menu_button("⋯",|ui| {
-            if ui.button("Rename…").clicked() {flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Rename(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),browse:None,pending:None,error:None});ui.close();}
+            if ui.button("Rename…").clicked() {flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Rename(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),suggested:String::new(),pending:None,error:None});ui.close();}
             if ui.add_enabled(project.change_folder_supported,egui::Button::new("Change folder…")).on_disabled_hover_text("This target does not support changing the folder").clicked() {
-                flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Folder(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),browse:None,pending:None,error:None});ui.close();
+                flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Folder(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),suggested:String::new(),pending:None,error:None});ui.close();
             }
             if ui.button("Remove project…").clicked() {flow.confirmation=Some(Confirm::Project(project.clone()));ui.close();}
         }).response.on_disabled_hover_text(reason.unwrap_or(""));
@@ -258,7 +262,7 @@ fn row(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,project:&Project,re
     }
 }
 
-fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,actions:&mut Vec<Action>) {
+fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow) {
     let Some(mut e)=flow.edit.take() else{return};
     if let Some(request)=e.pending.clone() {
         if let Some(result)=app.client.take_project_icon_response(request) {
@@ -266,8 +270,12 @@ fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,actions:&mut Vec<A
         }
     }
     let reason=offline(app,&e.target);
+    if !matches!(e.kind,EditKind::Rename(_)) && reason.is_none() {crate::folder_picker::ensure_home(app,&e.target);}
+    let home=hird_core::folder_picker::home(&app.client.state,&e.target).map(str::to_owned);
+    if matches!(e.kind,EditKind::Add) {hird_core::folder_picker::follow_name(&mut e.name,&mut e.suggested,&e.folder,home.as_deref());}
     let title=match e.kind {EditKind::Add=>"Add project",EditKind::Rename(_)=>"Rename project",EditKind::Folder(_)=>"Change folder"};
     let mut submit=false;
+    let mut browse=false;
     let mut cancel=false;
     inline_plate(ui,p,"settings.projects.edit",title,|ui,p| {
         ui.add_enabled_ui(e.pending.is_none(),|ui| {
@@ -278,32 +286,20 @@ fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,actions:&mut Vec<A
         if !matches!(e.kind,EditKind::Rename(_)) {
             ui.label("Folder");
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut e.folder).desired_width((ui.available_width()-98.).max(40.)));
-                if button(ui,p,"Browse…","settings.projects.edit.browse",reason) {
-                    let folder=if e.folder.trim()=="~"{String::new()}else{e.folder.trim().to_owned()};
-                    actions.push(Action::FsList(e.target.clone(),folder.clone()));e.browse=Some(folder);
+                let typed=ui.add(egui::TextEdit::singleline(&mut e.folder).hint_text("~/projects/billing").desired_width((ui.available_width()-98.).max(40.)));
+                if typed.changed() && matches!(e.kind,EditKind::Add) {
+                    hird_core::folder_picker::follow_name(&mut e.name,&mut e.suggested,&e.folder,home.as_deref());
                 }
+                if button(ui,p,"Browse…","settings.projects.edit.browse",reason) {browse=true;}
             });
-            if let Some(path)=e.browse.clone() {
-                let browse=hird_core::projects::browse_view(&app.client.state,&e.target,&path);
-                ui.label(&browse.path);
-                if let Some(note)=browse.note {ui.label(note);}
-                if let Some(parent)=browse.parent {
-                    if ui.button("Parent folder").clicked(){actions.push(Action::FsList(e.target.clone(),parent.clone()));e.browse=Some(parent);}
-                }
-                egui::ScrollArea::vertical().max_height(180.).show(ui,|ui| {
-                    for (path,name) in browse.folders {
-                        if ui.button(name).clicked(){actions.push(Action::FsList(e.target.clone(),path.clone()));e.browse=Some(path);}
-                    }
-                });
-                if ui.button("Use this folder").clicked(){e.folder=browse.path;e.browse=None;}
-            }
+            if let Some(error)=hird_core::folder_picker::folder_error(&e.folder) {ui.label(egui::RichText::new(error).color(p.needs));}
         }
         });
         if let Some(error)=&e.error {ui.label(egui::RichText::new(error).color(p.needs));}
         ui.add_space(space::L);
         ui.horizontal(|ui| {
-            let disabled=reason.or(e.pending.as_ref().map(|_|"Waiting for the target")).or((e.name.trim().is_empty()||e.folder.trim().is_empty()).then_some("Enter a name and folder"));
+            let folder_error=(!matches!(e.kind,EditKind::Rename(_))).then(||hird_core::folder_picker::folder_error(&e.folder)).flatten();
+            let disabled=reason.or(e.pending.as_ref().map(|_|"Waiting for the target")).or((e.name.trim().is_empty()||e.folder.trim().is_empty()).then_some("Enter a name and folder")).or(folder_error);
             submit=button(ui,p,title,"settings.projects.edit.submit",disabled);
             cancel=button(ui,p,"Cancel","settings.projects.edit.cancel",None);
         });
@@ -311,15 +307,40 @@ fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,actions:&mut Vec<A
     if submit {
         e.error=None;
         let op=app.client.op_id();
+        let folder=hird_core::folder_picker::for_target(&app.client.state,&e.target,&e.folder);
         let (method,params)=match &e.kind {
-            EditKind::Add=>("project/create",serde_json::json!({"opId":op,"name":e.name.trim(),"folder":e.folder.trim()})),
+            EditKind::Add=>("project/create",serde_json::json!({"opId":op,"name":e.name.trim(),"folder":folder})),
             EditKind::Rename(id)=>("project/rename",serde_json::json!({"opId":op,"name":e.name.trim(),"projectId":app.client.state.project(id).map(|p|&p.wire_id)})),
-            EditKind::Folder(id)=>("project/changeFolder",serde_json::json!({"opId":op,"folder":e.folder.trim(),"projectId":app.client.state.project(id).map(|p|&p.wire_id)})),
+            EditKind::Folder(id)=>("project/changeFolder",serde_json::json!({"opId":op,"folder":folder,"projectId":app.client.state.project(id).map(|p|&p.wire_id)})),
         };
         e.pending=Some(app.client.project_registration_request(&e.target,method,&params));
 
     }
+    if browse {
+        crate::folder_picker::open(app,&e.target.clone(),&e.folder.clone(),crate::folder_picker::PickerFor::SettingsEdit);
+    }
     if !cancel && !ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) {flow.edit=Some(e);}
+}
+
+fn flow_id() -> Id { Id::new("settings-projects-flow") }
+
+/// Whether the editor plate edits a folder (Add project, Change folder): what the folder
+/// picker writes into.
+pub(crate) fn editing_folder(app: &HirdApp) -> bool {
+    app.ctx.data(|d| d.get_temp::<Flow>(flow_id())).is_some_and(|f| f.edit.is_some_and(|e| !matches!(e.kind,EditKind::Rename(_))))
+}
+
+/// The folder picker's choice, into the editor plate's Folder (the name follows it in Add
+/// project while the user has not typed one).
+pub(crate) fn use_folder(app: &mut HirdApp, path: &str) {
+    let mut flow=app.ctx.data(|d| d.get_temp::<Flow>(flow_id())).unwrap_or_default();
+    let Some(e)=flow.edit.as_mut() else {return};
+    e.folder=path.to_owned();
+    if matches!(e.kind,EditKind::Add) {
+        let home=hird_core::folder_picker::home(&app.client.state,&e.target);
+        hird_core::folder_picker::follow_name(&mut e.name,&mut e.suggested,&e.folder,home);
+    }
+    app.ctx.data_mut(|d| d.insert_temp(flow_id(),flow));
 }
 
 // Keep the gate and the renderer on the same visibility predicate. An unregistered

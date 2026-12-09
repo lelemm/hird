@@ -1188,6 +1188,30 @@ often, one of its parents — into a named project in a few seconds.*
     of the folder name."
   - A line in secondary text: "3 threads in this folder will move into the project."
   - Actions: one filled button **Create project  ⏎**, and plain-text **Cancel  Esc**.
+  - Typing a relative path in Folder shows, under the field in the failure colour, "Enter a
+    full path, or one starting with ~", and Create project is unavailable.
+
+### 29a — Choosing a folder (the folder picker, P606)
+
+*Browse… beside a project's Folder. Must reach the right folder on the right machine quickly,
+by typing or by walking, and never lose what was in the dialog underneath.*
+
+- Over Create project (or Settings → Projects' plate), a second dialog of the same form width,
+  its own scrim on top: title "Choose a folder".
+  - "Machine": `devbox`.
+  - "Folder": a text field holding the folder shown, `/home/dev/scratch`, focused, and a quiet
+    **Home** beside it. Beneath, in secondary text: "A full path, or one starting with ~. Enter
+    goes to a folder you type."
+  - The folder shown, in mono, over a code-ground list: **Parent folder**, then the
+    subfolders (`notes`, `spike-7`). Arrows move in the list; Enter or a click opens a row.
+  - Under the rows, in secondary text when it applies: "Reading the folder…", "No folders
+    here." or "Only the first entries are shown."
+  - Actions: **Use this folder  ⏎** and **Cancel  Esc**. With a different path typed in the
+    field the primary reads **Go to folder  ⏎**.
+- Typing `nowhere` and Enter: the list keeps `/home/dev/scratch`; under the field, in the
+  failure colour, "No folder at /home/dev/scratch/nowhere"; the field keeps `nowhere`.
+- Use this folder closes the picker and puts the folder in the Folder field below (and the
+  name, if the user had not typed one). Cancel leaves the dialog below as it was.
 
 ### 30 — Confirming a mode that bypasses approvals
 
