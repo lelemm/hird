@@ -7,8 +7,8 @@ import { recordTime } from "../util/load.js";
 // with no hub (D73). Only work that involves another target goes through the hub, over the
 // one connection the hub holds to this target.
 
-import { Catalog } from "./catalog.js";
-import type { CatalogSkillsResult } from "../protocol/generated/types.js";
+import { Catalog, parseCatalogEdit } from "./catalog.js";
+import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsResult } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
 import { PrToolError, type PrTools } from "../forge/pr-tools.js";
 import * as fs from "node:fs";
@@ -757,6 +757,65 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
+  private async changeCatalogSkill(
+    rt: ThreadRuntime, tool: "create_skill" | "update_skill" | "remove_skill",
+    args: Record<string, unknown>, signal?: AbortSignal,
+  ): Promise<string> {
+    const edit = parseCatalogEdit(tool, args);
+    const hub = this.hub;
+    if (!hub || hub.isClosed) throw new ToolError("The hub is not reachable.");
+    const current = (await this.catalog.list()).find(s => s.id === edit.id);
+    if ((current?.revision ?? null) !== edit.previousRevision) {
+      throw new ToolError("The catalog entry already exists or changed. Read the latest catalog before editing.");
+    }
+    if (tool === "remove_skill" && current?.bundled) throw new ToolError("A bundled HIRD skill cannot be removed.");
+    if (rt.deleted || signal?.aborted) throw new ToolError("Catalog change cancelled.");
+    const opId = randomUUID();
+    const requestId = `mq-${opId}`;
+    const identity = { opId, requestId, threadId: rt.id };
+    const send = (params: CatalogSkillChangeParams) =>
+      hub.requestHost("catalog/skill/change", params, 10_000) as Promise<CatalogSkillChangeResult>;
+    const proposal = await send({ ...identity, edit }).catch(error => {
+      if (error instanceof RpcError && error.code === "method_not_found") {
+        throw new ToolError("This hub cannot edit catalog skills yet. Update HIRD or use Settings → Skills.");
+      }
+      throw error;
+    });
+    const label = proposal.confirmation;
+    if (!label) throw new ToolError("The hub did not return a catalog confirmation.");
+    const details = [
+      edit.description == null ? "" : `Description: ${edit.description}`,
+      edit.automatic == null ? "" : `Automatic: ${edit.automatic ? "yes" : "no"}`,
+      edit.markdown == null ? "" : `Proposed SKILL.md (preview):\n${clip(edit.markdown, 1800)}`,
+    ].filter(Boolean).join("\n\n");
+    const question = parseQuestions([{
+      header: "HIRD catalog",
+      question: `${label}? This changes the shared skill catalog for all targets. Confirm while the tool call is active.${details ? `\n\n${details}` : ""}`,
+      multiSelect: false,
+      options: [
+        { label: "Cancel", description: "Leave the catalog unchanged." },
+        { label, description: "Apply this catalog change." },
+      ],
+    }]);
+    question.questions[0]!.allowOther = false;
+    const result = await this.core.askMeshQuestion(rt, requestId, question, signal);
+    if (!result || rt.deleted || signal?.aborted) throw new ToolError("Catalog change cancelled.");
+    const allowed = Object.values(answersByQuestion(question, result.answer))[0] === label;
+    if (result.handoff) {
+      if (!await result.handoff.begin?.()) throw new ToolError("Could not consume the catalog confirmation.");
+      result.handoff.acknowledge();
+    }
+    if (!allowed || rt.deleted || signal?.aborted) throw new ToolError("Catalog change cancelled.");
+    if (this.hub !== hub || hub.isClosed) throw new ToolError("The hub disconnected before the change was submitted.");
+    const applied = await send({ ...identity, edit: null }).catch(error => {
+      if (error instanceof RpcError && ["timeout", "connection_closed"].includes(error.code)) {
+        throw new ToolError("Catalog change outcome is unknown. Read the catalog before trying again; do not retry automatically.");
+      }
+      throw error;
+    });
+    return JSON.stringify({ id: edit.id, revision: applied.revision, removed: tool === "remove_skill" });
+  }
+
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {
     if (rt.deleted) return { text: "This thread no longer exists in HIRD.", isError: true };
     const a = call.args ?? {};
@@ -798,6 +857,14 @@ export class Mesh implements CoreMeshHooks {
           text = skills.length ? skills.map(s => `${s.id} (${s.automatic ? "auto when relevant" : "manual"}): ${s.description}`).join("\n") : "No catalog skills.";
           break;
         }
+        case "read_skill": {
+          if (typeof a.id !== "string") throw new ToolError("Provide the catalog skill ID.");
+          text = JSON.stringify(await this.catalog.read(this.core.uploads.threadDir(rt.uploadsKey), a.id, () => !rt.deleted));
+          break;
+        }
+        case "create_skill": case "update_skill": case "remove_skill":
+          text = await this.changeCatalogSkill(rt, call.tool, a, call.signal);
+          break;
         case "load_skill": {
           if (typeof a.id !== "string") throw new ToolError("Provide the catalog skill ID.");
           const entrypoint = await this.catalog.load(rt.uploadsKey, this.core.uploads.threadDir(rt.uploadsKey),

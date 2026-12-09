@@ -1444,6 +1444,29 @@ same ID on every harness. The MCP tools expose the catalog independently of nati
 folders or native slash commands.
 
 
+### Maintaining catalog skills
+
+When the user asks to maintain the catalog, `read_skill` returns the latest revision,
+metadata, file list and a local inspection copy, without activating the skill or changing the
+revision pinned by `load_skill`. Edits to either temporary copy do not affect the catalog.
+
+- `create_skill`: exact `hird.<name>` ID, description and complete `SKILL.md`. New skills
+  are manual unless explicitly made automatic. Import a bundle with auxiliary files in Settings.
+- `update_skill`: exact ID, revision from `read_skill` and replacement `SKILL.md`.
+  Omitted description/activation metadata and all supporting files are kept.
+- `remove_skill`: exact ID and revision. A bundled entry cannot be deleted; removing an
+  override restores the bundled version.
+
+Each write first proposes an immutable change to the hub over the existing connection.
+HIRD asks the user to confirm the named action with a preview; cancel leaves the catalog
+unchanged. Only a matching answer routed from an attached HIRD client authorizes the hub
+to apply the proposal once. The tool call must still be active to submit it. Proposals are
+connection-scoped and expire after 30 minutes; neither a disconnected call nor a lost commit
+reply is retried. On an unknown outcome, inspect the catalog before attempting another change.
+The hub compares the revision at write time, including against edits made in Settings, and
+notifies all clients on success. Older hubs retain the read/load behavior; use Settings for
+writes or update the hub.
+
 ### Later · HIRD workflow runner
 
 **Proposed (P448), pending.** A HIRD-owned runner offered as MCP `run_workflow` could

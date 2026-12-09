@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Catalog } from "../src/mesh/catalog.js";
+import { Catalog, parseCatalogEdit } from "../src/mesh/catalog.js";
 
 test("catalog discovers only permitted skills and stages an immutable local revision once per turn", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "hird-catalog-test-"));
@@ -41,6 +41,11 @@ test("catalog discovers only permitted skills and stages an immutable local revi
     automatic.revision = "test-2";
     assert.equal(await template(await catalog.load("thread", dir, automatic.id, () => true)), "test-1");
     assert.equal(calls.filter(id => id === automatic.id).length, 1);
+    const inspected = await catalog.read(dir, automatic.id, () => true);
+    assert.equal(inspected.revision, "test-2");
+    assert.equal(await template(inspected.entrypoint), "test-2");
+    assert.equal(await template(first), "test-1");
+    await catalog.read(dir, manual.id, () => true);
     catalog.done("thread");
     const next = await catalog.load("thread", dir, automatic.id, () => true);
     assert.notEqual(next, first);
@@ -50,4 +55,16 @@ test("catalog discovers only permitted skills and stages an immutable local revi
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+
+test("catalog mutation tools validate actions and require a revision for changes", () => {
+  const id = "hird.notes";
+  assert.deepEqual(parseCatalogEdit("create_skill", { id, description: "Notes", markdown: "# New" }), {
+    id, previousRevision: null, markdown: "# New", description: "Notes", automatic: null,
+  });
+  assert.throws(() => parseCatalogEdit("update_skill", { id, markdown: "# Edit" }), { code: "invalid_params" });
+  assert.throws(() => parseCatalogEdit("create_skill", { id, description: "Notes", markdown: " " }), { code: "invalid_params" });
+  assert.throws(() => parseCatalogEdit("remove_skill", { id, revision: "rev", markdown: "unexpected" }), { code: "invalid_params" });
+  assert.equal(parseCatalogEdit("remove_skill", { id, revision: "rev" }).previousRevision, "rev");
 });

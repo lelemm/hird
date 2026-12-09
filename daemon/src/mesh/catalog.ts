@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { CatalogSkill, CatalogSkillInfo, CatalogSkillsResult } from "../protocol/generated/types.js";
+import type { CatalogSkill, CatalogSkillEdit, CatalogSkillInfo, CatalogSkillsResult } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { ensurePrivateDir } from "../session/uploads.js";
 import { SKILL_CATALOG_HEAD, SKILL_CATALOG_TAG } from "../providers/markup.js";
@@ -61,6 +61,14 @@ export class Catalog {
     return (await this.fetch()).skills ?? [];
   }
 
+  async read(directory: string, id: string, stillActive: () => boolean) {
+    if (!catalogSkillId(id)) throw new RpcError("invalid_params", "Provide an exact hird. catalog ID.");
+    const { skill } = await this.fetch(id);
+    if (!skill || skill.info.id !== id) throw new RpcError("invalid_params", "That skill was not found.");
+    const entrypoint = await materialize(directory, skill, stillActive, "hird-skill-inspection");
+    return { ...skill.info, entrypoint, files: skill.files.map(({ path, executable }) => ({ path, executable })) };
+  }
+
   async load(thread: string, directory: string, id: string, stillActive: () => boolean): Promise<string> {
     if (!catalogSkillId(id)) {
       throw new RpcError("invalid_params", "Use the exact hird.<skill-name> ID from list_skills.");
@@ -86,7 +94,7 @@ export class Catalog {
   }
 }
 
-async function materialize(directory: string, skill: CatalogSkill, stillActive: () => boolean): Promise<string> {
+async function materialize(directory: string, skill: CatalogSkill, stillActive: () => boolean, namespace = "hird-skills"): Promise<string> {
   if (!stillActive()) throw new RpcError("thread_not_found", "The thread was removed while loading the skill.");
   const files = skill.files;
   if (!Array.isArray(files) || !files.length || files.length > 64
@@ -99,7 +107,7 @@ async function materialize(directory: string, skill: CatalogSkill, stillActive: 
   }
   const revision = createHash("sha256").update(skill.info.id + "\0" + skill.info.revision).digest("hex");
   // Prefix skill directories so they cannot collide with uploaded file names.
-  const parent = path.join(directory, "hird-skills");
+  const parent = path.join(directory, namespace);
   ensurePrivateDir(parent);
   const final = path.join(parent, revision);
   const slug = skill.info.id.slice("hird.".length);
@@ -137,4 +145,32 @@ async function materialize(directory: string, skill: CatalogSkill, stillActive: 
   } finally {
     await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+
+export function parseCatalogEdit(tool: "create_skill" | "update_skill" | "remove_skill", args: Record<string, unknown>): CatalogSkillEdit {
+  const { markdown, description, automatic, revision } = args;
+  const id = catalogSkillId(args.id);
+  const create = tool === "create_skill";
+  const remove = tool === "remove_skill";
+  const keys = create ? ["id", "markdown", "description", "automatic"] : remove
+    ? ["id", "revision"] : ["id", "revision", "markdown", "description", "automatic"];
+  if (!id || Object.keys(args).some(k => !keys.includes(k))
+      || (!create && (typeof revision !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(revision)))) {
+    throw new RpcError("invalid_params", "Provide an exact hird. catalog ID and, when editing, the revision returned by read_skill.");
+  }
+  if (remove) return { id, previousRevision: revision as string, markdown: null, description: null, automatic: null };
+  if (typeof markdown !== "string" || !markdown.trim() || Buffer.byteLength(markdown) > MAX_BYTES) {
+    throw new RpcError("invalid_params", "Provide nonempty SKILL.md text of at most 512 KiB.");
+  }
+  if ((create || description !== undefined) && (typeof description !== "string"
+      || !description.trim() || Buffer.byteLength(description) > 240 || /\p{Cc}/u.test(description))) {
+    throw new RpcError("invalid_params", "Provide a description of 1–240 bytes on one line.");
+  }
+  if (automatic !== undefined && typeof automatic !== "boolean") {
+    throw new RpcError("invalid_params", "Automatic must be a boolean.");
+  }
+  return { id, previousRevision: create ? null : revision as string, markdown,
+    description: typeof description === "string" ? description : null,
+    automatic: typeof automatic === "boolean" ? automatic : null };
 }

@@ -179,6 +179,18 @@ A change that breaks one is a finding unless the same change adds a decision tha
 - Attachment tickets reach the bridge only through its environment or stdin, never on a command
   line (visible to other users through `ps`) or in a file readable by others.
 
+### Shared catalog writes from MCP
+
+A catalog write changes instruction text that agents on other targets may later load. A
+target may propose a bounded patch, but it cannot commit without a matching choice sent
+through an authenticated attach client's `request/respond`. The hub binds the choice to
+the target, connection generation, thread, request, operation and exact stored patch; the
+commit cannot substitute content, and consumes the permit. The target presents the question
+and preview, so a compromised target can misrepresent the preview to a person, but it cannot
+supply the attached client's consent. Treat proposed skill text as untrusted and review it
+before approving. The store revalidates revisions, content and bundle limits. No write or
+inspection executes catalog files, and neither alters a loaded revision.
+
 ### Code that HIRD runs on a target
 
 - Stage 0 and every remote command HIRD builds must quote every value that comes from the

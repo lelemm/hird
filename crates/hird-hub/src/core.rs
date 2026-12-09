@@ -4,6 +4,7 @@
 
 mod attach_tunnel;
 mod browser;
+mod catalog_changes;
 mod host_update;
 mod inbox;
 mod notifications;
@@ -132,7 +133,7 @@ pub(crate) enum CoreEvent {
     /// A reply that, when it succeeded, every attached client hears about too (an import, P445).
     ReplyAndNotify { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>, notify: Message },
     /// A catalog response to the originating target.
-    CatalogTarget { source: TargetId, generation: u64, id: RpcId, outcome: Result<Value, ErrorObject> },
+    CatalogTarget { source: TargetId, generation: u64, id: RpcId, changed: bool, outcome: Result<Value, ErrorObject> },
     /// A self-settlement committed to the view store; acknowledge only after persistence.
     MeshSettled { source: TargetId, generation: u64, id: RpcId, outcome: Result<Option<ext::ThreadView>, ErrorObject> },
     IconGeneration(project_icon_generation::Event),
@@ -562,6 +563,7 @@ impl Handover {
 // ── The core ──────────────────────────────────────────────────────────────────────────────
 
 pub(crate) struct Core {
+    catalog_proposals: catalog_changes::Proposals,
     verifying_migration: bool,
     cfg: HubConfig,
     settings: Settings,
@@ -725,6 +727,7 @@ impl Core {
             (key, state)
         }).collect();
         let mut core = Self {
+            catalog_proposals: Default::default(),
             verifying_migration: cfg.paths.data_dir.join(crate::paths::IMPORT_VERIFY).exists(),
             cfg,
             settings,
@@ -946,8 +949,12 @@ impl Core {
                 }
                 self.reply(client, id, outcome);
             }
-            CoreEvent::CatalogTarget { source, generation, id, outcome } => {
-                self.respond_peer(&source, generation, id, names::CATALOG_SKILLS, outcome);
+            CoreEvent::CatalogTarget { source, generation, id, changed, outcome } => {
+                if changed && outcome.is_ok() {
+                    self.broadcast(&Message::notification(attach::names::CATALOG_SKILLS_CHANGED, json!({})));
+                }
+                let method = if changed { names::CATALOG_SKILL_CHANGE } else { names::CATALOG_SKILLS };
+                self.respond_peer(&source, generation, id, method, outcome);
             }
             CoreEvent::MeshSettled { source, generation, id, outcome } => {
                 let outcome = outcome.map(|view| {
@@ -3778,6 +3785,9 @@ impl Core {
         let control = ControlRequest::routed(info.name, &request.params).map(|kind| ControlTiming {
             kind, queued_at: Instant::now(), selected: false,
         });
+        let catalog_answer = (method == names::REQUEST_RESPOND)
+            .then(|| serde_json::from_value::<hird_protocol::RequestRespondParams>(request.params.clone()).ok())
+            .flatten();
         let mut params = request.params;
         if let Some(fields) = params.as_object_mut() {
             // Routed requests cannot supply their own attribution. This reserved extension
@@ -3799,6 +3809,9 @@ impl Core {
                 if let Some(op) = op {
                     let (t, m) = (target.clone(), info.name);
                     self.worker.submit(move |s| s.drafts.op_sent(&op, &t, m, thread.as_ref()).err().map(|e| CoreEvent::StoreError(e.to_string())));
+                }
+                if let Some(answer) = catalog_answer {
+                    self.catalog_proposals.answer(&target, conn.generation, answer);
                 }
                 self.flush(&target);
                 None
@@ -3844,6 +3857,7 @@ impl Core {
             // The relay is being copied to the new hub: nothing more is written to it here.
             // The daemon keeps the message in its outbox and sends it to the new hub.
             let method = match &request {
+                PeerRequest::CatalogSkillChange(_) => Some(names::CATALOG_SKILL_CHANGE),
                 PeerRequest::MeshSettleThread(_) => Some(names::MESH_SETTLE_THREAD),
                 PeerRequest::MeshRelay(_) => Some(names::MESH_RELAY),
                 PeerRequest::MeshDeliveryReceipt(_) => Some(names::MESH_DELIVERY_RECEIPT),
@@ -3895,7 +3909,7 @@ impl Core {
                 self.worker.submit(move |s| {
                     let outcome = s.drafts.catalog(&params).map(|r| to_value(&r))
                         .map_err(|e| err(ErrorCode::InvalidParams, e));
-                    Some(CoreEvent::CatalogTarget { source, generation, id: peer_id, outcome })
+                    Some(CoreEvent::CatalogTarget { source, generation, id: peer_id, changed: false, outcome })
                 });
             }
             PeerRequest::MeshSettleThread(params) => {
@@ -3913,6 +3927,7 @@ impl Core {
                     Some(CoreEvent::MeshSettled { source, generation, id: peer_id, outcome })
                 });
             }
+            PeerRequest::CatalogSkillChange(params) => self.catalog_change(source, generation, peer_id, params),
             PeerRequest::ThemeCall(params) => self.route_theme(source, generation, peer_id, params),
             PeerRequest::BrowserCall(params) => self.route_browser(source, generation, peer_id, params),
             PeerRequest::ProjectIconResolve(p) => self.icon_resolve(source, generation, peer_id, p),
