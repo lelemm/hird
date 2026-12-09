@@ -869,6 +869,10 @@ pub struct DaemonSummary {
     /// `worktree/create`, P609).
     #[serde(default)]
     pub worktrees: bool,
+    /// The daemon lists a project's branches and starts a new worktree from one
+    /// (`worktree/branches`, `worktree/create`'s `base`, P613).
+    #[serde(default)]
+    pub worktree_base: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,

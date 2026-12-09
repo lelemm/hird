@@ -501,7 +501,8 @@ pub(crate) fn project_thread_count(app: &HirdApp, target: &hird_protocol::Target
     }).count()
 }
 
-/// New worktree (P609), from the new-thread sentence's worktree menu: the name, Create worktree
+/// New worktree (P609), from the new-thread sentence's worktree menu: the name, the branch it is
+/// based on (P613: a filter field over the branches, ↑ ↓ and Enter choose), Create worktree
 /// (Enter) or Cancel; the target's refusal stays in the dialog, in words.
 fn new_worktree_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let p = app.p;
@@ -510,15 +511,19 @@ fn new_worktree_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec
     let mut close = false;
     for e in crate::ux_dialog::show(ctx, &p, &dialog.view(root.as_deref())) {
         match e {
-            crate::ux_dialog::Event::Edit(_, text) => {
-                if let Some(d) = app.client.state.new_worktree.as_mut().filter(|d| d.status != hird_core::worktrees::Status::Creating) {
-                    d.name = text;
-                    d.status = hird_core::worktrees::Status::Editing;
+            crate::ux_dialog::Event::Edit(name, text) => {
+                if let Some(d) = app.client.state.new_worktree.as_mut() {
+                    if name == hird_core::worktrees::BASE { d.edit_base(&text) } else { d.edit_name(&text) }
+                }
+            }
+            crate::ux_dialog::Event::Choose(_, item) => {
+                if let Some(d) = app.client.state.new_worktree.as_mut() {
+                    d.choose(&item);
                 }
             }
             crate::ux_dialog::Event::Action(a) if a == "create" => {
-                let now = app.client.state.new_worktree.as_ref().map(|d| d.view(root.as_deref()));
-                if now.is_some_and(|v| crate::ux_dialog::allowed(&v, "create")) {
+                // Enter in a narrowed branch filter chooses its best match first.
+                if app.client.state.new_worktree.as_mut().is_some_and(hird_core::worktrees::NewWorktree::submit) {
                     actions.push(Action::CreateWorktree);
                 }
             }
@@ -741,7 +746,7 @@ mod tests {
     const N: egui::Modifiers = egui::Modifiers::NONE;
 
     /// Create project by keyboard (P606): it opens in the folder; Tab to Browse…, Space opens
-    /// the folder picker over it at that folder, its path field focused; in the list Down and
+    /// the folder picker over it at that folder, its filter focused (P614); in the list Down and
     /// Enter go up a folder (the Folder field behind stays as it was); Enter in the path field
     /// uses the folder shown; the name follows; Enter in the name creates.
     #[test]
@@ -757,7 +762,7 @@ mod tests {
         pass(&ctx, &mut app, &[(egui::Key::Space, N)]);
         assert!(app.ui.folder_picker.is_some(), "Browse… opens the picker");
         settle(&ctx, &mut app);
-        assert!(in_picker(&ctx, "field.path"), "the picker opens in its path field");
+        assert!(in_picker(&ctx, "field.filter"), "the picker opens in its filter (P614)");
         let v = picker_view(&app);
         assert_eq!(v.folder.as_deref(), Some("/home/dev/scratch/spike-7"), "`~/…` opens in the home folder");
         assert_eq!(v.field, "/home/dev/scratch/spike-7");

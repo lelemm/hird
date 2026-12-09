@@ -475,3 +475,24 @@ fn worktree_list_and_create_from_the_docs() {
     let c: Capability = serde_json::from_value(json!("worktrees")).unwrap();
     assert_eq!(c, Capability::Worktrees);
 }
+
+#[test]
+fn worktree_branches_and_a_base_from_the_docs() {
+    let _: WorktreeBranchesParams = exact(json!({ "projectId": "pj_1" }));
+    let r: WorktreeBranchesResult = exact(json!({ "branches": [
+        { "name": "main", "head": true },
+        { "name": "fix-login", "head": false },
+        { "name": "origin/main", "remote": "origin", "head": false }
+    ], "truncated": false }));
+    // A `hirdd` leaves `head` and `truncated` out when false.
+    let short: WorktreeBranchesResult = serde_json::from_value(json!({ "branches": [{ "name": "x" }] })).unwrap();
+    assert!(!short.branches[0].head && !short.truncated);
+    assert!(r.branches[0].head && !r.truncated);
+    assert_eq!(r.branches[2].remote.as_deref(), Some("origin"));
+    let _: WorktreeBranchesResult = exact(json!({ "branches": [], "truncated": true }));
+    let create: WorktreeCreateParams = exact(json!({ "opId": "op", "projectId": "pj_1", "name": "fix-login", "base": "origin/main" }));
+    assert_eq!(create.base.as_deref(), Some("origin/main"));
+    assert!(!hird_protocol::methods::request_info("worktree/branches").unwrap().state_changing);
+    let c: Capability = serde_json::from_value(json!("worktreeBase")).unwrap();
+    assert_eq!(c, Capability::WorktreeBase);
+}

@@ -631,6 +631,9 @@ catalogue! {
         /// Add a linked worktree of a project's repository under `.wt/`.
         WorktreeCreate = "worktree/create" as WORKTREE_CREATE:
             t::WorktreeCreateParams => t::WorktreeCreateResult, HostToDaemon, request Control, response Control, op;
+        /// The branches a new worktree can start from (P613, under `worktreeBase`).
+        WorktreeBranches = "worktree/branches" as WORKTREE_BRANCHES:
+            t::WorktreeBranchesParams => t::WorktreeBranchesResult, HostToDaemon, request Control, response Control;
 
         // ── Agent mesh ─────────────────────────────────────────────────────────────────
         /// Target → hub: carry a message to another target; answered once durably queued.

@@ -1004,6 +1004,17 @@ when the project's `hirdd` has the `worktrees` feature. It asks for one name and
 same name — checked out when it exists, else created from the checkout's `HEAD`. The draft then
 starts in the new checkout, at the project's relative place in it.
 
+- **Based on a branch (P613).** When the target has the `worktreeBase` feature the dialog also
+  asks what the new branch starts from: a **Based on** filter field over the project's local
+  and remote-tracking branches (`worktree/branches`: local first, then remote, each most
+  recently committed first), narrowed by fuzzy match as the user types; ↑ ↓ and Enter or a
+  click choose one. The project's own checkout's branch is chosen as it opens. Choosing a
+  branch fills an empty name (or the last one it filled) with its name without the remote,
+  `/` as `-` (`origin/feature/x` → `feature-x`). `worktree/create` then carries `base`: a new
+  branch starts there, tracking a remote branch of the same name; a name that is an existing
+  local branch checks it out as it is and sends no base. If the branches cannot be read, the
+  dialog says so and the worktree starts from the checkout as before. An older `hirdd` gets the
+  name-only dialog, and the hub refuses a `base` to it rather than let it be ignored.
 - **Always inside the project, at `.wt/`.** Nothing to configure. The folder is the project's
   own checkout's root (for a project in a subfolder of a repository, the repository's root).
 - **Ignored without touching the repository's files.** Before adding, `hirdd` appends `/.wt/` to
@@ -1050,10 +1061,12 @@ the user typed is never replaced.
 In egui **Create project…** shows the machine, folder, name and number of affected threads.
 **Browse…** opens the **folder picker** (P606, screen 29a) as its own dialog on top of Create
 project — the same component in egui and Android, and for Settings → Projects' Add
-project and Change folder: a path field with **Home**, the folder shown with **Parent folder**
-and its subfolders (Enter or a click opens one), and one primary — **Go to folder** while the
-field holds a typed path other than the folder shown (relative to that folder), else **Use
-this folder**. A folder that does not exist (a name typed for a new project) opens at its
+project and Change folder: a path field with **Home**, a **Filter** field (P614, focused as it
+opens) that narrows the subfolders by fuzzy match — letters in order, best first, ↑ ↓ and Enter
+from the field — the folder shown with **Parent folder** and its subfolders (Enter or a click
+opens one), and one primary — **Go to folder** while the field holds a typed path other than
+the folder shown (relative to that folder), **Open folder** (the best match) while the filter
+narrows the list, else **Use this folder**. The filter empties in every folder opened. A folder that does not exist (a name typed for a new project) opens at its
 nearest existing parent. While a folder is read, or after it failed, the last folder that
 listed stays on screen; the failure is the path field's error in words ("No folder at …",
 "… is not a folder", "No permission to open …"). Every navigation asks the target again

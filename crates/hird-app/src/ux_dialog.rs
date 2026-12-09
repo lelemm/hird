@@ -643,8 +643,13 @@ fn list(ui: &mut Ui, cx: &mut Ctx<'_, '_>, l: &hird_core::dialog_view::ListView,
     let part = format!("field.{}", l.name);
     let focus = ui.interact(surface, cx.id(&part), Sense::focusable_noninteractive());
     focus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::List, true, &l.header));
-    let cursor_id = cx.id(&part).with("cursor");
+    let cursor_id = list_cursor(cx.base, &l.name);
     let mut cursor: Option<usize> = ui.data(|d| d.get_temp(cursor_id)).filter(|c: &usize| *c < l.items.len());
+    // Its filter field: has the keys (see `show_with`); an edit of it puts the cursor away.
+    let query = l.query.as_ref().filter(|q| ui.memory(|m| m.has_focus(cx.id(&format!("field.{q}")))));
+    if l.query.as_ref().is_some_and(|q| cx.events.iter().any(|e| matches!(e, Event::Edit(n, _) if n == q))) {
+        cursor = None;
+    }
     let mut chosen = None;
     if focus.has_focus() && !l.items.is_empty() {
         let (up, down, enter) = ui.input_mut(|i| {
@@ -686,7 +691,7 @@ fn list(ui: &mut Ui, cx: &mut Ctx<'_, '_>, l: &hird_core::dialog_view::ListView,
                 }
                 let st = Interaction { hovered: resp.hovered() || cursor == Some(i), pressed: resp.is_pointer_button_down_on(), focused: focus.has_focus() && cursor == Some(i), ..Interaction::default() };
                 ux::line_row(ui, p, r, st, &ux::LineRow { lead: ux::Lead::None, label, trailing: None, depth: 0 });
-                if cursor == Some(i) && focus.has_focus() {
+                if cursor == Some(i) && (focus.has_focus() || query.is_some()) {
                     ui.scroll_to_rect_animation(r, None, egui::style::ScrollAnimation::none());
                 }
                 if resp.clicked() {
@@ -710,6 +715,11 @@ fn list(ui: &mut Ui, cx: &mut Ctx<'_, '_>, l: &hird_core::dialog_view::ListView,
         ui.data_mut(|d| d.remove::<usize>(cursor_id));
     }
     cx.record(ui, &part, Painted { visual: surface, hit: surface, text: None });
+}
+
+/// Where a list keeps its cursor (the row Up, Down and the pointer last marked).
+fn list_cursor(base: Id, list: &str) -> Id {
+    base.with(format!("field.{list}").as_str()).with("cursor")
 }
 
 /// Status text stays primary. A secondary detail is aligned with the text, beyond the glyph.
@@ -1489,6 +1499,35 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     {
         events.push(Event::Action(a.to_owned()));
     }
+    // A list's filter field drives the list (P613, P614): Up and Down move its cursor and Enter
+    // chooses the row under it — taken before the field (which would move its caret) and before
+    // the dialog's Enter. With no cursor, Enter stays the dialog's.
+    if !menu_open {
+        for l in v.body.iter().filter_map(|b| if let Block::List(l) = b { Some(l) } else { None }) {
+            if l.items.is_empty() || !l.query.as_ref().is_some_and(|q| is(format!("field.{q}"))) {
+                continue;
+            }
+            let cursor_id = list_cursor(base, &l.name);
+            let n = l.items.len();
+            let mut cursor: Option<usize> = ctx.data(|d| d.get_temp(cursor_id)).filter(|c: &usize| *c < n);
+            let (up, down) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)));
+            if up || down {
+                cursor = Some(match cursor {
+                    None if down => 0,
+                    None => n - 1,
+                    Some(c) if down => (c + 1) % n,
+                    Some(c) => (c + n - 1) % n,
+                });
+                ctx.data_mut(|d| d.insert_temp(cursor_id, cursor.unwrap_or(usize::MAX)));
+            }
+            if let Some(c) = cursor
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+            {
+                events.push(Event::Choose(l.name.clone(), l.items[c].0.clone()));
+                ctx.data_mut(|d| d.remove::<usize>(cursor_id));
+            }
+        }
+    }
     // An action that needs explicit activation (or only its button) is never pressed by Enter,
     // with or without modifiers, even with the focus on it (egui would click a focused button):
     // Space presses it.
@@ -2201,6 +2240,36 @@ mod tests {
         // Space on it presses it.
         let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Space)]);
         assert_eq!(ev, vec![Event::Action("delete".into())]);
+    }
+
+    /// P613, P614: a list's filter field opens with the focus; Up and Down move the list's
+    /// cursor from there and Enter chooses its row; with no cursor Enter is the dialog's; an
+    /// edit of the filter puts the cursor away.
+    #[test]
+    fn a_filter_field_drives_its_list() {
+        use hird_core::dialog_view::{Control, ListView, Value};
+        let ctx = egui::Context::default();
+        let mut v = DialogView::new("t-filter", "Choose", DialogWidth::Form);
+        v.body = vec![
+            Block::field("Name", "name", "", "x"),
+            Block::Group { label: "Filter".into(), value: Value::Controls { controls: vec![Control::Field { name: "q".into(), value: String::new(), placeholder: String::new(), lines: 1, width: None, error: None }] }, caption: None },
+            Block::List(ListView { name: "rows".into(), header: "Rows".into(), action: None, items: vec![("a".into(), "A".into()), ("b".into(), "B".into()), ("c".into(), "C".into())], note: None, query: Some("q".into()) }),
+        ];
+        v.focus = Some("q".into());
+        v.actions = vec![Action::primary("go", "Go"), Action::cancel()];
+        pass(&ctx, Some(&v), vec![]);
+        pass(&ctx, Some(&v), vec![]);
+        assert_eq!(focused_part(&ctx, &v).as_deref(), Some("field.q"), "it opens on the filter");
+        assert_eq!(pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]), vec![Event::Action("go".into())], "no cursor: the dialog's Enter");
+        assert!(pass(&ctx, Some(&v), vec![key(egui::Key::ArrowDown)]).is_empty());
+        assert!(pass(&ctx, Some(&v), vec![key(egui::Key::ArrowDown)]).is_empty());
+        assert_eq!(focused_part(&ctx, &v).as_deref(), Some("field.q"), "the focus stays in the filter");
+        assert_eq!(pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]), vec![Event::Choose("rows".into(), "b".into())]);
+        // Up from no cursor: the last row; typing puts the cursor away.
+        assert!(pass(&ctx, Some(&v), vec![key(egui::Key::ArrowUp)]).is_empty());
+        let ev = pass(&ctx, Some(&v), vec![egui::Event::Text("z".into())]);
+        assert_eq!(ev, vec![Event::Edit("q".into(), "z".into())]);
+        assert_eq!(pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]), vec![Event::Action("go".into())]);
     }
 
     #[test]

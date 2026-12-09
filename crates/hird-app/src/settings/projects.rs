@@ -396,7 +396,7 @@ fn icon_dialog(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow) {
             if !b.path.is_empty(){items.push(("..".into(),"Parent folder".into()));}
             items.extend(b.entries.iter().filter(|e|e.directory || e.size.is_some_and(|s|s>0 && s<=8*1024*1024)).map(|e|(e.name.clone(),if e.directory {format!("{}/",e.name)}else{format!("{} · {} bytes",e.name,e.size.unwrap_or(0))})));
         }
-        v.body.push(Block::List(ListView{name:"target".into(),header:format!("/{}",b.path.join("/")),action:None,items,note:b.note.clone()}));
+        v.body.push(Block::List(ListView{name:"target".into(),header:format!("/{}",b.path.join("/")),action:None,items,note:b.note.clone(),query:None}));
         v.actions.push(DialogAction::quiet("back","Back").disabled(b.pending.is_some().then_some("Wait for the current page")));
     } else if let Some(g)=flow.generate.as_ref() {
         let selected=g.generator.as_ref().and_then(|g|choices.iter().find(|(a,_)|a==g));

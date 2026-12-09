@@ -252,6 +252,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("28", "agents-card"),
     ("29", "create-project"),
     ("29@browse", "create-project-browse"),
+    ("29@filter", "create-project-browse-filter"),
+    ("08@new-worktree", "new-worktree-based-on"),
     ("30", "bypass-confirm"),
     ("30a", "worker-mode-confirm"),
     ("31", "history-list"),
@@ -1235,6 +1237,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 terminal: false,
                 budget_time_limit: false,
                 worktrees: false,
+                worktree_base: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -1576,12 +1579,12 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
     let id = match id {
         "102h" => "102",
         "02f" => "02",
-        "08@project" | "08@effort" | "08@mode" => "08",
+        "08@project" | "08@effort" | "08@mode" | "08@new-worktree" => "08",
         "101@agents" => "101",
         "02@dock-menu" => "02",
         "28@card-menu" => "28",
         "36@usage" | "36@usage-hover" => "36",
-        "29@browse" => "29",
+        "29@browse" | "29@filter" => "29",
         "131h" => "131",
         "41@keyboard" => "41",
         _ if id.starts_with("pane-") || id.starts_with("term-") => id.split_once('@').map_or(id, |(base, _)| base),
@@ -1628,13 +1631,42 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
         // Create project with the folder picker open over it at the home folder (P606).
-        "29@browse" => {
+        "29@browse" | "29@filter" => {
             if let Some(target) = app.ui.create_project.as_ref().map(|cp| cp.target.clone()) {
                 crate::folder_picker::open(app, &target, "~", crate::folder_picker::PickerFor::CreateProject);
                 for _ in 0..3 {
                     app.pump_demo();
                     crate::folder_picker::sync(app);
                 }
+                // P614: a few letters narrow the folders.
+                if variant == "29@filter" && let Some(d) = app.ui.folder_picker.as_mut() {
+                    d.picker.filter_edit("hrd");
+                }
+            }
+        }
+        // P613: New worktree, its branches read, the filter narrowed by a few letters.
+        "08@new-worktree" => {
+            app.ui.menu = None;
+            for _ in 0..3 {
+                app.pump_demo();
+            }
+            let local = hird_protocol::TargetId::new("local");
+            if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
+                let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
+                    build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
+                    file_bytes: false, terminal: false, budget_time_limit: false, worktrees: true, worktree_base: true, terminal_unavailable_reason: None,
+                });
+                d.worktrees = true;
+                d.worktree_base = true;
+            }
+            if let Some(id) = app.client.state.new_threads.first().map(|d| d.id) {
+                app.client.open_new_worktree(id);
+            }
+            for _ in 0..3 {
+                app.pump_demo();
+            }
+            if let Some(w) = app.client.state.new_worktree.as_mut() {
+                w.edit_base("orig");
             }
         }
         // The same with a row under the pointer: the raised hover fill on the popover.
@@ -3540,6 +3572,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             terminal: false,
             budget_time_limit: false,
             worktrees: false,
+            worktree_base: false,
             terminal_unavailable_reason: None,
         });
     }
@@ -3666,6 +3699,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             terminal: true,
             budget_time_limit: false,
             worktrees: false,
+            worktree_base: false,
             terminal_unavailable_reason: None,
         });
     }
