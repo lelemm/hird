@@ -766,6 +766,10 @@ pub(crate) enum Action {
     CreateProject(CreateProject),
     DraftProject(u64, String),
     DraftWorktree(u64, String),
+    /// Open the New worktree dialog for a draft's project (P609).
+    NewWorktree(u64),
+    /// Create the New worktree dialog's worktree (`worktree/create`).
+    CreateWorktree,
     Archive(ThreadKey),
     /// Ask once before archiving several threads (D138); they are in display order.
     OpenBulkArchive(Vec<ThreadKey>),
@@ -1435,6 +1439,7 @@ pub(crate) enum Modal {
     Mute,
     Rename,
     CreateProject,
+    NewWorktree,
     CreatePr,
     UpdateNow,
     UpdateNotice,
@@ -1468,7 +1473,7 @@ impl HirdApp {
 }
 
 impl Modal {
-    pub(crate) const ALL: [Self; 22] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::UltrafastConsent,
         Self::ModeConfirm,
         Self::Fork,
@@ -1480,6 +1485,7 @@ impl Modal {
         Self::Mute,
         Self::Rename,
         Self::CreateProject,
+        Self::NewWorktree,
         Self::CreatePr,
         Self::UpdateNow,
         Self::UpdateNotice,
@@ -1542,6 +1548,7 @@ impl HirdApp {
             Modal::Mute => ui.mute.is_some(),
             Modal::Rename => shell && ui.rename.is_some(),
             Modal::CreateProject => shell && ui.create_project.is_some(),
+            Modal::NewWorktree => shell && state.new_worktree.is_some(),
             Modal::CreatePr => state.create_pr.is_some(),
             Modal::UpdateNow => ui.update_now.is_some(),
             Modal::UpdateNotice => self.updater.notice.is_some(),
@@ -1578,6 +1585,7 @@ impl HirdApp {
             Modal::Mute => "mute",
             Modal::Rename => "rename",
             Modal::CreateProject => "create-project",
+            Modal::NewWorktree => "new-worktree",
             Modal::CreatePr => "create-pr",
             Modal::UpdateNow => "update-now",
             Modal::UpdateNotice => "update-notice",
@@ -2507,6 +2515,11 @@ impl HirdApp {
                 }
                 Action::DraftProject(d, p) => self.client.set_draft_project(d, &p),
                 Action::DraftWorktree(d, root) => self.client.set_draft_worktree(d, &root),
+                Action::NewWorktree(d) => {
+                    self.ui.menu = None;
+                    self.client.open_new_worktree(d);
+                }
+                Action::CreateWorktree => self.client.create_worktree(),
                 Action::Archive(k) => {
                     self.client.archive(&k);
                     self.ui.archive = None;
@@ -5533,6 +5546,7 @@ pub(crate) mod tests {
                 file_view: false, file_bytes: false,
                 terminal: true,
                 budget_time_limit: false,
+                worktrees: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -7949,7 +7963,7 @@ pub(crate) mod tests {
         assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), target_folder);
         crate::anchors::enable(true);
         shell_draw_fixture(&mut app, &ctx);
-        shell_press_anchor(&mut app, &ctx, "thread.subtitle.worktree");
+        shell_press_anchor(&mut app, &ctx, "draft.sentence.worktree");
         shell_press_anchor(&mut app, &ctx, &format!("menu.item.worktree:{alternate}"));
         assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), expected_folder);
 
@@ -8879,7 +8893,7 @@ pub(crate) mod tests {
         assert!(app.client.state.new_threads[0].project.is_none());
         assert!(app.client.state.new_threads[0].target.is_none());
         let expected = app.client.state.projects.iter().find(|p| p.target.as_str() == "devbox" && p.name == "hird").unwrap().id.clone();
-        click(&mut app, "thread.subtitle.project");
+        click(&mut app, "draft.sentence.project");
         frame(&mut app, vec![]);
         click(&mut app, &format!("menu.item.project:{expected}"));
         let draft = &app.client.state.new_threads[0];
@@ -8888,7 +8902,7 @@ pub(crate) mod tests {
         assert_eq!(draft.cwd.as_ref().map(|p| p.as_str()), Some("/home/dev/hird"));
         assert!(app.ui.create_project.is_none());
         frame(&mut app, vec![]);
-        click(&mut app, "thread.subtitle.project");
+        click(&mut app, "draft.sentence.project");
         frame(&mut app, vec![]);
         click(&mut app, "menu.item.new-project:devbox");
         let modal = app.ui.create_project.as_ref().unwrap();

@@ -72,6 +72,8 @@ import type {
   ItemReadResult,
   Project,
   RepoLocation,
+  WorktreeCreateResult,
+  WorktreeListResult,
   ThreadForkOnlyParams,
   ThreadForkOnlyResult,
   ThreadUpdateParams,
@@ -120,6 +122,7 @@ import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble
 import { iconRepoIdentity } from "./project-icon-identity.js";
 import { expandHomeAlias, normaliseRemote } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
+import { createWorktree, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
 import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
@@ -546,6 +549,8 @@ export class Core {
   private metadataReads = new WeakMap<ThreadRuntime, { pending: Promise<void> | null; failedAt?: number }>();
   private readonly threadsDir: string;
   private readonly git: GitRunner;
+  /** For `git worktree add`, which checks out a whole tree. */
+  private readonly longGit: GitRunner;
   private readonly gitLimiter: Limiter;
   private readonly repoLookups = new Map<string, Promise<RepoLocation | null>>();
   private gitTimer: NodeJS.Timeout | null = null;
@@ -600,6 +605,7 @@ export class Core {
     this.projects = new ProjectStore(path.join(opts.home, "projects.json"), opts.persistence);
     this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log, opts.persistence);
     this.git = gitRunner(opts.env);
+    this.longGit = gitRunner(opts.env, WORKTREE_ADD_TIMEOUT_MS);
     this.gitLimiter = new Limiter(Math.max(1, opts.gitConcurrency ?? 2));
     this.gitStatus = new GitStatusStore(path.join(opts.home, "git-status.json"), this.git, this.gitLimiter, (root) => this.onGitChanged(root), opts.persistence);
     this.registry.onEvent((instance, event, binding) => this.onProviderEvent(instance, event, binding));
@@ -1671,6 +1677,45 @@ export class Core {
       this.projectsChanged();
       this.refreshDiscovery();
       return { project };
+    });
+  }
+
+  /** The repository location of a project's folder, or an error naming why there is none. */
+  private async projectRepo(projectId: unknown): Promise<RepoLocation> {
+    const project = this.projects.require(projectId);
+    const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;
+    if (!repo) throw new RpcError("invalid_params", fs.existsSync(project.folder)
+      ? "This project is not in a git repository."
+      : `The project's folder ${project.folder} no longer exists.`);
+    return repo;
+  }
+
+  /** `worktree/list` (P609): the checkouts of the project's repository. Read-only. */
+  async worktreeList(p: { projectId: string }): Promise<WorktreeListResult> {
+    const project = this.projects.require(p.projectId);
+    const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;
+    if (!repo) return { worktrees: [] };
+    return { worktrees: await listWorktrees(this.git, repo) };
+  }
+
+  /** `worktree/create` (P609): `git worktree add` at `<checkout>/.wt/<name>`. */
+  async worktreeCreate(p: { opId: string; projectId: string; name: string; branch?: string }): Promise<WorktreeCreateResult> {
+    return this.ops.run("worktree/create", p.opId, async () => {
+      let repo: RepoLocation;
+      try {
+        repo = await this.projectRepo(p.projectId);
+      } catch (error) {
+        throw error instanceof RpcError ? new NotActed(error) : error;
+      }
+      try {
+        const worktree = await createWorktree(this.git, this.longGit, repo, p.name, p.branch);
+        this.repoLookups.delete(worktree.folder);
+        return { worktree };
+      } catch (error) {
+        const f = error as CreateFailure;
+        if (f && f.error instanceof RpcError) throw f.notActed ? new NotActed(f.error) : f.error;
+        throw error;
+      }
     });
   }
 

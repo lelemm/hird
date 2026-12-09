@@ -120,6 +120,12 @@ fn thumbnail_key(draft: &DraftRef, id: u64, source: Option<&Source>) -> ThumbKey
 
 pub(super) fn upkeep(app: &mut HirdApp) {
     let Some(draft) = app.open_composer() else { return };
+    // The new-thread sentence lists the project's checkouts on disk (P609).
+    if let DraftRef::New(id) = &draft
+        && let Some(project) = app.client.state.new_threads.iter().find(|d| d.id == *id).and_then(|d| d.project.clone())
+    {
+        app.client.want_worktrees(&project);
+    }
     if let Some(value) = app.client.draft(&draft) {
         for attachment in &value.attachments {
             app.files.request_thumb(&thumbnail_key(&draft, attachment.id, attachment.source.as_ref()));
@@ -511,11 +517,15 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 app.ui.wpf_text.borrow_mut().invalidate();
                 return Value::Null;
             };
-            let project = state
-                .projects
-                .iter()
-                .find(|p| Some(&p.id) == d.project.as_ref());
-            let label = project.map_or("Choose a project", |p| p.name.as_str());
+            // The empty state's sentence (P608): "Create a thread for ‹project› in the worktree
+            // ‹worktree›" — the two menus below are its selectors.
+            let sentence = hird_core::worktrees::sentence(state, d);
+            v["sentence"] = json!({
+                "lead": hird_core::worktrees::LEAD,
+                "join": hird_core::worktrees::JOIN,
+                "detail": sentence.detail,
+            });
+            let label = sentence.project.as_str();
             let mut options = hird_core::first_run::project_picker(state, d.project.as_deref())
                 .into_iter()
                 .map(|machine| {
@@ -544,14 +554,15 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 options.push(menu("createProject", "New project…", !state.targets.is_empty(), targets));
             }
             v["project"] = menu("project", label, true, options);
-            let worktrees = hird_core::moving::draft_worktrees(state, d);
-            if !worktrees.is_empty() {
-                let selected = worktrees.iter().find(|(_, selected)| *selected);
-                let label = selected.map_or("Worktree: choose".to_owned(), |(w, _)| format!("Worktree: {}", w.label));
-                let options = worktrees.iter().map(|(w, selected)| {
+            if let Some(label) = &sentence.worktree {
+                let mut options: Vec<Value> = sentence.worktrees.iter().map(|(w, selected)| {
                     option(&format!("worktree:{}", w.root), &w.label, true, *selected, Some(&w.root))
                 }).collect();
-                v["worktree"] = menu("worktree", &label, worktrees.len() > 1 || selected.is_none(), options);
+                if sentence.can_create {
+                    options.push(action("newWorktree", hird_core::worktrees::NEW_WORKTREE, true));
+                }
+                let enabled = options.len() > 1 || label == hird_core::worktrees::CHOOSE_WORKTREE;
+                v["worktree"] = menu("worktree", label, enabled, options);
             }
             let support = attachments::draft_image_support(state, d);
             let views = attachments::chips(&d.draft.attachments, &support, d.target.as_ref());
@@ -966,6 +977,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
                 }
                 _ => None,
             },
+            "newWorktree" => new.map(Action::NewWorktree),
             "createProject" => {
                 if let Some(id) = new
                     && let Some(target) = app.client.draft_target(&DraftRef::New(id))

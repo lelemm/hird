@@ -191,8 +191,14 @@ fun ThreadScreen(
         }) {
             val height = maxHeight
             if (rows.isEmpty()) {
-                ConversationStatus(historyStatus, historyDetail, transcript["emptyText"].str, retryHistory,
-                    Modifier.align(Alignment.Center), threadId)
+                // A new thread: "Create a thread for ‹project› in the worktree ‹worktree›" (P608).
+                val draft = composer as? JsonObject
+                if (draft?.get("sentence") is JsonObject && draft["showEditor"].flag(true)) {
+                    DraftSentence(draft, sendInChat, Modifier.align(Alignment.Center))
+                } else {
+                    ConversationStatus(historyStatus, historyDetail, transcript["emptyText"].str, retryHistory,
+                        Modifier.align(Alignment.Center), threadId)
+                }
             }
             // One selection over the whole transcript, so it runs across rows (T05).
             if (rows.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { LazyColumn(Modifier.fillMaxSize().nestedScroll(resetTimelineCursorOnScroll), state = listState, contentPadding = PaddingValues(

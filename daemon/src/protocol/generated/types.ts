@@ -750,7 +750,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "worktrees" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -9001,6 +9001,86 @@ export interface WorkflowStopParams {
   itemId: ItemId;
   opId: OpId;
   threadId: ThreadId;
+}
+
+/**
+ * `worktree/create` (P609): add a linked worktree of a project's repository at
+ * `<main checkout>/.wt/<name>` (`git worktree add`), on the branch `branch` (default: `name`) —
+ * checked out when it exists, else created from the main checkout's `HEAD`. `hirdd` makes sure
+ * `.wt/` is ignored through the repository's `info/exclude`, never a tracked file.
+ */
+export interface WorktreeCreateParams {
+  /**
+   * The branch; absent: `name`.
+   */
+  branch?: string | null;
+  /**
+   * The worktree's folder name under `.wt/`: one path segment.
+   */
+  name: string;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+}
+
+/**
+ * Result of `worktree/create`.
+ */
+export interface WorktreeCreateResult {
+  /**
+   * The new checkout.
+   */
+  worktree: WorktreeInfo;
+}
+
+/**
+ * One checkout of a project's repository on the target (`worktree/list`, P609): the main
+ * checkout or a linked worktree.
+ */
+export interface WorktreeInfo {
+  /**
+   * The checked-out branch, without `refs/heads/`; absent on a detached head.
+   */
+  branch?: string | null;
+  /**
+   * The project's folder inside it: the root joined with the project's path relative to
+   * its own checkout. Where a thread started "in this worktree" works.
+   */
+  folder: TargetPath;
+  /**
+   * The repository's main checkout (not a linked worktree).
+   */
+  main?: boolean;
+  /**
+   * The checkout's root (its top-level directory).
+   */
+  root: TargetPath;
+}
+
+/**
+ * `worktree/list` (P609): the checkouts of a project's repository that exist on the target
+ * (`git worktree list`), the main checkout first. Read-only. Empty outside git.
+ */
+export interface WorktreeListParams {
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+}
+
+/**
+ * Result of `worktree/list`.
+ */
+export interface WorktreeListResult {
+  /**
+   * The checkouts, the main one first, then by path.
+   */
+  worktrees?: WorktreeInfo[];
 }
 
 /**

@@ -1424,6 +1424,36 @@ impl Inner {
                 self.ready.push_back(result(id, json!({ "project": project })));
                 self.projects_changed(target);
             }
+            // A project's checkouts (P609): its folder on `main`, then what was created here.
+            m::WORKTREE_LIST | m::WORKTREE_CREATE => {
+                let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
+                let Some(project) = self.fleet.projects.get(target).and_then(|l| l.iter().find(|x| x.id.as_str() == pid)).cloned() else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, &format!("no project {pid} on this target")));
+                    return;
+                };
+                let folder = project.folder.to_string();
+                let key = (target.clone(), pid);
+                if method == m::WORKTREE_LIST {
+                    let mut list = vec![hird_protocol::WorktreeInfo { root: project.folder.clone(), folder: project.folder.clone(), branch: Some("main".into()), main: true }];
+                    list.extend(self.fleet.worktrees.get(&key).cloned().unwrap_or_default());
+                    self.ready.push_back(result(id, json!({ "worktrees": list })));
+                    return;
+                }
+                let name = p.get("name").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+                if let Some(why) = crate::worktrees::invalid_name(&name) {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, why));
+                    return;
+                }
+                let root = format!("{folder}/{}/{name}", crate::worktrees::WORKTREE_DIR);
+                let list = self.fleet.worktrees.entry(key).or_default();
+                if list.iter().any(|w| w.root.as_str() == root) {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, &format!("There is already a folder {}/{name} in this project.", crate::worktrees::WORKTREE_DIR)));
+                    return;
+                }
+                let w = hird_protocol::WorktreeInfo { root: TargetPath::new(&root), folder: TargetPath::new(&root), branch: Some(name), main: false };
+                list.push(w.clone());
+                self.ready.push_back(result(id, json!({ "worktree": w })));
+            }
             m::PROJECT_RENAME | m::PROJECT_DELETE => {
                 let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
                 let name = p.get("name").and_then(Value::as_str).map(str::to_owned);
@@ -2181,7 +2211,7 @@ impl Inner {
         let users = k(USERS);
         for t in &mut self.fleet.targets {
             if t.id == users.target {
-                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, terminal_unavailable_reason: None });
+                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, terminal_unavailable_reason: None });
             }
         }
         self.targets_changed();
@@ -2235,7 +2265,7 @@ impl Inner {
         t.state = ConnectionState {
             status,
             detail: detail.map(str::to_owned),
-            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, terminal_unavailable_reason: None }),
+            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, terminal_unavailable_reason: None }),
             update: None,
         };
         if let Some(e) = enabled {
@@ -2393,7 +2423,7 @@ impl Inner {
                 }
                 // This hirdd can change the time limit (Capability::BudgetTimeLimit).
                 if let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == root.target().as_ref()) {
-                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, terminal_unavailable_reason: None });
+                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, terminal_unavailable_reason: None });
                 }
                 self.targets_changed();
                 // What the root's target says when its budget changes (D164).

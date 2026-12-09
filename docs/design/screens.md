@@ -759,9 +759,11 @@ step.*
   install: `HIRD`, search, **New**, the three toggle chips, **no Needs-you section**, and a
   tree with only `local — connected`; the draft is not listed (D107). Footer: Settings, the
   connection icon and "↑ 1".
-- Header: "New thread", with the target **local** and the project selector **api** in the
-  breadcrumb. Choosing a project sets the target and default checkout for the draft.
-- Centre: empty, one hint line: "Describe what you want done."
+- Header: "New thread". Choosing a project sets the target and default checkout for the
+  draft.
+- Centre (P608): "Create a thread for **api ▾** in the worktree **main ▾**", centred, with
+  "local · /home/dev/api" quiet under it. The worktree menu lists the project's checkouts and
+  ends with **New worktree…** (P609), which asks for a name and creates `.wt/<name>`.
 - The **model picker is open**, attached directly above its trigger in the control row,
   grouped by provider instance:
   - **Codex** — gpt-6.2-sol (ticked, "default"), gpt-6.2-astra, gpt-6.1-terra

@@ -405,11 +405,15 @@ only"). The footer line: "Agents keep running when you close this window."
 
 ### A16 — A new thread
 
-*Covers: 08, 09, 29; D107.* ＋ New opens a draft: "New thread", "Describe what you want done.",
-the draft bar `Project: api — local`, the model sheet as in screen 08, markdown styled as you
-type, **Send**. The initial draft has no project or checkout selected. A16a shows the draft after the owner chooses api on local. A group’s New thread can prefill these values. The control row starts with **Project** and **Worktree**, and the project picker
-ends with **New project…**, which opens the create-project sheet with the folder prefilled. Then
-the first message, sent (screen 09).
+*Covers: 08, 09, 29; D107, P608, P609.* ＋ New opens a draft: "New thread", and in the empty
+centre the sentence "Create a thread for **api ▾** in the worktree **main ▾**" with
+"local · /home/dev/api" quiet under it; the model sheet as in screen 08, markdown styled as you
+type, **Send**. The initial draft has no project or checkout selected ("Choose a project").
+A16a shows the draft after the owner chooses api on local. A group’s New thread can prefill these
+values. Each selector opens its sheet: the project picker ends with **New project…**, which opens
+the create-project sheet with the folder prefilled; the worktree picker lists the project's
+checkouts and ends with **New worktree…**, a one-field sheet (Name) that creates `.wt/<name>`.
+Then the first message, sent (screen 09).
 
 **Frames:** A16a the draft with the model sheet. A16b the first message sent. A16c creating a
 project from a discovered folder.

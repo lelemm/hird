@@ -95,12 +95,27 @@ public partial class ComposerView
         StatusPlate.Visibility = VisibleWhen(StatusText.Visibility == Visibility.Visible || StatusActions.Children.Count > 0);
     }
 
+    /// <summary>The new-thread sentence (P608): the project and worktree menus inline.</summary>
     private void RenderProject(JsonElement view)
     {
         var project = ReadAction(Field(view, "project"));
-        var worktree = ReadAction(Field(view, "worktree"));
-        RenderActions(ProjectActions, project is null ? [] : worktree is null ? [project] : [project, worktree]);
-        ProjectActions.Visibility = VisibleWhen(ProjectActions.Children.Count > 0);
+        var worktree = project is null ? null : ReadAction(Field(view, "worktree"));
+        var sentence = Field(view, "sentence");
+        RenderActions(ProjectActions, project is null ? [] : [project]);
+        RenderActions(WorktreeActions, worktree is null ? [] : [worktree]);
+        SentenceLead.Text = Field(sentence, "lead").String();
+        SentenceJoin.Text = Field(sentence, "join").String();
+        SentenceJoin.Visibility = VisibleWhen(worktree is not null);
+        WorktreeActions.Visibility = VisibleWhen(worktree is not null);
+        DisplayText(SentenceDetail, Field(sentence, "detail").String());
+        DraftSentence.Visibility = VisibleWhen(project is not null);
+    }
+
+    /// <summary>Takes the sentence out of the composer for MainWindow to centre in the chat area.</summary>
+    public FrameworkElement DetachDraftSentence()
+    {
+        if (DraftSentence.Parent is Panel parent) parent.Children.Remove(DraftSentence);
+        return DraftSentence;
     }
 
     private void RenderControls(JsonElement view)

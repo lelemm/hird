@@ -507,6 +507,16 @@ no connected target reports it now (the values are the last known, kept across h
 
 See [12 Files and diffs](12-files.md#target-methods) for containment, limits, and byte cursors.
 
+### Worktrees
+
+Under the target's `worktrees` feature (P609); a hub refuses both with `capability_missing` to a
+`hirdd` without it, and the window then offers no New worktree.
+
+| Method | Purpose |
+| --- | --- |
+| `worktree/list` | `{ projectId }` → `{ worktrees: [{ root, folder, branch?, main }] }`: the checkouts of the project's repository on the target (`git worktree list`), the main checkout first, then by path; bare and prunable entries are left out. `folder` is the project's folder inside that checkout — where a thread started there works. Empty outside git. Read-only. |
+| `worktree/create` | `{ opId, projectId, name, branch? }` → `{ worktree }`: `git worktree add` at `<the project's checkout>/.wt/<name>` on `branch` (default `name`) — checked out when the branch exists, otherwise created from the checkout's `HEAD`. `name` is one folder name; `branch` must pass `git check-ref-format --branch`. Before adding, `hirdd` appends `/.wt/` to the repository's `info/exclude` unless `.wt/` is already ignored; it never edits a tracked file. Refusals (`invalid_params`, or `worktree_failed` for git) carry a message in words — "The branch fix-login is already checked out in …", "There is already a folder .wt/fix-login in this project.", "The repository has no commits yet …" — and forget the operation, since nothing changed. A timed-out `git worktree add` (10 minutes) is recorded as a failure, not forgotten. |
+
 ### Skills
 
 | Method | Purpose |

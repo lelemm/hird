@@ -448,7 +448,7 @@ fun ShellDialog(data: JsonObject, send: (String, Any?) -> Unit) {
             data["hint"].text?.let { Spacer(Modifier.height(metrics.s)); T(it, LocalType.current.small, c.muted) }
             Spacer(Modifier.height(metrics.l))
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.s, Alignment.End), itemVerticalAlignment = Alignment.CenterVertically) {
-                val cancel = if (id in setOf("mode", "ultrafast", "pullRequest", "project", "mute", "fork", "quit", "externalLink")) "Cancel" else "Close"
+                val cancel = if (id in setOf("mode", "ultrafast", "pullRequest", "project", "newWorktree", "mute", "fork", "quit", "externalLink")) "Cancel" else "Close"
                 val cancelFocus = remember { FocusRequester() }
                 if (id == "externalLink") LaunchedEffect(instance) { cancelFocus.requestFocus() }
                 // A mode change across a tree of workers: Apply to all beside the default (C14).

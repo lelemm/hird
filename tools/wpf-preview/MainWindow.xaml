@@ -283,6 +283,7 @@
             </StackPanel>
             <Grid Grid.Row="1" x:Name="ChatSurface" Background="Transparent" Margin="{DynamicResource Design.space.s.bottom}">
               <views:TranscriptView x:Name="TranscriptPane" HorizontalAlignment="Left" />
+              <Border x:Name="DraftSentenceHost" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16,0" />
               <DockPanel x:Name="TranscriptPreview" Background="{DynamicResource HirdCanvas}"
                          Visibility="Collapsed" IsHitTestVisible="False" KeyboardNavigation.TabNavigation="None">
                 <TextBlock x:Name="TranscriptPreviewTitle" DockPanel.Dock="Top" HorizontalAlignment="Center"

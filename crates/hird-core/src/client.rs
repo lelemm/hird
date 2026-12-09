@@ -199,6 +199,10 @@ enum Call {
     ProjectIconStatus(RpcId, OpId),
     ProjectIconList,
     ProjectCreate { target: TargetId, for_draft: Option<u64> },
+    /// `worktree/list` for a project (window-unique id).
+    WorktreeList(String),
+    /// `worktree/create` from the New worktree dialog of `draft`.
+    WorktreeCreate { draft: u64, project: String },
     Find { query: String },
     SidebarOlder(OlderScope),
     Shutdown,
@@ -1737,6 +1741,29 @@ impl Client {
                     self.set_draft_project(d, &id);
                 }
             }
+            Call::WorktreeList(project) => {
+                let list = serde_json::from_value::<hird_protocol::WorktreeListResult>(result).map(|r| r.worktrees).unwrap_or_default();
+                self.state.worktrees.insert(project, list);
+            }
+            Call::WorktreeCreate { draft, project } => {
+                let Ok(r) = serde_json::from_value::<hird_protocol::WorktreeCreateResult>(result) else {
+                    self.worktree_failed(draft, &project, "The machine's answer could not be read.".to_owned());
+                    return;
+                };
+                let root = r.worktree.root.to_string();
+                let list = self.state.worktrees.entry(project.clone()).or_default();
+                if !list.iter().any(|w| w.root == r.worktree.root) {
+                    list.push(r.worktree);
+                }
+                if self.state.new_worktree.as_ref().is_some_and(|d| d.draft == draft) {
+                    self.state.new_worktree = None;
+                }
+                if self.state.new_threads.iter().any(|d| d.id == draft && d.project.as_deref() == Some(project.as_str())) {
+                    self.set_draft_worktree(draft, &root);
+                }
+                // The listing is asked again, for the checkouts' order and branches.
+                self.list_worktrees(&project);
+            }
             Call::Find { query } => self.on_find(&query, &result),
             Call::SidebarOlder(scope) => {
                 if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
@@ -2303,6 +2330,22 @@ impl Client {
                     format!("Could not {action} on {name}: {}", error.message)
                 };
                 self.error(None, text);
+            }
+            Call::WorktreeList(project) => {
+                // Answered, if only with an error: not asked again until the draft changes.
+                if error.code != ErrorCode::TargetOffline {
+                    self.state.worktrees.insert(project, Vec::new());
+                }
+            }
+            Call::WorktreeCreate { draft, project } => {
+                let text = if error.code == ErrorCode::OutcomeUnknown {
+                    // Never sent again by itself (invariant 10): the listing shows whether it exists.
+                    self.list_worktrees(&project);
+                    format!("Could not confirm whether the worktree was created: {}", error.message)
+                } else {
+                    error.message.clone()
+                };
+                self.worktree_failed(draft, &project, text);
             }
             Call::KeepOrphans => self.error(None, error.message.clone()),
             Call::FamilyArchiveReview(request_id) => {
@@ -4572,8 +4615,10 @@ impl Client {
             }
             d.target = Some(p.target.clone());
             d.cwd = Some(p.folder.clone().into());
-            d.project = Some(p.id);
+            d.project = Some(p.id.clone());
         }
+        // The worktree selector lists what is on disk now (P609).
+        self.list_worktrees(&p.id);
         // An upload id is only meaningful on the target that issued it: the attachments follow.
         if retarget {
             self.retarget_uploads(&DraftRef::New(draft));
@@ -4587,8 +4632,62 @@ impl Client {
         let d = &self.state.new_threads[index];
         let Some(p) = self.state.projects.iter().find(|p| Some(&p.id) == d.project.as_ref()) else { return };
         let Some(worktree) = crate::moving::worktrees(&self.state, p).into_iter().find(|w| w.root == root) else { return };
-        self.state.new_threads[index].cwd = Some(crate::moving::folder_for(p, (!worktree.own).then_some(root)).into());
+        self.state.new_threads[index].cwd = Some(worktree.folder.into());
         self.draft_changed(&DraftRef::New(draft));
+    }
+
+    /// Ask a project's `hirdd` for its checkouts (`worktree/list`, P609), when it can answer
+    /// and nothing is asked already. Read-only, so asking again is harmless.
+    pub fn list_worktrees(&mut self, project_id: &str) {
+        let Some(p) = self.state.projects.iter().find(|p| p.id == project_id) else { return };
+        if !crate::worktrees::supported(&self.state, &p.target)
+            || self.pending.values().any(|c| matches!(c, Call::WorktreeList(id) if id == project_id))
+        {
+            return;
+        }
+        let (target, wire) = (p.target.clone(), p.wire_id.clone());
+        self.routed(&target, m::WORKTREE_LIST, json!({ "projectId": wire }), Call::WorktreeList(project_id.to_owned()));
+    }
+
+    /// [`Self::list_worktrees`] once per project: for a view that shows a project's checkouts.
+    pub fn want_worktrees(&mut self, project_id: &str) {
+        if !self.state.worktrees.contains_key(project_id) {
+            self.list_worktrees(project_id);
+        }
+    }
+
+    /// Open the New worktree dialog for a draft's project (P609).
+    pub fn open_new_worktree(&mut self, draft: u64) {
+        let Some(d) = self.state.new_threads.iter().find(|d| d.id == draft) else { return };
+        let Some(project) = d.project.clone() else { return };
+        let Some(p) = self.state.projects.iter().find(|p| p.id == project) else { return };
+        if !crate::worktrees::supported(&self.state, &p.target) {
+            return;
+        }
+        self.state.new_worktree = Some(crate::worktrees::NewWorktree { draft, project, name: String::new(), status: crate::worktrees::Status::Editing });
+    }
+
+    /// Create the dialog's worktree (`worktree/create`, with a fresh operation id). Once the
+    /// target answers, the draft starts in it; an error stays in the dialog, in words.
+    pub fn create_worktree(&mut self) {
+        let Some(d) = self.state.new_worktree.as_mut() else { return };
+        if d.status == crate::worktrees::Status::Creating || crate::worktrees::invalid_name(&d.name).is_some() {
+            return;
+        }
+        let Some(p) = self.state.projects.iter().find(|p| p.id == d.project) else { return };
+        let (target, wire) = (p.target.clone(), p.wire_id.clone());
+        d.name = d.name.trim().to_owned();
+        d.status = crate::worktrees::Status::Creating;
+        let (draft, project, name) = (d.draft, d.project.clone(), d.name.clone());
+        let op = self.op_id();
+        self.routed(&target, m::WORKTREE_CREATE, json!({ "opId": op, "projectId": wire, "name": name }), Call::WorktreeCreate { draft, project });
+    }
+
+    fn worktree_failed(&mut self, draft: u64, project: &str, text: String) {
+        match self.state.new_worktree.as_mut().filter(|d| d.draft == draft && d.project == project) {
+            Some(d) => d.status = crate::worktrees::Status::Failed(text),
+            None => self.error(None, format!("Could not create the worktree: {text}")),
+        }
     }
 
     /// Turn fast mode on or off for a thread's next turns (D125). Sent with the next

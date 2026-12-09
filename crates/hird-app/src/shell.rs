@@ -334,6 +334,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
 
     rename_dialog(ui.ctx(), app, actions);
     create_project_dialog(ui.ctx(), app, actions);
+    new_worktree_dialog(ui.ctx(), app, actions);
     crate::dialogs::fork(ui.ctx(), app, actions);
     crate::dialogs::delete(ui.ctx(), app, actions);
     crate::dialogs::archive(ui.ctx(), app, actions);
@@ -474,6 +475,36 @@ pub(crate) fn project_thread_count(app: &HirdApp, target: &hird_protocol::Target
         &key.target == target && hird_core::projects::contains(folder, record.summary.cwd.as_str())
             && app.client.state.project_of(key).is_none()
     }).count()
+}
+
+/// New worktree (P609), from the new-thread sentence's worktree menu: the name, Create worktree
+/// (Enter) or Cancel; the target's refusal stays in the dialog, in words.
+fn new_worktree_dialog(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let Some(dialog) = app.client.state.new_worktree.clone() else { return };
+    let root = dialog.root(&app.client.state);
+    let mut close = false;
+    for e in crate::ux_dialog::show(ctx, &p, &dialog.view(root.as_deref())) {
+        match e {
+            crate::ux_dialog::Event::Edit(_, text) => {
+                if let Some(d) = app.client.state.new_worktree.as_mut().filter(|d| d.status != hird_core::worktrees::Status::Creating) {
+                    d.name = text;
+                    d.status = hird_core::worktrees::Status::Editing;
+                }
+            }
+            crate::ux_dialog::Event::Action(a) if a == "create" => {
+                let now = app.client.state.new_worktree.as_ref().map(|d| d.view(root.as_deref()));
+                if now.is_some_and(|v| crate::ux_dialog::allowed(&v, "create")) {
+                    actions.push(Action::CreateWorktree);
+                }
+            }
+            crate::ux_dialog::Event::Action(_) => close = true,
+            _ => {}
+        }
+    }
+    if close {
+        app.client.state.new_worktree = None;
+    }
 }
 
 /// Rename (from a row's context menu): `thread/rename`, under `threadRename`.

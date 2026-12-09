@@ -93,5 +93,6 @@ pub mod window_geometry;
 pub mod worker_family;
 pub mod family_archive;
 pub mod workflow;
+pub mod worktrees;
 
 pub use key::ThreadKey;
