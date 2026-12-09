@@ -209,6 +209,9 @@ inspection executes catalog files, and neither alters a loaded revision.
 - An update never moves a client or hub to an **older** build, and never to a build chosen by
   an untrusted party; the target build comes from the user's own hubs or GitHub's latest
   release.
+- A Windows interop target does not authorize Windows Setup from a Linux user unit, even in
+  WSL. Only the verified WSL system service can use the coupled Windows/WSL update flow, which
+  still checks the Windows move record. Linux user units use the verified Linux binary swap.
 - Rollback must not depend on the new binary working.
 - `install.sh` / `uninstall.sh` touch only paths they recorded; `--purge` needs confirmation.
 - Workflows keep `permissions: contents: read` by default and grant `contents: write` only to
