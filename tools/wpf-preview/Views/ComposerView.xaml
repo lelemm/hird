@@ -168,7 +168,23 @@
           </ScrollViewer>
         </StackPanel>
 
-        <WrapPanel x:Name="ProjectActions" Visibility="Collapsed" Margin="0,0,0,4" />
+        <!-- The new-thread sentence (P608): "Create a thread for ‹project› in the worktree
+             ‹worktree›". MainWindow moves it to the centre of the empty chat area. -->
+        <StackPanel x:Name="DraftSentence" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="draft.sentence">
+          <WrapPanel HorizontalAlignment="Center">
+            <TextBlock x:Name="SentenceLead" VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="NoWrap"
+                       FontSize="{DynamicResource Design.type.section.size}" Foreground="{DynamicResource HirdMuted}" />
+            <StackPanel x:Name="ProjectActions" Orientation="Horizontal" VerticalAlignment="Center"
+                        AutomationProperties.AutomationId="draft.sentence.project" />
+            <TextBlock x:Name="SentenceJoin" VerticalAlignment="Center" Margin="8,0" TextWrapping="NoWrap"
+                       FontSize="{DynamicResource Design.type.section.size}" Foreground="{DynamicResource HirdMuted}" />
+            <StackPanel x:Name="WorktreeActions" Orientation="Horizontal" VerticalAlignment="Center"
+                        AutomationProperties.AutomationId="draft.sentence.worktree" />
+          </WrapPanel>
+          <TextBlock x:Name="SentenceDetail" HorizontalAlignment="Center" Margin="0,8,0,0" TextTrimming="CharacterEllipsis"
+                     FontSize="{DynamicResource Design.type.caption.size}" Foreground="{DynamicResource HirdMuted}" />
+        </StackPanel>
         <TextBlock x:Name="UltrafastWarning" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
                    Foreground="{DynamicResource HirdWarning}" Margin="0,0,0,5" />
         <Border x:Name="EditorPlate" Visibility="Collapsed" Background="{DynamicResource HirdInput}"

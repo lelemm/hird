@@ -974,10 +974,12 @@ own branch the same way.
 What follows from it:
 
 - **Nothing to configure.** The user never lists worktrees; they are recognised.
-- **Starting a thread in a worktree.** A new thread starts in the project's root (D65). When
-  the project's repository has other checkouts, the project picker offers them as a second,
-  optional choice — "worktree: main ▾" — and the thread then starts at the same relative place
-  in that checkout. Creating a worktree from HIRD stays out of the MVP.
+- **Starting a thread in a worktree.** A new thread starts in the project's root (D65). The
+  new-thread sentence (P608, [07](07-ui.md#new-thread)) offers the project's checkouts as its
+  second choice — "in the worktree main ▾" — and the thread then starts at the same relative
+  place in that checkout. The checkouts are those the target lists (`worktree/list`, under the
+  `worktrees` feature) and those the project's threads are in or were moved to.
+- **Creating a worktree (P609).** See [below](#creating-a-worktree-p609).
 - **A worktree that was deleted.** Its threads keep the project and the worktree name they had,
   marked as removed.
 - **A folder that is not in a repository** has no worktree; only the folder rule applies.
@@ -985,6 +987,25 @@ What follows from it:
 
 This matching applies to threads **discovered** from a harness and to threads HIRD starts
 in a linked checkout. A new thread in the project's own checkout uses its registered folder.
+
+#### Creating a worktree (P609)
+
+*Confirmed (owner, 2026-12-09).* The worktree menu of a new thread ends with **New worktree…**
+when the project's `hirdd` has the `worktrees` feature. It asks for one name and runs
+`worktree/create`: `git worktree add <the project's checkout>/.wt/<name>`, on the branch of the
+same name — checked out when it exists, else created from the checkout's `HEAD`. The draft then
+starts in the new checkout, at the project's relative place in it.
+
+- **Always inside the project, at `.wt/`.** Nothing to configure. The folder is the project's
+  own checkout's root (for a project in a subfolder of a repository, the repository's root).
+- **Ignored without touching the repository's files.** Before adding, `hirdd` appends `/.wt/` to
+  the repository's `info/exclude` unless `.wt/` is already ignored; it never edits `.gitignore`
+  or any tracked file, so `git status` stays clean.
+- **Git's refusals in words**, in the dialog: the branch is checked out elsewhere, the folder
+  exists, no commits yet, git missing. Nothing changed, so the operation is forgotten and the
+  user can change the name and try again. An uncertain outcome is shown, never re-sent
+  (invariant 10); the listing is read again so an existing worktree appears.
+- HIRD does not remove worktrees; `git worktree remove` stays the user's.
 
 #### Temporary projects
 

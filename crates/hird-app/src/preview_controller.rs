@@ -1240,6 +1240,7 @@ mod tests {
                 file_view: false, file_bytes: false,
                 terminal: false,
                 budget_time_limit: false,
+                worktrees: false,
                 terminal_unavailable_reason: None,
             });
         };
@@ -1281,6 +1282,7 @@ mod tests {
             file_view: false, file_bytes: false,
             terminal: false,
             budget_time_limit: false,
+            worktrees: false,
             terminal_unavailable_reason: None,
         });
         let mut draw = |events| {

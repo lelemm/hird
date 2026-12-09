@@ -687,6 +687,7 @@ mod tests {
             file_view: true, file_bytes: true,
             terminal: false,
             budget_time_limit: false,
+            worktrees: false,
             terminal_unavailable_reason: None,
         });
     }

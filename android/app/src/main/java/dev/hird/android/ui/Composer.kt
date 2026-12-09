@@ -2,6 +2,8 @@ package dev.hird.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -89,20 +91,6 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
         if (attachments.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (row in attachments) AttachmentRow(row, act)
         }
-        // A draft's Project and Worktree selectors (A16).
-        val project = ActionItem.of(composer["project"])
-        if (project != null && composer["showEditor"].flag(true)) {
-            var open by remember { mutableStateOf<ActionItem?>(null) }
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                for (a in listOfNotNull(project, ActionItem.of(composer["worktree"]))) {
-                    Row(Modifier.clip(RoundedCornerShape(5.dp)).clickable(enabled = a.enabled) { if (a.children.isNotEmpty()) open = a else act(a) }.heightIn(min = 40.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        T(a.label, type.ui.copy(fontSize = 15.sp), maxLines = 1)
-                    }
-                }
-            }
-            open?.let { o -> ActionSheet(o.label, o.children, { open = null }) { act(it) } }
-        }
-
         if (composer["showEditor"].flag(true)) {
             // A different conversation must not inherit the previous editor's focus.
             androidx.compose.runtime.key(key) { Editor(composer, key, send, history) }
@@ -122,6 +110,44 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
         }
         ControlRow(composer, act, logo, send)
     }
+}
+
+/**
+ * The new thread's empty state (P608): "Create a thread for ‹project› in the worktree
+ * ‹worktree›" with the two selectors inline (their menus as sheets), the machine and folder
+ * under it. The worktree menu ends with New worktree… when the target can create one (P609).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DraftSentence(composer: JsonObject, send: (String, Any?) -> Unit, modifier: Modifier = Modifier) {
+    val c = LocalHird.current
+    val type = LocalType.current
+    val key = composer["key"].str
+    val sentence = composer["sentence"]
+    val act: (ActionItem) -> Unit = { a -> if (a.enabled) send("composer.action", mapOf("key" to key, "id" to a.id)) }
+    val project = ActionItem.of(composer["project"]) ?: return
+    val worktree = ActionItem.of(composer["worktree"])
+    var open by remember { mutableStateOf<ActionItem?>(null) }
+    val words = type.ui.copy(fontSize = 16.sp)
+    @Composable
+    fun selector(a: ActionItem) {
+        Row(Modifier.clip(RoundedCornerShape(5.dp)).background(c.input).clickable(enabled = a.enabled) { if (a.children.isNotEmpty()) open = a else act(a) }
+            .heightIn(min = 40.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            T(a.label, words, maxLines = 1)
+        }
+    }
+    Column(modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            T(sentence["lead"].str, words, c.muted)
+            selector(project)
+            if (worktree != null) {
+                T(sentence["join"].str, words, c.muted)
+                selector(worktree)
+            }
+        }
+        sentence["detail"].text?.let { T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.padding(top = 8.dp)) }
+    }
+    open?.let { o -> ActionSheet(o.label, o.children, { open = null }) { act(it) } }
 }
 
 @Composable

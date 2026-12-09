@@ -569,6 +569,11 @@ pub struct AppState {
     /// The projects of every target (`project/list`, `project/updated`), with window-unique
     /// ids (see [`crate::projects::Project`]).
     pub projects: Vec<crate::projects::Project>,
+    /// The checkouts each project's `hirdd` listed (`worktree/list`, P609), by window-unique
+    /// project id. Absent: not asked yet.
+    pub worktrees: BTreeMap<String, Vec<hird_protocol::WorktreeInfo>>,
+    /// The New worktree dialog (P609).
+    pub new_worktree: Option<crate::worktrees::NewWorktree>,
     pub project_icons: Option<hird_protocol::attach::HubProjectIconListResult>,
     /// `hub/threads/find` results for the sidebar search, when attached to a real hub.
     pub find: Option<FindState>,

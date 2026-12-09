@@ -325,7 +325,8 @@ fn wpf_collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout()
     assert_eq!(draft.project.as_deref(), Some(project.as_str()));
     assert_eq!(draft.cwd.as_ref().unwrap().as_str(), format!("{linked}/src"));
     let composer = super::composer::view(&app, &AttentionMap::compute(&app.client.state), None);
-    assert_eq!(composer["worktree"]["label"], "Worktree: protocol");
+    assert_eq!(composer["worktree"]["label"], "protocol", "the sentence says \"in the worktree\" (P608)");
+    assert_eq!(composer["sentence"]["join"], "in the worktree");
     for root in [main, linked] {
         super::composer::command(&mut app, "composer.action", &json!({ "key": draft_key, "id": format!("worktree:{root}") })).unwrap();
         assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), format!("{root}/src"));

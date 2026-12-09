@@ -52,6 +52,7 @@ public partial class MainWindow : Window
         SidebarPane.SettingsButton.Click += SettingsClicked;
         InitializeSidebarFooter();
         TranscriptPane.Command += Send;
+        DraftSentenceHost.Child = ComposerPane.DetachDraftSentence();
         TranscriptPane.ObserveVisibleRequests(QueueVisiblePrRows);
         TranscriptPreviewPane.ObserveVisibleRequests(QueueVisiblePrRows);
         Activated += (_, _) =>

@@ -103,6 +103,24 @@ fn settings_dialog(app: &HirdApp) -> Option<Value> {
     Some(described(&id, view))
 }
 
+/// New worktree (P609): the shared presentation for WPF; Android's sheet reads `fields`,
+/// `body` and `hint`.
+fn new_worktree_view(app: &HirdApp, d: &hird_core::worktrees::NewWorktree) -> Value {
+    let view = d.view(d.root(&app.client.state).as_deref());
+    let mut v = described("newWorktree", view.clone());
+    if app.ui.platform == hird_core::input::Platform::Android {
+        v["fields"] = json!([live_field("name", "Name", &d.name)]);
+        v["body"] = json!(view.body.iter().find_map(|b| match b {
+            dialog_view::Block::Status { tone: dialog_view::Tone::Info, text } => Some(text.clone()),
+            _ => None,
+        }));
+        if let hird_core::worktrees::Status::Failed(why) = &d.status {
+            v["hint"] = json!(why);
+        }
+    }
+    v
+}
+
 pub(super) fn view(app: &HirdApp) -> Value {
     let u = &app.ui;
     let state = &app.client.state;
@@ -122,6 +140,8 @@ pub(super) fn view(app: &HirdApp) -> Value {
         pull_request_view(app, d)
     } else if let Some((_, title)) = &u.rename {
         described("rename", dialog_view::rename(title))
+    } else if let Some(d) = &state.new_worktree {
+        new_worktree_view(app, d)
     } else if !(u.settings && u.settings_page == hird_core::settings::Page::Hubs &&
         u.platform != hird_core::input::Platform::Android)
         && let Some((name, own_name)) = u.hub_rename.as_ref().and_then(|(key, _)| hub_rename_names(app, key))
@@ -597,6 +617,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         let u = &mut app.ui;
         match id {
             "rename" => u.rename = None,
+            "newWorktree" => app.client.state.new_worktree = None,
             "hubRename" => u.hub_rename = None,
             "archive" => u.archive = None,
             "familyArchive" | "familyDelete" | "familyArchiveBlocked" => app.client.family_archive_review = None,
@@ -648,6 +669,15 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             "rename" => {
                 if let Some((_, title)) = &mut app.ui.rename && let Some(text) = v["title"].as_str() {
                     *title = text.to_owned();
+                }
+            }
+            "newWorktree" => {
+                if let Some(d) = app.client.state.new_worktree.as_mut().filter(|d| d.status != hird_core::worktrees::Status::Creating)
+                    && let Some(text) = v["name"].as_str()
+                    && text != d.name
+                {
+                    d.name = text.to_owned();
+                    d.status = hird_core::worktrees::Status::Editing;
                 }
             }
             "openAddress" => {
@@ -753,6 +783,17 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             let key = app.ui.hub_remove_confirm.take();
             key.and_then(|key| app.hub_rows().into_iter().find(|h| h.key == key && h.removable && !h.local))
                 .map(|h| Action::RemoveHub(h.index))
+        }
+        "newWorktree" => {
+            // The dialog stays open until the target answers; its refusal shows there.
+            let Some(d) = app.client.state.new_worktree.as_mut() else { return Ok(()) };
+            if let Some(name) = v["name"].as_str().filter(|_| d.status != hird_core::worktrees::Status::Creating) {
+                d.name = name.to_owned();
+            }
+            if let Some(why) = hird_core::worktrees::invalid_name(&d.name) {
+                return Err(format!("{why}."));
+            }
+            Some(Action::CreateWorktree)
         }
         "rename" => {
             let value = string(v, "title").trim();
