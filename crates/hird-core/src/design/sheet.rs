@@ -426,7 +426,7 @@ pub struct ControlRow {
     pub fork: String,
 }
 
-/// A flat menu, grouped by section headers. No submenus.
+/// A flat menu, grouped by section headers. (Live menus may open one level of submenu, P607.)
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Menu {

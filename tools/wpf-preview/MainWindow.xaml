@@ -170,7 +170,7 @@
             <Button x:Name="RailSearch" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.search}" Click="RailSearchClicked"
                     Visibility="Collapsed" AutomationProperties.Name="Search threads" ToolTip="Search threads (Ctrl+K)" />
             <Button x:Name="RailNew" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.add}" Click="RailNewClicked"
-                    AutomationProperties.Name="New thread" ToolTip="New thread (Ctrl+N)" />
+                    AutomationProperties.Name="New" ToolTip="New thread or project" />
             <Button x:Name="RailBack" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.back}" Click="BackClicked" AutomationProperties.Name="Back" />
             <Button x:Name="RailForward" Style="{StaticResource CaptionButton}" Content="{DynamicResource Design.icons.forward}" Click="ForwardClicked" AutomationProperties.Name="Forward" />
             <Button x:Name="RailAgents" AutomationProperties.AutomationId="agents.compact.strip" Style="{StaticResource CaptionButton}" Visibility="Collapsed"

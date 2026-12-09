@@ -5890,43 +5890,90 @@ pub(crate) mod tests {
         raw(ctx, app, vec![button(at, false)]);
     }
 
-    /// P607: the sidebar's New opens a menu — Thread, then Project with one row per target. A
-    /// connected target opens Create project on it, at its home; an offline one is disabled.
+    /// P607: the sidebar's New opens a menu — Thread, then Project, whose submenu lists the
+    /// targets. Hovering Project opens it; a connected target opens Create project on it, at
+    /// its home. The keyboard: Right enters the submenu, Left and Esc leave only it, Enter
+    /// chooses. The collapsed strip's `+` opens the same menu.
     #[test]
-    fn new_opens_a_menu_with_thread_and_project_per_target() {
+    fn new_opens_a_menu_with_thread_and_a_project_submenu_of_targets() {
+        use hird_core::state::Selection;
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         crate::anchors::enable(true);
         for _ in 0..2 {
             raw(&ctx, &mut app, vec![]);
         }
+        let anchors = || crate::anchors::snapshot(&ctx);
+        let at = |id: &str| anchors()[id].hit.unwrap().center();
         let targets = hird_core::sidebar::new_project_targets(&app.client.state);
         let on = targets.iter().find(|t| t.reason.is_none()).expect("a connected demo target").clone();
+        let item = |t: &hird_core::sidebar::NewProjectTarget| format!("menu.item.{}", t.id());
         let open_menu = |app: &mut HirdApp| {
-            let new = crate::anchors::snapshot(&ctx)["sidebar.bar.new"].hit.unwrap().center();
-            click(&ctx, app, new);
+            click(&ctx, app, at("sidebar.bar.new"));
             raw(&ctx, app, vec![]);
-            crate::anchors::snapshot(&ctx)
         };
-        let anchors = open_menu(&mut app);
-        assert!(anchors.contains_key("menu.item.new.thread"), "Thread is in the menu");
-        assert!(anchors.contains_key("menu.header.sidebar.new.new.project"), "the Project header");
+
+        // The pointer: hover Project, then a target.
+        open_menu(&mut app);
+        assert!(anchors().contains_key("menu.item.new.thread") && anchors().contains_key("menu.item.new.project"));
+        assert!(!anchors().contains_key(&item(&on)), "the targets wait for the submenu");
+        let project = at("menu.item.new.project");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(project)]);
+        raw(&ctx, &mut app, vec![]);
         for t in &targets {
-            assert!(anchors.contains_key(&format!("menu.item.{}", t.id())), "a row for {}", t.label);
+            assert!(anchors().contains_key(&item(t)), "a row for {}", t.label);
         }
-        assert!(app.ui.create_project.is_none() && !matches!(app.client.state.selection, hird_core::state::Selection::NewThread(_)), "opening the menu does nothing else");
-        click(&ctx, &mut app, anchors[&format!("menu.item.{}", on.id())].hit.unwrap().center());
+        let row = anchors()[&item(&on)].hit.unwrap();
+        assert!(row.left() > anchors()["menu.item.new.project"].hit.unwrap().right(), "beside the menu, on its right");
+        assert!(app.ui.create_project.is_none(), "opening the submenu chooses nothing");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(egui::pos2(project.x + 60.0, project.y))]);
+        click(&ctx, &mut app, row.center());
         raw(&ctx, &mut app, vec![]);
         let d = app.ui.create_project.as_ref().expect("Create project opened");
         assert_eq!((&d.target, d.folder.as_str(), d.for_draft), (&on.target, "~", None));
+        assert!(!anchors().contains_key("menu.item.new.thread"), "the menu closed");
 
+        // The keyboard: Down to Project, Right into it, Left and Esc out of it, Enter chooses.
         app.ui.create_project = None;
         raw(&ctx, &mut app, vec![]);
-        let anchors = open_menu(&mut app);
-        click(&ctx, &mut app, anchors["menu.item.new.thread"].hit.unwrap().center());
+        open_menu(&mut app);
+        raw(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
         raw(&ctx, &mut app, vec![]);
-        assert!(matches!(app.client.state.selection, hird_core::state::Selection::NewThread(_)), "Thread starts a draft");
+        assert!(anchors().contains_key(&item(&on)), "Right opens the submenu");
+        raw(&ctx, &mut app, vec![press(Key::ArrowLeft, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(!anchors().contains_key(&item(&on)), "Left closes only the submenu");
+        assert!(anchors().contains_key("menu.item.new.project"), "the menu stays open");
+        raw(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(!anchors().contains_key(&item(&on)) && anchors().contains_key("menu.item.new.project"), "Esc closes only the submenu");
+        raw(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(anchors().contains_key(&item(&targets[0])), "Enter on Project opens it too");
         assert!(app.ui.create_project.is_none());
+        let first = targets.iter().find(|t| t.reason.is_none()).unwrap();
+        raw(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.create_project.as_ref().map(|d| &d.target), Some(&first.target), "Enter chooses the first connected target");
+
+        // Thread starts a draft.
+        app.ui.create_project = None;
+        raw(&ctx, &mut app, vec![]);
+        open_menu(&mut app);
+        click(&ctx, &mut app, at("menu.item.new.thread"));
+        raw(&ctx, &mut app, vec![]);
+        assert!(matches!(app.client.state.selection, Selection::NewThread(_)), "Thread starts a draft");
+        assert!(app.ui.create_project.is_none());
+
+        // The collapsed strip's + opens the same menu.
+        app.ui.sidebar.toggle();
+        for _ in 0..3 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        open_menu(&mut app);
+        assert!(anchors().contains_key("menu.item.new.thread") && anchors().contains_key("menu.item.new.project"), "the strip's + opens New's menu");
     }
 
     fn answer_paste(ctx: &egui::Context, app: &mut HirdApp, text: &str) {

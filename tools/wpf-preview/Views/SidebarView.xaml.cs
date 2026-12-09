@@ -1074,14 +1074,17 @@ public partial class SidebarView : UserControl
     }
 
     // New opens Thread and Project ▸ <target> (P607); the shortcut still starts a thread.
-    private void OnNew(object sender, RoutedEventArgs e)
+    private void OnNew(object sender, RoutedEventArgs e) => ShowNewMenu(NewButton);
+
+    /// The New menu under `anchor`: the sidebar's New and the collapsed rail's +.
+    internal void ShowNewMenu(FrameworkElement anchor)
     {
         if (newThread?.Enabled != true)
             return;
         if (newMenu.Items.Count == 0)
             Command?.Invoke("sidebar.new", null);
         else
-            ShowMenu(NewButton, () => newMenu.Items, choice => InvokeAction(choice, []), keyboard: !NewButton.IsMouseOver);
+            ShowMenu(anchor, () => newMenu.Items, choice => InvokeAction(choice, []), keyboard: !anchor.IsMouseOver);
     }
 
     private void OnGroup(object sender, RoutedEventArgs e) =>

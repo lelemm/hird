@@ -302,7 +302,7 @@ Unless a screen says otherwise, the sidebar shows exactly this:
 
 - `HIRD`, with the back and forward buttons beside it, then the Needs-you button with "2"; a
   search field with the ordering and grouping buttons at its right end; a **New** button, whose
-  menu offers **Thread** and **Project → local · devbox · gpu-box** (P607).
+  menu offers **Thread** and **Project ▸**, a submenu of local · devbox · gpu-box (P607).
 - **Pinned · 1**
   - running mark · Migrate auth module — orchestrator · "now" / line 2: branch `main` · 1 added · 3 modified, and a
     people icon with "3"

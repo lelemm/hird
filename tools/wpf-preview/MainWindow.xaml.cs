@@ -663,7 +663,8 @@ public partial class MainWindow : Window
         SettingsPane.Margin = new Thickness(firstRun ? SidebarColumn.Width.Value : 0, 0, 0, 0);
     }
 
-    private void RailNewClicked(object sender, RoutedEventArgs args) => Send("shell.new");
+    // The collapsed rail's + opens the same New menu as the sidebar (P607).
+    private void RailNewClicked(object sender, RoutedEventArgs args) => SidebarPane.ShowNewMenu(RailNew);
 
     private void RailSearchClicked(object sender, RoutedEventArgs args) => Send("shell.focusSearch");
     private double? preferredChatWidth;

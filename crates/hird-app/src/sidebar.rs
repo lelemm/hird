@@ -485,23 +485,27 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     }
 }
 
-/// The bar's **New** (P607): a menu with **Thread** (its key) and, under a **Project** header,
-/// one row per target; an offline target is disabled with why. Flat, like every egui menu.
+/// The bar's **New** (P607): a menu with **Thread** (its key) and **Project ▸**, whose
+/// submenu lists the targets; an offline target is disabled with why.
 fn new_menu(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let resp = ui.interact(rect, egui::Id::unique("sidebar-new"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New"));
-    let popup_id = egui::Popup::default_response_id(&resp);
-    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let st = ux_side::or(ux_side::state(&resp, "sidebar.bar.new"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::quiet(ui, &p, rect, st, "New");
     crate::anchors::record(ui.ctx(), "sidebar.bar.new", painted);
     let resp = resp.on_hover_text(hird_core::sidebar::NEW_TIP);
+    new_menu_popup(app, &resp, actions);
+}
+
+/// The New menu (P607) under `resp`: the sidebar bar's **New** and the collapsed strip's `+`.
+pub(crate) fn new_menu_popup(app: &HirdApp, resp: &egui::Response, actions: &mut Vec<Action>) {
+    let p = app.p;
     let entries = new_menu_entries(app);
-    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show_surface("sidebar", |ui| {
-        let picked = ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-new-menu"), &entries, 200.0, resp.id)
-            .and_then(|i| ux_side::chosen_id(&entries, i));
-        match picked {
+    ux_side::placed(ux_side::popup(egui::Popup::menu(resp)), resp.rect).show_surface("sidebar", |ui| {
+        let path = ux_side::menu_body_path(ui, &p, egui::Id::unique("sidebar-new-menu"), &entries, 160.0, resp.id);
+        match path.as_deref().and_then(|path| ux_side::chosen_path_id(&entries, path)) {
             Some(hird_core::sidebar::NEW_THREAD_ID) => actions.push(Action::NewThread),
             Some(id) => {
                 if let Some(target) = hird_core::sidebar::new_project_choice(&app.client.state, id) {
@@ -513,23 +517,25 @@ fn new_menu(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, actions: &mut Vec<
     });
 }
 
-/// The New menu's rows (P607), in egui's flat style: the **Project** header stands for the
-/// renderers' submenu.
+/// The New menu's rows (P607): **Thread**, then **Project**, a submenu of the targets.
 pub(crate) fn new_menu_entries(app: &HirdApp) -> Vec<Entry> {
     use hird_core::sidebar as side;
-    let mut entries = vec![
-        Entry::Scope("sidebar.new".into()),
-        Entry::Item(MenuRow::new(side::NEW_THREAD_LABEL).trailing(app.ui.bindings.label(Cmd::NewThread)).id(side::NEW_THREAD_ID)),
-        Entry::Section { id: side::NEW_PROJECT_ID.into(), label: side::NEW_PROJECT_LABEL.into() },
-    ];
     let targets = side::new_project_targets(&app.client.state);
-    if targets.is_empty() {
-        entries.push(Entry::Item(MenuRow { disabled: true, reason: Some(side::NO_TARGETS.into()), ..MenuRow::new("No machines") }));
-    }
-    entries.extend(targets.into_iter().map(|t| {
+    let mut submenu = vec![Entry::Scope("sidebar.new.project".into())];
+    submenu.extend(targets.iter().map(|t| {
         Entry::Item(MenuRow { disabled: t.reason.is_some(), reason: t.reason.clone(), ..MenuRow::new(t.label.clone()).id(t.id()) })
     }));
-    entries
+    let project = MenuRow {
+        disabled: targets.is_empty(),
+        reason: targets.is_empty().then(|| side::NO_TARGETS.to_owned()),
+        submenu,
+        ..MenuRow::new(side::NEW_PROJECT_LABEL).id(side::NEW_PROJECT_ID)
+    };
+    vec![
+        Entry::Scope("sidebar.new".into()),
+        Entry::Item(MenuRow::new(side::NEW_THREAD_LABEL).trailing(app.ui.bindings.label(Cmd::NewThread)).id(side::NEW_THREAD_ID)),
+        Entry::Item(project),
+    ]
 }
 
 /// The Needs-you count (D117): the `!` mark and the number, shown only while some thread needs
