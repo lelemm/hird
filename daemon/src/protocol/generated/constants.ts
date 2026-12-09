@@ -4,6 +4,10 @@
 // Protocol constants and the method catalogue.
 
 import type {
+  AgentCallParams,
+  AgentCallPolicyResult,
+  AgentCallResult,
+  AgentCallStatusParams,
   ApprovalExplainParams,
   ApprovalExplainResult,
   BrowserCallParams,
@@ -214,8 +218,10 @@ import type {
   UploadEndResult,
   UploadReadParams,
   UploadReadResult,
+  UserTimeZoneResult,
   VoiceCallAnswerParams,
   VoiceCallEndParams,
+  VoiceCallPresenceParams,
   VoiceCallStartParams,
   VoiceCallStartResult,
   VoiceCallStateParams,
@@ -352,6 +358,11 @@ export const METHODS = {
   VOICE_CANCEL: "voice/cancel",
   VOICE_CALL_START: "voiceCall/start",
   VOICE_CALL_END: "voiceCall/end",
+  MESH_USER_TIME_ZONE: "mesh/userTimeZone",
+  MESH_AGENT_CALL_POLICY: "mesh/agentCallPolicy",
+  MESH_AGENT_CALL: "mesh/agentCall",
+  MESH_AGENT_CALL_STATUS: "mesh/agentCallStatus",
+  VOICE_CALL_PRESENCE: "voiceCall/presence",
   CATALOG_SKILLS: "catalog/skills",
   CATALOG_SKILL_CHANGE: "catalog/skill/change",
   MESH_SETTLE_THREAD: "mesh/settleThread",
@@ -673,6 +684,16 @@ export interface RequestMap {
   "voiceCall/start": { params: VoiceCallStartParams; result: VoiceCallStartResult };
   /** Voice call end: `voiceCall/state ended` follows. */
   "voiceCall/end": { params: VoiceCallEndParams; result: Empty };
+  /** Read the user's effective time zone for initial harness instructions. */
+  "mesh/userTimeZone": { params: Empty; result: UserTimeZoneResult };
+  /** Read the hub's agent call policy (also controls MCP tool publication). */
+  "mesh/agentCallPolicy": { params: Empty; result: AgentCallPolicyResult };
+  /** Request an incoming Android call, with hub-verified confirmation if required. */
+  "mesh/agentCall": { params: AgentCallParams; result: AgentCallResult };
+  /**  */
+  "mesh/agentCallStatus": { params: AgentCallStatusParams; result: AgentCallResult };
+  /** Tell the realtime model whether the user is present. */
+  "voiceCall/presence": { params: VoiceCallPresenceParams; result: Empty };
   /** Fetch HIRD's hub-owned skill metadata or a selected bundle. */
   "catalog/skills": { params: CatalogSkillsParams; result: CatalogSkillsResult };
   /** Propose or commit a user-confirmed catalog mutation. */
@@ -944,6 +965,11 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "voice/cancel": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "voiceCall/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "voiceCall/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "mesh/userTimeZone": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "mesh/agentCallPolicy": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "mesh/agentCall": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "mesh/agentCallStatus": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "voiceCall/presence": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "catalog/skills": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "catalog/skill/change": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/settleThread": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

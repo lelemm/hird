@@ -136,6 +136,7 @@ message.
 | `initialize` → `features` | `voiceCall` | This `hirdd` implements `voiceCall/*`. Without it the hub's dialect folds `voiceCall` out of every capability set. |
 | `ProviderDescriptor.capabilities` | `voiceCall` | The harness has the realtime WebRTC surface (Codex: the app-server answers `thread/realtime/listVoices`). Any sign-in type. |
 | `ThreadEffective.capabilities` | `voiceCall` | This thread can start a call now. No format: media does not pass through HIRD. |
+| `initialize` → `features` | `voiceCallPresence` | Additive support for hub-owned presence instructions and parked replacement sessions. |
 | `initialize` → `features` | `voiceCallLanguage` | `voiceCall/start` takes `language`. Without it the dialect folds `voiceCallLanguage` away. |
 | `ProviderDescriptor` / `ThreadEffective.capabilities` | `voiceCallLanguage` | The harness can be told the call's language (Codex: a v3 `initialItems` developer item). |
 
@@ -144,6 +145,7 @@ message.
 | Method | Direction | Params → Result |
 | --- | --- | --- |
 | `voiceCall/start` (op) | host → daemon | `VoiceCallStartParams { opId, threadId, sdpOffer, language? }` → `VoiceCallStartResult { callId }`. `language` (BCP-47) only with `voiceCallLanguage` ([§ Language](#language)). Answered once Codex accepted `thread/realtime/start`; every notification below for this call comes after the result. |
+| `voiceCall/presence` | host → daemon | `{ callId, connected }` → `{}`; finite developer-role notice, not media and not user speech. |
 | `voiceCall/end` | host → daemon | `VoiceCallEndParams { callId }` → `{}`. `voiceCall/state ended` follows. Ending an unknown or ended call is not an error. |
 | `voiceCall/answer` | daemon → host | `VoiceCallAnswerParams { callId, sdpAnswer }`. Once per call. The client sets it as the remote description. |
 | `voiceCall/state` | daemon → host | `VoiceCallStateParams { callId, state, error? }`. `state`: `connecting` (start accepted, waiting for the answer) → `active` (answer sent) → `ended`. `ended` is always the last message for a call; `error` is words for the user, absent after a normal end. |
@@ -170,6 +172,7 @@ Target-side params flattened beside `target` (`TargetVoiceCall<P>` = `{ target, 
 | --- | --- | --- |
 | `hub/voiceCall/start` | window → hub | `{ target, opId, threadId, sdpOffer, language?, resumeCallId? }` → `{ callId }` |
 | `hub/voiceCall/end` | window → hub | `{ target, callId }` → `{}` |
+| `hub/voiceCall/ready` | window → hub | `{ target, callId, connected }`; a renderer that advertised `reportsMediaReady` reports actual media connectivity or loss. |
 | `hub/voiceCall/pause` | window → hub | `{ target, callId }` → `{}`; release a failed media peer without ending the target call. |
 | `hub/voiceCall/list` | window → hub | `{}` → `{}`; request the current resume snapshot. |
 | `hub/voiceCall/resumable` | hub → attached windows | Full snapshot of `[{ target, threadId, callId, providerEnded }]`. No SDP or words. |
@@ -210,6 +213,17 @@ end). Only the media owner receives the call's SDP and transcript notifications.
   a hub restart cannot restore the volatile marker. Explicit End is never converted into
   a pause. Short media-only disturbances may recover in the existing peer (20 s before
   local failure on Android and desktop). No microphone is reopened automatically.
+- On supporting targets, the hub gives the realtime voice model a developer-role
+  instruction to stay silent on loss, at most three notices spaced five seconds
+  apart. The instruction does not interrupt the backing coding agent. A replacement
+  peer starts with a quiet developer item until the renderer reports that WebRTC
+  actually connected (not just an SDP answer). Short media-only recoveries also
+  require this readiness signal. Reconnection replaces the disconnect notices with
+  two reconnect notices; a new loss, End, provider closure, or grace expiry cancels
+  outstanding notices. Older renderers that do not report readiness are not parked.
+  Codex 0.172.0's installed experimental schema confirms developer roles in
+  `thread/realtime/start.initialItems` and `thread/realtime/appendText`. This is
+  a model instruction, not synthetic audio or a guarantee of enforced mute.
 
 ## Window controller (shared by egui and Android)
 
@@ -299,3 +313,70 @@ setRemoteDescription                         state active
 callEnd ───────▶ hub/voiceCall/end ───────▶ voiceCall/end ──────▶ thread/realtime/stop
                  ◀── state ended ◀──────────────────────────── ◀── realtime/closed
 ```
+
+## Agent-initiated calls to Android (owner request)
+
+An agent with a voice-capable thread may invoke the MCP tool `call_user(reason)` to call a
+connected HIRD Android client. The calling thread, target, short thread title and agent kind
+are stamped by hirdd from its MCP attachment. The hub never accepts a destination phone number.
+The phone identifies the hub, target, agent and exact thread, including when its chat is closed.
+
+- The **hub** owns the policy in Settings → Advanced → Hub. **Disabled** (default) excludes
+  the tool from the MCP inventory; the hub also refuses cached tool invocations. **Require prior
+  authorization** exposes the tool but requires a matching HIRD question answered by the user
+  before the first ring from that thread. The user can tell the agent it may call about its
+  task; this is not consent until the user confirms the question. The grant is scoped to the
+  target and thread for the current hub session, is cleared when the target disconnects or
+  the policy changes, and cannot be inferred from provider permission mode or another agent's
+  assertions. **Allow when needed** skips the prior question, not the user's answer to the call.
+- The hub rings only one attached Android client, with one outstanding invitation, no active
+  or parked call, and at most one distinct ring per 45 seconds. A desktop client of the same
+  hub that has received human input in the past two minutes suppresses a ring; desktop input
+  also withdraws an unanswered ring. The presence signal is coalesced at five seconds and
+  background sync, polling and agent output do not count as desktop input. Separate hubs do
+  not share activity data.
+- **Do not disturb** is a list of up to 32 distinct daily half-open time ranges in the hub's
+  effective civil time; start-after-end wraps midnight. The user can add, edit or delete each
+  range (Android uses a time picker). Multiple or overlapping ranges are allowed; equal start
+  and end is invalid. A ring is refused during any range, or withdrawn if a range starts
+  while ringing. A connected call is not ended by a quiet period setting change.
+- The invitation expires after 45 seconds. Accepting claims its exact ID, source and selected
+  Android client before forwarding SDP; only that successful provider start returns answered.
+  Claim with no definitive start outcome returns outcome unknown, not an automatic redial.
+  The hub withdraws an unclaimed invitation on Android or target disconnect. A separate
+  operation identity prevents repeating a ring after an uncertain reply for this hub lifetime.
+- Android registers a self-managed Telecom account solely for HIRD VoIP calls. Incoming calls
+  use a call-category notification, ringtone, explicit Answer and Decline, and a standalone
+  call activity (full-screen on permitted Android devices, otherwise a call notification).
+  It uses the calling hub's palette where available. User-initiated outgoing calls use this
+  same Telecom and standalone call UI; active calls run with the microphone/phone-call
+  foreground service and can continue while HIRD's chat or launcher is not in front.
+  Answer requires human interaction and existing consent/microphone permissions; opening a
+  notification or a background provider event never opens the microphone. Media/signalling
+  follow the existing WebRTC path, with the shell call view independent of the selected composer.
+- The screen offers **Try again in 15 minutes**, **30 minutes**, **1 hour**, **I'll call back
+  later**, and **Decline**. The original MCP call polls an operation-scoped result for the
+  invitation lifetime. A timed response explicitly instructs that caller to reuse
+  `wake_me_in` for the requested delay, then consider another call subject to the same policy
+  and gates. No additional scheduler or automatic hub redial is introduced. Decline,
+  no answer, uncertain outcome and “I'll call back later” do not authorize retries.
+
+Wire additions: `mesh/agentCallPolicy`, `mesh/agentCall` (op), `mesh/agentCallStatus`
+return hub policy, ring admission and typed result respectively. Attach notifications
+`hub/voiceCall/incoming` carry the invitation snapshot to the selected Android client only;
+`hub/voiceCall/dismissIncoming` responds to that exact ID with a finite choice.
+`hub/voiceCall/start.incomingCallId` binds an accepted invitation to the normal start.
+No raw daemon call method is available via the generic window request envelope.
+
+### User-facing timezone
+
+The hub's settings hold an optional IANA time zone. Automatic uses the hub OS's detected
+zone (UTC if discovery fails). The dropdown lists human-readable cities/regions in current
+UTC-offset order, with search and system option. UI civil-time display and entry use that
+zone, including the offset at the actual timestamp, rather than the window or target's
+local time. Absolute wire timestamps and persisted instants do not change. A legacy or
+unattached window without hub settings retains the UI host fallback. The hub evaluates
+quiet hours in the same zone, including daylight-saving transitions. Newly attached
+harness conversations receive the user-facing timezone in HIRD's initial identity
+instructions via `mesh/userTimeZone`, using the daemon's system timezone if the hub is unavailable;
+already-loaded harness instructions are not rewritten.

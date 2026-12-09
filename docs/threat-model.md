@@ -276,3 +276,21 @@ inspection executes catalog files, and neither alters a loaded revision.
 - A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
   runs and see that target's threads; it must not be able to reach other targets or the host
   except through the mesh tools every agent has.
+
+### Agent-originated call invitations
+
+The Android self-managed Telecom account is app-internal (no network listener, external phone
+number or PSTN dial); the OS-bound ConnectionService is protected by
+`android.permission.BIND_TELECOM_CONNECTION_SERVICE`. The call activity and decline receiver
+are non-exported. Notification pending intents are immutable and scoped to exact invitation
+IDs. A tool caller cannot supply an arbitrary destination, caller identity, SDP, or action;
+hirdd stamps its ticket's thread and the hub scopes responses to that target generation and
+operation. The hub checks policy, prior user confirmation where required, quiet ranges,
+desktop activity, one active/ringing call and cooldown. Only the selected Android attach
+receives an invite, and only it can claim or decline the matching invitation. Explicit
+answer, existing voice consent and microphone permission are needed before media starts.
+No invitation alone grants microphone access or coding permissions. Reasons/titles are
+untrusted UI text and notification content is private on the lock screen. No new media transport,
+audio storage, external listener or PSTN call is introduced. User activity reports carry no
+keystrokes or input contents; only a short-lived timestamp on the hub. An ambiguous outcome
+never authorizes automatic redial.

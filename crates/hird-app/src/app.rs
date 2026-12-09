@@ -4077,7 +4077,9 @@ impl HirdApp {
         self.drafts_upkeep(ctx, t);
         // The offset changes with daylight saving: look again once a minute (only when a
         // frame happens anyway).
-        if t - self.zone_checked > 60.0 || self.zone_checked == 0.0 {
+        if let Some(zone) = self.client.state.hub.effective_time_zone.as_deref().and_then(hird_core::time::Zone::named) {
+            self.zone = zone;
+        } else if t - self.zone_checked > 60.0 || self.zone_checked == 0.0 {
             self.zone = host_zone();
             self.zone_checked = t.max(f64::MIN_POSITIVE);
         }
@@ -4128,6 +4130,12 @@ impl eframe::App for HirdApp {
     /// that Ctrl+V reaches the window as a key), and text read from the clipboard by a worker
     /// is pasted into the focused field.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.shots.is_none() && !self.shell.hidden && raw.focused && raw.events.iter().any(|e| matches!(e,
+            egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. } |
+            egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. } | egui::Event::Text(_) |
+            egui::Event::WindowFocused(true) | egui::Event::AccessKitActionRequest(_))) {
+            self.client.report_user_activity();
+        }
         #[cfg(all(windows, feature = "renderer-benchmark"))]
         crate::renderer_benchmark::input(self, _ctx, raw);
         for e in &mut raw.events {

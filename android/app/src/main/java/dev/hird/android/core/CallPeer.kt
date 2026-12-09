@@ -129,7 +129,7 @@ class CallPeer(context: Context, private val listener: Listener) {
             override fun onMessage(buffer: DataChannel.Buffer?) {}
             override fun onStateChange() {
                 when (dc.state()) {
-                    DataChannel.State.OPEN -> if (!closed) listener.onConnected()
+                    DataChannel.State.OPEN -> if (!closed && p.iceConnectionState() in READY_ICE) listener.onConnected()
                     DataChannel.State.CLOSED -> fail("The call's event channel closed.")
                     else -> {}
                 }
@@ -194,6 +194,7 @@ class CallPeer(context: Context, private val listener: Listener) {
     }
 
     companion object {
+        private val READY_ICE = setOf(PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED)
         /** Codex's voice host waits 15 s for the gathering. */
         const val GATHER_MS = 15_000L
         @Volatile private var initialized = false

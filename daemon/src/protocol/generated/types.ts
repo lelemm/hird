@@ -86,6 +86,50 @@ export type AgentCallKind = "spawn" | "message" | "resume" | "wait" | "read" | "
 export type AgentCallOutcome = "delivered" | "queued" | "failed" | "started" | "completed" | "resumed" | "stopped" | "notRunning" | "returned" | "nothingYet" | "registered";
 
 /**
+ * The daemon stamps the thread and operation; confirmation is checked by the hub.
+ */
+export interface AgentCallParams {
+  agent: string;
+  confirm: boolean;
+  opId: OpId;
+  reason: string;
+  threadId: ThreadId;
+  title: string;
+}
+
+/**
+ * Hub-owned policy for calls initiated by agents. Disabled by default.
+ */
+export type AgentCallPolicy = "disabled" | "ask" | "always";
+
+/**
+ * Current hub policy used to determine whether the MCP tool is published.
+ */
+export interface AgentCallPolicyResult {
+  policy: AgentCallPolicy;
+}
+
+/**
+ * Admission or terminal outcome of an agent-originated call.
+ */
+export interface AgentCallResult {
+  status: AgentCallStatus;
+}
+
+/**
+ * Typed outcome; only a timed callback choice requests a later call.
+ */
+export type AgentCallStatus = "approvalRequired" | "ringing" | "answered" | "declined" | "callBackIn15Minutes" | "callBackIn30Minutes" | "callBackIn60Minutes" | "userWillCallBackLater" | "noAnswer" | "withdrawn" | "unavailable" | "outcomeUnknown";
+
+/**
+ * Read-only lookup using the operation issued by this thread on this connection.
+ */
+export interface AgentCallStatusParams {
+  opId: OpId;
+  threadId: ThreadId;
+}
+
+/**
  * `agentMessage`: markdown text.
  */
 export interface AgentMessageItem {
@@ -769,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -8811,6 +8855,13 @@ export interface UserMessageItem {
 }
 
 /**
+ * The hub's effective IANA time zone for user-facing schedules and replies.
+ */
+export interface UserTimeZoneResult {
+  timeZone: string;
+}
+
+/**
  * `voiceCall/answer`: the service's SDP answer, once per call.
  */
 export interface VoiceCallAnswerParams {
@@ -8835,6 +8886,14 @@ export interface VoiceCallEndParams {
 }
 
 /**
+ * Hub-owned presence signal for a live call. No arbitrary text or user impersonation.
+ */
+export interface VoiceCallPresenceParams {
+  callId: string;
+  connected: boolean;
+}
+
+/**
  * Who is speaking in a call transcript.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
@@ -8856,6 +8915,10 @@ export interface VoiceCallStartParams {
    * Operation identity: an uncertain start is shown, never re-sent.
    */
   opId: OpId;
+  /**
+   * Hub-only: a replacement call is parked until its media peer is connected.
+   */
+  parked?: boolean | null;
   /**
    * The client's complete (non-trickle) SDP offer: an audio track and the realtime events
    * data channel.

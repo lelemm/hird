@@ -532,6 +532,20 @@ catalogue! {
         /// Voice call end: `voiceCall/state ended` follows.
         VoiceCallEnd = "voiceCall/end" as VOICE_CALL_END:
             t::VoiceCallEndParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// Read the user's effective time zone for initial harness instructions.
+        UserTimeZone = "mesh/userTimeZone" as USER_TIME_ZONE:
+            t::Empty => t::UserTimeZoneResult, DaemonToHost, request Control, response Control;
+        /// Read the hub's agent call policy (also controls MCP tool publication).
+        AgentCallPolicy = "mesh/agentCallPolicy" as AGENT_CALL_POLICY:
+            t::Empty => t::AgentCallPolicyResult, DaemonToHost, request Control, response Control;
+        /// Request an incoming Android call, with hub-verified confirmation if required.
+        AgentCall = "mesh/agentCall" as AGENT_CALL:
+            t::AgentCallParams => t::AgentCallResult, DaemonToHost, request Control, response Control, op;
+        AgentCallStatus = "mesh/agentCallStatus" as AGENT_CALL_STATUS:
+            t::AgentCallStatusParams => t::AgentCallResult, DaemonToHost, request Control, response Control;
+        /// Tell the realtime model whether the user is present.
+        VoiceCallPresence = "voiceCall/presence" as VOICE_CALL_PRESENCE:
+            t::VoiceCallPresenceParams => t::Empty, HostToDaemon, request Control, response Control;
         /// Fetch HIRD's hub-owned skill metadata or a selected bundle.
         CatalogSkills = "catalog/skills" as CATALOG_SKILLS:
             t::CatalogSkillsParams => t::CatalogSkillsResult, DaemonToHost, request Control, response Bulk;

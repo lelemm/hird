@@ -6,7 +6,7 @@ use super::{
     Value, attach, err, names, parse, to_value,
 };
 use hird_protocol::{ThreadId, VoiceCallEndParams, VoiceCallStartResult};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 pub(super) struct Calls {
@@ -22,6 +22,66 @@ struct Call {
     active: bool,
     provider_ended: bool,
     resume: Option<Resume>,
+    media: Media,
+    presence: Option<Presence>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Media {
+    Connecting,
+    Parked,
+    Ready,
+    Lost,
+}
+
+#[derive(Debug)]
+struct Presence {
+    connected: bool,
+    remaining: u8,
+    next: Instant,
+}
+impl Presence {
+    fn new(connected: bool, now: Instant) -> Self {
+        Self {
+            connected,
+            remaining: if connected { 2 } else { 3 },
+            next: now,
+        }
+    }
+
+    fn take_due(&mut self, now: Instant) -> Option<bool> {
+        if self.remaining == 0 || self.next > now {
+            return None;
+        }
+        self.remaining -= 1;
+        self.next = now + Duration::from_secs(5);
+        Some(self.connected)
+    }
+}
+
+impl Call {
+    fn media_changed(&mut self, connected: bool, now: Instant) {
+        if connected {
+            if matches!(self.media, Media::Parked | Media::Lost) {
+                self.presence = Some(Presence::new(true, now));
+            }
+            self.media = Media::Ready;
+        } else if self.media != Media::Lost {
+            self.media = Media::Lost;
+            self.presence = Some(Presence::new(false, now));
+        }
+    }
+
+    fn presence_due(&mut self, now: Instant) -> Option<bool> {
+        if self.ending
+            || self.provider_ended
+            || !self.active
+            || self.deadline.is_some_and(|d| d <= now)
+        {
+            return None;
+        }
+        self.presence.as_mut()?.take_due(now)
+    }
 }
 
 #[derive(Debug)]
@@ -29,11 +89,16 @@ struct Resume {
     client: ClientKey,
     id: RpcId,
     params: Value,
+    parked: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum CallAsk {
-    Start(ThreadId),
+    Start {
+        thread: ThreadId,
+        parked: bool,
+        invite: Option<String>,
+    },
     End,
     Quiet,
 }
@@ -90,6 +155,12 @@ impl Core {
                 Err(e) => return Some(Err(e)),
             };
             let thread = request.start.thread_id.clone();
+            if request.incoming_call_id.is_some() && request.resume_call_id.is_some() {
+                return Some(Err(err(
+                    ErrorCode::InvalidParams,
+                    "An incoming call cannot resume an interrupted call.",
+                )));
+            }
             if request.start.sdp_offer.trim().is_empty()
                 || request.start.sdp_offer.len() > 64 * 1024
             {
@@ -98,7 +169,22 @@ impl Core {
                     "sdpOffer must be an SDP offer of at most 64 KiB",
                 )));
             }
-            let target_params = to_value(&request.start);
+            let mut target_params = to_value(&request.start);
+            // Only the hub can park a replacement; do not trust the renderer's field.
+            if let Some(fields) = target_params.as_object_mut() {
+                fields.remove("parked");
+            }
+            let parked = request.reports_media_ready
+                && request.resume_call_id.is_some()
+                && self
+                    .targets
+                    .get(&request.target)
+                    .and_then(|t| t.conn.as_ref())
+                    .and_then(|c| c.session.features())
+                    .is_some_and(|f| f.allows(&hird_protocol::Capability::VoiceCallPresence));
+            if parked {
+                target_params["parked"] = Value::Bool(true);
+            }
             if let Some(call_id) = request.resume_call_id {
                 let key = (request.target.clone(), call_id.clone());
                 let Some(call) = self.voice_calls.by_id.get_mut(&key).filter(|c| {
@@ -121,7 +207,11 @@ impl Core {
                         id,
                         names::VOICE_CALL_START,
                         target_params,
-                        CallAsk::Start(thread),
+                        CallAsk::Start {
+                            thread,
+                            parked,
+                            invite: None,
+                        },
                     );
                 }
                 // The installed harness exposes start/stop, not renegotiation with a new peer.
@@ -132,6 +222,7 @@ impl Core {
                     client,
                     id: id.clone(),
                     params: target_params,
+                    parked,
                 });
                 self.voice_call_changed();
                 self.voice_call_end_quietly(&request.target, &call_id);
@@ -149,14 +240,32 @@ impl Core {
                     "a call is already running or interrupted on this thread; call again to resume when available",
                 )));
             }
-            return self.voice_call_forward(
+            if let Some(invite) = request.incoming_call_id.as_deref()
+                && !self.claim_agent_invite(client, &request.target, &thread, invite)
+            {
+                return Some(Err(err(
+                    ErrorCode::PolicyDenied,
+                    "This incoming call has expired, was answered, or was withdrawn.",
+                )));
+            }
+            let result = self.voice_call_forward(
                 &request.target,
                 client,
                 id,
                 names::VOICE_CALL_START,
                 target_params,
-                CallAsk::Start(thread),
+                CallAsk::Start {
+                    thread,
+                    parked,
+                    invite: request.incoming_call_id.clone(),
+                },
             );
+            if result.is_some()
+                && let Some(invite) = request.incoming_call_id.as_deref()
+            {
+                self.finish_agent_invite(invite, false);
+            }
+            return result;
         }
         let request = match parse::<attach::TargetVoiceCall<Value>>(params) {
             Ok(p) => p,
@@ -164,7 +273,9 @@ impl Core {
         };
         if !matches!(
             method,
-            attach::names::VOICE_CALL_END | attach::names::VOICE_CALL_PAUSE
+            attach::names::VOICE_CALL_END
+                | attach::names::VOICE_CALL_PAUSE
+                | attach::names::VOICE_CALL_READY
         ) {
             return Some(Err(err(
                 ErrorCode::MethodNotFound,
@@ -189,9 +300,26 @@ impl Core {
         if active.owner != Some(client) {
             return Some(Err(err(ErrorCode::InvalidParams, "no such call")));
         }
+        if method == attach::names::VOICE_CALL_READY {
+            let connected = match request.params.get("connected") {
+                None => true,
+                Some(Value::Bool(connected)) => *connected,
+                _ => {
+                    return Some(Err(err(
+                        ErrorCode::InvalidParams,
+                        "connected must be a boolean",
+                    )));
+                }
+            };
+            if !active.ending {
+                active.media_changed(connected, Instant::now());
+            }
+            return Some(Ok(serde_json::json!({})));
+        }
         if method == attach::names::VOICE_CALL_PAUSE {
             if !active.ending {
                 active.owner = None;
+                active.media_changed(false, Instant::now());
                 active.deadline = Some(Instant::now() + self.cfg.voice_call_grace);
                 self.voice_call_changed();
             }
@@ -263,10 +391,14 @@ impl Core {
         if matches!(ask, CallAsk::Quiet) {
             return;
         }
+        let invite = match &ask {
+            CallAsk::Start { invite, .. } => invite.clone(),
+            _ => None,
+        };
         let outcome = outcome
             .and_then(|wire| self.decode_current(target, method, wire))
             .and_then(|result| {
-                if let CallAsk::Start(thread) = ask {
+                if let CallAsk::Start { thread, parked, .. } = ask {
                     let started: VoiceCallStartResult = parse(result.clone())?;
                     let owner = self.clients.contains_key(&client).then_some(client);
                     self.voice_calls.by_id.insert(
@@ -281,6 +413,16 @@ impl Core {
                             active: false,
                             provider_ended: false,
                             resume: None,
+                            media: if owner.is_none() {
+                                Media::Lost
+                            } else if parked {
+                                Media::Parked
+                            } else {
+                                Media::Connecting
+                            },
+                            presence: owner
+                                .is_none()
+                                .then(|| Presence::new(false, Instant::now())),
                         },
                     );
                     if owner.is_none() {
@@ -289,6 +431,9 @@ impl Core {
                 }
                 Ok(result)
             });
+        if let Some(invite) = invite.as_deref() {
+            self.finish_agent_invite(invite, outcome.is_ok());
+        }
         if let Some(c) = self.clients.get(&client) {
             let message = match outcome {
                 Ok(result) => Message::Response { id, result },
@@ -345,7 +490,11 @@ impl Core {
                         &resume.id,
                         names::VOICE_CALL_START,
                         resume.params,
-                        CallAsk::Start(active.thread),
+                        CallAsk::Start {
+                            thread: active.thread,
+                            parked: resume.parked,
+                            invite: None,
+                        },
                     );
                     if let Some(outcome) = outcome {
                         self.reply(resume.client, resume.id, outcome);
@@ -387,6 +536,7 @@ impl Core {
         for call in self.voice_calls.by_id.values_mut() {
             if call.owner == Some(client) {
                 call.owner = None;
+                call.media_changed(false, Instant::now());
                 call.deadline = Some(
                     Instant::now()
                         + if call.ending {
@@ -407,6 +557,37 @@ impl Core {
     }
 
     pub(super) fn voice_call_tick(&mut self, now: Instant) {
+        let due: Vec<_> = self
+            .voice_calls
+            .by_id
+            .iter_mut()
+            .filter_map(|((target, id), call)| {
+                let connected = call.presence_due(now)?;
+                Some((target.clone(), id.clone(), connected))
+            })
+            .collect();
+        for (target, call_id, connected) in due {
+            if let Some(c) = self.targets.get_mut(&target).and_then(Target::ready_conn)
+                && c.session
+                    .features()
+                    .is_some_and(|f| f.allows(&hird_protocol::Capability::VoiceCallPresence))
+                && let Ok(rid) = c
+                    .session
+                    .request::<hird_protocol::methods::VoiceCallPresence>(
+                        &hird_protocol::VoiceCallPresenceParams { call_id, connected },
+                    )
+            {
+                c.pending.insert(
+                    rid,
+                    Pending::VoiceCall {
+                        client: 0,
+                        id: RpcId::Number(0),
+                        ask: CallAsk::Quiet,
+                    },
+                );
+                self.flush(&target);
+            }
+        }
         let expired: Vec<_> = self
             .voice_calls
             .by_id
@@ -480,5 +661,84 @@ impl Core {
             }
         }
         self.voice_call_changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presence_is_bounded_per_transition_and_stale_repetitions_are_replaced() {
+        let now = Instant::now();
+        let mut call = Call {
+            thread: ThreadId::new("thread"),
+            owner: None,
+            deadline: None,
+            ending: false,
+            active: true,
+            provider_ended: false,
+            resume: None,
+            media: Media::Connecting,
+            presence: None,
+        };
+        call.media_changed(true, now);
+        assert!(
+            call.presence.is_none(),
+            "a fresh call does not announce a reconnection"
+        );
+        call.media_changed(false, now);
+        let every = Duration::from_secs(5);
+        for i in 0..3 {
+            let at = now + every * i;
+            // A duplicate lost event (including pause after media failure) must not renew the burst.
+            call.media_changed(false, at);
+            let burst = call.presence.as_mut().unwrap();
+            assert_eq!(burst.take_due(at), Some(false));
+            assert_eq!(burst.take_due(at), None);
+        }
+        assert_eq!(
+            call.presence.as_mut().unwrap().take_due(now + 3 * every),
+            None
+        );
+        call.media_changed(true, now + 3 * every);
+        let burst = call.presence.as_mut().unwrap();
+        assert_eq!(burst.take_due(now + 3 * every), Some(true));
+        assert_eq!(burst.take_due(now + 4 * every), Some(true));
+        assert_eq!(burst.take_due(now + 5 * every), None);
+
+        call.media = Media::Parked;
+        call.presence = None;
+        call.media_changed(true, now + 6 * every);
+        assert_eq!(
+            call.presence.as_mut().unwrap().take_due(now + 6 * every),
+            Some(true)
+        );
+        call.media_changed(false, now + 7 * every);
+        assert_eq!(
+            call.presence.as_mut().unwrap().take_due(now + 7 * every),
+            Some(false)
+        );
+        let next = now + 8 * every;
+        call.ending = true;
+        assert_eq!(
+            call.presence_due(next),
+            None,
+            "End cancels outstanding notices"
+        );
+        call.ending = false;
+        call.provider_ended = true;
+        assert_eq!(
+            call.presence_due(next),
+            None,
+            "provider closure cancels notices"
+        );
+        call.provider_ended = false;
+        call.deadline = Some(next);
+        assert_eq!(
+            call.presence_due(next),
+            None,
+            "grace expiry cancels notices"
+        );
     }
 }

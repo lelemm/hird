@@ -1,5 +1,6 @@
 package dev.hird.android.ui
 
+import android.app.TimePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +43,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -59,6 +62,7 @@ import dev.hird.android.core.objects
 import dev.hird.android.core.scalar
 import dev.hird.android.core.str
 import dev.hird.android.core.text
+import java.util.Locale
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -238,6 +242,20 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
                     SettingsRow(row, "$sid/${row["id"].str}/", drafts, send)
                 }
             }
+            if (view["page"].str == "advanced" && android.os.Build.VERSION.SDK_INT >= 34) item("phone-call-display") {
+                val context = LocalContext.current
+                Column(Modifier.fillMaxWidth().padding(top = metrics.xl)) {
+                    T("Incoming call display", type.heading)
+                    T("Android controls whether HIRD can show a full-screen ringing call when the phone is locked. This setting belongs only to this phone.", type.small, c.muted)
+                    val manager = context.getSystemService(android.app.NotificationManager::class.java)
+                    TextAction(if (manager.canUseFullScreenIntent()) "Manage full-screen calls" else "Allow full-screen calls") {
+                        runCatching {
+                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                android.net.Uri.parse("package:${context.packageName}")))
+                        }
+                    }
+                }
+            }
             view["footer"].text?.let { f -> item("footer") { T(f, type.small, c.muted, modifier = Modifier.padding(top = metrics.xl)) } }
         }
         return
@@ -282,14 +300,18 @@ internal fun SettingsRow(row: JsonObject, prefix: String, drafts: MutableMap<Str
     val form = row["layout"].text == "form"
     val projectRow = row["projectIcon"]["name"].text != null
     val fieldValues = fields.associate { it["id"].str to (drafts[prefix + it["id"].str] ?: it["value"].scalar ?: "") }
+    val hasFieldChanges = fields.any { (it["value"].scalar ?: "") != fieldValues[it["id"].str] }
     val execute: (JsonObject, String, Any?) -> Unit = { action, command, payload ->
         if (action["submit"].flag() || action["cancel"].flag()) {
             fields.filter { it["type"].text == "password" }.forEach { drafts.remove(prefix + it["id"].str) }
         }
+        if (action["resetFields"].flag()) fields.forEach { drafts.remove(prefix + it["id"].str) }
         send(command, payload)
     }
     val actionButtons: @Composable () -> Unit = {
-        for (action in rest) SettingsAction(action, fieldValues, { command, payload -> execute(action, command, payload) }, primary = form)
+        for (action in rest) SettingsAction(action, fieldValues,
+            { command, payload -> execute(action, command, payload) },
+            primary = form, allow = !action["requireChange"].flag() || hasFieldChanges)
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth
@@ -374,11 +396,11 @@ private fun DisabledActionReason(action: JsonObject) {
 
 /** An action: `toggle` (switch; sends the new `checked`), `primary`, `copy`, a menu, or text. */
 @Composable
-private fun SettingsAction(a: JsonObject, fields: Map<String, String>?, send: (String, Any?) -> Unit, primary: Boolean = true) {
+private fun SettingsAction(a: JsonObject, fields: Map<String, String>?, send: (String, Any?) -> Unit, primary: Boolean = true, allow: Boolean = true) {
     val c = LocalHird.current
     val metrics = LocalMetrics.current
     val clipboard = LocalClipboardManager.current
-    val enabled = a["enabled"].flag(true)
+    val enabled = allow && a["enabled"].flag(true)
     val id = a["id"].str
     var menu by remember(id) { mutableStateOf(false) }
     // An action that asks first (`confirm`): the dialog sends it, Cancel does nothing.
@@ -465,7 +487,7 @@ private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<Stri
     val kind = f["type"].text ?: "text"
     var sheet by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = metrics.xs)) {
-        if (kind != "choice" && kind != "menu") f["label"].text?.let { T(it, type.small, c.muted) }
+        if (kind !in listOf("choice", "menu", "time")) f["label"].text?.let { T(it, type.small, c.muted) }
         when (kind) {
             "radio" -> for (option in f["options"].objects) {
                 val oid = option["id"].str
@@ -478,13 +500,21 @@ private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<Stri
                 val options = f["options"].objects
                 val current = options.firstOrNull { it["id"].str == value }?.get("label").text ?: value
                 SelectorRow(f["label"].text, current, enabled = options.isNotEmpty() && f["enabled"].flag(true)) { sheet = true }
-                if (sheet) ActionSheet(f["label"].text, options.map {
-                    ActionItem(it["id"].str, it["label"].str, it["enabled"].flag(true),
-                        it["detail"].text, false, it["id"].str == value, emptyList(), false)
-                }, { sheet = false }) { option ->
-                    if (action != null) send("settings.action", mapOf("id" to action, "values" to mapOf(id to option.id)))
-                    else drafts[prefix + id] = option.id
+                if (sheet) {
+                    val items = remember(options, value) { options.map {
+                        ActionItem(it["id"].str, it["label"].str, it["enabled"].flag(true),
+                            it["detail"].text, false, it["id"].str == value, emptyList(), false)
+                    } }
+                    val pick: (ActionItem) -> Unit = { option ->
+                        if (action != null) send("settings.action", mapOf("id" to action, "values" to mapOf(id to option.id)))
+                        else drafts[prefix + id] = option.id
+                    }
+                    if (f["searchable"].flag()) SearchableSettingSheet(f["label"].str, items, { sheet = false }, pick)
+                    else ActionSheet(f["label"].text, items, { sheet = false }, onPick = pick)
                 }
+            }
+            "time" -> TimeSettingField(f["label"].str, value, f["enabled"].flag(true)) {
+                drafts[prefix + id] = it
             }
             // A key binding is recorded by pressing it: tap the key cap, press the
             // chord. Esc cancels; Backspace or Delete clears. Without a hardware keyboard there is
@@ -513,6 +543,63 @@ private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<Stri
             (drafts[prefix + id] ?: value).trim().toIntOrNull()?.let { it in 1..65535 } != true
         val error = f["error"].text ?: if (invalidPort) "Enter a port between 1 and 65535." else null
         error?.let { T(it, type.small, c.failure) }
+    }
+}
+
+@Composable
+private fun SearchableSettingSheet(title: String, options: List<ActionItem>, dismiss: () -> Unit, pick: (ActionItem) -> Unit) {
+    val c = LocalHird.current
+    val metrics = LocalMetrics.current
+    val type = LocalType.current
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(options, query) {
+        val needle = query.trim()
+        options.filter { it.label.contains(needle, ignoreCase = true) || it.id.contains(needle, ignoreCase = true) }
+    }
+    HirdSheet(dismiss) {
+        T(title, type.heading, modifier = Modifier.padding(horizontal = metrics.panelInset))
+        BasicTextField(query, { query = it }, singleLine = true, textStyle = type.ui.copy(color = c.text),
+            cursorBrush = SolidColor(c.text),
+            modifier = Modifier.fillMaxWidth().padding(metrics.panelInset)
+                .clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).padding(metrics.s)
+                .semantics { contentDescription = "Search time zones" },
+            decorationBox = { field ->
+                Box {
+                    if (query.isEmpty()) T("Search time zones", type.ui, c.muted)
+                    field()
+                }
+            })
+        if (filtered.isEmpty()) T("No matching time zones.", type.small, c.muted,
+            modifier = Modifier.padding(metrics.panelInset))
+        androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
+            items(filtered.size) { index ->
+                val option = filtered[index]
+                MenuRow(option) { pick(option); dismiss() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimeSettingField(label: String, value: String, enabled: Boolean, onPick: (String) -> Unit) {
+    val context = LocalContext.current
+    var open by remember { mutableStateOf(false) }
+    SelectorRow(label, value, enabled = enabled) { open = true }
+    if (open && enabled) {
+        DisposableEffect(context) {
+            val hour = value.substringBefore(':').toIntOrNull() ?: 0
+            val minute = value.substringAfter(':').toIntOrNull() ?: 0
+            val dialog = TimePickerDialog(context, { _, h, m ->
+                onPick(String.format(Locale.ROOT, "%02d:%02d", h, m))
+            }, hour, minute, true)
+            dialog.setTitle(label)
+            dialog.setOnDismissListener { open = false }
+            dialog.show()
+            onDispose {
+                dialog.setOnDismissListener(null)
+                dialog.dismiss()
+            }
+        }
     }
 }
 
