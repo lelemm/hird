@@ -11,7 +11,7 @@ import { parseAuthHosts, checkStateOf } from "../src/forge/github.js";
 import { AzureAdapter, TENANT_KEY, clearTokenCache, voteWord } from "../src/forge/azure.js";
 import { RemoteStore } from "../src/forge/remotes.js";
 import { PR_TOOLS } from "../src/forge/tools.js";
-import { TOOLS, SERVER_INSTRUCTIONS } from "../src/mesh/tools.js";
+import { TOOLS, SERVER_INSTRUCTIONS, identityBlock } from "../src/mesh/tools.js";
 import { FakeAzure, FakeGh, fakeRunner } from "./forge-fake.js";
 import { client, opId, startDaemon, startThread, tmpHome, until, RpcFailure, waitTurnDone } from "./helpers.js";
 
@@ -166,8 +166,9 @@ function makeRepo(): { work: string; bare: string } {
   return { work, bare };
 }
 
-async function setup(gh: FakeGh) {
+async function setup(gh: FakeGh, missingRemoteHead = false) {
   const { work, bare } = makeRepo();
+  if (missingRemoteHead) git(work, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
   const daemon = await startDaemon(tmpHome(), { forge: { runner: fakeRunner(gh), minAskMs: 0, debounceMs: 50 } });
   const c = await client(daemon);
   const { threadId, turnId } = await startThread(c, "/fake say hello", { cwd: work });
@@ -182,6 +183,7 @@ test("forge/prs: the branch's pull requests, open first, with checks; badge abse
     { number: 33341, title: "Old try", state: "CLOSED", headRefName: "feature/pr-badge", baseRefName: "main" },
     { number: 33342, title: "PR badge", state: "OPEN", isDraft: true, headRefName: "feature/pr-badge", baseRefName: "main", checks: [{ name: "test", status: "COMPLETED", conclusion: "FAILURE", runId: "9001" }] },
     { number: 33343, title: "Someone else's", state: "OPEN", headRefName: "feature/pr-badge", baseRefName: "main", owner: "stranger" },
+    { number: 33344, title: "Deleted fork", state: "MERGED", headRefName: "feature/pr-badge", baseRefName: "main", owner: null },
     { number: 5, title: "Other branch", state: "OPEN", headRefName: "main", baseRefName: "main" },
   ];
   const { daemon, c, threadId, work } = await setup(gh);
@@ -190,7 +192,7 @@ test("forge/prs: the branch's pull requests, open first, with checks; badge abse
   assert.equal(r.branch, "feature/pr-badge");
   assert.deepEqual(r.access.repo, { kind: "github", host: "github.com", slug: "acme/widgets", webUrl: "https://github.com/acme/widgets", fromFork: false });
   assert.ok(r.access.capabilities.includes("prCreate"));
-  assert.deepEqual(r.prs.map((p: any) => p.number), [33342, 33341], "open first; another owner's same-named branch left out");
+  assert.deepEqual(r.prs.map((p: any) => p.number), [33342, 33341], "open first; unrelated and unverified source owners left out");
   assert.equal(r.prs[0].draft, true);
   assert.equal(r.prs[0].checks, "failing");
   const listCalls = () => gh.calls.filter((x) => x[0] === "pr" && x[1] === "list").length;
@@ -209,6 +211,20 @@ test("forge/prs: the branch's pull requests, open first, with checks; badge abse
   assert.deepEqual(none.prs, []);
   await c.close();
   await daemon.stop("test");
+});
+
+test("forge/prs identifies the default branch even without origin/HEAD", async () => {
+  const gh = new FakeGh();
+  const { daemon, c, threadId, work } = await setup(gh, true);
+  try {
+    git(work, "checkout", "main");
+    const r: any = await c.request("forge/prs", { threadId });
+    assert.equal(r.branch, "main");
+    assert.equal(r.defaultBranch, "main");
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+  }
 });
 
 test("forge/prs: not logged in and not installed give a reason; nothing is listed", async () => {
@@ -344,6 +360,8 @@ test("the hird MCP server lists the PR tools, and they do what they say", async 
   for (const t of PR_TOOLS) assert.ok(TOOLS.some((x) => x.name === t.name), t.name);
   assert.ok(!TOOLS.some((t) => /merge|approve/.test(t.name)), "no merge, no approve");
   assert.match(SERVER_INSTRUCTIONS, /pr_create/);
+  assert.match(SERVER_INSTRUCTIONS, /Prefer the HIRD pull request tools over calling the forge CLI directly/);
+  assert.match(identityBlock({ address: null, title: null, provider: "Codex", target: "devbox" }), /Prefer the HIRD pull request tools/);
   const gh = new FakeGh();
   const { daemon, c, threadId, work } = await setup(gh);
   const rt = daemon.core.thread(threadId)!;

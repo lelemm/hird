@@ -132,7 +132,9 @@ stop handle, until the existing process-identity watch confirms its exit.
 
 ## Pull requests
 
-A thread in a git checkout has the pull requests of its **branch** (D119). They are worked
+A thread in a git checkout has the pull requests of its **branch** (D119). The shared default
+branch never displays a PR badge; PR tools may still explicitly list its PRs. Badges require
+a matching current branch and source branch, not a stale answer from a previous checkout. They are worked
 with **on the target**, by `hirdd` (`daemon/src/forge/`), using the target's own command-line
 tools and their logins — the host never talks to a forge and holds no forge credentials.
 

@@ -327,7 +327,8 @@ D121: the same server offers seven tools for the pull requests of the **caller's
 and branch**, run by `hirdd` on the caller's machine with that machine's `gh` or `az` login
 ([05](05-threads.md#pull-requests)). They are allowed like the other tools here — no per-call
 approval — and each call shows in the transcript as the harness's own tool call. **Merge and
-approve are not offered.**
+approve are not offered.** The harness identity block and MCP server instructions tell agents
+to prefer the HIRD PR tools over direct forge CLI calls (gh or az).
 
 | Tool | What it does |
 | --- | --- |

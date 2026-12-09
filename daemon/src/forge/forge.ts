@@ -272,6 +272,11 @@ export class Forge {
     if (e.inflight) return e.inflight;
     const p = (async () => {
       const access = await this.access(ctx);
+      // A checkout created without clone may have no origin/HEAD. Ask the forge once,
+      // so shared-default-branch badges can still be suppressed.
+      if (!ctx.defaultBranch && access.capabilities.includes("prList")) {
+        ctx.defaultBranch = await this.limiter.run(() => ctx.adapter!.defaultBranch(), true).catch(() => null);
+      }
       const before = JSON.stringify(stable(e.result));
       const next: ForgePrsResult = { root: e.root, branch: e.branch, access, prs: e.result.prs, ...(ctx.defaultBranch ? { defaultBranch: ctx.defaultBranch } : {}) };
       const host = ctx.repo!.host;

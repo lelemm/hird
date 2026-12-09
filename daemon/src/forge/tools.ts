@@ -72,5 +72,7 @@ export const PR_TOOLS: ToolDef[] = [
 export const PR_TOOL_NAMES = new Set(PR_TOOLS.map((t) => t.name));
 
 /** The line the server instructions add for these tools. */
+export const PR_PREFERENCE = "Prefer the HIRD pull request tools over calling the forge CLI directly (gh or az) for PR operations.";
+
 export const PR_INSTRUCTIONS =
-  "- For pull requests of your branch (GitHub or Azure DevOps): `pr_list`, `pr_get`, `pr_create`, `pr_checks` (with the failed log), `pr_rerun_checks`, `pr_comments`, `pr_reply`. Merging and approving are left to the user.";
+  "- For pull requests of your branch (GitHub or Azure DevOps): `pr_list`, `pr_get`, `pr_create`, `pr_checks` (with the failed log), `pr_rerun_checks`, `pr_comments`, `pr_reply`. Merging and approving are left to the user. " + PR_PREFERENCE;

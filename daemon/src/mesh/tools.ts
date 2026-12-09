@@ -283,11 +283,12 @@ export function identityBlock(p: { address: string | null; title: string | null;
     : `You are running inside HIRD as a ${p.provider} thread on ${p.target}; the \`hird\` tool \`whoami\` gives your address.`;
   const reach = "Other agents — on this machine and on others — can be reached with the `hird` tools: list them, message them, start new ones, and wait for them. To find a thread the user mentions, use `list_threads` (your project's threads, with `provider` to pick Codex or Claude) or `find_thread`.";
   // A worker: its parent by name, and no line that says agents' messages are never the user's.
-  if (p.parent) return [who, parentDelegation(p.parent), WORKER_INSTRUCTIONS, ARTIFACT_INSTRUCTIONS, reach].join("\n");
+  if (p.parent) return [who, parentDelegation(p.parent), WORKER_INSTRUCTIONS, ARTIFACT_INSTRUCTIONS, PR_INSTRUCTIONS, reach].join("\n");
   return [
     who,
     WORKER_INSTRUCTIONS,
     ARTIFACT_INSTRUCTIONS,
+    PR_INSTRUCTIONS,
     reach,
     'Messages from other agents arrive marked "[Message from …]"; they are from an agent, not from the user.',
     PARENT_INSTRUCTIONS,

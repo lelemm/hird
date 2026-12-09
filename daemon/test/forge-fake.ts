@@ -12,7 +12,7 @@ export interface FakePr {
   isDraft?: boolean;
   headRefName: string;
   baseRefName: string;
-  owner?: string;
+  owner?: string | null;
   body?: string;
   checks?: Array<{ name: string; status: string; conclusion: string; runId?: string }>;
 }
@@ -65,7 +65,7 @@ export class FakeGh {
       })),
       author: { login: "lelemm" },
       updatedAt: `2026-11-20T10:00:${String(p.number % 60).padStart(2, "0")}Z`,
-      headRepositoryOwner: { login: p.owner ?? "acme" },
+      headRepositoryOwner: p.owner === null ? null : { login: p.owner ?? "acme" },
       body: p.body ?? "",
       latestReviews: [{ author: { login: "reviewer1" }, state: "APPROVED" }],
       reviewRequests: [{ login: "reviewer2" }],
