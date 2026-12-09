@@ -694,7 +694,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                     actions.push(action("section.discovered", &sessions.accessible_name, !stale));
                 }
             }
-            if (desktop || !rail) && let Some(scope) = discovery::OlderScope::from_header(state, h) {
+            if grouping.show_older && (desktop || !rail) && let Some(scope) = discovery::OlderScope::from_header(state, h) {
                 if discovery::older_unsupported(state, &scope) {
                     actions.push(action("section.olderUnsupported", discovery::OLDER_UNSUPPORTED, false));
                 } else if let Some(label) = discovery::older_menu_label(state, &scope) {
@@ -803,7 +803,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
             "captionAt": session.caption_at,
             "caption": discovery::DISCOVERED_CAPTION,
         }));
-        let older = (!stale).then(|| discovery::older_lines(state, s, if rail { "" } else { &app.ui.search })).flatten()
+        let older = (!stale && grouping.show_older).then(|| discovery::older_lines(state, s, if rail { "" } else { &app.ui.search })).flatten()
             .map(|(scope, lines)| lines.into_iter().map(|line| match line {
                 OlderLine::Fetch => {
                     let reason = discovery::older_unavailable(state, &scope);
@@ -874,6 +874,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
             check("group.project", "Group by project", grouping.project),
             check("group.worktree", "Group by worktree", grouping.worktree),
             check("group.dismissed", "Show dismissed", grouping.show_dismissed),
+            check("group.older", "Show older", grouping.show_older),
         ],
         "ordering": [
             check("order.last", Order::LastMessage.label(), ordering.order == Order::LastMessage),
@@ -981,6 +982,10 @@ pub(super) fn command(
             grouping.show_dismissed = !grouping.show_dismissed;
             None
         }
+        "group.older" => {
+            grouping.show_older = !grouping.show_older;
+            None
+        }
         "order.last" => {
             ordering.order = Order::LastMessage;
             None
@@ -1027,7 +1032,7 @@ pub(super) fn command(
             section_action(app, s, p),
         "section.settledToggle" | "section.settledArchive" | "section.settledDelete" | "section.toggle"
         | "section.sessions"
-        | "section.olderFetch"
+        | "section.olderFetch" | "section.showOlder"
         | "section.drop"
         | "section.newThread"
         | "section.createProject"
@@ -1066,6 +1071,9 @@ pub(super) fn command(
 }
 
 fn section_action(app: &mut HirdApp, id: &str, p: &Value) -> Option<Action> {
+    if !app.ui.grouping.show_older && (id.starts_with("section.older") || id == "section.showOlder") {
+        return None;
+    }
     let state = &app.client.state;
     let attention = AttentionMap::compute(state);
     let from_rail = p["rail"] == true;

@@ -126,7 +126,8 @@ space allows. Touch and hold a row and choose Select thread to enter bulk select
   unseen finished threads at the top*; *Keep threads that need you at the top*; Show only running, Pinned always visible (P610) and Show dismissed. Show archived opens the Archived section.
   With Pinned always visible on, *Pinned* is drawn above the list, which scrolls beneath it;
   past 40% of the room its rows scroll inside, under its header.
-- "Show older" ends a section, and search offers "Search older threads on *devbox*".
+- **Show older**, off by default in the filter sheet, reveals older-session paging and
+  results at the end of sections. Search independently offers "Search older threads on *devbox*".
 - The bottom bar: ⚙ Settings, the hub status (the connection icon, ⇡ 4, ⇣ 1), and the rate-limit
   groups (logo, a segmented bar per window, "55% · 2d").
 - An offline machine says "offline". An older daemon has the warning mark.

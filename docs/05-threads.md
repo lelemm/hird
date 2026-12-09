@@ -768,7 +768,7 @@ in a terminal as before.
 - **By id.** Looking a thread up by its id — in the sidebar search, or an agent's
   `find_thread` — asks the harness directly when the index does not have it, and brings that
   one thread in.
-- **"Show older"** at the foot of a project section, and "Search older threads on *devbox*"
+- With the global **Show older** filter enabled, **"Show older"** at the foot of a project section, and "Search older threads on *devbox*"
   under the search results, fetch the next batch from that target on demand.
 - A thread brought in either way stays for as long as it is open, pinned, or active, and is
   dropped from the index again afterwards.
@@ -1087,7 +1087,8 @@ sessions within their section. Both disclosures start folded and are remembered 
 hub. Search sees indexed sessions across the folds. Opening a hidden session reveals it while
 selected, and pinning it or moving it into a project gives it a lasting placement.
 
-**Show older** uses the selected project header's target and folder through the existing
+The global **Show older** checkbox hides all older-session rows, statuses and section menu actions
+by default. When enabled, paging uses the selected project header's target and folder through the existing
 `thread/older` read. It keeps its own results and cursor, separate from indexed Search and
 from disclosure counts. An exact lookup can temporarily surface the session it found.
 

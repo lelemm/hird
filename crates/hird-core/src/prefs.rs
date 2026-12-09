@@ -58,7 +58,7 @@ pub struct FontPrefs {
 /// The persisted choices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UiPrefs {
-    /// The sidebar grouping checkboxes and "Show dismissed".
+    /// The sidebar grouping and filter checkboxes.
     pub grouping: Grouping,
     /// Sidebar group IDs whose fold differs from its default. Unresolved-parent groups default closed.
     pub collapsed_groups: BTreeSet<String>,
@@ -209,6 +209,7 @@ impl UiPrefs {
                 "project": self.grouping.project,
                 "worktree": self.grouping.worktree,
                 "showDismissed": self.grouping.show_dismissed,
+                "showOlder": self.grouping.show_older,
             }),
             keys::ORDERING => json!({
                 "order": match self.ordering.order {
@@ -269,6 +270,7 @@ impl UiPrefs {
                 g.project = b("project", g.project);
                 g.worktree = b("worktree", g.worktree);
                 g.show_dismissed = b("showDismissed", g.show_dismissed);
+                g.show_older = b("showOlder", g.show_older);
             }
             keys::ORDERING => {
                 let o = &mut self.ordering;

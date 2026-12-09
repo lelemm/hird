@@ -9,7 +9,7 @@ use hird_core::sidebar::{Grouping, Open, Ordering, SectionKind, hub_footer, need
 use hird_core::time::Zone;
 
 fn g(machine: bool, project: bool, worktree: bool) -> Grouping {
-    Grouping { machine, project, worktree, show_dismissed: false }
+    Grouping { machine, project, worktree, show_dismissed: false, show_older: false }
 }
 
 #[test]

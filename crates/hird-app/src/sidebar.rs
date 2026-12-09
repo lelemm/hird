@@ -683,7 +683,8 @@ fn list_lines<'a>(app: &HirdApp, secs: &'a [Section]) -> (Vec<(f32, f32, Line<'a
                 }
             }
         }
-        if let Some((scope, older)) = sidebar_discovery::older_lines(&app.client.state, s, &app.ui.search)
+        if app.ui.grouping.show_older
+            && let Some((scope, older)) = sidebar_discovery::older_lines(&app.client.state, s, &app.ui.search)
             && older_scopes.insert(scope.clone())
         {
             for line in older {
@@ -1657,7 +1658,7 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
             push(Entry::Item(MenuRow::new(label).id("section.discovered")), Some(Do::DiscoveredSessions));
         }
     }
-    let older = OlderScope::from_header(&app.client.state, h);
+    let older = app.ui.grouping.show_older.then(|| OlderScope::from_header(&app.client.state, h)).flatten();
     if let Some(scope) = &older {
         let page = app.client.state.sidebar_older.get(scope);
         let unsupported = sidebar_discovery::older_unsupported(&app.client.state, scope);

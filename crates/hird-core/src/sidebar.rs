@@ -15,7 +15,7 @@ use crate::state::AppState;
 use crate::time;
 use crate::worker_family::{self, Ancestors, Ancestry, Parent};
 
-/// The three grouping checkboxes, plus "Show dismissed". (Archived threads have their own
+/// The three grouping checkboxes, plus "Show dismissed" and "Show older". (Archived threads have their own
 /// section, D93; there is no "Show archived" switch.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Grouping {
@@ -27,12 +27,14 @@ pub struct Grouping {
     pub worktree: bool,
     /// Dismissed threads are listed too.
     pub show_dismissed: bool,
+    /// Reveal older-session paging and results.
+    pub show_older: bool,
 }
 
 impl Default for Grouping {
     fn default() -> Self {
         // Each row carries its branch, so sections are per project by default.
-        Self { machine: true, project: true, worktree: false, show_dismissed: false }
+        Self { machine: true, project: true, worktree: false, show_dismissed: false, show_older: false }
     }
 }
 

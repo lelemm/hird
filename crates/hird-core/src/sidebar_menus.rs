@@ -82,7 +82,7 @@ pub fn order_menu(o: &Ordering, running_key: &str) -> MenuView {
     MenuView { scope: "sidebar.order", entries }
 }
 
-/// The Group menu: the three levels, then Show dismissed.
+/// The Group menu: the three levels, then Show dismissed and Show older.
 pub fn group_menu(g: &Grouping) -> MenuView {
     MenuView {
         scope: "sidebar.group",
@@ -93,6 +93,7 @@ pub fn group_menu(g: &Grouping) -> MenuView {
             item("group.worktree", "Worktree", g.worktree, None),
             MenuEntry::Gap,
             item("group.dismissed", "Show dismissed", g.show_dismissed, None),
+            item("group.older", "Show older", g.show_older, None),
         ],
     }
 }
@@ -121,6 +122,7 @@ pub fn apply_group(g: &mut Grouping, id: &str) -> bool {
         "group.project" => g.project = !g.project,
         "group.worktree" => g.worktree = !g.worktree,
         "group.dismissed" => g.show_dismissed = !g.show_dismissed,
+        "group.older" => g.show_older = !g.show_older,
         _ => return false,
     }
     true
@@ -154,12 +156,27 @@ mod tests {
     }
 
     #[test]
+    fn older_filter_defaults_off_and_round_trips_as_a_grouping_preference() {
+        use crate::prefs::{UiPrefs, keys};
+        let mut prefs = UiPrefs::default();
+        prefs.load(keys::GROUPING, &serde_json::json!({"showDismissed": true}));
+        assert!(!prefs.grouping.show_older);
+        apply_group(&mut prefs.grouping, "group.older");
+        let mut restored = UiPrefs::default();
+        restored.load(keys::GROUPING, &prefs.value(keys::GROUPING));
+        assert_eq!(restored.grouping, prefs.grouping);
+    }
+
+    #[test]
     fn the_group_menu_flips_each_level() {
         let mut g = Grouping::default();
         let m = group_menu(&g);
         assert_eq!(m.entries[0], MenuEntry::Header { label: "Group by".into() });
         assert!(apply_group(&mut g, "group.worktree") && g.worktree);
         assert!(apply_group(&mut g, "group.dismissed") && g.show_dismissed);
+        assert!(!g.show_older);
+        assert!(apply_group(&mut g, "group.older") && g.show_older);
+        assert!(apply_group(&mut g, "group.older") && !g.show_older);
         assert!(!apply_group(&mut g, "order.az"));
     }
 }

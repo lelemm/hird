@@ -971,6 +971,9 @@ indicator on the icon.
 - **Proposed — discovery state.** Save both disclosures per hub view, keep protected sessions
   visible, and use the project menu or Commander to reveal indexed sessions. **Show older**
   uses a separate page and cursor. Exact lookup can surface its result until that lookup ends.
+- **Proposed — older-session filter (owner request, 2026-12-09).** Hide older-session controls,
+  statuses and results in group sections by default; a global Show older checkbox in the
+  grouping/filter menu reveals them. Keep explicit folder-scoped paging and search unchanged.
 - **Proposed — floating controls.** The agents pill hands focus to the card with Enter or
   Down and restores it on Esc. Menus take focus from their trigger while open and return it
   on Esc.
