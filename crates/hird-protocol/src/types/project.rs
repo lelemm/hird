@@ -229,8 +229,9 @@ pub struct WorktreeCreateParams {
     /// The branch; absent: `name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// The branch (a `worktree/branches` name) a new branch starts from, under the
-    /// `worktreeBase` feature (P613); absent: the checkout's `HEAD`. Naming the branch itself
+    /// The branch a new branch starts from, under the `worktreeBase` feature (P613): a full ref
+    /// (`refs/heads/…`, `refs/remotes/…`) or a short `worktree/branches` name, resolved local
+    /// first; absent: the checkout's `HEAD`. Naming the branch itself
     /// checks it out; naming another while the branch exists is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,

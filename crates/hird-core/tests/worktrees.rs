@@ -41,7 +41,7 @@ fn new_worktree_starts_from_a_branch_found_by_fuzzy_match() {
     assert_eq!(w.view(None).actions[0].disabled.as_deref(), Some("Name the worktree"));
     settle(&mut c, &hub);
     let w = c.state.new_worktree.clone().unwrap();
-    assert_eq!((w.base.as_str(), w.chosen.as_deref()), ("main", Some("main")), "the checkout's own branch first");
+    assert_eq!((w.base.as_str(), w.chosen.as_deref()), ("main", Some("refs/heads/main")), "the checkout's own branch first");
     let view = w.view(None);
     assert_eq!(items(&view), ["main · current", "origin/main", "origin/feature/frame-decoder", "origin/release/1.4"], "all of them while it shows the chosen one");
     assert_eq!(view.initial_focus().as_deref(), Some("field.name"), "the name first");
@@ -54,19 +54,19 @@ fn new_worktree_starts_from_a_branch_found_by_fuzzy_match() {
     w.edit_name("decoder");
     assert_eq!(w.blocked(), Some("Choose the branch to start from"));
     assert!(!w.submit(), "Enter chooses, it does not create");
-    assert_eq!(w.chosen.as_deref(), Some("origin/feature/frame-decoder"));
+    assert_eq!(w.chosen.as_deref(), Some("refs/remotes/origin/feature/frame-decoder"));
     assert_eq!(w.name, "decoder", "a typed name stays");
     assert_eq!(w.blocked(), None);
-    assert_eq!(w.base_to_send().as_deref(), Some("origin/feature/frame-decoder"));
+    assert_eq!(w.base_to_send().as_deref(), Some("refs/remotes/origin/feature/frame-decoder"));
     assert!(w.view(Some("/home/dev/hird")).body.iter().any(|b| matches!(b, hird_core::dialog_view::Block::Status { text, .. } if text == "Created at /home/dev/hird/.wt/decoder on a new branch decoder, from origin/feature/frame-decoder.")));
 
     // An emptied name follows a chosen branch, without its remote.
     w.edit_name("");
-    assert!(w.choose("branch:origin/release/1.4"));
+    assert!(w.choose("branch:refs/remotes/origin/release/1.4"));
     assert_eq!(w.name, "release-1.4", "one folder name");
-    assert!(w.choose("branch:origin/main"));
+    assert!(w.choose("branch:refs/remotes/origin/main"));
     assert_eq!(w.name, "main", "still the suggestion: it follows");
-    assert!(!w.choose("branch:nope"), "only listed branches");
+    assert!(!w.choose("branch:refs/heads/nope"), "only listed branches");
     // The name of an existing local branch checks it out as it is: no base is sent.
     assert_eq!(w.base_to_send(), None);
     w.edit_name("later");
@@ -75,12 +75,32 @@ fn new_worktree_starts_from_a_branch_found_by_fuzzy_match() {
     assert!(!w.submit(), "nothing matches: nothing chosen, nothing created");
     w.edit_base("origin/release/1.4");
     assert!(!w.submit(), "an exact name is chosen first");
-    assert_eq!((w.chosen.as_deref(), w.name.as_str()), (Some("origin/release/1.4"), "later"));
+    assert_eq!((w.chosen.as_deref(), w.name.as_str()), (Some("refs/remotes/origin/release/1.4"), "later"));
     assert!(w.submit(), "then Enter creates");
     c.create_worktree();
     settle(&mut c, &hub);
     assert!(c.state.new_worktree.is_none(), "created");
     assert_eq!(c.state.new_threads.iter().find(|x| x.id == d).unwrap().cwd.as_ref().map(|p| p.as_str()), Some("/home/dev/hird/.wt/later"));
+}
+
+/// P613: a local branch named like a remote one (`origin/topic`) and the remote branch are
+/// two rows; each is chosen and sent by its own ref.
+#[test]
+fn a_local_branch_named_like_a_remote_one_is_its_own_row() {
+    use hird_protocol::{BranchInfo, WorktreeBranchesResult};
+    let mut w = worktrees::NewWorktree::new(1, "p".into(), true);
+    let b = |name: &str, remote: Option<&str>| BranchInfo { name: name.into(), remote: remote.map(Into::into), head: false };
+    w.branches_read(Ok(WorktreeBranchesResult { branches: vec![b("main", None), b("origin/topic", None), b("origin/topic", Some("origin"))], truncated: false }));
+    let ids: Vec<String> = w.view(None).body.iter().find_map(|x| match x {
+        hird_core::dialog_view::Block::List(l) => Some(l.items.iter().map(|i| i.0.clone()).collect()),
+        _ => None,
+    }).unwrap();
+    assert_eq!(ids, ["branch:refs/heads/main", "branch:refs/heads/origin/topic", "branch:refs/remotes/origin/topic"]);
+    w.edit_name("t");
+    assert!(w.choose("branch:refs/remotes/origin/topic"));
+    assert_eq!(w.base_to_send().as_deref(), Some("refs/remotes/origin/topic"), "the remote one, not the local one listed first");
+    assert!(w.choose("branch:refs/heads/origin/topic"));
+    assert_eq!(w.base_to_send().as_deref(), Some("refs/heads/origin/topic"));
 }
 
 /// P613: a target that cannot list the branches still creates from the current checkout.
@@ -89,8 +109,12 @@ fn branches_that_cannot_be_read_leave_the_checkout_as_the_start() {
     let mut w = worktrees::NewWorktree::new(1, "p".into(), true);
     w.edit_name("x");
     assert_eq!(w.blocked(), Some("Reading the branches…"));
+    // Typed in Based on while they were read, then they could not be: Create starts from the
+    // checkout, it does not try to choose from nothing.
+    w.edit_base("feat");
     w.branches_read(Err("Could not read the branches: git is missing.".into()));
     assert_eq!(w.blocked(), None);
+    assert!(w.submit(), "Create goes ahead");
     assert_eq!(w.base_to_send(), None);
     let old = worktrees::NewWorktree::new(1, "p".into(), false);
     assert!(items(&old.view(None)).is_empty());

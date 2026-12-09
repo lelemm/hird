@@ -137,6 +137,13 @@ test("worktree/branches lists local then remote branches, and create starts from
     // A local base.
     await c.request("worktree/create", { opId: opId(), projectId, name: "from-older", base: "older" });
     assert.equal(git(root, "rev-parse", "from-older"), git(root, "rev-parse", "older"));
+    // A local branch named like the remote one: the full ref tells them apart.
+    git(root, "branch", "origin/feature-x", "main");
+    await c.request("worktree/create", { opId: opId(), projectId, name: "from-remote", base: "refs/remotes/origin/feature-x" });
+    assert.equal(git(root, "rev-parse", "from-remote"), git(root, "rev-parse", "refs/remotes/origin/feature-x"));
+    await c.request("worktree/create", { opId: opId(), projectId, name: "from-local", base: "refs/heads/origin/feature-x" });
+    assert.equal(git(root, "rev-parse", "from-local"), git(root, "rev-parse", "main"));
+    assert.notEqual(git(root, "rev-parse", "from-local"), git(root, "rev-parse", "from-remote"));
     // The branch itself as the base: checked out as it is.
     const self: any = await c.request("worktree/create", { opId: opId(), projectId, name: "older", base: "older" });
     assert.equal(self.worktree.branch, "older");
@@ -145,7 +152,8 @@ test("worktree/branches lists local then remote branches, and create starts from
     await assert.rejects(c.request("worktree/create", { opId: opId(), projectId, name: "nope", base: "origin/missing" }), code("invalid_params", /no branch origin\/missing/));
     await assert.rejects(c.request("worktree/create", { opId: opId(), projectId, name: "x", branch: "spike", base: "main" }), code("invalid_params", /branch named spike already exists/));
     await assert.rejects(c.request("worktree/create", { opId: opId(), projectId, name: "y", base: "-x" }), code("invalid_params", /Choose the branch/));
-    assert.deepEqual(fs.readdirSync(path.join(root, ".wt")).sort(), ["feature-x", "from-older", "older", "spike"]);
+    await assert.rejects(c.request("worktree/create", { opId: opId(), projectId, name: "z", base: "refs/remotes/origin/nope" }), code("invalid_params", /no branch origin\/nope/));
+    assert.deepEqual(fs.readdirSync(path.join(root, ".wt")).sort(), ["feature-x", "from-local", "from-older", "from-remote", "older", "spike"]);
 
     // Outside git: no branches.
     const plain = path.join(home, "work", "plain");

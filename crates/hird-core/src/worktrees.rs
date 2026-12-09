@@ -31,8 +31,14 @@ pub const WORKTREE_DIR: &str = ".wt";
 /// The New worktree dialog's branch filter field and list (P613).
 pub const BASE: &str = "base";
 pub const BRANCHES: &str = "branches";
-/// A branch row's id is this prefix and the branch's name.
+/// A branch row's id is this prefix and the branch's full ref ([`full_ref`]).
 pub const BRANCH: &str = "branch:";
+
+/// A listed branch's full ref: `refs/heads/<name>` or `refs/remotes/<name>`. A local branch
+/// can be named like a remote one (`origin/topic`); the ref tells them apart.
+pub fn full_ref(b: &BranchInfo) -> String {
+    if b.remote.is_some() { format!("refs/remotes/{}", b.name) } else { format!("refs/heads/{}", b.name) }
+}
 
 /// Whether `target`'s `hirdd` lists and creates worktrees now (connected, `worktrees`).
 pub fn supported(state: &AppState, target: &TargetId) -> bool {
@@ -123,7 +129,8 @@ pub struct NewWorktree {
     pub status: Status,
     /// The branch filter field: the chosen branch, or what the user typed to find another.
     pub base: String,
-    /// The branch it is based on; `None` until the branches are read (or when they cannot be).
+    /// The branch it is based on, by its full ref ([`full_ref`]); `None` until the branches
+    /// are read (or when they cannot be).
     pub chosen: Option<String>,
     /// The project's branches.
     pub branches: Branches,
@@ -165,6 +172,15 @@ impl NewWorktree {
         self.listed().iter().find(|b| b.name == name)
     }
 
+    fn by_ref(&self, r: &str) -> Option<&BranchInfo> {
+        self.listed().iter().find(|b| full_ref(b) == r)
+    }
+
+    /// The chosen branch, as listed.
+    pub fn chosen_branch(&self) -> Option<&BranchInfo> {
+        self.chosen.as_deref().and_then(|r| self.by_ref(r))
+    }
+
     /// The name is a local branch that exists: it is checked out as it is, from no base.
     fn existing(&self) -> bool {
         let n = self.name.trim();
@@ -174,7 +190,7 @@ impl NewWorktree {
     /// What the branch filter is narrowed by: nothing while it shows the chosen branch.
     fn query(&self) -> &str {
         let q = self.base.trim();
-        if self.chosen.as_deref() == Some(q) { "" } else { q }
+        if self.chosen_branch().is_some_and(|b| b.name == q) { "" } else { q }
     }
 
     /// The branches the filter matches, best first (all of them, in the target's order —
@@ -196,10 +212,10 @@ impl NewWorktree {
             Err(e) => Branches::Failed(e),
         };
         if self.chosen.is_none() && self.base.trim().is_empty() {
-            let first = self.listed().iter().find(|b| b.head).or_else(|| self.listed().first()).map(|b| b.name.clone());
-            if let Some(name) = first {
-                self.base.clone_from(&name);
-                self.chosen = Some(name);
+            let first = self.listed().iter().find(|b| b.head).or_else(|| self.listed().first()).map(|b| (b.name.clone(), full_ref(b)));
+            if let Some((name, r)) = first {
+                self.base = name;
+                self.chosen = Some(r);
                 self.revision += 1;
             }
         }
@@ -221,16 +237,16 @@ impl NewWorktree {
         }
     }
 
-    /// The user chose a row of the branch list ([`BRANCH`] and its name). The name follows a
+    /// The user chose a row of the branch list ([`BRANCH`] and its full ref). The name follows a
     /// chosen branch (its name without the remote) while it is empty or still the last
     /// suggestion. Returns whether it was a listed branch.
     pub fn choose(&mut self, item: &str) -> bool {
         if self.status == Status::Creating {
             return false;
         }
-        let Some(b) = item.strip_prefix(BRANCH).and_then(|n| self.branch(n)).cloned() else { return false };
+        let Some(b) = item.strip_prefix(BRANCH).and_then(|r| self.by_ref(r)).cloned() else { return false };
         self.base.clone_from(&b.name);
-        self.chosen = Some(b.name.clone());
+        self.chosen = Some(full_ref(&b));
         let short = match &b.remote {
             Some(r) => b.name.strip_prefix(r.as_str()).and_then(|s| s.strip_prefix('/')).unwrap_or(&b.name),
             None => &b.name,
@@ -248,11 +264,13 @@ impl NewWorktree {
     }
 
     /// Enter, or Create worktree: whether to create now. A branch filter that does not show the
-    /// chosen branch first chooses its best match (exactly named, else the best fuzzy one).
+    /// chosen branch first chooses its best match (exactly named, else the best fuzzy one) —
+    /// only while the branches are listed: otherwise what was typed there is not a choice and
+    /// the worktree starts from the checkout.
     pub fn submit(&mut self) -> bool {
-        if !self.query().is_empty() {
+        if matches!(self.branches, Branches::Ready(_)) && !self.query().is_empty() {
             let q = self.base.trim().to_owned();
-            let pick = self.branch(&q).or_else(|| self.matches().first().copied()).map(|b| format!("{BRANCH}{}", b.name));
+            let pick = self.branch(&q).or_else(|| self.matches().first().copied()).map(|b| format!("{BRANCH}{}", full_ref(b)));
             if let Some(item) = pick {
                 self.choose(&item);
             }
@@ -278,8 +296,8 @@ impl NewWorktree {
         }
     }
 
-    /// The branch to send as `worktree/create`'s `base`: the chosen one, unless the name is an
-    /// existing local branch (checked out as it is) or the target cannot take one.
+    /// The branch to send as `worktree/create`'s `base`: the chosen one's full ref, unless the
+    /// name is an existing local branch (checked out as it is) or the target cannot take one.
     pub fn base_to_send(&self) -> Option<String> {
         if !matches!(self.branches, Branches::Ready(_)) || self.existing() {
             return None;
@@ -298,7 +316,7 @@ impl NewWorktree {
             v.body.push(Block::field("Based on", BASE, &self.base, "Type to filter the branches"));
             let items = self.matches().into_iter().map(|b| {
                 let label = if b.head { format!("{} · current", b.name) } else { b.name.clone() };
-                (format!("{BRANCH}{}", b.name), label)
+                (format!("{BRANCH}{}", full_ref(b)), label)
             }).collect::<Vec<_>>();
             let note = match &self.branches {
                 Branches::Reading => Some("Reading the branches…".to_owned()),
@@ -310,7 +328,8 @@ impl NewWorktree {
             };
             v.body.push(Block::List(ListView { name: BRANCHES.into(), header: "Local and remote branches".into(), action: None, items, note, query: Some(BASE.into()) }));
         }
-        let info = match (self.existing(), self.base_to_send().filter(|_| self.query().is_empty())) {
+        let from = self.base_to_send().and_then(|_| self.chosen_branch()).map(|b| b.name.clone());
+        let info = match (self.existing(), from.filter(|_| self.query().is_empty())) {
             (true, _) => format!("Created at {at} on the existing branch {shown}."),
             (false, Some(base)) => format!("Created at {at} on a new branch {shown}, from {base}."),
             (false, None) => format!("Created at {at} on the branch {shown} — a new branch from the current checkout unless one of that name exists."),

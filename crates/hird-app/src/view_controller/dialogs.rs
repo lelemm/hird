@@ -1159,12 +1159,12 @@ mod tests {
         assert_eq!(v["fields"][1]["id"], hird_core::worktrees::BASE);
         assert_eq!(v["fields"][1]["value"], "main");
         let rows: Vec<String> = v["folders"]["entries"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap().to_owned()).collect();
-        assert!(rows.contains(&"branch:origin/feature/frame-decoder".to_owned()), "{rows:?}");
+        assert!(rows.contains(&"branch:refs/remotes/origin/feature/frame-decoder".to_owned()), "{rows:?}");
         assert_eq!(v["submitBlocked"], "Name the worktree");
         send(&mut app, "dialog.change", json!({ "values": { "base": "frame" } }));
         let narrowed = view(&app);
         assert_eq!(narrowed["folders"]["entries"].as_array().unwrap().len(), 1);
-        send(&mut app, "dialog.action", json!({ "action": "branch", "path": "branch:origin/feature/frame-decoder", "values": { "name": "" } }));
+        send(&mut app, "dialog.action", json!({ "action": "branch", "path": "branch:refs/remotes/origin/feature/frame-decoder", "values": { "name": "" } }));
         let chosen = view(&app);
         assert_eq!(chosen["fields"][0]["value"], "feature-frame-decoder", "the name follows the branch");
         assert_eq!(chosen["fields"][1]["value"], "origin/feature/frame-decoder");
@@ -1174,7 +1174,7 @@ mod tests {
         command(&mut app, "dialog.submit", &json!({ "id": "newWorktree", "instance": current["instance"],
             "values": { "name": "feature-frame-decoder", "base": "origin/feature/frame-decoder" } })).unwrap();
         let sent = app.demo.as_ref().unwrap().requests();
-        assert!(sent.iter().any(|(_, method, params)| method == "worktree/create" && params["base"] == "origin/feature/frame-decoder"), "{sent:?}");
+        assert!(sent.iter().any(|(_, method, params)| method == "worktree/create" && params["base"] == "refs/remotes/origin/feature/frame-decoder"), "{sent:?}");
     }
 
     /// Android: `~` names the project after the home folder; the picker is a form with the

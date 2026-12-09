@@ -112,9 +112,11 @@ export function humanGitError(r: { missing?: boolean; failure?: string; stderr?:
 }
 
 /**
- * Where a new branch starts when `base` is given (P613): the local branch `refs/heads/<base>`,
- * else the remote-tracking `refs/remotes/<base>`; a remote branch of the same short name is
- * tracked. `null`: no base, or the base is the branch itself (checked out as it is).
+ * Where a new branch starts when `base` is given (P613): a full ref (`refs/heads/<name>` or
+ * `refs/remotes/<remote>/<name>`, which tells a local `origin/x` from the remote one), or a
+ * short name — the local branch `refs/heads/<base>`, else the remote-tracking
+ * `refs/remotes/<base>`. A remote branch of the same short name is tracked. `null`: no base,
+ * or the base is the branch itself (checked out as it is).
  */
 async function startPoint(
   git: GitRunner, repo: RepoLocation, branch: string, base: unknown, exists: boolean,
@@ -122,14 +124,19 @@ async function startPoint(
 ): Promise<{ ref: string; track: boolean } | null> {
   if (base === undefined || base === null) return null;
   if (typeof base !== "string" || !base.trim() || base.startsWith("-")) throw fail("Choose the branch to start from.");
-  if (base === branch && exists) return null;
+  const full = base.startsWith("refs/heads/") || base.startsWith("refs/remotes/");
+  const shown = full ? base.replace(/^refs\/(heads|remotes)\//, "") : base;
+  if ((base === branch || base === `refs/heads/${branch}`) && exists) return null;
   if (exists) throw fail(`A branch named ${branch} already exists. Start from ${branch} itself to check it out, or choose another name.`);
-  for (const [ref, track] of [[`refs/heads/${base}`, false], [`refs/remotes/${base}`, true]] as const) {
+  const candidates = full ? [base] : [`refs/heads/${base}`, `refs/remotes/${base}`];
+  for (const ref of candidates) {
     const r = await git(repo.root, ["show-ref", "--verify", "--quiet", ref]);
     if (r.missing) throw fail("git is not installed on this machine.", "worktree_failed");
-    if (r.ok) return { ref, track: track && base.slice(base.indexOf("/") + 1) === branch };
+    if (!r.ok) continue;
+    const remote = ref.startsWith("refs/remotes/");
+    return { ref, track: remote && shown.slice(shown.indexOf("/") + 1) === branch };
   }
-  throw fail(`There is no branch ${base} to start from.`);
+  throw fail(`There is no branch ${shown} to start from.`);
 }
 
 /** Adds `/.wt/` to the repository's `info/exclude` unless `.wt/` is already ignored. */
