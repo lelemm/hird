@@ -178,3 +178,37 @@ test("project/clone: another forge clones with git as is; a failed clone leaves 
     await daemon.stop("test");
   }
 });
+
+test("project/clone: a checkout that fails after the fetch leaves the folder, says where, and is not 'nothing happened'", async () => {
+  // A file under a required smudge filter that fails: git fetches, then cannot check it out.
+  const root = tmpHome("hird-clone-lfs-");
+  const work = path.join(root, "work");
+  fs.mkdirSync(work);
+  git(work, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(work, ".gitattributes"), "*.bin filter=broken\n");
+  fs.writeFileSync(path.join(work, "data.bin"), "payload\n");
+  git(work, "add", ".");
+  git(work, "commit", "-q", "-m", "first");
+  const bare = path.join(root, "lfs.git");
+  git(root, "clone", "-q", "--bare", work, bare);
+  const inner = fakeRunner(new FakeGh());
+  const runner: CliRunner = (program, args, opts = {}) => inner(program, args, program === "git" && args.includes("clone")
+    ? { ...opts, env: { ...opts.env, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "filter.broken.smudge", GIT_CONFIG_VALUE_0: "false", GIT_CONFIG_KEY_1: "filter.broken.required", GIT_CONFIG_VALUE_1: "true" } }
+    : opts);
+  const daemon = await startDaemon(tmpHome(), { forge: { runner } });
+  try {
+    const c = await client(daemon);
+    const parent = tmpHome("hird-clone-parent-");
+    const dest = path.join(parent, "lfs");
+    const params = { opId: opId(), url: bare, parent, folderName: "lfs", name: "lfs" };
+    const check = (e: RpcFailure) => e.code === "internal_error" && e.message.includes(`${dest} was cloned`) && /delete it to clone again/.test(e.message);
+    await assert.rejects(c.request("project/clone", params), check);
+    assert.ok(fs.existsSync(path.join(dest, ".git")), "the folder git made is still there");
+    // Recorded: the same operation answers the same, and clones nothing again.
+    await assert.rejects(c.request("project/clone", params), check);
+    const list: any = await c.request("project/list", {});
+    assert.equal(list.projects.filter((p: any) => p.folder === dest).length, 0);
+  } finally {
+    await daemon.stop("test");
+  }
+});

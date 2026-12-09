@@ -878,7 +878,11 @@ The token is handed to git for that one command through its environment
 it is sent to that host only, never appears on a command line, and is never written into the
 clone — the remote keeps the URL as given, so later fetches use the target's own credentials.
 When the signed-in clone is refused, a plain clone is tried once. A failed clone leaves nothing
-behind (git removes what it created) and the dialog shows git's reason.
+behind (git removes what it created) and the dialog shows git's reason. When git fetched but
+could not finish — a checkout that failed (a required LFS or smudge filter), or a clone stopped
+half-way — the folder stays: that outcome is recorded (asking again answers the same), no project
+is created, and the error names the folder and says to finish it there and add it as a folder,
+or delete it to clone again.
 
 The dialog stays open while the clone runs, shows that it is running, and closes when the
 project exists. Closing it early leaves the clone running on the target; the project appears

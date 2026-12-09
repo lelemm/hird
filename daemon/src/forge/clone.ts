@@ -140,7 +140,8 @@ export interface CloneOutcome {
 
 /**
  * Checks the request, then clones `url` into `parent/folderName`. Anything that fails before the
- * clone exists is `NotActed` (git removes what it created when a clone fails).
+ * clone exists is `NotActed` (git removes what it created when a clone fails); a failure that
+ * leaves the folder behind is a recorded error naming it.
  */
 export async function cloneRepository(req: { url: unknown; parent: string; folderName: unknown }, deps: CloneDeps): Promise<CloneOutcome> {
   const url = typeof req.url === "string" ? req.url.trim() : "";
@@ -170,6 +171,17 @@ export async function cloneRepository(req: { url: unknown; parent: string; folde
     signIn = "git";
   }
   if (r.failure === "ENOENT") throw notActed("capability_missing", `git is not installed on ${where}`);
+  if (r.code !== 0 && !emptyOrMissing(dest)) {
+    // Git fetched but did not finish (a checkout that failed — a required LFS or smudge filter
+    // — or a clone stopped half-way): the folder stays. That is not "nothing happened", so the
+    // outcome is recorded, and the user is told where it is and how to go on.
+    const why = r.failure === "timeout" ? "it was stopped after taking too long" : gitFailure(r.stderr);
+    throw new RpcError(
+      "internal_error",
+      `${dest} was cloned on ${where}, but git could not finish: ${why}. The folder is left as it is: finish it there (for example install Git LFS, then run \`git checkout\`) and add it with Create project › A folder on the machine, or delete it to clone again.`,
+      { folder: dest },
+    );
+  }
   if (r.failure === "timeout") throw notActed("internal_error", `The clone took longer than ${Math.round((deps.timeoutMs ?? CLONE_TIMEOUT_MS) / 60_000)} minutes and was stopped.`);
   if (r.code !== 0) {
     const via = credential ? ` (tried ${credential.via === "gh" ? "gh's sign-in" : "an az token"} and git's own credentials)` : "";
