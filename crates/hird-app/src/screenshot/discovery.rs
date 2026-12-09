@@ -323,11 +323,7 @@ pub(super) fn setup(app: &mut HirdApp, id: &str) {
                     pressed: id.ends_with("@pressed"),
                     ..Default::default()
                 };
-                let anchor = if id.ends_with("@more") {
-                    format!("sidebar.group.{}", section.id)
-                } else {
-                    format!("sidebar.group.{}.discovered", section.id)
-                };
+                let anchor = format!("sidebar.group.{}", section.id);
                 crate::ux_side::set_forced(vec![(anchor, state)]);
             }
         }

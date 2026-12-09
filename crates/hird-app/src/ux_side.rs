@@ -653,40 +653,7 @@ pub(crate) fn group_more_hit(ui: &Ui, rect: Rect, h: &GroupHead<'_>) -> Option<R
     })
 }
 
-pub(crate) fn discovery_eye_hit(ui: &Ui, rect: Rect, h: &GroupHead<'_>, count: usize) -> Rect {
-    let a = ux::anatomy(rect, false, 0);
-    let width = small_size(ui, &count.to_string()).x + row::ICON + space::XS;
-    let retry = if h.retry { small_size(ui, "Retry").x - control::PAD_X_SMALL * 2.0 + row::GAP } else { 0.0 };
-    let old = if h.older { META_GLYPH + row::GAP } else { 0.0 };
-    let context = (width_of_target(ui, &group_target(h)) + old)
-        .max(if h.menu { row::ICON + row::GAP } else { 0.0 });
-    let cap = (a.right - a.text_x - retry - width - row::ICON_HIT - 2.0 * space::S).max(row::ICON);
-    let right = a.right - retry - context.min(cap) - space::S;
-    Rect::from_min_size(pos2(right - width, rect.top()), vec2(width, row::ONE))
-}
-
-fn width_of_target(ui: &Ui, target: &str) -> f32 {
-    width(ui, target, font(text::CAPTION))
-}
-
-pub(crate) fn discovery_eye(ui: &Ui, p: &Palette, hit: Rect, state: Interaction, count: usize) -> Painted {
-    let face = Rect::from_center_size(hit.center(), vec2(hit.width(), control::HEIGHT_SMALL));
-    let painter = ui.painter();
-    if state.pressed || state.hovered || state.open {
-        painter.rect_filled(face, radius::CONTROL, if state.pressed { p.pressed } else { p.hover });
-    }
-    let ink = if state.hovered || state.pressed || state.focused || state.open { p.text } else { p.text2 };
-    let left = face.left() + control::PAD_X_SMALL;
-    let glyph = ux::glyph(painter, pos2(left + row::ICON / 2.0, face.center().y), row::ICON, icon::EYE, ink);
-    let count = put(painter, galley(ui, &count.to_string(), font(text::CAPTION), ink),
-        left + row::ICON + space::XS, face.top(), face.height(), ink);
-    if state.focused {
-        ux::focus_ring(painter, hit, p.focus);
-    }
-    painted(face, hit, Some(glyph.union(count)))
-}
-
-pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &GroupHead<'_>, eye: Option<Rect>, more_hot: bool) -> HeadPainted {
+pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &GroupHead<'_>, more_hot: bool) -> HeadPainted {
     let painter = ui.painter();
     let live = h.toggles || h.menu;
     let st = if live { st } else { Interaction { hovered: false, pressed: false, focused: false, ..st } };
@@ -704,21 +671,13 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
     } else {
         let target = group_target(h);
         if !target.is_empty() {
-            let label = if let Some(eye) = eye {
-                let old = if h.older { META_GLYPH + row::GAP } else { 0.0 };
-                elided(ui, &target, &cap, p.text2, right - eye.right() - space::S - old)
-            } else {
-                galley(ui, &target, cap.clone(), p.text2)
-            };
+            let label = galley(ui, &target, cap.clone(), p.text2);
             right = put_right(painter, label, right, a.line_top, lh, p.text2).left() - row::GAP;
         }
         if h.older {
             ux::glyph(painter, pos2(right - META_GLYPH / 2.0, a.line_top + lh / 2.0), META_GLYPH, icon::WARNING, p.needs);
             right -= META_GLYPH + row::GAP;
         }
-    }
-    if let Some(eye) = eye {
-        right = eye.left() - space::S;
     }
     let count = (h.toggles && !h.expanded && h.count > 0).then(|| format!(" · {}", h.count));
     let count_w = count.as_ref().map_or(0.0, |c| width(ui, c, cap.clone()));
@@ -740,8 +699,7 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
         small_button(ui, p, b, forced("retry"), "Retry");
     }
     if st.focused {
-        let hit = eye.map_or(rect, |eye| rect.with_max_x(eye.left() - space::XS));
-        ux::focus_ring(painter, hit, p.focus);
+        ux::focus_ring(painter, rect, p.focus);
     }
     HeadPainted { whole: painted(rect, rect, Some(label)), retry, more }
 }
