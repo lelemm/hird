@@ -223,25 +223,36 @@ object TelecomCalls {
         val decline = PendingIntent.getBroadcast(ctx, 45, Intent(ctx, CallDeclineReceiver::class.java)
             .setData(Uri.fromParts("hird", id, null))
             .putExtra(EXTRA_ID, id), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val b = Notification.Builder(ctx, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_hird)
-            .setContentTitle(call.caller)
-            .setContentText("${call.hub.name} · ${call.target} · ${call.reason}")
-            .setSubText(call.hub.name)
-            .setCategory(Notification.CATEGORY_CALL)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setTimeoutAfter(45_000)
-        if (Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()) b.setFullScreenIntent(open, true)
-        if (Build.VERSION.SDK_INT >= 31) {
-            b.setStyle(Notification.CallStyle.forIncomingCall(Person.Builder().setName(call.caller).setImportant(true).build(), decline, answer))
-        } else {
-            b.addAction(Notification.Action.Builder(null, "Decline", decline).build())
-            b.addAction(Notification.Action.Builder(null, "Answer", answer).build())
+        val fullScreenAllowed = Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()
+        fun notification(callStyle: Boolean, fullScreen: Boolean): Notification {
+            val b = Notification.Builder(ctx, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_hird)
+                .setContentTitle(call.caller)
+                .setContentText("${call.hub.name} · ${call.target} · ${call.reason}")
+                .setSubText(call.hub.name)
+                .setCategory(Notification.CATEGORY_CALL)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .setTimeoutAfter(45_000)
+            if (fullScreen) b.setFullScreenIntent(open, true)
+            if (Build.VERSION.SDK_INT >= 31 && callStyle) {
+                b.setStyle(Notification.CallStyle.forIncomingCall(Person.Builder().setName(call.caller).setImportant(true).build(), decline, answer))
+            } else {
+                b.addAction(Notification.Action.Builder(null, "Decline", decline).build())
+                b.addAction(Notification.Action.Builder(null, "Answer", answer).build())
+            }
+            if (silent) b.setOnlyAlertOnce(true)
+            return b.build().apply { if (!silent) flags = flags or Notification.FLAG_INSISTENT }
         }
-        if (silent) b.setOnlyAlertOnce(true)
-        nm.notify(RING_ID, b.build().apply { if (!silent) flags = flags or Notification.FLAG_INSISTENT })
+        // Incoming calls have no foreground microphone service yet. CallStyle requires
+        // a full-screen intent in this situation; use ordinary controls without it.
+        runCatching { nm.notify(RING_ID, notification(callStyle = fullScreenAllowed, fullScreen = fullScreenAllowed)) }
+            .recoverCatching { nm.notify(RING_ID, notification(callStyle = false, fullScreen = false)) }
+            .onFailure {
+                android.util.Log.w("HIRD", "Could not notify incoming call", it)
+                respond(id, Response.Unavailable)
+            }
     }
 
     class HirdConnection(val id: String, private val inbound: Boolean) : Connection() {

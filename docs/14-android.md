@@ -337,3 +337,10 @@ with microphone permission and first-call consent; the foreground phone-call ser
 active call available from the notification after leaving the app. Android's notification and
 full-screen permissions govern how the incoming call appears. Quiet hours, timezone and
 agent-call policy are saved in the hub, not this phone. See [agent calls](plan/voice-call.md#agent-initiated-calls-to-android-owner-request).
+
+The Android call service completes its foreground-service promotion before opening WebRTC
+audio or refreshing the ongoing call notification. Notification updates are scoped to the
+exact Telecom call ID; cancellation before promotion still completes the service handshake
+without starting media. If the OS rejects CallStyle, use a conventional call notification
+with the same controls. Incoming rings without full-screen permission also use conventional
+Answer and Decline actions; a rejected notification must not crash the app.
