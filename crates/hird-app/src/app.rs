@@ -1573,7 +1573,9 @@ fn hub_client(attach: &Arc<Mutex<HubAttach>>, config: &AttachConfig, ctx: &egui:
     });
     let device = hostname.map(|hostname| MessageDevice { hostname, kind });
     // The client id is a placeholder until `hub/hello` returns this host's own.
-    let mut c = Client::new_for_device(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"), window_run(), device);
+    // A remote link is often mobile data: streamed text in 100 ms steps (P617).
+    let coalesce = config.is_remote().then_some(100);
+    let mut c = Client::new_for_link(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"), window_run(), device, coalesce);
     if config.is_remote() {
         c.state.transcript_capacity = 3;
     }

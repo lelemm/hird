@@ -108,6 +108,11 @@ impl QueueLoad {
         self.queued.fetch_sub(1, Ordering::Relaxed);
     }
 
+    /// Packets queued and not yet taken by the writer.
+    pub(crate) fn pending(&self) -> usize {
+        self.queued.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn snapshot(&self) -> Value {
         json!({
             "pending": self.queued.load(Ordering::Relaxed),

@@ -512,7 +512,9 @@ impl HirdApp {
         }
         let mut next_retry = None;
         startup.page_status.retain(|key, _| self.client.state.threads.get(key).is_some_and(|record| !record.summary.archived));
+        // A running thread changes again soon: its page is saved once its turn settles (P617).
         let candidate = self.client.state.threads.iter().filter(|(_, record)| !record.summary.archived)
+            .filter(|(_, record)| record.summary.state != hird_protocol::ThreadState::Running)
             .filter(|(key, record)| {
                 match startup.page_status.get(*key) {
                     Some((revision, retry_at)) if revision == &record.summary.updated_at => match retry_at {
@@ -529,7 +531,8 @@ impl HirdApp {
             .max_by(|(_, a), (_, b)| a.summary.updated_at.cmp(&b.summary.updated_at))
             .map(|(key, record)| (key.clone(), record.summary.updated_at.clone()));
         if let Some((key, revision)) = candidate {
-            if self.client.read_startup_page(&key) {
+            // A thread this window holds live is saved from its transcript, without a read.
+            if self.client.startup_page_from_live(&key) || self.client.read_startup_page(&key) {
                 startup.fetching_page = Some((key, revision));
                 startup.next_page_at = Some(now + PAGE_INTERVAL);
             }

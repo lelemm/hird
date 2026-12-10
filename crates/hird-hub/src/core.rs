@@ -14,6 +14,7 @@ mod project_icon_generation;
 mod retention;
 mod retention_views;
 mod ssh;
+mod stream;
 mod terminal;
 mod transfer;
 mod upload_preview;
@@ -71,6 +72,9 @@ use crate::worker::Worker;
 pub(crate) type ClientKey = u64;
 
 type Key = (TargetId, ThreadId);
+
+/// How long a remote attach's streamed text is held when its hello does not say (P617).
+const REMOTE_COALESCE_MS: u32 = 100;
 
 #[derive(Debug)]
 pub(crate) struct AckCandidate {
@@ -254,6 +258,15 @@ struct Client {
     feed: bool,
     browser_device: Option<attach::BrowserDevice>,
     browser_watch: Option<Key>,
+    /// Held deltas, for a window that asked for coalescing (P617).
+    outbox: stream::Outbox,
+}
+
+impl Client {
+    /// Whether the window's writer has sent everything given to it.
+    fn drained(&self) -> bool {
+        self.tx.load.queue.pending() == 0 && self.tx.load.in_flight_bytes.load(Ordering::Relaxed) == 0
+    }
 }
 
 // ── Per-target state ──────────────────────────────────────────────────────────────────────
@@ -264,7 +277,7 @@ enum Pending {
     Telemetry,
     SettlePrs { thread: ThreadId, epoch: String, deadline: Instant },
     Mode { op: OpId, thread: ThreadId },
-    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming> },
+    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming>, read: Option<ThreadId> },
     Open { thread: ThreadId, serial: u64, flow: Box<OpenThreadFlow> },
     Page { thread: ThreadId, serial: u64 },
     RequiredRequests { thread: ThreadId, serial: u64 },
@@ -577,6 +590,10 @@ pub(crate) struct Core {
     applied: HashMap<Key, JournalPosition>,
     /// The position the cache holds now.
     committed: HashMap<Key, JournalPosition>,
+    /// Recently committed events, to catch a window up without a reset (P617).
+    rings: stream::Rings,
+    /// Windows sent what they missed when they subscribed: answered `replay` from their position.
+    caught_up: HashMap<(ClientKey, Key), Seq>,
     tokens: HashMap<TargetId, SyncToken>,
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
@@ -738,6 +755,8 @@ impl Core {
             open: HashMap::new(),
             applied: HashMap::new(),
             committed: HashMap::new(),
+            rings: stream::Rings::default(),
+            caught_up: HashMap::new(),
             tokens: loaded.tokens.into_iter().collect(),
             notifications: Default::default(),
             thread_states,
@@ -888,6 +907,7 @@ impl Core {
                         visible_requests: None,
                         feed: false,
                         browser_device: None,
+                        outbox: stream::Outbox::default(),
                         browser_watch: None,
                     },
                 );
@@ -1079,6 +1099,7 @@ impl Core {
             CoreEvent::Ssh(event) => self.on_ssh(event),
         }
         self.flush_batches();
+        self.flush_outboxes();
         self.checkpoint_acks();
     }
 
@@ -1827,6 +1848,8 @@ impl Core {
                         && matches!(device.kind, hird_protocol::MessageClientKind::Egui | hird_protocol::MessageClientKind::Android)
                 });
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
+                let ms = hello.stream_coalesce_ms.unwrap_or(if c.remote { REMOTE_COALESCE_MS } else { 0 });
+                c.outbox.window = Duration::from_millis(u64::from(ms.min(500)));
             }
             c.hello = state;
         }
@@ -2495,7 +2518,10 @@ impl Core {
         for (_, pending) in conn.pending {
             match pending {
                 Pending::Transfer(ask) => transfer_asks.push(ask),
-                Pending::Routed { client, id: rid, method, op, .. } => {
+                Pending::Routed { client, id: rid, method, op, read, .. } => {
+                    if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
+                        c.outbox.read_finished(&(id.clone(), thread), None);
+                    }
                     let error = if let Some(op) = op {
                         self.worker.submit(move |s| s.drafts.op_uncertain(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
                         err(ErrorCode::OutcomeUnknown, format!("the connection dropped before {method} was answered; it may or may not have taken effect"))
@@ -2915,7 +2941,12 @@ impl Core {
                 self.family_forecast_answered(serial, root, parent, outcome);
             }
             Pending::RetentionCall { reply } => { let _ = reply.send(outcome); }
-            Pending::Routed { client, id: rid, method: m, op, control } => {
+            Pending::Routed { client, id: rid, method: m, op, control, read } => {
+                if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
+                    // Deltas are joined again, but never across the page's position.
+                    let position = outcome.as_ref().ok().and_then(|r| serde_json::from_value::<JournalPosition>(r["position"].clone()).ok());
+                    c.outbox.read_finished(&(id.clone(), thread), position);
+                }
                 if let Some(timing) = control && let Some(target) = self.targets.get_mut(id) {
                     target.load.control_outcome.record(timing.kind, timing.queued_at.elapsed());
                     if !timing.selected && let Some(conn) = target.conn.as_mut() {
@@ -3315,7 +3346,7 @@ impl Core {
         // An interactive read returns requiredItems independently of the history page size.
         if watching && cursor.is_some() && sub.snapshot_bytes >= cap {
             let serial = sub.serial;
-            let p = ThreadReadParams { thread_id: thread.clone(), cursor: None, max_bytes: Some(4096), max_items: Some(1), around: None, whole_turns: None };
+            let p = ThreadReadParams { thread_id: thread.clone(), cursor: None, max_bytes: Some(4096), max_items: Some(1), around: None, whole_turns: None, messages_only: None };
             if self.send::<methods::ThreadRead>(id, &p, Pending::RequiredRequests { thread: thread.clone(), serial }) { return; }
             self.finish_rebuild(id, thread);
             return;
@@ -3386,7 +3417,10 @@ impl Core {
         let newer = self.committed.get(&key).is_none_or(|c| c.epoch != position.epoch || c.seq <= position.seq);
         if newer {
             self.committed.insert(key.clone(), position);
+            self.rings.reset(&key, position);
         }
+        // Windows told to read again are not caught up from before the rebuild.
+        self.caught_up.retain(|(_, k), _| *k != key);
         let params = to_value(&ThreadResetParams { target: target.clone(), thread_id: thread.clone(), position });
         let message = Message::notification(ext::names::THREAD_RESET, params);
         for client in self.open.get(&key).into_iter().flatten() {
@@ -3485,13 +3519,75 @@ impl Core {
 
     fn on_committed(&mut self, target: &TargetId, thread: ThreadId, events: Vec<ThreadEventParams>, position: JournalPosition) {
         let key = (target.clone(), thread);
-        self.committed.insert(key.clone(), position);
+        let before = self.committed.insert(key.clone(), position);
+        self.rings.push(&key, before, &events);
         let Some(clients) = self.open.get(&key) else { return };
-        for event in events {
-            let message = Self::routed_notification(target, names::THREAD_EVENT, to_value(&event));
-            for client in clients {
+        let now = Instant::now();
+        let mut direct = Vec::new();
+        let mut held = Vec::new();
+        for client in clients {
+            match self.clients.get(client) {
+                Some(c) if c.outbox.coalesces() => held.push(*client),
+                _ => direct.push(*client),
+            }
+        }
+        for event in &events {
+            let message = Self::routed_notification(target, names::THREAD_EVENT, to_value(event));
+            for client in &direct {
                 self.send_to(*client, message.clone());
             }
+        }
+        for client in held {
+            let Some(c) = self.clients.get_mut(&client) else { continue };
+            let out: Vec<_> = events.iter().flat_map(|event| c.outbox.offer(&key, event.clone(), now)).collect();
+            self.send_thread_events(client, target, out);
+        }
+    }
+
+    fn send_thread_events(&self, client: ClientKey, target: &TargetId, events: Vec<ThreadEventParams>) {
+        for event in events {
+            self.send_to(client, Self::routed_notification(target, names::THREAD_EVENT, to_value(&event)));
+        }
+    }
+
+    /// Sends the deltas each coalescing window held, once due (P617).
+    fn flush_outboxes(&mut self) {
+        let now = Instant::now();
+        let due: Vec<ClientKey> = self.clients.iter().filter(|(_, c)| c.outbox.due(now, c.drained())).map(|(k, _)| *k).collect();
+        for client in due {
+            let Some(c) = self.clients.get_mut(&client) else { continue };
+            let held: Vec<_> = c.outbox.keys().into_iter().map(|key| { let events = c.outbox.take(&key); (key, events) }).collect();
+            for (key, events) in held {
+                self.send_thread_events(client, &key.0, events);
+            }
+        }
+    }
+
+    /// A window subscribing at a position the hub's ring covers is sent what it missed now,
+    /// and answered `replay` (P617). Must run before the window joins the thread's holders'
+    /// live events, so nothing it is sent can arrive ahead of what it missed.
+    fn catch_up(&mut self, client: ClientKey, key: &Key, request: &ThreadSubscribeParams) {
+        let (Some(epoch), Some(after)) = (request.epoch, request.after_seq) else { return };
+        let Some(head) = self.committed.get(key).copied() else { return };
+        if head.epoch != epoch || after >= head.seq {
+            return;
+        }
+        let Some(missed) = self.rings.since(key, epoch, after, head) else { return };
+        self.caught_up.insert((client, key.clone()), after);
+        self.send_thread_events(client, &key.0, missed);
+    }
+
+    /// The answer to a window's subscription: `replay` from its own position when it was
+    /// caught up, else as [`window_mode`] decides.
+    fn answer_mode(&mut self, client: ClientKey, key: &Key, result: &mut ThreadSubscribeResult) {
+        let Some(after) = self.caught_up.remove(&(client, key.clone())) else { return };
+        let head = match &result.mode {
+            SubscribeMode::Replay(r) => JournalPosition { epoch: r.epoch, seq: r.head_seq },
+            SubscribeMode::Reset(r) => JournalPosition { epoch: r.epoch, seq: r.head_seq },
+            _ => return,
+        };
+        if self.committed.get(key).is_some_and(|c| c.epoch == head.epoch) {
+            result.mode = SubscribeMode::Replay(SubscribeReplay { epoch: head.epoch, from_seq: Seq(after.0 + 1), head_seq: head.seq });
         }
     }
 
@@ -3514,7 +3610,8 @@ impl Core {
         let subscribed = sub.subscribed.clone();
         let epoch = sub.epoch;
         for (client, rid, request) in waiters {
-            let result = window_answer(subscribed.as_ref(), position, epoch, &request);
+            let mut result = window_answer(subscribed.as_ref(), position, epoch, &request);
+            self.answer_mode(client, &key, &mut result);
             self.view_prepared(client, &key, rid, Ok(to_value(&result)));
         }
     }
@@ -3560,13 +3657,19 @@ impl Core {
                     "the target is not connected and the thread is not cached",
                 )));
             };
+            self.catch_up(client, key, &request);
+            let caught_up = self.caught_up.remove(&(client, key.clone()));
             self.hold(client, key);
             let rid = rid.clone();
             let key = key.clone();
             self.worker.submit(move |s| {
                 let live = s.cache.thread(&key.0, &key.1).ok().flatten().map(|t| t.live).unwrap_or_default();
+                let mode = match caught_up {
+                    Some(after) => SubscribeMode::Replay(SubscribeReplay { epoch: position.epoch, from_seq: Seq(after.0 + 1), head_seq: position.seq }),
+                    None => window_mode(position, &request),
+                };
                 let result = ThreadSubscribeResult {
-                    mode: window_mode(position, &request),
+                    mode,
                     // Last known; the target is offline, so the window cannot act on it anyway.
                     control: live.control.unwrap_or(Control::Free),
                     control_holder: live.control_holder,
@@ -3584,6 +3687,7 @@ impl Core {
             });
             return None;
         }
+        self.catch_up(client, key, &request);
         self.hold(client, key);
         let touch = key.clone();
         self.worker.submit(move |s| s.cache.touch(&touch.0, &touch.1).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -3610,8 +3714,10 @@ impl Core {
     /// A window lets go of a thread; the last one to let go ends the upstream subscription.
     fn release(&mut self, client: ClientKey, key: &Key) {
         self.retention.release_window_view(client, key);
+        self.caught_up.remove(&(client, key.clone()));
         if let Some(c) = self.clients.get_mut(&client) {
             c.subs.remove(key);
+            c.outbox.released(key);
         }
         let Some(holders) = self.open.get_mut(key) else { return };
         holders.remove(&client);
@@ -3805,7 +3911,13 @@ impl Core {
         match conn.session.request_value(info.name, params) {
             Ok(id) => {
                 if control.is_some() { conn.control_frames_pending += 1; }
-                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control });
+                // A page of a thread a coalescing window holds: no joins until its position is known.
+                let read = (info.name == names::THREAD_READ).then(|| thread.clone()).flatten()
+                    .filter(|_| self.clients.get(&client).is_some_and(|c| c.outbox.coalesces()));
+                if let Some(thread) = &read && let Some(c) = self.clients.get_mut(&client) {
+                    c.outbox.read_started(&(target.clone(), thread.clone()));
+                }
+                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control, read });
                 if let Some(op) = op {
                     let (t, m) = (target.clone(), info.name);
                     self.worker.submit(move |s| s.drafts.op_sent(&op, &t, m, thread.as_ref()).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -4477,6 +4589,7 @@ impl Core {
     }
 
     pub(crate) fn tick(&mut self) {
+        self.flush_outboxes();
         let now = Instant::now();
         self.poll_platform_update_report(now);
         self.poll_settle_prs(now);
