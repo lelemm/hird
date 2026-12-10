@@ -137,6 +137,10 @@ enum Call {
     Targets,
     Providers(TargetId),
     Sync { target: TargetId, connected: bool, live: BTreeSet<ThreadId> },
+    /// `hub/client/visibility` (P619).
+    Visibility,
+    /// `hub/index/get` for a patch that did not apply (P619).
+    IndexGet(ThreadKey),
     Subscribe(ThreadKey),
     Btw(String, btw::Operation, u64),
     Plans(ThreadKey),
@@ -443,6 +447,14 @@ pub struct Client {
     plan_watch: Option<(ThreadKey, u32, bool, usize)>,
     plan_reads_waiting: HashSet<(ThreadKey, u32)>,
     resubscribe_after_read: HashSet<ThreadKey>,
+    /// In the background (P619): the hub sends only what notifications need, and the index
+    /// token stays where it was so coming back syncs everything skipped meanwhile.
+    background: bool,
+    /// Targets to sync again once their pending sync answers: a patch did not apply.
+    resync: BTreeSet<TargetId>,
+    /// The hub's revision of the view list this window holds exactly (P619): a reattach asks
+    /// for the list only if it changed. Forgotten on any change to the list.
+    view_revision: Option<String>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
     dismissed_family_archive: Option<String>,
@@ -590,6 +602,9 @@ impl Client {
             seen_connected_targets: HashSet::new(),
             opening_history_enabled: false,
             resubscribe_after_read: HashSet::new(),
+            background: false,
+            resync: BTreeSet::new(),
+            view_revision: None,
             next_error: 0,
             mode_results: HashMap::new(),
             composer_files: None,
@@ -682,6 +697,8 @@ impl Client {
             build: self.build.clone(),
             view_lease: (!self.run.is_empty()).then(|| self.run.clone()),
             message_device: self.message_device.clone(),
+            index_patches: Some(true),
+            background: self.background.then_some(true),
         };
         self.request(attach::names::HELLO, json!(hello), Call::Hello);
     }
@@ -1614,7 +1631,8 @@ impl Client {
                 self.state.hub.build = Some(hello.build);
                 self.project_icons_list();
                 self.request(hub_names::SETTINGS_GET, json!({}), Call::HubSettings);
-                self.request(hub_names::VIEW_GET, json!({}), Call::View);
+                let known = self.view_revision.clone().map_or_else(|| json!({}), |r| json!({ "revision": r }));
+                self.request(hub_names::VIEW_GET, known, Call::View);
                 if self.request_feed {
                     self.request(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({}), Call::RequestFeed);
                 }
@@ -1702,8 +1720,11 @@ impl Client {
                 self.state.skills.insert(key, state);
             }
             Call::Explain(key, item, request) => self.finish_explanation(key, item, request, result.get("text").and_then(Value::as_str)),
+            Call::View if result.get("unchanged").and_then(Value::as_bool) == Some(true) => {}
             Call::View | Call::KeepOrphans => {
                 self.state.apply_view(&result);
+                self.view_revision = matches!(call, Call::View)
+                    .then(|| result.get("revision").and_then(Value::as_str).map(str::to_owned)).flatten();
                 self.clear_shown_unseen();
             }
             Call::RequestFeed => {
@@ -1837,6 +1858,8 @@ impl Client {
                 }
                 if more {
                     self.sync_page(&t, live);
+                } else if self.resync.remove(&t) {
+                    self.sync(&t);
                 } else {
                     self.state.hub.index_pending.remove(&t);
                     let warm: Vec<ThreadKey> = self.warm.iter().filter(|k| k.target == t).cloned().collect();
@@ -1845,6 +1868,23 @@ impl Client {
                             self.state.transcripts.insert(k.clone(), crate::transcript::Transcript::new());
                             self.state.recent.push_back(k.clone());
                             self.subscribe(&k);
+                        }
+                    }
+                }
+            }
+            Call::IndexGet(key) => match serde_json::from_value::<attach::IndexGetResult>(result).ok().and_then(|r| r.thread) {
+                Some(thread) if thread.id == key.thread => {
+                    self.note_sync_live_change(&key.target, &key.thread);
+                    self.state.upsert_summary(&key.target, thread);
+                }
+                _ => self.resync_target(&key.target),
+            },
+            Call::Visibility => {
+                if let Ok(r) = serde_json::from_value::<attach::ClientVisibilityResult>(result) {
+                    for t in r.resubscribe {
+                        let key = ThreadKey::new(t.target, t.thread_id);
+                        if self.state.transcripts.contains_key(&key) {
+                            self.subscribe(&key);
                         }
                     }
                 }
@@ -2326,6 +2366,7 @@ impl Client {
         }
         match call {
             Call::Advisory => {}
+            Call::IndexGet(key) => self.resync_target(&key.target),
             Call::WakeStop(key) => {
                 let message = if error.code == ErrorCode::OutcomeUnknown {
                     format!("Could not confirm whether the wake schedule stopped: {}", error.message)
@@ -2973,8 +3014,14 @@ impl Client {
                 }
             }
             hub_names::VIEW_CHANGED => {
+                self.view_revision = None;
                 self.state.apply_view(&params);
                 self.clear_shown_unseen();
+            }
+            attach::names::INDEX_PATCH => {
+                if let Ok(p) = serde_json::from_value::<attach::IndexPatch>(params) {
+                    self.on_index_patch(p);
+                }
             }
             hub_names::INDEX_CHANGED => {
                 if let Some(t) = params.get("target").and_then(Value::as_str).map(TargetId::new) {
@@ -3073,7 +3120,10 @@ impl Client {
             }
             m::THREAD_UPDATED => {
                 if let Ok(p) = serde_json::from_value::<ThreadUpdatedParams>(n.params) {
+                    let fetching = self.pending.values().any(|c| matches!(c, Call::IndexGet(k) if k.target == target));
                     if !self.note_sync_live_change(&target, &p.thread.id)
+                        && !self.background
+                        && !fetching
                         && let Some(t) = self.state.target_mut(&target)
                     {
                         t.sync_token = p.token;
@@ -3143,6 +3193,60 @@ impl Client {
         let first_remote_page = token.as_str().is_empty() && self.drafts_on_device();
         let params = hird_protocol::ThreadSyncParams { token, max_bytes: first_remote_page.then_some(24 * 1024) };
         self.routed(target, m::THREAD_SYNC, json!(params), Call::Sync { target: target.clone(), connected, live });
+    }
+
+    /// `hub/index/patch` (P619): the changed fields of a thread this window holds. A patch
+    /// whose result is not the summary the hub described is not applied; the target is synced
+    /// from the token instead (which has not moved past the change).
+    fn on_index_patch(&mut self, p: attach::IndexPatch) {
+        let key = ThreadKey::new(p.target.clone(), p.thread_id.clone());
+        let next = self.state.summary(&key).and_then(|base| attach::apply_index_patch(base, &p));
+        let Some(next) = next else {
+            // The token stays before this change until the row is fetched.
+            if !self.pending.values().any(|c| matches!(c, Call::IndexGet(k) if *k == key)) {
+                let params = attach::ThreadRef { target: key.target.clone(), thread_id: key.thread.clone() };
+                self.request(attach::names::INDEX_GET, json!(params), Call::IndexGet(key));
+            }
+            return;
+        };
+        let params = ThreadUpdatedParams { thread: next, token: p.token };
+        let n = RoutedNotification { target: p.target, method: m::THREAD_UPDATED.to_owned(), params: json!(params) };
+        self.on_routed(n);
+    }
+
+    /// Sync a target from its token, now or once its pending sync answers.
+    fn resync_target(&mut self, target: &TargetId) {
+        if self.pending.values().any(|call| matches!(call, Call::Sync { target: t, .. } if t == target)) {
+            self.resync.insert(target.clone());
+        } else {
+            self.sync(target);
+        }
+    }
+
+    /// The app went to the background or came back (P619): an Android app the user left, a
+    /// window hidden in the tray. In the background the hub sends only requests, state
+    /// changes and what notifications need; coming back, the index is synced from its token
+    /// and the open threads that missed events are subscribed again.
+    pub fn set_background(&mut self, background: bool) {
+        if self.background == background {
+            return;
+        }
+        self.background = background;
+        if !self.state.hub.attached {
+            return; // the next hello says so
+        }
+        self.request(attach::names::CLIENT_VISIBILITY, json!(attach::ClientVisibilityParams { background }), Call::Visibility);
+        if !background {
+            let targets: Vec<TargetId> = self.state.targets.iter().filter(|t| t.connected()).map(|t| t.entry.id.clone()).collect();
+            for t in targets {
+                self.sync(&t);
+            }
+        }
+    }
+
+    /// Whether the app is in the background.
+    pub fn background(&self) -> bool {
+        self.background
     }
 
     /// A push is current for its row but may jump ahead of the page cursor.
@@ -3462,6 +3566,7 @@ impl Client {
             self.set_view(key, all_off);
         }
         self.state.view.remove(key);
+        self.view_revision = None;
         if self.state.selection == Selection::Thread(key.clone()) {
             self.state.selection = Selection::None;
         }
@@ -4163,6 +4268,7 @@ impl Client {
     fn view_entry(&mut self, key: &ThreadKey, patch: &crate::state::ViewPatch) -> Value {
         let settled = patch.settled.or_else(|| (patch.unseen == Some(false)
             && self.state.should_settle_resource(key)).then_some(true));
+        self.view_revision = None;
         let v = self.state.view.entry(key.clone()).or_default();
         let mut params = json!({ "target": key.target, "threadId": key.thread });
         if let Some(p) = patch.pinned {
@@ -5182,6 +5288,7 @@ impl Client {
     /// "Clear cache": the hub drops its cache (drafts are never touched), and the window
     /// reloads every target.
     pub fn clear_cache(&mut self) {
+        self.view_revision = None;
         self.request(hub_names::CACHE_CLEAR, json!({}), Call::Ignore);
         self.pending.retain(|_, call| !matches!(call, Call::Sync { .. }));
         let ids: Vec<TargetId> = self.state.targets.iter().map(|t| t.entry.id.clone()).collect();
@@ -5555,6 +5662,72 @@ mod index_tests {
         assert!(client.state.summary(&key("first")).is_some());
         assert!(client.state.summary(&key("second")).is_some());
         assert!(!client.state.hub.index_pending.contains(&target));
+    }
+
+    /// P619: a patch applies when its result is what the hub described; otherwise the row is
+    /// fetched and the token waits before the change.
+    #[test]
+    fn index_patches_apply_or_fetch_the_row() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let target = TargetId::new("local");
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id": target, "name": "Local", "enabled": true, "transport": {"kind": "local"}, "state": {"status": "connected"}}
+        ])).unwrap());
+        let row: ThreadSummary = serde_json::from_value(json!({
+            "id": "t1", "title": "One", "instance": "fake", "cwd": "/work", "state": "idle",
+            "control": "free", "originKind": "interactive", "createdAt": "2026-11-27T00:00:00Z",
+            "updatedAt": "2026-11-27T00:00:00Z"
+        })).unwrap();
+        let key = ThreadKey::new(target.clone(), "t1");
+        client.state.upsert_summary(&target, row.clone());
+        client.state.target_mut(&target).unwrap().sync_token = hird_protocol::SyncToken::new("t0");
+
+        let mut next = row.clone();
+        next.preview = "working".into();
+        let (set, unset) = attach::summary_diff(&row, &next);
+        let patch = |token: &str, hash: String| json!(attach::IndexPatch {
+            target: target.clone(), thread_id: "t1".into(), token: hird_protocol::SyncToken::new(token), set: set.clone(), unset: unset.clone(), hash,
+        });
+        client.on_notification(attach::names::INDEX_PATCH, patch("t1", attach::summary_hash(&next)));
+        assert_eq!(client.state.summary(&key).unwrap().preview, "working");
+        assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t1");
+
+        // A base the hub did not describe: nothing is applied; the row is fetched.
+        client.on_notification(attach::names::INDEX_PATCH, patch("t2", "0000000000000000".into()));
+        assert!(client.pending.values().any(|c| matches!(c, Call::IndexGet(k) if *k == key)));
+        client.on_notification(attach::names::NOTIFICATION, json!({
+            "target": target, "method": m::THREAD_UPDATED, "params": { "thread": row, "token": "t3" }
+        }));
+        assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t1", "the token waits for the fetched row");
+        let id = client.pending.iter().find(|(_, c)| matches!(c, Call::IndexGet(_))).unwrap().0.clone();
+        let mut fetched = next;
+        fetched.title = "Fetched".into();
+        client.handle(Message::Response { id, result: json!({ "thread": fetched }) });
+        assert_eq!(client.state.summary(&key).unwrap().title, "Fetched");
+    }
+
+    /// P619: in the background the token does not move, so coming back syncs what was skipped.
+    #[test]
+    fn the_background_keeps_the_token_and_coming_back_syncs() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let target = TargetId::new("local");
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id": target, "name": "Local", "enabled": true, "transport": {"kind": "local"}, "state": {"status": "connected"}}
+        ])).unwrap());
+        client.state.hub.attached = true;
+        client.state.target_mut(&target).unwrap().sync_token = hird_protocol::SyncToken::new("t0");
+        client.set_background(true);
+        assert!(client.pending.values().any(|c| matches!(c, Call::Visibility)));
+        client.on_notification(attach::names::NOTIFICATION, json!({
+            "target": target, "method": m::THREAD_UPDATED, "params": { "thread": {
+                "id": "t1", "title": "One", "instance": "fake", "cwd": "/work", "state": "needsAttention",
+                "control": "free", "originKind": "interactive", "createdAt": "2026-11-27T00:00:00Z",
+                "updatedAt": "2026-11-27T00:00:00Z" }, "token": "t5" }
+        }));
+        assert!(client.state.summary(&ThreadKey::new(target.clone(), "t1")).is_some(), "state changes still arrive");
+        assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t0");
+        client.set_background(false);
+        assert!(client.pending.values().any(|c| matches!(c, Call::Sync { target: t, .. } if *t == target)));
     }
 }
 

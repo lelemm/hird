@@ -1,0 +1,185 @@
+//! The thread index as the hub forwards it to its windows (P619).
+//!
+//! - **Coalescing.** A change that only touches volatile fields ([`VOLATILE`]: activity time,
+//!   preview, git, running commands …) waits up to [`HOLD`] with the target's other held
+//!   changes and goes out with them, the newest summary of each thread once. Any other change
+//!   (state, turn, control, archive, title, a new thread) is urgent: it flushes what the target
+//!   holds and goes out at once, after it. Held changes leave in the order the target made them,
+//!   so a window's sync token never claims a change it has not received.
+//! - **Patches.** A window that asked for `indexPatches` gets a change of a thread it already
+//!   holds as `hub/index/patch`: the fields that differ from the summary the hub last sent,
+//!   and a hash of the result ([`attach::summary_hash`]).
+//! - **Background.** A window in the background (`hub/client/visibility`) gets only urgent
+//!   changes; for a thread whose volatile change it skipped, the next one is a patch from what
+//!   it holds (whole, if the hub had sent it nothing). It gets no
+//!   target telemetry, no `hub/index/changed`, and no live events of the threads it has open
+//!   (they are named in the answer when it comes back, to subscribe again).
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use hird_protocol::attach::{self, IndexPatch};
+use hird_protocol::methods::names;
+use hird_protocol::rpc::Message;
+use hird_protocol::{SyncToken, TargetId, ThreadId, ThreadRemovedParams, ThreadSummary, ThreadUpdatedParams};
+use serde_json::to_value;
+
+use super::{Core, Key};
+
+/// The longest a volatile change waits (at most two index updates a second per target).
+pub(super) const HOLD: Duration = Duration::from_millis(500);
+
+/// Summary fields whose change alone may wait for [`HOLD`] and is not sent to a window in the
+/// background. Every other field is urgent.
+pub(super) const VOLATILE: &[&str] = &[
+    "updatedAt", "preview", "git", "branch", "repo", "runningCommands", "artifacts",
+    "related", "linkedChildren", "children", "peers", "wake", "model", "modelOff",
+];
+
+#[derive(Default)]
+pub(super) struct IndexFeed {
+    /// The summary each thread had in the last change sent, with its hash.
+    sent: HashMap<Key, (ThreadSummary, String)>,
+    /// Per target: changes waiting, in the order the target made them (oldest first).
+    held: HashMap<TargetId, Vec<(ThreadSummary, SyncToken)>>,
+    /// Per target: when a change last went out.
+    last_flush: HashMap<TargetId, Instant>,
+}
+
+/// Whether `next` differs from `prev` in an urgent field.
+pub(super) fn urgent(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool {
+    let Some(prev) = prev else { return true };
+    let (set, unset) = attach::summary_diff(prev, next);
+    set.keys().chain(unset.iter()).any(|k| !VOLATILE.contains(&k.as_str()))
+}
+
+impl Core {
+    /// A target's `thread/updated`, after the cache holds it.
+    pub(super) fn index_updated(&mut self, target: TargetId, thread: ThreadSummary, token: SyncToken) {
+        let key = (target.clone(), thread.id.clone());
+        let now = Instant::now();
+        let is_urgent = urgent(self.index_feed.sent.get(&key).map(|(s, _)| s), &thread);
+        let open = self.index_feed.last_flush.get(&target).is_none_or(|at| now.duration_since(*at) >= HOLD);
+        let held = self.index_feed.held.entry(target.clone()).or_default();
+        held.retain(|(s, _)| s.id != thread.id);
+        held.push((thread, token));
+        if is_urgent || open {
+            self.flush_index(&target, now);
+        }
+    }
+
+    /// A target's `thread/removed`, after the cache holds it.
+    pub(super) fn index_removed(&mut self, target: TargetId, removed: ThreadRemovedParams) {
+        let now = Instant::now();
+        if let Some(held) = self.index_feed.held.get_mut(&target) {
+            held.retain(|(s, _)| s.id != removed.thread_id);
+        }
+        self.flush_index(&target, now);
+        let key = (target.clone(), removed.thread_id.clone());
+        self.index_feed.sent.remove(&key);
+        let message = Self::routed_notification(&target, names::THREAD_REMOVED, to_value(&removed).unwrap_or_default());
+        for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached) {
+            c.index_stale.remove(&key);
+            let _ = c.tx.send(message.clone());
+        }
+    }
+
+    /// The hub synced a target itself: what it learned is what the windows will sync to.
+    pub(super) fn index_synced(&mut self, target: &TargetId, changed: &[ThreadSummary], removed: &[ThreadId]) {
+        self.flush_index(target, Instant::now());
+        for s in changed {
+            let hash = attach::summary_hash(s);
+            self.index_feed.sent.insert((target.clone(), s.id.clone()), (s.clone(), hash));
+        }
+        for id in removed {
+            self.index_feed.sent.remove(&(target.clone(), id.clone()));
+        }
+    }
+
+    /// Sends every held change whose window has passed.
+    pub(super) fn index_tick(&mut self, now: Instant) {
+        let due: Vec<TargetId> = self.index_feed.held.iter()
+            .filter(|(t, held)| !held.is_empty() && self.index_feed.last_flush.get(*t).is_none_or(|at| now.duration_since(*at) >= HOLD))
+            .map(|(t, _)| t.clone())
+            .collect();
+        for target in due {
+            self.flush_index(&target, now);
+        }
+    }
+
+    /// Sends what `target` holds, oldest first.
+    fn flush_index(&mut self, target: &TargetId, now: Instant) {
+        let Some(held) = self.index_feed.held.remove(target).filter(|h| !h.is_empty()) else { return };
+        self.index_feed.last_flush.insert(target.clone(), now);
+        for (thread, token) in held {
+            self.send_index_change(target, thread, token);
+        }
+    }
+
+    fn send_index_change(&mut self, target: &TargetId, thread: ThreadSummary, token: SyncToken) {
+        let key = (target.clone(), thread.id.clone());
+        let hash = attach::summary_hash(&thread);
+        let prev = self.index_feed.sent.remove(&key);
+        if prev.as_ref().is_some_and(|(_, h)| *h == hash) {
+            // Nothing in the summary changed (a held change undone): nothing to send.
+            self.index_feed.sent.insert(key, (thread, hash));
+            return;
+        }
+        let is_urgent = urgent(prev.as_ref().map(|(s, _)| s), &thread);
+        let patch_from = |base: &ThreadSummary| {
+            let (set, unset) = attach::summary_diff(base, &thread);
+            Message::notification(attach::names::INDEX_PATCH, to_value(&IndexPatch {
+                target: target.clone(), thread_id: thread.id.clone(), token: token.clone(), set, unset, hash: hash.clone(),
+            }).unwrap_or_default())
+        };
+        let patch = prev.as_ref().map(|(p, _)| patch_from(p));
+        let full = Self::routed_notification(target, names::THREAD_UPDATED, to_value(&ThreadUpdatedParams { thread: thread.clone(), token: token.clone() }).unwrap_or_default());
+        for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached) {
+            if c.background && !is_urgent {
+                // What it holds stays the base of the change it gets next.
+                c.index_stale.entry(key.clone()).or_insert_with(|| prev.as_ref().map(|(p, _)| p.clone()));
+                continue;
+            }
+            let message = match (c.index_stale.remove(&key), &patch) {
+                (Some(Some(base)), _) if c.index_patches => patch_from(&base),
+                (None, Some(patch)) if c.index_patches => patch.clone(),
+                _ => full.clone(),
+            };
+            let _ = c.tx.send(message);
+        }
+        self.index_feed.sent.insert(key, (thread, hash));
+    }
+
+    /// `hub/index/get`: the base of the thread's next patch.
+    pub(super) fn index_get(&mut self, client: super::ClientKey, thread: &attach::ThreadRef) -> attach::IndexGetResult {
+        let key = (thread.target.clone(), thread.thread_id.clone());
+        if let Some(c) = self.clients.get_mut(&client) {
+            c.index_stale.remove(&key);
+        }
+        attach::IndexGetResult { thread: self.index_feed.sent.get(&key).map(|(s, _)| s.clone()) }
+    }
+
+    /// `hub/client/visibility`.
+    pub(super) fn client_visibility(&mut self, client: super::ClientKey, background: bool) -> attach::ClientVisibilityResult {
+        let Some(c) = self.clients.get_mut(&client) else { return Default::default() };
+        let was = std::mem::replace(&mut c.background, background);
+        if background || !was {
+            return Default::default();
+        }
+        // Back in the foreground: it syncs the index from its token, so nothing it skipped is
+        // owed to it whole any more.
+        c.index_stale.clear();
+        let mut resubscribe: Vec<attach::ThreadRef> = c.missed_events.drain()
+            .filter(|key| c.subs.contains(key))
+            .map(|(target, thread_id)| attach::ThreadRef { target, thread_id })
+            .collect();
+        resubscribe.sort_by(|a, b| (&a.target, &a.thread_id).cmp(&(&b.target, &b.thread_id)));
+        self.send_telemetry_snapshots(client);
+        attach::ClientVisibilityResult { resubscribe }
+    }
+
+    /// Whether any attached window in the foreground shows target telemetry.
+    pub(super) fn telemetry_wanted(&self) -> bool {
+        self.clients.values().any(|c| c.hello == super::Hello::Attached && !c.background)
+    }
+}

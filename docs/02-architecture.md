@@ -216,6 +216,38 @@ also records uncaught JavaScript exceptions, but needs its own service superviso
 crashes or signals. If WSL or the entire machine stops, the watcher may stop with it and
 cannot record that exit.
 
+### Index forwarding and background windows (P619)
+
+The hub forwards each target's thread index to its windows itself, after its cache holds the
+change (`crates/hird-hub/src/core/index_feed.rs`):
+
+- **Coalescing.** A change that touches only volatile fields (activity time, preview, git,
+  branch, repo, running commands, artifacts, related and child counts, wake, model) waits up to
+  500 ms with the target's other held changes and leaves with them, the newest summary of each
+  thread once. Any other change, and every removal, flushes what the target holds and goes out
+  at once, after it. Held changes leave in the order the target made them, so a window's sync
+  token never claims a change it has not received.
+- **Patches.** A window that says `indexPatches: true` in `hub/hello` gets the change of a
+  thread the hub already sent as `hub/index/patch { target, threadId, token, set, unset, hash }`:
+  the top-level fields that differ, and `summary_hash` of the result. The window applies it only
+  if the result has that hash; otherwise it asks `hub/index/get { target, threadId }` for the
+  row the hub last sent, and its sync token waits until the answer. Windows that do not ask get
+  whole summaries as before.
+- **Background.** `hub/client/visibility { background }` (or `background` in the hello): a
+  window in the background gets requests, the request reminder's list, state changes and
+  removals at once; for a thread whose volatile change it skipped, the next change is a patch
+  from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
+  the threads it has open. Its sync token does not move meanwhile. Coming back, it syncs every
+  connected target from that token and subscribes again to the threads the answer lists. The
+  desktop window is in the background while hidden in the tray, an Android hub controller while
+  the app is stopped or the hub is not the one shown.
+- **Telemetry on demand.** Target telemetry is read only while a window is in the foreground,
+  and forwarded only on a change of what a window shows or every 30 s
+  ([03](03-protocol.md#target-telemetry)).
+- **View list.** `hub/view/get { revision? }` answers `{ views: [], revision, unchanged: true }`
+  when the window already holds that revision of the list, so a reattach over a lossy link does
+  not fetch it again.
+
 ### Attaching over Tailscale
 
 The [Android client](14-android.md) and [desktop window](07-ui.md#several-hubs-on-desktop)

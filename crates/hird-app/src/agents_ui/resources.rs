@@ -95,12 +95,12 @@ fn snapshot(
         target.connected()
             && app.client.state.hub.attached
             && !app.client.state.hub.reconnecting
-            && received.elapsed() < std::time::Duration::from_secs(16)
+            && received.elapsed() < hird_protocol::attach::TELEMETRY_STALE
     }) else {
         return json!({"name":name,"platform":platform,"available":false,"cpu":"—","ram":"—","disk":"—","volumes":[]});
     };
     app.ctx.request_repaint_after(
-        std::time::Duration::from_secs(16).saturating_sub(received.elapsed()),
+        hird_protocol::attach::TELEMETRY_STALE.saturating_sub(received.elapsed()),
     );
     let percent = |n: u64, total: u64| {
         if total > 0 {
@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(same["volumes"][0]["worktree"], false);
         guest.telemetry.as_mut().unwrap().1.disk_pressure = None;
         assert!(snapshot(&app, &guest, "/work", None)["diskPercent"].is_null());
-        guest.telemetry.as_mut().unwrap().0 -= std::time::Duration::from_secs(17);
+        guest.telemetry.as_mut().unwrap().0 -= hird_protocol::attach::TELEMETRY_STALE + std::time::Duration::from_secs(1);
         assert_eq!(snapshot(&app, &guest, "/work", None)["available"], false);
     }
 

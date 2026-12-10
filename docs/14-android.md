@@ -182,6 +182,17 @@ Echo of a key in the controller: about 3 ms at the 90th percentile, independent 
 Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. Streaming a
 400-word answer in the open thread: about 19 KB down.
 
+## In the background (P619)
+
+When the app stops (`onStop`), and for every saved hub that is not the one shown, the hub
+controller tells its hub it is in the background (`shell.visible` → `hub/client/visibility`,
+[02](02-architecture.md#index-forwarding-and-background-windows-p619)). The hub then sends
+it requests, the request reminder's list, and thread state changes and removals — what the
+notifications need — and holds back the rest of the index, target telemetry and the live events
+of open conversations. On `onStart` the controller syncs each target's index from the token it
+had and subscribes again to the open conversations that missed events. Ten workers' turns cost a
+backgrounded phone about 6 KB, against 870 KB before.
+
 ## Startup
 
 A returning phone shows the selected hub's last saved list or the newest saved conversation

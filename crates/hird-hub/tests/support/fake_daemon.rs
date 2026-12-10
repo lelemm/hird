@@ -60,6 +60,9 @@ struct Conn {
 
 #[derive(Debug, Default)]
 struct State {
+    /// `target/telemetry`'s answer; absent: the method is unknown.
+    telemetry: Option<Value>,
+    telemetry_reads: u64,
     features: Option<Vec<hird_protocol::Capability>>,
     threads: BTreeMap<ThreadId, FakeThread>,
     index_changes: u64,
@@ -270,6 +273,16 @@ impl FakeDaemon {
     }
 
     // ── Scripting ──────────────────────────────────────────────────────────────────────
+
+    /// Answers `target/telemetry` with `reading` from now on.
+    pub fn set_telemetry(&self, reading: Value) {
+        self.lock().telemetry = Some(reading);
+    }
+
+    /// How many times `target/telemetry` was read.
+    pub fn telemetry_reads(&self) -> u64 {
+        self.lock().telemetry_reads
+    }
 
     pub fn set_features(&self, features: Vec<hird_protocol::Capability>) {
         self.lock().features = Some(features);
@@ -898,6 +911,10 @@ impl FakeDaemon {
                 Ok(serde_json::to_value(result).unwrap())
             }
             names::PING => Ok(json!({})),
+            names::TARGET_TELEMETRY if s.telemetry.is_some() => {
+                s.telemetry_reads += 1;
+                Ok(s.telemetry.clone().unwrap_or_default())
+            }
             m if m.starts_with("hubHost/") => {
                 s.hub_host.calls.push((m.to_owned(), params.clone()));
                 match m {

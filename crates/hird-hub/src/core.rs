@@ -6,6 +6,7 @@ mod attach_tunnel;
 mod browser;
 mod catalog_changes;
 mod host_update;
+mod index_feed;
 mod inbox;
 mod notifications;
 mod limits;
@@ -14,6 +15,7 @@ mod project_icon_generation;
 mod retention;
 mod retention_views;
 mod ssh;
+mod telemetry;
 mod terminal;
 mod transfer;
 mod upload_preview;
@@ -50,7 +52,7 @@ use hird_protocol::{
     MeshRosterParams, MessageId, OpId, PageCursor, Receipt, ReceiptReason, ReceiptStatus, RequestState, RosterEntry, Seq,
     StreamCreditParams, StreamId, SubscribeMode, SubscribeReplay, SubscribeReset, SyncToken, TargetId, TargetName, ThreadAckParams,
     ThreadEvent, ThreadEventParams, ThreadId, ThreadReadParams, ThreadReadResult, ThreadState, ThreadSubscribeParams,
-    ThreadSubscribeResult, ThreadSyncParams, ThreadSyncResult, ThreadUnsubscribeParams, ThreadUpdatedParams,
+    ThreadSubscribeResult, ThreadSyncParams, ThreadSyncResult, ThreadUnsubscribeParams, ThreadRemovedParams, ThreadSummary,
 };
 
 use crate::cache::LiveState;
@@ -176,6 +178,12 @@ pub(crate) enum CoreEvent {
     RetireReady { client: ClientKey, id: RpcId, choice: std::io::Result<()> },
     /// A store job failed (logged; the cache is disposable).
     StoreError(String),
+    /// A target's `thread/updated` is in the cache (P619: coalesced, patched, by visibility).
+    IndexUpdated { target: TargetId, thread: ThreadSummary, token: SyncToken },
+    /// A target's `thread/removed` is in the cache.
+    IndexRemoved { target: TargetId, removed: ThreadRemovedParams },
+    /// The hub's own sync of a target is in the cache; foreground windows sync too.
+    IndexChanged(TargetId),
     /// SIGINT / SIGTERM.
     Signal,
     /// An upload's draft blob was looked up: its file, name, and media type.
@@ -254,6 +262,14 @@ struct Client {
     feed: bool,
     browser_device: Option<attach::BrowserDevice>,
     browser_watch: Option<Key>,
+    /// Applies `hub/index/patch` (P619).
+    index_patches: bool,
+    /// In the background (`hub/client/visibility`, P619).
+    background: bool,
+    /// Threads whose change this window skipped in the background, with the summary it holds.
+    index_stale: HashMap<Key, Option<ThreadSummary>>,
+    /// Open threads whose live events this window missed in the background.
+    missed_events: HashSet<Key>,
 }
 
 // ── Per-target state ──────────────────────────────────────────────────────────────────────
@@ -373,6 +389,7 @@ struct Conn {
     last_telemetry: Instant,
     telemetry_unsupported: bool,
     telemetry_pending: bool,
+    telemetry_last: telemetry::LastReading,
     sync_full: bool,
     legacy_retention: Option<retention::LegacyRetentionIndex>,
 }
@@ -580,6 +597,7 @@ pub(crate) struct Core {
     tokens: HashMap<TargetId, SyncToken>,
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
+    index_feed: index_feed::IndexFeed,
     batch: BTreeMap<Key, Vec<ThreadEventParams>>,
     in_flight: u64,
     supervisors: Arc<AtomicU64>,
@@ -741,6 +759,7 @@ impl Core {
             tokens: loaded.tokens.into_iter().collect(),
             notifications: Default::default(),
             thread_states,
+            index_feed: Default::default(),
             batch: BTreeMap::new(),
             in_flight: loaded.in_flight,
             supervisors: Arc::new(AtomicU64::new(0)),
@@ -889,6 +908,10 @@ impl Core {
                         feed: false,
                         browser_device: None,
                         browser_watch: None,
+                        index_patches: false,
+                        background: false,
+                        index_stale: HashMap::new(),
+                        missed_events: HashSet::new(),
                     },
                 );
             }
@@ -964,6 +987,14 @@ impl Core {
                 self.respond_peer(&source, generation, id, names::MESH_SETTLE_THREAD, outcome);
             }
             CoreEvent::Broadcast(message) => self.broadcast(&message),
+            CoreEvent::IndexUpdated { target, thread, token } => self.index_updated(target, thread, token),
+            CoreEvent::IndexRemoved { target, removed } => self.index_removed(target, removed),
+            CoreEvent::IndexChanged(target) => {
+                let message = Message::notification(ext::names::INDEX_CHANGED, json!({ "target": target }));
+                for c in self.clients.values().filter(|c| c.hello == Hello::Attached && !c.background) {
+                    let _ = c.tx.send(message.clone());
+                }
+            }
             CoreEvent::IconGeneration(event) => self.icon_event(event),
             CoreEvent::RelayAccepted { source, generation, peer_id, message, accepted, in_flight } => {
                 self.in_flight = in_flight;
@@ -1411,7 +1442,12 @@ impl Core {
                 Err(e) => Some(Err(e)),
             },
             ext::names::VIEW_GET => {
-                self.store_reply(client, id, |s| s.drafts.views().map(|views| to_value(&ext::ViewGetResult { views })).map_err(|e| e.to_string()));
+                let known = parse::<ext::ViewGetParams>(params).ok().and_then(|p| p.revision);
+                self.store_reply(client, id, move |s| s.drafts.views().map(|views| {
+                    let revision = ext::views_revision(&views);
+                    let unchanged = known.as_deref() == Some(revision.as_str());
+                    to_value(&ext::ViewGetResult { views: if unchanged { vec![] } else { views }, revision: Some(revision), unchanged })
+                }).map_err(|e| e.to_string()));
                 None
             }
             ext::names::VIEW_SET => match parse::<ext::ViewSetParams>(params) {
@@ -1422,6 +1458,9 @@ impl Core {
                 Err(e) => Some(Err(e)),
             },
             attach::names::INBOX_LIST => Some(Ok(self.inbox_list())),
+            attach::names::INDEX_GET => Some(parse::<attach::ThreadRef>(params).map(|t| to_value(&self.index_get(client, &t)))),
+            attach::names::CLIENT_VISIBILITY => Some(parse::<attach::ClientVisibilityParams>(params)
+                .map(|p| to_value(&self.client_visibility(client, p.background)))),
             attach::names::NOTIFICATIONS_SUBSCRIBE => {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.feed = true;
@@ -1827,8 +1866,13 @@ impl Core {
                         && matches!(device.kind, hird_protocol::MessageClientKind::Egui | hird_protocol::MessageClientKind::Android)
                 });
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
+                c.index_patches = hello.index_patches == Some(true);
+                c.background = hello.background == Some(true);
             }
             c.hello = state;
+        }
+        if state == Hello::Attached && self.clients.get(&client).is_some_and(|c| !c.background) {
+            self.send_telemetry_snapshots(client);
         }
         if state == Hello::WindowOutdated {
             return Err(hub_err(
@@ -2040,7 +2084,7 @@ impl Core {
             let result = if one {
                 views.first().map(|v| to_value(&ext::ViewSetResult { view: v.clone() })).unwrap_or(Value::Null)
             } else {
-                to_value(&ext::ViewGetResult { views: views.clone() })
+                to_value(&ext::ViewGetResult { views: views.clone(), ..Default::default() })
             };
             self.reply(client, id, Ok(result));
         }
@@ -2415,6 +2459,7 @@ impl Core {
                     last_telemetry: now,
                     telemetry_unsupported: false,
                     telemetry_pending: false,
+                    telemetry_last: Default::default(),
                     sync_full: false,
                     legacy_retention: None,
                 });
@@ -3040,7 +3085,7 @@ impl Core {
                     conn.telemetry_unsupported = outcome.as_ref().is_err_and(|e| e.code == ErrorCode::MethodNotFound);
                 }
                 if let Ok(value) = outcome {
-                    self.broadcast(&Self::routed_notification(id, names::TARGET_TELEMETRY, value));
+                    self.on_telemetry(id, value);
                 }
             }
             Pending::Ping(sent_at) => {
@@ -3092,9 +3137,10 @@ impl Core {
             let params = ThreadSyncParams { token: result.token.clone(), max_bytes: Some(256 * 1024) };
             self.send::<ThreadSync>(id, &params, Pending::Sync);
         }
+        self.index_synced(id, &result.changed, &result.removed);
         let target = id.clone();
         self.worker.submit(move |s| match s.cache.apply_index(&target, &result.changed, &result.removed, &result.token, first_full) {
-            Ok(()) => Some(CoreEvent::Broadcast(Message::notification(ext::names::INDEX_CHANGED, json!({ "target": target })))),
+            Ok(()) => Some(CoreEvent::IndexChanged(target)),
             Err(e) => Some(CoreEvent::StoreError(e.to_string())),
         });
     }
@@ -3108,11 +3154,7 @@ impl Core {
                 self.tokens.insert(id.clone(), token.clone());
                 let target = id.clone();
                 self.worker.submit(move |s| match s.cache.apply_index(&target, std::slice::from_ref(&thread), &[], &token, false) {
-                    Ok(()) => Some(CoreEvent::Broadcast(Self::routed_notification(
-                        &target,
-                        names::THREAD_UPDATED,
-                        to_value(&ThreadUpdatedParams { thread, token }),
-                    ))),
+                    Ok(()) => Some(CoreEvent::IndexUpdated { target, thread, token }),
                     Err(e) => Some(CoreEvent::StoreError(e.to_string())),
                 });
             }
@@ -3127,7 +3169,7 @@ impl Core {
                 self.tokens.insert(id.clone(), p.token.clone());
                 let target = id.clone();
                 self.worker.submit(move |s| match s.cache.apply_index(&target, &[], std::slice::from_ref(&p.thread_id), &p.token, false) {
-                    Ok(()) => Some(CoreEvent::Broadcast(Self::routed_notification(&target, names::THREAD_REMOVED, to_value(&p)))),
+                    Ok(()) => Some(CoreEvent::IndexRemoved { target, removed: p }),
                     Err(e) => Some(CoreEvent::StoreError(e.to_string())),
                 });
             }
@@ -3487,9 +3529,20 @@ impl Core {
         let key = (target.clone(), thread);
         self.committed.insert(key.clone(), position);
         let Some(clients) = self.open.get(&key) else { return };
+        // A window in the background misses them; it subscribes again when it comes back.
+        let mut live = Vec::with_capacity(clients.len());
+        for client in clients {
+            match self.clients.get_mut(client) {
+                Some(c) if c.background => { c.missed_events.insert(key.clone()); }
+                _ => live.push(*client),
+            }
+        }
+        if live.is_empty() {
+            return;
+        }
         for event in events {
             let message = Self::routed_notification(target, names::THREAD_EVENT, to_value(&event));
-            for client in clients {
+            for client in &live {
                 self.send_to(*client, message.clone());
             }
         }
@@ -4490,6 +4543,7 @@ impl Core {
                 self.send_to(client, Message::notification(attach::names::NOTIFICATIONS_REQUESTS, feed.clone()));
             }
         }
+        self.index_tick(now);
         self.voice_call_tick(now);
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);
@@ -4506,6 +4560,7 @@ impl Core {
             self.dump_load(now);
         }
         // Liveness: ping quiet connections; drop dead ones.
+        let telemetry_wanted = self.telemetry_wanted();
         let ids: Vec<TargetId> = self.targets.keys().cloned().collect();
         for id in &ids {
             let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) else { continue };
@@ -4516,7 +4571,7 @@ impl Core {
                 }
                 continue;
             }
-            if conn.ready && !conn.telemetry_unsupported && !conn.telemetry_pending && now.duration_since(conn.last_telemetry) >= Duration::from_secs(5) {
+            if telemetry_wanted && conn.ready && !conn.telemetry_unsupported && !conn.telemetry_pending && now.duration_since(conn.last_telemetry) >= self.cfg.telemetry_interval {
                 conn.last_telemetry = now;
                 conn.telemetry_pending = true;
                 let sent = self.send::<methods::TargetTelemetryGet>(id, &hird_protocol::Empty {}, Pending::Telemetry);

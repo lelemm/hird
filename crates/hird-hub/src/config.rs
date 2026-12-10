@@ -196,6 +196,8 @@ pub struct HubConfig {
     pub ack_interval: Duration,
     /// How often an idle connection is pinged.
     pub ping_interval: Duration,
+    /// How often target telemetry is read while some window is in the foreground (P619).
+    pub telemetry_interval: Duration,
     /// A connection that has sent nothing for this long is dropped and reconnected.
     pub dead_after: Duration,
     /// How long a disconnected client's voice call is retained (overridden by tests).
@@ -382,6 +384,7 @@ impl HubConfig {
             backoff: Backoff::default(),
             ack_interval: Duration::from_secs(5),
             ping_interval: Duration::from_secs(15),
+            telemetry_interval: Duration::from_secs(5),
             dead_after: Duration::from_secs(45),
             voice_call_grace: Duration::from_secs(120),
             voice_call_stop_limit: Duration::from_secs(15),

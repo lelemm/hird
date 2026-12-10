@@ -3989,6 +3989,9 @@ impl HirdApp {
         // Apply everything that arrived since the last frame: a burst of events becomes one
         // repaint. Arrivals from a real hub wake the window through the link's waker.
         self.updater.poll();
+        // A window hidden in the tray (or an Android app out of sight) is in the background
+        // for the hub: it sends only what notifications need (P619).
+        self.client.set_background(self.shell.hidden);
         let arrived = self.pump_demo();
         crate::btw::upkeep(self,ctx.input(|i|i.focused));
         crate::planning::upkeep(self, ctx.input(|i| i.focused));

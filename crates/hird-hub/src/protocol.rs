@@ -638,6 +638,30 @@ impl ThreadView {
 pub struct ViewGetResult {
     /// Every thread that has a preference.
     pub views: Vec<ThreadView>,
+    /// `hub/view/get` only (P619): a digest of the whole list, to send back next time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// The list is the one `revision` names, which the window already holds: `views` is empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
+}
+
+/// `hub/view/get` params (P619): the revision the window holds, if any.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewGetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+}
+
+/// A digest of a view list (FNV-1a 64 of its JSON).
+pub fn views_revision(views: &[ThreadView]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in serde_json::to_vec(views).unwrap_or_default() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 /// `hub/view/set` params: a patch of one thread's view preferences.

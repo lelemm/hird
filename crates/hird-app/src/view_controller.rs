@@ -1124,6 +1124,8 @@ fn dispatch(
         },
         "shell.visible" => {
             app.shell.hidden = payload["hidden"] == true;
+            // Out of sight, the hub sends only what notifications need (P619).
+            app.client.set_background(app.shell.hidden);
             None
         }
         // Android has one UI above multiple hub controllers. It sends its current

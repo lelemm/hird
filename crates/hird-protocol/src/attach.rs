@@ -291,6 +291,16 @@ pub mod names {
     pub const PREVIEW_LIST: &str = "hub/preview/list";
     /// Window → hub, first message: exchange builds.
     pub const HELLO: &str = "hub/hello";
+    /// Hub → a window that asked for `indexPatches` in its hello: the fields of one thread
+    /// summary that changed ([`super::IndexPatch`], P619).
+    pub const INDEX_PATCH: &str = "hub/index/patch";
+    /// Window → hub: the summary of one thread as the hub last sent it, the base of its next
+    /// patch ([`super::ThreadRef`] → [`super::IndexGetResult`], P619). For a patch that did
+    /// not apply.
+    pub const INDEX_GET: &str = "hub/index/get";
+    /// Window → hub: this client is in the background or back in the foreground
+    /// ([`super::ClientVisibilityParams`] → [`super::ClientVisibilityResult`], P619).
+    pub const CLIENT_VISIBILITY: &str = "hub/client/visibility";
     /// Window → hub: store one submission in the shared composer history.
     pub const COMPOSER_HISTORY_PUSH: &str = "hub/composer/historyPush";
     /// Window → hub: ask an older hub to checkpoint its relay queue and exit.
@@ -499,6 +509,108 @@ pub struct HelloParams {
     /// Presence opts this connection in to message source attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_device: Option<crate::MessageDevice>,
+    /// The client applies `hub/index/patch` (P619): an index change whose thread it already
+    /// holds arrives as the changed fields only. Absent: every change is a whole summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_patches: Option<bool>,
+    /// The client attaches in the background (P619); see `hub/client/visibility`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+}
+
+/// The hub forwards an unchanged target telemetry reading again after this long (P619).
+pub const TELEMETRY_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+/// A window treats a target telemetry reading older than this as gone.
+pub const TELEMETRY_STALE: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// `hub/index/patch` (P619): one thread summary's change, as the top-level fields that differ
+/// from the summary the hub last sent for that thread. `hash` is [`summary_hash`] of the whole
+/// summary after the change; a client whose result hashes differently applies nothing and
+/// syncs the target from its token instead, so a patch never leaves a wrong row behind.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexPatch {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
+    pub token: crate::SyncToken,
+    /// Fields with their new values (camelCase, as in `ThreadSummary`).
+    pub set: serde_json::Map<String, Value>,
+    /// Optional fields that are now absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset: Vec<String>,
+    pub hash: String,
+}
+
+/// A stable digest of a summary as both ends serialize it (FNV-1a 64 of its JSON). The hub and
+/// its windows are one build, so they serialize a `ThreadSummary` identically.
+pub fn summary_hash(summary: &crate::ThreadSummary) -> String {
+    let bytes = serde_json::to_vec(summary).unwrap_or_default();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The top-level fields of `next` that differ from `prev`: `(set, unset)`.
+pub fn summary_diff(prev: &crate::ThreadSummary, next: &crate::ThreadSummary) -> (serde_json::Map<String, Value>, Vec<String>) {
+    let (Ok(Value::Object(old)), Ok(Value::Object(new))) = (serde_json::to_value(prev), serde_json::to_value(next)) else {
+        return (serde_json::Map::new(), Vec::new());
+    };
+    let set = new.iter().filter(|(k, v)| old.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let unset = old.keys().filter(|k| !new.contains_key(*k)).cloned().collect();
+    (set, unset)
+}
+
+/// `base` with `patch` applied, if the result is exactly the summary the hub described.
+pub fn apply_index_patch(base: &crate::ThreadSummary, patch: &IndexPatch) -> Option<crate::ThreadSummary> {
+    let Ok(Value::Object(mut fields)) = serde_json::to_value(base) else { return None };
+    for k in &patch.unset {
+        fields.remove(k);
+    }
+    for (k, v) in &patch.set {
+        fields.insert(k.clone(), v.clone());
+    }
+    let next: crate::ThreadSummary = serde_json::from_value(Value::Object(fields)).ok()?;
+    (next.id == patch.thread_id && summary_hash(&next) == patch.hash).then_some(next)
+}
+
+/// `hub/client/visibility` params (P619). A client in the background (an Android app the user
+/// left, a window hidden in the tray) still receives requests, the request reminder's list,
+/// thread state changes and removals at once; it stops receiving the transcripts it has open,
+/// target telemetry, and index changes that only touch volatile fields (activity time,
+/// preview, git, running commands). Coming back, it syncs the index from its token and opens
+/// again the threads the result names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientVisibilityParams {
+    pub background: bool,
+}
+
+/// `hub/client/visibility` result: the open threads whose live events this client missed
+/// while in the background, to subscribe again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientVisibilityResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resubscribe: Vec<ThreadRef>,
+}
+
+/// `hub/index/get` result: absent when the hub has sent no summary of that thread.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexGetResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<crate::ThreadSummary>,
+}
+
+/// A thread on a target.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadRef {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
 }
 
 /// `hub/hello` result.
@@ -1363,4 +1475,53 @@ pub struct TargetInbox {
 #[serde(rename_all = "camelCase")]
 pub struct InboxListResult {
     pub targets: Vec<TargetInbox>,
+}
+
+#[cfg(test)]
+mod index_patch_tests {
+    use super::*;
+    use crate::ThreadSummary;
+
+    fn row() -> ThreadSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": "t1", "title": "One", "instance": "fake", "cwd": "/work", "state": "idle",
+            "control": "free", "originKind": "interactive", "createdAt": "2026-11-27T00:00:00Z",
+            "updatedAt": "2026-11-27T00:00:00Z", "branch": "main"
+        })).unwrap()
+    }
+
+    fn patch_of(prev: &ThreadSummary, next: &ThreadSummary) -> IndexPatch {
+        let (set, unset) = summary_diff(prev, next);
+        IndexPatch { target: TargetId::new("t"), thread_id: next.id.clone(), token: crate::SyncToken::new("x"), set, unset, hash: summary_hash(next) }
+    }
+
+    #[test]
+    fn a_patch_carries_changed_and_removed_fields_and_rebuilds_the_summary() {
+        let prev = row();
+        let mut next = prev.clone();
+        next.preview = "working".into();
+        next.branch = None;
+        let p = patch_of(&prev, &next);
+        assert_eq!(p.set.keys().map(String::as_str).collect::<Vec<_>>(), ["preview"]);
+        assert_eq!(p.unset, ["branch"]);
+        assert_eq!(apply_index_patch(&prev, &p), Some(next));
+    }
+
+    #[test]
+    fn a_patch_on_another_base_is_refused() {
+        let prev = row();
+        let mut next = prev.clone();
+        next.preview = "working".into();
+        let p = patch_of(&prev, &next);
+        let mut other = prev;
+        other.title = "Renamed elsewhere".into();
+        assert_eq!(apply_index_patch(&other, &p), None, "the title would be wrong");
+    }
+
+    #[test]
+    fn the_hash_is_stable_across_a_round_trip() {
+        let s = row();
+        let back: ThreadSummary = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(summary_hash(&s), summary_hash(&back));
+    }
 }

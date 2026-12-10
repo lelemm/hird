@@ -1001,6 +1001,9 @@ A failed inventory read is not an ending; confirmed
 absences remove the commands and leave a transcript notice for commands that ended across the gap. The window derives a parent's
 cross-target list from the worker links in its indexes.
 
+`ThreadSummary.preview` is at most 200 characters (P619): a harness's native preview can be
+a whole first prompt, and the sidebar and agent rows show one line of it.
+
 `hirdd` keeps its own index of every thread on the target and a change counter. The sync token
 is a position in that counter — it is HIRD's, not any harness's.
 
@@ -1131,8 +1134,11 @@ show as-is.
 
 `target/telemetry` returns a volatile resource snapshot (sample time, optional sampler platform, CPU pressure kind and
 optional value, optional disk pressure kind and percent (PSI or busy-time estimate), optional memory counts and local storage volumes with mount aliases). It is
-a read-only additive request. The hub polls each live connection once per five seconds,
-does not issue overlapping reads, and stops polling legacy daemons that return
-`method_not_found`. It broadcasts the response using the existing target-routed attach
-notification envelope. Clients key snapshots by target rather than thread; no history or
+a read-only additive request. While some attached window is in the foreground (P619), the hub
+polls each live connection once per five seconds, does not issue overlapping reads, and stops
+polling legacy daemons that return `method_not_found`. It forwards a reading to the windows in
+the foreground in the existing target-routed attach notification envelope, only when the
+percentages a window shows change or 30 seconds after the last one it forwarded; a window that
+attaches or comes back to the foreground gets the latest reading at once. A window treats a
+reading older than 45 seconds as gone. Clients key snapshots by target rather than thread; no history or
 telemetry samples are journaled. A disconnected target clears its snapshot.
