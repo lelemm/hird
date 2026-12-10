@@ -19,9 +19,10 @@ import kotlinx.serialization.json.JsonPrimitive
 object CallWire {
     /** The composer frame's call object; present iff the thread offers a call. */
     const val VIEW = "call"
-    const val START = "composer.callStart"
-    const val END = "composer.callEnd"
-    const val PAUSE = "composer.callPause"
+    const val START = "shell.voiceCallStart"
+    const val END = "shell.voiceCallEnd"
+    const val READY = "shell.voiceCallReady"
+    const val PAUSE = "shell.voiceCallPause"
 
     fun offered(composer: JsonElement?): Boolean = composer[VIEW] is JsonObject
 
@@ -30,6 +31,8 @@ object CallWire {
      * another thread's: then this call's state is unknown, not idle.
      */
     fun callFor(key: String, view: (String) -> JsonElement?): JsonObject? {
+        val detached = view("shell")["voiceCall"]
+        if (detached["key"].text == key) return detached.obj
         val composer = view("composer")
         return if (composer["key"].text == key) composer[VIEW].obj else null
     }
@@ -101,6 +104,7 @@ sealed interface CallEffect {
     data class SendStart(val key: String, val sdp: String) : CallEffect
     data class ApplyAnswer(val sdp: String) : CallEffect
     data class SendEnd(val key: String) : CallEffect
+    data class Media(val key: String, val connected: Boolean) : CallEffect
     data class SendPause(val key: String) : CallEffect
     data object ClosePeer : CallEffect
 }
@@ -158,12 +162,12 @@ class CallMachine {
 
     /** The event channel is open (first time), or the network came back. */
     fun connected(now: Long): List<CallEffect> {
-        if (phase != CallPhase.Connecting && phase != CallPhase.Active) return emptyList()
+        if (phase != CallPhase.Connecting && (phase != CallPhase.Active || lostAt == null)) return emptyList()
         if (phase == CallPhase.Connecting) startedAt = now
         phase = CallPhase.Active
         lostAt = null
         deadline = null
-        return emptyList()
+        return listOf(CallEffect.Media(key!!, true))
     }
 
     /** The peer lost its path (ICE disconnected): survived for [LOST_MS]. */
@@ -171,7 +175,7 @@ class CallMachine {
         if (phase != CallPhase.Active || lostAt != null) return emptyList()
         lostAt = now
         deadline = now + LOST_MS
-        return emptyList()
+        return listOf(CallEffect.Media(key!!, false))
     }
 
     fun peerFailed(why: String): List<CallEffect> = if (phase.live) fail(why) else emptyList()

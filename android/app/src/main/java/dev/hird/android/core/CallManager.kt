@@ -46,6 +46,7 @@ object CallManager {
     private var peer: CallPeer? = null
     private var peerGeneration = 0L
     private var audio: CallAudio? = null
+    private var incomingId: String? = null
     private var fed: Pair<String?, String?>? = null
     private val tick = Runnable { apply(machine.tick(now())) }
     private val frames: (FrameUpdate) -> Unit = { update -> onFrame(update) }
@@ -56,12 +57,19 @@ object CallManager {
     fun start(context: Context, key: String, title: String) {
         if (phase.live || closing) return
         val rt = HirdRuntime.selected ?: return
+        dev.hird.android.notify.TelecomCalls.outgoing(context, rt, key, title)
+    }
+
+    /** Telecom accepted the connection; it is now safe to open the microphone and peer. */
+    internal fun startFromTelecom(context: Context, key: String, title: String, rt: HubRuntime, invitation: String? = null) {
+        if (phase.live || closing) return
         val ctl = rt.controller
         app = context.applicationContext
         controller = ctl
         hubKey = rt.key
         this.key = key
         this.title = title
+        incomingId = invitation
         lines = emptyList()
         muted = false
         dismissed = false
@@ -69,6 +77,7 @@ object CallManager {
         fed = f.state to f.error
         ctl.store.listeners += frames
         apply(machine.start(key, f.state, now(), f.error, f.callId))
+        dev.hird.android.notify.CallActivity.open(context)
     }
 
     fun end() = apply(machine.end())
@@ -94,7 +103,7 @@ object CallManager {
     }
 
     /** The call's hub's name, when the phone has more than one hub. */
-    val hubName: String? get() = hubKey?.takeIf { HirdRuntime.running.size > 1 }?.let { HirdRuntime.running[it]?.name }
+    val hubName: String? get() = hubKey?.let { HirdRuntime.running[it]?.name }
 
     /** Each published update: this call's `call` object, when its thread's composer is shown. */
     @Suppress("UNUSED_PARAMETER")
@@ -114,9 +123,11 @@ object CallManager {
         if (!machine.phase.live) sync()
         for (fx in effects) when (fx) {
             CallEffect.CreateOffer -> open()
-            is CallEffect.SendStart -> controller?.send(CallWire.START, CallWire.startPayload(fx.key, fx.sdp, app?.let(VoiceLanguage::current)))
+            is CallEffect.SendStart -> controller?.send(CallWire.START,
+                CallWire.startPayload(fx.key, fx.sdp, app?.let(VoiceLanguage::current)) + (incomingId?.let { mapOf("incomingCallId" to it) } ?: emptyMap()))
             is CallEffect.ApplyAnswer -> peer?.applyAnswer(fx.sdp)
             is CallEffect.SendEnd -> controller?.send(CallWire.END, CallWire.endPayload(fx.key))
+            is CallEffect.Media -> controller?.send(CallWire.READY, mapOf("key" to fx.key, "connected" to fx.connected))
             is CallEffect.SendPause -> controller?.send(CallWire.PAUSE, CallWire.endPayload(fx.key))
             CallEffect.ClosePeer -> close()
         }
@@ -170,5 +181,6 @@ object CallManager {
         main.removeCallbacks(tick)
         machine.deadline?.let { main.postDelayed(tick, (it - now()).coerceAtLeast(0)) }
         if (phase.live) app?.let { CallService.update(it) }
+        dev.hird.android.notify.TelecomCalls.phaseChanged(phase)
     }
 }

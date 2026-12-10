@@ -154,11 +154,15 @@ class CallModelTest {
 
     @Test fun a_short_loss_of_the_network_is_survived_a_long_one_pauses_the_call() {
         val m = offering()
-        m.answer("c1", "v=0\r\n", 1); m.connected(10)
-        m.lost(1_000)
+        assertTrue(m.connected(0).isEmpty())
+        m.answer("c1", "v=0\r\n", 1)
+        assertEquals(listOf(CallEffect.Media("k1", true)), m.connected(10))
+        assertTrue(m.connected(20).isEmpty())
+        assertEquals(listOf(CallEffect.Media("k1", false)), m.lost(1_000))
+        assertTrue(m.lost(2_000).isEmpty())
         assertEquals(CallPhase.Active, m.phase)
         assertTrue(m.tick(1_000 + CallMachine.LOST_MS - 1).isEmpty())
-        m.connected(5_000)
+        assertEquals(listOf(CallEffect.Media("k1", true)), m.connected(5_000))
         assertEquals(10L, m.startedAt)
         assertNull(m.deadline)
         m.lost(6_000)
@@ -253,8 +257,8 @@ class CallModelTest {
     }
 
     @Test fun commands_carry_the_key_and_the_offer() {
-        assertEquals("composer.callStart", CallWire.START)
-        assertEquals("composer.callEnd", CallWire.END)
+        assertEquals("shell.voiceCallStart", CallWire.START)
+        assertEquals("shell.voiceCallEnd", CallWire.END)
         assertEquals(mapOf("key" to "k", "sdpOffer" to "v=0"), CallWire.startPayload("k", "v=0"))
         assertEquals(mapOf("key" to "k", "sdpOffer" to "v=0", "language" to "pt-BR"), CallWire.startPayload("k", "v=0", "pt-BR"))
         assertEquals(mapOf("key" to "k", "sdpOffer" to "v=0"), CallWire.startPayload("k", "v=0", ""))

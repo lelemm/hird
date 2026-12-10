@@ -325,7 +325,11 @@ class MainActivity : ComponentActivity() {
         HirdRuntime.quitListeners -= quit
         // Without "Keep running in the background", closing the last window ends the client.
         val keep = HirdRuntime.running.values.any { it.store.view("shell")["trayOnClose"].flag(true) }
-        if (isFinishing && !keep) HirdRuntime.quit(applicationContext)
+        // A Telecom call owns its own activity and foreground service. Closing the
+        // chat must not end a live or ringing call, even with the general tray disabled.
+        if (isFinishing && !keep && !dev.hird.android.core.CallManager.phase.live &&
+            dev.hird.android.notify.TelecomCalls.incoming == null &&
+            dev.hird.android.notify.TelecomCalls.activeId == null) HirdRuntime.quit(applicationContext)
         super.onDestroy()
     }
 }

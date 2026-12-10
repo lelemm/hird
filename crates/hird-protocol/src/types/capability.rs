@@ -46,6 +46,7 @@ open_enum! {
         /// instance or in a thread's effective capabilities: the harness can be told which
         /// language the call speaks (docs/plan/voice-call.md § Language).
         VoiceCallLanguage = "voiceCallLanguage",
+        VoiceCallPresence = "voiceCallPresence",
         /// Permission mode can change during a running turn.
         ModeChangeLive = "modeChangeLive",
         // Thread lifecycle

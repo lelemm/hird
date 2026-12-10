@@ -59,9 +59,21 @@ export function startCodexVoiceCall(thread: string, sdpOffer: string, deps: Code
   return new CodexVoiceCall(thread, sdpOffer, deps, events, opts);
 }
 
-/** `thread/realtime/start`'s `initialItems` for `opts`: the language, as one developer item. */
+/** Realtime V3 startup context, without replacing the harness prompt. */
 export function callInitialItems(opts: VoiceCallOptions): Array<{ role: "developer"; text: string }> | undefined {
-  return opts.language ? [{ role: "developer", text: callLanguageInstruction(opts.language) }] : undefined;
+  const items: Array<{ role: "developer"; text: string }> = [];
+  if (opts.language) items.push({ role: "developer", text: callLanguageInstruction(opts.language) });
+  if (opts.parked) items.push({
+    role: "developer",
+    text: "HIRD call presence: An interrupted call is being restored, but the user's audio is not connected yet. Remain silent, including acknowledgments, until HIRD explicitly reports that the user is connected again. Continue ordinary background work if needed.",
+  });
+  return items.length ? items : undefined;
+}
+
+function presenceInstruction(connected: boolean): string {
+  return connected
+    ? "HIRD call presence: The user is connected to the call again. You may resume communicating with the user."
+    : "HIRD call presence: The user has been temporarily disconnected from the call. Do not give any voice feedback, including acknowledgments, until HIRD explicitly reports that the user is connected again. Continue ordinary background work if needed.";
 }
 
 class CodexVoiceCall implements VoiceCall {
@@ -109,6 +121,16 @@ class CodexVoiceCall implements VoiceCall {
     this.realtimeLive = true;
     this.deps.log("Codex voice call started");
     if (this.over) void this.stopRealtime();
+  }
+
+  async presence(connected: boolean): Promise<void> {
+    await this.accepted;
+    if (this.over || this.ending || !this.conn?.isOpen) return;
+    await this.conn.request("thread/realtime/appendText", {
+      threadId: this.thread,
+      role: "developer",
+      text: presenceInstruction(connected),
+    }, 4_000);
   }
 
   end(): void {

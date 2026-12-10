@@ -212,13 +212,14 @@ with the transcriber it chose (`target`, `instance`, `label`) beside the stream.
 
 **Confirmed (P391).** A target whose `initialize` `features` list `voiceCall` accepts these. A
 thread can be called when its effective capabilities contain `voiceCall`. The host is the
-WebRTC peer; only SDP and transcript text cross the wire. Full contract:
+WebRTC peer; only SDP, transcript text, and signalling cross the wire. Full contract:
 [plan/voice-call.md](plan/voice-call.md).
 
 | Method | Purpose |
 | --- | --- |
 | `voiceCall/start` (op) | `{ opId, threadId, sdpOffer, language? }` → `{ callId }`, once the harness accepted. `language` is a BCP-47 tag, sent only where the thread has `voiceCallLanguage` (P401). Errors: `capability_missing`, `thread_not_found`, `thread_in_use`, `limit_exceeded` (one call per thread), `provider_unavailable`, `needs_auth`. |
 | `voiceCall/end` | `{ callId }` → `{}`; ending an unknown or ended call is not an error. |
+| `voiceCall/presence` (additive `voiceCallPresence`) | `{ callId, connected }` → `{}`; hub-owned model instruction about the user's presence. On compatible resumes `voiceCall/start.parked` initializes a silent replacement peer. |
 | `voiceCall/answer` (daemon → host) | `{ callId, sdpAnswer }`, once. |
 | `voiceCall/state` (daemon → host) | `{ callId, state: connecting \| active \| ended, error? }`; `ended` is always last. |
 | `voiceCall/transcript` (daemon → host) | `{ callId, role: user \| assistant, text, final }`: the role's whole current utterance, replacing the previous one. |
@@ -226,8 +227,14 @@ WebRTC peer; only SDP and transcript text cross the wire. Full contract:
 Every notification for a call follows the start's result. The hub relays these as
 `hub/voiceCall/*` (the `callId` unchanged) to the media-owning window only. A window that unexpectedly leaves (or pauses a failed media
 peer) leaves a bounded, 120-second resume marker in the hub; a deliberate hang-up ends it.
-A dropped target ends it with an error and clears its marker. See the attach-side
+A dropped target ends it with an error and clears its marker. Renderer media-readiness signals control the hub’s bounded presence notices. See the attach-side
 [interrupted-call flow](plan/voice-call.md#interrupted-calls-owner-request-proposed-timing).
+
+Agent callers use daemon-originated `mesh/agentCallPolicy` and
+`mesh/agentCall` (op) / `mesh/agentCallStatus` for policy, invitation, and typed outcome.
+`mesh/userTimeZone` returns the hub's effective user-facing IANA time zone;
+all are additive and older hubs may return method not found. See the
+[agent call contract](plan/voice-call.md#agent-initiated-calls-to-android-owner-request).
 
 ### Providers
 

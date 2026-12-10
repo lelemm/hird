@@ -1491,3 +1491,13 @@ explicit, reasoned `stop_thread` is a last resort after a coordination request
 was delivered: only one notified, running local thread, with approvals and
 questions protected and no force-stop or subtree authority. This local mesh
 scope expires when the incident recovers or the coordinator finishes.
+
+### Calling the user
+
+`call_user(reason)` is exposed only when the hub's agent call policy permits it. It addresses
+the calling voice-capable thread, not arbitrary contacts, and rings a connected Android
+client only subject to hub consent, quiet periods, current desktop activity and call limits.
+The result distinguishes answered, declined, no answer, withdrawal, unavailable, unknown
+outcome and the user's explicit callback choices. Use the existing `wake_me_in` to honor a
+timed callback instruction; do not repeat a declined/uncertain call or an “I'll call back
+later” response. The hub's selected timezone is included in initial HIRD identity instructions.
