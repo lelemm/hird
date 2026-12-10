@@ -3,20 +3,51 @@ package dev.hird.android.core
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioDeviceCallback
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 
 /**
  * The phone's audio during a call: communication mode (so the platform's echo canceller runs
  * and the call's volume is the call volume), audio focus, and the output, chosen by
  * [CallRoute] between the speaker, the earpiece and a headset. [release] puts everything back.
  */
-class CallAudio(context: Context) {
+class CallAudio(private val context: Context) {
     private val am = context.getSystemService(AudioManager::class.java)
     private var savedMode = AudioManager.MODE_NORMAL
     private var focus: AudioFocusRequest? = null
     private var held = false
+    private var communicationListener: AudioManager.OnCommunicationDeviceChangedListener? = null
+    private var deviceCallback: AudioDeviceCallback? = null
+
+    /** Follow changes initiated by the OS (for example unplugging headphones). */
+    fun watchRoute(onChanged: (CallOutput?) -> Unit) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
+                    onChanged(device?.let(::kind))
+                }
+                am.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
+                communicationListener = listener
+            } else {
+                val callback = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) { onChanged(legacyOutput()) }
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) { onChanged(legacyOutput()) }
+                }
+                am.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+                deviceCallback = callback
+            }
+        }.onFailure { Log.w("hird-call", "Could not observe audio route changes", it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun legacyOutput(): CallOutput? =
+        CallRoute.pick(available(), am.isSpeakerphoneOn)
+
 
     fun acquire() {
         if (held) return
@@ -49,13 +80,17 @@ class CallAudio(context: Context) {
             if (pick == CallOutput.Bluetooth) { am.startBluetoothSco(); am.isBluetoothScoOn = true }
             else if (am.isBluetoothScoOn) { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
         }
-        return pick
+        return if (Build.VERSION.SDK_INT >= 31) am.communicationDevice?.let(::kind) else pick
     }
 
     @Suppress("DEPRECATION")
     fun release() {
         if (!held) return
         held = false
+        if (Build.VERSION.SDK_INT >= 31) runCatching { communicationListener?.let(am::removeOnCommunicationDeviceChangedListener) }
+        communicationListener = null
+        runCatching { deviceCallback?.let(am::unregisterAudioDeviceCallback) }
+        deviceCallback = null
         if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
         else {
             am.isSpeakerphoneOn = false
@@ -66,19 +101,21 @@ class CallAudio(context: Context) {
         focus = null
     }
 
+    private fun kind(d: AudioDeviceInfo): CallOutput? = when (d.type) {
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> CallOutput.Earpiece
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> CallOutput.Speaker
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> CallOutput.Wired
+        AudioDeviceInfo.TYPE_USB_HEADSET -> CallOutput.Usb
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> CallOutput.Bluetooth
+        else -> if (Build.VERSION.SDK_INT >= 31 && d.type == AudioDeviceInfo.TYPE_BLE_HEADSET) CallOutput.Bluetooth else null
+    }
+
     private fun devices(): Map<CallOutput, AudioDeviceInfo?> {
         val list: List<AudioDeviceInfo> = if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices
             else am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
         val out = LinkedHashMap<CallOutput, AudioDeviceInfo?>()
         for (d in list) {
-            val kind = when (d.type) {
-                AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> CallOutput.Earpiece
-                AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> CallOutput.Speaker
-                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> CallOutput.Wired
-                AudioDeviceInfo.TYPE_USB_HEADSET -> CallOutput.Usb
-                AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> CallOutput.Bluetooth
-                else -> if (Build.VERSION.SDK_INT >= 31 && d.type == AudioDeviceInfo.TYPE_BLE_HEADSET) CallOutput.Bluetooth else null
-            } ?: continue
+            val kind = kind(d) ?: continue
             out.putIfAbsent(kind, d)
         }
         return out

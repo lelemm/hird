@@ -1,20 +1,22 @@
 package dev.hird.android.notify
 
 import android.Manifest
+import android.app.Activity
 import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -22,18 +24,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.hird.android.core.CallConsent
 import dev.hird.android.core.CallManager
 import dev.hird.android.core.CallPhase
-import dev.hird.android.core.CallTime
+import dev.hird.android.core.CallOutput
 import dev.hird.android.core.HirdRuntime
-import dev.hird.android.core.get
-import dev.hird.android.core.text
-import dev.hird.android.ui.HirdColors
-import kotlinx.coroutines.delay
+import dev.hird.android.MainActivity
+import dev.hird.android.ui.*
 
 /** Call UI independent of the chat activity, including when the phone is locked. */
 class CallActivity : ComponentActivity() {
@@ -77,14 +80,23 @@ class CallActivity : ComponentActivity() {
         else { permissionId = id; permission.launch(Manifest.permission.RECORD_AUDIO) }
     }
 
+    /** Voluntary navigation to the exact calling hub/thread; never affects media. */
+    private fun minimize() {
+        if (!CallManager.phase.live) return
+        val thread = CallManager.key?.removePrefix("thread:")
+        startActivity(Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(Notifier.EXTRA_HUB, CallManager.hubKey)
+            .putExtra(Notifier.EXTRA_OPEN, thread))
+        finish()
+    }
+
     @Composable
     private fun Screen() {
         val incoming = TelecomCalls.incoming?.takeIf { requestedId == null || requestedId == it.id }
         val live = CallManager.phase.live
         val rt = incoming?.hub ?: CallManager.hubKey?.let { HirdRuntime.running[it] }
-        val shell = rt?.store?.view("shell")
-        val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        val colors = HirdColors.of(shell["theme"].text, shell["customPalette"], systemDark)
+        BackHandler(enabled = live && incoming == null) { minimize() }
         LaunchedEffect(autoAnswer, incoming?.id) {
             if (autoAnswer && incoming != null) {
                 autoAnswer = false
@@ -94,43 +106,46 @@ class CallActivity : ComponentActivity() {
         LaunchedEffect(incoming, live, CallManager.closing, CallManager.error) {
             if (incoming == null && !live && !CallManager.closing && CallManager.error == null) finish()
         }
-        MaterialTheme(colorScheme = if (colors.dark) darkColorScheme() else lightColorScheme()) {
-            Column(Modifier.fillMaxSize().background(colors.canvas).systemBarsPadding().padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
+        HirdTheme(rt?.store?.view("shell"), rt?.store?.view("designMetrics")) {
+            val colors = LocalHird.current
+            val type = LocalType.current
+            val metrics = LocalMetrics.current
+            Column(Modifier.fillMaxSize().background(colors.canvas).systemBarsPadding()
+                .padding(horizontal = metrics.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (live && incoming == null) dev.hird.android.ui.IconButton(YIcon.ChevronDown, "Minimize call and open chat") { minimize() }
+                    else Spacer(Modifier.width(metrics.touch))
+                    Text(rt?.name ?: "HIRD", color = colors.accent, style = type.heading,
+                        modifier = Modifier.weight(1f), textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(metrics.touch))
+                }
                 Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    if (live && incoming == null) Modifier.fillMaxWidth()
+                    else Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(metrics.xs),
                 ) {
-                    Spacer(Modifier.height(32.dp))
-                    Text(rt?.name ?: "HIRD", color = colors.accent, fontSize = 22.sp)
-                    Spacer(Modifier.height(24.dp))
                     Text(incoming?.title?.ifBlank { incoming.thread } ?: CallManager.title.ifBlank { "Voice call" },
-                        color = colors.text, fontSize = 30.sp, textAlign = TextAlign.Center)
-                    Text(listOfNotNull(incoming?.agent ?: TelecomCalls.activeAgent, incoming?.target ?: TelecomCalls.activeTarget).filter { it.isNotBlank() }.joinToString(" · "),
-                        color = colors.muted, fontSize = 16.sp)
+                        color = colors.text, style = type.title, textAlign = TextAlign.Center,
+                        maxLines = if (live) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                    val identity = listOfNotNull(incoming?.agent ?: TelecomCalls.activeAgent, incoming?.target ?: TelecomCalls.activeTarget)
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    if (identity.isNotBlank()) Text(identity, color = colors.muted, style = type.small, textAlign = TextAlign.Center)
                     (incoming?.thread ?: TelecomCalls.activeThread)?.let { thread ->
-                        Spacer(Modifier.height(6.dp))
-                        Text(thread, color = colors.muted, fontSize = 12.sp, textAlign = TextAlign.Center)
+                        Text(thread, color = colors.muted, style = type.monoSmall, textAlign = TextAlign.Center,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text(incoming?.reason ?: when (CallManager.phase) {
-                        CallPhase.Active -> "Connected"
-                        else -> CallManager.error ?: if (live) "Connecting…" else "Call ended"
-                    }, color = colors.text, textAlign = TextAlign.Center)
-                    CallManager.startedAt?.takeIf { live }?.let { started ->
-                        var now by remember(started) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-                        LaunchedEffect(started) {
-                            while (true) {
-                                now = SystemClock.elapsedRealtime()
-                                delay(1000 - (now - started) % 1000)
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Text(CallTime.elapsed(now - started), color = colors.muted, fontSize = 20.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(metrics.s), verticalAlignment = Alignment.CenterVertically) {
+                        Text(incoming?.reason ?: when (CallManager.phase) {
+                            CallPhase.Active -> "Connected"
+                            else -> CallManager.error ?: if (live) "Connecting…" else "Call ended"
+                        }, color = if (CallManager.phase == CallPhase.Active) colors.success else colors.text,
+                            style = type.ui, textAlign = TextAlign.Center)
+                        CallManager.startedAt?.takeIf { live }?.let { Clock(it) }
                     }
                 }
                 if (incoming != null) {
-                    Text("Call me back in", color = colors.muted)
+                    Text("Call me back in", color = colors.muted, style = type.ui)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         for ((label, response) in listOf(
                             "15 min" to TelecomCalls.Response.CallBackIn15Minutes,
@@ -145,22 +160,44 @@ class CallActivity : ComponentActivity() {
                         finish()
                     }) { Text("I’ll call back later") }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        Button(onClick = { TelecomCalls.decline(incoming.id); finish() },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.failure)) { Text("Decline") }
-                        Button(onClick = { answer(incoming.id) },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.success)) { Text("Answer") }
+                        CallAction(YIcon.PhoneEnd, "Decline", colors.failure, Color.White) { TelecomCalls.decline(incoming.id); finish() }
+                        CallAction(YIcon.Phone, "Answer", colors.success, colors.canvas) { answer(incoming.id) }
                     }
                 } else if (live) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        Button(onClick = { CallManager.mute(!CallManager.muted) }) { Text(if (CallManager.muted) "Unmute" else "Mute") }
-                        Button(onClick = { CallManager.useSpeaker(!CallManager.speaker) }) { Text(if (CallManager.speaker) "Earpiece" else "Speaker") }
+                    Spacer(Modifier.height(metrics.m))
+                    Column(Modifier.fillMaxWidth().weight(1f).clip(androidx.compose.foundation.shape.RoundedCornerShape(metrics.controlRadius))
+                        .background(colors.panel).padding(metrics.m)) {
+                        Text("Call transcript", color = colors.muted, style = type.rowTitle)
+                        Spacer(Modifier.height(metrics.s))
+                        if (CallManager.lines.isEmpty()) {
+                            Text("The conversation will appear here as you talk.", color = colors.muted, style = type.ui)
+                        } else CallLines(CallManager.lines, Modifier.fillMaxWidth().weight(1f))
                     }
-                    Spacer(Modifier.height(24.dp))
-                    Button(onClick = { CallManager.end(); finish() }, colors = ButtonDefaults.buttonColors(containerColor = colors.failure)) { Text("End call") }
+                    Spacer(Modifier.height(metrics.m))
+                    val muted = CallManager.muted
+                    val output = CallManager.output
+                    val speaker = output == CallOutput.Speaker
+                    val routeIcon = when (output) {
+                        CallOutput.Earpiece -> YIcon.Ear
+                        CallOutput.Wired, CallOutput.Usb, CallOutput.Bluetooth -> YIcon.Headphones
+                        else -> YIcon.Speaker
+                    }
+                    val routeLabel = when (output) {
+                        CallOutput.Earpiece -> "Earpiece"
+                        CallOutput.Wired, CallOutput.Usb, CallOutput.Bluetooth -> "Headset"
+                        else -> "Speaker"
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.Top) {
+                        CallAction(if (muted) YIcon.MicOff else YIcon.Mic, if (muted) "Unmute" else "Mute",
+                            if (muted) colors.accent else colors.input, if (muted) colors.onAccent else colors.text) { CallManager.mute(!muted) }
+                        CallAction(routeIcon, routeLabel, if (speaker) colors.accent else colors.input,
+                            if (speaker) colors.onAccent else colors.text) { CallManager.useSpeaker(!speaker) }
+                        CallAction(YIcon.PhoneEnd, "End call", colors.failure, Color.White) { CallManager.end(); finish() }
+                    }
                 } else {
                     Button(onClick = { CallManager.dismiss(); finish() }) { Text("Close") }
                 }
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(metrics.m))
             }
             if (incoming != null && consentId == incoming.id) AlertDialog(onDismissRequest = { consentId = null },
                 title = { Text("Talk with this agent") },
@@ -178,7 +215,11 @@ class CallActivity : ComponentActivity() {
             .setData(id?.let { Uri.fromParts("hird", it, null) })
             .putExtra(ID, id).putExtra(ANSWER, answer)
         fun open(context: Context, id: String? = null, answer: Boolean = false) {
-            context.startActivity(intent(context, id, answer))
+            val launch = intent(context, id, answer)
+            // A banner tap is navigation inside the existing activity stack, not a new task
+            // launch. NEW_TASK can otherwise restore a finishing call activity at the task root.
+            if (context is Activity) launch.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+            context.startActivity(launch)
         }
         fun pending(context: Context, id: String?, answer: Boolean, code: Int): PendingIntent {
             val options = if (Build.VERSION.SDK_INT >= 35) ActivityOptions.makeBasic()
@@ -186,5 +227,20 @@ class CallActivity : ComponentActivity() {
                 .toBundle() else null
             return PendingIntent.getActivity(context, code, intent(context, id, answer), PendingIntent.FLAG_IMMUTABLE, options)
         }
+    }
+}
+
+
+/** Circular touch targets with visible labels and TalkBack descriptions. */
+@Composable
+private fun CallAction(icon: YIcon, label: String, fill: Color, tint: Color, onClick: () -> Unit) {
+    val metrics = LocalMetrics.current
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(metrics.xs)) {
+        Box(Modifier.size(metrics.touch + metrics.s).clip(CircleShape).background(fill)
+            .clickable(onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
+            contentAlignment = Alignment.Center) {
+            Icon(icon, tint, size = metrics.icon + metrics.s)
+        }
+        Text(label, color = LocalHird.current.text, style = LocalType.current.small)
     }
 }

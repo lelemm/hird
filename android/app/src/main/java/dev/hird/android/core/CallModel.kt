@@ -62,7 +62,7 @@ data class CallFrame(
     val detail: String? = null,
 ) {
     companion object {
-        const val MAX_LINES = 8
+        const val MAX_LINES = 50
 
         fun of(o: JsonObject?): CallFrame {
             val lines = o?.get("transcript").objects.mapNotNull { l ->
@@ -268,6 +268,10 @@ object CallSdp {
 
 /** Where the call's sound goes. */
 enum class CallOutput { Earpiece, Speaker, Wired, Usb, Bluetooth }
+
+/** Only the phone's built-in earpiece warrants the proximity screen-off behavior. */
+internal fun callNeedsProximity(live: Boolean, output: CallOutput?) =
+    live && output == CallOutput.Earpiece
 
 object CallRoute {
     private val headsets = listOf(CallOutput.Wired, CallOutput.Usb, CallOutput.Bluetooth)

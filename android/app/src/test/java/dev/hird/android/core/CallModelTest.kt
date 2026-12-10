@@ -234,11 +234,20 @@ class CallModelTest {
         assertEquals("Another call is running", refused.detail)
     }
 
+    @Test fun proximity_is_only_for_a_live_earpiece_call() {
+        for (output in CallOutput.entries) {
+            assertEquals(output == CallOutput.Earpiece, callNeedsProximity(true, output))
+            assertFalse(callNeedsProximity(false, output))
+        }
+        assertFalse(callNeedsProximity(true, null))
+    }
+
     @Test fun the_transcript_keeps_its_last_lines() {
-        val many = (1..20).joinToString(",") { """{"role":"user","text":"l$it"}""" }
+        val many = (1..60).joinToString(",") { """{"role":"user","text":"l$it"}""" }
         val f = CallFrame.of(obj("""{"state":"active","transcript":[$many]}"""))
         assertEquals(CallFrame.MAX_LINES, f.lines.size)
-        assertEquals("l20", f.lines.last().text)
+        assertEquals("l11", f.lines.first().text)
+        assertEquals("l60", f.lines.last().text)
     }
 
     @Test fun the_capability_is_the_presence_of_the_composers_call_never_the_provider() {

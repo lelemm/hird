@@ -60,6 +60,8 @@ enum class YIcon(val path: String, val filled: Boolean = false, val glyph: Strin
     Unlink("M18.84 12.25l1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71 M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71 M8 2v3 M2 8h3 M16 22v-3 M22 16h-3", glyph = "disconnected"),
     File("M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z M14 2v4a2 2 0 0 0 2 2h4 M8 13h8 M8 17h6", glyph = "file"),
     Image("M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M9 7a2 2 0 1 0 0 4a2 2 0 1 0 0-4z M21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21", glyph = "image"),
+    ChevronDown("M6 9l6 6 6-6"),
+    ChevronUp("M6 15l6-6 6 6"),
     ArrowDown("M12 5v14 M19 12l-7 7-7-7", glyph = "down"),
     ArrowUp("M12 19V5 M5 12l7-7 7 7", glyph = "up"),
     CirclePlus("M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z M8 12h8 M12 8v8", glyph = "add-circle"),
@@ -79,6 +81,7 @@ enum class YIcon(val path: String, val filled: Boolean = false, val glyph: Strin
     StopFilled("M7 7h10v10H7z", filled = true, glyph = "stop-filled"),
     // A voice call (Call.kt).
     Phone("M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z", glyph = "phone"),
+    PhoneEnd("M3 15c0-3.5 4-6 9-6s9 2.5 9 6v2a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-2l-2-1h-4l-2 1v2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"),
     MicOff("M2 2l20 20 M18.89 13.23A7 7 0 0 0 19 12v-2 M5 10v2a7 7 0 0 0 12 5 M15 9.34V5a3 3 0 0 0-5.68-1.33 M9 9v3a3 3 0 0 0 5.12 2.12 M12 19v3", glyph = "mic-off"),
     Speaker("M11 5L6 9H2v6h4l5 4V5z M15.54 8.46a5 5 0 0 1 0 7.07 M19.07 4.93a10 10 0 0 1 0 14.14", glyph = "speaker"),
     Ear("M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0 M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4", glyph = "ear"),

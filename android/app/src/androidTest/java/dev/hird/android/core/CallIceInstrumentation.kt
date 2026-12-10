@@ -8,12 +8,21 @@ import java.util.concurrent.TimeUnit
 
 /** Device smoke test: exercises actual libwebrtc ICE gathering, without a provider or hub. */
 class CallIceInstrumentation : Instrumentation() {
+    private var mode: String? = null
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        mode = arguments?.getString("mode")
         start()
     }
 
     override fun onStart() {
+        if (mode == "ui" || mode == "proximity") {
+            val result = runCatching { if (mode == "ui") checkCallUi() else checkCallProximity() }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
+                Bundle().apply { putString("stream", "\n${result.getOrElse { it.stackTraceToString() }}\n") })
+            return
+        }
         val done = CountDownLatch(1)
         var result = "ICE gathering did not finish"
         var success = false

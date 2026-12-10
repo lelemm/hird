@@ -382,7 +382,7 @@ fun ThreadScreen(
         }
         // A voice call, whichever thread it is with (docs/07-ui.md#voice-calls-on-android).
         val resumable = composer["call"]["resumable"].flag()
-        CallBar(composer["key"].text, resumable)
+        CallErrorBar(composer["key"].text, resumable)
         if (resumable) {
             T(composer["call"]["status"].text ?: "Call again to resume", LocalType.current.ui, c.muted,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))

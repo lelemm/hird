@@ -46,6 +46,7 @@ object CallManager {
     private var peer: CallPeer? = null
     private var peerGeneration = 0L
     private var audio: CallAudio? = null
+    private var proximity: CallProximity? = null
     private var incomingId: String? = null
     private var serviceId: String? = null
     private var fed: Pair<String?, String?>? = null
@@ -94,7 +95,7 @@ object CallManager {
 
     fun useSpeaker(on: Boolean) {
         speaker = on
-        output = audio?.route(on)
+        outputChanged(audio?.route(on))
     }
 
     /** Retry releases the peer but preserves an active call; explicit Quit/Remove ends it. */
@@ -159,9 +160,13 @@ object CallManager {
     private fun openMedia(context: Context) {
         val a = CallAudio(context)
         audio = a
+        proximity = CallProximity(context)
         a.acquire()
+        a.watchRoute { route ->
+            if (audio === a && machine.phase.live) outputChanged(route)
+        }
         speaker = CallRoute.defaultSpeaker(a.available())
-        output = a.route(speaker)
+        outputChanged(a.route(speaker))
         val generation = ++peerGeneration
         // A callback already queued by the previous peer must not affect its replacement.
         peer = CallPeer(context, object : CallPeer.Listener {
@@ -172,12 +177,19 @@ object CallManager {
         }).also { it.start() }
     }
 
+    private fun outputChanged(route: CallOutput?) {
+        output = route
+        proximity?.setEnabled(callNeedsProximity(machine.phase.live, route))
+    }
+
     private fun close() {
         ++peerGeneration
         peer?.close(); peer = null
         val oldAudio = audio
         audio = null
         output = null
+        proximity?.setEnabled(false)
+        proximity = null
         controller?.store?.listeners?.remove(frames)
         val context = app
         val id = serviceId
