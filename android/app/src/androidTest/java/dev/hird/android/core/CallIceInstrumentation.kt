@@ -17,8 +17,12 @@ class CallIceInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
-        if (mode == "ui" || mode == "proximity") {
-            val result = runCatching { if (mode == "ui") checkCallUi() else checkCallProximity() }
+        if (mode == "ui" || mode == "proximity" || mode == "route") {
+            val result = runCatching { when (mode) {
+                "ui" -> checkCallUi()
+                "route" -> checkCallRoute()
+                else -> checkCallProximity()
+            } }
             finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
                 Bundle().apply { putString("stream", "\n${result.getOrElse { it.stackTraceToString() }}\n") })
             return

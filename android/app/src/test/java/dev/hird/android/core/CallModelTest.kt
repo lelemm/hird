@@ -292,6 +292,36 @@ class CallModelTest {
         assertNull(CallRoute.pick(emptyList(), speaker = true))
     }
 
+    @Test fun telecom_default_is_requested_only_after_active_endpoints_and_never_overrides_external_changes() {
+        val routes = CallRouteSelection()
+        val devices = listOf(CallOutput.Earpiece, CallOutput.Speaker)
+        assertNull(routes.next(devices, CallOutput.Earpiece))
+        routes.activate()
+        assertNull(routes.next(emptyList(), CallOutput.Earpiece))
+        assertNull(routes.next(devices, null))
+        assertEquals(CallRouteSelection.Choice(CallOutput.Speaker, false), routes.next(devices, CallOutput.Earpiece))
+        assertNull(routes.next(devices, CallOutput.Earpiece))
+        assertNull(routes.next(devices, CallOutput.Speaker))
+        // A later OS/external route change is not overridden.
+        assertNull(routes.next(devices, CallOutput.Earpiece))
+        routes.choose(true)
+        assertEquals(CallRouteSelection.Choice(CallOutput.Speaker, true), routes.next(devices, CallOutput.Earpiece))
+        routes.choose(false)
+        assertEquals(CallRouteSelection.Choice(CallOutput.Earpiece, true), routes.next(devices, CallOutput.Speaker))
+    }
+
+    @Test fun telecom_respects_explicit_choice_during_connecting_and_prefers_headset_by_default() {
+        val devices = listOf(CallOutput.Earpiece, CallOutput.Speaker, CallOutput.Bluetooth)
+        val routes = CallRouteSelection().apply { choose(true) }
+        assertNull(routes.next(devices, CallOutput.Bluetooth))
+        routes.activate()
+        assertEquals(CallRouteSelection.Choice(CallOutput.Speaker, true), routes.next(devices, CallOutput.Bluetooth))
+        val defaults = CallRouteSelection().apply { activate() }
+        assertEquals(CallRouteSelection.Choice(CallOutput.Bluetooth, false), defaults.next(devices, CallOutput.Earpiece))
+        defaults.choose(true)
+        assertEquals(CallRouteSelection.Choice(CallOutput.Speaker, true), defaults.next(devices, null))
+    }
+
     @Test fun elapsed_time_reads_like_a_phone_call() {
         assertEquals("0:00", CallTime.elapsed(0))
         assertEquals("0:42", CallTime.elapsed(42_900))
