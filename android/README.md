@@ -142,7 +142,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 | `ui/ThreadScreen.kt`, `ui/Transcript.kt`, `ui/Markdown.kt` | The thread: header, banners, transcript rows, request cards. |
 | `ui/Composer.kt` | The composer, queue, running commands and control row. |
 | `ui/Voice.kt`, `core/VoiceRecorder.kt`, `core/VoiceAudio.kt` | Dictation (docs/07-ui.md#voice-input): the mic in the button row when the frame has `voice`, RECORD_AUDIO asked at the first tap, `AudioRecord` on its own thread at the format's rate (or one the phone opens, resampled), ~100 ms base64 chunks to `composer.voiceAudio`, the words heard so far in place at the caret. The audio math and the caret mapping are unit-tested (`VoiceAudioTest`, `VoiceTapTest`). |
-| `ui/Call.kt`, `core/CallManager.kt`, `core/CallPeer.kt`, `core/CallAudio.kt`, `notify/CallService.kt` | A voice call with a thread ([docs/07-ui.md](../docs/07-ui.md#voice-calls-on-android), contract in [docs/plan/voice-call.md](../docs/plan/voice-call.md)): the phone in the button row when the composer has `call`, the one-time consent sheet, the call bar (state, clock, transcript, Mute, speaker, End). `CallManager` is the process's one call, so it outlives the activity; it belongs to the hub it was started on and goes on when another hub is selected (the call bar and its notification then name that hub; P406); `CallPeer` is the libwebrtc peer (Opus track, `oai-events` data channel, non-trickle offer) on its own thread; `CallAudio` sets communication mode, focus and the output; `CallService` is the microphone foreground service with Mute and End in its notification. |
+| `ui/Call.kt`, `core/CallManager.kt`, `core/CallPeer.kt`, `core/CallAudio.kt`, `notify/CallService.kt` | A voice call with a thread ([docs/07-ui.md](../docs/07-ui.md#voice-calls-on-android), contract in [docs/plan/voice-call.md](../docs/plan/voice-call.md)): the phone in the button row when the composer has `call`, the one-time consent sheet, the standalone call screen (state, clock, scrollable live transcript, icon controls, minimize) and global top-of-app return banner. `CallManager` is the process's one call, so it outlives the activity; it belongs to the hub it was started on and goes on when another hub is selected (the call banner and its notification then name that hub; P406); `CallPeer` is the libwebrtc peer (Opus track, `oai-events` data channel, non-trickle offer) on its own thread; `CallAudio` sets communication mode, focus and the output; `CallProximity` holds the native proximity screen-off wake lock only on the earpiece; `CallService` is the microphone foreground service with Mute and End in its notification. |
 | `core/CallModel.kt` | The call's pure logic, unit-tested in `CallModelTest`: every wire name (`CallWire`), the state machine with its deadlines and stale-frame rules (`CallMachine`), the SDP checks, the `call` frame, output routing, the clock, the consent flag. |
 | `ui/Agents.kt` | The agents pill and the Related agents sheet. |
 | `ui/agents/AgentsModel.kt` | The agents frame as plain values (pill entries, sheet order and folds, budget, time-limit menu, row under a held finger), unit-tested in `AgentsModelTest`. |
@@ -258,6 +258,19 @@ adb shell am instrument -w dev.hird.android.test/dev.hird.android.core.CallIceIn
 ```
 
 The output reports only whether the SDP is valid and the candidate count, not addresses.
+The standalone screen and return banner can be exercised with the test APK's isolated UI
+fixture (no provider or microphone):
+
+```sh
+adb shell pm grant dev.hird.android android.permission.POST_NOTIFICATIONS
+adb shell am instrument -w -e mode ui dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation
+```
+
+For the native proximity smoke test, set the emulator sensor to far (`adb emu sensor set proximity 10`),
+then run the same instrumentation with `-e mode proximity`. In a second terminal, on
+`PROXIMITY_READY` set proximity to 0; on `PROXIMITY_NEAR_OFF` set it to 10; on
+`PROXIMITY_RELEASED` set it to 0 again. It checks display off, on, and remaining on after
+release. Reset proximity to 10 afterward. This requires an emulator with a proximity sensor.
 
 Without KVM the emulator runs in software (`ANDROID_I_WANT_MY_TCG=yes emulator -avd hird-a3
 -no-window -gpu swiftshader_indirect -accel off`); it boots in about ten minutes. `adb shell input

@@ -364,6 +364,11 @@ The phone identifies the hub, target, agent and exact thread, including when its
   Answer requires human interaction and existing consent/microphone permissions; opening a
   notification or a background provider event never opens the microphone. Media/signalling
   follow the existing WebRTC path, with the shell call view independent of the selected composer.
+  The call screen has labeled icon controls, a scrolling live transcript (latest 50
+  utterances), and a minimize chevron/Back that takes the user to the exact hub and chat.
+  A top-of-app banner across all screens reopens it without renegotiating media. The call
+  owns an Android proximity screen-off wake lock only on the actual built-in earpiece route,
+  releasing on speaker/headset, failure or hang-up.
 - The screen offers **Try again in 15 minutes**, **30 minutes**, **1 hour**, **I'll call back
   later**, and **Decline**. The original MCP call polls an operation-scoped result for the
   invitation lifetime. A timed response explicitly instructs that caller to reuse
