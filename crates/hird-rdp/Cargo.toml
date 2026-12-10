@@ -1,0 +1,28 @@
+[package]
+name = "hird-rdp"
+description = "Renderer-neutral RDP client (IronRDP) driven over a byte stream: the remote desktop tab's session (docs/18-desktop.md)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# IronRDP (MIT/Apache-2.0, Devolutions): connection sequence with CredSSP/NLA, the active
+# session's decoders (RemoteFX, planar, interleaved), and input encoding. The blocking driver
+# runs on the session's own thread; no async runtime.
+ironrdp-blocking = "0.12"
+ironrdp-connector = "0.12"
+ironrdp-session = "0.13"
+ironrdp-graphics = "0.11"
+ironrdp-input = "0.9"
+ironrdp-pdu = "0.11"
+ironrdp-core = "0.3"
+# The TLS hop to the RDP server: rustls on ring, as the rest of the app (no OpenSSL, no aws-lc).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The server certificate's public key, which CredSSP binds the credentials to.
+x509-cert = { version = "0.2", default-features = false, features = ["std"] }
+sha2 = "0.10"
+
+[lints]
+workspace = true

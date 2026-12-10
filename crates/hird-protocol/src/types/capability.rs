@@ -23,6 +23,9 @@ open_enum! {
         HubHostRoutes = "hubHostRoutes",
         /// This target supports interactive PTY sessions.
         Terminal = "terminal",
+        /// `hirdd` answers `desktop/endpoint`: where the graphical desktop of this machine (the
+        /// Windows host of a WSL distro, or this machine itself) accepts RDP (docs/18-desktop.md).
+        RemoteDesktop = "remoteDesktop",
         /// Worktree file browser.
         FileView = "fileView",
         /// Bounded binary reads inside a worktree.

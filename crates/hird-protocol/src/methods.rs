@@ -572,6 +572,9 @@ catalogue! {
         /// Discover preview servers owned by the target user.
         PreviewPorts = "preview/ports" as PREVIEW_PORTS:
             t::Empty => t::PreviewPortsResult, HostToDaemon, request Control, response Bulk;
+        /// Find this machine's RDP endpoint, as `tunnel/open` reaches it (docs/18-desktop.md).
+        DesktopEndpoint = "desktop/endpoint" as DESKTOP_ENDPOINT:
+            t::Empty => t::DesktopEndpointResult, HostToDaemon, request Control, response Control;
         /// Declare an upload; returns its id and data stream, or that the content exists.
         UploadBegin = "upload/begin" as UPLOAD_BEGIN:
             t::UploadBeginParams => t::UploadBeginResult, HostToDaemon, request Control, response Control;

@@ -1287,6 +1287,9 @@ pub struct DaemonSummary {
     /// (`worktree/branches`, `worktree/create`'s `base`, P613).
     #[serde(default)]
     pub worktree_base: bool,
+    /// The daemon finds this machine's RDP endpoint (`desktop/endpoint`, docs/18-desktop.md).
+    #[serde(default)]
+    pub remote_desktop: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,

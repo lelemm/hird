@@ -32,6 +32,7 @@ import type {
   DaemonHandoverParams,
   DaemonHandoverResult,
   DaemonStatusResult,
+  DesktopEndpointResult,
   DiagnosticsGetResult,
   DialogCloseParams,
   DialogOpenParams,
@@ -376,6 +377,7 @@ export const METHODS = {
   BROWSER_CALL: "browser/call",
   TUNNEL_OPEN: "tunnel/open",
   PREVIEW_PORTS: "preview/ports",
+  DESKTOP_ENDPOINT: "desktop/endpoint",
   UPLOAD_BEGIN: "upload/begin",
   UPLOAD_END: "upload/end",
   UPLOAD_CANCEL: "upload/cancel",
@@ -717,6 +719,8 @@ export interface RequestMap {
   "tunnel/open": { params: TunnelOpenParams; result: TunnelOpenResult };
   /** Discover preview servers owned by the target user. */
   "preview/ports": { params: Empty; result: PreviewPortsResult };
+  /** Find this machine's RDP endpoint, as `tunnel/open` reaches it (docs/18-desktop.md). */
+  "desktop/endpoint": { params: Empty; result: DesktopEndpointResult };
   /** Declare an upload; returns its id and data stream, or that the content exists. */
   "upload/begin": { params: UploadBeginParams; result: UploadBeginResult };
   /** All bytes sent: verify the hash. */
@@ -989,6 +993,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "browser/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "tunnel/open": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "preview/ports": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "desktop/endpoint": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/begin": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/cancel": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
