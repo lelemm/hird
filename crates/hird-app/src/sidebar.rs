@@ -1487,25 +1487,18 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
         retry: view.retry,
         menu: has_menu,
     };
-    let eye = view.sessions.as_ref().map(|sessions| ux_side::discovery_eye_hit(ui, rect, &g, sessions.count));
-    let group_hit = eye.map_or(rect, |eye| rect.with_max_x(eye.left() - space::XS));
-    let id = if eye.is_some() || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions) {
+    let id = if has_disclosure || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions) {
         egui::Id::unique(("header-disclosure", s.id.as_str()))
     } else {
         egui::Id::unique(("header", s.id.as_str()))
     };
-    let resp = ux::interact(ui, group_hit, id, if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
+    let resp = ux::interact(ui, rect, id, if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
     let mut st = ux_side::state(&resp, &anchor);
     st.open |= app.ui.menu == Some(menu.clone());
-    let eye_anchor = format!("{anchor}.discovered");
-    let eye_id = egui::Id::unique(&eye_anchor);
     let more_id = id.with("more");
     let more_hit = ux_side::group_more_hit(ui, rect, &g);
-    let more_hot = ui.rect_contains_pointer(rect)
-        || ux_side::forced(&eye_anchor).focused
-        || ui.memory(|m| m.has_focus(eye_id) || m.has_focus(more_id));
-    let mut painted = ux_side::group_head_with_eye(ui, &p, rect, st, &g, eye, more_hot);
-    painted.whole.hit = group_hit;
+    let more_hot = ui.rect_contains_pointer(rect) || ui.memory(|m| m.has_focus(more_id));
+    let painted = ux_side::group_head(ui, &p, rect, st, &g, more_hot);
     if matches!(s.kind, SectionKind::Machine(_)) {
         let line = hird_core::design::line::HAIRLINE;
         ui.painter().hline(rect.x_range(), rect.bottom() - line / 2.0, egui::Stroke::new(line, p.border));
@@ -1514,19 +1507,6 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
         let a = ux::anatomy(rect, false, 0);
         let icon = Rect::from_min_size(egui::pos2(a.text_x, rect.center().y - 8.0), egui::Vec2::splat(16.0));
         crate::project_icons::paint_project(ui, app, icon, &project.id, &project.name);
-    }
-    if let Some((hit, sessions)) = eye.zip(view.sessions.as_ref()) {
-        let response = ux::interact(ui, hit, eye_id, Sense::click()).on_hover_text(&sessions.accessible_name);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &sessions.accessible_name));
-        #[cfg(feature = "desktop")]
-        ui.ctx().accesskit_node_builder(eye_id, |node| node.set_expanded(sessions.revealed));
-        let mut eye_state = ux_side::state(&response, &eye_anchor);
-        eye_state.open = sessions.revealed;
-        let eye = ux_side::discovery_eye(ui, &p, hit, eye_state, sessions.count);
-        ux_side::record_visible(ui, eye_anchor, eye);
-        if response.clicked() {
-            toggle_discovered_sessions(app, s);
-        }
     }
     // Its Retry (an offline machine's group): the word's hit, as the state sheet records it.
     if let Some(r) = painted.retry {
@@ -1548,7 +1528,7 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
         let label = format!("{} {name}", if s.collapsed { "Expand" } else { "Collapse" });
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !s.collapsed, &label));
         #[cfg(feature = "desktop")]
-        if eye.is_some() || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions) {
+        if has_disclosure || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions) {
             ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(!s.collapsed));
         }
     }
@@ -1583,7 +1563,7 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
         ui.ctx().request_repaint();
     }
     if has_menu {
-        let focused = resp.has_focus() || ui.memory(|m| m.has_focus(eye_id) || m.has_focus(more_id));
+        let focused = resp.has_focus() || ui.memory(|m| m.has_focus(more_id));
         let shift_f10 = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
         if resp.secondary_clicked() || shift_f10 {
             ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));

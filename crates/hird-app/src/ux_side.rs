@@ -653,40 +653,7 @@ pub(crate) fn group_more_hit(ui: &Ui, rect: Rect, h: &GroupHead<'_>) -> Option<R
     })
 }
 
-pub(crate) fn discovery_eye_hit(ui: &Ui, rect: Rect, h: &GroupHead<'_>, count: usize) -> Rect {
-    let a = ux::anatomy(rect, false, 0);
-    let width = small_size(ui, &count.to_string()).x + row::ICON + space::XS;
-    let retry = if h.retry { small_size(ui, "Retry").x - control::PAD_X_SMALL * 2.0 + row::GAP } else { 0.0 };
-    let old = if h.older { META_GLYPH + row::GAP } else { 0.0 };
-    let context = (width_of_target(ui, &group_target(h)) + old)
-        .max(if h.menu { row::ICON + row::GAP } else { 0.0 });
-    let cap = (a.right - a.text_x - retry - width - row::ICON_HIT - 2.0 * space::S).max(row::ICON);
-    let right = a.right - retry - context.min(cap) - space::S;
-    Rect::from_min_size(pos2(right - width, rect.top()), vec2(width, row::ONE))
-}
-
-fn width_of_target(ui: &Ui, target: &str) -> f32 {
-    width(ui, target, font(text::CAPTION))
-}
-
-pub(crate) fn discovery_eye(ui: &Ui, p: &Palette, hit: Rect, state: Interaction, count: usize) -> Painted {
-    let face = Rect::from_center_size(hit.center(), vec2(hit.width(), control::HEIGHT_SMALL));
-    let painter = ui.painter();
-    if state.pressed || state.hovered || state.open {
-        painter.rect_filled(face, radius::CONTROL, if state.pressed { p.pressed } else { p.hover });
-    }
-    let ink = if state.hovered || state.pressed || state.focused || state.open { p.text } else { p.text2 };
-    let left = face.left() + control::PAD_X_SMALL;
-    let glyph = ux::glyph(painter, pos2(left + row::ICON / 2.0, face.center().y), row::ICON, icon::EYE, ink);
-    let count = put(painter, galley(ui, &count.to_string(), font(text::CAPTION), ink),
-        left + row::ICON + space::XS, face.top(), face.height(), ink);
-    if state.focused {
-        ux::focus_ring(painter, hit, p.focus);
-    }
-    painted(face, hit, Some(glyph.union(count)))
-}
-
-pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &GroupHead<'_>, eye: Option<Rect>, more_hot: bool) -> HeadPainted {
+pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &GroupHead<'_>, more_hot: bool) -> HeadPainted {
     let painter = ui.painter();
     let live = h.toggles || h.menu;
     let st = if live { st } else { Interaction { hovered: false, pressed: false, focused: false, ..st } };
@@ -696,6 +663,10 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
     let cap = font(text::CAPTION);
     let retry = group_retry_hit(ui, rect, h);
     let mut right = retry.map_or(a.right, |hit| hit.left() + control::PAD_X_SMALL - row::GAP);
+    let count = (h.toggles && !h.expanded && h.count > 0).then(|| format!(" · {}", h.count));
+    let count_w = count.as_ref().map_or(0.0, |c| width(ui, c, cap.clone()));
+    let mark_w = if h.temporary { space::XS + META_GLYPH } else { 0.0 };
+    let name_x = a.text_x + if h.project_icon { 24.0 } else { 0.0 };
     let more = (more_hot || st.hovered || st.focused || st.open)
         .then(|| group_more_hit(ui, rect, h)).flatten();
     if let Some(hit) = more {
@@ -704,12 +675,11 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
     } else {
         let target = group_target(h);
         if !target.is_empty() {
-            let label = if let Some(eye) = eye {
-                let old = if h.older { META_GLYPH + row::GAP } else { 0.0 };
-                elided(ui, &target, &cap, p.text2, right - eye.right() - space::S - old)
-            } else {
-                galley(ui, &target, cap.clone(), p.text2)
-            };
+            // Leave room for the leading name even when a target name is very long.
+            let warning = if h.older { META_GLYPH + row::GAP } else { 0.0 };
+            let available = right - name_x - count_w - mark_w - warning - row::GAP;
+            let target_budget = available - (available / 2.0).min(width(ui, h.name, cap.clone()));
+            let label = elided(ui, &target, &cap, p.text2, target_budget);
             right = put_right(painter, label, right, a.line_top, lh, p.text2).left() - row::GAP;
         }
         if h.older {
@@ -717,13 +687,6 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
             right -= META_GLYPH + row::GAP;
         }
     }
-    if let Some(eye) = eye {
-        right = eye.left() - space::S;
-    }
-    let count = (h.toggles && !h.expanded && h.count > 0).then(|| format!(" · {}", h.count));
-    let count_w = count.as_ref().map_or(0.0, |c| width(ui, c, cap.clone()));
-    let mark_w = if h.temporary { space::XS + META_GLYPH } else { 0.0 };
-    let name_x = a.text_x + if h.project_icon { 24.0 } else { 0.0 };
     let nr = put(painter, elided(ui, h.name, &cap, p.text2, right - name_x - count_w - mark_w), name_x, a.line_top, lh, p.text2);
     let mut x = nr.right();
     // The label's text box: the name and its count as drawn (the temporary mark is not text).
@@ -740,8 +703,7 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
         small_button(ui, p, b, forced("retry"), "Retry");
     }
     if st.focused {
-        let hit = eye.map_or(rect, |eye| rect.with_max_x(eye.left() - space::XS));
-        ux::focus_ring(painter, hit, p.focus);
+        ux::focus_ring(painter, rect, p.focus);
     }
     HeadPainted { whole: painted(rect, rect, Some(label)), retry, more }
 }
@@ -1891,6 +1853,34 @@ pub(crate) fn passive(p: Painted) -> crate::anchors::Anchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_group_header_keeps_project_name_visible_with_long_target() {
+        let ctx = egui::Context::default();
+        let _app = crate::app::tests::demo_app(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(200.0, row::ONE));
+            let h = GroupHead {
+                name: "Portal",
+                project_icon: true,
+                count: 4,
+                toggles: true,
+                expanded: false,
+                temporary: false,
+                target: "a-very-long-machine-name-that-cannot-fit-in-the-sidebar",
+                connection: None,
+                older: false,
+                retry: false,
+                menu: true,
+            };
+            let painted = group_head(ui, &Palette::DARK, rect, Interaction::default(), &h, false);
+            let label = painted.whole.text.unwrap();
+            let expected = width(ui, "Portal · 4", font(text::CAPTION));
+            assert!((label.width() - expected).abs() < 1.0, "{label:?}");
+            assert!(label.right() < rect.right());
+        });
+        out.textures_delta.clear();
+    }
 
     #[test]
     fn right_anchored_selector_aligns_its_right_edge_and_clears_the_title_bar() {

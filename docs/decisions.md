@@ -957,7 +957,8 @@ indicator on the icon.
   Replace shortcut, Clear cache, Reclaim, Transfer and the remote-PC update keep the regular
   primary fill. The integrator inbox uses the shared dialog host with Dismiss and Later.
 - **Confirmed — discovered projects.** Temporary folders appear under **Discovered projects**.
-  A counted eye reveals discovered sessions in a section. Opening one reveals it temporarily.
+  Opening a discovered session reveals it temporarily. The counted eye was removed at the
+  owner’s request (2026-12-09); the section menu retains the counted show/hide action.
   Pinning it or moving it to a project gives it lasting placement.
 - **Proposed — dialog ownership.** The visible dialog owns keys and assistive actions. Its
   menu or calendar takes focus while open and returns it to its trigger. Closing the dialog
