@@ -11,7 +11,8 @@
 //! shared RGBA [`Screen`] with the changed rectangle; `wake` is called whenever there is something
 //! for the caller (a frame, bytes to send, a status change).
 //!
-//! The password is used once, for CredSSP, and dropped with the connector (invariant 12).
+//! The password is used once, for CredSSP, and dropped with the connector (invariant 12). An Entra
+//! sign-in carries a token bound to a key held in memory only.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -19,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+pub mod entra;
 mod tls;
 mod worker;
 
@@ -47,6 +49,15 @@ impl Credentials {
             _ => (self.username.clone(), None),
         }
     }
+}
+
+/// How to sign in.
+#[derive(Debug)]
+pub enum Auth {
+    /// NLA (CredSSP) with a user name and password.
+    Password(Credentials),
+    /// Microsoft Entra ID (RDS AAD Auth): no password; the host must be Entra joined.
+    Entra(Box<entra::EntraLogin>),
 }
 
 /// How to connect.
@@ -172,7 +183,7 @@ impl fmt::Debug for Session {
 impl Session {
     /// Starts connecting on a new thread. The stream it talks over must already reach the
     /// server: bytes the server sent go to [`Session::feed`].
-    pub fn start(options: Options, credentials: Credentials, wake: Wake) -> Self {
+    pub fn start(options: Options, auth: Auth, wake: Wake) -> Self {
         let shared = Arc::new(Shared {
             screen: Mutex::new(Screen::default()),
             status: Mutex::new(Status::Connecting),
@@ -184,7 +195,7 @@ impl Session {
         let pipe = worker::Pipe::new(from_session, to_session, shared.clone(), wake.clone());
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new().name("hird-rdp".into()).spawn(move || {
-            let outcome = worker::run(&options, credentials, pipe, &thread_shared, &wake);
+            let outcome = worker::run(&options, auth, pipe, &thread_shared, &wake);
             let reason = match outcome {
                 Ok(reason) => reason,
                 Err(_) if thread_shared.closing.load(Ordering::Acquire) => None,

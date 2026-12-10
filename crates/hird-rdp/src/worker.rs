@@ -18,7 +18,7 @@ use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStageBuilder, ActiveStageOutput};
 
-use crate::{Button, Credentials, Input, InputQueue, Options, Rect, Shared, Status, ToWorker, Wake, lock};
+use crate::{Auth, Button, Input, InputQueue, Options, Rect, Shared, Status, ToWorker, Wake, lock};
 
 /// The stream under TLS: tunnel bytes in through a channel, bytes out through another.
 pub(crate) struct Pipe {
@@ -96,8 +96,14 @@ impl NetworkClient for NoNetwork {
     }
 }
 
-fn config(options: &Options, credentials: Credentials) -> Config {
-    let (username, domain) = credentials.split();
+fn config(options: &Options, auth: &mut Auth) -> Config {
+    let (username, password, domain) = match auth {
+        Auth::Password(c) => {
+            let (user, domain) = c.split();
+            (user, std::mem::take(&mut c.password), domain)
+        }
+        Auth::Entra(_) => (String::new(), String::new(), None),
+    };
     let platform = if cfg!(windows) {
         MajorPlatformType::WINDOWS
     } else if cfg!(target_os = "android") {
@@ -117,9 +123,9 @@ fn config(options: &Options, credentials: Credentials) -> Config {
         monitor_extended_layout: None,
         relative_mouse_input: false,
         enable_tls: false,
-        enable_credssp: true,
+        enable_credssp: matches!(auth, Auth::Password(_)),
         enable_standard_rdp_security: false,
-        credentials: RdpCredentials::UsernamePassword { username, password: credentials.password },
+        credentials: RdpCredentials::UsernamePassword { username, password },
         domain,
         client_build: 0,
         client_name: options.client_name.clone(),
@@ -154,18 +160,25 @@ fn config(options: &Options, credentials: Credentials) -> Config {
 }
 
 /// Connects, then runs the session until it ends. `Ok(reason)`: the server ended it.
-pub(crate) fn run(options: &Options, credentials: Credentials, pipe: Pipe, shared: &Arc<Shared>, wake: &Wake) -> Result<Option<String>, String> {
+pub(crate) fn run(options: &Options, mut auth: Auth, pipe: Pipe, shared: &Arc<Shared>, wake: &Wake) -> Result<Option<String>, String> {
     let mut framed = ironrdp_blocking::Framed::new(pipe);
     // The connector only reports this address to the server; the stream is the tunnel's.
-    let mut connector = ClientConnector::new(config(options, credentials), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    let mut connector = ClientConnector::new(config(options, &mut auth), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    if matches!(auth, Auth::Entra(_)) {
+        connector = connector.with_entra_auth();
+    }
     let should_upgrade = ironrdp_blocking::connect_begin(&mut framed, &mut connector).map_err(|e| explain(&chain(&e)))?;
     let pipe = framed.into_inner_no_leftover();
     let (tls, public_key, certificate) = crate::tls::upgrade(pipe, &options.server_name)?;
     let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_blocking::Framed::new(tls);
-    let connected = ironrdp_blocking::connect_finalize(upgraded, connector, &mut framed, &mut NoNetwork, options.server_name.clone().into(), public_key, None)
-        .and_then(ironrdp_connector::ConnectionOutcome::into_connected)
-        .map_err(|e| explain(&chain(&e)))?;
+    let connected = match &auth {
+        Auth::Password(_) => ironrdp_blocking::connect_finalize(upgraded, connector, &mut framed, &mut NoNetwork, options.server_name.clone().into(), public_key, None)
+            .and_then(ironrdp_connector::ConnectionOutcome::into_connected)
+            .map_err(|e| explain(&chain(&e)))?,
+        Auth::Entra(login) => finalize_entra(connector, &mut framed, login)?,
+    };
+    drop(auth);
 
     let (width, height) = (connected.desktop_size.width, connected.desktop_size.height);
     let mut image = DecodedImage::new(PixelFormat::RgbA32, width, height);
@@ -209,6 +222,42 @@ pub(crate) fn run(options: &Options, credentials: Credentials, pipe: Pipe, share
             return Ok(end);
         }
     }
+}
+
+/// The rest of the connection sequence for RDS AAD Auth: the connector asks for the assertion
+/// when the server's nonce arrives; everything else is the usual sequence.
+fn finalize_entra(mut connector: ClientConnector, framed: &mut TlsFramed, login: &crate::entra::EntraLogin) -> Result<ironrdp_connector::ConnectionResult, String> {
+    let fail = |e: ironrdp_connector::ConnectorError| explain_entra(&chain(&e));
+    let mut buf = ironrdp_core::WriteBuf::new();
+    loop {
+        if connector.should_perform_multitransport() {
+            buf.clear();
+            let written = connector.skip_multitransport(&mut buf).map_err(fail)?;
+            if written.size().is_some() {
+                framed.write_all(buf.filled()).map_err(|e| e.to_string())?;
+            }
+            continue;
+        }
+        if let Some(nonce) = connector.entra_server_nonce().map(str::to_owned) {
+            let assertion = login.key.assertion(login, &nonce)?;
+            buf.clear();
+            let written = connector.submit_entra_assertion(&assertion, &mut buf).map_err(fail)?;
+            if let Some(n) = written.size() {
+                // The host expects the assertion in one TLS record.
+                framed.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            }
+            buf.clear();
+            continue;
+        }
+        ironrdp_blocking::single_sequence_step(framed, &mut connector, &mut buf).map_err(fail)?;
+        if let Some(outcome) = connector.state.take_outcome() {
+            return outcome.into_connected().map_err(fail);
+        }
+    }
+}
+
+fn explain_entra(error: &str) -> String {
+    format!("Signing in with Microsoft Entra ID failed: {error}")
 }
 
 type TlsFramed = ironrdp_blocking::Framed<rustls::StreamOwned<rustls::ClientConnection, Pipe>>;

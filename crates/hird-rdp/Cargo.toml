@@ -23,6 +23,17 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The server certificate's public key, which CredSSP binds the credentials to.
 x509-cert = { version = "0.2", default-features = false, features = ["std"] }
 sha2 = "0.10"
+# Microsoft Entra sign-in (RDS AAD Auth): the proof-of-possession key and the signed assertion
+# (picky is IronRDP's own JOSE and key library, already in its dependency tree).
+picky = { version = "=7.0.0-rc.26", default-features = false, features = ["jose"] }
+base64 = "0.22"
+serde_json.workspace = true
+getrandom = "0.3"
+url = "2.5"
+
+[dev-dependencies]
+# Only for `examples/connect.rs`, which saves what it saw.
+png = "0.17"
 
 [lints]
 workspace = true
