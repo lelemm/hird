@@ -368,7 +368,10 @@ The phone identifies the hub, target, agent and exact thread, including when its
   utterances), and a minimize chevron/Back that takes the user to the exact hub and chat.
   A top-of-app banner across all screens reopens it without renegotiating media. The call
   owns an Android proximity screen-off wake lock only on the actual built-in earpiece route,
-  releasing on speaker/headset, failure or hang-up.
+  releasing on speaker/headset, failure or hang-up. Telecom owns audio mode, focus and routes,
+  including speaker changes via its endpoint API (legacy call audio route before Android 14).
+  WebRTC uses voice-communication audio attributes; the UI and proximity follow Telecom's
+  confirmed endpoint, not an independent AudioManager request.
 - The screen offers **Try again in 15 minutes**, **30 minutes**, **1 hour**, **I'll call back
   later**, and **Decline**. The original MCP call polls an operation-scoped result for the
   invitation lifetime. A timed response explicitly instructs that caller to reuse

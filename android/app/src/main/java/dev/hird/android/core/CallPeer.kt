@@ -1,6 +1,7 @@
 package dev.hird.android.core
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.util.Log
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
@@ -87,6 +88,10 @@ class CallPeer(context: Context, private val listener: Listener) {
         initialize(app)
         val audioError = { what: String -> fail("The call's audio stopped: $what") }
         val module = JavaAudioDeviceModule.builder(app)
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build())
             // The phone's own echo canceller and noise suppressor where it has them; WebRTC's
             // audio processing (echo cancellation, noise suppression, gain) runs as well.
             .setUseHardwareAcousticEchoCanceler(true)

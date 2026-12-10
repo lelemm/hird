@@ -185,13 +185,15 @@ class CallActivity : ComponentActivity() {
                     val routeLabel = when (output) {
                         CallOutput.Earpiece -> "Earpiece"
                         CallOutput.Wired, CallOutput.Usb, CallOutput.Bluetooth -> "Headset"
-                        else -> "Speaker"
+                        CallOutput.Speaker -> "Speaker"
+                        null -> "Audio"
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.Top) {
                         CallAction(if (muted) YIcon.MicOff else YIcon.Mic, if (muted) "Unmute" else "Mute",
                             if (muted) colors.accent else colors.input, if (muted) colors.onAccent else colors.text) { CallManager.mute(!muted) }
                         CallAction(routeIcon, routeLabel, if (speaker) colors.accent else colors.input,
-                            if (speaker) colors.onAccent else colors.text) { CallManager.useSpeaker(!speaker) }
+                            if (speaker) colors.onAccent else colors.text,
+                            description = if (speaker) "Switch to earpiece or headset" else "Switch to speaker") { CallManager.useSpeaker(!speaker) }
                         CallAction(YIcon.PhoneEnd, "End call", colors.failure, Color.White) { CallManager.end(); finish() }
                     }
                 } else {
@@ -233,11 +235,11 @@ class CallActivity : ComponentActivity() {
 
 /** Circular touch targets with visible labels and TalkBack descriptions. */
 @Composable
-private fun CallAction(icon: YIcon, label: String, fill: Color, tint: Color, onClick: () -> Unit) {
+private fun CallAction(icon: YIcon, label: String, fill: Color, tint: Color, description: String = label, onClick: () -> Unit) {
     val metrics = LocalMetrics.current
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(metrics.xs)) {
         Box(Modifier.size(metrics.touch + metrics.s).clip(CircleShape).background(fill)
-            .clickable(onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
+            .clickable(onClickLabel = description, onClick = onClick).semantics { contentDescription = description },
             contentAlignment = Alignment.Center) {
             Icon(icon, tint, size = metrics.icon + metrics.s)
         }

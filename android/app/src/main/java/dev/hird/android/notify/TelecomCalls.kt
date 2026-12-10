@@ -17,6 +17,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.OutcomeReceiver
+import android.telecom.CallAudioState
+import android.telecom.CallEndpoint
+import android.telecom.CallEndpointException
 import android.telecom.Connection
 import android.telecom.ConnectionRequest
 import android.telecom.ConnectionService
@@ -30,6 +34,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.hird.android.R
 import dev.hird.android.core.CallManager
+import dev.hird.android.core.CallOutput
+import dev.hird.android.core.CallRouteSelection
 import dev.hird.android.core.CallPhase
 import dev.hird.android.core.HubRuntime
 import dev.hird.android.core.get
@@ -191,8 +197,14 @@ object TelecomCalls {
         connection?.takeIf { it.id == id }?.finish(cause)
     }
 
+    fun currentOutput(id: String): CallOutput? = connection?.takeIf { it.id == id }?.output
+
+    fun useSpeaker(id: String, speaker: Boolean) {
+        connection?.takeIf { it.id == id }?.chooseSpeaker(speaker)
+    }
+
     fun phaseChanged(phase: CallPhase) {
-        if (phase == CallPhase.Active) connection?.setActive()
+        if (phase == CallPhase.Active) connection?.activate()
         else if (!phase.live && (answering != null || outgoing != null)) {
             connection?.finish(if (phase == CallPhase.Failed) DisconnectCause.ERROR else DisconnectCause.LOCAL)
             outgoing = null
@@ -260,6 +272,108 @@ object TelecomCalls {
             connectionProperties = PROPERTY_SELF_MANAGED
             setAudioModeIsVoip(true)
         }
+        private val routes = CallRouteSelection()
+        private var endpoints: List<CallEndpoint> = emptyList()
+        private var legacyRoutes = 0
+        var output: CallOutput? = null
+            private set
+
+        // CallManager calls this after WebRTC is ready. Wait for both current and available
+        // endpoints, which Android may publish before or after the ACTIVE transition.
+        fun activate() {
+            if (state != STATE_ACTIVE) setActive()
+            routes.activate()
+            applyRouteChoice()
+        }
+
+        fun chooseSpeaker(speaker: Boolean) {
+            routes.choose(speaker)
+            applyRouteChoice()
+        }
+
+        override fun onAvailableCallEndpointsChanged(availableEndpoints: List<CallEndpoint>) {
+            val snapshot = availableEndpoints.toList()
+            main.post {
+                if (connection !== this || Build.VERSION.SDK_INT < 34) return@post
+                endpoints = snapshot
+                applyRouteChoice()
+            }
+        }
+
+        override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
+            main.post {
+                if (connection !== this || Build.VERSION.SDK_INT < 34) return@post
+                publishOutput(endpointOutput(callEndpoint))
+                applyRouteChoice()
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onCallAudioStateChanged(state: CallAudioState) {
+            main.post {
+                if (connection !== this || Build.VERSION.SDK_INT >= 34) return@post
+                legacyRoutes = state.supportedRouteMask
+                publishOutput(legacyOutput(state.route))
+                applyRouteChoice()
+            }
+        }
+
+        private fun publishOutput(route: CallOutput?) {
+            output = route
+            CallManager.telecomOutputChanged(id, route)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun applyRouteChoice() {
+            if (connection !== this || state != STATE_ACTIVE) return
+            val available = if (Build.VERSION.SDK_INT >= 34) endpoints.mapNotNull(::endpointOutput)
+                else listOf(CallAudioState.ROUTE_WIRED_HEADSET, CallAudioState.ROUTE_BLUETOOTH,
+                    CallAudioState.ROUTE_EARPIECE, CallAudioState.ROUTE_SPEAKER)
+                    .filter { legacyRoutes and it != 0 }.mapNotNull(::legacyOutput)
+            val choice = routes.next(available, output) ?: return
+            val ctx = context ?: return
+            fun unavailable() {
+                if (connection !== this) return
+                android.util.Log.w("hird-call", "Telecom could not select ${choice.output}")
+                if (choice.explicit) Toast.makeText(ctx, "Android could not switch the call's audio output.", Toast.LENGTH_SHORT).show()
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    val endpoint = endpoints.firstOrNull { endpointOutput(it) == choice.output }
+                    if (endpoint == null) unavailable()
+                    else requestCallEndpointChange(endpoint, ctx.mainExecutor,
+                        object : OutcomeReceiver<Void, CallEndpointException> {
+                            override fun onResult(result: Void?) {} // actual endpoint callback confirms the route
+                            override fun onError(error: CallEndpointException) { unavailable() }
+                        })
+                } else {
+                    val route = when (choice.output) {
+                        CallOutput.Earpiece -> CallAudioState.ROUTE_EARPIECE
+                        CallOutput.Speaker -> CallAudioState.ROUTE_SPEAKER
+                        CallOutput.Wired, CallOutput.Usb -> CallAudioState.ROUTE_WIRED_HEADSET
+                        CallOutput.Bluetooth -> CallAudioState.ROUTE_BLUETOOTH
+                    }
+                    if (legacyRoutes and route == 0) unavailable() else setAudioRoute(route)
+                }
+            }.onFailure { unavailable() }
+        }
+
+        private fun endpointOutput(endpoint: CallEndpoint): CallOutput? = when (endpoint.endpointType) {
+            CallEndpoint.TYPE_EARPIECE -> CallOutput.Earpiece
+            CallEndpoint.TYPE_SPEAKER -> CallOutput.Speaker
+            CallEndpoint.TYPE_WIRED_HEADSET -> CallOutput.Wired
+            CallEndpoint.TYPE_BLUETOOTH -> CallOutput.Bluetooth
+            else -> null
+        }
+
+        private fun legacyOutput(route: Int): CallOutput? = when (route) {
+            CallAudioState.ROUTE_EARPIECE -> CallOutput.Earpiece
+            CallAudioState.ROUTE_SPEAKER -> CallOutput.Speaker
+            CallAudioState.ROUTE_WIRED_HEADSET -> CallOutput.Wired
+            CallAudioState.ROUTE_BLUETOOTH -> CallOutput.Bluetooth
+            else -> null
+        }
+
         override fun onShowIncomingCallUi() { main.post { if (inbound) showRing(id) } }
         override fun onAnswer() { main.post {
             val ctx = context ?: return@post

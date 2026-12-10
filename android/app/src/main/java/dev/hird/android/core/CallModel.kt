@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /*
  * A voice call with a thread (docs/plan/voice-call.md, docs/07-ui.md#voice-calls-on-android): this phone is
  * the WebRTC peer, the controller relays the offer and the answer. Everything here is plain
- * Kotlin, unit-tested in CallModelTest; `CallPeer`, `CallAudio` and `CallManager` do the Android
+ * Kotlin, unit-tested in CallModelTest; `CallPeer`, Telecom and `CallManager` do the Android
  * side.
  */
 
@@ -285,6 +285,32 @@ object CallRoute {
         return headsets.firstOrNull { it in available }
             ?: CallOutput.Earpiece.takeIf { it in available }
             ?: available.firstOrNull()
+    }
+}
+
+/** A single initial route selection once Telecom reports its active endpoints. Explicit
+ * choices made while connecting are queued, and external route changes are not overridden. */
+internal class CallRouteSelection {
+    data class Choice(val output: CallOutput, val explicit: Boolean)
+    private var active = false
+    private var initialized = false
+    private var requestedSpeaker: Boolean? = null
+
+    fun activate() { active = true }
+
+    fun choose(speaker: Boolean) { requestedSpeaker = speaker }
+
+    fun next(available: List<CallOutput>, current: CallOutput?): Choice? {
+        if (!active || available.isEmpty()) return null
+        val requested = requestedSpeaker
+        // An unknown current route (e.g. streaming) must not block an explicit selection.
+        if (current == null && requested == null) return null
+        if (initialized && requested == null) return null
+        initialized = true
+        requestedSpeaker = null
+        val speaker = requested ?: CallRoute.defaultSpeaker(available)
+        val target = if (requested == true) CallOutput.Speaker else CallRoute.pick(available, speaker)
+        return target?.takeIf { it != current }?.let { Choice(it, requested != null) }
     }
 }
 
