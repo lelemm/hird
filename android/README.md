@@ -271,7 +271,38 @@ run `adb shell am instrument -w -e mode route dev.hird.android.test/dev.hird.and
 It checks the route reported by the OS and the actual device of a silent communication audio
 track; where the device exposes both routes it switches speaker → earpiece → speaker.
 Emulator images with a speaker-only audio HAL verify speaker playback but cannot validate
-a physical earpiece switch.
+an earpiece switch. `-e mode route-strict` requires both devices and fails rather than
+skipping the switch.
+
+For the **full WebRTC route regression**, use `-e mode route-webrtc`. This runs the actual
+HIRD self-managed Telecom call and WebRTC peer with a local send-only WebRTC answerer that
+generates a test tone. No external provider is contacted. The smoke test clicks the real
+call screen's route buttons, checks Telecom's confirmed route and the system's active
+communication AudioTrack device, and requires audio RTP packets to keep flowing on every
+route (speaker → earpiece → speaker).
+
+The stock API 36 Google APIs x86_64 emulator's primary audio policy exposes only a speaker.
+For dual-route testing on Arch, create a **dedicated, disposable** AVD named
+`hird-audio-route-test` (pixel_8 profile, API 36 Google APIs x86_64), boot it with
+`-writable-system -no-snapshot`, and verify its identity with
+`adb -s <emulator-serial> emu avd name`. Do not modify a physical phone or the normal
+development AVD. On this test-only image, `adb root` / `adb remount` (reboot and remount
+if requested by the emulator) allow a vendor overlay. Pull
+`/vendor/etc/primary_audio_policy_configuration.xml` and keep the original. In the
+primary module add these three entries alongside the existing Speaker entries:
+
+- under `attachedDevices`: `<item>Earpiece</item>`
+- under `devicePorts`: `<devicePort tagName="Earpiece" type="AUDIO_DEVICE_OUT_EARPIECE" role="sink"/>`
+- under `routes`: `<route type="mix" sink="Earpiece" sources="primary output"/>`
+
+Push the edited XML only to the dedicated emulator's vendor overlay, restore its mode
+(`0644`) and SELinux file context (`restorecon`), and reboot. The unmodified SDK image is
+not changed. Check `adb shell dumpsys media.audio_policy` for both Earpiece and Speaker
+device ports. Install the app and instrumentation APK, grant the permissions as above,
+dismiss the keyguard and set proximity to far (`adb emu sensor set proximity 10`).
+Run the strict and WebRTC route tests on this emulator. The Android audio policy and
+Telecom use distinct logical devices even though the emulator has one host audio backend;
+this verifies actual Android media routing, not the acoustics of a physical handset.
 
 For the native proximity smoke test, set the emulator sensor to far (`adb emu sensor set proximity 10`),
 then run the same instrumentation with `-e mode proximity`. In a second terminal, on

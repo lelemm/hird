@@ -15,7 +15,7 @@ import dev.hird.android.notify.TelecomCalls
 /** Real self-managed Telecom call on the emulator, with a disconnected controller fixture.
  * No provider, network media or remote recipient: drive the native audio route and check
  * a silent VOICE_COMMUNICATION playback track's actual routed device. */
-internal fun Instrumentation.checkCallRoute(): String {
+internal fun Instrumentation.checkCallRoute(requireEarpiece: Boolean = false): String {
     val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     val transport = object : FrameTransport {
         override fun start(onFrame: (String) -> Unit, onStatus: (String?) -> Unit) {}
@@ -63,6 +63,7 @@ internal fun Instrumentation.checkCallRoute(): String {
             audio.availableCommunicationDevices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
         else audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
         if (!hasEarpiece) {
+            check(!requireEarpiece) { "Strict route test requires an earpiece exposed by the audio HAL" }
             // Some emulator audio HALs expose only a speaker. Do not pretend a second
             // physical route exists; still verify Telecom and actual playback on speaker.
             runOnMainSync { CallManager.useSpeaker(false) }
