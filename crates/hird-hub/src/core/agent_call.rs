@@ -17,6 +17,7 @@ struct Proposal {
 struct Invite {
     key: Identity,
     id: String,
+    reason: String,
     client: ClientKey,
     expires: Instant,
     claimed: bool,
@@ -148,7 +149,7 @@ impl Core {
             "target": self.targets.get(source).map(|t| t.def.name.clone()),
         })));
         self.agent_calls.outcomes.insert(key.clone(), AgentCallStatus::Ringing);
-        self.agent_calls.invite = Some(Invite { key, id: invite_id, client, expires: now + INVITE_TTL, claimed: false });
+        self.agent_calls.invite = Some(Invite { key, id: invite_id, reason: p.reason, client, expires: now + INVITE_TTL, claimed: false });
         Ok(AgentCallStatus::Ringing)
     }
 
@@ -225,9 +226,11 @@ impl Core {
         }
         Ok(json!({}))
     }
-    pub(super) fn claim_agent_invite(&mut self, client: ClientKey, target: &TargetId, thread: &ThreadId, id: &str) -> bool {
+    pub(super) fn claim_agent_invite(&mut self, client: ClientKey, target: &TargetId, thread: &ThreadId, id: &str) -> Option<String> {
         self.expire_agent_invite(Instant::now());
-        self.agent_calls.invite.as_mut().is_some_and(|i| i.claim(client, target, thread, id))
+        self.agent_calls.invite.as_mut().and_then(|i| {
+            i.claim(client, target, thread, id).then(|| i.reason.clone())
+        })
     }
 
     pub(super) fn finish_agent_invite(&mut self, id: &str, success: bool) {
@@ -261,6 +264,7 @@ mod tests {
         let mut invite = Invite {
             key: (target.clone(), 42, thread.clone(), OpId::new("call-operation")),
             id: "new-invite".into(),
+            reason: "Need confirmation".into(),
             client: 8,
             expires: Instant::now() + INVITE_TTL,
             claimed: false,

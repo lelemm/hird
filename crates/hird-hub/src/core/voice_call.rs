@@ -170,9 +170,10 @@ impl Core {
                 )));
             }
             let mut target_params = to_value(&request.start);
-            // Only the hub can park a replacement; do not trust the renderer's field.
+            // Only the hub can park a replacement or attach a claimed invitation reason.
             if let Some(fields) = target_params.as_object_mut() {
                 fields.remove("parked");
+                fields.remove("callReason");
             }
             let parked = request.reports_media_ready
                 && request.resume_call_id.is_some()
@@ -240,13 +241,14 @@ impl Core {
                     "a call is already running or interrupted on this thread; call again to resume when available",
                 )));
             }
-            if let Some(invite) = request.incoming_call_id.as_deref()
-                && !self.claim_agent_invite(client, &request.target, &thread, invite)
-            {
-                return Some(Err(err(
-                    ErrorCode::PolicyDenied,
-                    "This incoming call has expired, was answered, or was withdrawn.",
-                )));
+            if let Some(invite) = request.incoming_call_id.as_deref() {
+                let Some(reason) = self.claim_agent_invite(client, &request.target, &thread, invite) else {
+                    return Some(Err(err(
+                        ErrorCode::PolicyDenied,
+                        "This incoming call has expired, was answered, or was withdrawn.",
+                    )));
+                };
+                target_params["callReason"] = Value::String(reason);
             }
             let result = self.voice_call_forward(
                 &request.target,

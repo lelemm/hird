@@ -1206,7 +1206,7 @@ impl Client {
         let params = json!(attach::HubVoiceCallStartParams {
             target: key.target.clone(),
             start: hird_protocol::VoiceCallStartParams {
-                op_id, thread_id: key.thread.clone(), sdp_offer, language, parked: None,
+                op_id, thread_id: key.thread.clone(), sdp_offer, language, parked: None, call_reason: None,
             },
             resume_call_id: self.resumable_calls.get(key).filter(|_| incoming_call_id.is_none()).map(|(id, _)| id.clone()),
             incoming_call_id,

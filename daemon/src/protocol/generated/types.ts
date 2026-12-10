@@ -8905,6 +8905,10 @@ export type VoiceCallRole = "user" | "assistant";
  */
 export interface VoiceCallStartParams {
   /**
+   * Hub-only: reason of the exact accepted agent call invitation. Context, not authority.
+   */
+  callReason?: string | null;
+  /**
    * The language to speak with the user, as a BCP-47 tag (`pt-BR`). Absent: the harness's
    * own default. Sent only where the thread's effective capabilities contain
    * `voiceCallLanguage`; `hirdd` turns it into the least invasive instruction the harness

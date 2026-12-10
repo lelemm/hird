@@ -115,3 +115,29 @@ fn ask_requires_exact_hub_confirmed_authorization() {
     assert_eq!(request(&d,wire::AGENT_CALL_STATUS,json!({"threadId":"t1","opId":op})).unwrap()["status"],"withdrawn");
     hub.shutdown();
 }
+
+#[test]
+fn only_the_claimed_invitation_supplies_the_voice_briefing() {
+    let (_home, d, hub, settings, target) = rig();
+    settings.call("hub/settings/update", json!({"agentCallPolicy":"always"})).unwrap();
+    let phone = client(&hub, "android");
+    assert_eq!(request(&d, wire::AGENT_CALL, proposal(OP,false)).unwrap()["status"], "ringing");
+    let mut invite = None;
+    wait_until("incoming", || {
+        for m in phone.drain() {
+            if let Message::Notification { method, params } = m && method == names::AGENT_CALL_INCOMING && params.is_object() {
+                invite = Some(params);
+            }
+        }
+        invite.is_some()
+    });
+    let id = invite.unwrap()["id"].as_str().unwrap().to_owned();
+    phone.call(names::VOICE_CALL_START, json!({
+        "target":target,"threadId":"t1","opId":"start","sdpOffer":"v=offer",
+        "incomingCallId":id,"callReason":"renderer supplied text"
+    })).unwrap();
+    let sent = d.call_requests();
+    assert_eq!(sent[0].0, wire::VOICE_CALL_START);
+    assert_eq!(sent[0].1["callReason"], "Need confirmation");
+    hub.shutdown();
+}

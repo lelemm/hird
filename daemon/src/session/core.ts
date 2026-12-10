@@ -3133,7 +3133,7 @@ export class Core {
    * the host's SDP offer. The call acts in the thread, so it is refused where HIRD is not the
    * thread's writer (invariant 9). Answer, state and transcripts go back to `view` only.
    */
-  async voiceCallStart(view: ConnectionView, p: { opId?: unknown; threadId?: unknown; sdpOffer?: unknown; language?: unknown; parked?: unknown }) {
+  async voiceCallStart(view: ConnectionView, p: { opId?: unknown; threadId?: unknown; sdpOffer?: unknown; language?: unknown; parked?: unknown; callReason?: unknown }) {
     return this.ops.run("voiceCall/start", p.opId, async () => {
       if (typeof p.sdpOffer !== "string" || !p.sdpOffer.trim() || Buffer.byteLength(p.sdpOffer) > MAX_SDP_BYTES) {
         throw notActed("invalid_params", "sdpOffer must be an SDP offer of at most 64 KiB");
@@ -3154,12 +3154,16 @@ export class Core {
       if (!provider?.startVoiceCall || !eff.capabilities?.includes("voiceCall")) {
         throw notActed("capability_missing", "this thread's harness offers no voice call here");
       }
+      if (p.callReason !== undefined && p.callReason !== null && (typeof p.callReason !== "string" ||
+          !p.callReason.trim() || Buffer.byteLength(p.callReason) > 400 || /[\p{Cc}]/u.test(p.callReason))) {
+        throw notActed("invalid_params", "callReason must be a nonempty reason of at most 400 bytes");
+      }
       const native = rt.record.native;
       const offer = p.sdpOffer;
       // A language the harness cannot take is dropped, not refused: the call still works.
       const language = typeof p.language === "string" && eff.capabilities?.includes("voiceCallLanguage") ? p.language : undefined;
       try {
-        return await this.calls.start(view, rt.id, (events) => provider.startVoiceCall!(native, offer, { language, parked: p.parked === true }, events));
+        return await this.calls.start(view, rt.id, (events) => provider.startVoiceCall!(native, offer, { language, parked: p.parked === true, callReason: typeof p.callReason === "string" ? p.callReason : undefined }, events));
       } catch (e) {
         if (e instanceof RpcError) throw notActed(e.code, e.message);
         throw e;

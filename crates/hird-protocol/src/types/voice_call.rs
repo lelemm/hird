@@ -135,6 +135,9 @@ pub struct VoiceCallStartParams {
     /// Hub-only: a replacement call is parked until its media peer is connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked: Option<bool>,
+    /// Hub-only: reason of the exact accepted agent call invitation. Context, not authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_reason: Option<String>,
 }
 
 /// The call that started.
