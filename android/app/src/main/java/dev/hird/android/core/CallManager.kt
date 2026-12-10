@@ -47,6 +47,7 @@ object CallManager {
     private var peerGeneration = 0L
     private var audio: CallAudio? = null
     private var incomingId: String? = null
+    private var serviceId: String? = null
     private var fed: Pair<String?, String?>? = null
     private val tick = Runnable { apply(machine.tick(now())) }
     private val frames: (FrameUpdate) -> Unit = { update -> onFrame(update) }
@@ -70,6 +71,7 @@ object CallManager {
         this.key = key
         this.title = title
         incomingId = invitation
+        serviceId = dev.hird.android.notify.TelecomCalls.activeId
         lines = emptyList()
         muted = false
         dismissed = false
@@ -136,8 +138,28 @@ object CallManager {
 
     private fun open() {
         val context = app ?: return
-        val a = CallAudio(context).also { it.acquire() }
+        val id = serviceId ?: return
+        CallService.start(context, id).onFailure { failure ->
+            main.post { foregroundFailed(id, failure.message) }
+        }
+    }
+
+    /** Android has promoted the exact requested call service; only now open audio. */
+    internal fun foregroundReady(id: String) {
+        if (serviceId != id || machine.phase != CallPhase.Preparing || peer != null) return
+        val context = app ?: return
+        runCatching { openMedia(context) }.onFailure { foregroundFailed(id, it.message) }
+    }
+
+    internal fun foregroundFailed(id: String, why: String?) {
+        if (serviceId != id || !machine.phase.live) return
+        apply(machine.peerFailed("The Android call service could not run: ${why ?: "unknown error"}"))
+    }
+
+    private fun openMedia(context: Context) {
+        val a = CallAudio(context)
         audio = a
+        a.acquire()
         speaker = CallRoute.defaultSpeaker(a.available())
         output = a.route(speaker)
         val generation = ++peerGeneration
@@ -148,7 +170,6 @@ object CallManager {
             override fun onLost() { main.post { if (generation == peerGeneration) apply(machine.lost(now())) } }
             override fun onFailed(why: String) { main.post { if (generation == peerGeneration) apply(machine.peerFailed(why)) } }
         }).also { it.start() }
-        runCatching { context.startForegroundService(Intent(context, CallService::class.java)) }
     }
 
     private fun close() {
@@ -159,12 +180,15 @@ object CallManager {
         output = null
         controller?.store?.listeners?.remove(frames)
         val context = app
+        val id = serviceId
+        serviceId = null
+        val stopService = id?.let { CallService.finish(it) } == true
         // AudioManager and service shutdown can wait on Android system services. Do not
         // acquire audio for the next call/dictation until this old release completes.
         closing = true
         Thread({
             val release = runCatching { oldAudio?.release() }
-            val service = runCatching { context?.let { it.stopService(Intent(it, CallService::class.java)) } }
+            val service = runCatching { if (context != null && stopService) context.stopService(Intent(context, CallService::class.java)) }
             main.post {
                 closing = false
                 (release.exceptionOrNull() ?: service.exceptionOrNull())?.let {

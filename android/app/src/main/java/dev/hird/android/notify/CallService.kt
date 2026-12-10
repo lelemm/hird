@@ -23,30 +23,60 @@ import dev.hird.android.core.CallPhase
  * call's clock, and Mute and End. [CallManager] starts and stops it.
  */
 class CallService : Service() {
+    private var serviceCallId: String? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // An old notification must never mute or end a replacement call.
         if (intent?.action == ACTION_END || intent?.action == ACTION_MUTE) {
-            if (intent.getStringExtra("callId") != TelecomCalls.activeId || TelecomCalls.activeId == null) return START_NOT_STICKY
+            if (!lifecycle.canUpdate(intent.getStringExtra("callId")) || intent.getStringExtra("callId") != TelecomCalls.activeId) {
+                if (serviceCallId == null) stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
         }
         when (intent?.action) {
             ACTION_END -> { CallManager.end(); return START_NOT_STICKY }
             ACTION_MUTE -> { CallManager.mute(!CallManager.muted); return START_NOT_STICKY }
         }
-        // startForeground first, always: a service started for the foreground that stops before
-        // calling it is an error. A call that already ended then simply lets it go.
-        val n = notification(this)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 30) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
-            else startForeground(ID, n)
-        }.onFailure { CallManager.end(); stopSelf(); return START_NOT_STICKY }
-        if (!CallManager.phase.live) stopSelf()
+        val id = intent?.getStringExtra("callId")
+        // startForegroundService is asynchronous. Even if the user cancelled before we
+        // arrived, satisfy Android's promotion handshake with an ordinary notification.
+        if (!lifecycle.isRequested(id) || id != TelecomCalls.activeId || !CallManager.phase.live) {
+            if (serviceCallId == null) {
+                runCatching { foreground(notification(this, callStyle = false), microphone = false) }
+                stopSelfResult(startId)
+            }
+            return START_NOT_STICKY
+        }
+        id ?: return START_NOT_STICKY
+        val result = runCatching { foreground(notification(this), microphone = true) }
+            .recoverCatching { foreground(notification(this, callStyle = false), microphone = true) }
+        if (result.isFailure) {
+            lifecycle.finish(id)
+            CallManager.foregroundFailed(id, result.exceptionOrNull()?.message)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        serviceCallId = id
+        lifecycle.promote(id)
+        CallManager.foregroundReady(id)
         return START_NOT_STICKY
     }
 
+    private fun foreground(n: Notification, microphone: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or
+                (if (microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+            startForeground(ID, n, types)
+        } else startForeground(ID, n)
+    }
+
     override fun onDestroy() {
-        getSystemService(NotificationManager::class.java).cancel(ID)
+        val id = serviceCallId
+        val wasLive = lifecycle.canUpdate(id)
+        lifecycle.destroyed(id)
+        if (wasLive && id != null) CallManager.foregroundFailed(id, "The Android call service stopped.")
         super.onDestroy()
     }
 
@@ -56,13 +86,33 @@ class CallService : Service() {
         const val ACTION_END = "dev.hird.android.CALL_END"
         const val ACTION_MUTE = "dev.hird.android.CALL_MUTE"
 
-        /** Redraws the ongoing notification (state, mute) while the call lives. */
-        fun update(context: Context) {
-            if (!CallManager.phase.live) return
-            context.getSystemService(NotificationManager::class.java).notify(ID, notification(context))
+        private val lifecycle = CallNotificationLifecycle()
+
+        /** Start the service before opening the microphone or posting updates. */
+        fun start(context: Context, id: String): Result<Unit> {
+            lifecycle.request(id)
+            return runCatching {
+                context.startForegroundService(Intent(context, CallService::class.java).putExtra("callId", id))
+                Unit
+            }.onFailure { lifecycle.finish(id) }
         }
 
-        private fun notification(context: Context): Notification {
+        /** Cancel this call's gate on the main thread; the caller stops a promoted service off-thread. */
+        fun finish(id: String): Boolean = lifecycle.finish(id)
+
+        /** Never publish CallStyle before startForeground has succeeded. */
+        fun update(context: Context) {
+            val id = TelecomCalls.activeId
+            if (!CallManager.phase.live || !lifecycle.canUpdate(id)) return
+            val manager = context.getSystemService(NotificationManager::class.java)
+            // Some Android variants reject an update while Telecom/FGS bookkeeping catches up.
+            // Fall back to a conventional ongoing notification with the same controls.
+            runCatching { manager.notify(ID, notification(context)) }
+                .recoverCatching { manager.notify(ID, notification(context, callStyle = false)) }
+                .onFailure { android.util.Log.w("HIRD", "Could not refresh call notification", it) }
+        }
+
+        private fun notification(context: Context, callStyle: Boolean = true): Notification {
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Voice calls", NotificationManager.IMPORTANCE_LOW).apply {
                     description = "A voice call with a thread is running"; setShowBadge(false)
@@ -91,7 +141,7 @@ class CallService : Service() {
                 .setContentIntent(CallActivity.pending(context, null, false, 40))
                 .addAction(Notification.Action.Builder(null, if (CallManager.muted) "Unmute" else "Mute",
                     actionIntent(ACTION_MUTE, 41)).build())
-            if (Build.VERSION.SDK_INT >= 31) {
+            if (Build.VERSION.SDK_INT >= 31 && callStyle) {
                 val person = Person.Builder().setName(CallManager.title.ifBlank { "HIRD voice call" }).setImportant(true).build()
                 b.setStyle(Notification.CallStyle.forOngoingCall(person, end))
                     .setSubText(CallManager.hubName)
