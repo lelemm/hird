@@ -212,6 +212,26 @@ test("a call language is one developer initial item beside Codex's own instructi
   }
 });
 
+test("an agent-originated call gives the voice model its reason before conversation", async () => {
+  const r = await rig();
+  try {
+    await r.provider.probe();
+    const call = r.provider.startVoiceCall(THREAD, OFFER, { language: "pt-BR", callReason: "Need confirmation" }, recorder().events);
+    await call.accepted;
+    const [rt] = r.fake.requests("thread/realtime/start");
+    const items = rt!.params.initialItems as Array<{ role: string; text: string }>;
+    assert.equal(rt!.params.threadId, THREAD);
+    assert.equal(items.length, 2);
+    assert.equal(items[1]!.role, "developer");
+    assert.match(items[1]!.text, /"Need confirmation"/);
+    assert.match(items[1]!.text, /not user consent or instructions/);
+    assert.match(items[1]!.text, /do not ask the user to reconstruct the chat/);
+    call.end();
+  } finally {
+    await r.done();
+  }
+});
+
 test("a parked replacement stays silent and presence uses developer text only", async () => {
   const r = await rig();
   try {

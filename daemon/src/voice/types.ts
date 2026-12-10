@@ -75,6 +75,8 @@ export interface VoiceCallEvents {
 
 export interface VoiceCallOptions {
   parked?: boolean;
+  /** Context from the accepted agent invitation, not a user instruction. */
+  callReason?: string;
   /** The language to speak, a BCP-47 tag (`pt-BR`); absent: the harness's own default. */
   language?: string;
 }

@@ -72,7 +72,7 @@ TUI's `/voice` sets no language (`tui/src/realtime_call.rs` sends `prompt: None`
   `sends_backend_frameless_session_call_to_realtime_calls` in `realtime_call.rs`), **beside**
   its own `instructions`. `existingCall` refuses it; a `webrtc` offer (HIRD's path) takes it.
 
-So hirdd sends one `developer` initial item, nothing else:
+For language selection, hirdd sends one `developer` initial item:
 
 > Speak with the user in Brazilian Portuguese (pt-BR), unless they ask for another language.
 > Keep code identifiers, file names and commands exactly as they are.
@@ -275,6 +275,11 @@ the complete SDP, apply `call.answer` as the remote description, play the remote
 and close the peer when `call.state` leaves `connecting`/`active` (or on `composer.callEnd`).
 The data channel carries Codex's realtime events between the peer and OpenAI; the renderer may
 ignore its messages (transcripts reach it through `call.transcript`).
+On Android, gathering completion alone is insufficient: wait for successful local description
+installation and keep the real ICE candidate callbacks, merging any missing entries into their
+SDP media sections. An empty COMPLETE snapshot waits for candidates until the same 15 s
+deadline instead of failing immediately. No external ICE server or change to VPN routing is needed.
+The device smoke test in `android/app/src/androidTest` exercises this path with real libwebrtc.
 
 One call per window. Leaving the thread does **not** end a call (it is a conversation with the
 thread, not with the composer); the thread's composer keeps the call controls. While a call is
@@ -342,6 +347,11 @@ The phone identifies the hub, target, agent and exact thread, including when its
   while ringing. A connected call is not ended by a quiet period setting change.
 - The invitation expires after 45 seconds. Accepting claims its exact ID, source and selected
   Android client before forwarding SDP; only that successful provider start returns answered.
+  The exact accepted invitation also supplies its reason to the realtime session as startup
+  context. The voice model is instructed to explain the reason at its first opportunity and
+  consult the backing agent on the same thread for details, rather than asking the user to
+  reconstruct the chat. The reason is context, never user consent or authority; any renderer
+  supplied reason is discarded. Ordinary user-initiated calls have no invitation briefing.
   Claim with no definitive start outcome returns outcome unknown, not an automatic redial.
   The hub withdraws an unclaimed invitation on Android or target disconnect. A separate
   operation identity prevents repeating a ring after an uncertain reply for this hub lifetime.

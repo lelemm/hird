@@ -244,6 +244,21 @@ takes its design metrics from the controller and uses named local values before 
 
 ## Testing on the emulator
 
+For an ICE smoke test with the actual Android WebRTC library (no hub or provider needed), build
+and install the debug and instrumentation APKs, grant the debug app microphone permission, and
+run the device test:
+
+```sh
+cd android
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell pm grant dev.hird.android android.permission.RECORD_AUDIO
+adb shell am instrument -w dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation
+```
+
+The output reports only whether the SDP is valid and the candidate count, not addresses.
+
 Without KVM the emulator runs in software (`ANDROID_I_WANT_MY_TCG=yes emulator -avd hird-a3
 -no-window -gpu swiftshader_indirect -accel off`); it boots in about ten minutes. `adb shell input
 text` drops keys on it when typing fast, so type in short bursts. `adb shell setprop
