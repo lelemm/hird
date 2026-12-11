@@ -800,3 +800,144 @@ fn question_dismissal_routes_once_to_a_capable_target_and_reaches_other_windows(
     assert!(response["items"].as_array().unwrap().iter().any(|item| item["state"] == "dismissed"));
     assert_eq!(current.request_dismissals().len(), 1);
 }
+
+/// P616: with a daemon that speaks zstd, the target link is one compressed stream per
+/// connection. Killing it twice mid-stream loses and duplicates nothing: every reconnect
+/// negotiates again and starts a fresh context on both sides.
+#[test]
+fn a_compressed_link_survives_killed_connections_with_fresh_contexts() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    fake.set_compression(Some(hird_protocol::compress::Algorithm::Zstd));
+    home.fakes.add(&fake);
+    fake.add_thread("t1");
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    fake.emit("t1", hird_protocol::ThreadEvent::ItemStarted(hird_protocol::ItemEvent {
+        item: support::fake_daemon::agent_item("long", "u1", "", hird_protocol::ItemStatus::InProgress),
+    }));
+    let mut expected = String::new();
+    for round in 0..3 {
+        for i in 0..100 {
+            let delta = format!("<{round}:{i}>");
+            expected.push_str(&delta);
+            fake.emit("t1", hird_protocol::ThreadEvent::ItemDelta(hird_protocol::ItemDeltaEvent {
+                item_id: hird_protocol::ItemId::new("long"),
+                field: hird_protocol::DeltaField::Text,
+                delta,
+            }));
+        }
+        let head = fake.head("t1");
+        wait_until("caught up", || cached_text(&home, &target, "t1", "long").is_some_and(|(_, _, seq)| seq == head.seq.0));
+        if round < 2 {
+            let before = fake.connects();
+            fake.kill_connections();
+            wait_until("reconnected", || fake.connected() && fake.connects() > before);
+            c.wait_status(&target, ConnectionStatus::Connected);
+        }
+    }
+    let (text, _, _) = cached_text(&home, &target, "t1", "long").unwrap();
+    assert_eq!(text, expected, "every delta exactly once, in order");
+    // Routed requests after the last reconnect still work, compressed both ways.
+    let (in_before, out_before) = fake.compressed_frames();
+    for _ in 0..3 {
+        c.call(attach::names::REQUEST, json!({ "target": target, "method": "ping", "params": {} })).unwrap();
+    }
+    let (compressed_in, compressed_out) = fake.compressed_frames();
+    assert!(compressed_in > in_before, "the hub compressed its requests");
+    assert!(compressed_out > out_before, "the daemon's answers came compressed");
+}
+
+/// An older daemon ignores the offer: the link stays plain both ways.
+#[test]
+fn an_older_daemon_gets_plain_frames() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    for _ in 0..3 {
+        c.call(attach::names::REQUEST, json!({ "target": target, "method": "ping", "params": {} })).unwrap();
+    }
+    assert_eq!(fake.compressed_frames(), (0, 0));
+}
+
+/// P616 on the attach link: a window that offers compression in `hub/hello` gets a plain answer
+/// that names the algorithm, then `0x03` frames; its own `0x03` frames are read. A window that
+/// does not offer it (an older build) gets plain frames only.
+#[cfg(unix)]
+#[test]
+fn the_attach_link_compresses_only_after_an_agreeing_hello() {
+    use std::io::{Read, Write};
+    use hird_protocol::compress::{Algorithm, Encoder};
+    use hird_protocol::frame::{FrameDecoder, Outer, encode_message_frame};
+    use hird_protocol::rpc::RpcId;
+
+    fn frame(message: &Message) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_message_frame(&message.to_json(), &mut out).unwrap();
+        out
+    }
+    /// Reads until the answer to `id` arrives; returns it and the kinds of every frame seen.
+    fn answer(stream: &mut std::os::unix::net::UnixStream, decoder: &mut hird_protocol::compress::Decoder, id: i64) -> (serde_json::Value, Vec<u8>) {
+        let mut kinds = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            while let Some(f) = decoder.next_frame().unwrap() {
+                if let hird_protocol::frame::Frame::Message(payload) = f
+                    && let Ok(Message::Response { id: RpcId::Number(n), result }) = Message::from_json(&payload)
+                    && n == id
+                {
+                    return (result, kinds);
+                }
+            }
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "the hub closed the connection");
+            let mut outer = FrameDecoder::new();
+            outer.push(&buf[..n]);
+            while let Ok(Some(o)) = outer.next_outer(true) {
+                kinds.push(match o { Outer::Compressed(_) => 3, Outer::Frame(hird_protocol::frame::Frame::Message(_)) => 1, Outer::Frame(_) => 2 });
+            }
+            decoder.push(&buf[..n]);
+        }
+    }
+
+    let home = Home::new();
+    let hub = home.start();
+    let _first = hub.client();
+
+    // A current window.
+    let mut stream = std::os::unix::net::UnixStream::connect(&hub.socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut decoder = hird_protocol::compress::Decoder::new();
+    stream.write_all(&frame(&Message::request(RpcId::Number(1), attach::names::HELLO, json!({ "build": BUILD, "compression": ["brotli", "zstd", "deflate"] })))).unwrap();
+    let (hello, kinds) = answer(&mut stream, &mut decoder, 1);
+    assert_eq!(hello["compression"], "zstd", "the first offered algorithm the hub speaks");
+    assert!(kinds.iter().all(|k| *k == 1), "the hello answer and what came before it are plain: {kinds:?}");
+    decoder.enable(Algorithm::Zstd);
+    let mut encoder = Encoder::new(Algorithm::Zstd);
+    for id in 2..5 {
+        let mut wire = Vec::new();
+        encoder.encode(&frame(&Message::request(RpcId::Number(id), ext::STATUS, json!({}))), &mut wire).unwrap();
+        stream.write_all(&wire).unwrap();
+        let (status, kinds) = answer(&mut stream, &mut decoder, id);
+        assert!(status["build"].is_string());
+        assert!(!kinds.is_empty() && kinds.iter().all(|k| *k == 3), "answers after the hello come compressed: {kinds:?}");
+    }
+
+    // An older window: no offer, plain frames both ways.
+    let mut stream = std::os::unix::net::UnixStream::connect(&hub.socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut decoder = hird_protocol::compress::Decoder::new();
+    stream.write_all(&frame(&Message::request(RpcId::Number(1), attach::names::HELLO, json!({ "build": BUILD })))).unwrap();
+    let (hello, _) = answer(&mut stream, &mut decoder, 1);
+    assert!(hello.get("compression").is_none());
+    stream.write_all(&frame(&Message::request(RpcId::Number(2), ext::STATUS, json!({})))).unwrap();
+    let (_, kinds) = answer(&mut stream, &mut decoder, 2);
+    assert!(kinds.iter().all(|k| *k != 3), "{kinds:?}");
+}

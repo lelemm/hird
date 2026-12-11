@@ -1,9 +1,16 @@
-//! Outbound attach frames. One writer holds at most one encoded frame outside the queues.
-use std::{sync::Arc, time::Instant};
+//! Outbound attach frames. One writer holds at most one batch outside the queues.
+//!
+//! The writer takes what is ready in priority order (up to [`BATCH_LIMIT`] raw bytes) and
+//! writes it at once. Once compression is agreed in `hub/hello`, the frames after the hello
+//! answer travel in `0x03` frames of the connection's own stream ([`compress`]); the stream
+//! starts and ends with the connection.
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 use crate::load::WriterLoad;
 use hird_protocol::StreamId;
+use hird_protocol::compress::{self, Algorithm};
 use hird_protocol::frame::{FrameError, encode_data_frame};
 use hird_protocol::message_chunks;
 use hird_protocol::rpc::{ErrorCode, ErrorObject, Message};
@@ -12,12 +19,16 @@ use hird_protocol::rpc::{ErrorCode, ErrorObject, Message};
 pub(crate) enum Packet {
     Rpc(Message),
     Data(StreamId, Vec<u8>),
+    /// Everything after this packet may be compressed: queued right after the hello answer
+    /// that agreed to it, so that answer itself is always plain.
+    StartCompression(Algorithm),
 }
 
 impl Packet {
     pub(crate) fn encode(self, buffer: &mut Vec<u8>) -> Result<(), FrameError> {
         buffer.clear();
         match self {
+            Self::StartCompression(_) => Ok(()),
             Self::Rpc(msg) => {
                 let frames = match message_chunks::encode(&msg.to_json(), Some(0)) {
                     Ok(frames) => frames,
@@ -46,6 +57,8 @@ type Queued = (Instant, Packet);
 #[derive(Debug)]
 pub(crate) struct Sender {
     pub(crate) load: Arc<WriterLoad>,
+    /// The algorithm this side agreed to receive in `0x03` frames, set once.
+    inbound: Arc<OnceLock<Algorithm>>,
     ordinary: mpsc::UnboundedSender<Queued>,
     bulk: mpsc::UnboundedSender<Queued>,
     terminal: mpsc::UnboundedSender<Queued>,
@@ -86,6 +99,19 @@ impl Sender {
     pub(crate) fn data(&self, stream: StreamId, bytes: Vec<u8>) -> Result<(), ()> {
         self.push(&self.terminal, Packet::Data(stream, bytes))
     }
+
+    /// The hub agreed to `algorithm` in its hello answer, already queued: accept `0x03` frames
+    /// from the client, and compress what is queued after the answer. Once per connection.
+    pub(crate) fn start_compression(&self, algorithm: Algorithm) {
+        if self.inbound.set(algorithm).is_ok() {
+            let _ = self.push(&self.ordinary, Packet::StartCompression(algorithm));
+        }
+    }
+
+    /// What the reader side checks before reading a `0x03` frame.
+    pub(crate) fn inbound(&self) -> Arc<OnceLock<Algorithm>> {
+        self.inbound.clone()
+    }
     fn push(&self, queue: &mpsc::UnboundedSender<Queued>, packet: Packet) -> Result<(), ()> {
         self.load.queue.push();
         queue.send((Instant::now(), packet)).map_err(|_| self.load.queue.cancel())
@@ -106,7 +132,7 @@ pub(crate) fn channel() -> (Sender, Receiver) {
     let (terminal, t) = mpsc::unbounded_channel();
     let load = Arc::new(WriterLoad::default());
     (
-        Sender { load: load.clone(), ordinary, terminal, bulk },
+        Sender { load: load.clone(), inbound: Arc::default(), ordinary, terminal, bulk },
         Receiver {
             load,
             ordinary: o,
@@ -124,6 +150,49 @@ impl Receiver {
         Some(packet)
     }
 
+    /// The next packet in the same order [`Receiver::recv`] would give it, if one is ready.
+    pub(crate) fn try_recv(&mut self) -> Option<Packet> {
+        let (queued_at, packet) = self.try_next()?;
+        self.load.queue.pop(queued_at.elapsed());
+        Some(packet)
+    }
+
+    fn try_next(&mut self) -> Option<Queued> {
+        if self.burst >= 8 {
+            self.burst = 0;
+            if let Ok(packet) = self.ordinary.try_recv() {
+                return Some(packet);
+            }
+        }
+        if let Ok(packet) = self.terminal.try_recv() {
+            self.burst += 1;
+            return Some(packet);
+        }
+        self.burst = 0;
+        self.ordinary.try_recv().or_else(|_| self.bulk.try_recv()).ok()
+    }
+
+    /// `first` and whatever else is ready, as runs of encoded frames in wire order. A packet
+    /// that cannot be encoded is logged and skipped, as before batching.
+    pub(crate) fn batch(&mut self, first: Packet, writer: &mut BatchWriter) -> Batch {
+        let mut batch = Batch::default();
+        let mut frame = Vec::new();
+        let mut next = Some(first);
+        while let Some(packet) = next.take() {
+            if let Packet::StartCompression(algorithm) = packet {
+                writer.start(algorithm);
+            } else if let Err(error) = packet.encode(&mut frame) {
+                crate::core::log(format!("cannot send a hub message: {error}"));
+            } else if !frame.is_empty() {
+                batch.push(writer.encoder.is_some(), &frame);
+            }
+            if batch.raw < BATCH_LIMIT {
+                next = self.try_recv();
+            }
+        }
+        batch
+    }
+
     async fn next(&mut self) -> Option<Queued> {
         if self.burst >= 8 {
             self.burst = 0;
@@ -138,6 +207,81 @@ impl Receiver {
             Some(packet) = self.bulk.recv() => { self.burst = 0; Some(packet) }
             else => None,
         }
+    }
+}
+
+/// Ready frames are written together up to this many raw bytes.
+pub(crate) const BATCH_LIMIT: usize = 64 * 1024;
+/// More raw bytes than this to compress at once is work for the blocking pool, not for the
+/// hub's single I/O thread.
+pub(crate) const INLINE_COMPRESS: usize = 16 * 1024;
+
+/// One write's frames: runs in wire order, compressible ones together, plain ones apart.
+#[derive(Debug, Default)]
+pub(crate) struct Batch {
+    pub(crate) segments: Vec<(bool, Vec<u8>)>,
+    /// Raw bytes in the batch.
+    pub(crate) raw: usize,
+    /// Raw bytes that go through the compressor.
+    pub(crate) to_compress: usize,
+}
+
+impl Batch {
+    pub(crate) fn push(&mut self, compressed: bool, frame: &[u8]) {
+        self.raw += frame.len();
+        if compressed {
+            self.to_compress += frame.len();
+        }
+        match self.segments.last_mut() {
+            Some((true, bytes)) if compressed => bytes.extend_from_slice(frame),
+            _ => self.segments.push((compressed, frame.to_vec())),
+        }
+    }
+
+    /// Whether compressing it would hold the I/O thread too long.
+    pub(crate) fn is_large(&self) -> bool {
+        self.to_compress > INLINE_COMPRESS
+    }
+}
+
+/// One connection's outbound compression state.
+#[derive(Debug, Default)]
+pub(crate) struct BatchWriter {
+    encoder: Option<compress::Encoder>,
+}
+
+impl BatchWriter {
+    /// Compress from now on. A second start keeps the first stream.
+    pub(crate) fn start(&mut self, algorithm: Algorithm) {
+        self.encoder.get_or_insert_with(|| compress::Encoder::new(algorithm));
+    }
+
+    /// The wire bytes of `batch`. An error means the stream is unusable: close the connection.
+    pub(crate) fn encode(&mut self, batch: &Batch) -> Result<Vec<u8>, FrameError> {
+        let mut wire = Vec::new();
+        for (compressed, bytes) in &batch.segments {
+            match self.encoder.as_mut().filter(|_| *compressed) {
+                Some(encoder) => encoder.encode(bytes, &mut wire)?,
+                None => wire.extend_from_slice(bytes),
+            }
+        }
+        Ok(wire)
+    }
+
+    /// [`BatchWriter::encode`], on the blocking pool when the batch is large.
+    pub(crate) async fn encode_off_loop(&mut self, batch: Batch) -> Result<Vec<u8>, FrameError> {
+        if !batch.is_large() {
+            return self.encode(&batch);
+        }
+        let mut moved = std::mem::take(self);
+        let (back, wire) = tokio::task::spawn_blocking(move || {
+            let wire = moved.encode(&batch);
+            (moved, wire)
+        })
+        .await
+        .map_err(|_| FrameError::InvalidCompressed("the compressor stopped"))?;
+        *self = back;
+        wire
     }
 }
 

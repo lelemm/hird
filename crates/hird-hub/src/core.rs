@@ -1258,12 +1258,22 @@ impl Core {
         let hello = self.clients.get(&client).map_or(Hello::None, |c| c.hello);
         if method == attach::names::HELLO {
             let result = self.on_hello(client, params);
-            if self.cfg.host_update_report.is_none() && self.cfg.platform_update_report.is_none() {
+            // Compression starts after this answer, which itself is always plain.
+            let compression = result.as_ref().ok().and_then(|r| r["compression"].as_str()).and_then(hird_protocol::compress::Algorithm::parse);
+            let reports = self.cfg.host_update_report.is_some() || self.cfg.platform_update_report.is_some();
+            if compression.is_none() && !reports {
                 return Some(result);
             }
             // The answer first, then how the last update ended.
             self.reply(client, id.clone(), result);
-            self.host_update_report(client);
+            if let Some(algorithm) = compression
+                && let Some(c) = self.clients.get(&client)
+            {
+                c.tx.start_compression(algorithm);
+            }
+            if reports {
+                self.host_update_report(client);
+            }
             return None;
         }
         if method == "hub/migration/commit" && matches!(hello, Hello::Attached)
@@ -1894,6 +1904,7 @@ impl Core {
             message_source: Some(true),
             thread_wake: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
+            compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
         }))
     }
 
@@ -2634,7 +2645,8 @@ impl Core {
             conn.writer_load.queue.push();
             let len = bytes.len();
             conn.writer_load.queued_bytes.fetch_add(len, Ordering::Relaxed);
-            if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at, control }).is_err() {
+            let compress = conn.session.compression();
+            if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at, control, compress }).is_err() {
                 conn.writer_load.queue.cancel();
                 conn.writer_load.queued_bytes.fetch_sub(len, Ordering::Relaxed);
                 break;

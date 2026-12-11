@@ -151,6 +151,7 @@ pub struct ClientSession {
     decoder: message_chunks::Decoder,
     offered_message_chunks: bool,
     message_chunks: bool,
+    compression: Option<crate::compress::Algorithm>,
 }
 
 impl ClientSession {
@@ -175,18 +176,27 @@ impl ClientSession {
             decoder: message_chunks::Decoder::new(false),
             offered_message_chunks: offer_extensions,
             message_chunks: false,
+            compression: None,
         };
         let params = InitializeParams {
             protocol: local,
             client,
             message_chunks: offer_extensions.then_some(true),
             workflow_cards: offer_extensions.then_some(true),
+            compression: offer_extensions.then(crate::compress::offer),
             client_features: offer_extensions.then(|| vec![crate::Capability::ThreadFamilyRetention, crate::Capability::ThreadFamilyDelete, crate::Capability::MessageSource, crate::Capability::ThreadWake, crate::Capability::ProjectIconRead, crate::Capability::RequestDismiss]),
         };
         let params = serde_json::to_value(params).unwrap_or(Value::Null);
         let id = session.queue_request(names::INITIALIZE, params, Class::Control).expect("initialize fits a frame");
         session.phase = Phase::Handshake { id };
         session
+    }
+
+    /// The stream compression both sides agreed on, once ready: frames written after the
+    /// handshake may be wrapped by a [`crate::compress::Encoder`] of this algorithm. The
+    /// session itself returns plain frames from [`ClientSession::poll_transmit`].
+    pub fn compression(&self) -> Option<crate::compress::Algorithm> {
+        self.compression
     }
 
     /// Whether the handshake has succeeded.
@@ -440,6 +450,15 @@ impl ClientSession {
         self.message_chunks = self.offered_message_chunks && result.message_chunks == Some(true);
         if self.message_chunks {
             self.decoder.enable();
+        }
+        // Only an algorithm this side offered; the daemon sends 0x03 only after this answer.
+        self.compression = result
+            .compression
+            .as_deref()
+            .filter(|_| self.offered_message_chunks)
+            .and_then(crate::compress::Algorithm::parse);
+        if let Some(algorithm) = self.compression {
+            self.decoder.enable_compression(algorithm);
         }
         self.phase = Phase::Ready { dialect, negotiated, features: dialect.features().advertised(result.features.as_deref().unwrap_or_default()) };
         events.push(SessionEvent::Ready(ReadyInfo {

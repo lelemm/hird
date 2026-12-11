@@ -8,6 +8,7 @@
 //! | Module | What |
 //! | --- | --- |
 //! | [`frame`] | `u32 LE length · u8 kind · payload` encoder and incremental decoder |
+//! | [`compress`] | the negotiated `0x03` DEFLATE stream around frames |
 //! | [`schedule`] | two-class (control before bulk) scheduler, adaptive chunks, credit |
 //! | [`rpc`] | JSON-RPC 2.0 shapes, error object and codes |
 //! | [`methods`] | the method catalogue: names, directions, params and result types |
@@ -27,6 +28,7 @@ mod macros;
 
 pub mod attach;
 pub mod codegen;
+pub mod compress;
 pub mod dialect;
 pub mod dialog_tree;
 pub mod flows;

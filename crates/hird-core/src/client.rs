@@ -699,6 +699,8 @@ impl Client {
             message_device: self.message_device.clone(),
             index_patches: Some(true),
             background: self.background.then_some(true),
+            // The transport (`HubClient`) adds the compression it can speak.
+            compression: None,
         };
         self.request(attach::names::HELLO, json!(hello), Call::Hello);
     }

@@ -100,6 +100,11 @@ Optional initialize fields can negotiate extensions after that response. For exa
 oversized JSON only when both peers opt in. A peer that omits the field still receives the
 original one-frame messages.
 
+[`compression`](03-protocol.md#compressed-frames) is negotiated the same way, in both
+`initialize` and `hub/hello`: the client lists what it speaks, the server answers with one, and
+`0x03` frames flow only after that answer. A peer of either side that omits the field keeps
+plain frames; the frame format and the frozen exchanges before the answer are unchanged.
+
 **The attach protocol's frozen core.** The window and the hub are the same build, so the attach
 protocol has no dialects. A client of another build still needs a few messages that every hub
 understands, forever. These are frozen in the same way as the daemon's core: the names, the

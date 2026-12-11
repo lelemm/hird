@@ -3,10 +3,11 @@
 //   length: u32 LE | kind: u8 | payload (length - 1 bytes)
 //
 // `length` counts the kind byte and the payload and may not exceed MAX_FRAME_LEN (1 MiB).
-// Kind 0x01 is one UTF-8 JSON message; 0x02 is `stream: u32 LE` followed by raw bytes. Every
+// Kind 0x01 is one UTF-8 JSON message; 0x02 is `stream: u32 LE` followed by raw bytes. Kind
+// 0x03 (negotiated compression, compression.ts) is only read through `nextOuter`. Every
 // decoding error is fatal for the stream: framing cannot resynchronise.
 
-import { FRAME_KIND_DATA, FRAME_KIND_MESSAGE, MAX_FRAME_LEN } from "./generated/constants.js";
+import { FRAME_KIND_COMPRESSED, FRAME_KIND_DATA, FRAME_KIND_MESSAGE, MAX_FRAME_LEN } from "./generated/constants.js";
 
 export { MAX_FRAME_LEN };
 export const LENGTH_PREFIX = 4;
@@ -18,9 +19,12 @@ export type Frame =
   | { kind: "message"; payload: Buffer }
   | { kind: "data"; stream: number; bytes: Buffer };
 
+/** A frame as read off the wire, before a negotiated `0x03` frame is inflated. */
+export type OuterFrame = Frame | { kind: "compressed"; payload: Buffer };
+
 export class FrameError extends Error {
   constructor(
-    readonly reason: "oversize" | "empty" | "unknownKind" | "shortData" | "invalidMessageFragment",
+    readonly reason: "oversize" | "empty" | "unknownKind" | "shortData" | "invalidMessageFragment" | "invalidCompressed",
     message: string,
   ) {
     super(message);
@@ -111,6 +115,11 @@ export class FrameDecoder {
 
   /** The next complete frame, `null` when more bytes are needed; throws FrameError (fatal). */
   next(): Frame | null {
+    return this.nextOuter(false) as Frame | null;
+  }
+
+  /** Like `next`, and also returns `0x03` frames when `compressed` (the peer agreed to them). */
+  nextOuter(compressed: boolean): OuterFrame | null {
     if (this.error) throw this.error;
     const head = this.peek(LENGTH_PREFIX + 1) ?? this.peek(LENGTH_PREFIX);
     if (!head) return null;
@@ -121,7 +130,7 @@ export class FrameDecoder {
     }
     if (head.length < LENGTH_PREFIX + 1) return null;
     const kind = head[LENGTH_PREFIX]!;
-    if (kind !== KIND_MESSAGE && kind !== KIND_DATA) {
+    if (kind !== KIND_MESSAGE && kind !== KIND_DATA && !(compressed && kind === FRAME_KIND_COMPRESSED)) {
       this.fail(new FrameError("unknownKind", `unknown frame kind 0x${kind.toString(16).padStart(2, "0")}`));
     }
     if (this.buffered < LENGTH_PREFIX + len) return null;
@@ -131,6 +140,7 @@ export class FrameDecoder {
     const whole = this.take(LENGTH_PREFIX + len);
     const body = whole.subarray(LENGTH_PREFIX + 1);
     if (kind === KIND_MESSAGE) return { kind: "message", payload: body };
+    if (kind === FRAME_KIND_COMPRESSED) return { kind: "compressed", payload: body };
     return { kind: "data", stream: body.readUInt32LE(0), bytes: body.subarray(STREAM_PREFIX) };
   }
 

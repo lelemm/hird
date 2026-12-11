@@ -250,6 +250,8 @@ export const MAX_FRAME_LEN = 1048576 as const;
 export const FRAME_KIND_MESSAGE = 1 as const;
 /** Frame kind of a data frame (`u32 LE stream` + bytes). */
 export const FRAME_KIND_DATA = 2 as const;
+/** Frame kind of a negotiated compressed frame (the next piece of the connection's stream). */
+export const FRAME_KIND_COMPRESSED = 3 as const;
 /** Initial (and smallest) data chunk. */
 export const DATA_CHUNK_MIN = 16384 as const;
 /** Largest data chunk. */

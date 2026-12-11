@@ -2928,6 +2928,11 @@ export interface InitializeParams {
    */
   clientFeatures?: Capability[] | null;
   /**
+   * Stream compression algorithms the client can send and receive in `0x03` frames, most
+   * preferred first (`["zstd", "deflate"]`; docs/03-protocol.md#compressed-frames).
+   */
+  compression?: string[] | null;
+  /**
    * Whether the client accepts the optional oversized-message extension.
    */
   messageChunks?: boolean | null;
@@ -2945,6 +2950,10 @@ export interface InitializeParams {
  * `initialize` result. Frozen core.
  */
 export interface InitializeResult {
+  /**
+   * The offered compression algorithm the daemon chose; absent: no `0x03` frames either way.
+   */
+  compression?: string | null;
   /**
    * Build and state format.
    */
