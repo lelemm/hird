@@ -571,10 +571,11 @@ fn index_patches_are_offered_and_rebuilt_below_the_dialect() {
     let events = send(&mut session, &Message::notification("thread/patched", stale));
     assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadPatchMissed { thread_id, .. })] if thread_id.as_str() == "t1"));
 
-    // The thread read again becomes the base of the daemon's next patch, which builds on rev 3.
-    let mut reread = base.clone();
-    reread["title"] = json!("Two");
-    session.index_seed(&reread);
+    // hirdd sends the thread's next change whole after the hub's lookup: patches apply again.
+    let mut whole = base.clone();
+    whole["title"] = json!("Two");
+    let events = send(&mut session, &Message::notification("thread/updated", json!({ "thread": whole, "token": "k3", "rev": 3 })));
+    assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { .. })]));
     let next = json!({ "threadId": "t1", "token": "k4", "set": { "state": "running" }, "base": 3, "rev": 4 });
     let events = send(&mut session, &Message::notification("thread/patched", next));
     let [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { thread, .. })] = &events[..] else { panic!("{events:?}") };

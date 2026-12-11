@@ -501,13 +501,27 @@ export class UploadStore {
     const existing = fs.readdirSync(dir);
     const same = existing.find((f) => f.endsWith(`-${m.name}`) && fs.statSync(path.join(dir, f)).ino === stat.ino);
     if (same) return { path: path.join(dir, same), meta: m };
-    const target = path.join(dir, `${existing.length + 1}-${m.name}`);
-    try {
-      fs.linkSync(blob, target);
-    } catch {
-      fs.copyFileSync(blob, target);
+    // Numbered past every name in use (a deleted attachment leaves a gap, so the count is
+    // not free). Never written through an existing path: that file is another blob's link,
+    // and a message must keep referring to the bytes that were attached.
+    let n = existing.reduce((max, f) => Math.max(max, Number(/^(\d+)-/.exec(f)?.[1] ?? 0)), existing.length);
+    for (;;) {
+      const target = path.join(dir, `${++n}-${m.name}`);
+      try {
+        fs.linkSync(blob, target);
+        return { path: target, meta: m };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") continue;
+        if (code !== "EXDEV" && code !== "EPERM" && code !== "EMLINK" && code !== "ENOTSUP") throw error;
+      }
+      try {
+        fs.copyFileSync(blob, target, fs.constants.COPYFILE_EXCL);
+        return { path: target, meta: m };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
     }
-    return { path: target, meta: m };
   }
 
   removeThread(threadKey: string): void {

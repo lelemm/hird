@@ -5101,6 +5101,9 @@ impl Client {
                 d.model = None;
                 d.effort = None;
                 d.mode = None;
+                // Fast mode was checked against the old machine's model: off until chosen again.
+                d.fast = false;
+                d.fast_note = None;
                 d.ultrafast = false;
                 retarget = true;
             }

@@ -113,6 +113,8 @@ struct Live {
     controller: Arc<ViewController>,
     /// A hub controller's `dataDir`: no two live controllers share one.
     data_dir: Option<PathBuf>,
+    /// Being stopped: no longer handed out, but its `dataDir` is still in use until it ends.
+    stopping: bool,
 }
 
 struct Table {
@@ -121,9 +123,14 @@ struct Table {
 }
 
 static CONTROLLERS: Mutex<Table> = Mutex::new(Table { next: 0, live: BTreeMap::new() });
+/// Signalled when a controller has ended and left the table.
+static ENDED: std::sync::Condvar = std::sync::Condvar::new();
+/// How long a start waits for a controller still on its `dataDir` to end (Retry and a hub
+/// move stop the old one and start the new one at once, on different threads).
+const DATA_DIR_WAIT: Duration = Duration::from_secs(10);
 
 fn get(handle: i64) -> Option<Arc<ViewController>> {
-    CONTROLLERS.lock().ok()?.live.get(&handle).map(|l| l.controller.clone())
+    CONTROLLERS.lock().ok()?.live.get(&handle).filter(|l| !l.stopping).map(|l| l.controller.clone())
 }
 
 /// Starts a controller; the handle is never 0. Several run at once, one per hub (docs/
@@ -137,16 +144,20 @@ pub fn start(config: &str) -> Result<i64, String> {
     };
     // The table stays locked while the controller starts (it returns at once), so two starts
     // on one dataDir cannot both pass the check.
-    let mut table = CONTROLLERS.lock().map_err(|_| "internal error")?;
+    let table = CONTROLLERS.lock().map_err(|_| "internal error")?;
+    let in_use = |table: &mut Table| data_dir.as_ref().is_some_and(|dir| table.live.values().any(|l| l.data_dir.as_ref() == Some(dir)));
+    // A controller ending on this dataDir is waited for: it flushes the device drafts the new
+    // one reads.
+    let (mut table, _) = ENDED.wait_timeout_while(table, DATA_DIR_WAIT, |table| in_use(table)).map_err(|_| "internal error")?;
     if let Some(dir) = &data_dir
-        && table.live.values().any(|l| l.data_dir.as_ref() == Some(dir))
+        && in_use(&mut table)
     {
         return Err(format!("the dataDir {} is already in use by another controller", dir.display()));
     }
     let controller = ViewController::start(options).map_err(|e| format!("could not start the controller: {e}"))?;
     table.next += 1;
     let handle = table.next;
-    table.live.insert(handle, Live { controller: Arc::new(controller), data_dir });
+    table.live.insert(handle, Live { controller: Arc::new(controller), data_dir, stopping: false });
     Ok(handle)
 }
 
@@ -172,11 +183,20 @@ pub fn wait_frame(handle: i64, timeout_ms: i64) -> Option<String> {
     controller.wait_frame(Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0)))
 }
 
-/// Ends the controller and forgets the handle.
+/// Ends the controller and forgets the handle. Its `dataDir` stays taken until it has ended
+/// (its last drafts are written), so a controller started on it meanwhile waits.
 pub fn stop(handle: i64) {
-    let controller = CONTROLLERS.lock().ok().and_then(|mut t| t.live.remove(&handle));
-    if let Some(l) = controller {
-        l.controller.stop();
+    let controller = CONTROLLERS.lock().ok().and_then(|mut t| {
+        let l = t.live.get_mut(&handle).filter(|l| !l.stopping)?;
+        l.stopping = true;
+        Some(l.controller.clone())
+    });
+    if let Some(controller) = controller {
+        controller.stop();
+        if let Ok(mut t) = CONTROLLERS.lock() {
+            t.live.remove(&handle);
+        }
+        ENDED.notify_all();
     }
 }
 

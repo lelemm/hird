@@ -346,6 +346,13 @@ export class ServerConnection implements ConnectionView {
       const domain = this.dialect.decodeParams(method, params ?? {});
       const result = await this.session.handle(method, domain);
       if (this.closed) return;
+      if (this.indexStream && method === METHODS.THREAD_LOOKUP) {
+        // The hub reads a thread whose patch did not apply (P619): its next change goes whole,
+        // so the patch base is the one this side sends, never the lookup's live view.
+        for (const t of (result as { threads?: Array<{ id?: unknown }> } | undefined)?.threads ?? []) {
+          if (t.id !== undefined) this.indexStream.forget(String(t.id));
+        }
+      }
       this.reply({ type: "response", id, result: this.dialect.encodeResult(method, result ?? {}) }, this.responseClass(method), method);
     } catch (e) {
       if (this.closed) return;

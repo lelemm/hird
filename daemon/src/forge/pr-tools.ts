@@ -59,7 +59,7 @@ export class PrTools {
   }
 
   private async number(t: ThreadForge, a: Record<string, unknown>): Promise<number> {
-    if (typeof a.number === "number" && a.number > 0) return a.number;
+    if (typeof a.number === "number" && Number.isSafeInteger(a.number) && a.number > 0) return a.number;
     const pr = await this.forge.currentPr(t);
     if (!pr) throw new PrToolError(`There is no pull request for ${t.branch ? `the branch ${t.branch}` : "this checkout (it is not on a branch)"}. Create one with pr_create.`);
     return pr.number;

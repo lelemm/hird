@@ -2167,14 +2167,18 @@ impl HirdApp {
     }
 
     pub(crate) fn pump_demo(&mut self) -> bool {
+        // A text selection is kept by item position: any change of the list (older pages,
+        // history trimmed at the front, a card inserted) renumbers it, or it would move to
+        // other messages.
+        let selection = self.client.state.selected_thread().filter(|key| self.ui.textsel.tracks_selection_in(key)).and_then(|key| {
+            let transcript = self.client.state.transcripts.get(key)?;
+            Some((key.clone(), transcript.items().iter().map(|item| item.id.clone()).collect::<Vec<_>>()))
+        });
         let opening = self.client.state.selected_thread().and_then(|key| {
             let transcript = self.client.state.transcripts.get(key)?;
             if !transcript.has_opening_edge() { return None; }
             let expanded = self.ui.expansion.runs.iter().any(|(thread, _)| thread == key);
-            let selection = self.ui.textsel.tracks_selection_in(key)
-                .then(|| transcript.items().iter().map(|item| item.id.clone()).collect::<Vec<_>>());
-            (expanded || selection.is_some())
-                .then(|| (key.clone(), transcript.partial_head.clone(), transcript.older_cursor.clone(), expanded, selection))
+            expanded.then(|| (key.clone(), transcript.partial_head.clone(), transcript.older_cursor.clone()))
         });
         let mut any = false;
         for _ in 0..1000 {
@@ -2183,29 +2187,30 @@ impl HirdApp {
             }
             any = true;
         }
-        if let Some((key, turn, edge, expanded, selection)) = opening
+        if let Some((key, ids)) = selection
+            && let Some(transcript) = self.client.state.transcripts.get(&key)
+            && !transcript.items().iter().map(|item| &item.id).eq(ids.iter())
+        {
+            self.ui.textsel.remap_items(|index| match ids.get(index) {
+                Some(id) => transcript.index_of(id),
+                None => Some(transcript.items().len() + (index - ids.len())),
+            });
+        }
+        if let Some((key, turn, edge)) = opening
             && let Some(transcript) = self.client.state.transcripts.get(&key)
             && transcript.older_cursor != edge
         {
-            if let Some(ids) = selection {
-                self.ui.textsel.remap_items(|index| match ids.get(index) {
-                    Some(id) => transcript.index_of(id),
-                    None => Some(transcript.items().len() + (index - ids.len())),
-                });
+            if let Some(turn) = turn
+                && transcript.partial_head.as_ref() != Some(&turn)
+                && !self.ui.worked.is_open(&key, &turn)
+                && self.ui.expansion.runs.iter().any(|(thread, id)| {
+                    thread == &key && transcript.item(id).is_some_and(|item| item.turn_id == turn)
+                })
+            {
+                self.ui.worked.toggle(&key, &turn);
             }
-            if expanded {
-                if let Some(turn) = turn
-                    && transcript.partial_head.as_ref() != Some(&turn)
-                    && !self.ui.worked.is_open(&key, &turn)
-                    && self.ui.expansion.runs.iter().any(|(thread, id)| {
-                        thread == &key && transcript.item(id).is_some_and(|item| item.turn_id == turn)
-                    })
-                {
-                    self.ui.worked.toggle(&key, &turn);
-                }
-                let map = AttentionMap::compute(&self.client.state);
-                hird_core::activity::rebase_open_runs(&self.client.state, &map, &key, &mut self.ui.expansion);
-            }
+            let map = AttentionMap::compute(&self.client.state);
+            hird_core::activity::rebase_open_runs(&self.client.state, &map, &key, &mut self.ui.expansion);
         }
         #[cfg(feature = "hub")]
         if any && let Some(hub) = &mut self.hub { hub.startup.changed(); }

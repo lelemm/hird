@@ -187,6 +187,8 @@ pub(crate) enum CoreEvent {
     RetireReady { client: ClientKey, id: RpcId, choice: std::io::Result<()> },
     /// A store job failed (logged; the cache is disposable).
     StoreError(String),
+    /// Threads the cache evicted to stay under its cap, and an error of the same upkeep job.
+    CacheEvicted(Vec<Key>, Option<String>),
     /// A target's `thread/updated` is in the cache (P619: coalesced, patched, by visibility).
     IndexUpdated { target: TargetId, thread: ThreadSummary, token: SyncToken },
     /// A target's `thread/removed` is in the cache.
@@ -1157,6 +1159,12 @@ impl Core {
                 self.reply(client, id, result);
             }
             CoreEvent::StoreError(e) => log(format!("store: {e}")),
+            CoreEvent::CacheEvicted(keys, error) => {
+                if let Some(e) = error {
+                    log(format!("store: {e}"));
+                }
+                self.cache_evicted(keys);
+            }
             CoreEvent::Signal => self.exit = Some(ExitReason::Signal),
             CoreEvent::HostUpdate(event) => self.host_update_event(event),
             CoreEvent::Transfer(event) => self.transfer_event(event),
@@ -3239,18 +3247,12 @@ impl Core {
                 }
             }
             Pending::PatchLookup { thread, token } => {
-                // The thread as read again is the base of its next patch (P619).
-                if let Ok(wire) = &outcome
-                    && let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut())
-                    && let Some(row) = wire.get("threads").and_then(Value::as_array)
-                        .and_then(|rows| rows.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(thread.as_str())))
-                {
-                    conn.session.index_seed(row);
-                }
                 let found = outcome.ok()
                     .and_then(|v| self.decode_typed::<methods::ThreadLookup>(id, v).ok())
                     .and_then(|r| r.threads.into_iter().find(|t| t.id == thread));
                 if let Some(thread) = found {
+                    // The newest token heard since, not the missed patch's: tokens never go back.
+                    let token = self.tokens.get(id).cloned().unwrap_or(token);
                     self.on_inbound(id, Inbound::ThreadUpdated { thread, token });
                 }
             }
@@ -3501,6 +3503,26 @@ impl Core {
                 sub.snapshot_bytes = serde_json::to_vec(&snapshot.items).map_or(0, |v| v.len() as u64);
                 sub.snapshot = snapshot.items;
                 self.next_page_or_finish(id, &thread, snapshot.cursor);
+            }
+        }
+    }
+
+    /// The cache dropped these threads' items and positions: what the core remembers of them
+    /// goes too, or a later open would replay from a position the cache no longer continues
+    /// and every commit would fail with a journal gap. One a window opened meanwhile (after
+    /// the eviction job was queued) is read again from a snapshot.
+    fn cache_evicted(&mut self, keys: Vec<Key>) {
+        for key in keys {
+            self.applied.remove(&key);
+            self.committed.remove(&key);
+            self.whole.remove(&key);
+            self.rings.forget(&key);
+            let (id, thread) = &key;
+            if self.open.contains_key(&key) && self.sub_mut(id, thread).is_some() {
+                log(format!("{id}: {thread} was evicted from the cache while open; rebuilding"));
+                let params = ThreadUnsubscribeParams { thread_id: thread.clone() };
+                self.send::<methods::ThreadUnsubscribe>(id, &params, Pending::Ignore);
+                self.start_open(id, thread, true);
             }
         }
     }
@@ -4965,9 +4987,18 @@ impl Core {
                     && let Err(error) = s.retention(&file).and_then(|journal|
                         journal.prune_expired_views(expired_at).map_err(|e| e.to_string()))
                 {
+                    // The evicted threads are forgotten by the core all the same.
+                    if let Ok(keys) = &cache && !keys.is_empty() {
+                        log(format!("retention views: {error}"));
+                        return Some(CoreEvent::CacheEvicted(keys.clone(), None));
+                    }
                     return Some(CoreEvent::RetentionViewError(error));
                 }
-                blobs.err().map(|e| e.to_string()).or_else(|| cache.err().map(|e| e.to_string())).map(CoreEvent::StoreError)
+                let error = blobs.err().map(|e| e.to_string()).or_else(|| cache.as_ref().err().map(ToString::to_string));
+                match cache {
+                    Ok(keys) if !keys.is_empty() => Some(CoreEvent::CacheEvicted(keys, error)),
+                    _ => error.map(CoreEvent::StoreError),
+                }
             });
         }
         // Lifecycle.

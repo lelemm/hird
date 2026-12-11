@@ -75,6 +75,11 @@ export class IndexStream {
     this.send(NOTIFICATIONS.THREAD_REMOVED, params);
   }
 
+  /** The client no longer holds a base for `id`: its next change goes as `thread/updated`. */
+  forget(id: string): void {
+    this.sent.delete(id);
+  }
+
   /** Sends what is held, oldest first. */
   flush(): void {
     if (this.timer) clearTimeout(this.timer);

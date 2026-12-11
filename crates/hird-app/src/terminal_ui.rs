@@ -855,7 +855,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
     let mut picked: Option<MenuPick> = None;
     let mut cycle: Option<bool> = None;
     let mut paste_now = false;
-    let mut pasted: Option<String> = None;
+    // Pastes in this frame, each with how much of `out` was typed before it: sent in order.
+    let mut pasted: Vec<(usize, String)> = Vec::new();
 
     let menu_id = egui::Popup::default_response_id(&resp);
     let keyboard_menu = focused && !paste_pending && !modes.mouse()
@@ -918,8 +919,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
                     typed = true;
                 }
                 egui::Event::Paste(t) => {
-                    // Pasted after this frame's keys are sent, with the rest of the frame.
-                    pasted = Some(t.clone());
+                    // Sent between the keys typed before and after it, after the frame's input.
+                    pasted.push((out.len(), t.clone()));
                 }
                 _ => {}
             }
@@ -1100,17 +1101,25 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
         ctx.copy_text(text);
         app.browsers.notice = Some("Copied by the terminal".into());
     }
-    if !out.is_empty() {
-        if typed {
-            app.browsers.terms.typed(&mut app.client, session, &out);
-        } else {
-            app.browsers.terms.input(&mut app.client, session, &out);
+    let send = |app: &mut HirdApp, bytes: &[u8]| {
+        if bytes.is_empty() {
+            return;
         }
+        if typed {
+            app.browsers.terms.typed(&mut app.client, session, bytes);
+        } else {
+            app.browsers.terms.input(&mut app.client, session, bytes);
+        }
+    };
+    let mut sent = 0;
+    for (at, text) in &pasted {
+        send(app, &out[sent..*at]);
+        sent = *at;
+        app_paste(app, session, text);
     }
-    if let Some(text) = pasted {
-        // The platform already delivered the clipboard: no second request for it.
-        app_paste(app, session, &text);
-    } else if paste_now {
+    send(app, &out[sent..]);
+    // The platform already delivered the clipboard: no second request for it.
+    if paste_now && pasted.is_empty() {
         request_paste(&ctx, session);
     }
     // Its clipboard reply: pasted only while this terminal still holds the keyboard (focused,

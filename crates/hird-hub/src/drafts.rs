@@ -660,6 +660,10 @@ impl DraftStore {
     /// Forgets a blob (finished or not) and removes its file.
     pub fn blob_delete(&mut self, id: &str) -> Result<(), DraftsError> {
         if id.starts_with("dialog_blob") { self.dialog_stages.remove(id); return Ok(()); }
+        // An id names a file in the blob folder: one this store made (`new_id`), never a path.
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(refuse("invalid_params", format!("{id:?} is not a blob id")));
+        }
         self.open_blobs.remove(id);
         self.conn.execute("DELETE FROM draft_blobs WHERE blob_id = ?1", params![id])?;
         self.remove_blob_files(id)?;

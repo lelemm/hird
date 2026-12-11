@@ -7306,8 +7306,6 @@ ${plan.markdown}` : p.feedback!;
   }
 
   private async forget(rt: ThreadRuntime, verify?: () => void): Promise<void> {
-    await this.channels.threadRemoved(rt.id);
-    await this.mesh?.threadRemoved(rt);
     await this.requestWrites.get(rt)?.catch(() => {});
     await this.queueWrites.get(rt)?.catch(() => {});
     await rt.journal?.drain();
@@ -7335,6 +7333,10 @@ ${plan.markdown}` : p.feedback!;
       // A handoff transcript is pinned to its thread: it goes with it.
       if (rt.record.handoffTranscript) fs.rmSync(path.dirname(rt.record.handoffTranscript), { recursive: true, force: true });
     });
+    // Only once the removal can no longer be refused: a thread that stays keeps its mail,
+    // its wakes and waiters, and its open dialogs.
+    await this.channels.threadRemoved(rt.id);
+    await this.mesh?.threadRemoved(rt);
     await this.opts.persistence.syncDirectory(this.threadsDir);
     if (!this.threads.has(rt.id) && this.index.remove(rt.id)) this.broadcast("thread/removed", { threadId: rt.id, token: this.index.token });
     this.activity.emit();

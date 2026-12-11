@@ -552,8 +552,16 @@ impl Client {
             let draft = Draft { text, attachments, excerpts };
             let d = if let Some(new_id) = DraftRef::new_id_of(&key) {
                 let Some(meta) = meta else { continue };
-                if self.state.new_threads.iter().any(|x| x.id == new_id) {
-                    continue;
+                // This window's own draft under that id (attached again): already here. A
+                // different one (a draft started before the list came) keeps its id, and the
+                // stored draft is put back under a free one rather than lost.
+                let mut new_id = new_id;
+                if let Some(here) = self.state.new_threads.iter().find(|x| x.id == new_id) {
+                    if here.draft.text == draft.text {
+                        continue;
+                    }
+                    new_id = self.state.new_threads.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+                    self.dirty.insert(DraftRef::New(new_id));
                 }
                 let s = |k: &str| meta.get(k).and_then(Value::as_str).map(str::to_owned);
                 self.state.new_threads.push(NewThreadDraft {
