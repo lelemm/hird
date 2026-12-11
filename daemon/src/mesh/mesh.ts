@@ -14,8 +14,12 @@ import { PrToolError, type PrTools } from "../forge/pr-tools.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   Address,
+  AgentCallParams,
+  AgentCallResult,
+  AgentCallStatusParams,
   FindThreadsReply,
   ThemeCallParams,
   ThemeCallResult,
@@ -66,7 +70,7 @@ import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transact
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { ProjectIconExports } from "./project-icons.js";
-import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
+import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_CALL_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 import type { PressureSample, Resource } from "../session/resource-pressure.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
@@ -560,6 +564,18 @@ export class Mesh implements CoreMeshHooks {
     return { command: process.execPath, args: [...process.execArgv, script, "mcp"] };
   }
 
+  private userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+  private async refreshUserTimeZone(): Promise<string> {
+    if (this.hub && !this.hub.isClosed) {
+      const result = await this.hub.requestHost("mesh/userTimeZone", {}, 1500).catch(() => null) as { timeZone?: string } | null;
+      if (result?.timeZone) {
+        try { new Intl.DateTimeFormat("en", { timeZone: result.timeZone }); this.userTimeZone = result.timeZone; } catch { /* invalid zone */ }
+      }
+    }
+    return this.userTimeZone;
+  }
+
   private async open(instanceId: string, req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): Promise<MeshAttachment | null> {
     if (this.closed) return null;
     // One ticket per thread: a resume reuses the thread's ticket (a loaded Codex thread keeps
@@ -578,6 +594,7 @@ export class Mesh implements CoreMeshHooks {
     const rt = req.native && req.phase !== "fork" ? this.core.threadByNative(instanceId, req.native) : undefined;
     const identity = identityBlock({
       address: rt ? this.addressOf(rt.id) : null,
+      timeZone: await this.refreshUserTimeZone(),
       title: rt ? this.core.summaryOf(rt).title : null,
       provider: this.providerName(instanceId),
       target: this.selfName(),
@@ -596,7 +613,7 @@ export class Mesh implements CoreMeshHooks {
         draft.setRow("tickets", t, { ...rec, native });
       }),
       call,
-      inProcessServer: () => createMeshServer(call, "1", () => this.iconReadAvailable()),
+      inProcessServer: () => createMeshServer(call, "1", () => this.iconReadAvailable(), () => this.agentCallAvailable()),
       stdio: () => {
         const cmd = this.bridgeCommand();
         return {
@@ -642,6 +659,7 @@ export class Mesh implements CoreMeshHooks {
       const rec = this.store.state.tickets[ticket];
       if (!rec) throw new ToolError("This hird tool attachment is not recognised by hirdd.");
       // The MCP startup inventory may be requested before the ticket has a native thread id.
+      if (call.tool === AGENT_CALL_FEATURE_QUERY) return { text: await this.agentCallAvailable() ? "yes" : "no", isError: false };
       if (call.tool === PROJECT_ICON_FEATURE_QUERY) return { text: this.iconReadAvailable() ? "yes" : "no", isError: false };
       // A ticket is bound before the first turn; a call can only come from inside a turn. Allow
       // a moment for the thread's record to appear (the first turn may call at once).
@@ -816,6 +834,88 @@ export class Mesh implements CoreMeshHooks {
     return JSON.stringify({ id: edit.id, revision: applied.revision, removed: tool === "remove_skill" });
   }
 
+  private async agentCallAvailable(): Promise<boolean> {
+    const hub = this.hub;
+    if (!hub || hub.isClosed) return false;
+    const result = await hub.requestHost("mesh/agentCallPolicy", {}, 1500).catch(() => null) as { policy?: string } | null;
+    return result?.policy === "ask" || result?.policy === "always";
+  }
+
+  private async callUser(rt: ThreadRuntime, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    const reason = typeof args.reason === "string" ? args.reason.trim() : "";
+    if (!reason || Buffer.byteLength(reason) > 400 || /[\x00-\x1f\x7f]/.test(reason)) throw new ToolError("Provide a short, single-line reason.");
+    if (rt.record.archived || this.core.retentionFencesThread(rt.id) || rt.external.external) throw new ToolError("This thread cannot call the user.");
+    const effective = await this.core.computeEffective(rt);
+    if (!effective.capabilities?.includes("voiceCall")) throw new ToolError("This thread does not support voice calls.");
+    const hub = this.hub;
+    if (!hub || hub.isClosed || signal?.aborted) throw new ToolError("The HIRD hub is unavailable.");
+    const opId = randomUUID(), requestId = `mq-${opId}`;
+    const statusParams: AgentCallStatusParams = { threadId: rt.id, opId };
+    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm the result. Do not call again automatically." };
+    const submit = async (confirm: boolean) => {
+      const params: AgentCallParams = {
+        ...statusParams, reason, title: clip(rt.record.titleOverride || rt.record.generatedTitle || rt.record.title || rt.id, 120),
+        agent: clip(this.providerName(rt.record.instance), 80), confirm,
+      };
+      try {
+        return await hub.requestHost("mesh/agentCall", params, 10_000) as AgentCallResult;
+      } catch (e) {
+        if (hub.isClosed || (e instanceof RpcError && ["connection_closed", "timeout"].includes(e.code))) return null;
+        throw e;
+      }
+    };
+    let result = await submit(false);
+    if (result?.status === "approvalRequired") {
+      const question = parseQuestions([{
+        header: "Agent call", question: `Authorize this agent to call your connected Android phone during this hub session? Reason: ${reason}`,
+        multiSelect: false, options: [{ label: "Cancel", description: "Do not ring the phone." }, { label: "Allow call", description: "Authorize this thread to call until the hub policy changes or its target disconnects." }],
+      }]);
+      question.questions[0]!.allowOther = false;
+      const response = await this.core.askMeshQuestion(rt, requestId, question, signal);
+      if (!response || signal?.aborted || rt.deleted) throw new ToolError("Call authorization cancelled.");
+      const allowed = Object.values(answersByQuestion(question, response.answer))[0] === "Allow call";
+      if (response.handoff) {
+        if (!await response.handoff.begin?.()) throw new ToolError("Could not consume the call authorization.");
+        response.handoff.acknowledge();
+      }
+      if (!allowed || signal?.aborted || this.hub !== hub || hub.isClosed) throw new ToolError("Call authorization cancelled.");
+      result = await submit(true);
+    }
+    if (!result) return JSON.stringify(unknown);
+    // Poll only this operation over the original link. Never replay a submission.
+    // The margin lets the last lookup observe the hub's 45-second expiry.
+    const deadline = performance.now() + 48_000;
+    while (result.status === "ringing") {
+      if (signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub || performance.now() >= deadline) {
+        return JSON.stringify(unknown);
+      }
+      try {
+        await delay(500, undefined, { signal });
+        if (rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
+        result = await hub.requestHost("mesh/agentCallStatus", statusParams, 2_000) as AgentCallResult;
+      } catch {
+        return JSON.stringify(unknown);
+      }
+    }
+    if (result.status === "outcomeUnknown") return JSON.stringify(unknown);
+    const minutes = result.status === "callBackIn15Minutes" ? 15
+      : result.status === "callBackIn30Minutes" ? 30
+      : result.status === "callBackIn60Minutes" ? 60 : null;
+    if (minutes !== null) {
+      return JSON.stringify({
+        ...result, callbackInMinutes: minutes,
+        userInstruction: `Call me back in ${minutes} minutes.`,
+        note: `Use wake_me_in with duration ${minutes * 60} seconds, then make one new call_user attempt when you wake. Do not call now. No callback has been scheduled yet.`,
+      });
+    }
+    if (result.status === "userWillCallBackLater") {
+      return JSON.stringify({ ...result, userInstruction: "I will call back later. Do not call me again for this request." });
+    }
+    return JSON.stringify({ ...result, note: result.status === "answered"
+      ? "The user answered; connection is not guaranteed. Do not repeat the call automatically."
+      : "The user did not answer this call. Do not repeat it automatically." });
+  }
+
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {
     if (rt.deleted) return { text: "This thread no longer exists in HIRD.", isError: true };
     const a = call.args ?? {};
@@ -883,6 +983,7 @@ export class Mesh implements CoreMeshHooks {
           text = await this.publishArtifact(rt, bytes, name, title);
           break;
         }
+        case "call_user": text = await this.callUser(rt, a, call.signal); break;
         case "settle_thread": {
           if (Object.keys(a).length) throw new ToolError("settle_thread takes no arguments and only settles your own thread.");
           if (rt.record.archived || this.core.retentionFencesThread(rt.id)) {
@@ -2648,7 +2749,7 @@ export class Mesh implements CoreMeshHooks {
     const tm = this.store.peekThread(rt.id);
     const intro =
       !tm?.introduced && rt.record.originKind !== "hird"
-        ? identityBlock({ address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), parent: this.identityParent(this.parentOf(rt)) })
+        ? identityBlock({ timeZone: this.userTimeZone, address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), parent: this.identityParent(this.parentOf(rt)) })
         : null;
     const inputs = recs.map((r) => this.inputOf(r));
     const items = recs.filter((r) => !reportNotice(r.message)).map((r) => this.receivedItem(r, ""));

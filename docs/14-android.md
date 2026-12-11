@@ -370,3 +370,21 @@ ring, and the attention mark centered on the glyph. Tapping it opens the first h
 The bounded resource footer uses the full width for one target. For WSL with a related
 Windows host, tabs switch between readings. The project volume and a distinct Git worktree volume remain visible with right-aligned Project location and Worktree location labels. Extra volumes expand below these using text-only Show more / Show fewer volumes actions, without chevrons. Short sheets use Show / Hide target resources.
 The footer respects the navigation inset and scrolls independently of the agent list.
+
+### VoIP incoming and ongoing calls
+
+HIRD's self-managed Telecom account uses the phone's normal call notification surface.
+The dedicated incoming and ongoing call activity is independent of the conversation screen
+and uses the selected call's hub palette. The user chooses Answer, Decline, a retry delay
+(15/30/60 minutes), or “I'll call back later.” Answer is the only action that can start media,
+with microphone permission and first-call consent; the foreground phone-call service keeps an
+active call available from the notification after leaving the app. Android's notification and
+full-screen permissions govern how the incoming call appears. Quiet hours, timezone and
+agent-call policy are saved in the hub, not this phone. See [agent calls](plan/voice-call.md#agent-initiated-calls-to-android-owner-request).
+
+The Android call service completes its foreground-service promotion before opening WebRTC
+audio or refreshing the ongoing call notification. Notification updates are scoped to the
+exact Telecom call ID; cancellation before promotion still completes the service handshake
+without starting media. If the OS rejects CallStyle, use a conventional call notification
+with the same controls. Incoming rings without full-screen permission also use conventional
+Answer and Decline actions; a rejected notification must not crash the app.

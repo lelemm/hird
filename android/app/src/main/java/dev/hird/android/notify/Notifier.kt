@@ -86,6 +86,11 @@ object Notifier {
             }
         }
         s.launch {
+            snapshotFlow { store.view("shell")?.get("incomingAgentCall") }.distinctUntilChanged().collect { call ->
+                TelecomCalls.updateIncoming(context, rt, call as? JsonObject)
+            }
+        }
+        s.launch {
             // The hub's name is in its shell and its label in the saved hubs (Rename…);
             // `foreground` and the selection decide what is on screen.
             snapshotFlow { listOf(store.view("sidebar"), store.view("shell"), foreground, HirdRuntime.selectedKey, HirdRuntime.running.size, HirdRuntime.hubs) }.distinctUntilChanged()
@@ -115,6 +120,7 @@ object Notifier {
         val m = manager(context)
         feed.shown.values.forEach { m.cancel(it) }; feed.shown.clear()
         m.cancel(HubNotifyIds.summary(feed.slot))
+        TelecomCalls.updateIncoming(context, feed.rt, null)
     }
 
     /** The foreground service runs while any hub keeps "Keep running in the background" on. */

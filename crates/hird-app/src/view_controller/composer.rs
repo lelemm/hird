@@ -802,6 +802,12 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         match name {
             // A voice call (docs/plan/voice-call.md): ending is always allowed, starting needs
             // the composer; the renderer made the offer and owns the media.
+            "composer.callReady" => {
+                if app.client.voice_call().is_some_and(|c| &c.key == key) {
+                    app.client.voice_call_media(true);
+                }
+                return Ok(());
+            }
             "composer.callPause" => {
                 if app.client.voice_call().is_some_and(|c| &c.key == key) {
                     app.client.voice_call_pause();

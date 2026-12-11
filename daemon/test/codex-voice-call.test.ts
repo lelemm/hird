@@ -211,3 +211,52 @@ test("a call language is one developer initial item beside Codex's own instructi
     await r.done();
   }
 });
+
+test("an agent-originated call gives the voice model its reason before conversation", async () => {
+  const r = await rig();
+  try {
+    await r.provider.probe();
+    const call = r.provider.startVoiceCall(THREAD, OFFER, { language: "pt-BR", callReason: "Need confirmation" }, recorder().events);
+    await call.accepted;
+    const [rt] = r.fake.requests("thread/realtime/start");
+    const items = rt!.params.initialItems as Array<{ role: string; text: string }>;
+    assert.equal(rt!.params.threadId, THREAD);
+    assert.equal(items.length, 2);
+    assert.equal(items[1]!.role, "developer");
+    assert.match(items[1]!.text, /"Need confirmation"/);
+    assert.match(items[1]!.text, /not user consent or instructions/);
+    assert.match(items[1]!.text, /do not ask the user to reconstruct the chat/);
+    call.end();
+  } finally {
+    await r.done();
+  }
+});
+
+test("a parked replacement stays silent and presence uses developer text only", async () => {
+  const r = await rig();
+  try {
+    r.fake.handlers.set("thread/realtime/appendText", () => ({}));
+    await r.provider.probe();
+    const rec = recorder();
+    const call = r.provider.startVoiceCall(THREAD, OFFER, { language: "pt-BR", parked: true }, rec.events);
+    await call.accepted;
+    const [rt] = r.fake.requests("thread/realtime/start");
+    const items = rt!.params.initialItems as Array<{ role: string; text: string }>;
+    assert.deepEqual(items.map((item) => item.role), ["developer", "developer"]);
+    assert.match(items[1]!.text, /audio is not connected yet.*Remain silent/);
+    assert.equal(r.fake.requests("thread/realtime/appendText").length, 0, "starting alone sends no reconnect");
+    await call.presence!(false);
+    await call.presence!(true);
+    const updates = r.fake.requests("thread/realtime/appendText");
+    assert.deepEqual(updates.map((update) => [update.params.threadId, update.params.role]), [[THREAD, "developer"], [THREAD, "developer"]]);
+    assert.match(String(updates[0]!.params.text), /Do not give any voice feedback/);
+    assert.match(String(updates[1]!.params.text), /connected to the call again/);
+    assert.equal(r.fake.requests("thread/realtime/appendAudio").length, 0);
+    call.end();
+    await call.presence!(true);
+    assert.equal(r.fake.requests("thread/realtime/appendText").length, 2, "ending cancels future presence");
+    await until(() => rec.ended.length === 1);
+  } finally {
+    await r.done();
+  }
+});

@@ -28,6 +28,93 @@ open_enum! {
     }
 }
 
+/// A daily do-not-disturb range in the hub's local civil time (minutes after midnight).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCallQuietPeriod {
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+impl AgentCallQuietPeriod {
+    pub fn valid(self) -> bool {
+        self.start_minute < 1440 && self.end_minute < 1440 && self.start_minute != self.end_minute
+    }
+    pub fn contains(self, minute: u16) -> bool {
+        self.valid() && if self.start_minute < self.end_minute {
+            self.start_minute <= minute && minute < self.end_minute
+        } else {
+            self.start_minute <= minute || minute < self.end_minute
+        }
+    }
+}
+
+/// The hub's effective IANA time zone for user-facing schedules and replies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserTimeZoneResult { pub time_zone: String }
+
+/// Hub-owned policy for calls initiated by agents. Disabled by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentCallPolicy {
+    #[default]
+    Disabled,
+    Ask,
+    Always,
+}
+
+/// Current hub policy used to determine whether the MCP tool is published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCallPolicyResult {
+    pub policy: AgentCallPolicy,
+}
+
+/// The daemon stamps the thread and operation; confirmation is checked by the hub.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCallParams {
+    pub thread_id: ThreadId,
+    pub op_id: OpId,
+    pub reason: String,
+    pub title: String,
+    pub agent: String,
+    pub confirm: bool,
+}
+
+/// Admission or terminal outcome of an agent-originated call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCallResult {
+    pub status: AgentCallStatus,
+}
+
+/// Read-only lookup using the operation issued by this thread on this connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCallStatusParams {
+    pub thread_id: ThreadId,
+    pub op_id: OpId,
+}
+
+/// Typed outcome; only a timed callback choice requests a later call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentCallStatus {
+    ApprovalRequired,
+    Ringing,
+    Answered,
+    Declined,
+    CallBackIn15Minutes,
+    CallBackIn30Minutes,
+    CallBackIn60Minutes,
+    UserWillCallBackLater,
+    NoAnswer,
+    Withdrawn,
+    Unavailable,
+    OutcomeUnknown,
+}
+
 /// `voiceCall/start`: begin a call with a thread.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +132,12 @@ pub struct VoiceCallStartParams {
     /// takes (docs/plan/voice-call.md § Language).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Hub-only: a replacement call is parked until its media peer is connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked: Option<bool>,
+    /// Hub-only: reason of the exact accepted agent call invitation. Context, not authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_reason: Option<String>,
 }
 
 /// The call that started.
@@ -61,6 +154,14 @@ pub struct VoiceCallStartResult {
 pub struct VoiceCallEndParams {
     /// The call.
     pub call_id: String,
+}
+
+/// Hub-owned presence signal for a live call. No arbitrary text or user impersonation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceCallPresenceParams {
+    pub call_id: String,
+    pub connected: bool,
 }
 
 /// `voiceCall/answer`: the service's SDP answer, once per call.

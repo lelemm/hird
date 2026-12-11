@@ -17,7 +17,7 @@ import { connectDaemonSocket } from "../session/server.js";
 import { BRIDGE_MAGIC } from "./link.js";
 import { recordQuestionReceipt, type QuestionReceipt } from "./question-receipt.js";
 import { serveStdioMcp } from "./stdio-mcp.js";
-import { CATALOG_WRITE_TOOLS, SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS, meshTools, PROJECT_ICON_FEATURE_QUERY } from "./tools.js";
+import { HUMAN_CONFIRMATION_TOOLS, SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS, meshTools, PROJECT_ICON_FEATURE_QUERY, AGENT_CALL_FEATURE_QUERY } from "./tools.js";
 import { ASK_USER_QUESTIONS, QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TOOL } from "./user-questions.js";
 
 interface Pending {
@@ -123,7 +123,7 @@ class DaemonLink {
       if (!s || remaining <= 0) return failed("Connecting to hirdd exceeded the tool deadline.");
       if (s.destroyed || !s.writable) continue;
       // Mutations can wait for a person, but are never retried/replayed on disconnect.
-      const timeout = CATALOG_WRITE_TOOLS.has(call.tool) ? null : retryable ? Math.min(32_000, remaining) : remaining;
+      const timeout = HUMAN_CONFIRMATION_TOOLS.has(call.tool) ? null : retryable ? Math.min(32_000, remaining) : remaining;
       const result = await this.send(s, call, timeout, retryable);
       if (result) return result;
       if (!retryable) {
@@ -241,7 +241,8 @@ export async function runBridge(env: NodeJS.ProcessEnv, selfArgs: string[]): Pro
     tools: questions ? [QUESTION_TOOL] : TOOLS,
     ...(!questions ? { listTools: async () => {
       const status = await link.call({ tool: PROJECT_ICON_FEATURE_QUERY, args: {}, meta: null, signal: AbortSignal.timeout(1000) }).catch(() => null);
-      return meshTools(status?.text === "yes" && !status.isError);
+      const call = await link.call({ tool: AGENT_CALL_FEATURE_QUERY, args: {}, meta: null, signal: AbortSignal.timeout(2000) }).catch(() => null);
+      return meshTools(status?.text === "yes" && !status.isError, call?.text === "yes" && !call.isError);
     }} : {}),
     call: (call) => link.call(call),
     onClose: () => process.exit(0),

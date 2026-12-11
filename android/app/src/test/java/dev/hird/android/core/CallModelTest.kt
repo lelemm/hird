@@ -154,11 +154,15 @@ class CallModelTest {
 
     @Test fun a_short_loss_of_the_network_is_survived_a_long_one_pauses_the_call() {
         val m = offering()
-        m.answer("c1", "v=0\r\n", 1); m.connected(10)
-        m.lost(1_000)
+        assertTrue(m.connected(0).isEmpty())
+        m.answer("c1", "v=0\r\n", 1)
+        assertEquals(listOf(CallEffect.Media("k1", true)), m.connected(10))
+        assertTrue(m.connected(20).isEmpty())
+        assertEquals(listOf(CallEffect.Media("k1", false)), m.lost(1_000))
+        assertTrue(m.lost(2_000).isEmpty())
         assertEquals(CallPhase.Active, m.phase)
         assertTrue(m.tick(1_000 + CallMachine.LOST_MS - 1).isEmpty())
-        m.connected(5_000)
+        assertEquals(listOf(CallEffect.Media("k1", true)), m.connected(5_000))
         assertEquals(10L, m.startedAt)
         assertNull(m.deadline)
         m.lost(6_000)
@@ -230,11 +234,20 @@ class CallModelTest {
         assertEquals("Another call is running", refused.detail)
     }
 
+    @Test fun proximity_is_only_for_a_live_earpiece_call() {
+        for (output in CallOutput.entries) {
+            assertEquals(output == CallOutput.Earpiece, callNeedsProximity(true, output))
+            assertFalse(callNeedsProximity(false, output))
+        }
+        assertFalse(callNeedsProximity(true, null))
+    }
+
     @Test fun the_transcript_keeps_its_last_lines() {
-        val many = (1..20).joinToString(",") { """{"role":"user","text":"l$it"}""" }
+        val many = (1..60).joinToString(",") { """{"role":"user","text":"l$it"}""" }
         val f = CallFrame.of(obj("""{"state":"active","transcript":[$many]}"""))
         assertEquals(CallFrame.MAX_LINES, f.lines.size)
-        assertEquals("l20", f.lines.last().text)
+        assertEquals("l11", f.lines.first().text)
+        assertEquals("l60", f.lines.last().text)
     }
 
     @Test fun the_capability_is_the_presence_of_the_composers_call_never_the_provider() {
@@ -253,8 +266,8 @@ class CallModelTest {
     }
 
     @Test fun commands_carry_the_key_and_the_offer() {
-        assertEquals("composer.callStart", CallWire.START)
-        assertEquals("composer.callEnd", CallWire.END)
+        assertEquals("shell.voiceCallStart", CallWire.START)
+        assertEquals("shell.voiceCallEnd", CallWire.END)
         assertEquals(mapOf("key" to "k", "sdpOffer" to "v=0"), CallWire.startPayload("k", "v=0"))
         assertEquals(mapOf("key" to "k", "sdpOffer" to "v=0", "language" to "pt-BR"), CallWire.startPayload("k", "v=0", "pt-BR"))
         assertEquals(mapOf("key" to "k", "sdpOffer" to "v=0"), CallWire.startPayload("k", "v=0", ""))
@@ -277,6 +290,36 @@ class CallModelTest {
         // A tablet without an earpiece stays on the speaker.
         assertEquals(CallOutput.Speaker, CallRoute.pick(listOf(CallOutput.Speaker), speaker = false))
         assertNull(CallRoute.pick(emptyList(), speaker = true))
+    }
+
+    @Test fun telecom_default_is_requested_only_after_active_endpoints_and_never_overrides_external_changes() {
+        val routes = CallRouteSelection()
+        val devices = listOf(CallOutput.Earpiece, CallOutput.Speaker)
+        assertNull(routes.next(devices, CallOutput.Earpiece))
+        routes.activate()
+        assertNull(routes.next(emptyList(), CallOutput.Earpiece))
+        assertNull(routes.next(devices, null))
+        assertEquals(CallRouteSelection.Choice(CallOutput.Speaker, false), routes.next(devices, CallOutput.Earpiece))
+        assertNull(routes.next(devices, CallOutput.Earpiece))
+        assertNull(routes.next(devices, CallOutput.Speaker))
+        // A later OS/external route change is not overridden.
+        assertNull(routes.next(devices, CallOutput.Earpiece))
+        routes.choose(true)
+        assertEquals(CallRouteSelection.Choice(CallOutput.Speaker, true), routes.next(devices, CallOutput.Earpiece))
+        routes.choose(false)
+        assertEquals(CallRouteSelection.Choice(CallOutput.Earpiece, true), routes.next(devices, CallOutput.Speaker))
+    }
+
+    @Test fun telecom_respects_explicit_choice_during_connecting_and_prefers_headset_by_default() {
+        val devices = listOf(CallOutput.Earpiece, CallOutput.Speaker, CallOutput.Bluetooth)
+        val routes = CallRouteSelection().apply { choose(true) }
+        assertNull(routes.next(devices, CallOutput.Bluetooth))
+        routes.activate()
+        assertEquals(CallRouteSelection.Choice(CallOutput.Speaker, true), routes.next(devices, CallOutput.Bluetooth))
+        val defaults = CallRouteSelection().apply { activate() }
+        assertEquals(CallRouteSelection.Choice(CallOutput.Bluetooth, false), defaults.next(devices, CallOutput.Earpiece))
+        defaults.choose(true)
+        assertEquals(CallRouteSelection.Choice(CallOutput.Speaker, true), defaults.next(devices, null))
     }
 
     @Test fun elapsed_time_reads_like_a_phone_call() {

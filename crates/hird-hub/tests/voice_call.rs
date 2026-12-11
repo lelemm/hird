@@ -251,3 +251,27 @@ fn resume_never_starts_a_new_call_if_the_old_end_is_uncertain() {
     assert_eq!(daemon.call_requests().len(), 2, "only the original start and the end, no new start");
     hub.shutdown();
 }
+
+#[test]
+fn disconnected_user_is_parked_and_only_ready_releases_the_replacement() {
+    let home = Home::new();
+    let daemon = call_daemon(&home, "box");
+    daemon.set_features(vec![Capability::VoiceCall, Capability::VoiceCallPresence]);
+    let hub = home.start();
+    let c = Seen::new(hub.client());
+    let target = c.client.add_target("box").id;
+    c.client.wait_status(&target, ConnectionStatus::Connected);
+    let call = start(&c.client, &target);
+    wait_until("active", || c.of(names::VOICE_CALL_STATE).iter().any(|(_, p)| p["state"] == "active"));
+    c.client.call(names::VOICE_CALL_PAUSE, json!({"target":target,"callId":call})).unwrap();
+    wait_until("park notice", || daemon.call_requests().iter().any(|(m,p)| m == methods::names::VOICE_CALL_PRESENCE && p["callId"] == call && p["connected"] == false));
+    let r = c.client.call(names::VOICE_CALL_START, json!({"target":target,"threadId":"t1","opId":"resume","sdpOffer":"v=fresh","resumeCallId":call,"reportsMediaReady":true})).unwrap();
+    let replacement = r["callId"].as_str().unwrap();
+    wait_until("replacement SDP", || c.of(names::VOICE_CALL_STATE).iter().any(|(_, p)| p["state"] == "active" && p["callId"] == replacement));
+    assert!(daemon.call_requests().iter().any(|(m,p)| m == methods::names::VOICE_CALL_START && p["parked"] == true));
+    assert!(!daemon.call_requests().iter().any(|(m,p)| m == methods::names::VOICE_CALL_PRESENCE && p["connected"] == true));
+    c.client.call(names::VOICE_CALL_READY, json!({"target":target,"callId":replacement})).unwrap();
+    wait_until("resume notice", || daemon.call_requests().iter().any(|(m,p)| m == methods::names::VOICE_CALL_PRESENCE && p["callId"] == replacement && p["connected"] == true));
+    c.client.call(names::VOICE_CALL_END, json!({"target":target,"callId":replacement})).unwrap();
+    hub.shutdown();
+}

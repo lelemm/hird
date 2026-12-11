@@ -194,6 +194,7 @@ enum Call {
     /// `skills/list` for a composer's scope.
     Skills(crate::skills::SkillScopeKey),
     HubSettings,
+    AgentCallSettings,
     /// `hub/notifications/subscribe`.
     RequestFeed,
     /// `hub/uiState/get`.
@@ -509,6 +510,7 @@ pub struct Client {
     /// The running voice call (docs/plan/voice-call.md), and the last one's end until taken.
     voice_call: Option<crate::voice_call::VoiceCall>,
     resumable_calls: HashMap<ThreadKey, (String, bool)>,
+    pub incoming_agent_call: Option<Value>,
     voice_call_outcome: Option<crate::voice_call::CallOutcome>,
     /// Attach streams that are tunnels (`hub/preview/tunnel`, P380), their data and notes kept
     /// apart from the terminals'.
@@ -525,6 +527,7 @@ pub struct Client {
     browser_device: Option<attach::BrowserDevice>,
     browser_watch: Option<ThreadKey>,
     browser_input: Option<(Option<ThreadKey>, std::time::Instant)>,
+    last_user_activity: Option<Instant>,
     browser_revocations: HashSet<ThreadKey>,
     browser_hosts: HashMap<ThreadKey, attach::BrowserHostState>,
     /// Answers to `hub/ssh/*` steps, for the setup backend.
@@ -656,6 +659,7 @@ impl Client {
             dictation_outcome: None,
             voice_call: None,
             resumable_calls: HashMap::new(),
+            incoming_agent_call: None,
             voice_call_outcome: None,
             tunnel_streams: Default::default(),
             tunnel_data: Vec::new(),
@@ -668,6 +672,7 @@ impl Client {
             browser_device: None,
             browser_watch: None,
             browser_input: None,
+            last_user_activity: None,
             browser_revocations: HashSet::new(),
             browser_hosts: HashMap::new(),
             ssh_replies: Vec::new(),
@@ -775,6 +780,8 @@ impl Client {
         self.voice_finish(Some(error.message.clone()));
         self.voice_call_finish(Some(error.message));
         self.resumable_calls.clear();
+        self.incoming_agent_call = None;
+        self.last_user_activity = None;
         self.orphans.clear();
         for file in self.state.dialog_files.values_mut().filter(|f| f.upload_id.is_none()) {
             file.error = Some("Connection lost; choose the file again.".into());
@@ -981,8 +988,20 @@ impl Client {
         }
     }
 
+    /// Report human desktop input at most once every five seconds; no periodic traffic.
+    pub fn report_user_activity(&mut self) {
+        if !self.state.hub.attached || !self.message_device.as_ref().is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Egui) {
+            return;
+        }
+        let now = Instant::now();
+        if self.last_user_activity.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(5)) { return; }
+        self.last_user_activity = Some(now);
+        self.request(attach::names::USER_ACTIVITY, json!({}), Call::Ignore);
+    }
+
     /// Send the first input immediately, coalescing bursts in the same surface without a timer.
     pub fn browser_interaction(&mut self, key: Option<&ThreadKey>) {
+        self.report_user_activity();
         if !self.state.hub.attached {
             return;
         }
@@ -1197,24 +1216,37 @@ impl Client {
     /// `language` (a BCP-47 tag) is sent only where the thread's effective capabilities contain
     /// `voiceCallLanguage`; elsewhere the call speaks the harness's default.
     pub fn voice_call_start(&mut self, key: &ThreadKey, sdp_offer: String, language: Option<String>) -> Result<(), String> {
+        self.voice_call_start_inner(key, sdp_offer, language, None)
+    }
+
+    pub fn voice_call_start_invited(&mut self, key: &ThreadKey, sdp_offer: String, language: Option<String>, invite: &str) -> Result<(), String> {
+        if !self.incoming_agent_call.as_ref().is_some_and(|p| p["id"].as_str() == Some(invite) && p["threadId"].as_str() == Some(key.address().as_str())) {
+            return Err("This incoming call has expired or was withdrawn.".into());
+        }
+        self.voice_call_start_inner(key, sdp_offer, language, Some(invite.to_owned()))
+    }
+
+    fn voice_call_start_inner(&mut self, key: &ThreadKey, sdp_offer: String, language: Option<String>, incoming_call_id: Option<String>) -> Result<(), String> {
         if self.voice_call.is_some() {
             return Err("A voice call is already running in this window.".into());
         }
         let effective = self.state.transcripts.get(key).and_then(|t| t.effective.as_ref());
-        if !crate::voice_call::offered(effective) {
+        if incoming_call_id.is_none() && !crate::voice_call::offered(effective) {
             return Err("This thread cannot take a voice call.".into());
         }
         if sdp_offer.trim().is_empty() {
             return Err("The voice call has no SDP offer.".into());
         }
-        let language = language.filter(|_| crate::voice_call::speaks_language(effective));
+        let language = language.filter(|_| incoming_call_id.is_some() || crate::voice_call::speaks_language(effective));
         let op_id = self.op_id();
         let params = json!(attach::HubVoiceCallStartParams {
             target: key.target.clone(),
             start: hird_protocol::VoiceCallStartParams {
-                op_id, thread_id: key.thread.clone(), sdp_offer, language,
+                op_id, thread_id: key.thread.clone(), sdp_offer, language, parked: None, call_reason: None,
             },
-            resume_call_id: self.resumable_calls.get(key).map(|(id, _)| id.clone()),
+            resume_call_id: self.resumable_calls.get(key).filter(|_| incoming_call_id.is_none()).map(|(id, _)| id.clone()),
+            incoming_call_id,
+            reports_media_ready: true,
         });
         self.voice_call = Some(crate::voice_call::VoiceCall::new(key.clone()));
         self.voice_call_outcome = None;
@@ -1236,6 +1268,15 @@ impl Client {
                 self.request(attach::names::VOICE_CALL_END, params, Call::VoiceCallEnd);
             }
             None => c.end_on_start = true,
+        }
+    }
+
+    /// Report actual media connectivity or loss, not merely SDP acceptance.
+    pub fn voice_call_media(&mut self, connected: bool) {
+        let Some(c) = self.voice_call.as_ref() else { return };
+        if let Some(id) = &c.call_id {
+            let params = json!({"target": c.key.target, "callId": id, "connected": connected});
+            self.request(attach::names::VOICE_CALL_READY, params, Call::Ignore);
         }
     }
 
@@ -1639,6 +1680,7 @@ impl Client {
                 // A new media peer needs an explicit resume; discover the hub's grace-period calls.
                 self.voice_call_finish(Some("The connection to HIRD was interrupted.".into()));
                 self.resumable_calls.clear();
+        self.incoming_agent_call = None;
                 self.request(attach::names::VOICE_CALL_LIST, json!({}), Call::Ignore);
                 // The hub tells the window its own client id ("answered by you").
                 if let Some(id) = hello.client_id {
@@ -1760,9 +1802,13 @@ impl Client {
                 let value = &result["values"][attach::COMPOSER_HISTORY];
                 self.composer_history = Some(Ok(attach::history_entries(value).map(str::to_owned).collect()));
             }
-            Call::HubSettings => {
+            Call::HubSettings | Call::AgentCallSettings => {
                 self.state.hub.explanations = result.pointer("/settings/explanations").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
                 self.state.hub.notifications = result.pointer("/settings/notifications").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                self.state.hub.time_zone = result.pointer("/settings/timeZone").and_then(Value::as_str).map(str::to_owned);
+                self.state.hub.effective_time_zone = result["effectiveTimeZone"].as_str().map(str::to_owned);
+                self.state.hub.agent_call_quiet_periods = result.pointer("/settings/agentCallQuietPeriods").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                self.state.hub.agent_call_policy = result.pointer("/settings/agentCallPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
                 self.state.hub.auto_settle_on_pr_merge = result.pointer("/settings/autoSettleOnPrMerge").and_then(Value::as_bool).unwrap_or(false);
                 self.state.hub.always = result.get("settings").and_then(|s| s.get("always")).and_then(Value::as_bool);
                 self.state.hub.tailscale_attach = result.pointer("/settings/tailscaleAttach").and_then(Value::as_bool);
@@ -2833,6 +2879,7 @@ impl Client {
                 self.state.skills.insert(key, crate::skills::SkillsState::Failed(error.message.clone()));
             }
             Call::Explain(key, item, request) => self.finish_explanation(key, item, request, None),
+            Call::AgentCallSettings => self.error(None, error.message.clone()),
             Call::HubSettings | Call::Projects(_) | Call::SshRecords | Call::RequestFeed => {}
             // An older hub has no such method: nothing is stored there, and nothing is said.
             Call::UiStateGet => self.ui_state = Some(Vec::new()),
@@ -3064,6 +3111,17 @@ impl Client {
                 self.tunnel_notes.push((method.to_owned(), params));
             }
             attach::names::VOICE_TRANSCRIPT | attach::names::VOICE_ENDED => self.on_voice_note(method, &params),
+            attach::names::AGENT_CALL_INCOMING => {
+                self.incoming_agent_call = params.is_object().then_some(params);
+            }
+            "hub/timeZone" => {
+                self.state.hub.time_zone = params["configured"].as_str().map(str::to_owned);
+                self.state.hub.effective_time_zone = params["effective"].as_str().map(str::to_owned);
+            }
+            "hub/agentCall/quietPeriods" => { self.state.hub.agent_call_quiet_periods = serde_json::from_value(params).unwrap_or_default(); }
+            "hub/agentCall/policy" => {
+                self.state.hub.agent_call_policy = serde_json::from_value(params).unwrap_or_default();
+            }
             attach::names::VOICE_CALL_RESUMABLE => {
                 if let Ok(calls) = serde_json::from_value::<Vec<attach::ResumableVoiceCall>>(params) {
                     self.resumable_calls = calls.into_iter().map(|c| {
@@ -5308,6 +5366,25 @@ impl Client {
     }
 
     /// Automatically settle threads when their pull request newly merges.
+    pub fn set_time_zone(&mut self, zone: &str) {
+        self.request(hub_names::SETTINGS_UPDATE, json!({"timeZone": zone}), Call::AgentCallSettings);
+    }
+
+    pub fn set_agent_call_quiet_periods(&mut self, periods: Vec<hird_protocol::AgentCallQuietPeriod>) {
+        self.request(hub_names::SETTINGS_UPDATE, json!({"agentCallQuietPeriods": periods}), Call::AgentCallSettings);
+    }
+
+    pub fn set_agent_call_policy(&mut self, policy: hird_protocol::AgentCallPolicy) {
+        self.request(hub_names::SETTINGS_UPDATE, json!({"agentCallPolicy": policy}), Call::AgentCallSettings);
+    }
+
+    pub fn dismiss_agent_call(&mut self, id: &str, action: attach::AgentCallAction) {
+        if self.incoming_agent_call.as_ref().is_some_and(|p| p["id"].as_str() == Some(id)) {
+            self.incoming_agent_call = None;
+            self.request(attach::names::AGENT_CALL_DISMISS, json!({"id": id, "action": action}), Call::Ignore);
+        }
+    }
+
     pub fn set_auto_settle_on_pr_merge(&mut self, enabled: bool) {
         self.state.hub.auto_settle_on_pr_merge = enabled;
         self.request(hub_names::SETTINGS_UPDATE, json!({ "autoSettleOnPrMerge": enabled }), Call::HubSettings);

@@ -427,7 +427,7 @@ export class ServerConnection implements ConnectionView {
     const terminal = this.host.terminalSupport?.();
     const capabilities: Capability[] = ["portForward", "fileView", "fileBytes", "projectChangeFolder", "projectClone", "projectIconGenerate", "projectIconRead", "worktrees", "worktreeBase"];
     if (terminal && !terminal.unavailableReason) capabilities.push("terminal");
-    capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage");
+    capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage", "voiceCallPresence");
     if (this.host.hubHostSupported?.()) capabilities.push("hubHost", "hubHostRoutes");
     if (this.host.channelsSupported?.()) capabilities.push("channels", "dialogFiles");
     if (threadFamilyRetention) capabilities.push("threadFamilyRetention");
