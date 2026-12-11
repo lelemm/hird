@@ -167,6 +167,10 @@ pub struct Tap {
     state: Mutex<TapState>,
     /// Threads a client has open (`"<thread id>"`), for the viewed/unviewed split.
     pub viewed: Mutex<HashSet<String>>,
+    /// Keys whose whole messages are kept (`kept`), by prefix of the key they are counted under.
+    pub keep: Mutex<Vec<String>>,
+    /// The kept messages: when, which way, the key, and the message.
+    pub kept: Mutex<Vec<(Instant, Dir, String, Value)>>,
 }
 
 impl Tap {
@@ -181,6 +185,8 @@ impl Tap {
     /// Bytes one connection (`conn`, any number unique to it) carried one way.
     pub fn feed(&self, conn: u64, dir: Dir, bytes: &[u8]) {
         let viewed = self.viewed.lock().unwrap().clone();
+        let keep = self.keep.lock().unwrap().clone();
+        let mut kept = self.kept.lock().unwrap();
         let mut s = self.state.lock().unwrap();
         let s = &mut *s;
         s.snap.total[ix(dir)] += bytes.len() as u64;
@@ -212,17 +218,30 @@ impl Tap {
                 s.snap.compressed[ix(dir)] += frame.len() as u64;
             }
             if frame[4] != 0x03 {
-                Self::count(s, dir, &frame, frame.len() as u64, &viewed);
+                Self::count(s, dir, &frame, frame.len() as u64, &viewed, &keep, &mut kept);
                 continue;
             }
-            // One compressed stream per direction: zstd announces itself by its magic number.
-            let inflate = d.inflate.get_or_insert_with(|| {
-                let mut decoder = hird_protocol::compress::Decoder::new();
+            // One compressed stream per direction: zstd announces itself by its magic number;
+            // its first frame tells whether the built-in dictionary (`zstd-d1`) is in use.
+            let decoded = if let Some(inflate) = d.inflate.as_mut() {
+                inflate.decode(&frame)
+            } else {
+                use hird_protocol::compress::{Algorithm, Decoder};
                 let zstd = frame[5..].starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
-                decoder.enable(if zstd { hird_protocol::compress::Algorithm::Zstd } else { hird_protocol::compress::Algorithm::Deflate });
-                decoder
-            });
-            let inner = match inflate.decode(&frame) {
+                let tries: &[Algorithm] = if zstd { &[Algorithm::ZstdD1, Algorithm::Zstd] } else { &[Algorithm::Deflate] };
+                let mut out = Err(hird_protocol::frame::FrameError::Empty);
+                for a in tries {
+                    let mut decoder = Decoder::new();
+                    decoder.enable(*a);
+                    out = decoder.decode(&frame);
+                    if out.is_ok() {
+                        d.inflate = Some(decoder);
+                        break;
+                    }
+                }
+                out
+            };
+            let inner = match decoded {
                 Ok(inner) => inner,
                 Err(_) => {
                     s.snap.by_key.entry((dir, "0x03 undecodable".into())).or_default().add(frame.len(), frame.len() as u64);
@@ -235,13 +254,13 @@ impl Tap {
             for (i, f) in encoded.iter().enumerate() {
                 let share = if i + 1 == encoded.len() { left } else { frame.len() as u64 * f.len() as u64 / plain };
                 left -= share.min(left);
-                Self::count(s, dir, f, share, &viewed);
+                Self::count(s, dir, f, share, &viewed, &keep, &mut kept);
             }
         }
     }
 
     /// Counts one plain frame that cost `wire` bytes on the wire.
-    fn count(s: &mut TapState, dir: Dir, frame: &[u8], wire: u64, viewed: &HashSet<String>) {
+    fn count(s: &mut TapState, dir: Dir, frame: &[u8], wire: u64, viewed: &HashSet<String>, keep: &[String], kept: &mut Vec<(Instant, Dir, String, Value)>) {
         s.snap.plain[ix(dir)] += frame.len() as u64;
         let kind = frame[4];
         let payload = &frame[5..];
@@ -250,6 +269,9 @@ impl Tap {
                 Ok(v) => {
                     s.snap.null_bytes[ix(dir)] += null_bytes(&v);
                     let (key, thread) = classify(&v, dir, &mut s.ids);
+                    if keep.iter().any(|k| key.contains(k.as_str())) {
+                        kept.push((Instant::now(), dir, key.clone(), v.clone()));
+                    }
                     if let Some(thread) = thread {
                         if viewed.contains(&thread) {
                             s.snap.viewed[ix(dir)] += frame.len() as u64;
@@ -480,7 +502,12 @@ pub struct Link {
 
 impl Link {
     pub fn start(socket: PathBuf, shape: Shape) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback proxy");
+        Self::start_on("127.0.0.1:0", socket, shape)
+    }
+
+    /// The same, listening on `bind` (a fixed loopback port, for a device that must be told it).
+    pub fn start_on(bind: &str, socket: PathBuf, shape: Shape) -> Self {
+        let listener = TcpListener::bind(bind).expect("loopback proxy");
         let address = listener.local_addr().unwrap().to_string();
         let tap = Tap::new();
         let open: Arc<Mutex<Vec<(TcpStream, Arc<AtomicBool>)>>> = Arc::default();
@@ -547,6 +574,22 @@ impl Link {
         *self.gate.stalled_until.lock().unwrap() = Instant::now() + len;
         self.gate.stalls.fetch_add(1, Ordering::Relaxed);
         self.gate.stalled_ms.fetch_add(len.as_millis() as u64, Ordering::Relaxed);
+    }
+}
+
+/// Stalls a [`Link`] from another thread.
+pub struct StallHandle(Arc<Gate>);
+
+impl StallHandle {
+    pub fn of(link: &Link) -> Self {
+        Self(link.gate.clone())
+    }
+
+    /// Stalls the link now, for `len`.
+    pub fn stall(&self, len: Duration) {
+        *self.0.stalled_until.lock().unwrap() = Instant::now() + len;
+        self.0.stalls.fetch_add(1, Ordering::Relaxed);
+        self.0.stalled_ms.fetch_add(len.as_millis() as u64, Ordering::Relaxed);
     }
 }
 
