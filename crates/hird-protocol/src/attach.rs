@@ -755,7 +755,7 @@ pub struct IndexRowsResult {
 /// object `{"$": n}` stands for `shared[n]` (an earlier entry): a repeated object or a long
 /// repeated string. Fields at their default ([`PACK_DEFAULTS`]) are left out and put back by
 /// [`unpack_rows`]. Rows named in `partial` are lean: an inactive thread leaves out what only
-/// its open view shows (preview, model, hold, artifacts) and an archived one also its harness
+/// its open view shows (model, hold, artifacts) and an archived one also its harness
 /// id; the window fetches them whole (`hub/index/rows`) when it opens that family.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -778,8 +778,9 @@ pub const PACK_DEFAULTS: &[(&str, fn() -> Value)] = &[
     ("control", || Value::from("free")),
 ];
 
-/// Fields an inactive thread's lean row leaves out: only its open view shows them.
-const INACTIVE_LEAN: &[&str] = &["preview", "model", "hold", "artifacts"];
+/// Fields an inactive thread's lean row leaves out: only its open view shows them. The
+/// preview stays: the sidebar's filter matches it (already capped at the source, P619).
+const INACTIVE_LEAN: &[&str] = &["model", "hold", "artifacts"];
 /// Fields an archived thread's lean row also leaves out.
 const ARCHIVED_LEAN: &[&str] = &["nativeId", "reportsToParent"];
 /// The shortest string shared inside a shared value.
@@ -1835,7 +1836,6 @@ mod index_patch_tests {
         let back: Vec<ThreadSummary> = unpack_rows(&packed).unwrap().into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
         assert_eq!(back[0], running, "an active row is whole");
         let mut lean_idle = idle;
-        lean_idle.preview = String::new();
         lean_idle.hold = None;
         assert_eq!(back[1], lean_idle);
         assert_eq!(back[1].hold, None, "an inactive row's hold is left for its open view");

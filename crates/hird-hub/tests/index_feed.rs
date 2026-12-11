@@ -384,7 +384,8 @@ fn a_packed_full_listing_comes_from_the_cache_in_pages_and_lean_rows_can_be_fetc
     assert_eq!(running.preview, "first prompt of r07", "an active row keeps its preview");
     assert!(!lean.iter().any(|id| id.as_str() == "r07"));
     let archived = rows.iter().find(|r| r.id.as_str() == "r00").unwrap();
-    assert_eq!((archived.model.as_ref(), archived.preview.as_str()), (None, ""), "an archived row is a stub");
+    assert_eq!(archived.model, None, "an archived row is a stub");
+    assert_eq!(archived.preview, "first prompt of r00", "the capped preview stays: the sidebar filter matches it");
 
     let whole: attach::IndexRowsResult = serde_json::from_value(
         c.call(attach::names::INDEX_ROWS, json!({ "target": target, "threadIds": ["r00", "r01"] })).unwrap()).unwrap();

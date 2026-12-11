@@ -240,6 +240,23 @@ impl Outbox {
         }
     }
 
+    /// The window was just sent a thread's events through `seq` from the ring (a catch-up):
+    /// what it held of them is covered, and nothing held later may join across `seq`, or the
+    /// replayed text would arrive again under a newer position.
+    pub(super) fn replayed(&mut self, key: &Key, seq: Seq) {
+        if let Some(held) = self.held.get_mut(key) {
+            held.retain(|e| e.seq > seq);
+            if held.is_empty() {
+                self.held.remove(key);
+            }
+        }
+        if self.held.is_empty() {
+            self.since = None;
+        }
+        let barrier = self.barriers.entry(key.clone()).or_insert(seq);
+        *barrier = (*barrier).max(seq);
+    }
+
     pub(super) fn released(&mut self, key: &Key) {
         self.held.remove(key);
         self.barriers.remove(key);
@@ -367,5 +384,19 @@ mod tests {
         o.offer(&k, delta(3, "a", "x"), t0);
         o.offer(&k, delta(4, "a", "y"), t0);
         assert_eq!(texts(&o.take(&k)), vec![(3, "+x".into()), (4, "+y".into())]);
+    }
+
+    #[test]
+    fn a_catch_up_drops_what_it_covers_and_later_deltas_do_not_join_across_it() {
+        let mut o = Outbox { window: Duration::from_millis(100), ..Default::default() };
+        let k = key();
+        let t0 = Instant::now();
+        o.offer(&k, delta(5, "a", "x"), t0);
+        o.offer(&k, delta(6, "a", "y"), t0);
+        // The window resubscribes and the ring replays 5..=6 to it.
+        o.replayed(&k, Seq(6));
+        assert!(o.keys().is_empty(), "the replay covered what was held");
+        o.offer(&k, delta(7, "a", "z"), t0);
+        assert_eq!(texts(&o.take(&k)), vec![(7, "+z".into())], "only what came after the replay");
     }
 }

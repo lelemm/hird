@@ -265,7 +265,7 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   and objects inside them — sent once, defaults left out) with `changed` empty. A continuation
   token `hubpage:…` continues after the last row by order; the last page names the snapshot's
   token, so the next incremental sync goes to the target from there. An inactive thread's row
-  is lean — no preview, model, hold or artifacts — and an archived one also has no harness id
+  is lean — no model, hold or artifacts (the capped preview stays: the sidebar filter matches it) — and an archived one also has no harness id
   or `reportsToParent`; every field a sidebar row draws stays. The window fetches the family of
   a thread it opens whole with `hub/index/rows { target, threadIds }`.
 - **View list.** `hub/view/get { revision? }` answers `{ views: [], revision, unchanged: true }`

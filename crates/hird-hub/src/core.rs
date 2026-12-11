@@ -3760,6 +3760,9 @@ impl Core {
         }
         let Some(missed) = self.rings.since(key, epoch, after, head) else { return };
         self.caught_up.insert((client, key.clone()), after);
+        if let Some(c) = self.clients.get_mut(&client) {
+            c.outbox.replayed(key, head.seq);
+        }
         self.send_thread_events(client, &key.0, missed);
     }
 

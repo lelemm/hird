@@ -295,7 +295,7 @@ idle phone never rested; after, at most one probe every 5 minutes from the phone
 
 A fresh phone's first index is packed by the hub (P619,
 [02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833
-threads, 289 KB instead of 3.01 MB, with the rows' sidebar fields intact.
+threads, 289 KB instead of 3.01 MB, with the rows' sidebar fields intact (measured before inactive rows kept their capped preview for the sidebar filter, which adds up to 200 characters per row before compression).
 
 ## Startup
 

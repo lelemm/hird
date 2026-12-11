@@ -6021,7 +6021,7 @@ mod index_tests {
         let row = |id: &str, parent: Option<&str>| -> ThreadSummary {
             let mut v = json!({
                 "id": id, "title": id, "instance": "fake", "cwd": "/home/user/project", "state": "done", "preview": format!("asked {id}"),
-                "control": "free", "originKind": "hird", "createdAt": "2026-11-27T00:00:00Z", "updatedAt": "2026-11-27T00:00:00Z"
+                "model": "opus", "control": "free", "originKind": "hird", "createdAt": "2026-11-27T00:00:00Z", "updatedAt": "2026-11-27T00:00:00Z"
             });
             if let Some(p) = parent { v["spawnedBy"] = json!(format!("local/{p}")); }
             serde_json::from_value(v).unwrap()
@@ -6033,7 +6033,8 @@ mod index_tests {
             "changed": [], "removed": [], "token": "t1", "more": false, "full": true, "packed": attach::pack_rows(&rows)
         }) });
         let key = |id: &str| ThreadKey::new(target.clone(), id);
-        assert_eq!(client.state.summary(&key("worker")).unwrap().preview, "", "listed lean");
+        assert_eq!(client.state.summary(&key("worker")).unwrap().model, None, "listed lean");
+        assert_eq!(client.state.summary(&key("worker")).unwrap().preview, "asked worker", "the sidebar filter matches the preview");
         assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t1");
 
         client.open(&key("worker"));
@@ -6042,8 +6043,8 @@ mod index_tests {
         ids.sort_unstable();
         assert_eq!(ids, ["parent", "worker"], "the opened thread and its parent, not an unrelated thread");
         client.handle(Message::Response { id, result: json!({ "threads": [rows[0], rows[1]] }) });
-        assert_eq!(client.state.summary(&key("worker")).unwrap().preview, "asked worker");
-        assert_eq!(client.state.summary(&key("other")).unwrap().preview, "");
+        assert!(client.state.summary(&key("worker")).unwrap().model.is_some());
+        assert_eq!(client.state.summary(&key("other")).unwrap().model, None);
     }
 
     /// P619: in the background the token does not move, so coming back syncs what was skipped.
