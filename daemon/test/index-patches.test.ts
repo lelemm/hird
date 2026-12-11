@@ -2,6 +2,7 @@
 // `indexPatches`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { INDEX_HOLD_MS, IndexStream, diffSummary } from "../src/protocol/index-stream.js";
 import { TestClient, startDaemon, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
 
@@ -80,14 +81,19 @@ test("a client that offers indexPatches gets thread/patched; one that does not g
     assert.equal(typeof mine[0]!.params.rev, "number");
     // Rebuilt from the patches, the summary is the one a plain client holds.
     await until(() => plain.notifications.some((n) => n.method === "thread/updated" && n.params.thread.id === t.threadId), "plain update");
-    await new Promise((res) => setTimeout(res, INDEX_HOLD_MS + 200));
-    let rebuilt: any = null;
-    for (const n of mine.concat(patched.notifications.filter((n) => n.params?.threadId === t.threadId && !mine.includes(n)))) {
-      if (n.method === "thread/updated") rebuilt = { ...n.params.thread };
-      else if (n.method === "thread/patched") { Object.assign(rebuilt, n.params.set); for (const k of n.params.unset ?? []) delete rebuilt[k]; }
-    }
-    const last = plain.notifications.filter((n) => n.method === "thread/updated" && n.params.thread.id === t.threadId).at(-1)!.params.thread;
-    assert.deepEqual(rebuilt, last);
+    const rebuild = () => {
+      let rebuilt: any = null;
+      for (const n of mine.concat(patched.notifications.filter((n) => n.params?.threadId === t.threadId && !mine.includes(n)))) {
+        if (n.method === "thread/updated") rebuilt = { ...n.params.thread };
+        else if (n.method === "thread/patched") { Object.assign(rebuilt, n.params.set); for (const k of n.params.unset ?? []) delete rebuilt[k]; }
+      }
+      return rebuilt;
+    };
+    const lastPlain = () => plain.notifications.filter((n) => n.method === "thread/updated" && n.params.thread.id === t.threadId).at(-1)!.params.thread;
+    // A volatile change reaches the plain client at once and the patched one up to
+    // INDEX_HOLD_MS later: wait until the two agree rather than for a fixed time.
+    await until(() => isDeepStrictEqual(rebuild(), lastPlain()), "the patched summary to catch up", INDEX_HOLD_MS * 20).catch(() => {});
+    assert.deepEqual(rebuild(), lastPlain());
     assert.ok(plain.notifications.every((n) => n.method !== "thread/patched"));
     await plain.close();
     await patched.close();

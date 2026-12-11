@@ -26,6 +26,9 @@ function hunkText(h: Hunk): string[] {
   return [`@@ -${range(h.oldStart, h.oldLines)} +${range(h.newStart, h.newLines)} @@`, ...h.lines];
 }
 
+/** Above this many LCS table cells (about 32 MB), a changed region is not aligned line by line. */
+const LCS_MAX_CELLS = 4_000_000;
+
 function splitLines(text: string): string[] {
   if (text === "") return [];
   const lines = text.split("\n");
@@ -37,35 +40,50 @@ function splitLines(text: string): string[] {
 export function lineHunks(before: string, after: string, context = 3, firstLine = 1): Hunk[] {
   const a = splitLines(before);
   const b = splitLines(after);
-  // Longest common subsequence, then the edit script.
-  const n = a.length;
-  const m = b.length;
-  const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+  // Common prefix and suffix first: most edits touch a small middle, and an unchanged rewrite
+  // (Write with the same content) has no middle at all.
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
   const ops: Array<{ t: " " | "-" | "+"; s: string }> = [];
-  let i = 0;
-  let j = 0;
-  while (i < n || j < m) {
-    if (i < n && j < m && a[i] === b[j]) {
-      ops.push({ t: " ", s: a[i]! });
-      i++;
-      j++;
-    } else if (i < n && (j >= m || lcs[i + 1]![j]! >= lcs[i]![j + 1]!)) ops.push({ t: "-", s: a[i++]! });
-    else ops.push({ t: "+", s: b[j++]! });
+  for (let k = 0; k < head; k++) ops.push({ t: " ", s: a[k]! });
+  // Longest common subsequence of the middle, then the edit script. The table is
+  // quadratic, so a middle too large for it is shown as removed and added whole.
+  const n = a.length - head - tail;
+  const m = b.length - head - tail;
+  if ((n + 1) * (m + 1) > LCS_MAX_CELLS) {
+    for (let k = 0; k < n; k++) ops.push({ t: "-", s: a[head + k]! });
+    for (let k = 0; k < m; k++) ops.push({ t: "+", s: b[head + k]! });
+  } else {
+    const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) lcs[i]![j] = a[head + i] === b[head + j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+    let i = 0;
+    let j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[head + i] === b[head + j]) {
+        ops.push({ t: " ", s: a[head + i]! });
+        i++;
+        j++;
+      } else if (i < n && (j >= m || lcs[i + 1]![j]! >= lcs[i]![j + 1]!)) ops.push({ t: "-", s: a[head + i++]! });
+      else ops.push({ t: "+", s: b[head + j++]! });
+    }
   }
+  for (let k = a.length - tail; k < a.length; k++) ops.push({ t: " ", s: a[k]! });
   const changes = ops.map((o, idx) => (o.t === " " ? -1 : idx)).filter((x) => x >= 0);
   const hunks: Hunk[] = [];
+  let counted = 0;
+  let oldNo = firstLine;
+  let newNo = firstLine;
   let g = 0;
   while (g < changes.length) {
     let last = g;
     while (last + 1 < changes.length && changes[last + 1]! - changes[last]! <= context * 2 + 1) last++;
     const start = Math.max(0, changes[g]! - context);
     const end = Math.min(ops.length, changes[last]! + 1 + context);
-    let oldNo = firstLine;
-    let newNo = firstLine;
-    for (const op of ops.slice(0, start)) {
-      if (op.t !== "+") oldNo++;
-      if (op.t !== "-") newNo++;
+    for (; counted < start; counted++) {
+      if (ops[counted]!.t !== "+") oldNo++;
+      if (ops[counted]!.t !== "-") newNo++;
     }
     const h: Hunk = { oldStart: oldNo, newStart: newNo, oldLines: 0, newLines: 0, lines: [] };
     for (const op of ops.slice(start, end)) {

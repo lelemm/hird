@@ -129,8 +129,8 @@ impl Listener {
 pub(crate) async fn serve(listener: &Listener, core: mpsc::UnboundedSender<CoreEvent>, writers: mpsc::UnboundedSender<JoinHandle<()>>) {
     loop {
         let Ok((reader, writer)) = listener.accept().await else {
-            // A failed pipe instance must not turn into a busy loop.
-            #[cfg(windows)]
+            // A failed pipe instance, or a Unix accept failing at once while the hub is out of
+            // file descriptors (EMFILE), must not turn into a busy loop.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             continue;
         };

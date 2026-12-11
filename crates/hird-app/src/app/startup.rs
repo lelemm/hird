@@ -551,7 +551,9 @@ impl HirdApp {
             .map(|(key, record)| (key.clone(), record.summary.updated_at.clone()));
         if let Some((key, revision)) = candidate {
             // A thread this window holds live is saved from its transcript, without a read.
-            if self.client.startup_page_from_live(&key) || self.client.read_startup_page(&key) {
+            // In the background neither is current nor cheap (P620): it waits for the
+            // foreground, where it is still due.
+            if !self.client.background() && (self.client.startup_page_from_live(&key) || self.client.read_startup_page(&key)) {
                 startup.fetching_page = Some((key, revision));
                 startup.next_page_at = Some(now + PAGE_INTERVAL);
             }

@@ -335,14 +335,24 @@ export class AzureAdapter implements ForgeAdapter {
   }
 
   async reply(number: number, threadId: string, body: string): Promise<void> {
+    threadSegment(threadId);
     const repo = await this.repository();
     await this.call("POST", `${this.projectBase}/_apis/git/repositories/${repo.id}/pullRequests/${number}/threads/${threadId}/comments?${API}`, { content: body, parentCommentId: 1, commentType: 1 }, false);
   }
 
   async resolve(number: number, threadId: string): Promise<void> {
+    threadSegment(threadId);
     const repo = await this.repository();
     await this.call("PATCH", `${this.projectBase}/_apis/git/repositories/${repo.id}/pullRequests/${number}/threads/${threadId}?${API}`, { status: "fixed" }, false);
   }
+}
+
+/**
+ * An Azure review thread id is a number. It goes into the request path, so anything else
+ * (an agent's `../…`) could aim the user's token at another endpoint of the organisation.
+ */
+function threadSegment(threadId: string): void {
+  if (!/^\d+$/.test(threadId)) throw new Error(`${JSON.stringify(threadId)} is not a review thread id; use one from pr_comments.`);
 }
 
 interface AzPr {

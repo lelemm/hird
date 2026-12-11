@@ -297,19 +297,29 @@ impl RelayQueue {
         Ok(())
     }
 
-    /// The destination target was removed: everything queued for it fails, and the receipts
-    /// are owed to the sources.
+    /// A target was removed: everything queued for it fails, and the receipts are owed to the
+    /// sources that still exist. Nothing is owed to it any more, nor to the hub (a notice's
+    /// empty source): a receipt nobody can collect would keep the hub up for good.
     pub fn fail_for_removed(&mut self, dest: &TargetId) -> Result<Vec<(TargetId, MessageId, Receipt)>, RelayError> {
         let receipt = receipt(ReceiptStatus::Failed, Some(ReceiptReason::UnknownAddress), Some("the target was removed".into()));
         let json = serde_json::to_string(&receipt)?;
         let tx = self.conn.transaction()?;
         let rows: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT source_target, message_id FROM messages WHERE dest_target = ?1 AND state = 'queued'")?;
+            let mut stmt = tx.prepare(
+                "SELECT source_target, message_id FROM messages WHERE dest_target = ?1 AND state = 'queued' AND source_target != '' AND source_target != ?1",
+            )?;
             stmt.query_map(params![dest.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?
         };
         tx.execute(
-            "UPDATE messages SET state = 'failed', receipt = ?2, receipt_pending = 1, updated_at = ?3 WHERE dest_target = ?1 AND state = 'queued'",
+            "UPDATE messages SET state = 'failed', receipt = ?2, receipt_pending = (source_target != '' AND source_target != ?1), updated_at = ?3 \
+             WHERE dest_target = ?1 AND state = 'queued'",
             params![dest.as_str(), json, now_ms()],
+        )?;
+        // Its own messages: receipts owed to it are dropped, and those still queued elsewhere
+        // owe it nothing once delivered (like the hub's own notices).
+        tx.execute(
+            "UPDATE messages SET source_target = '', receipt_pending = 0, updated_at = ?2 WHERE source_target = ?1",
+            params![dest.as_str(), now_ms()],
         )?;
         tx.commit()?;
         Ok(rows.into_iter().map(|(s, m)| (TargetId::new(s), MessageId::new(m), receipt.clone())).collect())

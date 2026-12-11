@@ -95,7 +95,7 @@ import type {
   TurnStartOutcome,
 } from "../protocol/generated/types.js";
 import { METHODS } from "../protocol/generated/constants.js";
-import { canonical } from "../protocol/json.js";
+import { canonical, cutUtf16 } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
 import { NativeHistoryMissing, SideChatRefused } from "../providers/types.js";
@@ -2377,7 +2377,7 @@ export class Core {
         if (wasWaiting !== (rt.waiting.size > 0)) this.deferredIndex.add(rt);
         if (event.type !== "itemCompleted") break;
         if (item.kind === "agentMessage" && item.text) {
-          rt.record.preview = item.text.slice(0, 120);
+          rt.record.preview = cutUtf16(item.text, 120);
           this.journalPreviews.set(rt, { text: rt.record.preview });
           this.deferredIndex.add(rt);
         }
@@ -3533,8 +3533,8 @@ export class Core {
         {
           cwd,
           originKind: "hird",
-          title: (firstText?.text ?? "").split("\n")[0]!.slice(0, 80) || "New thread",
-          preview: (firstText?.text ?? "").slice(0, 120),
+          title: cutUtf16((firstText?.text ?? "").split("\n")[0]!, 80) || "New thread",
+          preview: cutUtf16(firstText?.text ?? "", 120),
           model: advertisedModel,
           ...(p.planMode === true
             ? planPermission
@@ -4221,6 +4221,7 @@ ${plan.markdown}` : p.feedback!;
       if (this.queueDeliveries.has(rt)) throw notActed("turn_in_progress", "Another queued message is being handed over.");
       this.queueDeliveries.add(rt);
       let entry: QueuedEntry | undefined;
+      let handedOver = false;
       try {
         entry = await this.editQueue(rt, async () => {
           this.checkWriter(rt, client, true);
@@ -4243,12 +4244,15 @@ ${plan.markdown}` : p.feedback!;
           ? { turnId: await this.submit(rt, { origin: "user", parts: entry.input, overrides, driver, shellCommand: entry.shellCommand, ...identity }, "now"), outcome: "started" as const }
           : await this.deliverNow(rt, entry.input, overrides, driver, "user", identity);
         const delivered = entry;
+        handedOver = true;
         await this.editQueue(rt, () => this.removeQueueEntry(rt, delivered, "delivered", result.turnId));
         rt.queuePaused = false;
         return result;
       } catch (error) {
         if (!entry) throw error;
-        if (error instanceof NotActed) {
+        // Only an uncertain handoff leaves the queue; every other failure means nothing was
+        // handed over, so the message stays queued (as `runQueued`'s `onFailed` does).
+        if (!handedOver && !(error instanceof RpcError && error.code === "outcome_unknown")) {
           await this.restoreQueued(rt, entry);
           throw error;
         }
@@ -4301,6 +4305,9 @@ ${plan.markdown}` : p.feedback!;
       try {
         await provider.steer!(rt.record.native, turn, input);
       } catch (e) {
+        if (e instanceof InputOutcomeUnknown) {
+          throw rpc("outcome_unknown", `The harness may have taken the message into the running turn: ${e.message}. It will not be sent again automatically.`);
+        }
         throw rpc("provider_unavailable", `the harness did not take the message into the running turn: ${(e as Error).message}`);
       }
       // What was added is in the transcript, as what it is.
@@ -4466,7 +4473,7 @@ ${plan.markdown}` : p.feedback!;
   private uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): Promise<void> {
     return this.editQueue(rt, async () => {
       if (!rt.userQueue.includes(entry)) return;
-      const preview = entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim().slice(0, 200);
+      const preview = cutUtf16(entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim(), 200);
       const item: Item = {
         id: `notice:queued:${entry.queueId}`, turnId: "", status: "completed", kind: "notice", noticeKind: "warning",
         text: `Delivery of a queued message is uncertain. It may have arrived and will not be sent again automatically. ${reason}${preview ? `\n\n${preview}` : ""}`,
@@ -6420,7 +6427,7 @@ ${plan.markdown}` : p.feedback!;
     return this.ops.run("btw/promote", p.opId, async () => this.btw.promote(p, async (origin, entries) => {
       const src = await this.requireThread(origin.id);
       const first = entries.find(e => e.role === "user")?.text ?? "";
-      const title = first.trim().split(/\r?\n/, 1)[0]!.trim().slice(0, 80) || "Side conversation";
+      const title = cutUtf16(first.trim().split(/\r?\n/, 1)[0]!.trim(), 80) || "Side conversation";
       const transcript = entries.map(e => `### ${e.role === "user" ? "You" : "Agent"} · carried from BTW\n\n${e.text}`).join("\n\n");
       const file = path.join(this.opts.home, "handoffs", sha256Hex(`btw:${p.opId}`).slice(0, 24), "transcript.md");
       ensureDir(path.dirname(file));
@@ -6631,7 +6638,7 @@ ${plan.markdown}` : p.feedback!;
         // The harness titles the conversation from its first message, which starts with the
         // preamble: HIRD names it after its source instead.
         titleOverride: title,
-        preview: (firstText?.text ?? "").slice(0, 120),
+        preview: cutUtf16(firstText?.text ?? "", 120),
         model: advertisedModel,
         uploadsKey,
       },
@@ -7302,8 +7309,6 @@ ${plan.markdown}` : p.feedback!;
   }
 
   private async forget(rt: ThreadRuntime, verify?: () => void): Promise<void> {
-    await this.channels.threadRemoved(rt.id);
-    await this.mesh?.threadRemoved(rt);
     await this.requestWrites.get(rt)?.catch(() => {});
     await this.queueWrites.get(rt)?.catch(() => {});
     await rt.journal?.drain();
@@ -7331,6 +7336,13 @@ ${plan.markdown}` : p.feedback!;
       // A handoff transcript is pinned to its thread: it goes with it.
       if (rt.record.handoffTranscript) fs.rmSync(path.dirname(rt.record.handoffTranscript), { recursive: true, force: true });
     });
+    // Only once the removal can no longer be refused: a thread that stays keeps its mail,
+    // its wakes and waiters, and its open dialogs. The thread is gone either way, so a failure
+    // here is reported and the removal still completes below.
+    for (const [what, step] of [["dialogs", () => this.channels.threadRemoved(rt.id)], ["mesh mail", () => this.mesh?.threadRemoved(rt)]] as const) {
+      try { await step(); }
+      catch (error) { this.opts.log(`thread ${rt.id} was removed, but its ${what} could not be withdrawn: ${(error as Error).message}`); }
+    }
     await this.opts.persistence.syncDirectory(this.threadsDir);
     if (!this.threads.has(rt.id) && this.index.remove(rt.id)) this.broadcast("thread/removed", { threadId: rt.id, token: this.index.token });
     this.activity.emit();
@@ -7483,7 +7495,10 @@ ${plan.markdown}` : p.feedback!;
       }
     };
     const starting = rt && this.turnBegins.get(rt);
-    const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled ? starting.committed : undefined);
+    const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled
+      // Wait for the turn's start to be saved, but do not drop the thread's later events
+      // when that save fails: its failure is reported where it happens.
+      ? starting.committed.catch(() => undefined) : undefined);
     try {
       const handle = () => this.handleProviderEvent(instanceId, ev, binding, admission);
       const work = previous ? previous.then(handle) : handle();

@@ -320,7 +320,8 @@ hub reaches another, and each hub still sees one ordinary client.
 
 - **One controller per hub.** The app starts one `NativeController` per saved hub, each with
   its hub's address and its **own `dataDir`** (the device drafts of P393 live there). A second live
-  controller on a `dataDir` already in use is refused. The platform hooks (pickers, clipboard,
+  controller on a `dataDir` already in use is refused; one that is still stopping there (Retry, a
+  hub move) is waited for, up to 10 s, so its last drafts are written before the new one reads them. The platform hooks (pickers, clipboard,
   opening links) are shared, and each call blocks the controller that made it, so its answer
   returns to that controller.
 - **Each hub's own choices.** Each controller asks its own hub for the stored choices

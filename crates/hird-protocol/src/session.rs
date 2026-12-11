@@ -231,7 +231,18 @@ impl ClientSession {
                 Some((method, params))
             }
             names::THREAD_PATCHED => {
-                let Ok(p) = serde_json::from_value::<crate::ThreadPatchedParams>(params) else { return None };
+                let (thread_id, token) = (params.get("threadId").cloned(), params.get("token").cloned());
+                let Ok(p) = serde_json::from_value::<crate::ThreadPatchedParams>(params) else {
+                    // Unreadable: its change is lost and the thread's next patch cannot apply
+                    // either, so read the thread again now.
+                    if let Some(Ok(thread_id)) = thread_id.map(serde_json::from_value::<crate::ThreadId>)
+                        && let Some(Ok(token)) = token.map(serde_json::from_value::<crate::SyncToken>)
+                    {
+                        self.index_rows.remove(thread_id.as_str());
+                        events.push(SessionEvent::Notification(Inbound::ThreadPatchMissed { thread_id, token }));
+                    }
+                    return None;
+                };
                 let id = p.thread_id.as_str().to_owned();
                 match self.index_rows.get_mut(&id) {
                     Some((fields, rev)) if *rev == p.base => {
@@ -244,6 +255,8 @@ impl ClientSession {
                         Some((names::THREAD_UPDATED.to_owned(), serde_json::json!({ "thread": thread, "token": p.token })))
                     }
                     _ => {
+                        // The hub reads the thread again; answering that read, hirdd sends the
+                        // thread's next change whole, which becomes the base again.
                         self.index_rows.remove(&id);
                         events.push(SessionEvent::Notification(Inbound::ThreadPatchMissed { thread_id: p.thread_id, token: p.token }));
                         None

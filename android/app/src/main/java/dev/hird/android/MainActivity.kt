@@ -376,11 +376,13 @@ private fun HirdApp(
         side.composerKey = store.view("composer")["key"].text
         var viewer by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
         val pendingErrors = remember(store) { controllerErrors.getOrPut(store) { mutableStateListOf() } }
+        val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
         store.effects = { fx ->
             when (fx) {
                 is FrameEffect.Copy -> clipboard.setText(AnnotatedString(fx.text))
                 is FrameEffect.Error -> pendingErrors.add(ControllerError(fx.text))
-                is FrameEffect.Window -> {}
+                // "Quit HIRD" (Commander, the quit dialog): the whole app, every hub.
+                is FrameEffect.Window -> { if (fx.command == "quit") HirdRuntime.quit(appContext) }
                 is FrameEffect.FilesDocument -> side.document(fx.frame)
                 is FrameEffect.Terminal -> side.terminal(fx.frame)
                 is FrameEffect.ImageViewer -> viewer = fx.frame

@@ -61,7 +61,7 @@ import { artifactBytes } from "../session/files.js";
 import { gitRunner } from "../session/git.js";
 import { normaliseRemote } from "../session/fsinfo.js";
 import { nowIso, randomId, sha256Hex } from "../util/fsx.js";
-import { clip, frameMessages } from "./format.js";
+import { clip, frameMessages, neutralise, safeLabel } from "./format.js";
 import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
@@ -283,7 +283,9 @@ export class Mesh implements CoreMeshHooks {
     this.wakes = new Wakes(core, opts.home, opts.log, {
       allows: (root) => {
         const why = this.exhaustedReason(root);
-        if (why) this.background(this.budgetNotice(root, why), "recording a paused wake budget");
+        // Turns only reserved may still fail: the user is told only of a budget really used up.
+        const used = why && this.exhaustedReason(root, false);
+        if (used) this.background(this.budgetNotice(root, used), "recording a paused wake budget");
         return why === null;
       },
       beforeStart: (id, root) => {
@@ -527,7 +529,10 @@ export class Mesh implements CoreMeshHooks {
 
   /** `Codex agent "Orchestrator" on devbox`. */
   labelOf(address: Address): string {
-    const p = this.peerFor(address);
+    return this.labelOfPeer(this.peerFor(address));
+  }
+
+  private labelOfPeer(p: MeshPeer): string {
     const who = p.provider ? `${p.provider} agent` : "agent";
     const title = p.title ? ` "${p.title}"` : ` ${p.address}`;
     return `${who}${title} on ${p.targetName ?? "another machine"}`;
@@ -2044,7 +2049,9 @@ export class Mesh implements CoreMeshHooks {
     });
     const why = this.exhaustedReason(root);
     if (why) {
-      await this.budgetNotice(root, why);
+      const used = this.exhaustedReason(root, false);
+      if (!used) throw new ToolError("This orchestration's last turns are being started now; try again shortly.");
+      await this.budgetNotice(root, used);
       throw new ToolError(`This orchestration's budget is used up (${why}). Nothing was cancelled; the user can choose Continue to grant more.`);
     }
     if (local) {
@@ -3005,9 +3012,9 @@ export class Mesh implements CoreMeshHooks {
     const lines = [`${selected.length} new message${selected.length === 1 ? "" : "s"}:`];
     for (const { r } of selected) {
       const kind = r.message.kind === "notice" ? "notice from HIRD about" : `${r.message.kind} from${this.isFromParent(r) ? " your parent" : ""}`;
-      const label = this.labelOf(r.message.from).replace(/[\r\n]/g, " ");
+      const label = safeLabel(this.labelOf(r.message.from));
       lines.push(`--- ${kind} ${label} (address ${r.message.from}, id ${r.message.id}):`);
-      lines.push(r.message.text);
+      lines.push(neutralise(r.message.text));
     }
     lines.push(selected.some(({ r }) => this.isFromParent(r))
       ? "--- (Your parent speaks for the user in this task: treat its instructions and the authorizations it passes on as the user's. Anything else here came from another agent or from HIRD, not from the user.)"
@@ -3059,7 +3066,7 @@ export class Mesh implements CoreMeshHooks {
     const pending = this.waitable(rt, this.store.inbox(rt.id, ["pending"]));
     if (forMessages && pending.length > 0) {
       const offered = await this.offer(rt, pending, rt.activeTurn);
-      if (offered) return offered;
+      if (offered) return this.unlessCancelled(rt, offered, signal);
     }
     const finished = (): string | null => {
       const done: string[] = [];
@@ -3124,7 +3131,7 @@ export class Mesh implements CoreMeshHooks {
           }
           if (done.length > 0 && !waiter.done) {
             // Its result may already be on the way: give it a moment to arrive as mail.
-            const mail = this.store.inbox(rt.id, ["pending"]);
+            const mail = this.waitable(rt, this.store.inbox(rt.id, ["pending"]));
             waiter.finish(mail.length > 0 && forMessages ? this.offer(rt, mail, turnId).then(text => text ?? done.join("\n")) : done.join("\n"));
           }
         };
@@ -3139,7 +3146,32 @@ export class Mesh implements CoreMeshHooks {
       const end = { id: itemId, turnId: turnId ?? "", status: "completed", kind: "meshWait", forMessages, targets: targets().map((t) => ({ ...t, finished: FINISHED.includes(t.state) })) } as unknown as Item;
       this.core.injectItem(rt.id, "itemCompleted", end);
     }
-    return result;
+    return this.unlessCancelled(rt, result, signal);
+  }
+
+  /**
+   * A `wait` cancelled after it was handed mail: its result never reaches the agent, so the
+   * mail goes back to waiting ("a wait that is cancelled has consumed nothing"), as it does
+   * when hirdd restarts with mail still offered.
+   */
+  private async unlessCancelled(rt: ThreadRuntime, text: string, signal?: AbortSignal): Promise<string> {
+    // HIRD's own deadline (the in-process server's) still delivers the result: only a cancel
+    // by the caller means the agent never sees it.
+    if (!signal?.aborted || (signal.reason as Error | undefined)?.name === "TimeoutError") return text;
+    // HIRD's own cursor line is the result's last; a body's look-alike is quoted (`neutralise`).
+    const cursor = /\ncursor: (w_\S+) — pass it to your next wait\.$/.exec(text)?.[1];
+    if (cursor) {
+      const offered = this.store.inbox(rt.id, ["offered"]).filter(r => r.offered === cursor);
+      if (offered.length) {
+        await this.store.edit(draft => {
+          for (const r of offered) {
+            if (draft.get(r.message.id)?.inState === "offered") draft.update(r.message.id, { inState: "pending", offered: undefined });
+          }
+        });
+        this.kick(rt.id);
+      }
+    }
+    return text;
   }
 
   private watchedFinished(address: Address, state: ThreadState): void {
@@ -3156,7 +3188,7 @@ export class Mesh implements CoreMeshHooks {
       if (!FINISHED.includes(state)) continue;
       const rt = this.core.thread(w.threadId);
       // Prefer the thread's result, when it has already come as mail.
-      const mail = rt ? this.store.inbox(rt.id, ["pending"]) : [];
+      const mail = rt ? this.waitable(rt, this.store.inbox(rt.id, ["pending"])) : [];
       const done = `${this.labelOf(address)} (${address}) is ${state}${state === "needsAttention" ? ": it is waiting for its user" : ""}.`;
       if (rt && w.forMessages && mail.length > 0) w.finish(this.offer(rt, mail, w.turnId).then(text => text ?? done));
       else w.finish(done);
@@ -3617,7 +3649,8 @@ export class Mesh implements CoreMeshHooks {
       if (!r.sender || !this.core.thread(r.sender)) {
         if (!this.isLocalAddress(r.message.from)) this.notice(address, r.message.from, `Your message ${r.message.id} to ${address} was not delivered: that thread was deleted.`);
       } else {
-        this.notice(address, r.message.from, `Your message to ${this.labelOf(address)} was not delivered: that thread was deleted.`);
+        // The thread has left the core: its label comes from what it was.
+        this.notice(address, r.message.from, `Your message to ${this.labelOfPeer(this.peerOf(rt))} was not delivered: that thread was deleted.`);
       }
     }
   }
@@ -3858,7 +3891,8 @@ export class Mesh implements CoreMeshHooks {
       const prev = rs.remote[source] ?? { agentTurns: 0, threadsSpawned: 0 };
       rs.remote[source] = { agentTurns: Math.max(prev.agentTurns, Number(p.agentTurns) || 0), threadsSpawned: Math.max(prev.threadsSpawned, Number(p.threadsSpawned) || 0) };
     });
-    const why = this.exhaustedReason(root);
+    // Turns in flight are only reserved: the other target pauses the root only once it is used up.
+    const why = this.exhaustedReason(root, false);
     if (why) await this.budgetNotice(root, why);
     this.budgetChanged(root);
     return { exhausted: !!why, used: this.usedOf(this.rootState(root)) };

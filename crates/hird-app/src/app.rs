@@ -1951,14 +1951,7 @@ impl HirdApp {
 
     pub(crate) fn reset_demo(&mut self, scenario: Scenario) {
         let (c, h) = demo_client(scenario);
-        let browser_host = self.browsers.external.as_ref().map(|host| host.isolated_html);
-        self.browsers = Default::default();
-        if let Some(isolated_html) = browser_host {
-            self.browsers.enable_external_host();
-            if let Some(host) = self.browsers.external.as_mut() {
-                host.isolated_html = isolated_html;
-            }
-        }
+        self.browsers.reset();
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.client = c;
@@ -2174,14 +2167,22 @@ impl HirdApp {
     }
 
     pub(crate) fn pump_demo(&mut self) -> bool {
+        // A text selection is kept by item position: any change of the list (older pages,
+        // history trimmed at the front, a card inserted) renumbers it, or it would move to
+        // other messages.
+        // Only the items it refers to are remembered (a frame must not copy every id).
+        let selection = self.client.state.selected_thread().filter(|key| self.ui.textsel.tracks_selection_in(key)).and_then(|key| {
+            let transcript = self.client.state.transcripts.get(key)?;
+            let items = transcript.items();
+            let used: BTreeMap<usize, Option<ItemId>> = self.ui.textsel.item_indices().into_iter()
+                .map(|i| (i, items.get(i).map(|item| item.id.clone()))).collect();
+            Some((key.clone(), used))
+        });
         let opening = self.client.state.selected_thread().and_then(|key| {
             let transcript = self.client.state.transcripts.get(key)?;
             if !transcript.has_opening_edge() { return None; }
             let expanded = self.ui.expansion.runs.iter().any(|(thread, _)| thread == key);
-            let selection = self.ui.textsel.tracks_selection_in(key)
-                .then(|| transcript.items().iter().map(|item| item.id.clone()).collect::<Vec<_>>());
-            (expanded || selection.is_some())
-                .then(|| (key.clone(), transcript.partial_head.clone(), transcript.older_cursor.clone(), expanded, selection))
+            expanded.then(|| (key.clone(), transcript.partial_head.clone(), transcript.older_cursor.clone()))
         });
         let mut any = false;
         for _ in 0..1000 {
@@ -2190,29 +2191,31 @@ impl HirdApp {
             }
             any = true;
         }
-        if let Some((key, turn, edge, expanded, selection)) = opening
+        if let Some((key, used)) = selection
+            && let Some(transcript) = self.client.state.transcripts.get(&key)
+            && used.iter().any(|(i, id)| transcript.items().get(*i).map(|item| &item.id) != id.as_ref())
+        {
+            self.ui.textsel.remap_items(|index| match used.get(&index) {
+                Some(Some(id)) => transcript.index_of(id),
+                // Past the end when remembered: it stays past the end.
+                Some(None) | None => Some(transcript.items().len().max(index)),
+            });
+        }
+        if let Some((key, turn, edge)) = opening
             && let Some(transcript) = self.client.state.transcripts.get(&key)
             && transcript.older_cursor != edge
         {
-            if let Some(ids) = selection {
-                self.ui.textsel.remap_items(|index| match ids.get(index) {
-                    Some(id) => transcript.index_of(id),
-                    None => Some(transcript.items().len() + (index - ids.len())),
-                });
+            if let Some(turn) = turn
+                && transcript.partial_head.as_ref() != Some(&turn)
+                && !self.ui.worked.is_open(&key, &turn)
+                && self.ui.expansion.runs.iter().any(|(thread, id)| {
+                    thread == &key && transcript.item(id).is_some_and(|item| item.turn_id == turn)
+                })
+            {
+                self.ui.worked.toggle(&key, &turn);
             }
-            if expanded {
-                if let Some(turn) = turn
-                    && transcript.partial_head.as_ref() != Some(&turn)
-                    && !self.ui.worked.is_open(&key, &turn)
-                    && self.ui.expansion.runs.iter().any(|(thread, id)| {
-                        thread == &key && transcript.item(id).is_some_and(|item| item.turn_id == turn)
-                    })
-                {
-                    self.ui.worked.toggle(&key, &turn);
-                }
-                let map = AttentionMap::compute(&self.client.state);
-                hird_core::activity::rebase_open_runs(&self.client.state, &map, &key, &mut self.ui.expansion);
-            }
+            let map = AttentionMap::compute(&self.client.state);
+            hird_core::activity::rebase_open_runs(&self.client.state, &map, &key, &mut self.ui.expansion);
         }
         #[cfg(feature = "hub")]
         if any && let Some(hub) = &mut self.hub { hub.startup.changed(); }
@@ -3272,7 +3275,7 @@ impl HirdApp {
         };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
-        self.browsers = Default::default();
+        self.browsers.reset();
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
@@ -3510,7 +3513,7 @@ impl HirdApp {
                         h.attach = attach;
                         h.prefs_loaded = false;
                         h.prefs_asked = false;
-                        self.browsers = Default::default();
+                        self.browsers.reset();
                         self.preview_ui = Default::default();
                         self.browser_agent = Default::default();
                         return;
@@ -3546,7 +3549,7 @@ impl HirdApp {
                     let attach = Arc::new(Mutex::new(HubAttach::restart(h.config.clone(), waker(&self.ctx))));
                     h.attach = attach.clone();
                     h.restarted = true;
-                    self.browsers = Default::default();
+                    self.browsers.reset();
                     self.preview_ui = Default::default();
                     self.browser_agent = Default::default();
                     self.client.expect_hub(h.config.expected_hub_id.clone());
@@ -3574,7 +3577,7 @@ impl HirdApp {
                 // Attach to nothing: this window is older than the hub. The refused client
                 // keeps the hub's build on every platform (`refused_client`).
                 let c = refused_client(message, hub_build, h.config.is_remote());
-                self.browsers = Default::default();
+                self.browsers.reset();
                 self.preview_ui = Default::default();
                 self.browser_agent = Default::default();
                 self.client = c;

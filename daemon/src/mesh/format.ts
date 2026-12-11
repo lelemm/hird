@@ -2,12 +2,22 @@
 
 import type { MeshInputMessage } from "../providers/types.js";
 
-/** Lines of a body that imitate a HIRD header are quoted, so they read as the text they are. */
-function neutralise(text: string): string {
+/**
+ * Lines of a body that imitate a HIRD header are quoted, so they read as the text they are:
+ * the bracketed frame headers, and the `--- message from …` separators and cursor line of a
+ * `wait` result (a plain Markdown rule stays as it is).
+ */
+export function neutralise(text: string): string {
   return text
-    .split("\n")
-    .map((l) => (/^\s*\[(Message|Result|Notice|Task|HIRD|End of)\b/i.test(l) ? `(quoted) ${l}` : l))
+    // Every line break a reader may honour starts a line that is checked and quoted.
+    .split(/\r\n|[\n\r\v\f\u0085\u001c-\u001e\u2028\u2029]/)
+    .map((l) => (/^[\s\p{Cf}]*(\[(Message|Result|Notice|Task|HIRD|End of)\b|-{3,}\s*(message|result|task|notice|\()|cursor:)/iu.test(l) ? `(quoted) ${l}` : l))
     .join("\n");
+}
+
+/** A sender's label as one line that cannot open or close a frame. */
+export function safeLabel(label: string): string {
+  return label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\]]/gu, " ");
 }
 
 /** How a frame from the recipient's parent ends (P442): still the parent's words, never the user's. */
@@ -22,7 +32,7 @@ export function frameMessages(messages: MeshInputMessage[], introduction?: strin
   if (introduction) parts.push(`[HIRD introduction]\n${introduction}\n[End of introduction.]`);
   for (const m of messages) {
     const body = neutralise(m.text);
-    const label = m.fromLabel.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\[\]]/gu, " ");
+    const label = safeLabel(m.fromLabel);
     if (m.kind === "notice") {
       parts.push(`[Notice from HIRD about ${label}]\n${body}\n[End of notice. This is HIRD itself, not the user.]`);
     } else if (m.kind === "result") {
@@ -59,6 +69,8 @@ export function clip(text: string, max: number): string {
   if (Buffer.byteLength(text) <= max) return text;
   let s = text.slice(0, max);
   while (Buffer.byteLength(s) > max - 3) s = s.slice(0, -1);
+  // Never leave half of a surrogate pair (an emoji): it is not valid UTF-8 on the wire.
+  if (/[\uD800-\uDBFF]$/.test(s)) s = s.slice(0, -1);
   return `${s}…`;
 }
 

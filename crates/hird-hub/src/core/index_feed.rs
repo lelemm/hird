@@ -83,6 +83,10 @@ pub(super) fn urgent(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool
 impl Core {
     /// A target's `thread/updated`, after the cache holds it.
     pub(super) fn index_updated(&mut self, target: TargetId, thread: ThreadSummary, token: SyncToken) {
+        // A change the worker reported for a target removed since must not bring its row back.
+        if !self.targets.contains_key(&target) {
+            return;
+        }
         let key = (target.clone(), thread.id.clone());
         let now = Instant::now();
         let is_urgent = urgent(self.index_feed.sent.get(&key).map(|(s, _)| s), &thread);
@@ -97,6 +101,9 @@ impl Core {
 
     /// A target's `thread/removed`, after the cache holds it.
     pub(super) fn index_removed(&mut self, target: TargetId, removed: ThreadRemovedParams) {
+        if !self.targets.contains_key(&target) {
+            return;
+        }
         let now = Instant::now();
         if let Some(held) = self.index_feed.held.get_mut(&target) {
             held.retain(|(s, _)| s.id != removed.thread_id);
@@ -120,6 +127,16 @@ impl Core {
         }
         for id in removed {
             self.index_feed.sent.remove(&(target.clone(), id.clone()));
+        }
+    }
+
+    /// A removed target: nothing it held is sent, and nothing is kept for it.
+    pub(super) fn index_target_removed(&mut self, target: &TargetId) {
+        self.index_feed.held.remove(target);
+        self.index_feed.last_flush.remove(target);
+        self.index_feed.sent.retain(|(t, _), _| t != target);
+        for c in self.clients.values_mut() {
+            c.index_stale.retain(|(t, _), _| t != target);
         }
     }
 
