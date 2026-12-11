@@ -13,7 +13,7 @@
 // keeps the wire order.
 
 import * as zlib from "node:zlib";
-import { FRAME_KIND_COMPRESSED, FRAME_KIND_MESSAGE } from "./generated/constants.js";
+import { FRAME_KIND_COMPRESSED, FRAME_KIND_DATA, FRAME_KIND_MESSAGE } from "./generated/constants.js";
 import { FrameDecoder, FrameError, LENGTH_PREFIX, MAX_FRAME_LEN, type Frame } from "./frame.js";
 import { ZSTD_D1_BASE64, ZSTD_D1_ID } from "./generated/zstd-d1.js";
 
@@ -77,8 +77,13 @@ export function choose(offered: unknown, available: readonly Algorithm[] = suppo
 }
 
 /** Whether an encoded frame must stay out of the shared context: a message naming a method
- * whose messages may carry a secret (an answer to a secret question, a password). */
+ * whose messages may carry a secret (an answer to a secret question, a password), or a
+ * fragment of an oversized JSON message (data stream 0), which cannot be told apart from its
+ * message's method; such messages are rare. */
 export function staysPlain(frame: Buffer): boolean {
+  if (frame[LENGTH_PREFIX] === FRAME_KIND_DATA) {
+    return frame.length >= LENGTH_PREFIX + 5 && frame.readUInt32LE(LENGTH_PREFIX + 1) === 0;
+  }
   if (frame[LENGTH_PREFIX] !== FRAME_KIND_MESSAGE) return false;
   const body = frame.subarray(LENGTH_PREFIX + 1);
   return SECRET_METHODS.some((m) => body.includes(m));

@@ -30,7 +30,7 @@
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use zstd::stream::raw::{CParameter, DParameter, InBuffer, Operation, OutBuffer};
 
-use crate::frame::{Frame, FrameDecoder, FrameError, KIND_COMPRESSED, KIND_MESSAGE, LENGTH_PREFIX, MAX_FRAME_LEN, Outer};
+use crate::frame::{Frame, FrameDecoder, FrameError, KIND_COMPRESSED, KIND_DATA, KIND_MESSAGE, LENGTH_PREFIX, MAX_FRAME_LEN, Outer};
 
 /// A compression algorithm this build speaks. The name is the whole agreement: a new
 /// dictionary is a new name (`zstd-d2`), never a version field.
@@ -142,9 +142,14 @@ pub const SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 pub const SECRET_METHODS: [&str; 3] = ["\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\""];
 
 /// Whether an encoded frame must travel plain: a JSON message that names a
-/// [`SECRET_METHODS`] method anywhere (a routed `hub/request` names it in its params). A false
-/// positive only costs compression.
+/// [`SECRET_METHODS`] method anywhere (a routed `hub/request` names it in its params), or a
+/// fragment of an oversized JSON message (data stream `0`, docs/03-protocol.md#oversized-json-messages):
+/// a fragment cannot be told apart from its message's method, and such messages are rare. A
+/// false positive only costs compression.
 pub fn stays_plain(frame: &[u8]) -> bool {
+    if frame.get(LENGTH_PREFIX) == Some(&KIND_DATA) {
+        return frame.get(LENGTH_PREFIX + 1..LENGTH_PREFIX + 5) == Some(&[0, 0, 0, 0][..]);
+    }
     if frame.get(LENGTH_PREFIX) != Some(&KIND_MESSAGE) {
         return false;
     }
@@ -702,6 +707,13 @@ mod tests {
         let routed = message(r#"{"id":5,"method":"hub/request","params":{"method":"inbox/respond","params":{}}}"#);
         let password = message(r#"{"id":6,"method":"hub/ssh/signIn","params":{"password":"pw"}}"#);
         assert!(stays_plain(&secret) && stays_plain(&routed) && stays_plain(&password));
+        // A fragment of an oversized message (stream 0) cannot be told apart from its method:
+        // it stays plain; an ordinary data stream does not.
+        let mut fragment = Vec::new();
+        crate::frame::encode_data_frame(crate::types::StreamId(0), b"\x00partial secret", &mut fragment).unwrap();
+        let mut upload = Vec::new();
+        crate::frame::encode_data_frame(crate::types::StreamId(7), b"bytes", &mut upload).unwrap();
+        assert!(stays_plain(&fragment) && !stays_plain(&upload));
         assert!(!stays_plain(&message(&event(1))));
         for algorithm in BOTH {
             let mut wire = Vec::new();

@@ -88,6 +88,9 @@ test("compression: plain and compressed frames interleave; secrets and large fra
   const secret = encodeMessageFrame(JSON.stringify({ id: 3, method: "request/respond", params: { answer: "hunter2" } }));
   assert.ok(staysPlain(secret));
   assert.ok(!staysPlain(encodeMessageFrame(event(1))));
+  // A fragment of an oversized message (stream 0) cannot be told apart from its method.
+  assert.ok(staysPlain(encodeDataFrame(0, Buffer.from("\x00partial secret"))));
+  assert.ok(!staysPlain(encodeDataFrame(7, Buffer.from("bytes"))));
   for (const algorithm of BOTH) {
     const enc = new FrameCompressor(algorithm);
     const big = encodeDataFrame(5, Buffer.alloc(1024 * 1024 - 100, 7));

@@ -151,7 +151,9 @@ A change that breaks one is a finding unless the same change adds a decision tha
   that direction, and the encrypted transport (SSH, WireGuard) still shows lengths. Messages that
   may carry a secret therefore never enter the context: a message frame naming
   `request/respond`, `inbox/respond` or `hub/ssh/signIn` is always written plain
-  (`hird_protocol::compress::SECRET_METHODS`, mirrored in `daemon/src/protocol/compression.ts`).
+  (`hird_protocol::compress::SECRET_METHODS`, mirrored in `daemon/src/protocol/compression.ts`),
+  and so is every fragment of an oversized JSON message (data stream `0`), whose method a
+  fragment cannot show.
   A new method that carries a secret (a password, a token, a secret form value) must be added to
   that list in the same change. Secret answers are already redacted before they are echoed back
   in a transcript. Residual risk: text a user types into an ordinary prompt and its echo in the
