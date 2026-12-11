@@ -516,13 +516,14 @@ impl HubAttach {
         }
     }
 
-    /// Probe the link now if it has been quiet a while (P618): a dead one closes within
-    /// seconds instead of when TCP gives up. Nothing for a local socket.
-    pub(crate) fn check_link(&self) {
+    /// Probe the link now (P618): back in view if it has been quiet a while, after a network
+    /// change whatever it was doing. A dead one closes within seconds instead of when TCP
+    /// gives up. Nothing for a local socket.
+    pub(crate) fn check_link(&self, network_changed: bool) {
         if let Ok(g) = self.slot.lock()
             && let Some(c) = &g.client
         {
-            c.check_link();
+            c.check_link(network_changed);
         }
     }
 

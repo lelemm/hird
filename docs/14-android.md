@@ -223,8 +223,9 @@ events already queued for the phone, and a Send left as "may or may not have arr
 settled after the reattach (`op/settle`): sent, or failed with Retry. A
 recorded chunk no longer rebuilds the controller's views. A link that stops carrying bytes
 while the phone waits for an answer is given up after about 8.5 s and attached again, and a
-network change (Android's default-network callback, `shell.network`) probes the link and
-retries a waiting reattach at once. A dictation keeps recording through a drop and is
+network change (Android's default-network callback, `shell.network`) probes the link — even
+one that was receiving a reply a moment ago, since the old path may be gone — and retries a
+waiting reattach at once. A dictation keeps recording through a drop and is
 transcribed whole after the reattach. Measured with `crates/hird-app/tests/remote_latency.rs`
 (`--ignored`; same 75 ms / 1 Mbit/s proxy, a 120-turn thread open, the fake transcriber):
 

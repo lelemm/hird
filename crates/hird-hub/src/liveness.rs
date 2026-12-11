@@ -14,7 +14,7 @@
 //! parked until something is sent).
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -27,8 +27,14 @@ pub const PROBE_AFTER: Duration = Duration::from_millis(2_500);
 /// Silence after the probe, before the link counts as dead. Together about 8.5 s: long
 /// enough for a few lost segments on a mobile path, short enough that a Send does not wait.
 pub const DEAD_AFTER: Duration = Duration::from_secs(6);
-/// [`Liveness::check_now`] probes a link that has been quiet at least this long.
+/// [`Liveness::check_now`] probes a link that has been quiet at least this long, unless the
+/// network changed (then any link is probed: the path it used may be gone).
 pub const QUIET_BEFORE_CHECK: Duration = Duration::from_secs(10);
+
+/// What [`Liveness::check_now`] asked for.
+const CHECK_NONE: u8 = 0;
+const CHECK_IF_QUIET: u8 = 1;
+const CHECK_ALWAYS: u8 = 2;
 
 /// The request ids of probes: a reply to one is consumed by the client, never delivered.
 pub(crate) const PROBE_ID_PREFIX: &str = "hird-liveness:";
@@ -46,8 +52,8 @@ pub(crate) struct Liveness {
     last_rx: AtomicU64,
     /// Milliseconds since `epoch` + 1 of the first send since the last byte received (0: none).
     waiting_since: AtomicU64,
-    /// A check was asked for ([`Liveness::check_now`]).
-    check: AtomicBool,
+    /// A check was asked for ([`Liveness::check_now`]): `CHECK_*`.
+    check: AtomicU8,
     closed: AtomicBool,
     watchdog: Mutex<Option<Thread>>,
 }
@@ -58,7 +64,7 @@ impl Liveness {
             epoch: Instant::now(),
             last_rx: AtomicU64::new(0),
             waiting_since: AtomicU64::new(0),
-            check: AtomicBool::new(false),
+            check: AtomicU8::new(CHECK_NONE),
             closed: AtomicBool::new(false),
             watchdog: Mutex::new(None),
         })
@@ -87,10 +93,13 @@ impl Liveness {
         }
     }
 
-    /// Check the link now if it has been quiet a while (the app came to the foreground, the
-    /// network changed): one probe, then the same rule as after a send.
-    pub(crate) fn check_now(&self) {
-        self.check.store(true, Ordering::Relaxed);
+    /// Check the link now: one probe, then the same rule as after a send. Coming back into
+    /// view, only a link that has been quiet a while ([`QUIET_BEFORE_CHECK`]); after a network
+    /// change (`network_changed`), any link, since bytes received a moment ago came over a
+    /// path that may be gone — a reply streaming in when the phone changed network would
+    /// otherwise wait for TCP keepalive.
+    pub(crate) fn check_now(&self, network_changed: bool) {
+        self.check.fetch_max(if network_changed { CHECK_ALWAYS } else { CHECK_IF_QUIET }, Ordering::Relaxed);
         self.wake();
     }
 
@@ -115,9 +124,8 @@ impl Liveness {
                     return;
                 }
                 let now = me.now();
-                if me.check.swap(false, Ordering::Relaxed)
-                    && now.saturating_sub(me.last_rx.load(Ordering::Relaxed)) >= millis(t.quiet)
-                {
+                let check = me.check.swap(CHECK_NONE, Ordering::Relaxed);
+                if check == CHECK_ALWAYS || (check == CHECK_IF_QUIET && now.saturating_sub(me.last_rx.load(Ordering::Relaxed)) >= millis(t.quiet)) {
                     // Counts as a send: the reply (or the silence) decides.
                     let _ = me.waiting_since.compare_exchange(0, now.saturating_sub(millis(t.probe)) + 1, Ordering::Relaxed, Ordering::Relaxed);
                 }
@@ -218,11 +226,33 @@ mod tests {
     fn a_check_probes_only_a_quiet_link() {
         let (l, pings, closed) = watched();
         l.received();
-        l.check_now();
+        l.check_now(false);
         assert!(pings.recv_timeout(Duration::from_millis(100)).is_err(), "busy just now: no probe");
         std::thread::sleep(Duration::from_millis(60));
-        l.check_now();
+        l.check_now(false);
         pings.recv_timeout(Duration::from_secs(5)).expect("a probe for a quiet link");
+        l.received();
+        assert!(closed.recv_timeout(Duration::from_millis(200)).is_err());
+        l.shut();
+    }
+
+    #[test]
+    fn a_network_change_probes_a_link_that_was_busy_just_now() {
+        // A reply was streaming in (bytes a moment ago, nothing sent) when the network changed:
+        // the old path may be gone, so the link is probed at once and closed if still silent.
+        // (Past the first probe delay of the link's life, when a probe cannot go earlier.)
+        let (l, pings, closed) = watched();
+        std::thread::sleep(Duration::from_millis(50));
+        l.received();
+        l.check_now(true);
+        pings.recv_timeout(Duration::from_secs(5)).expect("a probe, though bytes came a moment ago");
+        closed.recv_timeout(Duration::from_secs(5)).expect("closed after the probe went unanswered");
+        // An answered probe keeps the link.
+        let (l, pings, closed) = watched();
+        std::thread::sleep(Duration::from_millis(50));
+        l.received();
+        l.check_now(true);
+        pings.recv_timeout(Duration::from_secs(5)).expect("a probe, though bytes came a moment ago");
         l.received();
         assert!(closed.recv_timeout(Duration::from_millis(200)).is_err());
         l.shut();

@@ -419,13 +419,14 @@ impl HubClient {
         }
     }
 
-    /// Check a client over TCP's link now if it has been quiet a while: the app came back to
-    /// the foreground, or the network changed (P618). A dead link is then closed within
-    /// [`crate::liveness::PROBE_AFTER`] + [`crate::liveness::DEAD_AFTER`]. Costs one small
-    /// request each way, and nothing at all on a link that was busy just now.
-    pub fn check_link(&self) {
+    /// Check a client over TCP's link now (P618): when the app comes back to the foreground,
+    /// if it has been quiet a while; when the network changed (`network_changed`), whatever it
+    /// was doing. A dead link is then closed within [`crate::liveness::PROBE_AFTER`] +
+    /// [`crate::liveness::DEAD_AFTER`]. Costs one small request each way, and back in the
+    /// foreground nothing at all on a link that was busy just now.
+    pub fn check_link(&self, network_changed: bool) {
         if let Some(l) = &self.liveness {
-            l.check_now();
+            l.check_now(network_changed);
         }
     }
 

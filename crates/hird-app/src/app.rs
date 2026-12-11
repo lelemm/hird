@@ -3182,15 +3182,16 @@ impl HirdApp {
     }
 
     /// The window came back into view, or the device's network changed (P618): a hub on
-    /// another machine is probed if its link was quiet, and after a network change a waiting
-    /// reattach goes at once, from the first delay again.
+    /// another machine is probed if its link was quiet (after a network change, whatever it
+    /// was doing), and after a network change a waiting reattach goes at once, from the first
+    /// delay again.
     pub(crate) fn check_hub_link(&mut self, network_changed: bool) {
         #[cfg(feature = "hub")]
         if let Some(h) = &mut self.hub
             && h.config.is_remote()
         {
             if let Ok(a) = h.attach.lock() {
-                a.check_link();
+                a.check_link(network_changed);
             }
             if network_changed && h.next_reattach.is_some() {
                 h.reattach_delay = REATTACH_FIRST;
