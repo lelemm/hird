@@ -1391,6 +1391,7 @@ fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, c
     let (conn, backend) = hub_connection(config, ctx);
     let mut client = hub_client(&conn.attach, &conn.config, ctx);
     client.expect_hub(conn.config.expected_hub_id.clone());
+    client.set_compact_audio(conn.config.is_remote());
     // Remote drafts stay on this device, even while the store is being read (P393).
     if conn.config.is_remote() {
         client.keep_drafts_on_device(Vec::new());
@@ -1558,9 +1559,11 @@ fn waker(ctx: &egui::Context) -> crate::attach::Waker {
     Arc::new(move || ctx.request_repaint())
 }
 
-/// The first wait before a lost remote hub is attached again, and the longest.
+/// The first wait before a lost remote hub is attached again, and the longest. The first try
+/// is quick (a phone that changed network is usually reachable again at once, P618); each
+/// failed try doubles the wait.
 #[cfg(feature = "hub")]
-const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
 #[cfg(feature = "hub")]
 const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -3176,6 +3179,26 @@ impl HirdApp {
         }
     }
 
+    /// The window came back into view, or the device's network changed (P618): a hub on
+    /// another machine is probed if its link was quiet, and after a network change a waiting
+    /// reattach goes at once, from the first delay again.
+    pub(crate) fn check_hub_link(&mut self, network_changed: bool) {
+        #[cfg(feature = "hub")]
+        if let Some(h) = &mut self.hub
+            && h.config.is_remote()
+        {
+            if let Ok(a) = h.attach.lock() {
+                a.check_link();
+            }
+            if network_changed && h.next_reattach.is_some() {
+                h.reattach_delay = REATTACH_FIRST;
+                h.next_reattach = Some(std::time::Instant::now());
+                self.ctx.request_repaint();
+            }
+        }
+        let _ = network_changed;
+    }
+
     fn remember_composer_message(&mut self, message: Option<String>) {
         use hird_core::compose::MESSAGE_HISTORY_LIMIT;
 
@@ -3225,6 +3248,7 @@ impl HirdApp {
             if remote {
                 self.client.state.transcript_capacity = 3;
             }
+            self.client.set_compact_audio(remote);
             self.client.rebind(Box::new(SharedAttach(conn.attach.clone())));
             (conn, backend)
         } else {

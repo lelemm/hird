@@ -249,10 +249,15 @@ local socket:
   hub machine's name (`COMPUTERNAME` on Windows). Both are additive; an older hub sends neither
   and the phone knows it by its address ([14](14-android.md#several-hubs-p405)). Both ends turn on TCP keepalive (idle 30 s, then 3 probes 10 s
   apart; the platform's defaults where it cannot set them), so a phone that sleeps or changes
-  network is detached within about a minute. Nothing is paired and nothing is stored: Tailscale already
+  network is detached within about a minute. That covers an idle link only: TCP keepalive
+  says nothing while data is in flight, when TCP retransmits for many minutes instead. So the
+  client also watches its own link while it waits for something, and closes it after about
+  8.5 s without a byte ([reconnection](#reconnection), P618). Nothing is paired and nothing is stored: Tailscale already
   authenticates both devices, and the hub keeps no key, token or list of devices (invariant 12).
 - **Reattaching.** The phone keeps its client state when the connection drops. In-flight calls
-  fail with `connection lost` and their uncertain operations are never sent again. The next
+  fail with `connection lost` and their uncertain operations are never sent again. A dictation
+  is the exception: its recording is kept and sent to a new dictation after the hello (P618,
+  [voice plan](plan/voice.md#audio-on-the-attach-link-p618)). The next
   hello syncs the index with the last token and restores live subscriptions using each retained
   transcript's epoch and sequence. The hub can reuse positions it still recognises and falls
   back to a snapshot when needed. The phone keeps three recent transcripts alongside the open
@@ -950,7 +955,15 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 
 ## Reconnection
 
-1. The transport notices the stream closed (EOF, child exit, or missed heartbeats).
+1. The transport notices the stream closed (EOF, child exit, or missed heartbeats). A window
+   attached over TCP (the phone over Tailscale) also notices a link that stopped carrying
+   bytes without closing (P618): once it has sent something and received nothing at all for
+   2.5 s, it sends one `hub/ping` (answered at once by any hub, before or after the hello);
+   after 6 s more of silence it closes the connection and attaches again. Any byte from the
+   hub proves the link, and an idle link sends nothing. Coming back into view, or a network
+   change reported by the phone (`shell.network`), probes a link quiet for 10 s; a network
+   change also makes a waiting reattach go at once. The first reattach of a hub on another
+   machine waits 250 ms, then twice as long after each failure, up to 30 s.
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.
 3. The connector retries with capped exponential backoff, and immediately on user request or
    when the OS reports the network is back. Settings → Targets → **Retry** sends

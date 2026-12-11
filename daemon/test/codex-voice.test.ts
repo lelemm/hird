@@ -11,6 +11,7 @@ import { CodexProvider } from "../src/providers/codex/index.js";
 import type { Exec } from "../src/providers/codex/backend.js";
 import type { ProviderEvent } from "../src/providers/types.js";
 import type { Dictation } from "../src/voice/types.js";
+import type { CodexDictationTimings } from "../src/providers/codex/voice.js";
 import { FakeCodex } from "./fixtures/codex/fake-codex.js";
 
 const USER_THREAD = "01a1fa3e-0061-7e63-844f-8fa25836991b";
@@ -36,13 +37,13 @@ interface Rig {
   done(): Promise<void>;
 }
 
-async function rig(opts: { account?: string; realtime?: boolean; env?: Record<string, string> } = {}): Promise<Rig> {
+async function rig(opts: { account?: string; realtime?: boolean; env?: Record<string, string>; timings?: Partial<CodexDictationTimings> } = {}): Promise<Rig> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hird-cxv-"));
   const fake = await FakeCodex.start(path.join(dir, "s.sock"));
   const stateDir = path.join(dir, "state");
   const provider = new CodexProvider(
     { config: { id: "pi_codex_test", kind: "codex", enabled: true, backend: "auto" }, stateDir, home: dir, env: {}, log: () => {} },
-    { socket: fake.socket, exec: failExec, reconnectMinMs: 20, reconnectMaxMs: 50, baseEnv: opts.env ?? {} },
+    { socket: fake.socket, exec: failExec, reconnectMinMs: 20, reconnectMaxMs: 50, baseEnv: opts.env ?? {}, ...(opts.timings ? { dictationTimings: opts.timings } : {}) },
   );
   fake.handlers.set("account/read", () => ({ account: { type: opts.account ?? "apiKey" }, requiresOpenaiAuth: true }));
   fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
@@ -167,6 +168,34 @@ test("a dictation runs on a private transcription-only thread and never touches 
     r.fake.push({ method: "thread/started", params: { thread: { id: VOICE_THREAD, ephemeral: true, cwd: r.stateDir, threadSource: "hird.voice-input" } } });
     await new Promise((res) => setTimeout(res, 50));
     assert.equal(r.events.filter((e) => e.type === "threadChanged").length, 0);
+  } finally {
+    await r.done();
+  }
+});
+
+test("after stop, the utterance the silence closed ends the dictation without the long settle (P618)", async () => {
+  // A settle and grace no test would wait for: only the closed utterance can end it.
+  const r = await rig({ timings: { settleMs: 60_000, graceMs: 60_000, closedSettleMs: 0 } });
+  try {
+    await r.provider.probe();
+    const rec = recorder();
+    const d: Dictation = r.provider.startDictation({}, rec.events);
+    await d.audio(Buffer.from([1, 0]));
+    push(r.fake, "thread/realtime/started", { realtimeSessionId: "s", version: "v2" });
+    // An utterance that began before the stop and closes after it does not end it.
+    push(r.fake, "thread/realtime/transcript/delta", { role: "user", delta: "first" });
+    await until(() => rec.transcripts.length === 1);
+    d.stop();
+    await until(() => r.fake.requests("thread/realtime/appendAudio").length === 2);
+    push(r.fake, "thread/realtime/transcript/done", { role: "user", text: "First." });
+    await until(() => rec.transcripts.length === 2);
+    await new Promise((res) => setTimeout(res, 200));
+    assert.deepEqual(rec.ended, [], "an earlier utterance's end is not the last one's");
+    // The tail the silence closed: its end is the dictation's.
+    push(r.fake, "thread/realtime/transcript/delta", { role: "user", delta: "second" });
+    push(r.fake, "thread/realtime/transcript/done", { role: "user", text: "Second." });
+    await until(() => rec.ended.length === 1);
+    assert.deepEqual(rec.transcripts.at(-1), { text: "First. Second.", final: true });
   } finally {
     await r.done();
   }

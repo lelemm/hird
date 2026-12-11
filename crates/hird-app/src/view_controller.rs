@@ -569,8 +569,12 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     selection_epoch += 1;
                 }
                 // Read the new state before the next command, keeping sends and selection
-                // changes in their original order.
-                once = true;
+                // changes in their original order. Dictation audio (ten commands a second)
+                // changes no view: it goes to the link at once, and the words come back as
+                // link events, which wake the loop themselves (P618).
+                if command != "composer.voiceAudio" {
+                    once = true;
+                }
             }
             Ok(Input::Wake | Input::BrowserWake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Ok(Input::Quit) => {
@@ -1124,6 +1128,14 @@ fn dispatch(
         },
         "shell.visible" => {
             app.shell.hidden = payload["hidden"] == true;
+            if payload["shown"] == true {
+                app.check_hub_link(false);
+            }
+            None
+        }
+        // The device's network came up or changed (Android's network callback, P618).
+        "shell.network" => {
+            app.check_hub_link(true);
             None
         }
         // Android has one UI above multiple hub controllers. It sends its current

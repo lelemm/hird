@@ -182,6 +182,26 @@ Echo of a key in the controller: about 3 ms at the 90th percentile, independent 
 Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. Streaming a
 400-word answer in the open thread: about 19 KB down.
 
+**Dictation, Send and a link that stalls (P618).** Dictation audio goes to the hub as IMA
+ADPCM, a quarter of the bytes, and the hub hands the transcriber the PCM it asked for. A
+recorded chunk no longer rebuilds the controller's views. A link that stops carrying bytes
+while the phone waits for an answer is given up after about 8.5 s and attached again, and a
+network change (Android's default-network callback, `shell.network`) probes the link and
+retries a waiting reattach at once. A dictation keeps recording through a drop and is
+transcribed whole after the reattach. Measured with `crates/hird-app/tests/remote_latency.rs`
+(`--ignored`; same 75 ms / 1 Mbit/s proxy, a 120-turn thread open, the fake transcriber):
+
+| | Before | After |
+| --- | --- | --- |
+| Link bytes up for 5 s of dictation | 160.8 KB | 40.8 KB |
+| Controller time per audio chunk (debug build, PC) | 2.3 ms | 0.11 ms |
+| Words at the caret after Stop | 0.19 s | 0.17 s |
+| Send: bubble shown / "Sending…" gone | 3 ms / 0.17 s | unchanged |
+| Link stalled with a Send in flight: given up | never (TCP: minutes) | 7.5–8.5 s |
+| Reattached after the link is back | — | 0.09–0.16 s |
+| Reattached after a clean drop | 1.16 s | 0.41 s |
+| Drop in the middle of a dictation | dictation lost | all words, 0.17 s after Stop |
+
 ## Startup
 
 A returning phone shows the selected hub's last saved list or the newest saved conversation

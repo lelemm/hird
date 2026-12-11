@@ -276,7 +276,7 @@ export interface ApprovalRequest {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type AudioEncoding = "pcm16le";
+export type AudioEncoding = "pcm16le" | "imaAdpcm";
 
 /**
  * Why `hirdd` answered a request itself (P342): the thread was in a mode that never asks.

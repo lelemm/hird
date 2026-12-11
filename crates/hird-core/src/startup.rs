@@ -362,7 +362,7 @@ pub fn command_allowed(stale_frame: bool, command: &str) -> bool {
         "shell.ready" | "shell.visible" | "shell.viewport"
         | "shell.systemTheme" | "shell.inputMode" | "shell.platform" | "shell.browserHost"
         | "shell.customFonts" | "shell.requestFeed" | "shell.requestOpen" | "shell.requestAction"
-        | "shell.startupSurface" | "shell.runningCommandsExpanded")
+        | "shell.startupSurface" | "shell.runningCommandsExpanded" | "shell.network")
 }
 
 #[cfg(test)]

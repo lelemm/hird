@@ -37,7 +37,7 @@ import { utf8Head } from "../../session/items.js";
 import { Emitter } from "../../util/emitter.js";
 import { PROJECT_ICON_SOURCE, imageGenerationBackend, generateProjectIcon, reapProjectIconOutput } from "./project-icon.js";
 import { EXPLANATION_SOURCE, disabledMcpServers, explainCommand } from "./explanation.js";
-import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation } from "./voice.js";
+import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation, type CodexDictationTimings } from "./voice.js";
 import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCallEvents, VoiceCallOptions } from "../../voice/types.js";
 import { startCodexVoiceCall } from "./voice-call.js";
 import { randomId, sha256Hex } from "../../util/fsx.js";
@@ -138,6 +138,8 @@ export interface CodexOptions {
   /** Reconnect backoff bounds. */
   reconnectMinMs?: number;
   reconnectMaxMs?: number;
+  /** Dictation timings (tests). */
+  dictationTimings?: Partial<CodexDictationTimings>;
   clientName?: string;
   clientVersion?: string;
 }
@@ -1283,6 +1285,7 @@ export class CodexProvider implements HarnessProvider {
       quietConfig: (conn) => disabledMcpServers(conn, this.ctx.stateDir),
       remember: (id) => this.rememberExplanationThread(id),
       log: (l) => this.ctx.log(l),
+      ...(this.options.dictationTimings ? { timings: this.options.dictationTimings } : {}),
     }, events, opts);
   }
 
@@ -1307,6 +1310,7 @@ export class CodexProvider implements HarnessProvider {
       },
       live: (on) => { st.call = on; },
       log: (l) => this.ctx.log(l),
+      ...(this.options.dictationTimings ? { timings: this.options.dictationTimings } : {}),
     }, events, opts);
   }
 

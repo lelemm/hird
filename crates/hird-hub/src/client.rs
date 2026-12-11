@@ -47,12 +47,17 @@ pub struct HubClient {
     connected: Arc<AtomicBool>,
     next_id: AtomicI64,
     closer: Option<Box<dyn Fn() + Send + Sync>>,
+    /// The link's activity, for the dead-link watchdog of a client over TCP (P618).
+    liveness: Option<Arc<crate::liveness::Liveness>>,
 }
 
 impl Drop for HubClient {
     /// Closes the socket, so the hub sees the window detach at once (the reader thread holds
     /// a handle to it and would otherwise keep it open).
     fn drop(&mut self) {
+        if let Some(l) = &self.liveness {
+            l.shut();
+        }
         if let Some(close) = self.closer.take() {
             close();
         }
@@ -162,6 +167,7 @@ impl HubClient {
             connected,
             next_id: AtomicI64::new(1),
             closer: Some(Box::new(move || close.notify_one())),
+            liveness: None,
         })
     }
 
@@ -180,10 +186,18 @@ impl HubClient {
         crate::tailnet::keep_alive(&socket2::SockRef::from(&stream))?;
         let reader = stream.try_clone()?;
         let closer = stream.try_clone()?;
-        let mut client = Self::start(reader, stream, waker)?;
+        let killer = stream.try_clone()?;
+        let liveness = crate::liveness::Liveness::new();
+        let mut client = Self::start_watched(reader, stream, waker, Some(liveness.clone()))?;
         client.closer = Some(Box::new(move || {
             let _ = closer.shutdown(std::net::Shutdown::Both);
         }));
+        // A link that stops answering while the client waits is closed (P618); the reader
+        // then sees the end, and the window attaches again.
+        let ping = client.outgoing.clone();
+        liveness.watch(move |m| ping.send(m).is_ok(), move || {
+            let _ = killer.shutdown(std::net::Shutdown::Both);
+        })?;
         Ok(client)
     }
 
@@ -217,9 +231,18 @@ impl HubClient {
     }
 
     fn start(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        waker: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_watched(reader, writer, waker, None)
+    }
+
+    fn start_watched(
         mut reader: impl Read + Send + 'static,
         mut writer: impl Write + Send + 'static,
         waker: impl Fn() + Send + 'static,
+        liveness: Option<Arc<crate::liveness::Liveness>>,
     ) -> std::io::Result<Self> {
         let connected = Arc::new(AtomicBool::new(true));
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
@@ -240,6 +263,7 @@ impl HubClient {
             }
         })?;
         let alive = connected.clone();
+        let activity = liveness.clone();
         std::thread::Builder::new().name("hird-hub-client-read".into()).spawn(move || {
             let mut decoder = message_chunks::Decoder::new(true);
             let mut buf = vec![0u8; 64 * 1024];
@@ -248,12 +272,18 @@ impl HubClient {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
+                if let Some(l) = &activity {
+                    l.received();
+                }
                 decoder.push(&buf[..n]);
                 if !deliver(&mut decoder, &in_tx, &data_tx, &waker) {
                     break;
                 }
             }
             alive.store(false, Ordering::SeqCst);
+            if let Some(l) = &activity {
+                l.shut();
+            }
             waker();
         })?;
         Ok(Self {
@@ -264,6 +294,7 @@ impl HubClient {
             connected,
             next_id: AtomicI64::new(1),
             closer: None,
+            liveness,
         })
     }
 
@@ -271,6 +302,9 @@ impl HubClient {
     pub fn send(&self, message: Message) -> Result<(), Disconnected> {
         if !self.is_connected() {
             return Err(Disconnected);
+        }
+        if let Some(l) = &self.liveness {
+            l.sent();
         }
         if matches!(&message, Message::Response { .. }) {
             // Replies to the hub's browser calls can carry screenshots and page snapshots.
@@ -285,6 +319,9 @@ impl HubClient {
         use hird_protocol::schedule::CHUNK_MIN;
         if !self.is_connected() {
             return Err(Disconnected);
+        }
+        if let Some(l) = &self.liveness {
+            l.sent();
         }
         if bytes.len() <= CHUNK_MIN {
             return self.outgoing.data(stream, bytes).map_err(|_| Disconnected);
@@ -317,6 +354,16 @@ impl HubClient {
     pub fn close(&mut self) {
         if let Some(close) = self.closer.take() {
             close();
+        }
+    }
+
+    /// Check a client over TCP's link now if it has been quiet a while: the app came back to
+    /// the foreground, or the network changed (P618). A dead link is then closed within
+    /// [`crate::liveness::PROBE_AFTER`] + [`crate::liveness::DEAD_AFTER`]. Costs one small
+    /// request each way, and nothing at all on a link that was busy just now.
+    pub fn check_link(&self) {
+        if let Some(l) = &self.liveness {
+            l.check_now();
         }
     }
 
@@ -367,6 +414,9 @@ fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>,
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
                 let Ok(message) = Message::from_json(&payload) else { return false };
+                if crate::liveness::is_probe_reply(&message) {
+                    continue;
+                }
                 if in_tx.send(message).is_err() {
                     return false;
                 }

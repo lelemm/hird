@@ -291,6 +291,10 @@ pub mod names {
     pub const PREVIEW_LIST: &str = "hub/preview/list";
     /// Window → hub, first message: exchange builds.
     pub const HELLO: &str = "hub/hello";
+    /// Window → hub: `{}` → `{}`, answered at once, before or after the hello, by any build
+    /// (P618). A client probes a link it is waiting on with it; any reply proves the link, an
+    /// older hub's `method_not_found` included.
+    pub const PING: &str = "hub/ping";
     /// Window → hub: store one submission in the shared composer history.
     pub const COMPOSER_HISTORY_PUSH: &str = "hub/composer/historyPush";
     /// Window → hub: ask an older hub to checkpoint its relay queue and exit.
@@ -408,6 +412,11 @@ pub struct HubVoiceStartParams {
     /// The spoken language as a code, when the user chose one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Encodings this window can send its audio in instead of the transcriber's own (P618):
+    /// `imaAdpcm` from a window on a slow link. Additive: an older hub ignores it and answers
+    /// without [`HubVoiceStartResult::encoding`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encodings: Vec<crate::AudioEncoding>,
 }
 
 /// `hub/voice/start` result: who transcribes, and the audio stream.
@@ -420,6 +429,11 @@ pub struct HubVoiceStartResult {
     pub instance: crate::InstanceId,
     /// "Claude on wsl: Ubuntu".
     pub label: String,
+    /// The encoding the hub decodes the window's audio from, one of the window's
+    /// [`HubVoiceStartParams::encodings`]. Absent: send `format` as it is. With it, the stream's
+    /// credit and `hub/voice/stop`'s `bytes` count the encoded bytes (P618).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<crate::AudioEncoding>,
     /// The target's answer, with the stream renumbered to a hub-local one.
     #[serde(flatten)]
     pub opened: crate::VoiceStartResult,

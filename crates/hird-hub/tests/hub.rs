@@ -800,3 +800,15 @@ fn question_dismissal_routes_once_to_a_capable_target_and_reaches_other_windows(
     assert!(response["items"].as_array().unwrap().iter().any(|item| item["state"] == "dismissed"));
     assert_eq!(current.request_dismissals().len(), 1);
 }
+
+/// P618: `hub/ping` is answered at once, before and after the hello, by any build.
+#[test]
+fn a_ping_is_answered_before_and_after_the_hello() {
+    let home = support::Home::new();
+    let hub = home.start();
+    let c = support::Client { link: hird_hub::client::HubClient::connect(&hub.socket).unwrap() };
+    assert_eq!(c.call(hird_protocol::attach::names::PING, serde_json::json!({})).unwrap(), serde_json::json!({}));
+    c.call(hird_protocol::attach::names::HELLO, serde_json::json!({ "build": support::BUILD })).unwrap();
+    assert_eq!(c.call(hird_protocol::attach::names::PING, serde_json::json!({})).unwrap(), serde_json::json!({}));
+    hub.shutdown();
+}
