@@ -71,6 +71,8 @@ pub(crate) struct Sender {
     ordinary: mpsc::UnboundedSender<Queued>,
     bulk: mpsc::UnboundedSender<Queued>,
     terminal: mpsc::UnboundedSender<Queued>,
+    /// Answers to a window's state-changing requests (P618): ahead of ordinary events.
+    reply: mpsc::UnboundedSender<Queued>,
 }
 
 impl Sender {
@@ -95,6 +97,14 @@ impl Sender {
             _ => &self.ordinary,
         };
         self.push(queue, Packet::Rpc(msg))
+    }
+
+    /// The answer to a state-changing request a window is waiting on (a Send, an approval):
+    /// it goes before ordinary events already queued, after interactive frames (P618). Only
+    /// answers whose order against earlier events does not matter come here; a subscription's
+    /// answer, which follows its catch-up events, never does.
+    pub(crate) fn op_reply(&self, msg: Message) -> Result<(), ()> {
+        self.push(&self.reply, Packet::Rpc(msg))
     }
 
     pub(crate) fn bulk_reply(&self, msg: Message) -> Result<(), ()> {
@@ -133,6 +143,7 @@ pub(crate) struct Receiver {
     ordinary: mpsc::UnboundedReceiver<Queued>,
     bulk: mpsc::UnboundedReceiver<Queued>,
     terminal: mpsc::UnboundedReceiver<Queued>,
+    reply: mpsc::UnboundedReceiver<Queued>,
     burst: usize,
 }
 
@@ -140,14 +151,16 @@ pub(crate) fn channel() -> (Sender, Receiver) {
     let (ordinary, o) = mpsc::unbounded_channel();
     let (bulk, b) = mpsc::unbounded_channel();
     let (terminal, t) = mpsc::unbounded_channel();
+    let (reply, r) = mpsc::unbounded_channel();
     let load = Arc::new(WriterLoad::default());
     (
-        Sender { load: load.clone(), inbound: Arc::default(), ordinary, terminal, bulk },
+        Sender { load: load.clone(), inbound: Arc::default(), ordinary, terminal, bulk, reply },
         Receiver {
             load,
             ordinary: o,
             bulk: b,
             terminal: t,
+            reply: r,
             burst: 0,
         },
     )
@@ -170,7 +183,7 @@ impl Receiver {
     fn try_next(&mut self) -> Option<Queued> {
         if self.burst >= 8 {
             self.burst = 0;
-            if let Ok(packet) = self.ordinary.try_recv() {
+            if let Ok(packet) = self.reply.try_recv().or_else(|_| self.ordinary.try_recv()) {
                 return Some(packet);
             }
         }
@@ -179,7 +192,7 @@ impl Receiver {
             return Some(packet);
         }
         self.burst = 0;
-        self.ordinary.try_recv().or_else(|_| self.bulk.try_recv()).ok()
+        self.reply.try_recv().or_else(|_| self.ordinary.try_recv()).or_else(|_| self.bulk.try_recv()).ok()
     }
 
     /// `first` and whatever else is ready, as runs of encoded frames in wire order. A packet
@@ -213,13 +226,14 @@ impl Receiver {
     async fn next(&mut self) -> Option<Queued> {
         if self.burst >= 8 {
             self.burst = 0;
-            if let Ok(packet) = self.ordinary.try_recv() {
+            if let Ok(packet) = self.reply.try_recv().or_else(|_| self.ordinary.try_recv()) {
                 return Some(packet);
             }
         }
         tokio::select! {
             biased;
             Some(packet) = self.terminal.recv() => { self.burst += 1; Some(packet) }
+            Some(packet) = self.reply.recv() => { self.burst = 0; Some(packet) }
             Some(packet) = self.ordinary.recv() => { self.burst = 0; Some(packet) }
             Some(packet) = self.bulk.recv() => { self.burst = 0; Some(packet) }
             else => None,
@@ -338,5 +352,31 @@ mod tests {
         }
         assert!(matches!(rx.recv().await, Some(Packet::Rpc(Message::Response { .. }))));
         assert!(rx.recv().await.is_none());
+    }
+
+    /// P618: the answer to a Send overtakes ordinary events queued before it, in a batch as
+    /// well as packet by packet, and interactive frames still come first.
+    #[tokio::test]
+    async fn an_operation_answer_overtakes_queued_events_but_not_interactive_frames() {
+        let (tx, mut rx) = channel();
+        for n in 0..5 {
+            tx.send(Message::notification("event", json!({ "n": n }))).unwrap();
+        }
+        tx.data(StreamId(9), vec![1]).unwrap();
+        tx.op_reply(Message::Response { id: RpcId::Number(7), result: json!({}) }).unwrap();
+        assert!(matches!(rx.recv().await, Some(Packet::Data(StreamId(9), _))));
+        assert!(matches!(rx.recv().await, Some(Packet::Rpc(Message::Response { id: RpcId::Number(7), .. }))));
+        assert!(matches!(rx.recv().await, Some(Packet::Rpc(Message::Notification { .. }))));
+
+        let (tx, mut rx) = channel();
+        tx.send(Message::notification("event", json!({ "n": 0 }))).unwrap();
+        tx.send(Message::notification("event", json!({ "n": 1 }))).unwrap();
+        tx.op_reply(Message::Response { id: RpcId::Number(8), result: json!({}) }).unwrap();
+        let first = rx.recv().await.unwrap();
+        let mut writer = BatchWriter::default();
+        let batch = rx.batch(first, &mut writer);
+        let order: Vec<String> = batch.kinds.iter().map(|(k, _)| k.clone()).collect();
+        assert_eq!(order.len(), 3, "{order:?}");
+        assert!(!order[0].contains("event"), "the answer leads the batch: {order:?}");
     }
 }

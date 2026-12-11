@@ -1116,6 +1116,45 @@ pub struct TurnStartResult {
     pub queue_id: Option<String>,
 }
 
+open_enum! {
+    /// Where an operation stands on the target ([`OpSettleResult`], P618).
+    pub enum OpSettleState fallback Other {
+        /// It ran: `result` is what it returned.
+        Done = "done",
+        /// It ran and failed, or was refused: `error` says why.
+        Failed = "failed",
+        /// It is running now; its outcome follows as usual.
+        Running = "running",
+        /// It never reached the target, and now never will: a late copy is refused.
+        Fenced = "fenced",
+        /// It began and the target cannot tell how it ended (`outcome_unknown`).
+        Unknown = "unknown",
+    }
+}
+
+/// `op/settle` params (P618): settle the outcome of an operation whose answer was lost.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpSettleParams {
+    /// The operation's id.
+    pub op_id: crate::OpId,
+    /// The method it was sent with (`turn/start`, …).
+    pub method: String,
+}
+
+/// `op/settle` result: never runs the operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpSettleResult {
+    pub state: OpSettleState,
+    /// With `done`: the operation's own result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    /// With `failed`: the operation's own error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::rpc::ErrorObject>,
+}
+
 /// A user message waiting in a thread's queue for the running turn to end.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

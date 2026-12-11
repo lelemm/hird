@@ -291,7 +291,7 @@ event; it only ever reaches the composer of the window that started the dictatio
 relays these as `hub/voice/*` with hub-local stream numbers, like `hub/terminal/*`;
 `hub/voice/start` names the composer (`target?`, `instance?`, `threadId?`), and the hub answers
 with the transcriber it chose (`target`, `instance`, `label`) beside the stream. A window on a
-remote link may send IMA ADPCM, which the hub decodes to the target's `pcm16le`
+remote link may send Opus or IMA ADPCM, which the hub decodes to the target's `pcm16le`
 ([voice plan](plan/voice.md#audio-on-the-attach-link-p618), P618): the target never sees it.
 
 ### Voice call
@@ -1171,6 +1171,17 @@ directory entry must cross its publication barrier before a new effect can run.
   first tries to reconcile from harness evidence (did a thread or turn appear?). If it cannot
   tell, the outcome is **`outcome_unknown`**: shown to the user, never retried automatically.
   One ambiguous send the user must look at is better than a duplicated paid turn.
+- **`op/settle`** `{ opId, method }` → `{ state, result?, error? }` (P618) asks where an
+  operation stands after its answer was lost, without running it: `done` (its recorded
+  result), `failed` (its recorded error), `running`, `unknown` (begun, outcome not known), or
+  `fenced`. An `opId` the log never saw is **fenced**: recorded, durably, as ended with
+  `not_delivered`, so a copy that arrives later (over a connection the client already gave
+  up on) returns that outcome instead of acting; a copy that arrives while the fence is being
+  written joins it. The window asks it, after a reattach or a target's reconnect, for each
+  Send it shows as "may or may not have arrived": `done` makes it an ordinary sent message,
+  `failed` or `fenced` a failed one with **Retry** (a new operation, on the user's click),
+  anything else leaves it as it was. An older `hirdd` answers `method_not_found` and nothing
+  changes. This is a read plus a fence, never a resend (invariant 10).
 
 ## Backpressure
 

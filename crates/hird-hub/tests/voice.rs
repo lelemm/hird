@@ -350,3 +350,43 @@ fn the_same_window_attaching_again_ends_its_old_dictations() {
     drop(old);
     hub.shutdown();
 }
+
+/// P618: Opus first where the window offers it; the hub decodes it, and credit and the stop's
+/// bytes count the PCM the packets decode to, as the target's do.
+#[test]
+fn a_window_sends_opus_and_the_target_gets_pcm() {
+    let home = Home::new();
+    let daemon = voice_daemon(&home, "box");
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("box").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    let r = start_with(&c, &json!({ "target": target, "instance": "pi_one", "opId": "op-opus", "threadId": "t1", "encodings": ["opus", "imaAdpcm"] }))
+        .expect("voice start");
+    assert_eq!(r["encoding"], "opus");
+    assert_eq!(r["initialCredit"], 8, "credit is in the target's PCM bytes, unchanged");
+    let stream: StreamId = serde_json::from_value(r["stream"].clone()).unwrap();
+    // The fake target grants 8 bytes up front; more lets one 20 ms frame (640 bytes) through.
+    daemon.originate_notification(methods::names::STREAM_CREDIT, json!({ "stream": 7001, "bytes": 1000 }));
+    let seen = Seen::new(c);
+    assert_eq!(seen.wait("stream/credit"), json!({ "stream": stream, "bytes": 1000 }));
+    let mut encoder = hird_protocol::opus_stream::Encoder::new(16_000).unwrap();
+    let mut wire = Vec::new();
+    encoder.encode_frame(&[0u8; 640], &mut wire).unwrap();
+    // Split across two data frames, as credit-sized chunks can be.
+    seen.client.link.send_data(stream, wire[..3].to_vec()).unwrap();
+    seen.client.link.send_data(stream, wire[3..].to_vec()).unwrap();
+    wait_until("decoded audio", || daemon.voice_audio(7001).len() == 640);
+    seen.client.call(names::VOICE_STOP, json!({ "target": target, "stream": stream, "bytes": 640 })).unwrap();
+    let stop = daemon.voice_calls().pop().unwrap();
+    assert_eq!(stop, (methods::names::VOICE_STOP.to_owned(), json!({ "stream": 7001, "bytes": 640 })));
+
+    // Garbage ends the dictation and tells the window.
+    let other = hub.client();
+    let r = start_with(&other, &json!({ "target": target, "instance": "pi_one", "opId": "op-bad", "encodings": ["opus"] })).expect("voice start");
+    let bad: StreamId = serde_json::from_value(r["stream"].clone()).unwrap();
+    let seen = Seen::new(other);
+    seen.client.link.send_data(bad, vec![0, 0]).unwrap();
+    assert!(seen.wait(names::VOICE_ENDED)["error"].is_string());
+    hub.shutdown();
+}

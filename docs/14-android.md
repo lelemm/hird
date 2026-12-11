@@ -216,8 +216,11 @@ one thread 307 → 4.8 KB; a 5 s drop mid-stream 265 → 20 KB; the workers agai
 1.59 MB → 103 KB (−93.5%). With the target 150 ms away each way, opening a thread the phone
 had not opened takes about 1.1 s instead of 1.4–1.65 s, because its page comes from the hub.
 
-**Dictation, Send and a link that stalls (P618).** Dictation audio goes to the hub as IMA
-ADPCM, a quarter of the bytes, and the hub hands the transcriber the PCM it asked for. A
+**Dictation, Send and a link that stalls (P618).** Dictation audio goes to the hub as Opus
+(else IMA ADPCM), encoded by the shared controller from what the app records, and the hub
+hands the transcriber the PCM it asked for. The answer to a Send is written ahead of the
+events already queued for the phone, and a Send left as "may or may not have arrived" is
+settled after the reattach (`op/settle`): sent, or failed with Retry. A
 recorded chunk no longer rebuilds the controller's views. A link that stops carrying bytes
 while the phone waits for an answer is given up after about 8.5 s and attached again, and a
 network change (Android's default-network callback, `shell.network`) probes the link and
@@ -227,14 +230,15 @@ transcribed whole after the reattach. Measured with `crates/hird-app/tests/remot
 
 | | Before | After |
 | --- | --- | --- |
-| Link bytes up for 5 s of dictation | 160.8 KB | 40.8 KB |
-| Controller time per audio chunk (debug build, PC) | 2.3 ms | 0.11 ms |
+| Link bytes up for 5 s of dictation | 160.8 KB | 12.1 KB (Opus; 40.8 KB as ADPCM) |
+| Controller time per audio chunk (debug build, PC) | 2.3 ms | 0.11 ms (0.6 ms with Opus encoding) |
 | Words at the caret after Stop | 0.19 s | 0.17 s |
 | Send: bubble shown / "Sending…" gone | 3 ms / 0.17 s | unchanged |
 | Link stalled with a Send in flight: given up | never (TCP: minutes) | 7.5–8.5 s |
 | Reattached after the link is back | — | 0.09–0.16 s |
 | Reattached after a clean drop | 1.16 s | 0.41 s |
 | Drop in the middle of a dictation | dictation lost | all words, 0.17 s after Stop |
+| A Send whose answer was lost | "may or may not have arrived", for good | settled after the reattach |
 
 ## In the background (P619)
 

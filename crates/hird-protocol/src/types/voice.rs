@@ -16,6 +16,9 @@ open_enum! {
         /// IMA ADPCM, mono, 4 bits a sample ([`crate::adpcm`]). Only between a window and its
         /// hub, which decodes it to `pcm16le` before it reaches a target (P618).
         ImaAdpcm = "imaAdpcm",
+        /// Opus, mono, length-prefixed 20 ms packets ([`crate::opus_stream`]). Only between a
+        /// window and its hub, which decodes it to `pcm16le` before it reaches a target (P618).
+        Opus = "opus",
     }
 }
 

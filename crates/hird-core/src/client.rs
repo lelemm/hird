@@ -256,6 +256,8 @@ enum Call {
     Preview(RpcId),
     /// `hub/voice/start` for the running dictation of this composer.
     VoiceStart(crate::attachments::DraftRef),
+    /// `op/settle` for a Send whose answer was lost (P618).
+    OpSettle { key: ThreadKey, op: OpId },
     /// `hub/voice/stop` or `hub/voice/cancel`: only a failure matters.
     VoiceStream,
     /// `hub/voiceCall/start` for the running call with this thread.
@@ -513,6 +515,8 @@ pub struct Client {
     dictation_outcome: Option<crate::voice::DictationOutcome>,
     /// Send dictation audio compactly ([`Client::set_compact_audio`]).
     compact_audio: bool,
+    /// Sends whose `op/settle` was asked on this connection (P618).
+    settling: std::collections::HashSet<OpId>,
     /// The running voice call (docs/plan/voice-call.md), and the last one's end until taken.
     voice_call: Option<crate::voice_call::VoiceCall>,
     resumable_calls: HashMap<ThreadKey, (String, bool)>,
@@ -665,6 +669,7 @@ impl Client {
             dictation: None,
             dictation_outcome: None,
             compact_audio: false,
+            settling: Default::default(),
             voice_call: None,
             resumable_calls: HashMap::new(),
             incoming_agent_call: None,
@@ -782,6 +787,7 @@ impl Client {
             }
         }
         self.refresh_host_update_notice();
+        self.settling.clear();
         let error = ErrorObject::new(ErrorCode::OutcomeUnknown, "connection lost");
         // Before the calls fail: a start in flight is not "may or may not have started" for a
         // dictation that will start again anyway.
@@ -1133,7 +1139,13 @@ impl Client {
             crate::attachments::DraftRef::New(_) => None,
         };
         let mono = d.format.as_ref().is_some_and(|f| f.format == hird_protocol::AudioEncoding::Pcm16le && f.channels == 1);
-        let encodings = if self.compact_audio && mono { vec![hird_protocol::AudioEncoding::ImaAdpcm] } else { Vec::new() };
+        // Best first: Opus where it can carry the format, else IMA ADPCM (P618).
+        let opus = d.format.as_ref().is_some_and(|f| hird_protocol::opus_stream::supports(f.sample_rate, f.channels));
+        let encodings = match (self.compact_audio && mono, opus) {
+            (false, _) => Vec::new(),
+            (true, true) => vec![hird_protocol::AudioEncoding::Opus, hird_protocol::AudioEncoding::ImaAdpcm],
+            (true, false) => vec![hird_protocol::AudioEncoding::ImaAdpcm],
+        };
         let params = attach::HubVoiceStartParams { op_id: self.op_id(), target, instance, thread_id: thread, language, encodings };
         self.request(attach::names::VOICE_START, serde_json::to_value(&params).unwrap_or_default(), Call::VoiceStart(key));
     }
@@ -1220,7 +1232,7 @@ impl Client {
         d.stream = Some(opened.stream);
         d.credit = opened.initial_credit;
         d.format = Some(opened.format);
-        d.encoder = (started.encoding == Some(hird_protocol::AudioEncoding::ImaAdpcm)).then(hird_protocol::adpcm::Encoder::new);
+        d.encoder = d.format.as_ref().and_then(|f| crate::voice::Codec::agreed(started.encoding.as_ref(), f));
         if d.cancel_on_start {
             self.voice_cancel();
             return;
@@ -2139,6 +2151,7 @@ impl Client {
                 self.echo_answered(&key, &op, &result);
                 self.sent(&DraftRef::Thread(key), &draft);
             }
+            Call::OpSettle { key, op } => self.on_settled(&key, &op, result),
             Call::CommandLogs(command) => {
                 if let Some(log) = self.command_log.as_mut().filter(|l| l.command == command)
                     && let Ok(result) = serde_json::from_value::<hird_protocol::CommandLogsResult>(result)
@@ -3009,6 +3022,13 @@ impl Client {
                 }
             }
             Call::VoiceStream => {}
+            // An older `hirdd` has no `op/settle`: the bubble stays as it was. Offline or cut
+            // off: asked again after the next reconnect.
+            Call::OpSettle { op, .. } => {
+                if error.code != ErrorCode::MethodNotFound {
+                    self.settling.remove(&op);
+                }
+            }
             Call::VoiceCallStart(key) => {
                 if self.voice_call.as_ref().is_some_and(|c| c.key == key && c.call_id.is_none()) {
                     let text = if error.code == ErrorCode::OutcomeUnknown {
@@ -3323,6 +3343,7 @@ impl Client {
 
     fn load_target(&mut self, target: &TargetId) {
         if self.state.target(target).is_some_and(|record| record.connected()) {
+            self.settle_unknown_sends(target);
             // Retry only content reads interrupted by the previous connection, never Plan
             // decisions/toggles. This hook runs after a successful hello or target reconnect.
             let waiting: Vec<_> = self.plan_reads_waiting.iter().filter(|(key, _)| &key.target == target).cloned().collect();
@@ -4129,6 +4150,49 @@ impl Client {
 
     /// `hirdd` answered the send: queued, it leaves the transcript (the queue shows it);
     /// otherwise it waits for its own item, which replaces it.
+    /// After a reattach or a target's reconnect: ask the target where each Send stands whose
+    /// answer was lost (P618). `op/settle` reads the target's operation log and, for one it
+    /// never received, fences it so a late copy is refused: it never sends the message again
+    /// (invariant 10).
+    fn settle_unknown_sends(&mut self, target: &TargetId) {
+        let asks: Vec<(ThreadKey, OpId, String)> = self.state.transcripts.iter()
+            .filter(|(key, _)| &key.target == target)
+            .flat_map(|(key, t)| t.pending().iter()
+                .filter(|p| p.state == crate::sending::SendState::Unknown)
+                .map(move |p| (key.clone(), p.op.clone(), p.method.clone())))
+            .filter(|(_, op, _)| !self.settling.contains(op))
+            .collect();
+        for (key, op, method) in asks {
+            self.settling.insert(op.clone());
+            let params = json!(hird_protocol::OpSettleParams { op_id: op.clone(), method });
+            self.routed(target, m::OP_SETTLE, params, Call::OpSettle { key, op });
+        }
+    }
+
+    /// Where a Send stands, from its target: sent, failed, or never arrived (then Retry is
+    /// offered, a new operation on the user's click). Running or still unknown: unchanged.
+    fn on_settled(&mut self, key: &ThreadKey, op: &OpId, result: Value) {
+        use hird_protocol::OpSettleState as S;
+        let Ok(settled) = serde_json::from_value::<hird_protocol::OpSettleResult>(result) else { return };
+        let failed = match settled.state {
+            S::Done => {
+                self.echo_answered(key, op, &settled.result.unwrap_or_default());
+                return;
+            }
+            S::Failed => settled.error.map_or_else(|| "the target refused it".to_owned(), |e| e.message),
+            S::Fenced => "it did not reach the target before the connection dropped".to_owned(),
+            S::Running | S::Unknown | S::Other(_) => return,
+        };
+        let rev = self.state.next_stamp();
+        if let Some(t) = self.state.transcripts.get_mut(key) {
+            t.update_pending(op, rev, |p| {
+                if p.state == crate::sending::SendState::Unknown {
+                    p.state = crate::sending::SendState::Failed(failed);
+                }
+            });
+        }
+    }
+
     fn echo_answered(&mut self, key: &ThreadKey, op: &OpId, result: &Value) {
         let rev = self.state.next_stamp();
         let Some(t) = self.state.transcripts.get_mut(key) else { return };
@@ -7216,7 +7280,7 @@ mod voice_tests {
 
     /// The bytes of `n` samples of a ramp, `pcm16le`.
     fn ramp(n: i16) -> Vec<u8> {
-        (0..n).flat_map(|i| (i * 300).to_le_bytes()).collect()
+        (0..n).flat_map(|i| i.wrapping_mul(300).to_le_bytes()).collect()
     }
 
     #[test]
@@ -7225,7 +7289,7 @@ mod voice_tests {
         client.set_compact_audio(true);
         client.voice_start(&thread(&key), None).unwrap();
         let (id, params) = last_request(&wire, attach::names::VOICE_START);
-        assert_eq!(params["encodings"], json!(["imaAdpcm"]));
+        assert_eq!(params["encodings"], json!(["opus", "imaAdpcm"]), "Opus first, where it can carry the format");
         client.voice_audio(&ramp(11));
         let mut answer = opened("box", 3, 4);
         answer["encoding"] = json!("imaAdpcm");
@@ -7256,6 +7320,82 @@ mod voice_tests {
         client.voice_start(&thread(&key), None).unwrap();
         let (_, params) = last_request(&wire, attach::names::VOICE_START);
         assert!(params.get("encodings").is_none(), "{params}");
+    }
+
+    /// A Send whose answer was lost: after the reattach the window asks `op/settle` (P618).
+    fn lost_send() -> (Client, Rc<RefCell<Wire>>, ThreadKey, OpId) {
+        let (mut client, wire, key) = setup(false);
+        client.state.drafts.insert(key.clone(), crate::state::Draft { text: "hello".into(), ..Default::default() });
+        client.state.transcripts.get_mut(&key).unwrap().control = Some(hird_protocol::Control::Free);
+        assert!(client.send(&key), "sent");
+        let (_, sent) = last_request(&wire, attach::names::REQUEST);
+        let op = OpId::new(sent["params"]["opId"].as_str().unwrap());
+        client.rebind(Box::new(Recording(wire.clone())));
+        let state = |c: &Client| c.state.transcripts[&key].pending()[0].state.clone();
+        assert_eq!(state(&client), crate::sending::SendState::Unknown);
+        let targets: Vec<_> = client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        let (hello, _) = last_request(&wire, attach::names::HELLO);
+        deliver(&mut client, &wire, Message::Response { id: hello, result: json!({ "build": "test", "targets": targets }) });
+        (client, wire, key, op)
+    }
+
+    fn settle_request(wire: &Rc<RefCell<Wire>>) -> (RpcId, Value) {
+        wire.borrow().sent.iter().rev().find_map(|m| match m {
+            Message::Request { id, method, params } if method == attach::names::REQUEST && params["method"] == m::OP_SETTLE => Some((id.clone(), params.clone())),
+            _ => None,
+        }).expect("an op/settle")
+    }
+
+    #[test]
+    fn a_send_whose_answer_was_lost_is_settled_after_the_reattach_never_sent_again() {
+        let (mut client, wire, key, op) = lost_send();
+        let (id, settle) = settle_request(&wire);
+        assert_eq!(settle["target"], "box");
+        assert_eq!(settle["params"], json!({ "opId": op, "method": "turn/start" }));
+        let turn_starts = wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { params, .. } if params["method"] == "turn/start")).count();
+        assert_eq!(turn_starts, 1, "never sent again");
+        // It never arrived, and now never will: Retry is offered.
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "state": "fenced" }) });
+        let p = client.state.transcripts[&key].pending()[0].clone();
+        assert!(matches!(p.state, crate::sending::SendState::Failed(_)), "{:?}", p.state);
+        assert!(p.can_retry());
+
+        // It ran: the bubble is an ordinary sent message.
+        let (mut client, wire, key, _) = lost_send();
+        let (id, _) = settle_request(&wire);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "state": "done", "result": { "turnId": "turn-9" } }) });
+        let p = client.state.transcripts[&key].pending()[0].clone();
+        assert_eq!(p.state, crate::sending::SendState::Sent);
+        assert_eq!(p.turn.as_ref().map(|t| t.as_str()), Some("turn-9"));
+
+        // An older hirdd: unchanged, and not asked again on this connection.
+        let (mut client, wire, key, _) = lost_send();
+        let (id, _) = settle_request(&wire);
+        deliver(&mut client, &wire, Message::Error { id: Some(id), error: ErrorObject::new(ErrorCode::MethodNotFound, "no") });
+        assert_eq!(client.state.transcripts[&key].pending()[0].state, crate::sending::SendState::Unknown);
+    }
+
+    #[test]
+    fn opus_goes_in_whole_20_ms_packets_and_credit_counts_the_pcm_they_decode_to() {
+        let (mut client, wire, key) = setup(true);
+        client.set_compact_audio(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        let (id, _) = last_request(&wire, attach::names::VOICE_START);
+        // 1.5 frames of 16 kHz audio (a frame is 320 samples, 640 bytes).
+        client.voice_audio(&ramp(480));
+        let mut answer = opened("box", 3, 640 * 4);
+        answer["encoding"] = json!("opus");
+        deliver(&mut client, &wire, Message::Response { id, result: answer });
+        let sent = |w: &Rc<RefCell<Wire>>| w.borrow().data.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>().concat();
+        let mut decoder = hird_protocol::opus_stream::Decoder::new(16_000).unwrap();
+        assert_eq!(decoder.push(&sent(&wire)).unwrap().len(), 640, "one whole frame now; the half waits");
+        client.voice_stop();
+        let (_, stop) = last_request(&wire, attach::names::VOICE_STOP);
+        assert_eq!(stop["bytes"], 1280, "the padded last frame counts whole");
+        let all = sent(&wire);
+        assert!(all.len() < 300, "{} bytes for 40 ms of audio", all.len());
+        let mut decoder = hird_protocol::opus_stream::Decoder::new(16_000).unwrap();
+        assert_eq!(decoder.push(&all).unwrap().len(), 1280);
     }
 
     #[test]

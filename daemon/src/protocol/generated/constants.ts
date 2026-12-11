@@ -101,6 +101,8 @@ import type {
   MeshUsageParams,
   MeshUsageResult,
   ModelBestUseSetParams,
+  OpSettleParams,
+  OpSettleResult,
   PreviewPortsResult,
   ProjectChangeFolderParams,
   ProjectCloneParams,
@@ -330,6 +332,7 @@ export const METHODS = {
   THREAD_LOOKUP: "thread/lookup",
   THREAD_OLDER: "thread/older",
   DISCOVERY_CAPS: "discovery/caps",
+  OP_SETTLE: "op/settle",
   TURN_START: "turn/start",
   TURN_SHELL_COMMAND: "turn/shellCommand",
   TURN_INTERRUPT: "turn/interrupt",
@@ -626,6 +629,8 @@ export interface RequestMap {
   "thread/older": { params: ThreadOlderParams; result: ThreadOlderResult };
   /** Read, and optionally change, the target's discovery caps. */
   "discovery/caps": { params: DiscoveryCapsParams; result: DiscoveryCapsResult };
+  /** Settle an operation whose answer was lost (P618): its recorded outcome, or, if it */
+  "op/settle": { params: OpSettleParams; result: OpSettleResult };
   /** Send a user message to an existing thread. */
   "turn/start": { params: TurnStartParams; result: TurnStartResult };
   /** Run a command the user typed as `!command` in the thread's composer, then let the agent */
@@ -940,6 +945,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "thread/lookup": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "thread/older": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "discovery/caps": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "op/settle": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "turn/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/shellCommand": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/interrupt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

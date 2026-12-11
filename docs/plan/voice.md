@@ -131,8 +131,23 @@ cancelled. `voice/*` is refused through `hub/request` ("use the hub voice method
 ### Audio on the attach link (P618)
 
 A window whose hub is on another machine (a phone over Tailscale, a PC attached to a remote
-hub) offers `encodings: ["imaAdpcm"]` in `hub/voice/start`. When the chosen transcriber takes
-mono `pcm16le`, the hub answers `encoding: "imaAdpcm"` and decodes the stream
+hub) offers `encodings: ["opus", "imaAdpcm"]` in `hub/voice/start`, best first (Opus only where
+it can carry the format: mono at 8, 12, 16, 24 or 48 kHz). When the chosen transcriber takes
+mono `pcm16le`, the hub answers with the first one it decodes as `encoding`.
+
+**Opus** (`hird_protocol::opus_stream`, the pure-Rust `opus-pure` codec on both ends: no C
+library, the same build on every platform). The window encodes 20 ms packets at about
+20 kbit/s (VoIP, speech, complexity 5) at the transcriber's rate and sends
+`[length: u16 LE][packet]` records, which may be split across data frames. On that stream
+**credit counts PCM bytes**: each packet costs the 20 ms of PCM it decodes to, the hub checks
+the decoded length against the target's credit, grants pass through unchanged, and
+`hub/voice/stop`'s `bytes` is the PCM total, passed on unchanged; the last partial frame is
+padded with silence. A record that is not Opus ends the dictation with an error. About 12 KB
+for 5 s at 16 kHz instead of 160 KB. On Android the shared Rust controller encodes, from the
+PCM the app records: no `MediaCodec`, and the same code on the desktop.
+
+**IMA ADPCM** (when Opus cannot carry the format, or the hub does not decode Opus). The hub
+decodes the stream
 (`hird_protocol::adpcm`: no headers, two samples a byte, the earlier in the low nibble, state
 carried across frames, an odd last sample padded) back to `pcm16le` before it forwards it.
 The window then sends a quarter of the bytes (8 KB/s at 16 kHz instead of 32). On that stream

@@ -320,7 +320,7 @@ export interface ApprovalRequest {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type AudioEncoding = "pcm16le" | "imaAdpcm";
+export type AudioEncoding = "pcm16le" | "imaAdpcm" | "opus";
 
 /**
  * Why `hirdd` answered a request itself (P342): the thread was in a mode that never asks.
@@ -4349,6 +4349,42 @@ export type NoticeKind = "error" | "warning" | "info" | "wake" | "compaction" | 
  * it returns the recorded outcome instead of acting again.
  */
 export type OpId = string;
+
+/**
+ * `op/settle` params (P618): settle the outcome of an operation whose answer was lost.
+ */
+export interface OpSettleParams {
+  /**
+   * The method it was sent with (`turn/start`, …).
+   */
+  method: string;
+  /**
+   * The operation's id.
+   */
+  opId: OpId;
+}
+
+/**
+ * `op/settle` result: never runs the operation.
+ */
+export interface OpSettleResult {
+  /**
+   * With `failed`: the operation's own error.
+   */
+  error?: ErrorObject | null;
+  /**
+   * With `done`: the operation's own result.
+   */
+  result?: unknown;
+  state: OpSettleState;
+}
+
+/**
+ * Where an operation stands on the target ([`OpSettleResult`], P618).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type OpSettleState = "done" | "failed" | "running" | "fenced" | "unknown";
 
 /**
  * How a thread came to exist; drives the sidebar's "hide automated" filter.
