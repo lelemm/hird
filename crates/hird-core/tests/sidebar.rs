@@ -307,3 +307,52 @@ fn resource_coordinators_stay_above_pinned_until_done_and_read() {
     assert_eq!(read[0].kind, SectionKind::Pinned);
     assert!(read.iter().any(|s| s.kind == SectionKind::Settled && s.settled_rows.iter().any(|r| r.key == key)));
 }
+
+#[test]
+fn offline_targets_groups_gather_under_one_offline_heading() {
+    use hird_core::sidebar::{OFFLINE_ID, offline_sections};
+    let (c, _) = boot();
+    let state = &c.state;
+    let map = AttentionMap::compute(state);
+    let make = |grouping| sections(state, &map, grouping, Ordering::default(), "", Open::default(), NOW, Zone::UTC);
+    let offline = |key: &hird_core::key::ThreadKey| state.target(&key.target).is_some_and(|t| !t.connected());
+
+    let grouping = g(false, true, false);
+    let open = offline_sections(state, grouping, make(grouping), false);
+    let heading = open.iter().position(|s| s.kind == SectionKind::Offline).expect("an Offline heading");
+    assert_eq!(open[heading].id, OFFLINE_ID);
+    assert_eq!(open[heading].header.as_ref().unwrap().left, "Offline");
+    let moved: Vec<_> = open[heading + 1..].iter().take_while(|s| s.kind == SectionKind::Group).collect();
+    assert_eq!(open[heading].count, moved.len());
+    assert!(!moved.is_empty());
+    assert!(moved.iter().all(|s| s.action_keys().iter().all(offline)));
+    assert_eq!(moved[0].header.as_ref().unwrap().left, "docs", "named after its project");
+    // The groups before the heading are all on connected targets.
+    assert!(open[..heading].iter().filter(|s| s.kind == SectionKind::Group)
+        .all(|s| !s.action_keys().iter().any(offline)));
+
+    let folded = offline_sections(state, grouping, make(grouping), true);
+    assert_eq!(folded.len(), open.len() - moved.len(), "folded to its heading");
+    assert!(folded.iter().all(|s| s.kind != SectionKind::Group || !s.action_keys().iter().any(offline)));
+
+    // Machine headings already say a machine is offline: nothing moves.
+    let grouping = g(true, true, false);
+    let machines = offline_sections(state, grouping, make(grouping), false);
+    assert!(machines.iter().all(|s| s.kind != SectionKind::Offline));
+}
+
+#[test]
+fn a_user_project_whose_record_is_missing_keeps_its_name() {
+    let (mut c, _) = boot();
+    let staging = hird_protocol::TargetId::new("staging");
+    // The target is offline and its projects were never listed in this window.
+    c.state.projects.retain(|p| p.target != staging);
+    let key = c.state.threads.iter().find(|(k, t)| k.target == staging && t.summary.title == "Release notes").map(|(k, _)| k.clone()).unwrap();
+    let project = c.state.threads.get_mut(&key).unwrap().summary.project.as_mut().unwrap();
+    project.kind = Some(hird_protocol::ProjectKind::User);
+    project.id = Some(hird_protocol::ProjectId::new("docs-id"));
+    project.display_name = "docs".into();
+    let rows = render(&c, g(false, true, false));
+    assert!(rows.iter().any(|r| r == "# docs"), "{rows:#?}");
+    assert!(!rows.iter().any(|r| r.starts_with("# _")  && r.contains("docs")), "{rows:#?}");
+}

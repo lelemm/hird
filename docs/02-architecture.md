@@ -1029,6 +1029,8 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
    makes a waiting reattach go at once. The first reattach of a hub on another
    machine waits 250 ms, then twice as long after each failure, up to 30 s.
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.
+   While it is offline the hub answers `provider/list`, `project/list`, `thread/sync` and
+   `thread/read` from its cache, so the threads keep their project names (P621).
 3. The connector retries with capped exponential backoff, and immediately on user request or
    when the OS reports the network is back. Settings → Targets → **Retry** sends
    `hub/targets/enable` with `enabled: true` even for an already enabled offline target.

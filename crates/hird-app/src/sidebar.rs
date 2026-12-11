@@ -115,12 +115,16 @@ fn older_button(ui: &egui::Ui, p: &crate::theme::Palette, anchor: &str, label: &
 
 pub(crate) fn window_sections(app: &HirdApp, map: &AttentionMap, now: i64) -> Vec<Section> {
     let sections = sections_for_query(app, map, now, &app.ui.search);
-    if app.ui.platform == hird_core::input::Platform::Android {
+    let searching = !app.ui.search.trim().is_empty();
+    let sections = if app.ui.platform == hird_core::input::Platform::Android {
         sections
     } else {
         hird_core::sidebar::desktop_sections(&app.client.state, app.ui.grouping, sections,
-            app.ui.search.trim().is_empty().then_some(&app.ui.collapsed_groups))
-    }
+            (!searching).then_some(&app.ui.collapsed_groups))
+    };
+    // Search keeps the Offline heading open so its matches stay visible.
+    let folded = !searching && app.ui.collapsed_groups.contains(hird_core::sidebar::OFFLINE_ID);
+    hird_core::sidebar::offline_sections(&app.client.state, app.ui.grouping, sections, folded)
 }
 
 pub(crate) fn machine_child(app: &HirdApp, section: &Section) -> bool {
@@ -199,7 +203,7 @@ pub(crate) fn toggle_settled(app: &mut HirdApp, section: &Section) {
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
-    section.header.is_some() && matches!(section.kind, SectionKind::Machine(_) | SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers)
+    section.header.is_some() && matches!(section.kind, SectionKind::Machine(_) | SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers | SectionKind::Offline)
 }
 
 pub(crate) fn can_toggle_section(app: &HirdApp, section: &Section) -> bool {

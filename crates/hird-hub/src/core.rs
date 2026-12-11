@@ -4278,7 +4278,7 @@ impl Core {
         }
     }
 
-    /// While a target is offline, the index, providers, and cached transcripts are served from
+    /// While a target is offline, the index, providers, projects, and cached transcripts are served from
     /// the cache. `None`: not answerable from the cache.
     fn answer_offline(&self, client: ClientKey, rid: &RpcId, target: &TargetId, method: &str, params: Value) -> Option<Option<Result<Value, ErrorObject>>> {
         let target = target.clone();
@@ -4287,6 +4287,11 @@ impl Core {
         match method {
             names::PROVIDER_LIST => {
                 self.worker.submit(move |s| reply(s.cache.providers(&target).map(|providers| json!({ "providers": providers })).map_err(|e| e.to_string())));
+            }
+            // The projects, so an offline target's threads keep their project names (they
+            // would otherwise fall back to their folders).
+            names::PROJECT_LIST => {
+                self.worker.submit(move |s| reply(s.cache.projects(&target).map(|projects| json!({ "projects": projects })).map_err(|e| e.to_string())));
             }
             names::THREAD_SYNC => {
                 self.worker.submit(move |s| {

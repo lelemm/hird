@@ -99,6 +99,14 @@ fn projects_and_the_new_summary_fields_land_in_the_cache() {
     });
     let cached = home.cache().threads(&a).unwrap();
     assert_eq!(cached[0].native_id.as_deref(), Some("native-t1"));
+
+    // While the target is offline its projects still come from the cache, so its threads
+    // keep their project names in the sidebar.
+    alpha.set_offline(true);
+    c.wait_status(&a, ConnectionStatus::Offline);
+    let offline = c.routed(&a, "project/list", json!({})).unwrap();
+    assert_eq!(offline["projects"].as_array().map(Vec::len), Some(2));
+    assert_eq!(offline["projects"][1]["name"], "Search");
 }
 
 #[test]
