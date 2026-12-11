@@ -214,7 +214,8 @@ async fn read_loop(
 async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_writer::Receiver) {
     let mut compressor = crate::attach_writer::BatchWriter::default();
     while let Some(first) = rx.recv().await {
-        let batch = rx.batch(first, &mut compressor);
+        let mut batch = rx.batch(first, &mut compressor);
+        let kinds = std::mem::take(&mut batch.kinds);
         let frame = match compressor.encode_off_loop(batch).await {
             Ok(frame) => frame,
             Err(error) => {
@@ -232,6 +233,10 @@ async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_w
         rx.load.in_flight_bytes.store(0, Relaxed);
         if failed { break; }
         rx.load.written_bytes.fetch_add(frame.len(), Relaxed);
+        // Per-kind figures are raw (uncompressed) bytes; `written_bytes` is what went on the wire.
+        if let Ok(mut load_kinds) = rx.load.kinds.lock() {
+            for (kind, len) in &kinds { load_kinds.record(false, kind, *len); }
+        }
         if let Ok(mut duration) = rx.load.duration.lock() { duration.record(started.elapsed()); }
     }
     let _ = writer.shutdown().await;

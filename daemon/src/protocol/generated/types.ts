@@ -7500,6 +7500,12 @@ export interface ThreadReadParams {
    */
   maxItems?: number | null;
   /**
+   * Only user and agent messages, for a client's saved startup page (P617): an interactive
+   * page that skips every other item kind and carries no prompt timeline or required items.
+   * A target that does not know it returns an ordinary page, which the client filters.
+   */
+  messagesOnly?: boolean | null;
+  /**
    * The thread.
    */
   threadId: ThreadId;

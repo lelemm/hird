@@ -1868,6 +1868,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "tokio",
  "tray-icon",
  "unicode-segmentation",
  "ureq",

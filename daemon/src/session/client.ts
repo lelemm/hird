@@ -218,6 +218,7 @@ export class ClientSession implements SessionHandler, ClientLink {
           maxItems: (p.maxItems as number | null) ?? null,
           around: (p.around as string | null) ?? null,
           wholeTurns: p.wholeTurns === true,
+          messagesOnly: p.messagesOnly === true,
         });
       case METHODS.THREAD_SUBSCRIBE: {
         const threadId = str(p, "threadId");

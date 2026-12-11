@@ -135,6 +135,11 @@ pub struct ThreadReadParams {
     /// Keep turn boundaries in an interactive history page. The byte limit still applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole_turns: Option<bool>,
+    /// Only user and agent messages, for a client's saved startup page (P617): an interactive
+    /// page that skips every other item kind and carries no prompt timeline or required items.
+    /// A target that does not know it returns an ordinary page, which the client filters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages_only: Option<bool>,
 }
 
 /// Compact metadata for one prompt on the full-thread timeline.

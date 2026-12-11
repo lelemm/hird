@@ -25,6 +25,15 @@ pub(crate) enum Packet {
 }
 
 impl Packet {
+    /// The key the packet's bytes are counted under in load diagnostics (P617).
+    pub(crate) fn kind(&self) -> String {
+        match self {
+            Self::Rpc(msg) => hird_protocol::wire_stats::message_key(msg, None),
+            Self::Data(..) => "data".to_owned(),
+            Self::StartCompression(_) => "compression".to_owned(),
+        }
+    }
+
     pub(crate) fn encode(self, buffer: &mut Vec<u8>) -> Result<(), FrameError> {
         buffer.clear();
         match self {
@@ -181,9 +190,16 @@ impl Receiver {
         while let Some(packet) = next.take() {
             if let Packet::StartCompression(algorithm) = packet {
                 writer.start(algorithm);
-            } else if let Err(error) = packet.encode(&mut frame) {
+                if batch.raw < BATCH_LIMIT {
+                    next = self.try_recv();
+                }
+                continue;
+            }
+            let kind = packet.kind();
+            if let Err(error) = packet.encode(&mut frame) {
                 crate::core::log(format!("cannot send a hub message: {error}"));
             } else if !frame.is_empty() {
+                batch.kinds.push((kind, frame.len()));
                 batch.push(writer.encoder.is_some(), &frame);
             }
             if batch.raw < BATCH_LIMIT {
@@ -224,6 +240,8 @@ pub(crate) struct Batch {
     pub(crate) raw: usize,
     /// Raw bytes that go through the compressor.
     pub(crate) to_compress: usize,
+    /// Each frame's load-diagnostics key and raw (uncompressed) size (P617).
+    pub(crate) kinds: Vec<(String, usize)>,
 }
 
 impl Batch {

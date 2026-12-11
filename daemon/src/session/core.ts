@@ -2817,6 +2817,8 @@ export class Core {
       let bytes = 0;
       let continuesTurn = false;
       for (const item of source) {
+        // The saved startup page keeps message text only (P617): other items are not sent.
+        if (p.messagesOnly && item.kind !== "userMessage" && item.kind !== "agentMessage") continue;
         const sameTurn = p.wholeTurns && items.at(-1)?.turnId === item.turnId;
         if (items.length >= maxItems && !sameTurn) break;
         const size = Buffer.byteLength(canonical(item));
@@ -2833,7 +2835,8 @@ export class Core {
       const end = forward ? start + items.length : start;
       if (first > 0 && items.length) result.cursor = `${olderPrefix}${items.at(-1)!.id}`;
       if (end < projection.length && items.length) result.newerCursor = `${newerPrefix}${items[0]!.id}`;
-      if (!cursor) {
+      if (!cursor && p.messagesOnly) client.onSnapshot(rt.id, position);
+      else if (!cursor) {
         if (rt.context) result.context = rt.context;
         if (p.around == null) result.prompts = projection.timeline(!!rt.record.spawnedBy);
         const included = new Set(items.map((item) => item.id));

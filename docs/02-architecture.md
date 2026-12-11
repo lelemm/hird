@@ -84,7 +84,10 @@ groups, their visible ordering, pin and unread flags, attention counts, and the 
 selected conversation. The selected conversation's newest page is stored with the
 shell. The other pages use separate files, loaded only when the reader opens that
 conversation. Once the current shell is ready, the client fills missing pages and
-refreshes changed ones a page at a time through the attach protocol. Live
+refreshes changed ones a page at a time through the attach protocol (P617): a running
+conversation waits until its turn settles, one the window holds live is saved from its own
+transcript without a read, and any other is read with `messagesOnly` and 16 KiB, so only
+user and agent text crosses the link. Live
 conversation views manage subscriptions and seen status separately. Files for removed or archived
 conversations expire when the reconciled shell is saved.
 
@@ -1209,8 +1212,9 @@ each connected target's load section over the regular target connection. The com
 the existing hub and writes JSON to standard output. The hub also replaces `hub-load.json`
 in the hub data directory every ten seconds. Its report includes target intake age, decode
 and service time, ping round trips, bytes written, writer queue age, per-window attach queue
-depth, store worker execution and queue age, and roster fan-out. It uses counts, bytes,
-durations, and target identifiers.
+depth, store worker execution and queue age, and roster fan-out. Each target and each window
+writer also lists its heaviest frames by method and thread event kind (`byKind`: frames and
+bytes each way, P617). It uses counts, bytes, durations, method names and target identifiers.
 
 The cache metrics report SQLite event commit and WAL checkpoint timings, plus rewritten item
 rows and bytes after applying deltas. The hub samples Stop and approval intake, routing,

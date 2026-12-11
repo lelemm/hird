@@ -520,6 +520,11 @@ pub struct HelloParams {
     /// first (docs/03-protocol.md#compressed-frames). `HubClient` adds it to every hello.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compression: Option<Vec<String>>,
+    /// How long the hub may hold a thread's streamed text for this window to send it in fewer,
+    /// larger events (P617), in milliseconds; at most 500. A window on a slow link asks for it.
+    /// Absent: as the hub decides (a remote attach gets 100 ms, the local socket none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_coalesce_ms: Option<u32>,
 }
 
 /// The hub forwards an unchanged target telemetry reading again after this long (P619).

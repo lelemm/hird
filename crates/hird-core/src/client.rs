@@ -25,6 +25,10 @@ use crate::sidebar_discovery::{OlderError, OlderScope, older_unavailable};
 use crate::state::{AppState, Draft, ForkPreviewState, FsListingState, HelloOutcome, HostUpdate, HostUpdatePhase, HubTransferPhase, NewThreadDraft, Selection};
 use crate::transcript::{PAGE_BYTES, PAGE_ITEMS};
 
+/// The newest message text a saved startup page is read with (P617): a few screens, not a
+/// full history page, since every thread whose summary changes is read again.
+const STARTUP_READ_BYTES: usize = 16 * 1024;
+
 /// Hub-side attach methods this client uses beyond `hird_protocol::attach` (the hub's own
 /// additions; the names are the hub's, repeated here because this crate cannot depend on it).
 pub mod hub_names {
@@ -417,6 +421,8 @@ fn control_timing_waits_for_matching_event_and_frame() {
 pub struct Client {
     load: WindowLoad,
     message_device: Option<hird_protocol::MessageDevice>,
+    /// Asked of the hub in `hub/hello`: how long it may hold streamed text (P617).
+    stream_coalesce_ms: Option<u32>,
     /// The state everything is drawn from.
     pub state: AppState,
     host_update_op: Option<OpId>,
@@ -581,9 +587,19 @@ impl Client {
         link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId, run: String,
         message_device: Option<hird_protocol::MessageDevice>,
     ) -> Self {
+        Self::new_for_link(link, build, client_id, run, message_device, None)
+    }
+
+    /// As [`Client::new_for_device`], asking the hub to hold streamed text up to
+    /// `stream_coalesce_ms` (P617) from the first hello on.
+    pub fn new_for_link(
+        link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId, run: String,
+        message_device: Option<hird_protocol::MessageDevice>, stream_coalesce_ms: Option<u32>,
+    ) -> Self {
         let mut c = Self {
             load: WindowLoad::default(),
             message_device,
+            stream_coalesce_ms,
             state: AppState::new(),
             host_update_op: None,
             link,
@@ -701,6 +717,7 @@ impl Client {
             background: self.background.then_some(true),
             // The transport (`HubClient`) adds the compression it can speak.
             compression: None,
+            stream_coalesce_ms: self.stream_coalesce_ms,
         };
         self.request(attach::names::HELLO, json!(hello), Call::Hello);
     }
@@ -3588,8 +3605,24 @@ impl Client {
             || self.pending.values().any(|call| matches!(call, Call::ReadStartupPage(..)))
         { return false; }
         let Some(hub) = self.state.hub.hub_id.clone() else { return false };
-        let params = json!({ "threadId": key.thread, "maxBytes": PAGE_BYTES, "maxItems": PAGE_ITEMS, "wholeTurns": true });
+        // The saved page keeps message text only, so only messages are asked for (P617). A
+        // target that does not know `messagesOnly` sends an ordinary page, filtered here.
+        let params = json!({ "threadId": key.thread, "maxBytes": STARTUP_READ_BYTES, "maxItems": PAGE_ITEMS, "wholeTurns": true, "messagesOnly": true });
         self.routed(&key.target, m::THREAD_READ, params, Call::ReadStartupPage(key.clone(), hub));
+        true
+    }
+
+    /// The startup page of a thread this window holds live and current, from its transcript:
+    /// nothing crosses the link (P617). False when the transcript is not the live newest window.
+    pub fn startup_page_from_live(&mut self, key: &ThreadKey) -> bool {
+        if !self.state.hub.attached || self.state.hub.reconnecting || self.live_view_unavailable(key) { return false; }
+        let Some(hub) = self.state.hub.hub_id.clone() else { return false };
+        let Some(t) = self.state.transcripts.get(key) else { return false };
+        if t.position.is_none() || t.loading.is_some() || t.newer_cursor.is_some() || t.history_away || t.history_error.is_some() {
+            return false;
+        }
+        let page = crate::startup::SavedPage::from_items(hub, key, t.items().iter().rev());
+        self.startup_page = Some((key.clone(), Some(page)));
         true
     }
 

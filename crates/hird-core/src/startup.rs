@@ -233,7 +233,12 @@ pub struct SavedPage {
 
 impl SavedPage {
     pub fn from_read(hub: String, key: &ThreadKey, newest_first: &[Item]) -> Self {
-        Self { version: PAGE_VERSION, hub, address: key.address(), items: transcript_tail(newest_first.iter()) }
+        Self::from_items(hub, key, newest_first.iter())
+    }
+
+    /// From items newest first, e.g. a live transcript read backwards.
+    pub fn from_items<'a>(hub: String, key: &ThreadKey, newest_first: impl Iterator<Item = &'a Item>) -> Self {
+        Self { version: PAGE_VERSION, hub, address: key.address(), items: transcript_tail(newest_first) }
     }
 
     pub fn encode(&self) -> Option<Vec<u8>> {

@@ -16,6 +16,7 @@ mod retention;
 mod retention_views;
 mod ssh;
 mod telemetry;
+mod stream;
 mod terminal;
 mod transfer;
 mod upload_preview;
@@ -74,6 +75,9 @@ pub(crate) type ClientKey = u64;
 
 type Key = (TargetId, ThreadId);
 
+/// How long a remote attach's streamed text is held when its hello does not say (P617).
+const REMOTE_COALESCE_MS: u32 = 100;
+
 #[derive(Debug)]
 pub(crate) struct AckCandidate {
     key: Key,
@@ -112,6 +116,8 @@ pub(crate) enum CoreEvent {
     Rebuilt { target: TargetId, thread: ThreadId, position: JournalPosition },
     /// Answer a window's request.
     Reply { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
+    /// A thread read the hub answered from its cache (P617); `None`: the target must answer it.
+    CacheRead { client: ClientKey, id: RpcId, key: Key, params: Value, outcome: Option<Result<Value, String>> },
     ProjectIconsChanged { snapshot: attach::HubProjectIconListResult, notification: Option<Message> },
     ProjectIconRead { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     ProjectIconChunk { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
@@ -270,6 +276,15 @@ struct Client {
     index_stale: HashMap<Key, Option<ThreadSummary>>,
     /// Open threads whose live events this window missed in the background.
     missed_events: HashSet<Key>,
+    /// Held deltas, for a window that asked for coalescing (P617).
+    outbox: stream::Outbox,
+}
+
+impl Client {
+    /// Whether the window's writer has sent everything given to it.
+    fn drained(&self) -> bool {
+        self.tx.load.queue.pending() == 0 && self.tx.load.in_flight_bytes.load(Ordering::Relaxed) == 0
+    }
 }
 
 // ── Per-target state ──────────────────────────────────────────────────────────────────────
@@ -280,7 +295,7 @@ enum Pending {
     Telemetry,
     SettlePrs { thread: ThreadId, epoch: String, deadline: Instant },
     Mode { op: OpId, thread: ThreadId },
-    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming> },
+    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming>, read: Option<ThreadId> },
     Open { thread: ThreadId, serial: u64, flow: Box<OpenThreadFlow> },
     Page { thread: ThreadId, serial: u64 },
     RequiredRequests { thread: ThreadId, serial: u64 },
@@ -349,6 +364,8 @@ struct Sub {
     /// The cache holds the thread at a position consistent with this subscription.
     ready: bool,
     acked: Option<JournalPosition>,
+    /// The rebuild read the thread to its first item (not cut at the rebuild cap).
+    complete: bool,
 }
 
 impl Sub {
@@ -594,6 +611,15 @@ pub(crate) struct Core {
     applied: HashMap<Key, JournalPosition>,
     /// The position the cache holds now.
     committed: HashMap<Key, JournalPosition>,
+    /// Recently committed events, to catch a window up without a reset (P617).
+    rings: stream::Rings,
+    /// Set while a read the cache could not answer is relayed to its target.
+    relay_reads: bool,
+    /// Threads whose cache holds their whole history (rebuilt to the first item in this run),
+    /// so a page from it lists every pending request.
+    whole: HashSet<Key>,
+    /// Windows sent what they missed when they subscribed: answered `replay` from their position.
+    caught_up: HashMap<(ClientKey, Key), Seq>,
     tokens: HashMap<TargetId, SyncToken>,
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
@@ -756,6 +782,10 @@ impl Core {
             open: HashMap::new(),
             applied: HashMap::new(),
             committed: HashMap::new(),
+            rings: stream::Rings::default(),
+            relay_reads: false,
+            whole: HashSet::new(),
+            caught_up: HashMap::new(),
             tokens: loaded.tokens.into_iter().collect(),
             notifications: Default::default(),
             thread_states,
@@ -907,6 +937,7 @@ impl Core {
                         visible_requests: None,
                         feed: false,
                         browser_device: None,
+                        outbox: stream::Outbox::default(),
                         browser_watch: None,
                         index_patches: false,
                         background: false,
@@ -940,6 +971,7 @@ impl Core {
             CoreEvent::AckCheckpoint(result) => self.on_ack_checkpoint(result),
             CoreEvent::Rebuilt { target, thread, position } => self.on_rebuilt(&target, &thread, position),
             CoreEvent::Reply { client, id, outcome } => self.reply(client, id, outcome),
+            CoreEvent::CacheRead { client, id, key, params, outcome } => self.cache_read_done(client, id, key, params, outcome),
             CoreEvent::ProjectIconsChanged { snapshot, notification } => {
                 self.broadcast(&Message::notification(attach::names::PROJECT_ICON_CHANGED, to_value(&snapshot)));
                 if let Some(n) = notification { self.broadcast(&n); }
@@ -1110,6 +1142,7 @@ impl Core {
             CoreEvent::Ssh(event) => self.on_ssh(event),
         }
         self.flush_batches();
+        self.flush_outboxes();
         self.checkpoint_acks();
     }
 
@@ -1878,6 +1911,8 @@ impl Core {
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
                 c.index_patches = hello.index_patches == Some(true);
                 c.background = hello.background == Some(true);
+                let ms = hello.stream_coalesce_ms.unwrap_or(if c.remote { REMOTE_COALESCE_MS } else { 0 });
+                c.outbox.window = Duration::from_millis(u64::from(ms.min(500)));
             }
             c.hello = state;
         }
@@ -2551,7 +2586,10 @@ impl Core {
         for (_, pending) in conn.pending {
             match pending {
                 Pending::Transfer(ask) => transfer_asks.push(ask),
-                Pending::Routed { client, id: rid, method, op, .. } => {
+                Pending::Routed { client, id: rid, method, op, read, .. } => {
+                    if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
+                        c.outbox.read_finished(&(id.clone(), thread), None);
+                    }
                     let error = if let Some(op) = op {
                         self.worker.submit(move |s| s.drafts.op_uncertain(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
                         err(ErrorCode::OutcomeUnknown, format!("the connection dropped before {method} was answered; it may or may not have taken effect"))
@@ -2972,7 +3010,12 @@ impl Core {
                 self.family_forecast_answered(serial, root, parent, outcome);
             }
             Pending::RetentionCall { reply } => { let _ = reply.send(outcome); }
-            Pending::Routed { client, id: rid, method: m, op, control } => {
+            Pending::Routed { client, id: rid, method: m, op, control, read } => {
+                if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
+                    // Deltas are joined again, but never across the page's position.
+                    let position = outcome.as_ref().ok().and_then(|r| serde_json::from_value::<JournalPosition>(r["position"].clone()).ok());
+                    c.outbox.read_finished(&(id.clone(), thread), position);
+                }
                 if let Some(timing) = control && let Some(target) = self.targets.get_mut(id) {
                     target.load.control_outcome.record(timing.kind, timing.queued_at.elapsed());
                     if !timing.selected && let Some(conn) = target.conn.as_mut() {
@@ -3274,6 +3317,7 @@ impl Core {
                         waiters,
                         ready: false,
                         acked: None,
+                        complete: false,
                     },
                 );
             }
@@ -3369,11 +3413,12 @@ impl Core {
         // An interactive read returns requiredItems independently of the history page size.
         if watching && cursor.is_some() && sub.snapshot_bytes >= cap {
             let serial = sub.serial;
-            let p = ThreadReadParams { thread_id: thread.clone(), cursor: None, max_bytes: Some(4096), max_items: Some(1), around: None, whole_turns: None };
+            let p = ThreadReadParams { thread_id: thread.clone(), cursor: None, max_bytes: Some(4096), max_items: Some(1), around: None, whole_turns: None, messages_only: None };
             if self.send::<methods::ThreadRead>(id, &p, Pending::RequiredRequests { thread: thread.clone(), serial }) { return; }
             self.finish_rebuild(id, thread);
             return;
         }
+        sub.complete = cursor.is_none();
         if let Some(cursor) = cursor
             && sub.snapshot_bytes < cap
         {
@@ -3416,6 +3461,7 @@ impl Core {
         let Some(sub) = self.sub_mut(id, thread) else { return };
         let Some(position) = sub.snapshot_position else { return };
         let required_requests = std::mem::take(&mut sub.required_requests);
+        let complete = std::mem::take(&mut sub.complete);
         let mut items = std::mem::take(&mut sub.snapshot);
         items.reverse(); // pages are newest first
         let live = sub.subscribed.as_ref().map(LiveState::from_subscribed).unwrap_or_default();
@@ -3429,6 +3475,7 @@ impl Core {
             Ok(()) => Some(CoreEvent::Rebuilt { target, thread: th, position }),
             Err(e) => Some(CoreEvent::StoreError(e.to_string())),
         });
+        if complete { self.whole.insert(key.clone()); } else { self.whole.remove(&key); }
         self.applied.insert(key, position);
         for event in buffered {
             self.on_thread_event(id, event);
@@ -3440,7 +3487,10 @@ impl Core {
         let newer = self.committed.get(&key).is_none_or(|c| c.epoch != position.epoch || c.seq <= position.seq);
         if newer {
             self.committed.insert(key.clone(), position);
+            self.rings.reset(&key, position);
         }
+        // Windows told to read again are not caught up from before the rebuild.
+        self.caught_up.retain(|(_, k), _| *k != key);
         let params = to_value(&ThreadResetParams { target: target.clone(), thread_id: thread.clone(), position });
         let message = Message::notification(ext::names::THREAD_RESET, params);
         for client in self.open.get(&key).into_iter().flatten() {
@@ -3539,24 +3589,77 @@ impl Core {
 
     fn on_committed(&mut self, target: &TargetId, thread: ThreadId, events: Vec<ThreadEventParams>, position: JournalPosition) {
         let key = (target.clone(), thread);
-        self.committed.insert(key.clone(), position);
+        let before = self.committed.insert(key.clone(), position);
+        self.rings.push(&key, before, &events);
         let Some(clients) = self.open.get(&key) else { return };
-        // A window in the background misses them; it subscribes again when it comes back.
-        let mut live = Vec::with_capacity(clients.len());
+        let now = Instant::now();
+        let mut direct = Vec::new();
+        let mut held = Vec::new();
         for client in clients {
             match self.clients.get_mut(client) {
+                // A window in the background misses them; it subscribes again when it comes back.
                 Some(c) if c.background => { c.missed_events.insert(key.clone()); }
-                _ => live.push(*client),
+                Some(c) if c.outbox.coalesces() => held.push(*client),
+                _ => direct.push(*client),
             }
         }
-        if live.is_empty() {
-            return;
-        }
-        for event in events {
-            let message = Self::routed_notification(target, names::THREAD_EVENT, to_value(&event));
-            for client in &live {
+        for event in &events {
+            let message = Self::routed_notification(target, names::THREAD_EVENT, to_value(event));
+            for client in &direct {
                 self.send_to(*client, message.clone());
             }
+        }
+        for client in held {
+            let Some(c) = self.clients.get_mut(&client) else { continue };
+            let out: Vec<_> = events.iter().flat_map(|event| c.outbox.offer(&key, event.clone(), now)).collect();
+            self.send_thread_events(client, target, out);
+        }
+    }
+
+    fn send_thread_events(&self, client: ClientKey, target: &TargetId, events: Vec<ThreadEventParams>) {
+        for event in events {
+            self.send_to(client, Self::routed_notification(target, names::THREAD_EVENT, to_value(&event)));
+        }
+    }
+
+    /// Sends the deltas each coalescing window held, once due (P617).
+    fn flush_outboxes(&mut self) {
+        let now = Instant::now();
+        let due: Vec<ClientKey> = self.clients.iter().filter(|(_, c)| c.outbox.due(now, c.drained())).map(|(k, _)| *k).collect();
+        for client in due {
+            let Some(c) = self.clients.get_mut(&client) else { continue };
+            let held: Vec<_> = c.outbox.keys().into_iter().map(|key| { let events = c.outbox.take(&key); (key, events) }).collect();
+            for (key, events) in held {
+                self.send_thread_events(client, &key.0, events);
+            }
+        }
+    }
+
+    /// A window subscribing at a position the hub's ring covers is sent what it missed now,
+    /// and answered `replay` (P617). Must run before the window joins the thread's holders'
+    /// live events, so nothing it is sent can arrive ahead of what it missed.
+    fn catch_up(&mut self, client: ClientKey, key: &Key, request: &ThreadSubscribeParams) {
+        let (Some(epoch), Some(after)) = (request.epoch, request.after_seq) else { return };
+        let Some(head) = self.committed.get(key).copied() else { return };
+        if head.epoch != epoch || after >= head.seq {
+            return;
+        }
+        let Some(missed) = self.rings.since(key, epoch, after, head) else { return };
+        self.caught_up.insert((client, key.clone()), after);
+        self.send_thread_events(client, &key.0, missed);
+    }
+
+    /// The answer to a window's subscription: `replay` from its own position when it was
+    /// caught up, else as [`window_mode`] decides.
+    fn answer_mode(&mut self, client: ClientKey, key: &Key, result: &mut ThreadSubscribeResult) {
+        let Some(after) = self.caught_up.remove(&(client, key.clone())) else { return };
+        let head = match &result.mode {
+            SubscribeMode::Replay(r) => JournalPosition { epoch: r.epoch, seq: r.head_seq },
+            SubscribeMode::Reset(r) => JournalPosition { epoch: r.epoch, seq: r.head_seq },
+            _ => return,
+        };
+        if self.committed.get(key).is_some_and(|c| c.epoch == head.epoch) {
+            result.mode = SubscribeMode::Replay(SubscribeReplay { epoch: head.epoch, from_seq: Seq(after.0 + 1), head_seq: head.seq });
         }
     }
 
@@ -3579,7 +3682,8 @@ impl Core {
         let subscribed = sub.subscribed.clone();
         let epoch = sub.epoch;
         for (client, rid, request) in waiters {
-            let result = window_answer(subscribed.as_ref(), position, epoch, &request);
+            let mut result = window_answer(subscribed.as_ref(), position, epoch, &request);
+            self.answer_mode(client, &key, &mut result);
             self.view_prepared(client, &key, rid, Ok(to_value(&result)));
         }
     }
@@ -3625,13 +3729,19 @@ impl Core {
                     "the target is not connected and the thread is not cached",
                 )));
             };
+            self.catch_up(client, key, &request);
+            let caught_up = self.caught_up.remove(&(client, key.clone()));
             self.hold(client, key);
             let rid = rid.clone();
             let key = key.clone();
             self.worker.submit(move |s| {
                 let live = s.cache.thread(&key.0, &key.1).ok().flatten().map(|t| t.live).unwrap_or_default();
+                let mode = match caught_up {
+                    Some(after) => SubscribeMode::Replay(SubscribeReplay { epoch: position.epoch, from_seq: Seq(after.0 + 1), head_seq: position.seq }),
+                    None => window_mode(position, &request),
+                };
                 let result = ThreadSubscribeResult {
-                    mode: window_mode(position, &request),
+                    mode,
                     // Last known; the target is offline, so the window cannot act on it anyway.
                     control: live.control.unwrap_or(Control::Free),
                     control_holder: live.control_holder,
@@ -3649,6 +3759,7 @@ impl Core {
             });
             return None;
         }
+        self.catch_up(client, key, &request);
         self.hold(client, key);
         let touch = key.clone();
         self.worker.submit(move |s| s.cache.touch(&touch.0, &touch.1).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -3675,8 +3786,10 @@ impl Core {
     /// A window lets go of a thread; the last one to let go ends the upstream subscription.
     fn release(&mut self, client: ClientKey, key: &Key) {
         self.retention.release_window_view(client, key);
+        self.caught_up.remove(&(client, key.clone()));
         if let Some(c) = self.clients.get_mut(&client) {
             c.subs.remove(key);
+            c.outbox.released(key);
         }
         let Some(holders) = self.open.get_mut(key) else { return };
         holders.remove(&client);
@@ -3783,6 +3896,9 @@ impl Core {
         let Some(info) = methods::request_info(method) else {
             return Some(Err(err(ErrorCode::MethodNotFound, format!("unknown method {method}"))));
         };
+        if method == names::THREAD_READ && self.cfg.cache_reads && !self.relay_reads && self.read_from_hub_cache(client, rid, &target, &request.params) {
+            return None;
+        }
         let connected = self.targets.get(&target).is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready));
         if !connected {
             if method == names::THREAD_SET_MODE {
@@ -3870,7 +3986,13 @@ impl Core {
         match conn.session.request_value(info.name, params) {
             Ok(id) => {
                 if control.is_some() { conn.control_frames_pending += 1; }
-                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control });
+                // A page of a thread a coalescing window holds: no joins until its position is known.
+                let read = (info.name == names::THREAD_READ).then(|| thread.clone()).flatten()
+                    .filter(|_| self.clients.get(&client).is_some_and(|c| c.outbox.coalesces()));
+                if let Some(thread) = &read && let Some(c) = self.clients.get_mut(&client) {
+                    c.outbox.read_started(&(target.clone(), thread.clone()));
+                }
+                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control, read });
                 if let Some(op) = op {
                     let (t, m) = (target.clone(), info.name);
                     self.worker.submit(move |s| s.drafts.op_sent(&op, &t, m, thread.as_ref()).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -3882,6 +4004,61 @@ impl Core {
                 None
             }
             Err(e) => Some(Err(err(ErrorCode::InvalidParams, e.to_string()))),
+        }
+    }
+
+    /// A thread's newest page, answered from the cache when the hub holds the thread live and
+    /// its cache is at the head of what the target sent (P617): the window is spared a round
+    /// trip to the target and the target link carries nothing. The page and its position come
+    /// from one read of the cache, so the window misses nothing that follows. False: relay it.
+    fn read_from_hub_cache(&mut self, client: ClientKey, rid: &RpcId, target: &TargetId, params: &Value) -> bool {
+        let Ok(p) = serde_json::from_value::<ThreadReadParams>(params.clone()) else { return false };
+        if p.cursor.is_some() || p.around.is_some() || p.max_items.is_none() {
+            return false; // only a first interactive page
+        }
+        let key = (target.clone(), p.thread_id.clone());
+        let Some(committed) = self.committed.get(&key).copied() else { return false };
+        let current = self.whole.contains(&key) && self.applied.get(&key) == Some(&committed) && !self.batch.contains_key(&key)
+            && !self.retention.contains(&key)
+            && self.targets.get(target).and_then(|t| t.conn.as_ref()).is_some_and(|c| c.ready)
+            && self.targets.get(target).and_then(|t| t.conn.as_ref()).and_then(|c| c.subs.get(&p.thread_id))
+                .is_some_and(|sub| sub.ready && matches!(sub.phase, Phase::Live) && sub.epoch == Some(committed.epoch));
+        if !current {
+            return false;
+        }
+        if let Some(c) = self.clients.get_mut(&client).filter(|c| c.outbox.coalesces()) {
+            c.outbox.read_started(&key);
+        }
+        let (id, params) = (rid.clone(), params.clone());
+        self.worker.submit(move |s| {
+            let outcome = read_from_cache(&mut s.cache, &key.0, &p);
+            // Attachment presence is the target's to say: a page that has any goes there.
+            let outcome = match outcome {
+                Ok(v) if v.to_string().contains("\"uploadId\"") => None,
+                Err(_) => None,
+                ok => Some(ok),
+            };
+            Some(CoreEvent::CacheRead { client, id, key, params, outcome })
+        });
+        true
+    }
+
+    fn cache_read_done(&mut self, client: ClientKey, id: RpcId, key: Key, params: Value, outcome: Option<Result<Value, String>>) {
+        let position = outcome.as_ref().and_then(|o| o.as_ref().ok())
+            .and_then(|r| serde_json::from_value::<JournalPosition>(r["position"].clone()).ok());
+        if let Some(c) = self.clients.get_mut(&client).filter(|c| c.outbox.coalesces()) {
+            c.outbox.read_finished(&key, position);
+        }
+        match outcome {
+            Some(outcome) => self.reply(client, id, outcome.map_err(|e| err(ErrorCode::InternalError, e))),
+            None => {
+                self.relay_reads = true;
+                let routed = RoutedRequest { target: key.0, method: names::THREAD_READ.to_owned(), params };
+                if let Some(outcome) = self.on_routed(client, &id, routed) {
+                    self.reply(client, id, outcome);
+                }
+                self.relay_reads = false;
+            }
         }
     }
 
@@ -4542,6 +4719,7 @@ impl Core {
     }
 
     pub(crate) fn tick(&mut self) {
+        self.flush_outboxes();
         let now = Instant::now();
         self.poll_platform_update_report(now);
         self.poll_settle_prs(now);
@@ -4662,6 +4840,7 @@ impl Core {
                 "target": t.def.id,
                 "intakeAge": t.load.intake.snapshot(),
                 "bytesRead": t.load.bytes_read,
+                "byKind": t.conn.as_ref().map(|c| c.session.wire_stats().snapshot(20)),
                 "decodePerRead": t.load.decode.snapshot(),
                 "servicePerMessage": t.load.service.snapshot(),
                 "pingRoundTrip": t.load.ping.snapshot(),
@@ -4814,7 +4993,14 @@ fn window_mode(position: JournalPosition, request: &ThreadSubscribeParams) -> Su
 /// bounded by bytes, all valid at the cached position.
 fn read_from_cache(cache: &mut crate::cache::Cache, target: &TargetId, p: &ThreadReadParams) -> Result<Value, String> {
     let cached = cache.thread(target, &p.thread_id).map_err(|e| e.to_string())?;
-    let Some(cached) = cached else { return Err("the thread is not cached".into()) };
+    let Some(mut cached) = cached else { return Err("the thread is not cached".into()) };
+    if p.messages_only == Some(true) {
+        // A saved startup page: messages only, like the target's (P617).
+        cached.items.retain(|item| matches!(item.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_)));
+        let page = hird_protocol::cached_history_page(&cached.items, p)?;
+        return Ok(to_value(&ThreadReadResult { items: page.items, position: cached.position, cursor: None, newer_cursor: None,
+            continues_turn: None, prompts: None, required_items: None, uploads: vec![], context: None }));
+    }
     let cursor = p.cursor.as_ref().map(PageCursor::as_str);
     let interactive = p.around.is_some() || cursor.is_some_and(|c| c.starts_with("history:") || c.starts_with("history-newer:"))
         || (cursor.is_none() && p.max_items.is_some());
