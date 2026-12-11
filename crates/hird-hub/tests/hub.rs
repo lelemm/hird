@@ -941,3 +941,15 @@ fn the_attach_link_compresses_only_after_an_agreeing_hello() {
     let (_, kinds) = answer(&mut stream, &mut decoder, 2);
     assert!(kinds.iter().all(|k| *k != 3), "{kinds:?}");
 }
+
+/// P618: `hub/ping` is answered at once, before and after the hello, by any build.
+#[test]
+fn a_ping_is_answered_before_and_after_the_hello() {
+    let home = support::Home::new();
+    let hub = home.start();
+    let c = support::Client { link: hird_hub::client::HubClient::connect(&hub.socket).unwrap() };
+    assert_eq!(c.call(hird_protocol::attach::names::PING, serde_json::json!({})).unwrap(), serde_json::json!({}));
+    c.call(hird_protocol::attach::names::HELLO, serde_json::json!({ "build": support::BUILD })).unwrap();
+    assert_eq!(c.call(hird_protocol::attach::names::PING, serde_json::json!({})).unwrap(), serde_json::json!({}));
+    hub.shutdown();
+}

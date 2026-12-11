@@ -516,6 +516,16 @@ impl HubAttach {
         }
     }
 
+    /// Probe the link now if it has been quiet a while (P618): a dead one closes within
+    /// seconds instead of when TCP gives up. Nothing for a local socket.
+    pub(crate) fn check_link(&self) {
+        if let Ok(g) = self.slot.lock()
+            && let Some(c) = &g.client
+        {
+            c.check_link();
+        }
+    }
+
     /// The persisted window-side choices, once (after the connection is up).
     pub fn take_prefs(&mut self) -> Option<Vec<(String, serde_json::Value)>> {
         self.slot.lock().ok()?.prefs.take()

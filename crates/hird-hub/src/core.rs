@@ -23,6 +23,7 @@ mod upload_preview;
 mod uploads;
 mod voice;
 mod voice_call;
+mod agent_call;
 
 pub use uploads::UploadLimits;
 
@@ -258,6 +259,7 @@ struct Client {
     remote: bool,
     view_lease: Option<String>,
     message_device: Option<hird_protocol::MessageDevice>,
+    last_user_activity: Option<Instant>,
     viewer_connection: String,
     pending_views: HashMap<Key, retention_views::PendingView>,
     subs: HashSet<Key>,
@@ -664,6 +666,7 @@ pub(crate) struct Core {
     terminals: terminal::Relays,
     voice: voice::Relays,
     voice_calls: voice_call::Calls,
+    agent_calls: agent_call::AgentCalls,
     attach_tunnels: attach_tunnel::AttachTunnels,
     previews: preview::Previews,
     browser: browser::BrowserCalls,
@@ -830,6 +833,7 @@ impl Core {
             icon_runtime: Default::default(),
             voice: Default::default(),
             voice_calls: Default::default(),
+            agent_calls: Default::default(),
             attach_tunnels: Default::default(),
             previews: preview::Previews::default(),
             browser: browser::BrowserCalls::with_parents(parents),
@@ -930,6 +934,7 @@ impl Core {
                         remote,
                         view_lease: None,
                         message_device: None,
+                        last_user_activity: None,
                         viewer_connection: new_id("view"),
                         pending_views: HashMap::new(),
                         subs: HashSet::new(),
@@ -1231,6 +1236,7 @@ impl Core {
         self.terminal_window_closed(client);
         self.voice_window_closed(client);
         self.voice_call_window_closed(client);
+        self.agent_call_window_closed(client);
         self.attach_tunnels_client_gone(client);
         self.browser_window_closed(client);
         self.cancel_preview_reads(client);
@@ -1288,6 +1294,9 @@ impl Core {
 
     /// Handles a window request. `None`: the answer comes later.
     fn on_client_request(&mut self, client: ClientKey, id: &RpcId, method: &str, params: Value) -> Option<Result<Value, ErrorObject>> {
+        if method == attach::names::PING {
+            return Some(Ok(json!({})));
+        }
         let hello = self.clients.get(&client).map_or(Hello::None, |c| c.hello);
         if method == attach::names::HELLO {
             let result = self.on_hello(client, params);
@@ -1630,16 +1639,27 @@ impl Core {
                 }
                 Err(e) => Some(Err(e)),
             },
-            ext::names::SETTINGS_GET => Some(Ok(to_value(&SettingsResult { settings: self.settings.hub.clone(), tailscale: self.tailscale.clone() }))),
+            ext::names::SETTINGS_GET => Some(Ok(to_value(&SettingsResult { settings: self.settings.hub.clone(), effective_time_zone: self.settings.hub.effective_time_zone(), tailscale: self.tailscale.clone() }))),
             ext::names::SETTINGS_UPDATE => Some(parse::<SettingsUpdateParams>(params).and_then(|p| {
                 if remote && (p.always.is_some() || p.idle_exit_secs.is_some()) {
                     // When the hub runs and exits is decided on its computer. (A phone may
                     // still turn `tailscaleAttach` off, which only ends its own access.)
                     return Err(hub_err(ext::codes::REMOTE_NOT_ALLOWED, "Whether the hub starts at login and keeps running is set on its own computer."));
                 }
+                if let Some(periods) = &p.agent_call_quiet_periods
+                    && (periods.len() > 32 || periods.iter().any(|p| !p.valid())
+                        || periods.iter().collect::<HashSet<_>>().len() != periods.len()) {
+                    return Err(err(ErrorCode::InvalidParams, "Use at most 32 distinct quiet periods with different start and end times."));
+                }
+                if let Some(zone) = &p.time_zone && !zone.is_empty() && zone.parse::<chrono_tz::Tz>().is_err() {
+                    return Err(err(ErrorCode::InvalidParams, "Enter an IANA time zone such as America/Sao_Paulo, or use the system time zone."));
+                }
                 let previous = self.settings.hub.clone();
+                if let Some(zone) = &p.time_zone { self.settings.hub.time_zone = (!zone.is_empty()).then(|| zone.clone()); }
                 if let Some(settings) = &p.explanations { self.settings.hub.explanations = settings.clone(); }
                 if let Some(settings) = p.notifications { self.settings.hub.notifications = settings; }
+                if let Some(policy) = p.agent_call_policy { self.settings.hub.agent_call_policy = policy; }
+                if let Some(periods) = &p.agent_call_quiet_periods { self.settings.hub.agent_call_quiet_periods = periods.clone(); }
                 if let Some(on) = p.auto_settle_on_pr_merge {
                     if on != self.settings.hub.auto_settle_on_pr_merge {
                         self.settings.hub.auto_settle_on_pr_merge = on;
@@ -1661,6 +1681,18 @@ impl Core {
                     self.settings.hub = previous;
                     return Err(e);
                 }
+                if p.time_zone.is_some() {
+                    self.agent_call_quiet_changed();
+                    self.broadcast(&Message::notification("hub/timeZone", json!({"configured": self.settings.hub.time_zone, "effective":self.settings.hub.effective_time_zone()})));
+                }
+                if p.agent_call_quiet_periods.is_some() {
+                    self.agent_call_quiet_changed();
+                    self.broadcast(&Message::notification("hub/agentCall/quietPeriods", to_value(&self.settings.hub.agent_call_quiet_periods)));
+                }
+                if p.agent_call_policy.is_some() {
+                    self.agent_call_policy_changed();
+                    self.broadcast(&Message::notification("hub/agentCall/policy", to_value(&self.settings.hub.agent_call_policy)));
+                }
                 let on = self.settings.hub.tailscale_attach;
                 self.tailscale_on.send_if_modified(|current| std::mem::replace(current, on) != on);
                 if p.explanations.is_some() {
@@ -1670,7 +1702,7 @@ impl Core {
                     self.broadcast(&Message::notification("hub/notifications/settings", to_value(&self.settings.hub.notifications)));
                     self.notifications.reconsider(Instant::now());
                 }
-                Ok(to_value(&SettingsResult { settings: self.settings.hub.clone(), tailscale: self.tailscale.clone() }))
+                Ok(to_value(&SettingsResult { settings: self.settings.hub.clone(), effective_time_zone: self.settings.hub.effective_time_zone(), tailscale: self.tailscale.clone() }))
             })),
             ext::names::CACHE_CLEAR => {
                 self.clear_cache(client, id.clone());
@@ -1760,6 +1792,8 @@ impl Core {
             },
             name if name.starts_with("hub/terminal/") => self.terminal_request(client, id, name, params),
             name if name.starts_with("hub/voice/") => self.voice_request(client, id, name, params),
+            attach::names::USER_ACTIVITY => { self.agent_call_user_activity(client); Some(Ok(json!({}))) },
+            attach::names::AGENT_CALL_DISMISS => Some(self.agent_call_dismiss(client, params)),
             name if name.starts_with("hub/voiceCall/") => self.voice_call_request(client, id, name, params),
             attach::names::PREVIEW_TUNNEL => match parse(params) {
                 Ok(p) => self.attach_tunnel_open(client, id, p),
@@ -1918,6 +1952,20 @@ impl Core {
         }
         if state == Hello::Attached && self.clients.get(&client).is_some_and(|c| !c.background) {
             self.send_telemetry_snapshots(client);
+        }
+        // The same window run attaching again: its old connection is dead even if this hub
+        // has not seen it close (a phone's stalled link, P618). Its dictations end now, so the
+        // window can start them again on this connection (one per thread on a target).
+        if state == Hello::Attached
+            && let Some(lease) = self.clients.get(&client).and_then(|c| c.view_lease.clone())
+        {
+            let old: Vec<ClientKey> = self.clients.iter()
+                .filter(|(k, c)| **k != client && c.view_lease.as_deref() == Some(lease.as_str()))
+                .map(|(k, _)| *k)
+                .collect();
+            for k in old {
+                self.voice_window_closed(k);
+            }
         }
         if state == Hello::WindowOutdated {
             return Err(hub_err(
@@ -2578,6 +2626,7 @@ impl Core {
         self.attach_tunnels_target_gone(id);
         self.voice_target_closed(id);
         self.voice_call_target_closed(id);
+        self.agent_call_target_closed(id);
         self.browser_target_closed(id);
         let was_ready = conn.ready;
         // Batched events of this connection are still valid: commit them.
@@ -2612,7 +2661,7 @@ impl Core {
                 }
                 Pending::Voice { client, id, ask: voice::VoiceAsk::Stream } => self.reply(client, id, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped"))),
                 Pending::VoiceCall { ask: voice_call::CallAsk::Quiet, .. } => {}
-                Pending::VoiceCall { client, id, ask: voice_call::CallAsk::Start(_) } => {
+                Pending::VoiceCall { client, id, ask: voice_call::CallAsk::Start { .. } } => {
                     self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "the connection dropped before the call started; it may have started and ended")));
                 }
                 Pending::VoiceCall { client, id, ask: voice_call::CallAsk::End } => self.reply(client, id, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped"))),
@@ -3998,6 +4047,7 @@ impl Core {
                     self.worker.submit(move |s| s.drafts.op_sent(&op, &t, m, thread.as_ref()).err().map(|e| CoreEvent::StoreError(e.to_string())));
                 }
                 if let Some(answer) = catalog_answer {
+                    self.agent_calls.answer(&target, conn.generation, &answer);
                     self.catalog_proposals.answer(&target, conn.generation, answer);
                 }
                 self.flush(&target);
@@ -4099,6 +4149,7 @@ impl Core {
             // The relay is being copied to the new hub: nothing more is written to it here.
             // The daemon keeps the message in its outbox and sends it to the new hub.
             let method = match &request {
+                PeerRequest::AgentCall(_) => Some(names::AGENT_CALL),
                 PeerRequest::CatalogSkillChange(_) => Some(names::CATALOG_SKILL_CHANGE),
                 PeerRequest::MeshSettleThread(_) => Some(names::MESH_SETTLE_THREAD),
                 PeerRequest::MeshRelay(_) => Some(names::MESH_RELAY),
@@ -4154,6 +4205,12 @@ impl Core {
                     Some(CoreEvent::CatalogTarget { source, generation, id: peer_id, changed: false, outcome })
                 });
             }
+            PeerRequest::UserTimeZone(_) => self.respond_peer(source, generation, peer_id, names::USER_TIME_ZONE,
+                Ok(to_value(&hird_protocol::UserTimeZoneResult { time_zone: self.settings.hub.effective_time_zone() }))),
+            PeerRequest::AgentCallPolicy(_) => self.respond_peer(source, generation, peer_id, names::AGENT_CALL_POLICY,
+                Ok(to_value(&hird_protocol::AgentCallPolicyResult { policy: self.settings.hub.agent_call_policy }))),
+            PeerRequest::AgentCall(params) => self.agent_call_request(source, generation, peer_id, params),
+            PeerRequest::AgentCallStatus(params) => self.agent_call_status_request(source, generation, peer_id, params),
             PeerRequest::MeshSettleThread(params) => {
                 let key = (source.clone(), params.thread_id.clone());
                 if self.retention.contains(&key) {
@@ -4735,6 +4792,7 @@ impl Core {
         }
         self.index_tick(now);
         self.voice_call_tick(now);
+        self.agent_call_tick(now);
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);
         self.icon_tick(now);

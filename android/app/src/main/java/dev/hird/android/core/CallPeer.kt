@@ -1,6 +1,8 @@
 package dev.hird.android.core
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.util.Log
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
@@ -47,6 +49,7 @@ class CallPeer(context: Context, private val listener: Listener) {
     private var gatherTimeout: ScheduledFuture<*>? = null
     @Volatile private var closed = false
     private var offered = false
+    private val gathering = CallOfferGathering()
 
     /** Makes the peer, creates the offer and reports it through [Listener.onOffer] once gathered. */
     fun start() = post { runCatching { open() }.onFailure { fail("The call could not start on this phone: ${it.message}") } }
@@ -85,6 +88,10 @@ class CallPeer(context: Context, private val listener: Listener) {
         initialize(app)
         val audioError = { what: String -> fail("The call's audio stopped: $what") }
         val module = JavaAudioDeviceModule.builder(app)
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build())
             // The phone's own echo canceller and noise suppressor where it has them; WebRTC's
             // audio processing (echo cancellation, noise suppression, gain) runs as well.
             .setUseHardwareAcousticEchoCanceler(true)
@@ -129,7 +136,7 @@ class CallPeer(context: Context, private val listener: Listener) {
             override fun onMessage(buffer: DataChannel.Buffer?) {}
             override fun onStateChange() {
                 when (dc.state()) {
-                    DataChannel.State.OPEN -> if (!closed) listener.onConnected()
+                    DataChannel.State.OPEN -> if (!closed && p.iceConnectionState() in READY_ICE) listener.onConnected()
                     DataChannel.State.CLOSED -> fail("The call's event channel closed.")
                     else -> {}
                 }
@@ -140,6 +147,10 @@ class CallPeer(context: Context, private val listener: Listener) {
                 val d = desc ?: return fail("The phone made no call offer.")
                 post {
                     pc?.setLocalDescription(object : Sdp() {
+                        override fun onSetSuccess() = post {
+                            gathering.descriptionSet = true
+                            sendOffer()
+                        }
                         override fun onSetFailure(error: String?) = fail("The call offer was refused: $error")
                     }, d)
                 }
@@ -148,12 +159,19 @@ class CallPeer(context: Context, private val listener: Listener) {
         }, MediaConstraints())
         // Non-trickle: the offer goes once gathering completes. If it never says so, what was
         // gathered by then is used (the offer check refuses one with no candidate).
-        gatherTimeout = runCatching { thread.schedule({ sendOffer() }, GATHER_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+        gatherTimeout = runCatching { thread.schedule({ sendOffer(deadline = true) }, GATHER_MS, TimeUnit.MILLISECONDS) }.getOrNull()
     }
 
-    private fun sendOffer() {
+    private fun sendOffer(deadline: Boolean = false) {
         if (offered || closed) return
-        val sdp = pc?.localDescription?.description ?: return fail("The phone could not gather the call's addresses.")
+        val sdp = gathering.offer(pc?.localDescription?.description, deadline)
+        if (sdp == null && !deadline) return
+        if (sdp == null || CallSdp.candidates(sdp) == 0) {
+            offered = true
+            gatherTimeout?.cancel(false)
+            Log.w("hird-call", "No local ICE candidates: complete=${gathering.complete}, callbacks=${gathering.candidateCount}, descriptionSet=${gathering.descriptionSet}")
+            return fail("The phone found no network address for the call.")
+        }
         offered = true
         gatherTimeout?.cancel(false)
         listener.onOffer(sdp)
@@ -176,10 +194,22 @@ class CallPeer(context: Context, private val listener: Listener) {
         }
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
-            if (state == PeerConnection.IceGatheringState.COMPLETE) post { sendOffer() }
+            post {
+                gathering.complete = state == PeerConnection.IceGatheringState.COMPLETE
+                sendOffer()
+            }
         }
-        override fun onIceCandidate(candidate: IceCandidate?) {}
-        override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+        override fun onIceCandidate(candidate: IceCandidate?) {
+            if (candidate != null) post {
+                gathering.add(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp)
+                sendOffer()
+            }
+        }
+        override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {
+            if (candidates != null) post {
+                for (candidate in candidates) gathering.remove(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp)
+            }
+        }
         override fun onAddStream(stream: MediaStream?) {}
         override fun onRemoveStream(stream: MediaStream?) {}
         override fun onDataChannel(channel: DataChannel?) {}
@@ -194,6 +224,7 @@ class CallPeer(context: Context, private val listener: Listener) {
     }
 
     companion object {
+        private val READY_ICE = setOf(PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED)
         /** Codex's voice host waits 15 s for the gathering. */
         const val GATHER_MS = 15_000L
         @Volatile private var initialized = false

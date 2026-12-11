@@ -16,7 +16,7 @@ use hird_hub::service_update as service;
 use hird_hub::settings::Settings;
 use hird_hub::transfer::HubAsset;
 use hird_protocol::OpId;
-use hird_protocol::attach::TargetTransport;
+use hird_protocol::attach::{HubKind, TargetTransport};
 
 use crate::updater::{self, Config, Found, InstallerUi};
 
@@ -66,9 +66,10 @@ impl Drop for StagedHub {
 }
 
 impl WslHostInstaller {
-    pub(crate) fn detect(paths: &hird_hub::HubPaths) -> Option<Self> {
-        let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
-        if !kernel.to_ascii_lowercase().contains("microsoft") {
+    pub(crate) fn detect(paths: &hird_hub::HubPaths, kind: HubKind) -> Option<Self> {
+        // The coupled Setup flow is for the verified WSL system service only.
+        // A Linux user service can have a Windows target without a Windows HIRD install.
+        if kind != HubKind::Wsl {
             return None;
         }
         let settings_file = paths.settings_file();
@@ -715,6 +716,26 @@ mod tests {
     const BUILD: &str = "0.1.0+1066";
     const WINDOWS_HIRD: &str = r"C:\Users\O'Connor\HIRD\hird.exe";
     const WINDOWS_LOG: &str = r"C:\Users\O'Connor\AppData\Local\hird\updates\install log.txt";
+
+    #[test]
+    fn windows_target_does_not_select_setup_for_a_wsl_user_service() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = hird_hub::HubPaths::under(root.path());
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        fs::write(paths.settings_file(), serde_json::json!({
+            "hubId": "hub-1",
+            "targets": [{
+                "id": "windows",
+                "name": "Windows",
+                "enabled": true,
+                "transport": {"kind": "windowsInterop", "exe": "/home/me/windows-node-bridge"}
+            }]
+        }).to_string()).unwrap();
+
+        assert!(WslHostInstaller::detect(&paths, HubKind::UserUnit).is_none());
+        assert!(WslHostInstaller::detect(&paths, HubKind::Standalone).is_none());
+        assert!(WslHostInstaller::detect(&paths, HubKind::Wsl).is_some());
+    }
 
     struct Fixture {
         _root: tempfile::TempDir,

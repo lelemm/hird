@@ -74,7 +74,7 @@ export function serveStdioMcp(o: StdioMcpOptions): void {
       case "tools/list":
         if (isRequest) {
           const list = (tools: ToolDef[]) => reply(m.id!, { tools: tools.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) });
-          if (o.listTools) void o.listTools().then(list, () => list(o.tools.filter(t => t.name !== "read_project_icon")));
+          if (o.listTools) void o.listTools().then(list, () => list(o.tools.filter(t => t.name !== "read_project_icon" && t.name !== "call_user")));
           else list(o.tools);
         }
         return;

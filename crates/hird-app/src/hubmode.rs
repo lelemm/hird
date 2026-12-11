@@ -137,7 +137,7 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         config.hub_kind = Some(kind);
     }
     #[cfg(target_os = "linux")]
-    let wsl_installer = crate::wsl_host_update::WslHostInstaller::detect(&config.paths).map(std::sync::Arc::new);
+    let wsl_installer = crate::wsl_host_update::WslHostInstaller::detect(&config.paths, kind).map(std::sync::Arc::new);
     #[cfg(target_os = "linux")]
     if let Some(installer) = &wsl_installer {
         config.hub_kind = Some(hird_protocol::attach::HubKind::Wsl);

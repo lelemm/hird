@@ -179,6 +179,27 @@ impl Default for NotificationSettings {
 #[serde(rename_all = "camelCase")]
 pub enum NotificationSound { Reminder, Default }
 
+/// An omitted action is a legacy Decline. This request does not schedule a callback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentCallAction {
+    #[default]
+    Decline,
+    CallBackIn15Minutes,
+    CallBackIn30Minutes,
+    CallBackIn60Minutes,
+    UserWillCallBackLater,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCallDismissParams {
+    pub id: String,
+    #[serde(default)]
+    pub action: AgentCallAction,
+}
+
 /// Every attach method name.
 pub mod names {
     pub const PROJECT_ICON_GENERATE: &str = "hub/projectIcon/generate";
@@ -251,6 +272,15 @@ pub mod names {
     pub const VOICE_CALL_END: &str = "hub/voiceCall/end";
     /// Window → hub. Release the media peer but retain the call for a bounded grace period.
     pub const VOICE_CALL_PAUSE: &str = "hub/voiceCall/pause";
+    /// Actual desktop interaction; background refresh does not send this.
+    pub const USER_ACTIVITY: &str = "hub/userActivity";
+    /// Hub → selected Android window: an incoming call, or null to withdraw it.
+    pub const AGENT_CALL_INCOMING: &str = "hub/voiceCall/incoming";
+    /// Window → hub: decline or dismiss the matching incoming invitation.
+    pub const AGENT_CALL_DISMISS: &str = "hub/voiceCall/dismissIncoming";
+
+    /// Window → hub. The replacement media peer is connected.
+    pub const VOICE_CALL_READY: &str = "hub/voiceCall/ready";
     /// Window → hub. Request the current resumable-call snapshot.
     pub const VOICE_CALL_LIST: &str = "hub/voiceCall/list";
     /// Hub → windows. Full snapshot of interrupted calls, without SDP or transcript.
@@ -301,6 +331,10 @@ pub mod names {
     /// Window → hub: this client is in the background or back in the foreground
     /// ([`super::ClientVisibilityParams`] → [`super::ClientVisibilityResult`], P619).
     pub const CLIENT_VISIBILITY: &str = "hub/client/visibility";
+    /// Window → hub: `{}` → `{}`, answered at once, before or after the hello, by any build
+    /// (P618). A client probes a link it is waiting on with it; any reply proves the link, an
+    /// older hub's `method_not_found` included.
+    pub const PING: &str = "hub/ping";
     /// Window → hub: store one submission in the shared composer history.
     pub const COMPOSER_HISTORY_PUSH: &str = "hub/composer/historyPush";
     /// Window → hub: ask an older hub to checkpoint its relay queue and exit.
@@ -418,6 +452,11 @@ pub struct HubVoiceStartParams {
     /// The spoken language as a code, when the user chose one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Encodings this window can send its audio in instead of the transcriber's own (P618):
+    /// `imaAdpcm` from a window on a slow link. Additive: an older hub ignores it and answers
+    /// without [`HubVoiceStartResult::encoding`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encodings: Vec<crate::AudioEncoding>,
 }
 
 /// `hub/voice/start` result: who transcribes, and the audio stream.
@@ -430,6 +469,11 @@ pub struct HubVoiceStartResult {
     pub instance: crate::InstanceId,
     /// "Claude on wsl: Ubuntu".
     pub label: String,
+    /// The encoding the hub decodes the window's audio from, one of the window's
+    /// [`HubVoiceStartParams::encodings`]. Absent: send `format` as it is. With it, the stream's
+    /// credit and `hub/voice/stop`'s `bytes` count the encoded bytes (P618).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<crate::AudioEncoding>,
     /// The target's answer, with the stream renumbered to a hub-local one.
     #[serde(flatten)]
     pub opened: crate::VoiceStartResult,
@@ -448,6 +492,11 @@ pub struct HubVoiceCallStartParams {
     pub start: crate::VoiceCallStartParams,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming_call_id: Option<String>,
+    /// This renderer reports WebRTC readiness. Do not park on older renderers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reports_media_ready: bool,
 }
 
 /// The hub's volatile resume marker. No media descriptions or transcript text are exposed.

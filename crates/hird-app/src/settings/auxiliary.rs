@@ -1,6 +1,7 @@
 use egui::{Id, Rect, Sense, Ui, vec2};
 use hird_core::design::{control, row, space, text};
 use hird_core::prefs::SendKey;
+use hird_core::settings::agent_calls as calls;
 use hird_core::settings::auxiliary::{self as model, Fact, Toggle};
 use hird_core::settings::hubs::LifecycleAction;
 use hird_core::settings::preferences::{Choice, SettingId};
@@ -44,6 +45,22 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>
     if toggle_row(ui, &p, "hubAlways", &view.always) {
         actions.push(Action::SetAlways(!view.always.on));
     }
+    ui.horizontal(|ui| {
+        ui.label("Calls from agents");
+        let current = app.client.state.hub.agent_call_policy;
+        let mut selected = current;
+        egui::ComboBox::from_id_salt("agentCallPolicy").selected_text(match current {
+            hird_protocol::AgentCallPolicy::Disabled => "Disabled (hide tool)",
+            hird_protocol::AgentCallPolicy::Ask => "Require prior authorization",
+            hird_protocol::AgentCallPolicy::Always => "Allow when needed",
+        }).show_ui(ui, |ui| {
+            ui.selectable_value(&mut selected, hird_protocol::AgentCallPolicy::Disabled, "Disabled (hide tool)");
+            ui.selectable_value(&mut selected, hird_protocol::AgentCallPolicy::Ask, "Require prior authorization");
+            ui.selectable_value(&mut selected, hird_protocol::AgentCallPolicy::Always, "Allow when needed");
+        });
+        if selected != current { app.client.set_agent_call_policy(selected); }
+    });
+    call_schedule(ui, app);
     let settle = Toggle { name: "Auto settle on PR merge", caption: "Automatically settle threads on new pull request merges. Does not change existing merged threads.", on: app.client.state.hub.auto_settle_on_pr_merge, disabled: None };
     if toggle_row(ui, &p, "autoSettle", &settle) {
         app.client.set_auto_settle_on_pr_merge(!settle.on);
@@ -155,6 +172,125 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>
 
 /// The same offer and handlers on Advanced and About. The caption applies the
 /// updater's compatibility and stale-offer checks.
+/// The hub owns the schedule; display and validate the same civil-time rules as Android.
+fn call_schedule(ui: &mut Ui, app: &mut HirdApp) {
+    let hub = &app.client.state.hub;
+    let enabled = calls::schedule_ready(hub);
+    let configured = hub.time_zone.as_deref().unwrap_or_default();
+    let system = calls::system_label(hub.effective_time_zone.as_deref());
+    let selected = if configured.is_empty() { system.clone() } else { calls::time_zone_label(configured) };
+    let periods = hub.agent_call_quiet_periods.clone();
+    let mut picked = None;
+    let mut change = None;
+    ui.push_id(("callSchedule", hub.hub_id.as_deref()), |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.label("Hub time zone");
+            let combo_id = ui.make_persistent_id("hubTimeZone");
+            egui::ComboBox::from_id_salt("hubTimeZone")
+                .selected_text(selected)
+                .height(320.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| {
+                    let mut filter = ui.data_mut(|d| d.get_temp::<String>(combo_id)).unwrap_or_default();
+                    ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Search time zones"));
+                    let query = filter.trim().to_lowercase();
+                    if ui.selectable_label(configured.is_empty(), system).clicked() {
+                        picked = Some("");
+                    }
+                    for zone in calls::time_zones(configured).iter().filter(|zone| {
+                        query.is_empty()
+                            || zone.label.to_lowercase().contains(&query)
+                            || zone.id.to_lowercase().contains(&query)
+                    }) {
+                        if ui.selectable_label(configured == zone.id, &zone.label).clicked() {
+                            picked = Some(zone.id);
+                        }
+                    }
+                    if picked.is_some() {
+                        filter.clear();
+                        ui.close();
+                    }
+                    ui.data_mut(|d| d.insert_temp(combo_id, filter));
+                }).response.on_hover_text("Hub time zone");
+        });
+        if !enabled {
+            ui.label("Connect to a hub that supports time zone settings to edit this schedule.");
+        }
+        ui.add_space(space::S);
+        ui.label(egui::RichText::new("Do not disturb").strong());
+        caption_paragraph(ui, &app.p, calls::QUIET_HELP);
+        ui.add_enabled_ui(enabled, |ui| {
+            for (index, period) in periods.iter().copied().enumerate() {
+                if let Some(next) = quiet_period_row(ui, &periods, Some((index, period))) {
+                    change = Some(next);
+                }
+            }
+            if periods.len() < calls::LIMIT
+                && let Some(next) = quiet_period_row(ui, &periods, None)
+            {
+                change = Some(next);
+            }
+        });
+    });
+    if let Some(zone) = picked && zone != configured {
+        app.client.set_time_zone(zone);
+    }
+    if let Some(next) = change {
+        app.client.set_agent_call_quiet_periods(next);
+    }
+}
+
+fn quiet_period_row(
+    ui: &mut Ui,
+    periods: &[hird_protocol::AgentCallQuietPeriod],
+    edit: Option<(usize, hird_protocol::AgentCallQuietPeriod)>,
+) -> Option<Vec<hird_protocol::AgentCallQuietPeriod>> {
+    let original = edit.map_or(calls::DEFAULT_PERIOD, |(_, period)| period);
+    let id = ui.make_persistent_id(("quietPeriod", edit, edit.is_none().then_some(periods)));
+    let (mut start, mut end, mut error) = ui.data_mut(|data| {
+        data.get_temp::<(String, String, Option<String>)>(id)
+    }).unwrap_or_else(|| (calls::format_minute(original.start_minute), calls::format_minute(original.end_minute), None));
+    let mut next = None;
+    ui.push_id(id, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if let Some((index, _)) = edit {
+                ui.label(format!("Period {}", index + 1));
+            } else {
+                ui.label("New period");
+            }
+            let start_label = ui.label("Start");
+            let start_edit = ui.add(egui::TextEdit::singleline(&mut start).desired_width(52.0))
+                .labelled_by(start_label.id);
+            let end_label = ui.label("End");
+            let end_edit = ui.add(egui::TextEdit::singleline(&mut end).desired_width(52.0))
+                .labelled_by(end_label.id);
+            if start_edit.changed() || end_edit.changed() { error = None; }
+            let period = calls::period(&start, &end);
+            let dirty = edit.is_none() || period.as_ref().ok() != Some(&original);
+            if ui.add_enabled(dirty, egui::Button::new(if edit.is_some() { "Save" } else { "Add period" })).clicked() {
+                match period.and_then(|period| calls::change_period(periods, edit, Some(period))) {
+                    Ok(updated) => next = Some(updated),
+                    Err(message) => error = Some(message),
+                }
+            }
+            if edit.is_some() && ui.button("Remove").clicked() {
+                match calls::change_period(periods, edit, None) {
+                    Ok(updated) => next = Some(updated),
+                    Err(message) => error = Some(message),
+                }
+            }
+        });
+        if let Some(message) = &error {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        }
+    });
+    ui.data_mut(|data| {
+        if next.is_some() { data.remove::<(String, String, Option<String>)>(id); }
+        else { data.insert_temp(id, (start, end, error)); }
+    });
+    next
+}
+
 fn update_window(ui: &mut Ui, app: &mut HirdApp) {
     use crate::updater::{CaptionAction, Phase};
 

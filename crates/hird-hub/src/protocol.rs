@@ -403,6 +403,13 @@ pub struct SettingsUpdateParams {
     /// Automatically settle threads after observing a newly merged pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_settle_on_pr_merge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_call_policy: Option<hird_protocol::AgentCallPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_call_quiet_periods: Option<Vec<hird_protocol::AgentCallQuietPeriod>>,
+    /// Empty string selects the system time zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
 }
 
 /// `hub/settings/get` and `hub/settings/update` result.
@@ -411,6 +418,7 @@ pub struct SettingsUpdateParams {
 pub struct SettingsResult {
     /// The settings now.
     pub settings: HubSettings,
+    pub effective_time_zone: String,
     /// Attaching over Tailscale now (follows `settings.tailscaleAttach` a moment later; then
     /// `hub/tailscale/status`).
     #[serde(default)]

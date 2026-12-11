@@ -26,6 +26,7 @@
 
 mod macros;
 
+pub mod adpcm;
 pub mod attach;
 pub mod codegen;
 pub mod compress;

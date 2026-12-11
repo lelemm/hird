@@ -21,6 +21,20 @@ use crate::state::AppState;
 /// counted): the target is not keeping up, and the user sees it end with an error.
 pub const MAX_QUEUED_AUDIO: usize = 2 * 1024 * 1024;
 
+/// The whole recording is kept, in memory only, so that a dictation survives a lost
+/// connection to the hub (P618): after the window attaches again it is sent once more, from
+/// the start, to a new dictation. Up to the transcriber's `maxSeconds`, else two minutes; a
+/// longer recording ends with the connection as before.
+const KEPT_SECONDS_DEFAULT: u64 = 120;
+/// Whatever the format says, at most this much is kept.
+const MAX_KEPT_AUDIO: usize = 16 * 1024 * 1024;
+
+fn kept_limit(format: &VoiceFormat) -> usize {
+    let seconds = format.max_seconds.map_or(KEPT_SECONDS_DEFAULT, u64::from);
+    let per_second = u64::from(format.sample_rate) * u64::from(format.channels.max(1)) * 2;
+    usize::try_from(seconds.saturating_mul(per_second)).unwrap_or(usize::MAX).min(MAX_KEPT_AUDIO)
+}
+
 /// The composer's own target and instance: a thread's, or what a draft has chosen so far.
 pub fn context_of(state: &AppState, draft: &DraftRef) -> (Option<TargetId>, Option<InstanceId>) {
     match draft {
@@ -82,6 +96,17 @@ pub struct Dictation {
     pub(crate) stop_sent: bool,
     /// Cancelled while starting: cancel as soon as the stream is known.
     pub(crate) cancel_on_start: bool,
+    /// Every byte recorded so far, for a resume after a lost connection (P618); `None` once
+    /// the recording outgrew [`kept_limit`].
+    pub(crate) recorded: Option<Vec<u8>>,
+    /// The connection to the hub was lost: the dictation waits for the next attach, still
+    /// recording, and then starts again with the whole recording.
+    pub suspended: bool,
+    /// The spoken language asked for, sent again with a resumed start.
+    pub(crate) language: Option<String>,
+    /// The hub decodes IMA ADPCM from this window (P618): audio is encoded as it is sent, and
+    /// credit and the stop's byte count are in encoded bytes.
+    pub(crate) encoder: Option<hird_protocol::adpcm::Encoder>,
 }
 
 impl Dictation {
@@ -101,6 +126,36 @@ impl Dictation {
             sent: 0,
             stop_sent: false,
             cancel_on_start: false,
+            recorded: Some(Vec::new()),
+            suspended: false,
+            language: None,
+            encoder: None,
+        }
+    }
+
+    /// The connection to the hub is gone, and with it the stream. Whether the dictation can go
+    /// on after the next attach: it can when its whole recording was kept.
+    pub(crate) fn suspend(&mut self) -> bool {
+        if self.recorded.is_none() || self.cancel_on_start {
+            return false;
+        }
+        self.suspended = true;
+        self.stream = None;
+        self.credit = 0;
+        true
+    }
+
+    /// Attached again: everything recorded is queued once more for a new stream, whose
+    /// transcript replaces the words shown so far.
+    pub(crate) fn resume(&mut self) {
+        self.suspended = false;
+        self.queued = self.recorded.clone().unwrap_or_default().into();
+        self.sent = 0;
+        self.stop_sent = false;
+        self.is_final = false;
+        self.encoder = None;
+        if self.phase == DictationPhase::Recording {
+            self.phase = DictationPhase::Starting;
         }
     }
 
@@ -109,28 +164,64 @@ impl Dictation {
         if self.phase == DictationPhase::Stopping {
             return;
         }
-        let room = MAX_QUEUED_AUDIO.saturating_sub(self.queued.len());
+        let limit = self.format.as_ref().map_or(0, kept_limit).max(MAX_QUEUED_AUDIO);
+        let room = limit.saturating_sub(self.queued.len());
         let take = room.min(pcm.len());
         self.queued.extend(&pcm[..take]);
         self.dropped += (pcm.len() - take) as u64;
+        let keep = self.format.as_ref().map_or(0, kept_limit);
+        if let Some(all) = &mut self.recorded {
+            if all.len() + take <= keep && take == pcm.len() {
+                all.extend_from_slice(pcm);
+            } else {
+                self.recorded = None;
+            }
+        }
     }
 
     /// The next chunk the credit allows, if any.
     pub(crate) fn next_chunk(&mut self) -> Option<(StreamId, Vec<u8>)> {
         let stream = self.stream?;
-        let n = usize::try_from(self.credit).unwrap_or(usize::MAX).min(self.queued.len()).min(hird_protocol::frame::MAX_DATA_PAYLOAD);
-        if n == 0 {
+        let credit = usize::try_from(self.credit).unwrap_or(usize::MAX).min(hird_protocol::frame::MAX_DATA_PAYLOAD);
+        if credit == 0 {
             return None;
         }
-        let bytes: Vec<u8> = self.queued.drain(..n).collect();
-        self.credit -= n as u64;
-        self.sent += n as u64;
+        let bytes: Vec<u8> = match &mut self.encoder {
+            None => {
+                let n = credit.min(self.queued.len());
+                self.queued.drain(..n).collect()
+            }
+            Some(encoder) => {
+                // Whole samples whose encoded bytes fit the credit.
+                let room = (credit * 2).saturating_sub(usize::from(encoder.has_pending()));
+                let samples = (self.queued.len() / 2).min(room);
+                let mut out = Vec::new();
+                if samples > 0 {
+                    let pcm: Vec<u8> = self.queued.drain(..samples * 2).collect();
+                    encoder.encode(&pcm, &mut out);
+                }
+                if self.phase == DictationPhase::Stopping && self.queued.len() < 2 && out.len() < credit {
+                    // The end: the last half byte goes, and an odd stray byte never will.
+                    self.queued.clear();
+                    out.extend(encoder.finish());
+                }
+                out
+            }
+        };
+        if bytes.is_empty() {
+            return None;
+        }
+        self.credit -= bytes.len() as u64;
+        self.sent += bytes.len() as u64;
         Some((stream, bytes))
     }
 
     /// Every byte the hub will have received once the queue drains: `voice/stop`'s `bytes`.
     pub(crate) fn total_bytes(&self) -> u64 {
-        self.sent + self.queued.len() as u64
+        match &self.encoder {
+            None => self.sent + self.queued.len() as u64,
+            Some(encoder) => self.sent + encoder.bytes_for(self.queued.len() as u64 / 2),
+        }
     }
 }
 

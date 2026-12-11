@@ -1391,6 +1391,7 @@ fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, c
     let (conn, backend) = hub_connection(config, ctx);
     let mut client = hub_client(&conn.attach, &conn.config, ctx);
     client.expect_hub(conn.config.expected_hub_id.clone());
+    client.set_compact_audio(conn.config.is_remote());
     // Remote drafts stay on this device, even while the store is being read (P393).
     if conn.config.is_remote() {
         client.keep_drafts_on_device(Vec::new());
@@ -1558,9 +1559,11 @@ fn waker(ctx: &egui::Context) -> crate::attach::Waker {
     Arc::new(move || ctx.request_repaint())
 }
 
-/// The first wait before a lost remote hub is attached again, and the longest.
+/// The first wait before a lost remote hub is attached again, and the longest. The first try
+/// is quick (a phone that changed network is usually reachable again at once, P618); each
+/// failed try doubles the wait.
 #[cfg(feature = "hub")]
-const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
 #[cfg(feature = "hub")]
 const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -3178,6 +3181,26 @@ impl HirdApp {
         }
     }
 
+    /// The window came back into view, or the device's network changed (P618): a hub on
+    /// another machine is probed if its link was quiet, and after a network change a waiting
+    /// reattach goes at once, from the first delay again.
+    pub(crate) fn check_hub_link(&mut self, network_changed: bool) {
+        #[cfg(feature = "hub")]
+        if let Some(h) = &mut self.hub
+            && h.config.is_remote()
+        {
+            if let Ok(a) = h.attach.lock() {
+                a.check_link();
+            }
+            if network_changed && h.next_reattach.is_some() {
+                h.reattach_delay = REATTACH_FIRST;
+                h.next_reattach = Some(std::time::Instant::now());
+                self.ctx.request_repaint();
+            }
+        }
+        let _ = network_changed;
+    }
+
     fn remember_composer_message(&mut self, message: Option<String>) {
         use hird_core::compose::MESSAGE_HISTORY_LIMIT;
 
@@ -3227,6 +3250,7 @@ impl HirdApp {
             if remote {
                 self.client.state.transcript_capacity = 3;
             }
+            self.client.set_compact_audio(remote);
             self.client.rebind(Box::new(SharedAttach(conn.attach.clone())));
             (conn, backend)
         } else {
@@ -4082,7 +4106,9 @@ impl HirdApp {
         self.drafts_upkeep(ctx, t);
         // The offset changes with daylight saving: look again once a minute (only when a
         // frame happens anyway).
-        if t - self.zone_checked > 60.0 || self.zone_checked == 0.0 {
+        if let Some(zone) = self.client.state.hub.effective_time_zone.as_deref().and_then(hird_core::time::Zone::named) {
+            self.zone = zone;
+        } else if t - self.zone_checked > 60.0 || self.zone_checked == 0.0 {
             self.zone = host_zone();
             self.zone_checked = t.max(f64::MIN_POSITIVE);
         }
@@ -4133,6 +4159,12 @@ impl eframe::App for HirdApp {
     /// that Ctrl+V reaches the window as a key), and text read from the clipboard by a worker
     /// is pasted into the focused field.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.shots.is_none() && !self.shell.hidden && raw.focused && raw.events.iter().any(|e| matches!(e,
+            egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. } |
+            egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. } | egui::Event::Text(_) |
+            egui::Event::WindowFocused(true) | egui::Event::AccessKitActionRequest(_))) {
+            self.client.report_user_activity();
+        }
         #[cfg(all(windows, feature = "renderer-benchmark"))]
         crate::renderer_benchmark::input(self, _ctx, raw);
         for e in &mut raw.events {
@@ -10374,7 +10406,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discovery_more_stays_live_crossing_the_eye_and_its_menu_reveals_the_project() {
+    fn discovery_more_reveals_the_project_without_an_inline_eye() {
         use egui::{Event, PointerButton};
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
@@ -10386,8 +10418,7 @@ pub(crate) mod tests {
         assert!(app.ui.menu.is_none());
         keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, group).center())]);
         let trailing_position = discovery_hit(&ctx, &more).center();
-        keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, &eye).center())]);
-        assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(&eye));
         keys(&ctx, &mut app, vec![Event::PointerMoved(trailing_position)]);
         assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
         click_at(&ctx, &mut app, trailing_position, PointerButton::Primary, Modifiers::NONE);
@@ -10418,7 +10449,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discovery_machine_only_headers_align_their_eyes_and_offer_hidden_session_actions() {
+    fn discovery_machine_only_headers_offer_hidden_session_actions() {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         app.ui.grouping.project = false;
@@ -10426,8 +10457,7 @@ pub(crate) mod tests {
         let gpu = "sidebar.group.g|m:gpu-box";
         let hidden = ThreadKey::new("gpu-box", "sdk-external-0");
         assert!(!app.ui.list_order.contains(&hidden));
-        assert_eq!(discovery_hit(&ctx, "sidebar.group.g|m:devbox.discovered").right(),
-            discovery_hit(&ctx, "sidebar.group.g|m:gpu-box.discovered").right());
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("sidebar.group.g|m:gpu-box.discovered"));
 
         discovery_click(&ctx, &mut app, gpu, egui::PointerButton::Secondary);
         assert_eq!(app.ui.menu, Some(Menu::Header("g|m:gpu-box".into())));
@@ -10451,10 +10481,11 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         let row = ThreadKey::new("devbox", "portal-external-0");
-        let eye = "sidebar.group.g|p:devbox/portal-api|m:devbox.discovered";
+        let group = "sidebar.group.g|p:devbox/portal-api|m:devbox";
         assert!(app.ui.grouping.machine && app.ui.grouping.project);
         assert!(!app.ui.list_order.contains(&row));
-        discovery_click(&ctx, &mut app, eye, Primary);
+        discovery_click(&ctx, &mut app, group, egui::PointerButton::Secondary);
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", Primary);
         assert!(app.ui.list_order.contains(&row));
         for expected in [false, true] {
             discovery_click(&ctx, &mut app, "sidebar.search.group", Primary);
@@ -10533,7 +10564,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discovery_eye_and_aggregate_toggle_independently_with_pointer_and_keyboard() {
+    fn discovery_menu_and_aggregate_toggle_independently() {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         let section = "g|p:devbox/portal-api|m:devbox";
@@ -10546,11 +10577,9 @@ pub(crate) mod tests {
         assert!(!app.ui.list_order.contains(&dormant));
         assert!(app.ui.list_order.contains(&urgent));
         assert!(!app.ui.sidebar_discovery.projects_open);
-        let hit = discovery_hit(&ctx, &eye);
-        let header = discovery_hit(&ctx, &format!("sidebar.group.{section}"));
-        assert!(header.right() < hit.left());
-        click_at(&ctx, &mut app, hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
-        keys(&ctx, &mut app, vec![]);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(&eye));
+        discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), egui::PointerButton::Secondary);
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
         assert!(app.ui.list_order.contains(&external));
         assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(!app.ui.sidebar_discovery.projects_open);
@@ -10565,15 +10594,13 @@ pub(crate) mod tests {
         assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(!app.ui.list_order.contains(&external));
 
-        let eye_hit = discovery_hit(&ctx, &eye);
-        click_at(&ctx, &mut app, eye_hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
-        keys(&ctx, &mut app, vec![]);
+        discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), egui::PointerButton::Secondary);
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
         assert!(!app.ui.collapsed_groups.contains(section));
         assert!(app.ui.list_order.contains(&external));
 
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(&eye)));
-        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
-        keys(&ctx, &mut app, vec![]);
+        discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), egui::PointerButton::Secondary);
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
         assert!(!app.ui.list_order.contains(&external));
         assert!(!app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(app.ui.list_order.contains(&urgent));
@@ -10588,7 +10615,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discovery_commander_defaults_to_the_open_project_and_changes_its_eye_only() {
+    fn discovery_commander_defaults_to_the_open_project_and_changes_its_disclosure_only() {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         let external = ThreadKey::new("devbox", "portal-external-0");

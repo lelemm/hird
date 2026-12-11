@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import { FAKE, client, fakeOf, opId, startDaemon, text, tmpHome, until, type TestClient } from "./helpers.js";
 import { addressOf, kinds, stateOf, untilIdle, untilTool } from "./mesh-helpers.js";
 import { frameMessages, PARENT_END } from "../src/mesh/format.js";
-import { identityBlock, parentDelegation, PARENT_INSTRUCTIONS, SERVER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS } from "../src/mesh/tools.js";
+import { meshTools, identityBlock, parentDelegation, PARENT_INSTRUCTIONS, SERVER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS } from "../src/mesh/tools.js";
 import { PR_INSTRUCTIONS } from "../src/forge/tools.js";
 import { meshFrames } from "../src/providers/markup.js";
 import type { Daemon } from "../src/session/daemon.js";
@@ -263,4 +263,16 @@ test("identity: every thread is told to create worktrees under the project's .wt
   const worker = identityBlock({ address: null, title: null, provider: "Codex", target: "Worker host", parent: LEAD });
   const solo = identityBlock({ address: "a/t", title: "Solo", provider: "Claude", target: "arch" });
   for (const text of [SERVER_INSTRUCTIONS, worker, solo]) assert.ok(text.split("\n").includes(WORKTREE_INSTRUCTIONS), text);
+});
+
+test("the initial HIRD identity states the user-facing time zone", () => {
+  const text = identityBlock({ address: null, title: null, provider: "Codex", target: "devbox", timeZone: "America/Sao_Paulo" });
+  assert.match(text, /The user's time zone is America\/Sao_Paulo/);
+  assert.match(text, /Keep absolute instants unchanged/);
+});
+
+test("call_user is unpublished until hub policy allows it", () => {
+  assert.ok(!meshTools(true).some(t => t.name === "call_user"));
+  assert.ok(!meshTools(false, false).some(t => t.name === "call_user"));
+  assert.ok(meshTools(false, true).some(t => t.name === "call_user"));
 });

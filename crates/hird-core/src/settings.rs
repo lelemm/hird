@@ -12,6 +12,7 @@ use crate::ssh_setup::SetupRecord;
 use crate::state::{AppState, TargetRecord};
 pub mod appearance;
 pub mod auxiliary;
+pub mod agent_calls;
 pub mod hubs;
 pub mod keyboard;
 pub mod preferences;

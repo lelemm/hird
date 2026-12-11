@@ -11,8 +11,12 @@
     <!-- A voice call with a thread (core/CallManager.kt): the call's audio routing, the WebRTC
          peer's network monitor, and the microphone foreground service that holds the call. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <queries>
         <intent>
@@ -52,6 +56,13 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+        <activity android:name=".notify.CallActivity" android:exported="false"
+            android:launchMode="singleTop" android:excludeFromRecents="true" />
+        <service android:name=".notify.HirdConnectionService" android:exported="true"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE">
+            <intent-filter><action android:name="android.telecom.ConnectionService" /></intent-filter>
+        </service>
+        <receiver android:name=".notify.TelecomCalls$CallDeclineReceiver" android:exported="false" />
         <!-- Keep running in the background (A21): the tray of the desktop client. -->
         <service
             android:name=".notify.HirdService"
@@ -65,7 +76,7 @@
         <service
             android:name=".notify.CallService"
             android:exported="false"
-            android:foregroundServiceType="microphone" />
+            android:foregroundServiceType="microphone|phoneCall" />
         <receiver android:name=".notify.DecisionReceiver" android:exported="false" />
         <!-- Files the controller hands to other apps (PlatformBridge, A2). -->
         <provider

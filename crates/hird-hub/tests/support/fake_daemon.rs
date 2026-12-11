@@ -1089,6 +1089,10 @@ impl FakeDaemon {
                     }
                 }
             }
+            names::VOICE_CALL_PRESENCE => {
+                s.call_requests.push((method.to_owned(), params));
+                Ok(json!({}))
+            }
             names::VOICE_CALL_START | names::VOICE_CALL_END => {
                 s.call_requests.push((method.to_owned(), params.clone()));
                 if method == names::VOICE_CALL_START {

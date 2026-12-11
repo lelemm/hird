@@ -23,14 +23,20 @@ pub(super) struct Relay {
     client: ClientKey,
     target: TargetId,
     remote: StreamId,
+    /// Credit from the target, in the target's (`pcm16le`) bytes.
     input_credit: u64,
+    /// The window sends IMA ADPCM, decoded here (P618); its credit is a quarter of the
+    /// target's, and `carry` keeps the target's bytes not yet granted to it.
+    decoder: Option<hird_protocol::adpcm::Decoder>,
+    carry: u64,
 }
 
 /// What a pending `voice/*` request was.
 #[derive(Clone, Debug)]
 pub(super) enum VoiceAsk {
-    /// A start through this instance, which the window is told about.
-    Start(Box<(InstanceId, String)>),
+    /// A start through this instance, which the window is told about, and whether the window
+    /// sends IMA ADPCM (P618).
+    Start(Box<(InstanceId, String, bool)>),
     /// Stop or cancel of this hub-local stream.
     Stream,
     /// A cancel the hub sent itself (the window left); nobody is answered.
@@ -84,13 +90,18 @@ impl Core {
         };
         // The thread is context for its own target only; another target does not know it.
         let thread_id = p.thread_id.filter(|_| p.target.as_ref() == Some(&chosen.target));
+        // A window on a slow link sends IMA ADPCM, decoded here, when the transcriber takes
+        // mono `pcm16le` (P618).
+        let adpcm = p.encodings.contains(&hird_protocol::AudioEncoding::ImaAdpcm)
+            && chosen.format.format == hird_protocol::AudioEncoding::Pcm16le
+            && chosen.format.channels == 1;
         let wire = VoiceStartParams { op_id: p.op_id, instance: chosen.instance.clone(), thread_id, language: p.language };
         let Some(conn) = self.targets.get_mut(&chosen.target).and_then(Target::ready_conn) else {
             return Some(Err(err(ErrorCode::TargetOffline, "target offline")));
         };
         match conn.session.request_value(names::VOICE_START, to_value(&wire)) {
             Ok(rid) => {
-                let ask = VoiceAsk::Start(Box::new((chosen.instance, chosen.label)));
+                let ask = VoiceAsk::Start(Box::new((chosen.instance, chosen.label, adpcm)));
                 conn.pending.insert(rid, Pending::Voice { client, id: id.clone(), ask });
                 self.flush(&chosen.target);
                 None
@@ -120,6 +131,12 @@ impl Core {
             let Some(r) = self.voice.streams.get(&local).filter(|r| r.client == client && r.target == request.target) else {
                 return Some(Err(err(ErrorCode::InvalidParams, "no such dictation")));
             };
+            if method == names::VOICE_STOP && r.decoder.is_some()
+                && let Some(bytes) = request.params.get("bytes").and_then(Value::as_u64)
+            {
+                // Every encoded byte becomes four on the target.
+                request.params["bytes"] = Value::from(bytes.saturating_mul(hird_protocol::adpcm::EXPANSION));
+            }
             request.params["stream"] = to_value(&r.remote);
         }
         let Some(target) = self.targets.get_mut(&request.target) else {
@@ -175,13 +192,18 @@ impl Core {
                 .open_interactive_stream(opened.stream, opened.initial_credit)
                 .map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
             conn.voice_streams.insert(opened.stream, stream);
+            let (instance, label, adpcm) = (**chosen).clone();
+            let adpcm = adpcm && opened.format.format == hird_protocol::AudioEncoding::Pcm16le && opened.format.channels == 1;
+            let decoder = adpcm.then(hird_protocol::adpcm::Decoder::new);
+            let (granted, carry) = window_grant(adpcm, opened.initial_credit, 0);
             self.voice.streams.insert(
                 stream,
-                Relay { client, target: target.clone(), remote: opened.stream, input_credit: opened.initial_credit },
+                Relay { client, target: target.clone(), remote: opened.stream, input_credit: opened.initial_credit, decoder, carry },
             );
             opened.stream = stream;
-            let (instance, label) = (**chosen).clone();
-            Ok(to_value(&HubVoiceStartResult { target: target.clone(), instance, label, opened }))
+            opened.initial_credit = granted;
+            let encoding = adpcm.then_some(hird_protocol::AudioEncoding::ImaAdpcm);
+            Ok(to_value(&HubVoiceStartResult { target: target.clone(), instance, label, encoding, opened }))
         });
         if let Some(c) = self.clients.get(&client) {
             let message = match outcome {
@@ -197,6 +219,10 @@ impl Core {
     pub(super) fn voice_input(&mut self, client: ClientKey, stream: StreamId, bytes: Vec<u8>) -> bool {
         let Some(r) = self.voice.streams.get_mut(&stream).filter(|r| r.client == client) else {
             return false;
+        };
+        let bytes = match &mut r.decoder {
+            Some(d) => d.decode(&bytes),
+            None => bytes,
         };
         let Some(left) = r.input_credit.checked_sub(bytes.len() as u64) else {
             // Overran its credit: the dictation is cancelled, and the window told.
@@ -221,8 +247,12 @@ impl Core {
         };
         if let Some(r) = self.voice.streams.get_mut(&stream) {
             r.input_credit = r.input_credit.saturating_add(p.bytes);
+            let (bytes, carry) = window_grant(r.decoder.is_some(), p.bytes, r.carry);
+            r.carry = carry;
             let client = r.client;
-            self.send_to(client, Message::notification(names::STREAM_CREDIT, to_value(&StreamCreditParams { stream, bytes: p.bytes })));
+            if bytes > 0 {
+                self.send_to(client, Message::notification(names::STREAM_CREDIT, to_value(&StreamCreditParams { stream, bytes })));
+            }
         }
         true
     }
@@ -285,4 +315,14 @@ impl Core {
             self.voice_end(s, Some("the connection to the target dropped".into()), false);
         }
     }
+}
+
+/// The window's share of `bytes` of the target's credit: all of it for `pcm16le`, a quarter
+/// for IMA ADPCM, with what does not divide carried to the next grant.
+fn window_grant(adpcm: bool, bytes: u64, carry: u64) -> (u64, u64) {
+    if !adpcm {
+        return (bytes, 0);
+    }
+    let all = bytes.saturating_add(carry);
+    (all / hird_protocol::adpcm::EXPANSION, all % hird_protocol::adpcm::EXPANSION)
 }

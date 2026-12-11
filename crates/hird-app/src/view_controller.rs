@@ -569,8 +569,12 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     selection_epoch += 1;
                 }
                 // Read the new state before the next command, keeping sends and selection
-                // changes in their original order.
-                once = true;
+                // changes in their original order. Dictation audio (ten commands a second)
+                // changes no view: it goes to the link at once, and the words come back as
+                // link events, which wake the loop themselves (P618).
+                if command != "composer.voiceAudio" {
+                    once = true;
+                }
             }
             Ok(Input::Wake | Input::BrowserWake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Ok(Input::Quit) => {
@@ -718,6 +722,8 @@ fn view(
         "inboxDialog": inbox::view(app),
         "canBack": !back.is_empty(), "canForward": !forward.is_empty(),
         "back": back, "forward": forward, "sidebarNavigation": sidebar_navigation,
+        "incomingAgentCall": app.client.incoming_agent_call,
+        "voiceCall": crate::voice_call::shell_view(app),
         "needs": needs, "trayTooltip": hird_core::display::tray_tooltip(needs),
         "dismissStatusLabel": hird_core::shell_layout::DISMISS_NOTICE,
         "status": app.client.window_notice().map(|e| json!({ "id": e.id, "text": e.text, "tone": e.tone.as_str() })),
@@ -1126,6 +1132,14 @@ fn dispatch(
             app.shell.hidden = payload["hidden"] == true;
             // Out of sight, the hub sends only what notifications need (P619).
             app.client.set_background(app.shell.hidden);
+            if payload["shown"] == true {
+                app.check_hub_link(false);
+            }
+            None
+        }
+        // The device's network came up or changed (Android's network callback, P618).
+        "shell.network" => {
+            app.check_hub_link(true);
             None
         }
         // Android has one UI above multiple hub controllers. It sends its current
@@ -1171,6 +1185,34 @@ fn dispatch(
         // Allow once / Deny (refused by the hub when `revision` is stale); Open.
         "shell.requestFeed" => {
             app.client.subscribe_request_feed();
+            None
+        }
+        "shell.voiceCallStart" => {
+            if let Some(address) = string(payload, "key").strip_prefix("thread:")
+                && let Some(key) = ThreadKey::from_address(&Address(address.to_owned()))
+            {
+                if let Some(invite) = optional_string(payload, "incomingCallId") {
+                    crate::voice_call::invited(app, &key, string(payload, "sdpOffer").to_owned(), optional_string(payload, "language"), invite);
+                } else if app.client.state.may_act(&key) {
+                    let _ = crate::voice_call::start(app, &key, string(payload, "sdpOffer").to_owned(), optional_string(payload, "language"));
+                }
+            }
+            None
+        }
+        "shell.voiceCallEnd" | "shell.voiceCallPause" | "shell.voiceCallReady" => {
+            if app.client.voice_call().is_some_and(|c| format!("thread:{}", c.key) == string(payload, "key")) {
+                match command {
+                    "shell.voiceCallEnd" => app.client.voice_call_end(),
+                    "shell.voiceCallPause" => app.client.voice_call_pause(),
+                    _ => app.client.voice_call_media(payload["connected"].as_bool().unwrap_or(true)),
+                }
+            }
+            None
+        }
+        "shell.dismissAgentCall" => {
+            let response: hird_protocol::attach::AgentCallDismissParams =
+                serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+            app.client.dismiss_agent_call(&response.id, response.action);
             None
         }
         "shell.requestAction" | "shell.requestOpen" => {

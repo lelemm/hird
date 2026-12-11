@@ -181,6 +181,7 @@ pub fn ctrl_click_event(isolated_html: bool, url: String) -> Option<Event> {
 pub enum CallEvent {
     Offer(String),
     Ready,
+    Lost,
     Failed(String),
 }
 

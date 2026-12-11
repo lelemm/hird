@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.hird.android.notify.CallService
+import dev.hird.android.notify.TelecomCalls
 
 /**
  * The process's one voice call (docs/07-ui.md#voice-calls-on-android). It belongs to the process, not to
@@ -16,7 +17,7 @@ import dev.hird.android.notify.CallService
  * service [CallService] (type microphone) holds it, with End in its notification.
  *
  * [CallMachine] decides; this carries its effects out: the peer ([CallPeer]), the audio
- * ([CallAudio]), `call.start` / `call.end` to the controller, the service. Main thread only;
+ * (owned by Android Telecom), `call.start` / `call.end` to the controller, the service. Main thread only;
  * the peer's callbacks are posted here.
  */
 object CallManager {
@@ -26,7 +27,6 @@ object CallManager {
     /** [SystemClock.elapsedRealtime] when the call became active. */
     var startedAt by mutableStateOf<Long?>(null); private set
     var muted by mutableStateOf(false); private set
-    var speaker by mutableStateOf(true); private set
     var output by mutableStateOf<CallOutput?>(null); private set
     var lines by mutableStateOf<List<CallLine>>(emptyList()); private set
     var key by mutableStateOf<String?>(null); private set
@@ -45,7 +45,9 @@ object CallManager {
     private var controller: Controller? = null
     private var peer: CallPeer? = null
     private var peerGeneration = 0L
-    private var audio: CallAudio? = null
+    private var proximity: CallProximity? = null
+    private var incomingId: String? = null
+    private var serviceId: String? = null
     private var fed: Pair<String?, String?>? = null
     private val tick = Runnable { apply(machine.tick(now())) }
     private val frames: (FrameUpdate) -> Unit = { update -> onFrame(update) }
@@ -56,12 +58,20 @@ object CallManager {
     fun start(context: Context, key: String, title: String) {
         if (phase.live || closing) return
         val rt = HirdRuntime.selected ?: return
+        dev.hird.android.notify.TelecomCalls.outgoing(context, rt, key, title)
+    }
+
+    /** Telecom accepted the connection; it is now safe to open the microphone and peer. */
+    internal fun startFromTelecom(context: Context, key: String, title: String, rt: HubRuntime, invitation: String? = null) {
+        if (phase.live || closing) return
         val ctl = rt.controller
         app = context.applicationContext
         controller = ctl
         hubKey = rt.key
         this.key = key
         this.title = title
+        incomingId = invitation
+        serviceId = dev.hird.android.notify.TelecomCalls.activeId
         lines = emptyList()
         muted = false
         dismissed = false
@@ -69,6 +79,7 @@ object CallManager {
         fed = f.state to f.error
         ctl.store.listeners += frames
         apply(machine.start(key, f.state, now(), f.error, f.callId))
+        dev.hird.android.notify.CallActivity.open(context)
     }
 
     fun end() = apply(machine.end())
@@ -82,8 +93,13 @@ object CallManager {
     }
 
     fun useSpeaker(on: Boolean) {
-        speaker = on
-        output = audio?.route(on)
+        if (!machine.phase.live) return
+        serviceId?.let { TelecomCalls.useSpeaker(it, on) }
+    }
+
+    /** Only the exact current Telecom connection can publish its actual output. */
+    internal fun telecomOutputChanged(id: String, route: CallOutput?) {
+        if (serviceId == id && machine.phase.live) outputChanged(route)
     }
 
     /** Retry releases the peer but preserves an active call; explicit Quit/Remove ends it. */
@@ -94,7 +110,7 @@ object CallManager {
     }
 
     /** The call's hub's name, when the phone has more than one hub. */
-    val hubName: String? get() = hubKey?.takeIf { HirdRuntime.running.size > 1 }?.let { HirdRuntime.running[it]?.name }
+    val hubName: String? get() = hubKey?.let { HirdRuntime.running[it]?.name }
 
     /** Each published update: this call's `call` object, when its thread's composer is shown. */
     @Suppress("UNUSED_PARAMETER")
@@ -114,9 +130,11 @@ object CallManager {
         if (!machine.phase.live) sync()
         for (fx in effects) when (fx) {
             CallEffect.CreateOffer -> open()
-            is CallEffect.SendStart -> controller?.send(CallWire.START, CallWire.startPayload(fx.key, fx.sdp, app?.let(VoiceLanguage::current)))
+            is CallEffect.SendStart -> controller?.send(CallWire.START,
+                CallWire.startPayload(fx.key, fx.sdp, app?.let(VoiceLanguage::current)) + (incomingId?.let { mapOf("incomingCallId" to it) } ?: emptyMap()))
             is CallEffect.ApplyAnswer -> peer?.applyAnswer(fx.sdp)
             is CallEffect.SendEnd -> controller?.send(CallWire.END, CallWire.endPayload(fx.key))
+            is CallEffect.Media -> controller?.send(CallWire.READY, mapOf("key" to fx.key, "connected" to fx.connected))
             is CallEffect.SendPause -> controller?.send(CallWire.PAUSE, CallWire.endPayload(fx.key))
             CallEffect.ClosePeer -> close()
         }
@@ -125,10 +143,29 @@ object CallManager {
 
     private fun open() {
         val context = app ?: return
-        val a = CallAudio(context).also { it.acquire() }
-        audio = a
-        speaker = CallRoute.defaultSpeaker(a.available())
-        output = a.route(speaker)
+        val id = serviceId ?: return
+        CallService.start(context, id).onFailure { failure ->
+            main.post { foregroundFailed(id, failure.message) }
+        }
+    }
+
+    /** Android has promoted the exact requested call service; only now open audio. */
+    internal fun foregroundReady(id: String) {
+        if (serviceId != id || machine.phase != CallPhase.Preparing || peer != null) return
+        val context = app ?: return
+        runCatching { openMedia(context) }.onFailure { foregroundFailed(id, it.message) }
+    }
+
+    internal fun foregroundFailed(id: String, why: String?) {
+        if (serviceId != id || !machine.phase.live) return
+        apply(machine.peerFailed("The Android call service could not run: ${why ?: "unknown error"}"))
+    }
+
+    private fun openMedia(context: Context) {
+        // Telecom owns communication mode, focus and routing for the self-managed call.
+        // Never race it with AudioManager.setCommunicationDevice or legacy speakerphone flags.
+        proximity = CallProximity(context)
+        outputChanged(serviceId?.let(TelecomCalls::currentOutput))
         val generation = ++peerGeneration
         // A callback already queued by the previous peer must not affect its replacement.
         peer = CallPeer(context, object : CallPeer.Listener {
@@ -137,26 +174,32 @@ object CallManager {
             override fun onLost() { main.post { if (generation == peerGeneration) apply(machine.lost(now())) } }
             override fun onFailed(why: String) { main.post { if (generation == peerGeneration) apply(machine.peerFailed(why)) } }
         }).also { it.start() }
-        runCatching { context.startForegroundService(Intent(context, CallService::class.java)) }
+    }
+
+    private fun outputChanged(route: CallOutput?) {
+        output = route
+        proximity?.setEnabled(callNeedsProximity(machine.phase.live, route))
     }
 
     private fun close() {
         ++peerGeneration
         peer?.close(); peer = null
-        val oldAudio = audio
-        audio = null
         output = null
+        proximity?.setEnabled(false)
+        proximity = null
         controller?.store?.listeners?.remove(frames)
         val context = app
-        // AudioManager and service shutdown can wait on Android system services. Do not
-        // acquire audio for the next call/dictation until this old release completes.
+        val id = serviceId
+        serviceId = null
+        val stopService = id?.let { CallService.finish(it) } == true
+        // Service shutdown can wait on Android system services. Do not acquire audio
+        // for the next call/dictation until this old release completes.
         closing = true
         Thread({
-            val release = runCatching { oldAudio?.release() }
-            val service = runCatching { context?.let { it.stopService(Intent(it, CallService::class.java)) } }
+            val service = runCatching { if (context != null && stopService) context.stopService(Intent(context, CallService::class.java)) }
             main.post {
                 closing = false
-                (release.exceptionOrNull() ?: service.exceptionOrNull())?.let {
+                service.exceptionOrNull()?.let {
                     error = "Could not release call audio: ${it.message}"
                 }
             }
@@ -170,5 +213,6 @@ object CallManager {
         main.removeCallbacks(tick)
         machine.deadline?.let { main.postDelayed(tick, (it - now()).coerceAtLeast(0)) }
         if (phase.live) app?.let { CallService.update(it) }
+        dev.hird.android.notify.TelecomCalls.phaseChanged(phase)
     }
 }

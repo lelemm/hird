@@ -127,9 +127,30 @@ fn lines(lines: &[CallLine]) -> Value {
 }
 
 /// The composer frame's `call` object, when `key` offers a call (or one is running there).
+pub(crate) fn shell_view(app: &HirdApp) -> Option<Value> {
+    let key = app.client.voice_call().map(|c| &c.key)
+        .or_else(|| app.voice_call.refused.as_ref().map(|(k, _)| k))
+        .or_else(|| app.voice_call.last.as_ref().map(|o| &o.key))?;
+    let mut result = view(app, key)?;
+    result["key"] = json!(format!("thread:{key}"));
+    Some(result)
+}
+
+pub(crate) fn invited(app: &mut HirdApp, key: &ThreadKey, sdp: String, language: Option<&str>, invite: &str) {
+    app.voice_call.refused = None;
+    app.voice_call.last = None;
+    let language = crate::voice_language::language(app, language);
+    let result = if app.client.dictation().is_some() {
+        Err("Finish dictation before answering the call.".into())
+    } else {
+        app.client.voice_call_start_invited(key, sdp, language, invite)
+    };
+    if let Err(error) = result { app.voice_call.refused = Some((key.clone(), error)); }
+}
+
 pub(crate) fn view(app: &HirdApp, key: &ThreadKey) -> Option<Value> {
     let running = app.client.voice_call().filter(|c| &c.key == key);
-    if !offered(app, key) && running.is_none() {
+    if !offered(app, key) && running.is_none() && error(app, key).is_none() && !app.voice_call.last.as_ref().is_some_and(|o| &o.key == key) {
         return None;
     }
     let state = state(app, key);
@@ -169,6 +190,7 @@ pub(crate) fn view(app: &HirdApp, key: &ThreadKey) -> Option<Value> {
         None => app.voice_call.last.as_ref().filter(|o| &o.key == key).map_or_else(|| json!([]), |o| lines(&o.transcript)),
     };
     Some(json!({
+        "incoming": app.client.incoming_agent_call.as_ref().filter(|p| p["threadId"].as_str() == Some(key.address().as_str())),
         "state": state.id(),
         "resumable": resumable,
         "callId": running.and_then(|c| c.call_id.as_deref()),
