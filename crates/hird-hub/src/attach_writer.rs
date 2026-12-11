@@ -245,15 +245,22 @@ impl Batch {
 }
 
 /// One connection's outbound compression state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct BatchWriter {
+    tuning: compress::Tuning,
     encoder: Option<compress::Encoder>,
 }
 
 impl BatchWriter {
+    /// Nothing compressed yet; once started, zstd is tuned for this side's role.
+    pub(crate) fn new(tuning: compress::Tuning) -> Self {
+        Self { tuning, encoder: None }
+    }
+
     /// Compress from now on. A second start keeps the first stream.
     pub(crate) fn start(&mut self, algorithm: Algorithm) {
-        self.encoder.get_or_insert_with(|| compress::Encoder::new(algorithm));
+        let tuning = self.tuning;
+        self.encoder.get_or_insert_with(|| compress::Encoder::new(algorithm, tuning));
     }
 
     /// The wire bytes of `batch`. An error means the stream is unusable: close the connection.
@@ -273,7 +280,7 @@ impl BatchWriter {
         if !batch.is_large() {
             return self.encode(&batch);
         }
-        let mut moved = std::mem::take(self);
+        let mut moved = Self { tuning: self.tuning, encoder: self.encoder.take() };
         let (back, wire) = tokio::task::spawn_blocking(move || {
             let wire = moved.encode(&batch);
             (moved, wire)

@@ -135,8 +135,8 @@ A change that breaks one is a finding unless the same change adds a decision tha
   offer.
 - Decompression is bounded on every receiver, including the hub's Tailscale listener: one `0x03`
   frame inflates to at most 1 MiB + 4 bytes, a zstd stream may not ask for a window above
-  1 MiB, and anything past that, corrupt data, or a piece that ends inside an inner frame is a
-  fatal framing error. Memory per connection is fixed by these limits (about 2.6 MiB with zstd);
+  128 KiB from a hub or above 1 MiB from anyone else, and anything past that, corrupt data, or a piece that ends inside an inner frame is a
+  fatal framing error. Memory per connection is fixed by these limits (about 1 MiB on the hub's end with zstd);
   a hostile admitted client cannot grow it.
 - **Compression side channel (CRIME/BREACH).** Content an attacker can influence (a web page or
   file an agent reads, a tool's output) shares the compressed context with whatever else flows in
@@ -149,7 +149,11 @@ A change that breaks one is a finding unless the same change adds a decision tha
   in a transcript. Residual risk: text a user types into an ordinary prompt and its echo in the
   transcript are compressed; they are not marked secret anywhere in the protocol.
 - The context never outlives the connection: nothing compressed is stored, and a reconnect
-  starts fresh.
+  starts fresh. The `zstd-d1` dictionary is a constant compiled into every build, so it is
+  published: it is trained only on sanitized shapes (keys, protocol words, numbers; every other
+  string replaced) and the repository's own docs, never on raw traffic, which would embed
+  fragments of a user's conversations. Check a replacement with `strings` before committing it.
+  A dictionary never comes from the peer.
 
 ### One connection, one route (invariants 1 and 14)
 

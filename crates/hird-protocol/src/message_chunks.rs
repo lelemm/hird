@@ -71,6 +71,11 @@ impl Decoder {
         self.enabled = true;
     }
 
+    /// Refuses compressed streams whose window is above `2^window_log_max` (a hub's limit).
+    pub fn limit_compression_window(&mut self, window_log_max: u32) {
+        self.physical.limit_window(window_log_max);
+    }
+
     /// Accepts negotiated `0x03` frames of `algorithm` from now on ([`compress`]).
     pub fn enable_compression(&mut self, algorithm: compress::Algorithm) {
         self.physical.enable(algorithm);

@@ -167,7 +167,7 @@ async fn pump(
     };
     let write = async {
         // The connection's compression stream: it starts with this connection and ends with it.
-        let mut compressor = BatchWriter::default();
+        let mut compressor = BatchWriter::new(hird_protocol::compress::HUB_TO_TARGET);
         while let Some(first) = frames.recv().await {
             // Whatever the core has already queued goes out in the same write, in order.
             let mut raw = first.bytes.len();

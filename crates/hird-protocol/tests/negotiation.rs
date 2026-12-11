@@ -508,7 +508,7 @@ fn session_with_compression(chosen: Option<&str>) -> ClientSession {
     let mut session = ClientSession::new(client());
     let (messages, _) = Daemon::new().take(&mut session);
     let Message::Request { id, params, .. } = &messages[0] else { panic!() };
-    assert_eq!(params["compression"], json!(["zstd", "deflate"]), "the offer, most preferred first");
+    assert_eq!(params["compression"], json!(["zstd-d1", "zstd", "deflate"]), "the offer, most preferred first");
     let negotiated = negotiate(SUPPORTED, SUPPORTED).unwrap();
     let mut init = initialize_result(answer_json(&negotiated), codegen::SCHEMA_HASH_V1);
     if let Some(chosen) = chosen {
@@ -528,11 +528,11 @@ fn compression_is_used_only_when_the_daemon_confirms_an_offered_algorithm() {
     let mut wire = Vec::new();
     let mut ping = Vec::new();
     encode_message_frame(&Message::notification("thread/updated", json!({})).to_json(), &mut ping).unwrap();
-    Encoder::new(Algorithm::Zstd).encode(&ping, &mut wire).unwrap();
+    Encoder::new(Algorithm::Zstd, hird_protocol::compress::DAEMON_TO_HUB).encode(&ping, &mut wire).unwrap();
     assert!(old.receive(&wire).is_err());
     // A name this build never offered is not taken.
     assert_eq!(session_with_compression(Some("lz4")).compression(), None);
-    for algorithm in [Algorithm::Zstd, Algorithm::Deflate] {
+    for algorithm in hird_protocol::compress::OFFER {
         let mut session = session_with_compression(Some(algorithm.name()));
         assert_eq!(session.compression(), Some(algorithm));
         // The daemon's frames after the answer may be compressed, mixed with plain ones.
@@ -540,7 +540,7 @@ fn compression_is_used_only_when_the_daemon_confirms_an_offered_algorithm() {
         let mut response = Vec::new();
         encode_message_frame(&Message::Response { id: id.clone(), result: json!({}) }.to_json(), &mut response).unwrap();
         let mut wire = Vec::new();
-        Encoder::new(algorithm).encode(&response, &mut wire).unwrap();
+        Encoder::new(algorithm, hird_protocol::compress::DAEMON_TO_HUB).encode(&response, &mut wire).unwrap();
         let events = session.receive(&wire).unwrap();
         assert!(matches!(events.as_slice(), [SessionEvent::Response { id: got, .. }] if *got == id), "{events:?}");
     }

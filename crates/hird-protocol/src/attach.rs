@@ -291,6 +291,10 @@ pub mod names {
     pub const PREVIEW_LIST: &str = "hub/preview/list";
     /// Window → hub, first message: exchange builds.
     pub const HELLO: &str = "hub/hello";
+    /// Hub → a window that offered compression in its hello, sent plain right before the hello
+    /// answer: `{ algorithm }`. Every frame after it may be compressed, the answer included
+    /// (docs/03-protocol.md#compressed-frames). `HubClient` consumes it.
+    pub const COMPRESSION: &str = "hub/compression";
     /// Hub → a window that asked for `indexPatches` in its hello: the fields of one thread
     /// summary that changed ([`super::IndexPatch`], P619).
     pub const INDEX_PATCH: &str = "hub/index/patch";

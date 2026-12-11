@@ -1258,19 +1258,21 @@ impl Core {
         let hello = self.clients.get(&client).map_or(Hello::None, |c| c.hello);
         if method == attach::names::HELLO {
             let result = self.on_hello(client, params);
-            // Compression starts after this answer, which itself is always plain.
             let compression = result.as_ref().ok().and_then(|r| r["compression"].as_str()).and_then(hird_protocol::compress::Algorithm::parse);
             let reports = self.cfg.host_update_report.is_some() || self.cfg.platform_update_report.is_some();
             if compression.is_none() && !reports {
                 return Some(result);
             }
-            // The answer first, then how the last update ended.
-            self.reply(client, id.clone(), result);
+            // Agreed: a plain notice names the algorithm, then everything is compressed, the
+            // answer (often the largest message of an attach) included.
             if let Some(algorithm) = compression
                 && let Some(c) = self.clients.get(&client)
             {
+                let _ = c.tx.send(Message::notification(attach::names::COMPRESSION, json!({ "algorithm": algorithm.name() })));
                 c.tx.start_compression(algorithm);
             }
+            // The answer first, then how the last update ended.
+            self.reply(client, id.clone(), result);
             if reports {
                 self.host_update_report(client);
             }

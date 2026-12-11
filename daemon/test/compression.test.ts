@@ -13,12 +13,13 @@ import {
   MAX_INFLATED,
   staysPlain,
   supported,
+  ZSTD_D1,
   type Algorithm,
 } from "../src/protocol/compression.js";
 import { encodeDataFrame, encodeMessageFrame, FrameDecoder, LENGTH_PREFIX, type Frame } from "../src/protocol/frame.js";
 import { FAKE, opId, startDaemon, text, tmpHome, until, TestClient } from "./helpers.js";
 
-const BOTH: Algorithm[] = ["zstd", "deflate"];
+const BOTH: Algorithm[] = ["zstd-d1", "zstd", "deflate"];
 
 function event(i: number): string {
   return JSON.stringify({ method: "thread/event", params: { threadId: `019b2c4e-aaaa-bbbb-cccc-00000000000${i % 7}`, seq: 1000 + i, event: { type: "itemUpdated", item: { id: `item-${i}`, text: `delta number ${i}` } } } });
@@ -49,7 +50,9 @@ function decoder(algorithm: Algorithm): CompressedFrameDecoder {
 }
 
 test("compression: the first offered algorithm this runtime has is chosen", () => {
-  assert.deepEqual(supported(), typeof zlib.createZstdCompress === "function" ? ["zstd", "deflate"] : ["deflate"]);
+  assert.deepEqual(supported(), typeof zlib.createZstdCompress === "function" ? ["zstd-d1", "zstd", "deflate"] : ["deflate"]);
+  assert.ok(ZSTD_D1, "the generated dictionary is intact");
+  assert.equal(choose(["zstd-d1", "zstd"], ["zstd", "deflate"]), "zstd", "a Node whose zstd takes no dictionary skips zstd-d1");
   assert.equal(choose(["lz4", "deflate", "zstd"]), "deflate");
   assert.equal(choose(["zstd", "deflate"], ["deflate"]), "deflate", "an older Node without zstd falls back");
   assert.equal(choose(["lz4"]), null);
@@ -112,20 +115,21 @@ test("compression: refused unless agreed, bombs and torn frames are fatal", asyn
 
     // Twice the largest inner frame, of zeros.
     const zeros = Buffer.alloc(2 * MAX_INFLATED);
-    const bomb = algorithm === "zstd"
-      ? zlib.zstdCompressSync(zeros, { params: { [zlib.constants.ZSTD_c_windowLog]: 19, [zlib.constants.ZSTD_c_contentSizeFlag]: 0 } })
+    const dict = algorithm === "zstd-d1" ? { dictionary: ZSTD_D1! } : {};
+    const bomb = algorithm !== "deflate"
+      ? zlib.zstdCompressSync(zeros, { params: { [zlib.constants.ZSTD_c_windowLog]: 19, [zlib.constants.ZSTD_c_contentSizeFlag]: 0 }, ...dict } as zlib.ZstdOptions)
       : zlib.deflateRawSync(zeros, { finishFlush: zlib.constants.Z_SYNC_FLUSH }).subarray(0, -4);
     await assert.rejects(decodeAll(decoder(algorithm), wrap(bomb)), /past the limit/);
-    if (algorithm === "zstd") {
+    if (algorithm !== "deflate") {
       // A window above 1 MiB is refused before anything is decompressed.
-      const wide = zlib.zstdCompressSync(zeros);
+      const wide = zlib.zstdCompressSync(zeros, dict as zlib.ZstdOptions);
       await assert.rejects(decodeAll(decoder(algorithm), wrap(wide)), /too much memory/);
     }
 
     // A 0x03 frame that ends inside an inner frame.
     const whole = encodeMessageFrame("a whole message");
-    const torn = algorithm === "zstd"
-      ? zlib.zstdCompressSync(whole.subarray(0, whole.length - 3))
+    const torn = algorithm !== "deflate"
+      ? zlib.zstdCompressSync(whole.subarray(0, whole.length - 3), dict as zlib.ZstdOptions)
       : zlib.deflateRawSync(whole.subarray(0, whole.length - 3), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).subarray(0, -4);
     await assert.rejects(decodeAll(decoder(algorithm), wrap(torn)), /inside an inner frame/);
 
@@ -154,7 +158,7 @@ test("compression: an older host gets plain frames; a newer one a compressed str
 
     for (let round = 0; round < 2; round++) {
       const c = await TestClient.connect(daemon.socketPath);
-      const init = await c.initialize("c_new", "new-host", true, [], ["zstd", "deflate"]);
+      const init = await c.initialize("c_new", "new-host", true, [], ["zstd-d1", "zstd", "deflate"]);
       assert.equal(init.compression, supported()[0]);
       // Requests go compressed; answers come back compressed.
       const started: any = await c.request("thread/start", { opId: opId(), instance: FAKE, cwd: home, input: text("/fake say hello compressed world") });
@@ -189,5 +193,23 @@ test("compression: a broken 0x03 frame from the host closes the connection", asy
   } finally {
     await daemon.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("compression: every call returns exactly its own output, whatever the sizes", async () => {
+  for (const algorithm of BOTH) {
+    const enc = new FrameCompressor(algorithm);
+    const dec = decoder(algorithm);
+    let seed = 7;
+    const rand = (n: number) => (seed = (seed * 1103515245 + 12345) >>> 0) % n;
+    for (let i = 0; i < 400; i++) {
+      // Text from a few bytes to 200 KB: large outputs overflow the stream's buffer.
+      const size = [20, 300, 5_000, 70_000, 200_000][rand(5)]!;
+      const payload = Array.from({ length: Math.ceil(size / 12) }, () => `w${rand(5000)} `).join("").slice(0, size);
+      const wire = Buffer.concat(await enc.encode([encodeMessageFrame(payload)]));
+      assert.deepEqual(await decodeAll(dec, wire), [{ kind: "message", payload: Buffer.from(payload) }], `${algorithm} #${i}`);
+    }
+    enc.close();
+    dec.close();
   }
 });
