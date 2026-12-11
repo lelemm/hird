@@ -45,6 +45,10 @@ pub struct InitializeParams {
     /// Additive capabilities the coordinating client supports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_features: Option<Vec<Capability>>,
+    /// Stream compression algorithms the client can send and receive in `0x03` frames, most
+    /// preferred first (`["zstd", "deflate"]`; docs/03-protocol.md#compressed-frames).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<Vec<String>>,
 }
 
 /// The daemon's build and on-disk state format.
@@ -80,6 +84,9 @@ pub struct InitializeResult {
     /// True when the client and daemon can both send message fragments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_chunks: Option<bool>,
+    /// The offered compression algorithm the daemon chose; absent: no `0x03` frames either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,

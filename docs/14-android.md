@@ -175,12 +175,23 @@ The phone's link is often mobile data, so the attach carries only what is on scr
 - **The sidebar fills a page at a time.** A phone starting without an index requests a 24 KiB
   first page from each connected target. It can show those rows while the rest of the index
   arrives (P400).
+- **The link is compressed (Proposed, P616).** The phone offers zstd in `hub/hello`; once the hub
+  agrees, both directions are one compressed stream per connection
+  ([03](03-protocol.md#compressed-frames)), started fresh on every reconnect. Answers to secret
+  questions travel uncompressed.
 
 Measured with `crates/hird-app/tests/remote_link.rs` (`--ignored`): the Android controller
 through a 75 ms-each-way, 1 Mbit/s loopback proxy to a real hub and `hirdd` (fake provider).
 Echo of a key in the controller: about 3 ms at the 90th percentile, independent of the link.
 Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. Streaming a
 400-word answer in the open thread: about 19 KB down.
+
+With compression (P616, measured 2026-12-10 against the same build without it): a 20 MB tool
+output in an unopened thread, 39.3 KB → 2.4 KB down; opening that thread 41.6 KB → 1.3 KB;
+streaming the 400-word answer 23.4 KB → 1.8 KB down; attaching to a listed thread 7.7 KB →
+3.7 KB both ways (the hello and the first messages of a fresh context cost the most);
+reconnecting while typing 10.2 KB → 3.8 KB; idle 5 s 425 B → 249 B. Over the whole run, 129.6 KB
+→ 14.1 KB (−89 %).
 
 ## Startup
 

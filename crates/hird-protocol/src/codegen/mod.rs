@@ -111,7 +111,7 @@ pub fn current_schema() -> Value {
         "x-yaac-frame": {
             "lengthPrefix": "u32 little-endian; counts the kind byte and the payload",
             "maxFrameLen": frame::MAX_FRAME_LEN,
-            "kinds": { "message": frame::KIND_MESSAGE, "data": frame::KIND_DATA },
+            "kinds": { "message": frame::KIND_MESSAGE, "data": frame::KIND_DATA, "compressed": frame::KIND_COMPRESSED },
             "dataChunkMin": schedule::CHUNK_MIN,
             "dataChunkMax": schedule::CHUNK_MAX,
         },

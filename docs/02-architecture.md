@@ -236,7 +236,8 @@ local socket:
   message. The refusal is logged with the peer's address. At most eight connections wait for
   this check at once; more are closed.
 - **What it carries.** An admitted connection is an ordinary attach: the same frames, the same
-  methods, the same `hub/hello` build rule as the local socket. The exception: only a client
+  methods, the same `hub/hello` build rule as the local socket. `HubClient` offers [stream compression](03-protocol.md#compressed-frames)
+  in every hello; once the hub agrees, both directions use `0x03` frames. The exception: only a client
   admitted here may send the frozen `hub/update/request`, which asks the hub to install a newer
   build on this computer ([install](install.md#updating-from-the-phone)). For the hub's direct
   lifecycle controls, a client admitted here is refused
@@ -1352,6 +1353,17 @@ measurements.
 | `hirdd` daemon bundle (sent on each HIRD update) | under 3 MB |
 | `hirdd` runtime (once per target per runtime version) | as small as the chosen runtime allows; shown with progress |
 | `hirdd` resident memory, idle | under 60 MB |
+
+Stream compression ([P616](03-protocol.md#compressed-frames)) costs memory per connection,
+created only once negotiated and freed with the connection. zstd at level 3 with a 512 KiB
+window and `hashLog` 16 / `chainLog` 15: about 1.6 MiB per compressor (measured 2.0 MiB with
+level 3's default tables) and 1.0 MiB per decompressor, so about 2.6 MiB per connection on each
+end — on the hub, per target and per attached window or phone, which is a large share of the
+hub's 20 MB budget with several targets; with deflate, about 300 KiB and 50 KiB. A smaller
+window trades ratio for memory: 256 KiB saves about 0.5 MiB per connection end for 1 point of
+ratio on the owner's traffic. A decompressed `0x03` frame
+needs at most one more 1 MiB frame buffer, the same bound as an ordinary frame. `hirdd`'s side
+runs on Node's thread pool.
 
 Memory is measured for the whole local process tree — the window, the hub, its `ssh` or
 `wsl.exe` children, and the local `hirdd` — not one binary alone.

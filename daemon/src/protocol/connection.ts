@@ -17,7 +17,8 @@ import type {
 } from "./generated/types.js";
 import { FROZEN_CORE_METHODS, METHODS, METHOD_INFO, NOTIFICATIONS, NOTIFICATION_INFO } from "./generated/constants.js";
 import type { MethodInfo } from "./generated/constants.js";
-import { FrameDecoder, FrameError, MAX_FRAME_LEN, encodeMessageFrame, type Frame } from "./frame.js";
+import { FrameError, MAX_FRAME_LEN, encodeMessageFrame, type Frame } from "./frame.js";
+import { choose, CompressedFrameDecoder, FrameCompressor, type Algorithm } from "./compression.js";
 import { encodeMessageFrames, MessageChunks } from "./message-chunks.js";
 import { decodeMessage, encodeMessage, MessageDecodeError, RpcError, type Message } from "./rpc.js";
 import { Scheduler, type TrafficClass } from "./scheduler.js";
@@ -77,6 +78,10 @@ export interface ConnectionView {
 }
 
 const LOW_WATER = 64 * 1024;
+/** Queued after the `initialize` answer: frames after it may be compressed, never the answer. */
+const START_COMPRESSION = Buffer.alloc(0);
+/** Ready frames are compressed together up to this many raw bytes. */
+const BATCH_LIMIT = 64 * 1024;
 
 function info(method: string): MethodInfo | undefined {
   return (METHOD_INFO as Record<string, MethodInfo>)[method];
@@ -88,7 +93,14 @@ function metricMethod(method?: string): string {
 }
 
 export class ServerConnection implements ConnectionView {
-  private readonly decoder = new FrameDecoder();
+  private readonly decoder = new CompressedFrameDecoder();
+  /** Inbound frames wait while a compressed one is being decompressed (wire order). */
+  private inflating = false;
+  /** Agreed in `initialize`; the encoder exists once the answer has been written. */
+  private compression: Algorithm | null = null;
+  private encoder: FrameCompressor | null = null;
+  /** Raw bytes taken from the scheduler and being compressed now; nothing else is written meanwhile. */
+  private compressing = 0;
   private messageChunks: MessageChunks | null = null;
   private readonly scheduler = new Scheduler();
   private dialect: Dialect | null = null;
@@ -173,55 +185,83 @@ export class ServerConnection implements ConnectionView {
 
   private onBytes(chunk: Buffer): void {
     if (this.closed) return;
-    const queuedAt = performance.now();
-    let frames: Frame[];
-    try {
-      frames = this.decoder.decode(chunk);
-    } catch (e) {
-      // Framing cannot resynchronise: close the stream.
-      this.log(`fatal framing error: ${(e as FrameError).message}`);
-      this.destroy();
-      return;
-    }
-    for (const physical of frames) {
-      if (this.closed) return;
-      let frame: Frame | null;
+    this.decoder.push(chunk);
+    if (!this.inflating) this.drainInbound(performance.now());
+  }
+
+  /** Handles complete frames in wire order. A compressed one pauses this until its inner
+   * frames are handled; everything after it waits. */
+  private drainInbound(queuedAt: number): void {
+    while (!this.closed) {
+      let outer: ReturnType<CompressedFrameDecoder["next"]>;
       try {
-        frame = this.messageChunks ? this.messageChunks.accept(physical) : physical;
+        outer = this.decoder.next();
       } catch (e) {
-        this.log(`fatal message-fragment error: ${(e as Error).message}`);
+        // Framing cannot resynchronise: close the stream.
+        this.log(`fatal framing error: ${(e as FrameError).message}`);
         this.destroy();
         return;
       }
-      if (!frame) continue;
-      if (frame.kind === "data") {
-        recordTime("inbound queue data", queuedAt);
-        recordBytes("inbound data", frame.bytes.length);
-        if (this.session?.onData) {
-          try {
-            this.session.onData(frame.stream, frame.bytes);
-          } catch (e) {
-            this.log(`fatal data-stream error: ${(e as Error).message}`);
-            this.destroy();
-            return;
+      if (!outer) return;
+      if (outer.kind !== "compressed") {
+        this.onFrame(outer, queuedAt);
+        continue;
+      }
+      this.inflating = true;
+      this.decoder.inflate(outer.payload).then(
+        (frames) => {
+          this.inflating = false;
+          for (const frame of frames) {
+            if (this.closed) return;
+            this.onFrame(frame, queuedAt);
           }
-        }
-        continue;
-      }
-      let message: Message;
-      try {
-        message = decodeMessage(frame.payload);
-      } catch (e) {
-        const err = e as MessageDecodeError;
-        this.reply({ type: "error", id: err.id, error: { code: err.code, message: err.message } }, "control");
-        continue;
-      }
-      const method = message.type === "request" || message.type === "notification"
-        ? message.method : typeof message.id === "number" ? this.outgoing.get(message.id)?.method : undefined;
-      recordBytes(`inbound ${metricMethod(method)}`, frame.payload.length);
-      recordTime("inbound queue message", queuedAt);
-      this.onMessage(message);
+          this.drainInbound(queuedAt);
+        },
+        (e: Error) => {
+          this.log(`fatal framing error: ${e.message}`);
+          this.destroy();
+        },
+      );
+      return;
     }
+  }
+
+  private onFrame(physical: Frame, queuedAt: number): void {
+    let frame: Frame | null;
+    try {
+      frame = this.messageChunks ? this.messageChunks.accept(physical) : physical;
+    } catch (e) {
+      this.log(`fatal message-fragment error: ${(e as Error).message}`);
+      this.destroy();
+      return;
+    }
+    if (!frame) return;
+    if (frame.kind === "data") {
+      recordTime("inbound queue data", queuedAt);
+      recordBytes("inbound data", frame.bytes.length);
+      if (this.session?.onData) {
+        try {
+          this.session.onData(frame.stream, frame.bytes);
+        } catch (e) {
+          this.log(`fatal data-stream error: ${(e as Error).message}`);
+          this.destroy();
+        }
+      }
+      return;
+    }
+    let message: Message;
+    try {
+      message = decodeMessage(frame.payload);
+    } catch (e) {
+      const err = e as MessageDecodeError;
+      this.reply({ type: "error", id: err.id, error: { code: err.code, message: err.message } }, "control");
+      return;
+    }
+    const method = message.type === "request" || message.type === "notification"
+      ? message.method : typeof message.id === "number" ? this.outgoing.get(message.id)?.method : undefined;
+    recordBytes(`inbound ${metricMethod(method)}`, frame.payload.length);
+    recordTime("inbound queue message", queuedAt);
+    this.onMessage(message);
   }
 
   private onMessage(message: Message): void {
@@ -350,7 +390,7 @@ export class ServerConnection implements ConnectionView {
       this.reply({ type: "error", id, error: { code: "invalid_request", message: "already initialized" } }, "control");
       return;
     }
-    const p = (params ?? {}) as { protocol?: unknown; client?: unknown; messageChunks?: unknown; workflowCards?: unknown; clientFeatures?: unknown };
+    const p = (params ?? {}) as { protocol?: unknown; client?: unknown; messageChunks?: unknown; workflowCards?: unknown; clientFeatures?: unknown; compression?: unknown };
     const remote = parseRange(p.protocol);
     const client = p.client as ClientInfo | undefined;
     if (!remote || !client || typeof client.name !== "string" || typeof client.version !== "string") {
@@ -395,16 +435,23 @@ export class ServerConnection implements ConnectionView {
     if (this.dialect.messageSourceClient) capabilities.push("messageSource");
     if (this.dialect.threadWake) capabilities.push("threadWake");
     if (this.dialect.requestDismiss) capabilities.push("requestDismiss");
+    const compression = choose(p.compression);
     const result = {
       protocol: negotiated.answer(),
       ...(p.messageChunks === true ? { messageChunks: true } : {}),
+      ...(compression ? { compression } : {}),
       features: this.dialect.features().fold(capabilities),
       terminalUnavailableReason: terminal?.unavailableReason,
       schemaHash: this.dialect.schemaHash(),
       daemon: this.host.daemonInfo(),
       target: this.host.targetFacts(),
     };
+    // The host sends 0x03 only after it reads this answer; this side compresses only what is
+    // written after the answer itself (the marker follows it in the FIFO control queue).
+    if (compression) this.decoder.enable(compression);
+    this.compression = compression;
     this.reply({ type: "response", id, result }, "control");
+    if (compression) this.scheduler.pushFrame("control", START_COMPRESSION);
     if (p.messageChunks === true) this.messageChunks = new MessageChunks();
     this.session = this.openSession(this);
   }
@@ -470,7 +517,7 @@ export class ServerConnection implements ConnectionView {
   }
 
   backlogBytes(): number {
-    return this.scheduler.pendingControlBytes() + this.scheduler.pendingBulkBytes() + (this.transport.writableLength ?? 0);
+    return this.scheduler.pendingControlBytes() + this.scheduler.pendingBulkBytes() + this.compressing + (this.transport.writableLength ?? 0);
   }
 
   transportLoad() {
@@ -480,28 +527,88 @@ export class ServerConnection implements ConnectionView {
   /** Writes frames while the transport takes them. Bulk frames go one at a time. */
   private flush(): void {
     if (this.closed) return;
-    while (!this.waitingDrain && !this.bulkInFlight) {
+    while (!this.waitingDrain && !this.bulkInFlight && this.compressing === 0) {
       const next = this.scheduler.next();
       if (!next) break;
+      if (next.bytes === START_COMPRESSION) {
+        this.encoder ??= new FrameCompressor(this.compression!);
+        continue;
+      }
+      if (this.encoder) {
+        this.flushCompressed(next);
+        continue;
+      }
       if (next.class !== "control") {
-        this.bulkInFlight = true;
-        const started = performance.now();
-        const len = next.bytes.length;
-        const ok = this.transport.write(next.bytes, () => {
-          this.bulkInFlight = false;
-          if (next.class === "bulk") this.scheduler.onWritten(len, performance.now() - started);
-          this.flush();
-        });
-        if (!ok) this.waitingDrain = true;
+        this.writeTracked(next.bytes, next.class, next.bytes.length);
       } else if (!this.transport.write(next.bytes)) {
         this.waitingDrain = true;
       }
     }
-    if (this.closing && this.scheduler.isIdle() && !this.bulkInFlight) {
+    if (this.closing && this.scheduler.isIdle() && !this.bulkInFlight && this.compressing === 0) {
       this.transport.end();
       return;
     }
     if (this.backlogBytes() < LOW_WATER) this.fireWritable();
+  }
+
+  /** A frame other than control: one in flight at a time, timed for chunk sizing. */
+  private writeTracked(bytes: Buffer | Buffer[], cls: "bulk" | "interactive", rawLen: number): void {
+    this.bulkInFlight = true;
+    const started = performance.now();
+    const parts = Array.isArray(bytes) ? bytes : [bytes];
+    let ok = true;
+    parts.forEach((part, i) => {
+      const last = i === parts.length - 1;
+      ok = this.transport.write(part, last ? () => {
+        this.bulkInFlight = false;
+        if (cls === "bulk") this.scheduler.onWritten(rawLen, performance.now() - started);
+        this.flush();
+      } : undefined) && ok;
+    });
+    if (!ok) this.waitingDrain = true;
+  }
+
+  /**
+   * Compressed writing: the frames ready now (up to BATCH_LIMIT raw bytes, in the scheduler's
+   * order; a bulk or interactive frame ends the batch and is tracked as before) are compressed
+   * on the thread pool, then written. Nothing else is taken from the scheduler meanwhile, so the
+   * order holds and the scheduler still picks at every write. Nothing waits for more input.
+   */
+  private flushCompressed(first: { bytes: Buffer; class: "control" | "bulk" | "interactive" }): void {
+    const batch = [first.bytes];
+    let rawLen = first.bytes.length;
+    let tracked: "bulk" | "interactive" | null = first.class === "control" ? null : first.class;
+    while (!tracked && rawLen < BATCH_LIMIT) {
+      const more = this.scheduler.next();
+      if (!more) break;
+      if (more.bytes === START_COMPRESSION) continue;
+      batch.push(more.bytes);
+      rawLen += more.bytes.length;
+      if (more.class !== "control") tracked = more.class;
+    }
+    this.compressing = rawLen;
+    this.encoder!.encode(batch).then(
+      (wire) => {
+        this.compressing = 0;
+        if (this.closed) return;
+        let wireLen = 0;
+        for (const part of wire) wireLen += part.length;
+        recordBytes("outbound compressed wire", wireLen);
+        if (tracked) {
+          this.writeTracked(wire, tracked, rawLen);
+        } else {
+          for (const part of wire) {
+            if (!this.transport.write(part)) this.waitingDrain = true;
+          }
+        }
+        this.flush();
+      },
+      (e: Error) => {
+        this.compressing = 0;
+        this.log(`fatal compression error: ${e.message}`);
+        this.destroy();
+      },
+    );
   }
 
   /** Closes once everything queued is written. */
@@ -519,6 +626,8 @@ export class ServerConnection implements ConnectionView {
   private teardown(): void {
     if (this.closed) return;
     this.closed = true;
+    this.encoder?.close();
+    this.decoder.close();
     for (const p of this.outgoing.values()) {
       if (p.timer) clearTimeout(p.timer);
       p.reject(new RpcError("connection_closed", `${p.method}: the host connection closed`));

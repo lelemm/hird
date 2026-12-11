@@ -42,6 +42,7 @@ frames:
 | --- | --- |
 | `0x01` message | One UTF-8 JSON object. |
 | `0x02` data | `stream: u32 LE` followed by raw bytes. Used for uploads and other bulk transfers. |
+| `0x03` compressed | The next piece of the connection's compressed stream, once negotiated ([compressed frames](#compressed-frames)). It decompresses to whole `0x01` / `0x02` frames. |
 
 JSON is the MVP encoding because it is debuggable and fast enough. The kind byte leaves room to
 add a binary message encoding later without a breaking change.
@@ -85,6 +86,58 @@ A peer without the extension still uses one-frame JSON. Oversize RPC results ret
 error. If a journal event exceeds the negotiated size limit, its subscription pauses at
 that sequence and records a diagnostic. The original entry remains in the journal, and
 other subscriptions stay connected.
+
+### Compressed frames
+
+**Proposed (P616).** Every framed link may compress: hub ⇄ `hirdd` (local, SSH, WSL) and
+window or phone ⇄ hub (local socket, Tailscale, `hub-bridge`). It is negotiated once per
+connection, in the handshake, like `messageChunks`:
+
+```jsonc
+// initialize params (hub → hirdd), and hub/hello params (window → hub)
+"compression": ["zstd", "deflate"]          // what the client speaks, most preferred first
+// initialize result, and hub/hello result
+"compression": "zstd"                       // the first offered algorithm the server speaks
+```
+
+A peer that omits the field, or answers without it, gets plain frames both ways. Each side
+sends `0x03` frames only after the answer that agreed: the server after writing it, the client
+after reading it. The answer itself is always plain. A receiver that did not agree treats
+`0x03` as an unknown kind.
+
+- **One stream per direction.** The payloads of all `0x03` frames in one direction are one
+  compressed stream whose window lives as long as the connection, so field names, thread ids and
+  item ids that every event repeats cost almost nothing after the first time. Each `0x03` frame
+  ends with a flush and decompresses to whole inner frames, which go through the ordinary decoder
+  (including [message chunks](#oversized-json-messages)) in wire order. Plain frames stay legal
+  at any time and interleave freely.
+- **zstd** (preferred): level 3, a 512 KiB window (`windowLog` 19), `hashLog` 16 and
+  `chainLog` 15, no checksum, one zstd frame
+  per direction that never ends; each piece ends with `ZSTD_e_flush`. A receiver refuses a
+  window above 1 MiB.
+- **deflate** (fallback, for a `hirdd` whose Node has no zstd): raw DEFLATE (RFC 1951) at level
+  1 with its 32 KiB window; each piece ends with a sync flush whose `00 00 FF FF` tail is left
+  off and appended again by the receiver, as WebSocket's permessage-deflate does.
+- **Where it happens.** Compression wraps what the writer is about to put on the wire, after
+  [scheduling](#scheduling-and-flow-control) and message chunking, so classes, credit and lanes
+  are unchanged. Frames already queued for the writer go out in one write; consecutive frames
+  share a `0x03` frame up to 16 KiB of raw bytes, so a small control message never waits for a
+  large chunk to decompress. Nothing is held back to wait for more input. A frame above
+  1 MiB − 16 KiB travels plain, so a `0x03` frame always fits the frame limit.
+- **Secrets stay out.** A message that names `request/respond`, `inbox/respond` or
+  `hub/ssh/signIn` (an answer to a secret question or form field, an SSH password) is written as
+  a plain frame in its place, never into the shared context ([threat model](threat-model.md)).
+- **Limits.** One `0x03` frame decompresses to at most 1 MiB + 4 bytes (one largest inner
+  frame). A larger result, corrupt data, an ended stream, an empty payload, a piece that ends
+  inside an inner frame, or a `0x03` frame inside a `0x03` frame is a fatal framing error: the
+  connection closes and reconnects as after any drop. A torn connection never delivers a partial
+  frame.
+- **Reconnect.** The context belongs to the connection. A new connection renegotiates and starts
+  fresh on both sides; resume (journal positions, subscriptions, operation ids) never depends on
+  an old context.
+- **Off the loop.** The hub compresses a batch of more than 16 KiB on its blocking pool, not on
+  its one I/O thread; `hirdd` uses Node's zlib and zstd streams, which run on the thread pool;
+  the window and phone compress on their attach writer thread.
 
 ## Messages
 

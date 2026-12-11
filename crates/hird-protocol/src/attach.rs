@@ -499,6 +499,10 @@ pub struct HelloParams {
     /// Presence opts this connection in to message source attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_device: Option<crate::MessageDevice>,
+    /// Stream compression the client can send and receive in `0x03` frames, most preferred
+    /// first (docs/03-protocol.md#compressed-frames). `HubClient` adds it to every hello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<Vec<String>>,
 }
 
 /// `hub/hello` result.
@@ -544,6 +548,10 @@ pub struct HelloResult {
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,
+    /// The offered compression algorithm the hub chose. Frames after this answer may be
+    /// compressed; absent (an older hub, or no offer): none either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
 }
 
 /// What runs a hub (`hub/hello`'s `hubKind`, docs/17-updates.md#what-runs-the-hub).

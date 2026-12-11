@@ -5,7 +5,8 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import { FrameDecoder, encodeMessageFrame, encodeDataFrame, type Frame } from "../src/protocol/frame.js";
+import { encodeMessageFrame, encodeDataFrame, type Frame } from "../src/protocol/frame.js";
+import { CompressedFrameDecoder, FrameCompressor, type Algorithm } from "../src/protocol/compression.js";
 import { encodeMessageFrames, MessageChunks } from "../src/protocol/message-chunks.js";
 import { decodeMessage, encodeMessage, type Message } from "../src/protocol/rpc.js";
 import type { ErrorObject, Item, ThreadEventParams } from "../src/protocol/generated/types.js";
@@ -74,7 +75,13 @@ export class TestClient {
   readonly messages: Message[] = [];
   readonly notifications: Array<{ method: string; params: any }> = [];
   readonly rawIn: Buffer[] = [];
-  private decoder = new FrameDecoder();
+  private decoder = new CompressedFrameDecoder();
+  private inflating = false;
+  /** Set once `initialize` agreed to compression: frames written after that are compressed. */
+  encoder: FrameCompressor | null = null;
+  private outbound: Promise<void> = Promise.resolve();
+  private initializeId: number | null = null;
+  readonly rawOut: Buffer[] = [];
   private messageChunks: MessageChunks | null = null;
   private nextId = 1;
   private waiters = new Map<number | string, (m: Message) => void>();
@@ -84,10 +91,8 @@ export class TestClient {
   constructor(readonly socket: net.Socket) {
     socket.on("data", (chunk: Buffer) => {
       this.rawIn.push(Buffer.from(chunk));
-      for (const physical of this.decoder.decode(chunk)) {
-        const frame = this.messageChunks ? this.messageChunks.accept(physical) : physical;
-        if (frame) this.onFrame(frame);
-      }
+      this.decoder.push(chunk);
+      if (!this.inflating) this.drain();
     });
     socket.on("close", () => {
       this.closed = true;
@@ -104,9 +109,54 @@ export class TestClient {
     });
   }
 
+  /** Frames in wire order; a compressed one is decompressed before anything after it. */
+  private drain(): void {
+    for (;;) {
+      const outer = this.decoder.next();
+      if (!outer) return;
+      if (outer.kind !== "compressed") {
+        this.accept(outer);
+        continue;
+      }
+      this.inflating = true;
+      void this.decoder.inflate(outer.payload).then((frames) => {
+        this.inflating = false;
+        for (const f of frames) this.accept(f);
+        this.drain();
+      }, () => this.socket.destroy());
+      return;
+    }
+  }
+
+  private accept(physical: Frame): void {
+    const frame = this.messageChunks ? this.messageChunks.accept(physical) : physical;
+    if (frame) this.onFrame(frame);
+  }
+
+  /** Writes whole frames, through the compressor once one is agreed, in call order. */
+  write(frames: Buffer[]): void {
+    for (const f of frames) this.rawOut.push(f);
+    const encoder = this.encoder;
+    if (!encoder) {
+      for (const f of frames) this.socket.write(f);
+      return;
+    }
+    this.outbound = this.outbound.then(async () => {
+      for (const f of await encoder.encode(frames)) this.socket.write(f);
+    });
+  }
+
   private onFrame(f: Frame): void {
     if (f.kind !== "message") return;
     const m = decodeMessage(f.payload);
+    // The daemon may compress right after its initialize answer: switch before the next frame.
+    if (m.type === "response" && m.id === this.initializeId) {
+      const agreed = (m.result as { compression?: Algorithm }).compression;
+      if (agreed) {
+        this.decoder.enable(agreed);
+        this.encoder = new FrameCompressor(agreed);
+      }
+    }
     this.messages.push(m);
     if (m.type === "notification") this.notifications.push({ method: m.method, params: m.params });
     if ((m.type === "response" || m.type === "error") && m.id !== null) {
@@ -123,19 +173,18 @@ export class TestClient {
   }
 
   sendData(stream: number, bytes: Buffer): void {
-    this.socket.write(encodeDataFrame(stream, bytes));
+    this.write([encodeDataFrame(stream, bytes)]);
   }
 
   notify(method: string, params: unknown): void {
-    this.socket.write(encodeMessageFrame(encodeMessage({ type: "notification", method, params })));
+    this.write([encodeMessageFrame(encodeMessage({ type: "notification", method, params }))]);
   }
 
   async call(method: string, params: unknown = {}): Promise<Message> {
     const id = this.nextId++;
     const p = new Promise<Message>((resolve) => this.waiters.set(id, resolve));
-    for (const frame of encodeMessageFrames(encodeMessage({ type: "request", id, method, params }), this.messageChunks ? 0 : null)) {
-      this.socket.write(frame);
-    }
+    if (method === "initialize") this.initializeId = id;
+    this.write(encodeMessageFrames(encodeMessage({ type: "request", id, method, params }), this.messageChunks ? 0 : null));
     return p;
   }
 
@@ -145,9 +194,10 @@ export class TestClient {
     return (m as { result: T }).result;
   }
 
-  async initialize(id = "c_test", host = "test-host", messageChunks = false, clientFeatures: string[] = []): Promise<any> {
+  async initialize(id = "c_test", host = "test-host", messageChunks = false, clientFeatures: string[] = [], compression: string[] = []): Promise<any> {
     const result = await this.request("initialize", { protocol: { min: 1, max: 1 },
-      client: { name: "hird-test", version: "0.0.0", id, host }, ...(messageChunks ? { messageChunks } : {}), ...(clientFeatures.length ? { clientFeatures } : {}) });
+      client: { name: "hird-test", version: "0.0.0", id, host }, ...(messageChunks ? { messageChunks } : {}), ...(clientFeatures.length ? { clientFeatures } : {}),
+      ...(compression.length ? { compression } : {}) });
     if (messageChunks && result.messageChunks === true) this.messageChunks = new MessageChunks();
     return result;
   }

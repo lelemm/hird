@@ -24,11 +24,12 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use hird_protocol::StreamId;
+use hird_protocol::compress::{self, Algorithm};
 use hird_protocol::frame::Frame;
 use hird_protocol::message_chunks;
 use hird_protocol::rpc::{ErrorCode, ErrorObject, Message, RpcId};
@@ -47,6 +48,32 @@ pub struct HubClient {
     connected: Arc<AtomicBool>,
     next_id: AtomicI64,
     closer: Option<Box<dyn Fn() + Send + Sync>>,
+    /// The id of the last `hub/hello` sent: its answer says whether compression starts.
+    hello: Arc<Mutex<Option<RpcId>>>,
+}
+
+/// What the reader shares with the writer about compression (docs/03-protocol.md#compressed-frames):
+/// `hub/hello` offers it; the hub's answer picks one; from then on both directions may use
+/// `0x03` frames. The reader turns its own decoding on as it reads the answer, before the next
+/// frame, and the writer compresses every batch after that.
+#[derive(Clone, Default)]
+struct Compression {
+    hello: Arc<Mutex<Option<RpcId>>>,
+    chosen: Arc<OnceLock<Algorithm>>,
+}
+
+impl Compression {
+    /// Called by the reader for every message, before it is handed on.
+    fn observe(&self, message: &Message, decoder: &mut message_chunks::Decoder) {
+        let Message::Response { id, result } = message else { return };
+        let is_hello = self.hello.lock().is_ok_and(|hello| hello.as_ref() == Some(id));
+        if let Some(algorithm) = result["compression"].as_str().and_then(Algorithm::parse).filter(|_| is_hello)
+            && compress::OFFER.contains(&algorithm)
+        {
+            decoder.enable_compression(algorithm);
+            let _ = self.chosen.set(algorithm);
+        }
+    }
 }
 
 impl Drop for HubClient {
@@ -114,6 +141,8 @@ impl HubClient {
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
+        let compression = Compression::default();
+        let (reading, writing) = (compression.clone(), compression.clone());
         let close = Arc::new(tokio::sync::Notify::new());
         let (alive, closed) = (connected.clone(), close.clone());
         std::thread::Builder::new().name("hird-hub-client-pipe".into()).spawn(move || {
@@ -129,15 +158,16 @@ impl HubClient {
                             Ok(n) => n,
                         };
                         decoder.push(&buf[..n]);
-                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker) {
+                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
                             break;
                         }
                     }
                 };
                 let write = async {
-                    let mut frame = Vec::new();
-                    while let Some(message) = out_rx.recv().await {
-                        if message.encode(&mut frame).is_err() {
+                    let mut compressor = crate::attach_writer::BatchWriter::default();
+                    while let Some(first) = out_rx.recv().await {
+                        let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else { break };
+                        if frame.is_empty() {
                             continue;
                         }
                         if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() {
@@ -162,6 +192,7 @@ impl HubClient {
             connected,
             next_id: AtomicI64::new(1),
             closer: Some(Box::new(move || close.notify_one())),
+            hello: compression.hello,
         })
     }
 
@@ -225,12 +256,18 @@ impl HubClient {
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
+        let compression = Compression::default();
+        let (reading, writing) = (compression.clone(), compression.clone());
         let alive = connected.clone();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         std::thread::Builder::new().name("hird-hub-client-write".into()).spawn(move || {
-            let mut frame = Vec::new();
-            while let Some(message) = runtime.block_on(out_rx.recv()) {
-                if message.encode(&mut frame).is_err() {
+            let mut compressor = crate::attach_writer::BatchWriter::default();
+            while let Some(first) = runtime.block_on(out_rx.recv()) {
+                let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else {
+                    alive.store(false, Ordering::SeqCst);
+                    break;
+                };
+                if frame.is_empty() {
                     continue;
                 }
                 if writer.write_all(&frame).and_then(|()| writer.flush()).is_err() {
@@ -249,7 +286,7 @@ impl HubClient {
                     Ok(n) => n,
                 };
                 decoder.push(&buf[..n]);
-                if !deliver(&mut decoder, &in_tx, &data_tx, &waker) {
+                if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
                     break;
                 }
             }
@@ -264,13 +301,23 @@ impl HubClient {
             connected,
             next_id: AtomicI64::new(1),
             closer: None,
+            hello: compression.hello,
         })
     }
 
-    /// Queues a message for the hub. Never blocks.
-    pub fn send(&self, message: Message) -> Result<(), Disconnected> {
+    /// Queues a message for the hub. Never blocks. A `hub/hello` also offers compression.
+    pub fn send(&self, mut message: Message) -> Result<(), Disconnected> {
         if !self.is_connected() {
             return Err(Disconnected);
+        }
+        if let Message::Request { id, method, params } = &mut message
+            && method == hird_protocol::attach::names::HELLO
+            && let Some(params) = params.as_object_mut()
+        {
+            params.entry("compression").or_insert_with(|| compress::offer().into());
+            if let Ok(mut hello) = self.hello.lock() {
+                *hello = Some(id.clone());
+            }
         }
         if matches!(&message, Message::Response { .. }) {
             // Replies to the hub's browser calls can carry screenshots and page snapshots.
@@ -360,13 +407,24 @@ impl HubClient {
     }
 }
 
+/// The bytes of one write: `first` and whatever else is queued, compressed once the hub
+/// agreed. `None`: the compressor failed and the connection must end.
+fn next_write(rx: &mut crate::attach_writer::Receiver, first: crate::attach_writer::Packet, compressor: &mut crate::attach_writer::BatchWriter, compression: &Compression) -> Option<Vec<u8>> {
+    if let Some(algorithm) = compression.chosen.get() {
+        compressor.start(*algorithm);
+    }
+    let batch = rx.batch(first, compressor);
+    compressor.encode(&batch).ok()
+}
+
 /// Hands every complete message in `decoder` to the reader side. False when the connection
 /// should end (garbage from the hub, or nobody listening any more).
-fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn()) -> bool {
+fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn(), compression: &Compression) -> bool {
     loop {
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
                 let Ok(message) = Message::from_json(&payload) else { return false };
+                compression.observe(&message, decoder);
                 if in_tx.send(message).is_err() {
                     return false;
                 }

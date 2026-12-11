@@ -156,6 +156,7 @@ pub(crate) fn attach(
 ) -> bool {
     let client: ClientKey = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = crate::attach_writer::channel();
+    let inbound = tx.inbound();
     if core.send(CoreEvent::Attached { client, tx, remote }).is_err() {
         return false;
     }
@@ -163,14 +164,21 @@ pub(crate) fn attach(
     let core = core.clone();
     tokio::spawn(async move {
         tokio::select! {
-            () = read_loop(client, reader, core.clone()) => {}
+            () = read_loop(client, reader, core.clone(), inbound) => {}
             () = stop => { let _ = core.send(CoreEvent::Detached { client }); }
         }
     });
     true
 }
 
-async fn read_loop(client: ClientKey, mut reader: impl AsyncRead + Unpin, core: mpsc::UnboundedSender<CoreEvent>) {
+/// `inbound`: set when the hub agreed to compression in its hello answer; the client sends
+/// `0x03` frames only after reading that answer, so they are refused until then.
+async fn read_loop(
+    client: ClientKey,
+    mut reader: impl AsyncRead + Unpin,
+    core: mpsc::UnboundedSender<CoreEvent>,
+    inbound: std::sync::Arc<std::sync::OnceLock<hird_protocol::compress::Algorithm>>,
+) {
     let mut decoder = message_chunks::Decoder::new(true);
     let mut buf = vec![0u8; 64 * 1024];
     'outer: loop {
@@ -180,6 +188,9 @@ async fn read_loop(client: ClientKey, mut reader: impl AsyncRead + Unpin, core: 
         };
         decoder.push(&buf[..n]);
         loop {
+            if let Some(algorithm) = inbound.get() {
+                decoder.enable_compression(*algorithm);
+            }
             match decoder.next_frame() {
                 Ok(Some(Frame::Message(payload))) => match Message::from_json(&payload) {
                     Ok(message) => {
@@ -201,10 +212,17 @@ async fn read_loop(client: ClientKey, mut reader: impl AsyncRead + Unpin, core: 
 }
 
 async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_writer::Receiver) {
-    let mut frame = Vec::new();
-    while let Some(message) = rx.recv().await {
-        if let Err(error) = message.encode(&mut frame) {
-            crate::core::log(format!("cannot send a hub message: {error}"));
+    let mut compressor = crate::attach_writer::BatchWriter::default();
+    while let Some(first) = rx.recv().await {
+        let batch = rx.batch(first, &mut compressor);
+        let frame = match compressor.encode_off_loop(batch).await {
+            Ok(frame) => frame,
+            Err(error) => {
+                crate::core::log(format!("cannot compress for a window, closing it: {error}"));
+                break;
+            }
+        };
+        if frame.is_empty() {
             continue;
         }
         use std::sync::atomic::Ordering::Relaxed;
