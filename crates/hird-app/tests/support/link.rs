@@ -51,6 +51,9 @@ pub struct Snapshot {
     pub unviewed: [u64; 2],
     pub viewed: [u64; 2],
     pub total: [u64; 2],
+    /// Bytes in `0x03` frames on the wire, and every frame's size uncompressed.
+    pub compressed: [u64; 2],
+    pub plain: [u64; 2],
 }
 
 fn ix(dir: Dir) -> usize {
@@ -74,6 +77,8 @@ impl Snapshot {
             out.unviewed[i] = self.unviewed[i] - before.unviewed[i];
             out.viewed[i] = self.viewed[i] - before.viewed[i];
             out.total[i] = self.total[i] - before.total[i];
+            out.compressed[i] = self.compressed[i] - before.compressed[i];
+            out.plain[i] = self.plain[i] - before.plain[i];
         }
         out
     }
@@ -137,6 +142,9 @@ struct TapState {
     /// Request ids seen per direction → the key their response is counted under.
     ids: HashMap<(usize, String), String>,
     snap: Snapshot,
+    /// Per direction, the compressed stream's decoder once a `0x03` frame passed.
+    inflate: [Option<hird_protocol::compress::Decoder>; 2],
+    log: Vec<Sent>,
 }
 
 /// Decodes the frames passing one link, in both directions, and counts bytes per key.
@@ -183,32 +191,114 @@ impl Tap {
                 return;
             }
             let frame: Vec<u8> = d.buf.drain(..4 + len).collect();
-            let kind = frame[4];
-            let payload = &frame[5..];
-            let key = match kind {
-                0x01 => match serde_json::from_slice::<Value>(payload) {
-                    Ok(v) => {
-                        s.snap.null_bytes[ix(dir)] += null_bytes(&v);
-                        let (key, thread) = classify(&v, dir, &mut s.ids);
-                        if let Some(thread) = thread {
-                            if viewed.contains(&thread) {
-                                s.snap.viewed[ix(dir)] += frame.len() as u64;
-                            } else {
-                                s.snap.unviewed[ix(dir)] += frame.len() as u64;
-                            }
+            let at = Instant::now();
+            if frame[4] == 0x03 {
+                // A piece of the negotiated compressed stream (P616): count its wire bytes, and
+                // attribute them to the inner frames in proportion to their size.
+                let inflater = s.inflate[ix(dir)].get_or_insert_with(|| {
+                    let mut d = hird_protocol::compress::Decoder::new();
+                    d.enable(hird_protocol::compress::Algorithm::Zstd);
+                    d
+                });
+                let inner: Vec<Vec<u8>> = match inflater.decode(&frame) {
+                    Ok(frames) => frames.into_iter().map(|f| match f {
+                        hird_protocol::frame::Frame::Message(p) => plain(0x01, &p),
+                        hird_protocol::frame::Frame::Data { stream, bytes } => {
+                            let mut p = stream.0.to_le_bytes().to_vec();
+                            p.extend_from_slice(&bytes);
+                            plain(0x02, &p)
                         }
-                        key
-                    }
-                    Err(_) => "json?".into(),
-                },
-                0x02 if payload.len() >= 4 => {
-                    let stream = u32::from_le_bytes(payload[..4].try_into().unwrap());
-                    if stream == 0 { "data: chunked JSON".into() } else { "data".into() }
+                    }).collect(),
+                    Err(_) => Vec::new(),
+                };
+                let sum: usize = inner.iter().map(Vec::len).sum::<usize>().max(1);
+                s.snap.compressed[ix(dir)] += frame.len() as u64;
+                if inner.is_empty() {
+                    s.snap.by_key.entry((dir, "frame kind 0x03".into())).or_default().add(frame.len());
+                    s.log.push(Sent { at, dir, key: "frame kind 0x03".into(), wire: frame.len(), plain: 0 });
                 }
-                k => format!("frame kind 0x{k:02x}"),
-            };
-            s.snap.by_key.entry((dir, key)).or_default().add(frame.len());
+                for f in &inner {
+                    let wire = frame.len() * f.len() / sum;
+                    let key = classify_frame(&mut s.snap, &mut s.ids, &viewed, dir, f);
+                    s.snap.plain[ix(dir)] += f.len() as u64;
+                    s.snap.by_key.entry((dir, key.clone())).or_default().add(wire);
+                    s.log.push(Sent { at, dir, key, wire, plain: f.len() });
+                }
+                continue;
+            }
+            let key = classify_frame(&mut s.snap, &mut s.ids, &viewed, dir, &frame);
+            s.snap.plain[ix(dir)] += frame.len() as u64;
+            s.snap.by_key.entry((dir, key.clone())).or_default().add(frame.len());
+            s.log.push(Sent { at, dir, key, wire: frame.len(), plain: frame.len() });
         }
+    }
+
+    /// Every frame counted since `since`, in order.
+    pub fn log_since(&self, since: Instant) -> Vec<Sent> {
+        self.state.lock().unwrap().log.iter().filter(|e| e.at >= since).cloned().collect()
+    }
+}
+
+/// One frame as the tap saw it pass, for the timeline of a link (wake-ups).
+#[derive(Clone, Debug)]
+pub struct Sent {
+    pub at: Instant,
+    pub dir: Dir,
+    pub key: String,
+    /// Bytes on the wire (a share of its compressed frame).
+    pub wire: usize,
+    /// The frame's size uncompressed.
+    pub plain: usize,
+}
+
+/// Bursts of traffic on a link: sends less than `gap` apart are one burst, as a mobile radio
+/// that is still up after the previous send does not wake again. Each burst is one wake-up.
+pub fn bursts(log: &[Sent], gap: Duration) -> Vec<(Instant, Instant, Vec<&Sent>)> {
+    let mut out: Vec<(Instant, Instant, Vec<&Sent>)> = Vec::new();
+    for e in log {
+        match out.last_mut() {
+            Some((_, end, members)) if e.at.duration_since(*end) <= gap => {
+                *end = e.at;
+                members.push(e);
+            }
+            _ => out.push((e.at, e.at, vec![e])),
+        }
+    }
+    out
+}
+
+fn plain(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut f = ((payload.len() + 1) as u32).to_le_bytes().to_vec();
+    f.push(kind);
+    f.extend_from_slice(payload);
+    f
+}
+
+/// The key one plain frame (`0x01` or `0x02`, with its prefix) is counted under.
+fn classify_frame(snap: &mut Snapshot, ids: &mut HashMap<(usize, String), String>, viewed: &HashSet<String>, dir: Dir, frame: &[u8]) -> String {
+    let kind = frame[4];
+    let payload = &frame[5..];
+    match kind {
+        0x01 => match serde_json::from_slice::<Value>(payload) {
+            Ok(v) => {
+                snap.null_bytes[ix(dir)] += null_bytes(&v);
+                let (key, thread) = classify(&v, dir, ids);
+                if let Some(thread) = thread {
+                    if viewed.contains(&thread) {
+                        snap.viewed[ix(dir)] += frame.len() as u64;
+                    } else {
+                        snap.unviewed[ix(dir)] += frame.len() as u64;
+                    }
+                }
+                key
+            }
+            Err(_) => "json?".into(),
+        },
+        0x02 if payload.len() >= 4 => {
+            let stream = u32::from_le_bytes(payload[..4].try_into().unwrap());
+            if stream == 0 { "data: chunked JSON".into() } else { "data".into() }
+        }
+        k => format!("frame kind 0x{k:02x}"),
     }
 }
 
