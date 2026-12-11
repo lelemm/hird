@@ -71,6 +71,10 @@ Review any change that touches one of these with the matching rules below.
    TCP on Tailscale addresses only, with the `tailscale whois` login check before any read. After
    `hub/hello` agrees, frames may arrive compressed (`0x03`, P616): decompression is bounded
    (see *Compressed frames* below).
+   `hub/ping` (P618) is the one method answered before the hello, with `{}` and nothing else;
+   over TCP it is reachable only after the login check. A `viewLease` repeated in a later hello
+   ends the dictations of the earlier connection that gave it; the lease is the window's own
+   run id, and every attach is the same user, so this cannot reach another user's work.
 2. **HIRD protocol, hub ↔ `hirdd`** (`hird-protocol`, `daemon/`): one stream per target over
    the local process, `ssh`, or `wsl.exe`. Frames are size-limited; versions are negotiated once
    in `initialize` ([03](03-protocol.md), [09](09-compatibility.md)). Negotiated
@@ -182,7 +186,8 @@ A change that breaks one is a finding unless the same change adds a decision tha
   providers rounds **down**.
 - Questions, forms and logins always reach the user, whatever the mode.
 - State-changing requests carry an operation id; an uncertain outcome is shown, never re-sent.
-  A stale notification revision answers nothing.
+  A stale notification revision answers nothing. A dictation resumed after a reattach (P618) is
+  a new operation for a dictation that is known to have ended; it changes no thread.
 - One writer per thread (invariant 9): read-only takeover rules must not let two writers in.
 
 ### Secrets (invariant 12)
@@ -281,6 +286,8 @@ inspection executes catalog files, and neither alters a loaded revision.
   no key, token or device list is stored by the hub.
 - The APK update path verifies size and SHA-256 from the manifest before installing through the
   FileProvider; drafts and the startup cache stay in app-private storage.
+- A dictation's recording is kept in the controller's memory while the link is down (P618),
+  bounded by the transcriber's limit and 16 MiB, and never written to disk.
 
 ## Accepted risks (not findings)
 

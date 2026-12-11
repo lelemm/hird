@@ -1294,6 +1294,9 @@ impl Core {
 
     /// Handles a window request. `None`: the answer comes later.
     fn on_client_request(&mut self, client: ClientKey, id: &RpcId, method: &str, params: Value) -> Option<Result<Value, ErrorObject>> {
+        if method == attach::names::PING {
+            return Some(Ok(json!({})));
+        }
         let hello = self.clients.get(&client).map_or(Hello::None, |c| c.hello);
         if method == attach::names::HELLO {
             let result = self.on_hello(client, params);
@@ -1949,6 +1952,20 @@ impl Core {
         }
         if state == Hello::Attached && self.clients.get(&client).is_some_and(|c| !c.background) {
             self.send_telemetry_snapshots(client);
+        }
+        // The same window run attaching again: its old connection is dead even if this hub
+        // has not seen it close (a phone's stalled link, P618). Its dictations end now, so the
+        // window can start them again on this connection (one per thread on a target).
+        if state == Hello::Attached
+            && let Some(lease) = self.clients.get(&client).and_then(|c| c.view_lease.clone())
+        {
+            let old: Vec<ClientKey> = self.clients.iter()
+                .filter(|(k, c)| **k != client && c.view_lease.as_deref() == Some(lease.as_str()))
+                .map(|(k, _)| *k)
+                .collect();
+            for k in old {
+                self.voice_window_closed(k);
+            }
         }
         if state == Hello::WindowOutdated {
             return Err(hub_err(

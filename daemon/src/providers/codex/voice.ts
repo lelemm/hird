@@ -51,9 +51,16 @@ export interface CodexDictationTimings {
   settleMs: number;
   /** After the silence: stop after this long whatever is still pending. */
   graceMs: number;
+  /**
+   * After the silence, once an utterance closed (`transcript/done`) after the silence went in
+   * and nothing is pending: stop once no transcript has moved for this long (P618). The
+   * silence is what closes the last utterance, so its `done` means the words are complete;
+   * the short wait only lets a second segment that closed at the same moment arrive.
+   */
+  closedSettleMs: number;
 }
 
-export const DEFAULT_TIMINGS: CodexDictationTimings = { silenceMs: 800, settleMs: 1_500, graceMs: 6_000 };
+export const DEFAULT_TIMINGS: CodexDictationTimings = { silenceMs: 800, settleMs: 1_500, graceMs: 6_000, closedSettleMs: 500 };
 
 export interface CodexDictationDeps {
   /** The live connection to the Codex daemon (the provider's one connection). */
@@ -100,6 +107,11 @@ class CodexDictation implements Dictation {
   private current = "";
   private pending = false;
   private lastMove = 0;
+  /** When the stop's silence went in (0 before): a `done` after it closed the last utterance. */
+  private silenceAt = 0;
+  private closedAfterStop = false;
+  /** The current segment's first delta came after the stop's silence went in. */
+  private segmentAfterStop = false;
   private lastSent = "";
   private readonly t: CodexDictationTimings;
 
@@ -204,6 +216,7 @@ class CodexDictation implements Dictation {
     await this.chain;
     if (!(await this.ready) || this.isOver()) return;
     const silence = Buffer.alloc(Math.round((CODEX_VOICE_FORMAT.sampleRate * this.t.silenceMs) / 1000) * 2);
+    this.silenceAt = Date.now();
     await this.send(silence);
     const from = Date.now();
     this.lastMove = Math.max(this.lastMove, from);
@@ -211,6 +224,7 @@ class CodexDictation implements Dictation {
       const now = Date.now();
       if (now - from >= this.t.graceMs) break;
       if (!this.pending && now - this.lastMove >= this.t.settleMs) break;
+      if (this.closedAfterStop && !this.pending && now - this.lastMove >= this.t.closedSettleMs) break;
       await new Promise((r) => setTimeout(r, 50));
     }
     this.finish();
@@ -239,6 +253,7 @@ class CodexDictation implements Dictation {
         if (p.role !== "user") return this.unsafe(method);
         if (method.endsWith("/delta")) {
           if (typeof p.delta !== "string" || !p.delta) return;
+          if (!this.current) this.segmentAfterStop = this.silenceAt > 0;
           this.current += p.delta;
           this.pending = true;
         } else {
@@ -246,6 +261,9 @@ class CodexDictation implements Dictation {
           if (done) this.segments.push(done);
           this.current = "";
           this.pending = false;
+          // Only a segment that began after the silence is the one the silence closed.
+          if (this.segmentAfterStop) this.closedAfterStop = true;
+          this.segmentAfterStop = false;
         }
         this.lastMove = Date.now();
         this.report(false);

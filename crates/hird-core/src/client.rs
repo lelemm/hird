@@ -507,6 +507,8 @@ pub struct Client {
     /// The running dictation (docs/plan/voice.md), and the last one's words until taken.
     dictation: Option<crate::voice::Dictation>,
     dictation_outcome: Option<crate::voice::DictationOutcome>,
+    /// Send dictation audio compactly ([`Client::set_compact_audio`]).
+    compact_audio: bool,
     /// The running voice call (docs/plan/voice-call.md), and the last one's end until taken.
     voice_call: Option<crate::voice_call::VoiceCall>,
     resumable_calls: HashMap<ThreadKey, (String, bool)>,
@@ -657,6 +659,7 @@ impl Client {
             terminal_notes: Vec::new(),
             dictation: None,
             dictation_outcome: None,
+            compact_audio: false,
             voice_call: None,
             resumable_calls: HashMap::new(),
             incoming_agent_call: None,
@@ -774,10 +777,12 @@ impl Client {
         }
         self.refresh_host_update_notice();
         let error = ErrorObject::new(ErrorCode::OutcomeUnknown, "connection lost");
+        // Before the calls fail: a start in flight is not "may or may not have started" for a
+        // dictation that will start again anyway.
+        self.voice_suspend(&error.message);
         for (_, call) in std::mem::take(&mut self.pending) {
             if !matches!(call, Call::Hello) { self.on_error(call, &error); }
         }
-        self.voice_finish(Some(error.message.clone()));
         self.voice_call_finish(Some(error.message));
         self.resumable_calls.clear();
         self.incoming_agent_call = None;
@@ -1079,6 +1084,12 @@ impl Client {
 
     // ── Voice input (docs/plan/voice.md) ─────────────────────────────────────────────────
 
+    /// The hub is on another machine (a phone over Tailscale): dictation audio goes to it as
+    /// IMA ADPCM, a quarter of the bytes, where the hub can decode it (P618).
+    pub fn set_compact_audio(&mut self, on: bool) {
+        self.compact_audio = on;
+    }
+
     /// Start dictating into a composer (a thread's or a new-thread draft's). Refused while a
     /// dictation is running, or when no transcriber is available
     /// ([`crate::voice::transcriber`], whose reason is the error). The hub makes the final
@@ -1091,16 +1102,57 @@ impl Client {
             hird_protocol::transcription::Choice::Ready(t) => t,
             hird_protocol::transcription::Choice::Unavailable(why) => return Err(why),
         };
-        let (target, instance) = crate::voice::context_of(&self.state, key);
-        let thread = match key {
+        let mut dictation = crate::voice::Dictation::new(key.clone(), chosen.target, chosen.label, chosen.format);
+        dictation.language = language;
+        self.dictation = Some(dictation);
+        self.dictation_outcome = None;
+        if self.state.hub.reconnecting {
+            // Recording starts now; the dictation starts once attached again (P618).
+            if let Some(d) = self.dictation.as_mut() {
+                d.suspended = true;
+            }
+        } else {
+            self.send_voice_start();
+        }
+        Ok(())
+    }
+
+    /// `hub/voice/start` for the running dictation, under a new operation id.
+    fn send_voice_start(&mut self) {
+        let Some(d) = self.dictation.as_ref() else { return };
+        let (key, language) = (d.key.clone(), d.language.clone());
+        let (target, instance) = crate::voice::context_of(&self.state, &key);
+        let thread = match &key {
             crate::attachments::DraftRef::Thread(k) => Some(k.thread.clone()),
             crate::attachments::DraftRef::New(_) => None,
         };
-        let params = attach::HubVoiceStartParams { op_id: self.op_id(), target, instance, thread_id: thread, language };
-        self.dictation = Some(crate::voice::Dictation::new(key.clone(), chosen.target, chosen.label, chosen.format));
-        self.dictation_outcome = None;
-        self.request(attach::names::VOICE_START, serde_json::to_value(&params).unwrap_or_default(), Call::VoiceStart(key.clone()));
-        Ok(())
+        let mono = d.format.as_ref().is_some_and(|f| f.format == hird_protocol::AudioEncoding::Pcm16le && f.channels == 1);
+        let encodings = if self.compact_audio && mono { vec![hird_protocol::AudioEncoding::ImaAdpcm] } else { Vec::new() };
+        let params = attach::HubVoiceStartParams { op_id: self.op_id(), target, instance, thread_id: thread, language, encodings };
+        self.request(attach::names::VOICE_START, serde_json::to_value(&params).unwrap_or_default(), Call::VoiceStart(key));
+    }
+
+    /// The connection to the hub is gone. A dictation whose recording was kept waits, still
+    /// recording; any other ends with the connection (P618).
+    fn voice_suspend(&mut self, why: &str) {
+        let Some(d) = self.dictation.as_mut() else { return };
+        if !d.suspend() {
+            self.voice_finish(Some(why.to_owned()));
+        }
+    }
+
+    /// Attached again: a suspended dictation starts anew with its whole recording, a new
+    /// operation (the old one ended with the old connection: the hub cancels a window's
+    /// dictations when it leaves). Its transcript replaces the words shown so far.
+    fn voice_resume(&mut self) {
+        match self.dictation.as_mut() {
+            Some(d) if d.suspended => {
+                d.resume();
+                self.send_voice_start();
+            }
+            Some(_) => self.voice_finish(Some("The connection to HIRD was interrupted.".into())),
+            None => {}
+        }
     }
 
     /// Recorded audio, in the dictation's format. Sent as credit allows; never blocks.
@@ -1121,6 +1173,11 @@ impl Client {
     /// Drop the dictation and its words.
     pub fn voice_cancel(&mut self) {
         let Some(d) = self.dictation.as_mut() else { return };
+        if d.suspended {
+            // Nothing runs anywhere: the old stream ended with the old connection.
+            self.dictation = None;
+            return;
+        }
         match d.stream {
             Some(stream) => {
                 let params = json!({ "target": d.target, "stream": stream });
@@ -1157,6 +1214,7 @@ impl Client {
         d.stream = Some(opened.stream);
         d.credit = opened.initial_credit;
         d.format = Some(opened.format);
+        d.encoder = (started.encoding == Some(hird_protocol::AudioEncoding::ImaAdpcm)).then(hird_protocol::adpcm::Encoder::new);
         if d.cancel_on_start {
             self.voice_cancel();
             return;
@@ -1675,8 +1733,9 @@ impl Client {
                 self.state.hub.outcome = HelloOutcome::Attached;
                 self.state.hub.last_error = None;
                 self.image_preview_supported = true;
-                // A dictation of an earlier attachment is gone with its stream.
-                self.voice_finish(Some("The connection to HIRD was interrupted.".into()));
+                // A dictation of an earlier attachment is gone with its stream; one that kept
+                // its recording starts again with it (P618).
+                self.voice_resume();
                 // A new media peer needs an explicit resume; discover the hub's grace-period calls.
                 self.voice_call_finish(Some("The connection to HIRD was interrupted.".into()));
                 self.resumable_calls.clear();
@@ -2920,7 +2979,7 @@ impl Client {
             Call::ProjectIconList => self.state.project_icons = None,
             Call::Preview(id) => self.preview_replies.push((id, Err(error.message.clone()))),
             Call::VoiceStart(key) => {
-                if self.dictation.as_ref().is_some_and(|d| d.key == key && d.stream.is_none()) {
+                if self.dictation.as_ref().is_some_and(|d| d.key == key && d.stream.is_none() && !d.suspended) {
                     let text = if error.code == ErrorCode::OutcomeUnknown {
                         format!("Voice input may or may not have started, and it was not tried again: {}", error.message)
                     } else {
@@ -7043,6 +7102,96 @@ mod voice_tests {
         let (_, params) = last_request(&wire, attach::names::VOICE_START);
         assert!(params.get("target").is_none() && params.get("threadId").is_none(), "{params}");
         assert_eq!(client.dictation().unwrap().key, draft);
+    }
+
+    /// The bytes of `n` samples of a ramp, `pcm16le`.
+    fn ramp(n: i16) -> Vec<u8> {
+        (0..n).flat_map(|i| (i * 300).to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn a_remote_window_sends_ima_adpcm_where_the_hub_decodes_it_and_counts_encoded_bytes() {
+        let (mut client, wire, key) = setup(true);
+        client.set_compact_audio(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        let (id, params) = last_request(&wire, attach::names::VOICE_START);
+        assert_eq!(params["encodings"], json!(["imaAdpcm"]));
+        client.voice_audio(&ramp(11));
+        let mut answer = opened("box", 3, 4);
+        answer["encoding"] = json!("imaAdpcm");
+        deliver(&mut client, &wire, Message::Response { id, result: answer });
+        // Credit 4 (encoded bytes): 8 samples go, 3 wait.
+        assert_eq!(wire.borrow().data.len(), 1);
+        assert_eq!(wire.borrow().data[0].1.len(), 4);
+        client.voice_stop();
+        let (_, stop) = last_request(&wire, attach::names::VOICE_STOP);
+        assert_eq!(stop["bytes"], 6, "4 sent, then 3 samples and a padded half byte");
+        deliver(&mut client, &wire, Message::notification(m::STREAM_CREDIT, json!({ "stream": 3, "bytes": 100 })));
+        let sent: usize = wire.borrow().data.iter().map(|(_, b)| b.len()).sum();
+        assert_eq!(sent, 6);
+        let wire_bytes: Vec<u8> = wire.borrow().data.iter().flat_map(|(_, b)| b.clone()).collect();
+        let back = hird_protocol::adpcm::Decoder::new().decode(&wire_bytes);
+        assert_eq!(back.len(), 24, "12 samples: the 11 and the padding");
+
+        // A hub that does not decode answers without `encoding`: plain PCM.
+        let (mut client, wire, key) = setup(true);
+        client.set_compact_audio(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        let (id, _) = last_request(&wire, attach::names::VOICE_START);
+        client.voice_audio(&ramp(2));
+        deliver(&mut client, &wire, Message::Response { id, result: opened("box", 3, 100) });
+        assert_eq!(wire.borrow().data, vec![(StreamId(3), ramp(2))]);
+        // A local window asks for nothing.
+        let (mut client, wire, key) = setup(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        let (_, params) = last_request(&wire, attach::names::VOICE_START);
+        assert!(params.get("encodings").is_none(), "{params}");
+    }
+
+    #[test]
+    fn a_dictation_survives_a_lost_connection_and_starts_again_with_the_whole_recording() {
+        let (mut client, wire, key) = setup(true);
+        client.voice_start(&thread(&key), Some("pt-BR".into())).unwrap();
+        let (id, first) = last_request(&wire, attach::names::VOICE_START);
+        deliver(&mut client, &wire, Message::Response { id, result: opened("box", 3, 4) });
+        client.voice_audio(b"0123456789");
+        deliver(&mut client, &wire, Message::notification(attach::names::VOICE_TRANSCRIPT,
+            json!({ "target": "box", "stream": 3, "text": "old words", "final": false })));
+        // The link drops: nothing ends, the recording goes on.
+        client.rebind(Box::new(Recording(wire.clone())));
+        let d = client.dictation().expect("the dictation waits");
+        assert!(d.suspended);
+        assert_eq!(d.text, "old words", "the words so far stay until new ones replace them");
+        assert!(client.take_dictation_outcome().is_none());
+        client.voice_audio(b"ab");
+        client.voice_stop();
+        assert_eq!(wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { method, .. } if method == attach::names::VOICE_START)).count(), 1,
+            "nothing is started while detached");
+        // Attached again: a new start (a new operation), then everything from the beginning.
+        let (hello, _) = last_request(&wire, attach::names::HELLO);
+        wire.borrow_mut().data.clear();
+        deliver(&mut client, &wire, Message::Response { id: hello, result: json!({ "build": "test", "targets": [] }) });
+        let (id, again) = last_request(&wire, attach::names::VOICE_START);
+        assert_ne!(again["opId"], first["opId"]);
+        assert_eq!(again["language"], "pt-BR");
+        deliver(&mut client, &wire, Message::Response { id, result: opened("box", 5, 100) });
+        assert_eq!(wire.borrow().data, vec![(StreamId(5), b"0123456789ab".to_vec())]);
+        let (_, stop) = last_request(&wire, attach::names::VOICE_STOP);
+        assert_eq!(stop, json!({ "target": "box", "stream": 5, "bytes": 12 }));
+        deliver(&mut client, &wire, Message::notification(attach::names::VOICE_TRANSCRIPT,
+            json!({ "target": "box", "stream": 5, "text": "all the words", "final": true })));
+        deliver(&mut client, &wire, Message::notification(attach::names::VOICE_ENDED, json!({ "target": "box", "stream": 5 })));
+        assert_eq!(client.take_dictation_outcome().unwrap().text, "all the words");
+
+        // A cancel while detached ends it at once; nothing is started later.
+        let (mut client, wire, key) = setup(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        client.rebind(Box::new(Recording(wire.clone())));
+        client.voice_cancel();
+        assert!(client.dictation().is_none());
+        let (hello, _) = last_request(&wire, attach::names::HELLO);
+        deliver(&mut client, &wire, Message::Response { id: hello, result: json!({ "build": "test", "targets": [] }) });
+        assert_eq!(wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { method, .. } if method == attach::names::VOICE_START)).count(), 1);
     }
 
     #[test]

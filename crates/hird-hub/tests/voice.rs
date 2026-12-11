@@ -284,3 +284,69 @@ fn no_transcriber_anywhere_is_refused_with_the_reason() {
     assert!(daemon.voice_calls().is_empty());
     hub.shutdown();
 }
+
+/// P618: a window on a slow link sends IMA ADPCM; the hub decodes it, gives the window a
+/// quarter of the target's credit, and counts the stop's bytes in the target's units.
+#[test]
+fn a_window_sends_ima_adpcm_and_the_target_gets_pcm() {
+    let home = Home::new();
+    let daemon = voice_daemon(&home, "box");
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("box").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    let r = start_with(&c, &json!({ "target": target, "instance": "pi_one", "opId": "op-adpcm", "threadId": "t1", "encodings": ["imaAdpcm"] }))
+        .expect("voice start");
+    assert_eq!(r["encoding"], "imaAdpcm");
+    assert_eq!(r["initialCredit"], 2, "the target's 8 bytes of PCM are 2 encoded bytes");
+    let stream: StreamId = serde_json::from_value(r["stream"].clone()).unwrap();
+    assert!(daemon.voice_calls()[0].1.get("encodings").is_none(), "the target sees an ordinary start");
+    let pcm: Vec<u8> = [1000i16, 2000, 3000, 2500].iter().flat_map(|s| s.to_le_bytes()).collect();
+    let mut encoder = hird_protocol::adpcm::Encoder::new();
+    let mut wire = Vec::new();
+    encoder.encode(&pcm, &mut wire);
+    assert_eq!(wire.len(), 2);
+    let seen = Seen::new(c);
+    seen.client.link.send_data(stream, wire.clone()).unwrap();
+    let decoded = hird_protocol::adpcm::Decoder::new().decode(&wire);
+    wait_until("decoded audio", || daemon.voice_audio(7001) == decoded);
+    // 6 bytes of credit from the target: the window gets 1, and 2 are carried.
+    daemon.originate_notification(methods::names::STREAM_CREDIT, json!({ "stream": 7001, "bytes": 6 }));
+    assert_eq!(seen.wait("stream/credit"), json!({ "stream": stream, "bytes": 1 }));
+    seen.client.call(names::VOICE_STOP, json!({ "target": target, "stream": stream, "bytes": 2 })).unwrap();
+    let stop = daemon.voice_calls().pop().unwrap();
+    assert_eq!(stop, (methods::names::VOICE_STOP.to_owned(), json!({ "stream": 7001, "bytes": 8 })));
+
+    // Without the window asking, nothing changes.
+    let other = hub.client();
+    let r = start_with(&other, &json!({ "target": target, "instance": "pi_one", "opId": "op-plain" })).expect("voice start");
+    assert!(r.get("encoding").is_none());
+    assert_eq!(r["initialCredit"], 8);
+    hub.shutdown();
+}
+
+/// P618: the same window run attaching again (its old link dead, but not yet closed here)
+/// ends the old connection's dictations, so it can start the thread's dictation again.
+#[test]
+fn the_same_window_attaching_again_ends_its_old_dictations() {
+    let home = Home::new();
+    let daemon = voice_daemon(&home, "box");
+    let hub = home.start();
+    let hello = |lease: &str| {
+        let c = support::Client { link: hird_hub::client::HubClient::connect(&hub.socket).unwrap() };
+        c.call(names::HELLO, json!({ "build": support::BUILD, "viewLease": lease })).unwrap();
+        c
+    };
+    let old = hello("run-1");
+    let target = old.add_target("box").id;
+    old.wait_status(&target, ConnectionStatus::Connected);
+    start(&old, &target);
+    let _another_window = hello("run-2");
+    assert!(!daemon.voice_calls().iter().any(|(m, _)| m == methods::names::VOICE_CANCEL), "another window's hello changes nothing");
+    let _again = hello("run-1");
+    wait_until("the old dictation cancelled", || {
+        daemon.voice_calls().last().is_some_and(|(m, p)| m == methods::names::VOICE_CANCEL && p["stream"] == 7001)
+    });
+    drop(old);
+    hub.shutdown();
+}

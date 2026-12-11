@@ -63,7 +63,7 @@ impl Packet {
 
 type Queued = (Instant, Packet);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Sender {
     pub(crate) load: Arc<WriterLoad>,
     /// The algorithm this side agreed to receive in `0x03` frames, set once.
@@ -77,7 +77,8 @@ impl Sender {
     pub(crate) fn send(&self, msg: Message) -> Result<(), ()> {
         let queue = match &msg {
             Message::Request { method, .. } | Message::Notification { method, .. }
-                if method.starts_with("hub/terminal/") || method.starts_with("hub/voice/") || method.starts_with("hub/voiceCall/") || method == "stream/credit" =>
+                if method.starts_with("hub/terminal/") || method.starts_with("hub/voice/") || method.starts_with("hub/voiceCall/") || method == "stream/credit"
+                    || method == hird_protocol::attach::names::PING =>
             {
                 &self.terminal
             }

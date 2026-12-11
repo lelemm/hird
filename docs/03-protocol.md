@@ -259,7 +259,9 @@ Audio is never journaled or written to disk, on either side. The transcript is n
 event; it only ever reaches the composer of the window that started the dictation. The hub
 relays these as `hub/voice/*` with hub-local stream numbers, like `hub/terminal/*`;
 `hub/voice/start` names the composer (`target?`, `instance?`, `threadId?`), and the hub answers
-with the transcriber it chose (`target`, `instance`, `label`) beside the stream.
+with the transcriber it chose (`target`, `instance`, `label`) beside the stream. A window on a
+remote link may send IMA ADPCM, which the hub decodes to the target's `pcm16le`
+([voice plan](plan/voice.md#audio-on-the-attach-link-p618), P618): the target never sees it.
 
 ### Voice call
 
