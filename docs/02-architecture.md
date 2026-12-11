@@ -1025,8 +1025,9 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
    after 6 s more of silence it closes the connection and attaches again. Any byte from the
    hub proves the link, and an idle link sends nothing. Coming back into view probes a link
    quiet for 10 s; a network change reported by the phone (`shell.network`) probes the link
-   whatever it was doing (a reply streaming in over the old path stops without a sound), and
-   makes a waiting reattach go at once. The first reattach of a hub on another
+   whatever it was doing (a reply streaming in over the old path stops without a sound).
+   Either one makes a waiting reattach go at once, from the first delay again: a phone back
+   in the foreground does not sit out a backoff that grew while it was in the background. The first reattach of a hub on another
    machine waits 250 ms, then twice as long after each failure, up to 30 s.
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.
    While it is offline the hub answers `provider/list`, `project/list`, `thread/sync` and

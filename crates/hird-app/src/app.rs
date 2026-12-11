@@ -3060,6 +3060,10 @@ impl HirdApp {
                     if self.retry_wsl_update() {
                     } else if self.desk_hubs.is_some() {
                         self.attach_hub(self.hub.is_some());
+                    } else if self.hub.as_ref().is_some_and(|h| h.config.is_remote()) {
+                        // The phone: the user asked, so a link that went silent is probed now
+                        // and a waiting reattach goes at once, from the first delay again.
+                        self.check_hub_link(true);
                     } else if let Some(h) = &mut self.hub {
                         h.next_reattach = Some(std::time::Instant::now());
                     }
@@ -3186,8 +3190,7 @@ impl HirdApp {
 
     /// The window came back into view, or the device's network changed (P618): a hub on
     /// another machine is probed if its link was quiet (after a network change, whatever it
-    /// was doing), and after a network change a waiting reattach goes at once, from the first
-    /// delay again.
+    /// was doing), and a waiting reattach goes at once, from the first delay again.
     pub(crate) fn check_hub_link(&mut self, network_changed: bool) {
         #[cfg(feature = "hub")]
         if let Some(h) = &mut self.hub
@@ -3196,7 +3199,9 @@ impl HirdApp {
             if let Ok(a) = h.attach.lock() {
                 a.check_link(network_changed);
             }
-            if network_changed && h.next_reattach.is_some() {
+            // A lost link waiting out its backoff (up to REATTACH_MAX) attaches again at once
+            // when the network changes or the app comes back to the front: the user is looking.
+            if h.next_reattach.is_some() {
                 h.reattach_delay = REATTACH_FIRST;
                 h.next_reattach = Some(std::time::Instant::now());
                 self.ctx.request_repaint();

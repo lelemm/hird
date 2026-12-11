@@ -669,6 +669,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn coming_back_into_view_reattaches_a_lost_remote_hub_at_once() {
+        // The phone, in the background, lost its hub; the backoff grew to its cap. Coming back
+        // to the front must not leave the user waiting out the rest of it (nor a network change).
+        let dir = tempfile::tempdir().unwrap();
+        let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let mut app = window(AttachConfig { remote: Some(address), ..local(dir.path()) });
+        wait(&mut app, "the attempt did not fail", |a| a.hub.as_ref().unwrap().next_reattach.is_some());
+        for network_changed in [false, true] {
+            let h = app.hub.as_mut().unwrap();
+            h.reattach_delay = super::super::REATTACH_MAX;
+            h.next_reattach = Some(Instant::now() + super::super::REATTACH_MAX);
+            app.check_hub_link(network_changed);
+            let h = app.hub.as_ref().unwrap();
+            assert!(h.next_reattach.is_some_and(|at| at <= Instant::now()), "reattach goes now ({network_changed})");
+            assert_eq!(h.reattach_delay, super::super::REATTACH_FIRST, "from the first delay again ({network_changed})");
+        }
+        // So does Try again (the chat's, while the hub is away).
+        let h = app.hub.as_mut().unwrap();
+        h.reattach_delay = super::super::REATTACH_MAX;
+        h.next_reattach = Some(Instant::now() + super::super::REATTACH_MAX);
+        app.apply(vec![Action::RetryHub]);
+        let h = app.hub.as_ref().unwrap();
+        assert!(h.next_reattach.is_some_and(|at| at <= Instant::now()), "Try again goes now");
+        assert_eq!(h.reattach_delay, super::super::REATTACH_FIRST, "Try again starts from the first delay");
+    }
+
+    #[test]
     fn a_moved_hub_that_does_not_answer_can_be_started_here_again() {
         let dir = tempfile::tempdir().unwrap();
         let config = local(dir.path());
