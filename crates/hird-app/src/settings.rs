@@ -533,8 +533,8 @@ pub(crate) fn release_status(app: &HirdApp) -> Option<String> {
         Some("Checking for a release…".into())
     } else {
         app.updater.last_checked.map(|at| {
-            let local = chrono::DateTime::<chrono::Local>::from(at);
-            format!("Last checked {}", local.format("%Y-%m-%d %H:%M"))
+            let secs = chrono::DateTime::<chrono::Utc>::from(at).timestamp();
+            format!("Last checked {} {}", hird_core::time::date_in(secs, app.zone), hird_core::time::clock_in(secs, app.zone))
         })
     }
 }

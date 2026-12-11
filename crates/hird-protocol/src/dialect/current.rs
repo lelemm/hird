@@ -81,6 +81,10 @@ pub(super) fn decode_peer_request(_: &Dialect, method: &str, params: Value) -> R
         names::MESH_DELIVERY_RECEIPT => PeerRequest::MeshDeliveryReceipt(decode("mesh/deliveryReceipt", params)?),
         names::CATALOG_SKILL_CHANGE => PeerRequest::CatalogSkillChange(decode("catalog/skill/change", params)?),
         names::CATALOG_SKILLS => PeerRequest::CatalogSkills(decode("catalog/skills", params)?),
+        names::USER_TIME_ZONE => PeerRequest::UserTimeZone(decode("mesh/userTimeZone", params)?),
+        names::AGENT_CALL_POLICY => PeerRequest::AgentCallPolicy(decode("mesh/agentCallPolicy", params)?),
+        names::AGENT_CALL => PeerRequest::AgentCall(decode("mesh/agentCall", params)?),
+        names::AGENT_CALL_STATUS => PeerRequest::AgentCallStatus(decode("mesh/agentCallStatus", params)?),
         names::MESH_SETTLE_THREAD => PeerRequest::MeshSettleThread(decode("mesh/settleThread", params)?),
         names::THEME_CALL => PeerRequest::ThemeCall(decode("theme/call", params)?),
         names::BROWSER_CALL => PeerRequest::BrowserCall(decode("browser/call", params)?),
@@ -157,7 +161,7 @@ pub(super) fn read_first_page(
     if matches!(subscribed.mode, SubscribeMode::Replay(_)) {
         return Ok(None);
     }
-    let params = ThreadReadParams { thread_id: command.thread_id.clone(), cursor: None, max_bytes: command.page_bytes, max_items: None, around: None, whole_turns: None };
+    let params = ThreadReadParams { thread_id: command.thread_id.clone(), cursor: None, max_bytes: command.page_bytes, max_items: None, around: None, whole_turns: None, messages_only: None };
     encode("thread/read", &params).map(Some)
 }
 
@@ -169,6 +173,7 @@ pub(super) fn read_next_page(_: &Dialect, command: &OpenThread, cursor: &PageCur
         max_items: None,
         around: None,
         whole_turns: None,
+        messages_only: None,
     };
     encode("thread/read", &params)
 }

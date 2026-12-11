@@ -6,6 +6,7 @@
 // `readThread` returns), never on a harness's own format.
 
 import type { InputPart, Item, TurnId } from "../protocol/generated/types.js";
+import { cutUtf16 } from "../protocol/json.js";
 
 /** Bound on the transcript the `handoff` item carries in the journal (the file has all of it). */
 export const HANDOFF_ITEM_BYTES = 48 * 1024;
@@ -75,7 +76,7 @@ export function itemsThrough(items: Item[], cutoff: TurnId | null): Item[] {
 
 function oneLine(s: string, max: number): string {
   const flat = s.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  return flat.length > max ? `${cutUtf16(flat, max - 1)}…` : flat;
 }
 
 function basename(p: string): string {

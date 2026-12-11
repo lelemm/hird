@@ -175,12 +175,127 @@ The phone's link is often mobile data, so the attach carries only what is on scr
 - **The sidebar fills a page at a time.** A phone starting without an index requests a 24 KiB
   first page from each connected target. It can show those rows while the rest of the index
   arrives (P400).
+- **The link is compressed (Proposed, P616).** The phone offers zstd in `hub/hello`; once the hub
+  agrees, both directions are one compressed stream per connection
+  ([03](03-protocol.md#compressed-frames)), started fresh on every reconnect. Answers to secret
+  questions travel uncompressed.
+- **Streamed text in 100 ms steps (P617).** The phone asks the hub (`streamCoalesceMs`) to
+  hold a thread's streamed text up to 100 ms, and longer while the link has not drained after
+  a stall, and to send it joined. Requests, approvals and item and turn boundaries are never
+  held ([03](03-protocol.md#between-the-hub-and-a-window-on-a-slow-link-p617)).
+- **Back from a network change without a re-read (P617).** The hub keeps the latest events
+  of each thread; the phone, subscribing again at its own position, is sent only what it
+  missed, collapsed, and keeps its transcript.
+- **Saved pages are text, read when a thread settles (P617).** Refreshing the saved startup
+  pages asks for user and agent messages only (16 KiB), waits until a thread's turn has ended
+  and it has been unchanged for 20 s, and uses the phone's own live transcript when it has
+  one. A thread the hub holds live is read from the hub's cache, not the target.
 
 Measured with `crates/hird-app/tests/remote_link.rs` (`--ignored`): the Android controller
 through a 75 ms-each-way, 1 Mbit/s loopback proxy to a real hub and `hirdd` (fake provider).
 Echo of a key in the controller: about 3 ms at the 90th percentile, independent of the link.
 Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. Streaming a
 400-word answer in the open thread: about 19 KB down.
+
+With compression (P616, measured 2026-12-10 against the same build without it, with P619
+and the `zstd-d1` dictionary): a 20 MB tool output in an unopened thread, 39.3 KB → 2.5 KB
+down; opening that thread 41.6 KB → 2.0 KB; streaming the 400-word answer 23.4 KB → 2.0 KB
+down; attaching to a listed thread 7.7 KB → 3.2 KB both ways; reconnecting while typing
+10.2 KB → 3.8 KB; idle 5 s 425 B → 229 B. Over the whole run, 129.6 KB → 14.4 KB (−89 %), the
+same as the first cut with 512 KiB windows: the hub's per-client memory cap (about 1 MiB) costs
+about what the dictionary and the compressed hello answer win back.
+
+`crates/hird-app/tests/link_traffic.rs` (`--ignored`) breaks the bytes down per method and
+event kind on both links, plain and on the wire (it inflates `0x03` frames), with 40 threads
+and text drawn at random from a few hundred words, through a proxy that can also stall
+(200 ms – 2 s) and drop the link (`tests/support/link.rs`). Against the build before P616,
+P617 and P619, on the wire, phone link down: attach 42 → 5.3 KB; a 2000-word answer
+287 → 11 KB; a turn with 8 commands 325 → 12.5 KB; 8 workers streaming while the phone views
+one thread 307 → 4.8 KB; a 5 s drop mid-stream 265 → 20 KB; the workers again on a link with
+3 stalls 396 → 31 KB; all scenarios together 1.72 MB → 93 KB (−94.6%), and the target link
+1.59 MB → 103 KB (−93.5%). With the target 150 ms away each way, opening a thread the phone
+had not opened takes about 1.1 s instead of 1.4–1.65 s, because its page comes from the hub.
+
+**Dictation, Send and a link that stalls (P618).** Dictation audio goes to the hub as Opus
+(else IMA ADPCM), encoded by the shared controller from what the app records, and the hub
+hands the transcriber the PCM it asked for. The answer to a Send is written ahead of the
+events already queued for the phone, and a Send left as "may or may not have arrived" is
+settled after the reattach (`op/settle`): sent, or failed with Retry. A
+recorded chunk no longer rebuilds the controller's views. A link that stops carrying bytes
+while the phone waits for an answer is given up after about 8.5 s and attached again, and a
+network change (Android's default-network callback, `shell.network`) probes the link — even
+one that was receiving a reply a moment ago, since the old path may be gone — and retries a
+waiting reattach at once. A dictation keeps recording through a drop and is
+transcribed whole after the reattach. Measured with `crates/hird-app/tests/remote_latency.rs`
+(`--ignored`; same 75 ms / 1 Mbit/s proxy, a 120-turn thread open, the fake transcriber):
+
+| | Before | After |
+| --- | --- | --- |
+| Link bytes up for 5 s of dictation | 160.8 KB | 12.1 KB (Opus; 40.8 KB as ADPCM) |
+| Controller time per audio chunk (debug build, PC) | 2.3 ms | 0.11 ms (0.6 ms with Opus encoding) |
+| Words at the caret after Stop | 0.19 s | 0.17 s |
+| Send: bubble shown / "Sending…" gone | 3 ms / 0.17 s | unchanged |
+| Link stalled with a Send in flight: given up | never (TCP: minutes) | 7.5–8.5 s |
+| Reattached after the link is back | — | 0.09–0.16 s |
+| Reattached after a clean drop | 1.16 s | 0.41 s |
+| Drop in the middle of a dictation | dictation lost | all words, 0.17 s after Stop |
+| A Send whose answer was lost | "may or may not have arrived", for good | settled after the reattach |
+
+## In the background (P619, P620)
+
+When the app stops (`onStop`), and for every saved hub that is not the one shown, the hub
+controller tells its hub it is in the background (`shell.visible` → `hub/client/visibility`,
+[02](02-architecture.md#index-forwarding-and-background-windows-p619)). A phone in the
+background is a long-lived, mostly idle link kept by the foreground service, where each send
+wakes the radio for seconds. So it gets only what changes something it shows outside the app
+(P620):
+
+| What | When it arrives in the background |
+| --- | --- |
+| A request that needs the user, one answered elsewhere (its notification goes), a change of a request's text | At once, as a patch of the request list (`hub/notifications/requestsPatch`): the entries that changed, with the location, kind, short title, worker and the allow/deny ids the notification's buttons need |
+| The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user — as patches |
+| An agent calling the user (`call_user`), the phone's own voice call | At once |
+| A hub moving, the answer to a notification's Allow once / Deny | At once |
+| Everything else of the index (running, done, titles, previews, git), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; the phone syncs from its token when it comes back |
+| The phone's own saved-page refreshes | Not made; they resume in front |
+
+The controller does not rebuild its views for a message that changes none of the above: in
+the background it builds a frame only when the request list, the count, an incoming call, the
+voice call or the hub's own entry (name, connection, a move) changed, or when the app sent a
+command. The attach's TCP keepalive waits 5 minutes on the phone's end (10 on the hub's)
+instead of 30 s ([02](02-architecture.md#attaching-over-tailscale)): with Tailscale each probe
+also restarted 45 s of its own 3-second heartbeat, so the 30 s probes kept the radio awake.
+A request still arrives at once on a live link; a hub machine that died silently is noticed
+within about 5 minutes, and a network change at once (P618).
+
+On `onStart` the controller syncs each target's index from the token it had and subscribes
+again to the open conversations that missed events; the views it last showed stay on screen
+meanwhile.
+
+Measured with `crates/hird-app/tests/link_traffic.rs` (`a_phone_in_the_background`,
+`--ignored`): the Android controller in the background over the lossy proxy (75 ms each way,
+1 Mbit/s, stalls of 0.2–2 s), ten workers and the open thread running 214 turns in 126 s, one
+approval every 20 s answered on another client 6 s later. Before → after P620:
+
+| | Before (P619) | After (P620) |
+| --- | --- | --- |
+| Bytes on the wire, both ways, per hour of that load | 801 KB (5.9 MB uncompressed) | 46 KB (219 KB uncompressed) |
+| Frames on the link | 497 | 25 |
+| Wake-ups (sends more than 2 s apart) per hour of that load | 571 | 343 — each one a request appearing or leaving |
+| Idle in the background, per hour | 60 wake-ups, 309 KB (saved-page reads) | none |
+| View frames the controller built | 201 (25 MB of JSON) | 23 (1.7 MB) |
+| A request on the phone after it reaches the hub's list | 11–102 ms | 8–94 ms |
+| `call_user` → the phone rings | 143 ms | 131 ms |
+| Back in front: open thread / list current | 0.35–0.48 s / 0.22 s | 0.41–0.72 s / 0.03–0.23 s |
+
+Not in those numbers (below the application): the TCP keepalive. Before, both ends probed every
+30 s, and each probe kept Tailscale's 3-second heartbeat going for 45 s, so the radio of an
+idle phone never rested; after, at most one probe every 5 minutes from the phone and every
+10 from the hub, each followed by at most 45 s of heartbeat.
+
+A fresh phone's first index is packed by the hub (P619,
+[02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833
+threads, 289 KB instead of 3.01 MB, with the rows' sidebar fields intact (measured before inactive rows kept their capped preview for the sidebar filter, which adds up to 200 characters per row before compression).
 
 ## Startup
 
@@ -205,7 +320,8 @@ hub reaches another, and each hub still sees one ordinary client.
 
 - **One controller per hub.** The app starts one `NativeController` per saved hub, each with
   its hub's address and its **own `dataDir`** (the device drafts of P393 live there). A second live
-  controller on a `dataDir` already in use is refused. The platform hooks (pickers, clipboard,
+  controller on a `dataDir` already in use is refused; one that is still stopping there (Retry, a
+  hub move) is waited for, up to 10 s, so its last drafts are written before the new one reads them. The platform hooks (pickers, clipboard,
   opening links) are shared, and each call blocks the controller that made it, so its answer
   returns to that controller.
 - **Each hub's own choices.** Each controller asks its own hub for the stored choices
@@ -326,3 +442,21 @@ ring, and the attention mark centered on the glyph. Tapping it opens the first h
 The bounded resource footer uses the full width for one target. For WSL with a related
 Windows host, tabs switch between readings. The project volume and a distinct Git worktree volume remain visible with right-aligned Project location and Worktree location labels. Extra volumes expand below these using text-only Show more / Show fewer volumes actions, without chevrons. Short sheets use Show / Hide target resources.
 The footer respects the navigation inset and scrolls independently of the agent list.
+
+### VoIP incoming and ongoing calls
+
+HIRD's self-managed Telecom account uses the phone's normal call notification surface.
+The dedicated incoming and ongoing call activity is independent of the conversation screen
+and uses the selected call's hub palette. The user chooses Answer, Decline, a retry delay
+(15/30/60 minutes), or “I'll call back later.” Answer is the only action that can start media,
+with microphone permission and first-call consent; the foreground phone-call service keeps an
+active call available from the notification after leaving the app. Android's notification and
+full-screen permissions govern how the incoming call appears. Quiet hours, timezone and
+agent-call policy are saved in the hub, not this phone. See [agent calls](plan/voice-call.md#agent-initiated-calls-to-android-owner-request).
+
+The Android call service completes its foreground-service promotion before opening WebRTC
+audio or refreshing the ongoing call notification. Notification updates are scoped to the
+exact Telecom call ID; cancellation before promotion still completes the service handshake
+without starting media. If the OS rejects CallStyle, use a conventional call notification
+with the same controls. Incoming rings without full-screen permission also use conventional
+Answer and Decline actions; a rejected notification must not crash the app.

@@ -230,7 +230,7 @@ pub enum SectionKind {
     DiscoveredProjects,
     /// A single session disclosure when all grouping levels are off.
     DiscoveredSessions,
-    /// "Offline": the groups of targets that are not connected, after the other groups (P616).
+    /// "Offline": the groups of targets that are not connected, after the other groups (P621).
     Offline,
     /// "Muted · N", collapsed unless opened.
     Muted,
@@ -515,7 +515,7 @@ fn group_target(state: &AppState, s: &Section) -> Option<TargetId> {
     keys.all(|t| t == target).then(|| target.clone())
 }
 
-/// P616: without machine headings, the groups whose target is not connected move under one
+/// P621: without machine headings, the groups whose target is not connected move under one
 /// **Offline** heading after the other groups (before Discovered projects and the trailing
 /// Muted, Settled and Archived), in their order. `collapsed` folds the heading to itself.
 /// With machine headings, each machine's own heading already says it is offline.

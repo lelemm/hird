@@ -315,6 +315,10 @@ pub struct HubState {
     pub thread_family_delete: bool,
     /// The hub automatically settles threads when a newly observed PR merges.
     pub auto_settle_on_pr_merge: bool,
+    pub agent_call_policy: hird_protocol::AgentCallPolicy,
+    pub agent_call_quiet_periods: Vec<hird_protocol::AgentCallQuietPeriod>,
+    pub time_zone: Option<String>,
+    pub effective_time_zone: Option<String>,
     pub thread_wake: bool,
     /// The hub supports durable sending-device stamps.
     pub message_source: bool,

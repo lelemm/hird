@@ -7,7 +7,8 @@
 **/*.rs.bk
 
 # Node / hirdd
-node_modules/
+# No slash: a symlinked node_modules (a worktree sharing the checkout's) is ignored too.
+node_modules
 daemon/dist/
 *.tsbuildinfo
 

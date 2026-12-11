@@ -4,6 +4,10 @@
 // Protocol constants and the method catalogue.
 
 import type {
+  AgentCallParams,
+  AgentCallPolicyResult,
+  AgentCallResult,
+  AgentCallStatusParams,
   ApprovalExplainParams,
   ApprovalExplainResult,
   BrowserCallParams,
@@ -97,6 +101,8 @@ import type {
   MeshUsageParams,
   MeshUsageResult,
   ModelBestUseSetParams,
+  OpSettleParams,
+  OpSettleResult,
   PreviewPortsResult,
   ProjectChangeFolderParams,
   ProjectCloneParams,
@@ -172,6 +178,7 @@ import type {
   ThreadMoveResult,
   ThreadOlderParams,
   ThreadOlderResult,
+  ThreadPatchedParams,
   ThreadPlanDecideParams,
   ThreadPlanReadParams,
   ThreadPlanReadResult,
@@ -214,8 +221,10 @@ import type {
   UploadEndResult,
   UploadReadParams,
   UploadReadResult,
+  UserTimeZoneResult,
   VoiceCallAnswerParams,
   VoiceCallEndParams,
+  VoiceCallPresenceParams,
   VoiceCallStartParams,
   VoiceCallStartResult,
   VoiceCallStateParams,
@@ -250,6 +259,8 @@ export const MAX_FRAME_LEN = 1048576 as const;
 export const FRAME_KIND_MESSAGE = 1 as const;
 /** Frame kind of a data frame (`u32 LE stream` + bytes). */
 export const FRAME_KIND_DATA = 2 as const;
+/** Frame kind of a negotiated compressed frame (the next piece of the connection's stream). */
+export const FRAME_KIND_COMPRESSED = 3 as const;
 /** Initial (and smallest) data chunk. */
 export const DATA_CHUNK_MIN = 16384 as const;
 /** Largest data chunk. */
@@ -321,6 +332,7 @@ export const METHODS = {
   THREAD_LOOKUP: "thread/lookup",
   THREAD_OLDER: "thread/older",
   DISCOVERY_CAPS: "discovery/caps",
+  OP_SETTLE: "op/settle",
   TURN_START: "turn/start",
   TURN_SHELL_COMMAND: "turn/shellCommand",
   TURN_INTERRUPT: "turn/interrupt",
@@ -352,6 +364,11 @@ export const METHODS = {
   VOICE_CANCEL: "voice/cancel",
   VOICE_CALL_START: "voiceCall/start",
   VOICE_CALL_END: "voiceCall/end",
+  MESH_USER_TIME_ZONE: "mesh/userTimeZone",
+  MESH_AGENT_CALL_POLICY: "mesh/agentCallPolicy",
+  MESH_AGENT_CALL: "mesh/agentCall",
+  MESH_AGENT_CALL_STATUS: "mesh/agentCallStatus",
+  VOICE_CALL_PRESENCE: "voiceCall/presence",
   CATALOG_SKILLS: "catalog/skills",
   CATALOG_SKILL_CHANGE: "catalog/skill/change",
   MESH_SETTLE_THREAD: "mesh/settleThread",
@@ -407,6 +424,7 @@ export const METHODS = {
 export const NOTIFICATIONS = {
   PROVIDER_UPDATED: "provider/updated",
   THREAD_UPDATED: "thread/updated",
+  THREAD_PATCHED: "thread/patched",
   THREAD_REMOVED: "thread/removed",
   THREAD_EVENT: "thread/event",
   INBOX_UPDATED: "inbox/updated",
@@ -611,6 +629,8 @@ export interface RequestMap {
   "thread/older": { params: ThreadOlderParams; result: ThreadOlderResult };
   /** Read, and optionally change, the target's discovery caps. */
   "discovery/caps": { params: DiscoveryCapsParams; result: DiscoveryCapsResult };
+  /** Settle an operation whose answer was lost (P618): its recorded outcome, or, if it */
+  "op/settle": { params: OpSettleParams; result: OpSettleResult };
   /** Send a user message to an existing thread. */
   "turn/start": { params: TurnStartParams; result: TurnStartResult };
   /** Run a command the user typed as `!command` in the thread's composer, then let the agent */
@@ -673,6 +693,16 @@ export interface RequestMap {
   "voiceCall/start": { params: VoiceCallStartParams; result: VoiceCallStartResult };
   /** Voice call end: `voiceCall/state ended` follows. */
   "voiceCall/end": { params: VoiceCallEndParams; result: Empty };
+  /** Read the user's effective time zone for initial harness instructions. */
+  "mesh/userTimeZone": { params: Empty; result: UserTimeZoneResult };
+  /** Read the hub's agent call policy (also controls MCP tool publication). */
+  "mesh/agentCallPolicy": { params: Empty; result: AgentCallPolicyResult };
+  /** Request an incoming Android call, with hub-verified confirmation if required. */
+  "mesh/agentCall": { params: AgentCallParams; result: AgentCallResult };
+  /**  */
+  "mesh/agentCallStatus": { params: AgentCallStatusParams; result: AgentCallResult };
+  /** Tell the realtime model whether the user is present. */
+  "voiceCall/presence": { params: VoiceCallPresenceParams; result: Empty };
   /** Fetch HIRD's hub-owned skill metadata or a selected bundle. */
   "catalog/skills": { params: CatalogSkillsParams; result: CatalogSkillsResult };
   /** Propose or commit a user-confirmed catalog mutation. */
@@ -779,6 +809,8 @@ export interface NotificationMap {
   "provider/updated": ProviderUpdatedParams;
   /** A thread summary changed (including threads created outside HIRD). */
   "thread/updated": ThreadUpdatedParams;
+  /** One summary changed, as the fields that differ (P619, client feature `indexPatches`). */
+  "thread/patched": ThreadPatchedParams;
   /** A thread was positively reported gone. */
   "thread/removed": ThreadRemovedParams;
   /** One journaled thread event. */
@@ -913,6 +945,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "thread/lookup": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "thread/older": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "discovery/caps": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "op/settle": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "turn/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/shellCommand": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/interrupt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -944,6 +977,11 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "voice/cancel": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "voiceCall/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "voiceCall/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "mesh/userTimeZone": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "mesh/agentCallPolicy": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "mesh/agentCall": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "mesh/agentCallStatus": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "voiceCall/presence": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "catalog/skills": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "catalog/skill/change": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/settleThread": { direction: "daemonToHost", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
@@ -1005,6 +1043,7 @@ export interface NotificationInfo {
 export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: NotificationInfo } = {
   "provider/updated": { direction: "daemonToHost", class: "control" },
   "thread/updated": { direction: "daemonToHost", class: "control" },
+  "thread/patched": { direction: "daemonToHost", class: "control" },
   "thread/removed": { direction: "daemonToHost", class: "control" },
   "thread/event": { direction: "daemonToHost", class: "control" },
   "inbox/updated": { direction: "daemonToHost", class: "control" },

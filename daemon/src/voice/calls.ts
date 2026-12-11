@@ -92,6 +92,13 @@ export class VoiceCalls {
     a.call.end();
   }
 
+  async presence(view: ConnectionView, callId: unknown, connected: unknown): Promise<void> {
+    if (typeof connected !== "boolean") throw new RpcError("invalid_params", "connected must be a boolean");
+    const a = typeof callId === "string" ? this.byId.get(callId) : undefined;
+    if (!a || a.view !== view || a.over) return;
+    await a.call?.presence?.(connected);
+  }
+
   /** The connection went away: its calls are hung up (nobody is left to hear them). */
   drop(view: ConnectionView): void {
     for (const a of [...this.byId.values()]) if (a.view === view) this.abandon(a);

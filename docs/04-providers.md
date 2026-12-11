@@ -838,7 +838,9 @@ thread**:
   reported as the instance's `transcription.format`. Chunks are at most one second long. Codex
   never commits the input buffer, so the server's turn detection ends each utterance on
   silence. On `voice/stop`, `hirdd` appends 0.8 s of silence and waits until the transcript has
-  not moved for 1.5 s, or 6 s at most. Then it sends the final transcript and `voice/ended`.
+  not moved for 1.5 s, or 6 s at most. An utterance that began after that silence went in and
+  has closed (`transcript/done`, nothing pending) is the one the silence closed: then 0.5 s
+  without movement is enough (P618). Then it sends the final transcript and `voice/ended`.
 - `thread/realtime/transcript/delta` and `/done` with `role: "user"` build the transcript:
   finished parts, then the current part's deltas. If the helper session produces anything
   else, the dictation ends at once with an error. That covers an assistant-role transcript,

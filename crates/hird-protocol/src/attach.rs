@@ -78,6 +78,56 @@ pub struct RequestFeed {
     pub items: Vec<RequestFeedItem>,
 }
 
+/// `hub/notifications/requestsPatch` (P620): a [`RequestFeed`] change for a client that holds
+/// revision `base`. Applied with [`RequestFeed::apply`]; a client that holds another revision
+/// subscribes again (`hub/notifications/subscribe` answers the whole list).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestFeedPatch {
+    pub base: u64,
+    pub revision: u64,
+    /// Entries that are new or changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<RequestFeedItem>,
+    /// Entries that left the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<RequestLocation>,
+}
+
+impl RequestFeed {
+    /// Applies `patch` if this is its base: removed entries go, a changed entry is replaced in
+    /// place, a new one is added at the end, and the list is then ordered by `createdMs`
+    /// (stable). False, and nothing changes, when this list is not the patch's base.
+    pub fn apply(&mut self, patch: &RequestFeedPatch) -> bool {
+        if self.revision != patch.base {
+            return false;
+        }
+        self.items.retain(|i| !patch.remove.contains(&i.location));
+        for item in &patch.set {
+            match self.items.iter_mut().find(|i| i.location == item.location) {
+                Some(old) => *old = item.clone(),
+                None => self.items.push(item.clone()),
+            }
+        }
+        self.items.sort_by_key(|i| i.created_ms);
+        self.revision = patch.revision;
+        true
+    }
+
+    /// The patch from this list to `next`, or `None` when applying it would not give exactly
+    /// `next` (an entry that moved), so the whole list must be sent.
+    pub fn diff(&self, next: &RequestFeed) -> Option<RequestFeedPatch> {
+        let patch = RequestFeedPatch {
+            base: self.revision,
+            revision: next.revision,
+            set: next.items.iter().filter(|i| !self.items.contains(i)).cloned().collect(),
+            remove: self.items.iter().map(|i| &i.location).filter(|l| !next.items.iter().any(|i| &i.location == *l)).cloned().collect(),
+        };
+        let mut check = self.clone();
+        (check.apply(&patch) && check.items == next.items).then_some(patch)
+    }
+}
+
 /// One unseen request of a [`RequestFeed`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,6 +229,27 @@ impl Default for NotificationSettings {
 #[serde(rename_all = "camelCase")]
 pub enum NotificationSound { Reminder, Default }
 
+/// An omitted action is a legacy Decline. This request does not schedule a callback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentCallAction {
+    #[default]
+    Decline,
+    CallBackIn15Minutes,
+    CallBackIn30Minutes,
+    CallBackIn60Minutes,
+    UserWillCallBackLater,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCallDismissParams {
+    pub id: String,
+    #[serde(default)]
+    pub action: AgentCallAction,
+}
+
 /// Every attach method name.
 pub mod names {
     pub const PROJECT_ICON_GENERATE: &str = "hub/projectIcon/generate";
@@ -209,6 +280,10 @@ pub mod names {
     pub const NOTIFICATIONS_SUBSCRIBE: &str = "hub/notifications/subscribe";
     /// Hub → window. The request reminder's list changed ([`super::RequestFeed`]).
     pub const NOTIFICATIONS_REQUESTS: &str = "hub/notifications/requests";
+    /// Hub → a window that asked for `requestFeedPatches` in its hello: the request reminder's
+    /// list changed, as the entries added, changed and removed ([`super::RequestFeedPatch`],
+    /// P620).
+    pub const NOTIFICATIONS_REQUESTS_PATCH: &str = "hub/notifications/requestsPatch";
     /// Window → hub. Answer or open one feed entry ([`super::FeedRespondParams`]).
     pub const NOTIFICATIONS_RESPOND: &str = "hub/notifications/respond";
     /// Terminal open on the selected target.
@@ -251,6 +326,15 @@ pub mod names {
     pub const VOICE_CALL_END: &str = "hub/voiceCall/end";
     /// Window → hub. Release the media peer but retain the call for a bounded grace period.
     pub const VOICE_CALL_PAUSE: &str = "hub/voiceCall/pause";
+    /// Actual desktop interaction; background refresh does not send this.
+    pub const USER_ACTIVITY: &str = "hub/userActivity";
+    /// Hub → selected Android window: an incoming call, or null to withdraw it.
+    pub const AGENT_CALL_INCOMING: &str = "hub/voiceCall/incoming";
+    /// Window → hub: decline or dismiss the matching incoming invitation.
+    pub const AGENT_CALL_DISMISS: &str = "hub/voiceCall/dismissIncoming";
+
+    /// Window → hub. The replacement media peer is connected.
+    pub const VOICE_CALL_READY: &str = "hub/voiceCall/ready";
     /// Window → hub. Request the current resumable-call snapshot.
     pub const VOICE_CALL_LIST: &str = "hub/voiceCall/list";
     /// Hub → windows. Full snapshot of interrupted calls, without SDP or transcript.
@@ -291,6 +375,27 @@ pub mod names {
     pub const PREVIEW_LIST: &str = "hub/preview/list";
     /// Window → hub, first message: exchange builds.
     pub const HELLO: &str = "hub/hello";
+    /// Hub → a window that offered compression in its hello, sent plain right before the hello
+    /// answer: `{ algorithm }`. Every frame after it may be compressed, the answer included
+    /// (docs/03-protocol.md#compressed-frames). `HubClient` consumes it.
+    pub const COMPRESSION: &str = "hub/compression";
+    /// Hub → a window that asked for `indexPatches` in its hello: the fields of one thread
+    /// summary that changed ([`super::IndexPatch`], P619).
+    pub const INDEX_PATCH: &str = "hub/index/patch";
+    /// Window → hub: the summary of one thread as the hub last sent it, the base of its next
+    /// patch ([`super::ThreadRef`] → [`super::IndexGetResult`], P619). For a patch that did
+    /// not apply.
+    pub const INDEX_GET: &str = "hub/index/get";
+    /// Window → hub: whole summaries of some threads, for rows a packed listing sent lean
+    /// ([`super::IndexRowsParams`] → [`super::IndexRowsResult`], P619).
+    pub const INDEX_ROWS: &str = "hub/index/rows";
+    /// Window → hub: this client is in the background or back in the foreground
+    /// ([`super::ClientVisibilityParams`] → [`super::ClientVisibilityResult`], P619).
+    pub const CLIENT_VISIBILITY: &str = "hub/client/visibility";
+    /// Window → hub: `{}` → `{}`, answered at once, before or after the hello, by any build
+    /// (P618). A client probes a link it is waiting on with it; any reply proves the link, an
+    /// older hub's `method_not_found` included.
+    pub const PING: &str = "hub/ping";
     /// Window → hub: store one submission in the shared composer history.
     pub const COMPOSER_HISTORY_PUSH: &str = "hub/composer/historyPush";
     /// Window → hub: ask an older hub to checkpoint its relay queue and exit.
@@ -408,6 +513,11 @@ pub struct HubVoiceStartParams {
     /// The spoken language as a code, when the user chose one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Encodings this window can send its audio in instead of the transcriber's own (P618):
+    /// `imaAdpcm` from a window on a slow link. Additive: an older hub ignores it and answers
+    /// without [`HubVoiceStartResult::encoding`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encodings: Vec<crate::AudioEncoding>,
 }
 
 /// `hub/voice/start` result: who transcribes, and the audio stream.
@@ -420,6 +530,11 @@ pub struct HubVoiceStartResult {
     pub instance: crate::InstanceId,
     /// "Claude on wsl: Ubuntu".
     pub label: String,
+    /// The encoding the hub decodes the window's audio from, one of the window's
+    /// [`HubVoiceStartParams::encodings`]. Absent: send `format` as it is. With it, the stream's
+    /// credit and `hub/voice/stop`'s `bytes` count the encoded bytes (P618).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<crate::AudioEncoding>,
     /// The target's answer, with the stream renumbered to a hub-local one.
     #[serde(flatten)]
     pub opened: crate::VoiceStartResult,
@@ -438,6 +553,11 @@ pub struct HubVoiceCallStartParams {
     pub start: crate::VoiceCallStartParams,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming_call_id: Option<String>,
+    /// This renderer reports WebRTC readiness. Do not park on older renderers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reports_media_ready: bool,
 }
 
 /// The hub's volatile resume marker. No media descriptions or transcript text are exposed.
@@ -499,6 +619,293 @@ pub struct HelloParams {
     /// Presence opts this connection in to message source attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_device: Option<crate::MessageDevice>,
+    /// The client applies `hub/index/patch` (P619): an index change whose thread it already
+    /// holds arrives as the changed fields only. Absent: every change is a whole summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_patches: Option<bool>,
+    /// The client attaches in the background (P619); see `hub/client/visibility`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+    /// The client applies `hub/notifications/requestsPatch` (P620): a change of the request
+    /// reminder's list arrives as the entries that changed. Absent: the whole list each time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_feed_patches: Option<bool>,
+    /// Stream compression the client can send and receive in `0x03` frames, most preferred
+    /// first (docs/03-protocol.md#compressed-frames). `HubClient` adds it to every hello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<Vec<String>>,
+    /// How long the hub may hold a thread's streamed text for this window to send it in fewer,
+    /// larger events (P617), in milliseconds; at most 500. A window on a slow link asks for it.
+    /// Absent: as the hub decides (a remote attach gets 100 ms, the local socket none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_coalesce_ms: Option<u32>,
+    /// The client reads a full index listing as [`PackedRows`] in `thread/sync`'s `packed`
+    /// (P619), served by the hub from its cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed_index: Option<bool>,
+}
+
+/// The hub forwards an unchanged target telemetry reading again after this long (P619).
+pub const TELEMETRY_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+/// A window treats a target telemetry reading older than this as gone.
+pub const TELEMETRY_STALE: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// `hub/index/patch` (P619): one thread summary's change, as the top-level fields that differ
+/// from the summary the hub last sent for that thread. `hash` is [`summary_hash`] of the whole
+/// summary after the change; a client whose result hashes differently applies nothing and
+/// syncs the target from its token instead, so a patch never leaves a wrong row behind.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexPatch {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
+    pub token: crate::SyncToken,
+    /// Fields with their new values (camelCase, as in `ThreadSummary`).
+    pub set: serde_json::Map<String, Value>,
+    /// Optional fields that are now absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset: Vec<String>,
+    pub hash: String,
+}
+
+/// A stable digest of a summary as both ends serialize it (FNV-1a 64 of its JSON). The hub and
+/// its windows are one build, so they serialize a `ThreadSummary` identically.
+pub fn summary_hash(summary: &crate::ThreadSummary) -> String {
+    let bytes = serde_json::to_vec(summary).unwrap_or_default();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The top-level fields of `next` that differ from `prev`: `(set, unset)`.
+pub fn summary_diff(prev: &crate::ThreadSummary, next: &crate::ThreadSummary) -> (serde_json::Map<String, Value>, Vec<String>) {
+    let (Ok(Value::Object(old)), Ok(Value::Object(new))) = (serde_json::to_value(prev), serde_json::to_value(next)) else {
+        return (serde_json::Map::new(), Vec::new());
+    };
+    let set = new.iter().filter(|(k, v)| old.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let unset = old.keys().filter(|k| !new.contains_key(*k)).cloned().collect();
+    (set, unset)
+}
+
+/// `base` with `patch` applied, if the result is exactly the summary the hub described.
+pub fn apply_index_patch(base: &crate::ThreadSummary, patch: &IndexPatch) -> Option<crate::ThreadSummary> {
+    let Ok(Value::Object(mut fields)) = serde_json::to_value(base) else { return None };
+    for k in &patch.unset {
+        fields.remove(k);
+    }
+    for (k, v) in &patch.set {
+        fields.insert(k.clone(), v.clone());
+    }
+    let next: crate::ThreadSummary = serde_json::from_value(Value::Object(fields)).ok()?;
+    (next.id == patch.thread_id && summary_hash(&next) == patch.hash).then_some(next)
+}
+
+/// `hub/client/visibility` params (P619). A client in the background (an Android app the user
+/// left, a window hidden in the tray) still receives requests, the request reminder's list,
+/// thread state changes and removals at once; it stops receiving the transcripts it has open,
+/// target telemetry, and index changes that only touch volatile fields (activity time,
+/// preview, git, running commands). Coming back, it syncs the index from its token and opens
+/// again the threads the result names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientVisibilityParams {
+    pub background: bool,
+}
+
+/// `hub/client/visibility` result: the open threads whose live events this client missed
+/// while in the background, to subscribe again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientVisibilityResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resubscribe: Vec<ThreadRef>,
+}
+
+/// `hub/index/get` result: absent when the hub has sent no summary of that thread.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexGetResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<crate::ThreadSummary>,
+}
+
+/// `hub/index/rows` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRowsParams {
+    pub target: TargetId,
+    pub thread_ids: Vec<crate::ThreadId>,
+}
+
+/// `hub/index/rows` result: the summaries the hub has of those threads.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRowsResult {
+    #[serde(default)]
+    pub threads: Vec<crate::ThreadSummary>,
+}
+
+/// A page of thread summaries packed for a window that asked for `packedIndex` (P619).
+///
+/// Each row is a flat list of pairs `k, v`: for `k ≥ 0`, field `keys[k]` has the value `v`;
+/// for `k < 0`, field `keys[-k - 1]` has the value `shared[v]`. Inside a shared value, an
+/// object `{"$": n}` stands for `shared[n]` (an earlier entry): a repeated object or a long
+/// repeated string. Fields at their default ([`PACK_DEFAULTS`]) are left out and put back by
+/// [`unpack_rows`]. Rows named in `partial` are lean: an inactive thread leaves out what only
+/// its open view shows (model, hold, artifacts) and an archived one also its harness
+/// id; the window fetches them whole (`hub/index/rows`) when it opens that family.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackedRows {
+    pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<Value>,
+    pub rows: Vec<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partial: Vec<u32>,
+}
+
+/// Fields a summary always serializes, at the value [`pack_rows`] leaves out.
+pub const PACK_DEFAULTS: &[(&str, fn() -> Value)] = &[
+    ("archived", || Value::Bool(false)),
+    ("fast", || Value::Bool(false)),
+    ("children", || Value::from(0)),
+    ("peers", || Value::from(0)),
+    ("agents", || Value::from("ask")),
+    ("control", || Value::from("free")),
+];
+
+/// Fields an inactive thread's lean row leaves out: only its open view shows them. The
+/// preview stays: the sidebar's filter matches it (already capped at the source, P619).
+const INACTIVE_LEAN: &[&str] = &["model", "hold", "artifacts"];
+/// Fields an archived thread's lean row also leaves out.
+const ARCHIVED_LEAN: &[&str] = &["nativeId", "reportsToParent"];
+/// The shortest string shared inside a shared value.
+const SHARED_STRING: usize = 16;
+/// Values never shared: unique per row.
+const UNSHARED: &[&str] = &["id", "nativeId", "title", "preview", "createdAt", "updatedAt"];
+
+/// Packs `rows` for a window. Lean rows are listed in `partial`.
+pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
+    use std::collections::HashMap;
+    let mut out = PackedRows::default();
+    let mut keys: HashMap<String, i64> = HashMap::new();
+    let mut shared: HashMap<String, i64> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let Ok(Value::Object(fields)) = serde_json::to_value(row) else { continue };
+        let active = row.turn_active == Some(true)
+            || matches!(row.state, crate::ThreadState::Running | crate::ThreadState::NeedsAttention | crate::ThreadState::Waiting);
+        let mut lean = false;
+        let mut packed = Vec::with_capacity(fields.len() * 2);
+        for (k, v) in fields {
+            if PACK_DEFAULTS.iter().any(|(d, value)| *d == k && value() == v) {
+                continue;
+            }
+            let dropped = (!active && INACTIVE_LEAN.contains(&k.as_str())) || (row.archived && ARCHIVED_LEAN.contains(&k.as_str()));
+            if dropped {
+                lean |= v != Value::String(String::new());
+                continue;
+            }
+            let next = keys.len() as i64;
+            let ki = *keys.entry(k.clone()).or_insert_with(|| { out.keys.push(k.clone()); next });
+            let text = serde_json::to_string(&v).unwrap_or_default();
+            if text.len() >= 8 && !UNSHARED.contains(&k.as_str()) {
+                let si = match shared.get(&text) {
+                    Some(si) => *si,
+                    None => {
+                        let deep = share_inside(&v, &mut shared, &mut out.shared);
+                        let si = out.shared.len() as i64;
+                        out.shared.push(deep);
+                        shared.insert(text, si);
+                        si
+                    }
+                };
+                packed.push(Value::from(-ki - 1));
+                packed.push(Value::from(si));
+            } else {
+                packed.push(Value::from(ki));
+                packed.push(v);
+            }
+        }
+        if lean {
+            out.partial.push(i as u32);
+        }
+        out.rows.push(packed);
+    }
+    out
+}
+
+/// `v` with its repeated objects and long strings replaced by references to `table`.
+fn share_inside(v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>) -> Value {
+    let mut share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
+        let text = serde_json::to_string(v).unwrap_or_default();
+        let next = table.len() as i64;
+        let i = *index.entry(text).or_insert_with(|| { table.push(v.clone()); next });
+        serde_json::json!({ "$": i })
+    };
+    match v {
+        Value::Object(fields) => {
+            let text = serde_json::to_string(v).unwrap_or_default();
+            if let Some(i) = index.get(&text) {
+                return serde_json::json!({ "$": i });
+            }
+            Value::Object(fields.iter().map(|(k, x)| (k.clone(), match x {
+                Value::String(s) if s.len() >= SHARED_STRING => share(x, index, table),
+                Value::Object(_) => share_inside(x, index, table),
+                _ => x.clone(),
+            })).collect())
+        }
+        _ => v.clone(),
+    }
+}
+
+/// `v` with the references [`share_inside`] made replaced by the values (of `done`, the
+/// entries before it).
+fn resolve(v: &Value, done: &[Value]) -> Option<Value> {
+    match v {
+        Value::Object(fields) if fields.len() == 1 && fields.contains_key("$") => {
+            done.get(usize::try_from(fields["$"].as_u64()?).ok()?).cloned()
+        }
+        Value::Object(fields) => fields.iter().map(|(k, x)| Some((k.clone(), resolve(x, done)?))).collect::<Option<_>>().map(Value::Object),
+        _ => Some(v.clone()),
+    }
+}
+
+/// The summaries of a [`PackedRows`], as JSON objects; `None` if it is malformed.
+pub fn unpack_rows(p: &PackedRows) -> Option<Vec<Value>> {
+    let mut shared = Vec::with_capacity(p.shared.len());
+    for v in &p.shared {
+        let value = resolve(v, &shared)?;
+        shared.push(value);
+    }
+    p.rows.iter().map(|row| {
+        let mut fields = serde_json::Map::new();
+        for pair in row.chunks(2) {
+            let [k, v] = pair else { return None };
+            let k = k.as_i64()?;
+            let (key, value) = if k >= 0 {
+                (p.keys.get(usize::try_from(k).ok()?)?, v.clone())
+            } else {
+                (p.keys.get(usize::try_from(-k - 1).ok()?)?, shared.get(usize::try_from(v.as_u64()?).ok()?)?.clone())
+            };
+            fields.insert(key.clone(), value);
+        }
+        for (k, value) in PACK_DEFAULTS {
+            fields.entry((*k).to_owned()).or_insert_with(value);
+        }
+        Some(Value::Object(fields))
+    }).collect()
+}
+
+/// A thread on a target.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadRef {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
 }
 
 /// `hub/hello` result.
@@ -544,6 +951,10 @@ pub struct HelloResult {
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,
+    /// The offered compression algorithm the hub chose. Frames after this answer may be
+    /// compressed; absent (an older hub, or no offer): none either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<String>,
 }
 
 /// What runs a hub (`hub/hello`'s `hubKind`, docs/17-updates.md#what-runs-the-hub).
@@ -1363,4 +1774,127 @@ pub struct TargetInbox {
 #[serde(rename_all = "camelCase")]
 pub struct InboxListResult {
     pub targets: Vec<TargetInbox>,
+}
+
+#[cfg(test)]
+mod index_patch_tests {
+    use super::*;
+    use crate::ThreadSummary;
+
+    fn row() -> ThreadSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": "t1", "title": "One", "instance": "fake", "cwd": "/home/user/project", "state": "idle",
+            "control": "free", "originKind": "interactive", "createdAt": "2026-11-27T00:00:00Z",
+            "updatedAt": "2026-11-27T00:00:00Z", "branch": "main",
+            "hold": { "by": "target/a-long-parent-thread-id", "label": "Held for review", "at": "2026-11-27T00:00:00Z" }
+        })).unwrap()
+    }
+
+    fn patch_of(prev: &ThreadSummary, next: &ThreadSummary) -> IndexPatch {
+        let (set, unset) = summary_diff(prev, next);
+        IndexPatch { target: TargetId::new("t"), thread_id: next.id.clone(), token: crate::SyncToken::new("x"), set, unset, hash: summary_hash(next) }
+    }
+
+    #[test]
+    fn a_patch_carries_changed_and_removed_fields_and_rebuilds_the_summary() {
+        let prev = row();
+        let mut next = prev.clone();
+        next.preview = "working".into();
+        next.branch = None;
+        let p = patch_of(&prev, &next);
+        assert_eq!(p.set.keys().map(String::as_str).collect::<Vec<_>>(), ["preview"]);
+        assert_eq!(p.unset, ["branch"]);
+        assert_eq!(apply_index_patch(&prev, &p), Some(next));
+    }
+
+    #[test]
+    fn a_patch_on_another_base_is_refused() {
+        let prev = row();
+        let mut next = prev.clone();
+        next.preview = "working".into();
+        let p = patch_of(&prev, &next);
+        let mut other = prev;
+        other.title = "Renamed elsewhere".into();
+        assert_eq!(apply_index_patch(&other, &p), None, "the title would be wrong");
+    }
+
+    #[test]
+    fn packed_rows_unpack_to_the_same_summaries_except_lean_fields() {
+        let mut running = row();
+        running.id = "t2".into();
+        running.state = crate::ThreadState::Running;
+        running.preview = "working".into();
+        let mut idle = row();
+        idle.preview = "said hello".into();
+        let mut archived = row();
+        archived.id = "t3".into();
+        archived.archived = true;
+        archived.model = Some("opus".into());
+        let rows = vec![running.clone(), idle.clone(), archived.clone()];
+        let packed = pack_rows(&rows);
+        assert_eq!(packed.partial, [1, 2]);
+        let back: Vec<ThreadSummary> = unpack_rows(&packed).unwrap().into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+        assert_eq!(back[0], running, "an active row is whole");
+        let mut lean_idle = idle;
+        lean_idle.hold = None;
+        assert_eq!(back[1], lean_idle);
+        assert_eq!(back[1].hold, None, "an inactive row's hold is left for its open view");
+        let mut lean_archived = archived;
+        lean_archived.model = None;
+        lean_archived.hold = None;
+        lean_archived.native_id = None;
+        assert_eq!(back[2], lean_archived);
+        // The shared folder, project and branch are sent once.
+        // The folder all three share is sent once.
+        let text = serde_json::to_string(&packed).unwrap();
+        assert_eq!(text.matches("/home/user/project").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn the_hash_is_stable_across_a_round_trip() {
+        let s = row();
+        let back: ThreadSummary = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(summary_hash(&s), summary_hash(&back));
+    }
+}
+
+#[cfg(test)]
+mod request_feed_patch_tests {
+    use super::*;
+
+    fn item(id: &str, created_ms: i64, title: &str) -> RequestFeedItem {
+        RequestFeedItem {
+            location: RequestLocation { target: TargetId::new("t"), thread_id: crate::ThreadId::new("th"), request_id: crate::RequestId::new(id) },
+            item_id: crate::ItemId::new(id),
+            worker: "w".into(),
+            kind: "Approval".into(),
+            title: title.into(),
+            decisions: None,
+            created_ms,
+        }
+    }
+
+    #[test]
+    fn a_patch_carries_only_what_changed_and_rebuilds_the_list() {
+        let old = RequestFeed { revision: 4, items: vec![item("a", 1, "A"), item("b", 2, "B"), item("c", 3, "C")] };
+        let new = RequestFeed { revision: 5, items: vec![item("a", 1, "A"), item("c", 3, "C2"), item("d", 4, "D")] };
+        let patch = old.diff(&new).expect("a patch");
+        assert_eq!((patch.base, patch.revision), (4, 5));
+        assert_eq!(patch.set, vec![item("c", 3, "C2"), item("d", 4, "D")]);
+        assert_eq!(patch.remove, vec![item("b", 2, "B").location]);
+        let mut held = old.clone();
+        assert!(held.apply(&patch));
+        assert_eq!(held, new);
+        // Not its base: nothing changes.
+        assert!(!held.apply(&patch));
+        assert_eq!(held, new);
+    }
+
+    #[test]
+    fn an_order_a_patch_cannot_rebuild_sends_the_whole_list() {
+        // The same creation time, the new entry ahead of an old one: a client cannot tell.
+        let old = RequestFeed { revision: 1, items: vec![item("a", 5, "A")] };
+        let new = RequestFeed { revision: 2, items: vec![item("b", 5, "B"), item("a", 5, "A")] };
+        assert!(old.diff(&new).is_none());
+    }
 }

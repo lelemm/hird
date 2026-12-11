@@ -108,6 +108,11 @@ impl QueueLoad {
         self.queued.fetch_sub(1, Ordering::Relaxed);
     }
 
+    /// Packets queued and not yet taken by the writer.
+    pub(crate) fn pending(&self) -> usize {
+        self.queued.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn snapshot(&self) -> Value {
         json!({
             "pending": self.queued.load(Ordering::Relaxed),
@@ -126,6 +131,8 @@ pub(crate) struct WriterLoad {
     pub(crate) duration: Mutex<Histogram>,
     pub(crate) control_age: Mutex<ControlLoad>,
     pub(crate) control_write: Mutex<ControlLoad>,
+    /// Bytes per method and event kind written (P617).
+    pub(crate) kinds: Mutex<hird_protocol::wire_stats::WireStats>,
 }
 
 impl WriterLoad {
@@ -138,6 +145,7 @@ impl WriterLoad {
             "writeDuration": self.duration.lock().ok().map(|h| h.snapshot()),
             "controlQueueAge": self.control_age.lock().ok().map(|h| h.snapshot()),
             "controlWrite": self.control_write.lock().ok().map(|h| h.snapshot()),
+            "byKind": self.kinds.lock().ok().map(|k| k.snapshot(20)),
         })
     }
 }

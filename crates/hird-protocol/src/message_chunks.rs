@@ -1,6 +1,8 @@
-//! Optional fragmentation of oversized JSON messages over reserved data stream zero.
+//! Optional fragmentation of oversized JSON messages over reserved data stream zero, on top
+//! of the optional `0x03` compression ([`compress`]): fragments may arrive inside `0x03` frames.
 
-use crate::frame::{self, Frame, FrameDecoder, FrameError};
+use crate::compress;
+use crate::frame::{self, Frame, FrameError};
 use crate::types::StreamId;
 
 const STREAM: StreamId = StreamId(0);
@@ -49,7 +51,7 @@ struct Partial {
 /// Physical frame decoder plus optional message reassembly. A reassembly error is fatal.
 #[derive(Debug)]
 pub struct Decoder {
-    physical: FrameDecoder,
+    physical: compress::Decoder,
     enabled: bool,
     partial: [Option<Partial>; LANES],
 }
@@ -58,7 +60,7 @@ impl Decoder {
     /// The attach link is same-build. The daemon link enables chunks at `initialize`.
     pub fn new(enabled: bool) -> Self {
         Self {
-            physical: FrameDecoder::new(),
+            physical: compress::Decoder::new(),
             enabled,
             partial: [None, None],
         }
@@ -67,6 +69,16 @@ impl Decoder {
     /// Enables the negotiated extension.
     pub fn enable(&mut self) {
         self.enabled = true;
+    }
+
+    /// Refuses compressed streams whose window is above `2^window_log_max` (a hub's limit).
+    pub fn limit_compression_window(&mut self, window_log_max: u32) {
+        self.physical.limit_window(window_log_max);
+    }
+
+    /// Accepts negotiated `0x03` frames of `algorithm` from now on ([`compress`]).
+    pub fn enable_compression(&mut self, algorithm: compress::Algorithm) {
+        self.physical.enable(algorithm);
     }
 
     /// Queues transport bytes.

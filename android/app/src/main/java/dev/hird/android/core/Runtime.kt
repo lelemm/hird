@@ -129,8 +129,28 @@ object HirdRuntime {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("list", list.encode()).apply()
     }
 
+    private var networkWatch: android.net.ConnectivityManager.NetworkCallback? = null
+
+    /**
+     * Tells every controller when the phone's network comes up or changes (P618): a link
+     * that went quiet is probed at once, and a hub waiting to be attached again is tried now
+     * instead of after its backoff. Registered once for the process.
+     */
+    private fun watchNetwork(context: Context) {
+        if (networkWatch != null) return
+        val cm = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                main.post { broadcast("shell.network", emptyMap<String, Any?>()) }
+            }
+        }
+        if (runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess) networkWatch = callback
+    }
+
     /** Starts every saved hub that is not running yet, and selects the saved selection. */
     fun startHubs(context: Context) {
+        watchNetwork(context)
         if (running.values.any { it.hub == null }) stopAll(context)
         for (h in hubs.hubs) if (h.id !in running) startOne(context, h.id, h, Connection("hub", hub = h.address))
         select(context, hubs.current?.id ?: return)

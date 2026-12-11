@@ -100,6 +100,11 @@ impl TextSel {
         self.thread.as_ref() == Some(key) && self.drag.selection.is_some()
     }
 
+    /// The transcript items (positions) the selection and the texts kept for it refer to.
+    pub(crate) fn item_indices(&self) -> std::collections::BTreeSet<usize> {
+        self.drag.items().chain(self.texts.keys().map(|unit| unit.item)).collect()
+    }
+
     pub(crate) fn remap_items(&mut self, index: impl Fn(usize) -> Option<usize>) {
         self.drag.remap_items(&index);
         self.texts = std::mem::take(&mut self.texts).into_iter().filter_map(|(mut unit, text)| {

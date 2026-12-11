@@ -218,6 +218,7 @@ export class ClientSession implements SessionHandler, ClientLink {
           maxItems: (p.maxItems as number | null) ?? null,
           around: (p.around as string | null) ?? null,
           wholeTurns: p.wholeTurns === true,
+          messagesOnly: p.messagesOnly === true,
         });
       case METHODS.THREAD_SUBSCRIBE: {
         const threadId = str(p, "threadId");
@@ -338,6 +339,9 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.TURN_QUEUE_EDIT:
         await core.queueEdit(this, p as never);
         return {};
+      case METHODS.OP_SETTLE:
+        // P618: a read of the operation log, plus a fence for an operation it never saw.
+        return core.ops.settle(str(p, "method"), (p as Record<string, unknown>).opId);
       case METHODS.COMMAND_LOGS:
         return core.commandLogs(str(p, "threadId"), str(p, "commandId"));
       case METHODS.COMMAND_STOP:
@@ -404,6 +408,7 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.VOICE_CANCEL: core.voice.cancel(this.view, p.stream); return {};
       case METHODS.VOICE_CALL_START: return core.voiceCallStart(this.view, p);
       case METHODS.VOICE_CALL_END: core.calls.end(this.view, p.callId); return {};
+      case METHODS.VOICE_CALL_PRESENCE: await core.calls.presence(this.view, p.callId, p.connected); return {};
       case METHODS.TUNNEL_OPEN:
         return this.tunnels.open(p);
       case METHODS.PREVIEW_PORTS:

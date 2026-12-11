@@ -13,6 +13,12 @@ open_enum! {
     pub enum AudioEncoding fallback Unknown {
         /// Signed 16-bit little-endian PCM, interleaved when there is more than one channel.
         Pcm16le = "pcm16le",
+        /// IMA ADPCM, mono, 4 bits a sample ([`crate::adpcm`]). Only between a window and its
+        /// hub, which decodes it to `pcm16le` before it reaches a target (P618).
+        ImaAdpcm = "imaAdpcm",
+        /// Opus, mono, length-prefixed 20 ms packets ([`crate::opus_stream`]). Only between a
+        /// window and its hub, which decodes it to `pcm16le` before it reaches a target (P618).
+        Opus = "opus",
     }
 }
 

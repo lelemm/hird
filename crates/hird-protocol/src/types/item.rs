@@ -136,7 +136,7 @@ pub struct ToolCallItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_bytes: Option<u64>,
     /// Exit status, for a command.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "exit_code::option")]
     pub exit_code: Option<i32>,
     /// Working directory, for a command.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -643,5 +643,43 @@ impl Item {
     /// The `kind` string, including for kinds this build does not know.
     pub fn kind(&self) -> &str {
         self.body.tag()
+    }
+}
+
+/// Exit codes as read from the wire: an `i32`, but a Windows code written unsigned (`hirdd`
+/// before it normalised them: 0xC0000005 as 3221225477) is read as the same 32 bits rather
+/// than failing the whole message, which took the connection down on every replay.
+pub(crate) mod exit_code {
+    use serde::{Deserialize, Deserializer};
+
+    #[allow(clippy::cast_possible_truncation, reason = "keeps the code's 32 bits, as Windows does")]
+    fn bits(v: i64) -> i32 {
+        v as i32
+    }
+
+    pub(crate) fn option<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+        Ok(Option::<i64>::deserialize(d)?.map(bits))
+    }
+
+    pub(crate) fn required<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
+        i64::deserialize(d).map(bits)
+    }
+}
+
+#[cfg(test)]
+mod exit_code_tests {
+    #[derive(serde::Deserialize)]
+    struct Code {
+        #[serde(default, deserialize_with = "super::exit_code::option")]
+        code: Option<i32>,
+    }
+
+    #[test]
+    fn an_unsigned_windows_exit_code_reads_as_its_signed_bits() {
+        let read = |v: serde_json::Value| serde_json::from_value::<Code>(v).unwrap().code;
+        assert_eq!(read(serde_json::json!({ "code": 3_221_225_477_u64 })), Some(-1_073_741_819));
+        assert_eq!(read(serde_json::json!({ "code": -1 })), Some(-1));
+        assert_eq!(read(serde_json::json!({ "code": null })), None);
+        assert_eq!(read(serde_json::json!({})), None);
     }
 }

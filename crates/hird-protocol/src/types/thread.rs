@@ -621,6 +621,32 @@ pub struct ThreadUpdatedParams {
     pub thread: ThreadSummary,
     /// The index token that includes this change.
     pub token: SyncToken,
+    /// Under `indexPatches` (P619): this summary's revision on this connection, the base of
+    /// a later `thread/patched`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
+}
+
+/// `thread/patched` notification (P619, under the client feature `indexPatches`): a summary
+/// change, as the top-level fields that differ from the revision `base` this connection last
+/// received for the thread (in `thread/updated` or `thread/patched`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPatchedParams {
+    /// The thread.
+    pub thread_id: ThreadId,
+    /// The index token that includes this change.
+    pub token: SyncToken,
+    /// Changed fields with their new values, in the summary's wire shape.
+    #[serde(default)]
+    pub set: serde_json::Map<String, serde_json::Value>,
+    /// Optional fields that are now absent (`hirdd` leaves the list out when it is empty).
+    #[serde(default)]
+    pub unset: Vec<String>,
+    /// The revision this patch applies to.
+    pub base: u64,
+    /// The revision it makes.
+    pub rev: u64,
 }
 
 /// `thread/removed` notification.
@@ -1088,6 +1114,45 @@ pub struct TurnStartResult {
     /// The queued message, when queued.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_id: Option<String>,
+}
+
+open_enum! {
+    /// Where an operation stands on the target ([`OpSettleResult`], P618).
+    pub enum OpSettleState fallback Other {
+        /// It ran: `result` is what it returned.
+        Done = "done",
+        /// It ran and failed, or was refused: `error` says why.
+        Failed = "failed",
+        /// It is running now; its outcome follows as usual.
+        Running = "running",
+        /// It never reached the target, and now never will: a late copy is refused.
+        Fenced = "fenced",
+        /// It began and the target cannot tell how it ended (`outcome_unknown`).
+        Unknown = "unknown",
+    }
+}
+
+/// `op/settle` params (P618): settle the outcome of an operation whose answer was lost.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpSettleParams {
+    /// The operation's id.
+    pub op_id: crate::OpId,
+    /// The method it was sent with (`turn/start`, …).
+    pub method: String,
+}
+
+/// `op/settle` result: never runs the operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpSettleResult {
+    pub state: OpSettleState,
+    /// With `done`: the operation's own result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    /// With `failed`: the operation's own error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::rpc::ErrorObject>,
 }
 
 /// A user message waiting in a thread's queue for the running turn to end.

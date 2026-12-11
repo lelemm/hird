@@ -8,7 +8,8 @@
 //!
 //! `length` counts the kind byte and the payload, and may not exceed [`MAX_FRAME_LEN`]
 //! (1 MiB). Kind `0x01` is one UTF-8 JSON message; kind `0x02` is `stream: u32 LE` followed by
-//! raw bytes. Sans-I/O: [`encode_frame`] appends to a buffer, and [`FrameDecoder`] accepts
+//! raw bytes. Kind `0x03` (negotiated compression, [`crate::compress`]) is only read through
+//! [`FrameDecoder::next_outer`]. Sans-I/O: [`encode_frame`] appends to a buffer, and [`FrameDecoder`] accepts
 //! bytes in arbitrary chunks.
 
 use crate::types::StreamId;
@@ -28,6 +29,9 @@ pub const MAX_DATA_PAYLOAD: usize = MAX_FRAME_LEN - 1 - STREAM_PREFIX;
 pub const KIND_MESSAGE: u8 = 0x01;
 /// Frame kind byte of a data frame.
 pub const KIND_DATA: u8 = 0x02;
+/// Frame kind byte of a compressed frame: the next piece of the connection's negotiated
+/// DEFLATE stream ([`crate::compress`]).
+pub const KIND_COMPRESSED: u8 = 0x03;
 
 /// One decoded frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +66,15 @@ impl Frame {
     }
 }
 
+/// A frame as read off the wire, before a negotiated `0x03` frame is inflated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outer {
+    /// A `0x01` or `0x02` frame.
+    Frame(Frame),
+    /// A `0x03` payload: the next piece of the DEFLATE stream, without its sync tail.
+    Compressed(Vec<u8>),
+}
+
 /// A framing error. Every one of these is fatal for the stream: framing cannot resynchronise,
 /// so the connection must be closed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -86,6 +99,9 @@ pub enum FrameError {
     /// A negotiated message fragment could not be reassembled.
     #[error("invalid message fragment")]
     InvalidMessageFragment,
+    /// A negotiated compressed frame could not be inflated into whole frames.
+    #[error("invalid compressed frame: {0}")]
+    InvalidCompressed(&'static str),
 }
 
 /// Appends the encoding of `frame` to `out`. Fails (and appends nothing) when it would exceed
@@ -180,6 +196,16 @@ impl FrameDecoder {
 
     /// The next complete frame, `Ok(None)` when more bytes are needed, or a fatal error.
     pub fn next_frame(&mut self) -> Result<Option<Frame>, FrameError> {
+        match self.next_outer(false)? {
+            Some(Outer::Frame(frame)) => Ok(Some(frame)),
+            Some(Outer::Compressed(_)) => Err(self.fail(FrameError::UnknownKind(KIND_COMPRESSED))),
+            None => Ok(None),
+        }
+    }
+
+    /// Like [`FrameDecoder::next_frame`], and also returns `0x03` frames when `compressed`
+    /// (this side agreed to compression); otherwise `0x03` is an unknown kind.
+    pub fn next_outer(&mut self, compressed: bool) -> Result<Option<Outer>, FrameError> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
@@ -198,13 +224,16 @@ impl FrameDecoder {
         let Some(&kind) = available.get(LENGTH_PREFIX) else {
             return Ok(None);
         };
-        if kind != KIND_MESSAGE && kind != KIND_DATA {
+        if kind != KIND_MESSAGE && kind != KIND_DATA && !(compressed && kind == KIND_COMPRESSED) {
             return Err(self.fail(FrameError::UnknownKind(kind)));
         }
         let Some(body) = available.get(LENGTH_PREFIX + 1..LENGTH_PREFIX + len) else {
             return Ok(None);
         };
-        let frame = if kind == KIND_MESSAGE {
+        let frame = if kind == KIND_COMPRESSED {
+            self.start += LENGTH_PREFIX + len;
+            return Ok(Some(Outer::Compressed(body.to_vec())));
+        } else if kind == KIND_MESSAGE {
             Frame::Message(body.to_vec())
         } else {
             let Some((stream, bytes)) = body.split_first_chunk::<STREAM_PREFIX>() else {
@@ -214,7 +243,7 @@ impl FrameDecoder {
             Frame::Data { stream: StreamId(u32::from_le_bytes(*stream)), bytes: bytes.to_vec() }
         };
         self.start += LENGTH_PREFIX + len;
-        Ok(Some(frame))
+        Ok(Some(Outer::Frame(frame)))
     }
 
     /// Pushes `bytes` and drains every complete frame.

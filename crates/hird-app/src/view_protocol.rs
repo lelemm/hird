@@ -191,6 +191,12 @@ impl ViewController {
         frames.recv_timeout(timeout).ok()
     }
 
+    /// Whether the loop has ended (stopped, or quit on its own): no frame comes any more once
+    /// those written are taken.
+    pub fn ended(&self) -> bool {
+        self.thread.lock().ok().is_none_or(|t| t.as_ref().is_none_or(std::thread::JoinHandle::is_finished))
+    }
+
     /// Ends the loop (drafts are flushed to the hub first) and waits for its thread. Frames
     /// written before the end, and the `stopped` frame, can still be taken afterwards.
     pub fn stop(&self) {

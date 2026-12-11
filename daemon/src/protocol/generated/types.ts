@@ -86,6 +86,50 @@ export type AgentCallKind = "spawn" | "message" | "resume" | "wait" | "read" | "
 export type AgentCallOutcome = "delivered" | "queued" | "failed" | "started" | "completed" | "resumed" | "stopped" | "notRunning" | "returned" | "nothingYet" | "registered";
 
 /**
+ * The daemon stamps the thread and operation; confirmation is checked by the hub.
+ */
+export interface AgentCallParams {
+  agent: string;
+  confirm: boolean;
+  opId: OpId;
+  reason: string;
+  threadId: ThreadId;
+  title: string;
+}
+
+/**
+ * Hub-owned policy for calls initiated by agents. Disabled by default.
+ */
+export type AgentCallPolicy = "disabled" | "ask" | "always";
+
+/**
+ * Current hub policy used to determine whether the MCP tool is published.
+ */
+export interface AgentCallPolicyResult {
+  policy: AgentCallPolicy;
+}
+
+/**
+ * Admission or terminal outcome of an agent-originated call.
+ */
+export interface AgentCallResult {
+  status: AgentCallStatus;
+}
+
+/**
+ * Typed outcome; only a timed callback choice requests a later call.
+ */
+export type AgentCallStatus = "approvalRequired" | "ringing" | "answered" | "declined" | "callBackIn15Minutes" | "callBackIn30Minutes" | "callBackIn60Minutes" | "userWillCallBackLater" | "noAnswer" | "withdrawn" | "unavailable" | "outcomeUnknown";
+
+/**
+ * Read-only lookup using the operation issued by this thread on this connection.
+ */
+export interface AgentCallStatusParams {
+  opId: OpId;
+  threadId: ThreadId;
+}
+
+/**
  * `agentMessage`: markdown text.
  */
 export interface AgentMessageItem {
@@ -276,7 +320,7 @@ export interface ApprovalRequest {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type AudioEncoding = "pcm16le";
+export type AudioEncoding = "pcm16le" | "imaAdpcm" | "opus";
 
 /**
  * Why `hirdd` answered a request itself (P342): the thread was in a mode that never asks.
@@ -769,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -2928,6 +2972,11 @@ export interface InitializeParams {
    */
   clientFeatures?: Capability[] | null;
   /**
+   * Stream compression algorithms the client can send and receive in `0x03` frames, most
+   * preferred first (`["zstd", "deflate"]`; docs/03-protocol.md#compressed-frames).
+   */
+  compression?: string[] | null;
+  /**
    * Whether the client accepts the optional oversized-message extension.
    */
   messageChunks?: boolean | null;
@@ -2945,6 +2994,10 @@ export interface InitializeParams {
  * `initialize` result. Frozen core.
  */
 export interface InitializeResult {
+  /**
+   * The offered compression algorithm the daemon chose; absent: no `0x03` frames either way.
+   */
+  compression?: string | null;
   /**
    * Build and state format.
    */
@@ -4296,6 +4349,42 @@ export type NoticeKind = "error" | "warning" | "info" | "wake" | "compaction" | 
  * it returns the recorded outcome instead of acting again.
  */
 export type OpId = string;
+
+/**
+ * `op/settle` params (P618): settle the outcome of an operation whose answer was lost.
+ */
+export interface OpSettleParams {
+  /**
+   * The method it was sent with (`turn/start`, …).
+   */
+  method: string;
+  /**
+   * The operation's id.
+   */
+  opId: OpId;
+}
+
+/**
+ * `op/settle` result: never runs the operation.
+ */
+export interface OpSettleResult {
+  /**
+   * With `failed`: the operation's own error.
+   */
+  error?: ErrorObject | null;
+  /**
+   * With `done`: the operation's own result.
+   */
+  result?: unknown;
+  state: OpSettleState;
+}
+
+/**
+ * Where an operation stands on the target ([`OpSettleResult`], P618).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type OpSettleState = "done" | "failed" | "running" | "fenced" | "unknown";
 
 /**
  * How a thread came to exist; drives the sidebar's "hide automated" filter.
@@ -7389,6 +7478,38 @@ export interface ThreadOlderResult {
 }
 
 /**
+ * `thread/patched` notification (P619, under the client feature `indexPatches`): a summary
+ * change, as the top-level fields that differ from the revision `base` this connection last
+ * received for the thread (in `thread/updated` or `thread/patched`).
+ */
+export interface ThreadPatchedParams {
+  /**
+   * The revision this patch applies to.
+   */
+  base: number;
+  /**
+   * The revision it makes.
+   */
+  rev: number;
+  /**
+   * Changed fields with their new values, in the summary's wire shape.
+   */
+  set?: { [key: string]: unknown };
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+  /**
+   * The index token that includes this change.
+   */
+  token: SyncToken;
+  /**
+   * Optional fields that are now absent (`hirdd` leaves the list out when it is empty).
+   */
+  unset?: string[];
+}
+
+/**
  * Where HIRD lists a thread that the user moved (D144): a project on the same target and,
  * optionally, one checkout of that project's repository. HIRD's own record, kept by `hirdd`
  * so every host sees it, and apart from the harness's working directory (`cwd`). While it is
@@ -7490,6 +7611,12 @@ export interface ThreadReadParams {
    * Optional item limit for an interactive history window, with a stable older cursor.
    */
   maxItems?: number | null;
+  /**
+   * Only user and agent messages, for a client's saved startup page (P617): an interactive
+   * page that skips every other item kind and carries no prompt timeline or required items.
+   * A target that does not know it returns an ordinary page, which the client filters.
+   */
+  messagesOnly?: boolean | null;
   /**
    * The thread.
    */
@@ -8081,6 +8208,11 @@ export interface ThreadUpdateResult {
  * `thread/updated` notification: one summary changed, pushed while connected.
  */
 export interface ThreadUpdatedParams {
+  /**
+   * Under `indexPatches` (P619): this summary's revision on this connection, the base of
+   * a later `thread/patched`.
+   */
+  rev?: number | null;
   /**
    * The new summary.
    */
@@ -8811,6 +8943,13 @@ export interface UserMessageItem {
 }
 
 /**
+ * The hub's effective IANA time zone for user-facing schedules and replies.
+ */
+export interface UserTimeZoneResult {
+  timeZone: string;
+}
+
+/**
  * `voiceCall/answer`: the service's SDP answer, once per call.
  */
 export interface VoiceCallAnswerParams {
@@ -8835,6 +8974,14 @@ export interface VoiceCallEndParams {
 }
 
 /**
+ * Hub-owned presence signal for a live call. No arbitrary text or user impersonation.
+ */
+export interface VoiceCallPresenceParams {
+  callId: string;
+  connected: boolean;
+}
+
+/**
  * Who is speaking in a call transcript.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
@@ -8846,6 +8993,10 @@ export type VoiceCallRole = "user" | "assistant";
  */
 export interface VoiceCallStartParams {
   /**
+   * Hub-only: reason of the exact accepted agent call invitation. Context, not authority.
+   */
+  callReason?: string | null;
+  /**
    * The language to speak with the user, as a BCP-47 tag (`pt-BR`). Absent: the harness's
    * own default. Sent only where the thread's effective capabilities contain
    * `voiceCallLanguage`; `hirdd` turns it into the least invasive instruction the harness
@@ -8856,6 +9007,10 @@ export interface VoiceCallStartParams {
    * Operation identity: an uncertain start is shown, never re-sent.
    */
   opId: OpId;
+  /**
+   * Hub-only: a replacement call is parked until its media peer is connected.
+   */
+  parked?: boolean | null;
   /**
    * The client's complete (non-trickle) SDP offer: an audio track and the realtime events
    * data channel.

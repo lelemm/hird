@@ -855,6 +855,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
     let mut picked: Option<MenuPick> = None;
     let mut cycle: Option<bool> = None;
     let mut paste_now = false;
+    // Pastes in this frame, each with how much of `out` was typed before it: sent in order.
+    let mut pasted: Vec<(usize, String)> = Vec::new();
 
     let menu_id = egui::Popup::default_response_id(&resp);
     let keyboard_menu = focused && !paste_pending && !modes.mouse()
@@ -904,7 +906,9 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
                             if let Some(bytes) = s.term.key(k, mods) {
                                 out.extend(bytes);
                                 typed = true;
-                                skip_text = matches!(k, Key::Char(_));
+                                // Only Alt+char also comes as Text (egui-winit sends none
+                                // with Ctrl): a flag left set would eat the next real key.
+                                skip_text = matches!(k, Key::Char(_)) && !mods.ctrl;
                             }
                         }
                     }
@@ -917,8 +921,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
                     typed = true;
                 }
                 egui::Event::Paste(t) => {
-                    app_paste(app, session, t);
-                    return;
+                    // Sent between the keys typed before and after it, after the frame's input.
+                    pasted.push((out.len(), t.clone()));
                 }
                 _ => {}
             }
@@ -1099,14 +1103,36 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
         ctx.copy_text(text);
         app.browsers.notice = Some("Copied by the terminal".into());
     }
-    if !out.is_empty() {
+    let send = |app: &mut HirdApp, bytes: &[u8]| {
+        if bytes.is_empty() {
+            return;
+        }
         if typed {
-            app.browsers.terms.typed(&mut app.client, session, &out);
+            app.browsers.terms.typed(&mut app.client, session, bytes);
         } else {
-            app.browsers.terms.input(&mut app.client, session, &out);
+            app.browsers.terms.input(&mut app.client, session, bytes);
+        }
+    };
+    let mut sent = 0;
+    let mut held = false;
+    for (at, text) in &pasted {
+        send(app, &out[sent..*at]);
+        sent = *at;
+        app_paste(app, session, text);
+        // A paste waiting for its confirmation goes first: what was typed after it in this
+        // frame is not sent ahead of it (an Enter would run the line without it), and no
+        // later paste replaces it. Input stops while the confirmation is open, as it does on
+        // later frames.
+        if app.browsers.terms.asks_paste(session) {
+            held = true;
+            break;
         }
     }
-    if paste_now {
+    if !held {
+        send(app, &out[sent..]);
+    }
+    // The platform already delivered the clipboard: no second request for it.
+    if paste_now && pasted.is_empty() {
         request_paste(&ctx, session);
     }
     // Its clipboard reply: pasted only while this terminal still holds the keyboard (focused,

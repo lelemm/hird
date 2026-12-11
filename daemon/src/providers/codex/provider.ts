@@ -37,7 +37,7 @@ import { utf8Head } from "../../session/items.js";
 import { Emitter } from "../../util/emitter.js";
 import { PROJECT_ICON_SOURCE, imageGenerationBackend, generateProjectIcon, reapProjectIconOutput } from "./project-icon.js";
 import { EXPLANATION_SOURCE, disabledMcpServers, explainCommand } from "./explanation.js";
-import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation } from "./voice.js";
+import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation, type CodexDictationTimings } from "./voice.js";
 import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCallEvents, VoiceCallOptions } from "../../voice/types.js";
 import { startCodexVoiceCall } from "./voice-call.js";
 import { randomId, sha256Hex } from "../../util/fsx.js";
@@ -138,6 +138,8 @@ export interface CodexOptions {
   /** Reconnect backoff bounds. */
   reconnectMinMs?: number;
   reconnectMaxMs?: number;
+  /** Dictation timings (tests). */
+  dictationTimings?: Partial<CodexDictationTimings>;
   clientName?: string;
   clientVersion?: string;
 }
@@ -918,7 +920,7 @@ export class CodexProvider implements HarnessProvider {
     if (r.thread.status) st.status = r.thread.status;
     if (r.thread.model !== undefined && (!st.subscribed || !st.model)) st.model = r.thread.model ?? null;
     if (r.thread.reasoningEffort !== undefined && (!st.subscribed || !st.effort)) st.effort = r.thread.reasoningEffort ?? null;
-    if (!this.isActive(st.status) && st.foreignTurn) st.foreignTurn = null;
+    if (!this.isActive(st.status) && st.foreignTurn && !st.subscribed) st.foreignTurn = null;
     if (st.status?.type === "notLoaded") st.foreignSeen = false;
     return r.thread;
   }
@@ -1283,6 +1285,7 @@ export class CodexProvider implements HarnessProvider {
       quietConfig: (conn) => disabledMcpServers(conn, this.ctx.stateDir),
       remember: (id) => this.rememberExplanationThread(id),
       log: (l) => this.ctx.log(l),
+      ...(this.options.dictationTimings ? { timings: this.options.dictationTimings } : {}),
     }, events, opts);
   }
 
@@ -1307,6 +1310,7 @@ export class CodexProvider implements HarnessProvider {
       },
       live: (on) => { st.call = on; },
       log: (l) => this.ctx.log(l),
+      ...(this.options.dictationTimings ? { timings: this.options.dictationTimings } : {}),
     }, events, opts);
   }
 
@@ -1400,7 +1404,9 @@ export class CodexProvider implements HarnessProvider {
     st.status = r.thread.status ?? { type: "idle" };
     st.model = r.model ?? r.thread.model ?? params.model ?? null;
     st.effort = r.reasoningEffort ?? null;
-    st.mode = reportedMode(r) ?? mode?.id ?? null;
+    // `null` is "Codex applied settings no preset describes": never the preset asked for,
+    // whose never-ask mode would let HIRD approve what Codex itself asks about.
+    { const reported = reportedMode(r); st.mode = reported !== undefined ? reported : mode?.id ?? null; }
     st.lastControl = JSON.stringify({ external: false });
     try {
       const turn = await this.beginTurn(st, input, { model: null, effort: params.effort ?? null, mode: null, fast: params.fast ?? null, ultrafast: params.ultrafast, planMode: params.planMode });
@@ -1722,7 +1728,10 @@ export class CodexProvider implements HarnessProvider {
     } catch (e) {
       st.sentClientIds.delete(clientId);
       st.ownInputsPending = Math.max(0, st.ownInputsPending - 1);
-      throw e;
+      // Only a JSON-RPC error is Codex refusing the input. A dropped connection or a reply that
+      // never came may follow its acceptance: that is not known, and never sent again.
+      if (e instanceof CodexRpcError && e.code !== undefined) throw e;
+      throw new InputOutcomeUnknown((e as Error).message);
     } finally {
       steering.pending--;
     }
@@ -2162,7 +2171,9 @@ export class CodexProvider implements HarnessProvider {
     st.model = r.model ?? r.thread.model ?? null;
     st.effort = opts.effort ?? r.reasoningEffort ?? null;
     st.pendingEffort = opts.effort ?? null;
-    st.mode = reportedMode(r) ?? mode?.id ?? null;
+    // `null` is "Codex applied settings no preset describes": never the preset asked for,
+    // whose never-ask mode would let HIRD approve what Codex itself asks about.
+    { const reported = reportedMode(r); st.mode = reported !== undefined ? reported : mode?.id ?? null; }
     st.lastControl = JSON.stringify({ external: false });
     return r.thread.id;
   }

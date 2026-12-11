@@ -201,7 +201,7 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `send_message` | Send a message to a thread, either **queued** (the default: it reaches the recipient at its next supported boundary without interrupting work) or **now** (it reaches the recipient at once, even mid-turn). Returns a delivery receipt. See [queued or now](#queued-or-now). |
 | `wait` | Block until something happens: a message arrives for the caller, or one of the named threads finishes its turn, needs attention, or fails. **Bounded at 45 seconds** — it then returns "nothing yet" with a cursor, and is called again. Harnesses time tool calls out (Codex defaults to 300 s; HIRD configures 60 s for this server), and a long silent call is indistinguishable from a hung one. |
 | `wake_me_in` | Schedule HIRD to wake the calling thread after a delay, even while the hub is down. See [scheduled wakes](#scheduled-wakes). |
-| `settle_thread` | Declare the calling thread’s entire objective complete, just before its final response. No arguments; never settles another thread. Requires a connected hub. |
+| `settle_thread` | Declare the calling thread’s entire objective delivered and verified (or explicitly closed by the user or delegated task's direct parent), just before its final response. Check the full conversation; partial results, failed attempts and pending validation do not qualify. When in doubt, leave unsettled. No arguments; never settles another thread. Requires a connected hub. |
 | `notify_when_done` | Register "when my current turn ends, send my final answer to *that* thread". `hirdd` carries it out, so it still happens if the agent forgets or is cut off. |
 | `stop_thread` | Stop a worker **and everything it spawned**, and hold them stopped. Only for threads beneath the caller. Reports what actually happened. See [stopping workers](#stopping-workers). |
 | `stop_all` | Stop every worker beneath the caller, in one call. |
@@ -1491,3 +1491,13 @@ explicit, reasoned `stop_thread` is a last resort after a coordination request
 was delivered: only one notified, running local thread, with approvals and
 questions protected and no force-stop or subtree authority. This local mesh
 scope expires when the incident recovers or the coordinator finishes.
+
+### Calling the user
+
+`call_user(reason)` is exposed only when the hub's agent call policy permits it. It addresses
+the calling voice-capable thread, not arbitrary contacts, and rings a connected Android
+client only subject to hub consent, quiet periods, current desktop activity and call limits.
+The result distinguishes answered, declined, no answer, withdrawal, unavailable, unknown
+outcome and the user's explicit callback choices. Use the existing `wake_me_in` to honor a
+timed callback instruction; do not repeat a declined/uncertain call or an “I'll call back
+later” response. The hub's selected timezone is included in initial HIRD identity instructions.

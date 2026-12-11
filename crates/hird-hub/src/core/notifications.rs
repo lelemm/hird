@@ -41,6 +41,8 @@ pub(super) struct Notifications {
     pub(super) feed: attach::RequestFeed,
     /// The feed changed since it was last sent.
     pub(super) feed_changed: bool,
+    /// The feed as last sent, the base of the next patch (P620).
+    pub(super) feed_sent: attach::RequestFeed,
 }
 
 /// Fit each worker or title on one preview line, even when the provider sends a long prompt.

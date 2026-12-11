@@ -135,6 +135,7 @@ pub struct TerminalExitedParams {
     /// Target-scoped terminal identifier.
     pub terminal: String,
     /// Shell exit status.
+    #[serde(deserialize_with = "super::item::exit_code::required")]
     pub code: i32,
 }
 

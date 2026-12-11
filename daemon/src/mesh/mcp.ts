@@ -18,7 +18,7 @@ import type { Socket } from "node:net";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
-import { CATALOG_WRITE_TOOLS, TOOL_TIMEOUT_SECS, SERVER_INSTRUCTIONS, SERVER_NAME, meshTools, TOOL_NAMES } from "./tools.js";
+import { HUMAN_CONFIRMATION_TOOLS, TOOL_TIMEOUT_SECS, SERVER_INSTRUCTIONS, SERVER_NAME, meshTools, TOOL_NAMES } from "./tools.js";
 
 import { BRIDGE_DISCONNECTED, BRIDGE_MAGIC, readable } from "./link.js";
 
@@ -27,11 +27,11 @@ export { BRIDGE_MAGIC, readable };
 export type ToolCaller = (call: MeshToolCall) => Promise<MeshToolResult>;
 
 /** A fresh `hird` MCP server whose tool calls go to `call`. */
-export function createMeshServer(call: ToolCaller, version = "1", iconAvailable = () => false): McpServer {
+export function createMeshServer(call: ToolCaller, version = "1", iconAvailable = () => false, callAvailable: () => Promise<boolean> = async () => false): McpServer {
   const mcp = new McpServer({ name: SERVER_NAME, version }, { instructions: SERVER_INSTRUCTIONS });
   const server = mcp.server;
   server.registerCapabilities({ tools: {} });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: meshTools(iconAvailable()).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: meshTools(iconAvailable(), await callAvailable().catch(() => false)).map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })) }));
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const name = req.params.name;
     if (!TOOL_NAMES.has(name)) return { content: [{ type: "text" as const, text: `There is no hird tool named ${name}.` }], isError: true };
@@ -40,7 +40,7 @@ export function createMeshServer(call: ToolCaller, version = "1", iconAvailable 
     let result: MeshToolResult;
     try {
       // The in-process SDK server has no stdio bridge to apply the ordinary deadline.
-      const signal = CATALOG_WRITE_TOOLS.has(name) ? extra.signal :
+      const signal = HUMAN_CONFIRMATION_TOOLS.has(name) ? extra.signal :
         AbortSignal.any([extra.signal, AbortSignal.timeout(TOOL_TIMEOUT_SECS * 1000)]);
       result = await call({ tool: name, args, meta, signal });
     } catch (e) {

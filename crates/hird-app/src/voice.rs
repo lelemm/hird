@@ -128,6 +128,13 @@ fn busy_elsewhere(app: &HirdApp, key: &DraftRef) -> bool {
     app.client.dictation().is_some_and(|d| &d.key != key)
 }
 
+/// Whether this controller records the microphone itself. A phone records on its own side,
+/// even when a desktop-built controller serves it (`adb reverse` development, the latency
+/// harness), and streams `composer.voiceAudio`.
+pub(crate) fn controller_records(app: &HirdApp) -> bool {
+    voice_capture::AVAILABLE && app.ui.platform != hird_core::input::Platform::Android
+}
+
 /// `composer.voiceStart`: start dictating into `key`'s composer, in the renderer's `language` or
 /// the window's ([`crate::voice_language`]). This controller records when it can
 /// ([`voice_capture::AVAILABLE`]); otherwise the renderer sends `composer.voiceAudio`.
@@ -148,7 +155,7 @@ pub(crate) fn start(app: &mut HirdApp, key: &DraftRef, language: Option<&str>) {
         return;
     }
     app.voice.started = Some((key.clone(), std::time::Instant::now()));
-    if voice_capture::AVAILABLE {
+    if controller_records(app) {
         let ctx = app.ctx.clone();
         match voice_capture::start(format.sample_rate, format.channels, move || ctx.request_repaint()) {
             Ok(capture) => app.voice.capture = Some(capture),
@@ -320,7 +327,7 @@ pub(crate) fn insert_id(app: &mut HirdApp) -> String {
 /// The composer frame's `voice` object. Every composer has one: ready, it names who
 /// transcribes; with no transcriber anywhere, its button is disabled with the reason.
 pub(crate) fn view(app: &HirdApp, key: &DraftRef) -> Value {
-    let capture = if voice_capture::AVAILABLE { "controller" } else { "renderer" };
+    let capture = if controller_records(app) { "controller" } else { "renderer" };
     let (format, label) = match offer(app, key) {
         Offer::Ready { format, label } => (format, label),
         Offer::Unavailable(why) => {
@@ -365,7 +372,10 @@ pub(crate) fn view(app: &HirdApp, key: &DraftRef) -> Value {
         Some(left) => format!("{} · {} left", clock(s), clock(left)),
         None => clock(s),
     });
+    let suspended = app.client.dictation().is_some_and(|d| &d.key == key && d.suspended);
     let status = match state {
+        // P618: the recording is kept and sent again once HIRD is back.
+        _ if suspended => "Connection lost; still recording. The words follow once HIRD is back.".to_owned(),
         _ if partial.is_some() => partial.unwrap_or_default().to_owned(),
         State::Starting => format!("Starting dictation with {label}…"),
         State::Listening => format!("Dictating with {label}… {}", time.as_deref().unwrap_or_default()).trim_end().to_owned(),

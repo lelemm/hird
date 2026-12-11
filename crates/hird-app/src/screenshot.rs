@@ -1812,7 +1812,7 @@ pub(crate) fn live_pill_notifications(app: &mut HirdApp) {
             id: "background-fixture".into(), command: "npm run dev".into(),
             observed_at: time.clone(), can_stop: true, controller: None,
         }]);
-        let change = ThreadUpdatedParams { thread: summary, token: SyncToken::new(format!("live-{label}")) };
+        let change = ThreadUpdatedParams { thread: summary, token: SyncToken::new(format!("live-{label}")), rev: None };
         let note = RoutedNotification {
             target: root.target.clone(),
             method: hird_protocol::methods::names::THREAD_UPDATED.to_owned(),

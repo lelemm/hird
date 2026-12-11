@@ -95,7 +95,7 @@ import type {
   TurnStartOutcome,
 } from "../protocol/generated/types.js";
 import { METHODS } from "../protocol/generated/constants.js";
-import { canonical } from "../protocol/json.js";
+import { canonical, cutUtf16 } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
 import { NativeHistoryMissing, SideChatRefused } from "../providers/types.js";
@@ -191,6 +191,19 @@ export interface CoreOptions {
 export const DEFAULT_GIT_REFRESH_MS = 120_000;
 /** The in-use re-check (P386): a few seconds, so a holder leaving shows on its own. */
 export const DEFAULT_CONTROL_REFRESH_MS = 3_000;
+/**
+ * The longest `ThreadSummary.preview`, in characters (P619). A harness's native preview can be
+ * a whole first prompt (Codex: tens of kilobytes); the sidebar and the agent rows show one
+ * line of it, and every index change carries the summary to every attached window.
+ */
+export const PREVIEW_MAX_CHARS = 200;
+
+/** `text` cut to at most `PREVIEW_MAX_CHARS` characters (code points), never splitting one. */
+export function capPreview(text: string): string {
+  if (text.length <= PREVIEW_MAX_CHARS) return text;
+  const chars = Array.from(text);
+  return chars.length <= PREVIEW_MAX_CHARS ? text : chars.slice(0, PREVIEW_MAX_CHARS).join("").trimEnd();
+}
 /** "Interrupt and take over" waits this long for the holder's turn to end (P387). */
 export const TAKE_OVER_WAIT_MS = 30_000;
 
@@ -2055,7 +2068,7 @@ export class Core {
       instance: r.instance,
       nativeId: r.native,
       title: r.titleOverride ?? r.generatedTitle ?? r.title ?? "Untitled",
-      preview: this.journalPreviews.get(rt)?.text ?? r.preview ?? "",
+      preview: capPreview(this.journalPreviews.get(rt)?.text ?? r.preview ?? ""),
       cwd: r.cwd,
       state,
       control: "free",
@@ -2364,7 +2377,7 @@ export class Core {
         if (wasWaiting !== (rt.waiting.size > 0)) this.deferredIndex.add(rt);
         if (event.type !== "itemCompleted") break;
         if (item.kind === "agentMessage" && item.text) {
-          rt.record.preview = item.text.slice(0, 120);
+          rt.record.preview = cutUtf16(item.text, 120);
           this.journalPreviews.set(rt, { text: rt.record.preview });
           this.deferredIndex.add(rt);
         }
@@ -2804,6 +2817,8 @@ export class Core {
       let bytes = 0;
       let continuesTurn = false;
       for (const item of source) {
+        // The saved startup page keeps message text only (P617): other items are not sent.
+        if (p.messagesOnly && item.kind !== "userMessage" && item.kind !== "agentMessage") continue;
         const sameTurn = p.wholeTurns && items.at(-1)?.turnId === item.turnId;
         if (items.length >= maxItems && !sameTurn) break;
         const size = Buffer.byteLength(canonical(item));
@@ -2820,7 +2835,8 @@ export class Core {
       const end = forward ? start + items.length : start;
       if (first > 0 && items.length) result.cursor = `${olderPrefix}${items.at(-1)!.id}`;
       if (end < projection.length && items.length) result.newerCursor = `${newerPrefix}${items[0]!.id}`;
-      if (!cursor) {
+      if (!cursor && p.messagesOnly) client.onSnapshot(rt.id, position);
+      else if (!cursor) {
         if (rt.context) result.context = rt.context;
         if (p.around == null) result.prompts = projection.timeline(!!rt.record.spawnedBy);
         const included = new Set(items.map((item) => item.id));
@@ -3133,7 +3149,7 @@ export class Core {
    * the host's SDP offer. The call acts in the thread, so it is refused where HIRD is not the
    * thread's writer (invariant 9). Answer, state and transcripts go back to `view` only.
    */
-  async voiceCallStart(view: ConnectionView, p: { opId?: unknown; threadId?: unknown; sdpOffer?: unknown; language?: unknown }) {
+  async voiceCallStart(view: ConnectionView, p: { opId?: unknown; threadId?: unknown; sdpOffer?: unknown; language?: unknown; parked?: unknown; callReason?: unknown }) {
     return this.ops.run("voiceCall/start", p.opId, async () => {
       if (typeof p.sdpOffer !== "string" || !p.sdpOffer.trim() || Buffer.byteLength(p.sdpOffer) > MAX_SDP_BYTES) {
         throw notActed("invalid_params", "sdpOffer must be an SDP offer of at most 64 KiB");
@@ -3154,12 +3170,16 @@ export class Core {
       if (!provider?.startVoiceCall || !eff.capabilities?.includes("voiceCall")) {
         throw notActed("capability_missing", "this thread's harness offers no voice call here");
       }
+      if (p.callReason !== undefined && p.callReason !== null && (typeof p.callReason !== "string" ||
+          !p.callReason.trim() || Buffer.byteLength(p.callReason) > 400 || /[\p{Cc}]/u.test(p.callReason))) {
+        throw notActed("invalid_params", "callReason must be a nonempty reason of at most 400 bytes");
+      }
       const native = rt.record.native;
       const offer = p.sdpOffer;
       // A language the harness cannot take is dropped, not refused: the call still works.
       const language = typeof p.language === "string" && eff.capabilities?.includes("voiceCallLanguage") ? p.language : undefined;
       try {
-        return await this.calls.start(view, rt.id, (events) => provider.startVoiceCall!(native, offer, language ? { language } : {}, events));
+        return await this.calls.start(view, rt.id, (events) => provider.startVoiceCall!(native, offer, { language, parked: p.parked === true, callReason: typeof p.callReason === "string" ? p.callReason : undefined }, events));
       } catch (e) {
         if (e instanceof RpcError) throw notActed(e.code, e.message);
         throw e;
@@ -3513,8 +3533,8 @@ export class Core {
         {
           cwd,
           originKind: "hird",
-          title: (firstText?.text ?? "").split("\n")[0]!.slice(0, 80) || "New thread",
-          preview: (firstText?.text ?? "").slice(0, 120),
+          title: cutUtf16((firstText?.text ?? "").split("\n")[0]!, 80) || "New thread",
+          preview: cutUtf16(firstText?.text ?? "", 120),
           model: advertisedModel,
           ...(p.planMode === true
             ? planPermission
@@ -4201,6 +4221,7 @@ ${plan.markdown}` : p.feedback!;
       if (this.queueDeliveries.has(rt)) throw notActed("turn_in_progress", "Another queued message is being handed over.");
       this.queueDeliveries.add(rt);
       let entry: QueuedEntry | undefined;
+      let handedOver = false;
       try {
         entry = await this.editQueue(rt, async () => {
           this.checkWriter(rt, client, true);
@@ -4223,12 +4244,15 @@ ${plan.markdown}` : p.feedback!;
           ? { turnId: await this.submit(rt, { origin: "user", parts: entry.input, overrides, driver, shellCommand: entry.shellCommand, ...identity }, "now"), outcome: "started" as const }
           : await this.deliverNow(rt, entry.input, overrides, driver, "user", identity);
         const delivered = entry;
+        handedOver = true;
         await this.editQueue(rt, () => this.removeQueueEntry(rt, delivered, "delivered", result.turnId));
         rt.queuePaused = false;
         return result;
       } catch (error) {
         if (!entry) throw error;
-        if (error instanceof NotActed) {
+        // Only an uncertain handoff leaves the queue; every other failure means nothing was
+        // handed over, so the message stays queued (as `runQueued`'s `onFailed` does).
+        if (!handedOver && !(error instanceof RpcError && error.code === "outcome_unknown")) {
           await this.restoreQueued(rt, entry);
           throw error;
         }
@@ -4281,6 +4305,9 @@ ${plan.markdown}` : p.feedback!;
       try {
         await provider.steer!(rt.record.native, turn, input);
       } catch (e) {
+        if (e instanceof InputOutcomeUnknown) {
+          throw rpc("outcome_unknown", `The harness may have taken the message into the running turn: ${e.message}. It will not be sent again automatically.`);
+        }
         throw rpc("provider_unavailable", `the harness did not take the message into the running turn: ${(e as Error).message}`);
       }
       // What was added is in the transcript, as what it is.
@@ -4446,7 +4473,7 @@ ${plan.markdown}` : p.feedback!;
   private uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): Promise<void> {
     return this.editQueue(rt, async () => {
       if (!rt.userQueue.includes(entry)) return;
-      const preview = entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim().slice(0, 200);
+      const preview = cutUtf16(entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim(), 200);
       const item: Item = {
         id: `notice:queued:${entry.queueId}`, turnId: "", status: "completed", kind: "notice", noticeKind: "warning",
         text: `Delivery of a queued message is uncertain. It may have arrived and will not be sent again automatically. ${reason}${preview ? `\n\n${preview}` : ""}`,
@@ -6400,7 +6427,7 @@ ${plan.markdown}` : p.feedback!;
     return this.ops.run("btw/promote", p.opId, async () => this.btw.promote(p, async (origin, entries) => {
       const src = await this.requireThread(origin.id);
       const first = entries.find(e => e.role === "user")?.text ?? "";
-      const title = first.trim().split(/\r?\n/, 1)[0]!.trim().slice(0, 80) || "Side conversation";
+      const title = cutUtf16(first.trim().split(/\r?\n/, 1)[0]!.trim(), 80) || "Side conversation";
       const transcript = entries.map(e => `### ${e.role === "user" ? "You" : "Agent"} · carried from BTW\n\n${e.text}`).join("\n\n");
       const file = path.join(this.opts.home, "handoffs", sha256Hex(`btw:${p.opId}`).slice(0, 24), "transcript.md");
       ensureDir(path.dirname(file));
@@ -6611,7 +6638,7 @@ ${plan.markdown}` : p.feedback!;
         // The harness titles the conversation from its first message, which starts with the
         // preamble: HIRD names it after its source instead.
         titleOverride: title,
-        preview: (firstText?.text ?? "").slice(0, 120),
+        preview: cutUtf16(firstText?.text ?? "", 120),
         model: advertisedModel,
         uploadsKey,
       },
@@ -7282,8 +7309,6 @@ ${plan.markdown}` : p.feedback!;
   }
 
   private async forget(rt: ThreadRuntime, verify?: () => void): Promise<void> {
-    await this.channels.threadRemoved(rt.id);
-    await this.mesh?.threadRemoved(rt);
     await this.requestWrites.get(rt)?.catch(() => {});
     await this.queueWrites.get(rt)?.catch(() => {});
     await rt.journal?.drain();
@@ -7311,6 +7336,13 @@ ${plan.markdown}` : p.feedback!;
       // A handoff transcript is pinned to its thread: it goes with it.
       if (rt.record.handoffTranscript) fs.rmSync(path.dirname(rt.record.handoffTranscript), { recursive: true, force: true });
     });
+    // Only once the removal can no longer be refused: a thread that stays keeps its mail,
+    // its wakes and waiters, and its open dialogs. The thread is gone either way, so a failure
+    // here is reported and the removal still completes below.
+    for (const [what, step] of [["dialogs", () => this.channels.threadRemoved(rt.id)], ["mesh mail", () => this.mesh?.threadRemoved(rt)]] as const) {
+      try { await step(); }
+      catch (error) { this.opts.log(`thread ${rt.id} was removed, but its ${what} could not be withdrawn: ${(error as Error).message}`); }
+    }
     await this.opts.persistence.syncDirectory(this.threadsDir);
     if (!this.threads.has(rt.id) && this.index.remove(rt.id)) this.broadcast("thread/removed", { threadId: rt.id, token: this.index.token });
     this.activity.emit();
@@ -7463,7 +7495,10 @@ ${plan.markdown}` : p.feedback!;
       }
     };
     const starting = rt && this.turnBegins.get(rt);
-    const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled ? starting.committed : undefined);
+    const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled
+      // Wait for the turn's start to be saved, but do not drop the thread's later events
+      // when that save fails: its failure is reported where it happens.
+      ? starting.committed.catch(() => undefined) : undefined);
     try {
       const handle = () => this.handleProviderEvent(instanceId, ev, binding, admission);
       const work = previous ? previous.then(handle) : handle();

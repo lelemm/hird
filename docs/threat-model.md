@@ -68,10 +68,21 @@ Review any change that touches one of these with the matching rules below.
 
 1. **Attach protocol** (`crates/hird-hub`, `hird-core` client, `hird-protocol`): user-only Unix
    socket (`0600` in a `0700` directory) or a named pipe restricted to the current user; optional
-   TCP on Tailscale addresses only, with the `tailscale whois` login check before any read.
+   TCP on Tailscale addresses only, with the `tailscale whois` login check before any read. After
+   `hub/hello` agrees, frames may arrive compressed (`0x03`, P616): decompression is bounded
+   (see *Compressed frames* below).
+   `hub/ping` (P618) is the one method answered before the hello, with `{}` and nothing else;
+   over TCP it is reachable only after the login check. A `viewLease` repeated in a later hello
+   ends the dictations of the earlier connection that gave it; the lease is the window's own
+   run id, and every attach is the same user, so this cannot reach another user's work.
+   The hub decodes a window's dictation audio (Opus with the pure-Rust `opus-pure` crate, or
+   IMA ADPCM) before forwarding it: input from the user's own window, bounded by credit, and a
+   packet that does not decode ends that dictation. `op/settle` reads the target's operation
+   log and fences an unknown `opId`; it never runs an operation.
 2. **HIRD protocol, hub ↔ `hirdd`** (`hird-protocol`, `daemon/`): one stream per target over
    the local process, `ssh`, or `wsl.exe`. Frames are size-limited; versions are negotiated once
-   in `initialize` ([03](03-protocol.md), [09](09-compatibility.md)).
+   in `initialize` ([03](03-protocol.md), [09](09-compatibility.md)). Negotiated
+   compression (`0x03`) is bounded the same way.
 3. **`hirdd`'s local sockets**: the serving socket and the MCP bridge (user-only, `0600`), the
    external-dialog channel (`~/.hird/run/channel.sock`, `0600`; on Windows the per-user pipe).
 4. **MCP tools** (`daemon/` mesh and tool handlers): every call is authenticated by the
@@ -125,6 +136,35 @@ A change that breaks one is a finding unless the same change adds a decision tha
   directory) or the pipe's security explicitly, never rely on the umask or a default
   descriptor that grants other users read/write.
 
+### Compressed frames (P616)
+
+- Compression is used only after the handshake answer that agreed to it; before that, `0x03` is
+  an unknown kind and closes the connection. A peer never chooses an algorithm the other did not
+  offer.
+- Decompression is bounded on every receiver, including the hub's Tailscale listener: one `0x03`
+  frame inflates to at most 1 MiB + 4 bytes, a zstd stream may not ask for a window above
+  128 KiB from a hub or above 1 MiB from anyone else, and anything past that, corrupt data, or a piece that ends inside an inner frame is a
+  fatal framing error. Memory per connection is fixed by these limits (about 1 MiB on the hub's end with zstd);
+  a hostile admitted client cannot grow it.
+- **Compression side channel (CRIME/BREACH).** Content an attacker can influence (a web page or
+  file an agent reads, a tool's output) shares the compressed context with whatever else flows in
+  that direction, and the encrypted transport (SSH, WireGuard) still shows lengths. Messages that
+  may carry a secret therefore never enter the context: a message frame naming
+  `request/respond`, `inbox/respond` or `hub/ssh/signIn` is always written plain
+  (`hird_protocol::compress::SECRET_METHODS`, mirrored in `daemon/src/protocol/compression.ts`),
+  and so is every fragment of an oversized JSON message (data stream `0`), whose method a
+  fragment cannot show.
+  A new method that carries a secret (a password, a token, a secret form value) must be added to
+  that list in the same change. Secret answers are already redacted before they are echoed back
+  in a transcript. Residual risk: text a user types into an ordinary prompt and its echo in the
+  transcript are compressed; they are not marked secret anywhere in the protocol.
+- The context never outlives the connection: nothing compressed is stored, and a reconnect
+  starts fresh. The `zstd-d1` dictionary is a constant compiled into every build, so it is
+  published: it is trained only on sanitized shapes (keys, protocol words, numbers; every other
+  string replaced) and the repository's own docs, never on raw traffic, which would embed
+  fragments of a user's conversations. Check a replacement with `strings` before committing it.
+  A dictionary never comes from the peer.
+
 ### One connection, one route (invariants 1 and 14)
 
 - No second SSH session, `wsl.exe` or side channel to a target, except the short sessions the
@@ -156,7 +196,8 @@ A change that breaks one is a finding unless the same change adds a decision tha
   providers rounds **down**.
 - Questions, forms and logins always reach the user, whatever the mode.
 - State-changing requests carry an operation id; an uncertain outcome is shown, never re-sent.
-  A stale notification revision answers nothing.
+  A stale notification revision answers nothing. A dictation resumed after a reattach (P618) is
+  a new operation for a dictation that is known to have ended; it changes no thread.
 - One writer per thread (invariant 9): read-only takeover rules must not let two writers in.
 
 ### Secrets (invariant 12)
@@ -209,6 +250,9 @@ inspection executes catalog files, and neither alters a loaded revision.
 - An update never moves a client or hub to an **older** build, and never to a build chosen by
   an untrusted party; the target build comes from the user's own hubs or GitHub's latest
   release.
+- A Windows interop target does not authorize Windows Setup from a Linux user unit, even in
+  WSL. Only the verified WSL system service can use the coupled Windows/WSL update flow, which
+  still checks the Windows move record. Linux user units use the verified Linux binary swap.
 - Rollback must not depend on the new binary working.
 - `install.sh` / `uninstall.sh` touch only paths they recorded; `--purge` needs confirmation.
 - Workflows keep `permissions: contents: read` by default and grant `contents: write` only to
@@ -252,6 +296,8 @@ inspection executes catalog files, and neither alters a loaded revision.
   no key, token or device list is stored by the hub.
 - The APK update path verifies size and SHA-256 from the manifest before installing through the
   FileProvider; drafts and the startup cache stay in app-private storage.
+- A dictation's recording is kept in the controller's memory while the link is down (P618),
+  bounded by the transcriber's limit and 16 MiB, and never written to disk.
 
 ## Accepted risks (not findings)
 
@@ -276,3 +322,21 @@ inspection executes catalog files, and neither alters a loaded revision.
 - A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
   runs and see that target's threads; it must not be able to reach other targets or the host
   except through the mesh tools every agent has.
+
+### Agent-originated call invitations
+
+The Android self-managed Telecom account is app-internal (no network listener, external phone
+number or PSTN dial); the OS-bound ConnectionService is protected by
+`android.permission.BIND_TELECOM_CONNECTION_SERVICE`. The call activity and decline receiver
+are non-exported. Notification pending intents are immutable and scoped to exact invitation
+IDs. A tool caller cannot supply an arbitrary destination, caller identity, SDP, or action;
+hirdd stamps its ticket's thread and the hub scopes responses to that target generation and
+operation. The hub checks policy, prior user confirmation where required, quiet ranges,
+desktop activity, one active/ringing call and cooldown. Only the selected Android attach
+receives an invite, and only it can claim or decline the matching invitation. Explicit
+answer, existing voice consent and microphone permission are needed before media starts.
+No invitation alone grants microphone access or coding permissions. Reasons/titles are
+untrusted UI text and notification content is private on the lock screen. No new media transport,
+audio storage, external listener or PSTN call is introduced. User activity reports carry no
+keystrokes or input contents; only a short-lived timestamp on the hub. An ambiguous outcome
+never authorizes automatic redial.

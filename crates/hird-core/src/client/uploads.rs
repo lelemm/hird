@@ -506,6 +506,7 @@ impl Client {
                 DraftRef::New(id) => self.state.new_threads.iter().find(|x| x.id == *id).map(|x| {
                     let mut atts = vec![new_thread_meta(x)];
                     atts.extend(stored(&x.draft.attachments));
+                    if !x.draft.excerpts.is_empty() { atts.push(json!({"kind":"codeExcerpts","entries":x.draft.excerpts})); }
                     json!({ "key": key, "target": x.target, "text": x.draft.text, "attachments": atts })
                 }),
             };

@@ -147,45 +147,53 @@ class MainActivity : ComponentActivity() {
             val sel = HirdRuntime.selected
             val failed = sel?.store?.stopped
             val plain = kotlinx.serialization.json.JsonObject(mapOf("theme" to kotlinx.serialization.json.JsonPrimitive("system")))
-            when {
-                sel == null || adding.value -> HirdTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
-                    val first = sel == null
-                    ConnectScreen(if (first) HirdRuntime.hubs.current?.address ?: Connection.lastHub(this) else null, adding = !first || HirdRuntime.hubs.hubs.isNotEmpty(),
-                        onConnect = { address, label -> addHub(address, label) },
-                        onImport = if (first && HirdRuntime.hubs.hubs.isEmpty()) ({ preview ->
-                            HirdRuntime.importHubAddresses(applicationContext, preview)
-                        }) else null,
-                        onDemo = if (first) ({ connectDemo() }) else null,
-                        onHubs = if (first && HirdRuntime.hubs.hubs.isNotEmpty()) ({ Connection.saveMode(this, "hub"); HirdRuntime.startHubs(applicationContext) }) else null,
-                        onCancel = if (!first) ({ adding.value = false }) else null)
+            val callLive = dev.hird.android.core.CallManager.phase.live
+            Column(Modifier.fillMaxSize().then(if (callLive) Modifier.statusBarsPadding() else Modifier)) {
+                if (callLive) HirdTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
+                    dev.hird.android.ui.CallBanner()
                 }
-                hubsOpen.value -> HirdTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
-                    dev.hird.android.ui.HubsScreen(onAdd = { adding.value = true }, onLeaveDemo = ::leaveDemo, onClose = { hubsOpen.value = false })
-                }
-                failed != null -> HirdTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
-                    ConnectionFailed(sel.connection.takeIf { sel.hub == null } ?: Connection("hub", hub = sel.fullName), failed,
-                        onRetry = ::retry,
-                        onChange = ::openHubs)
-                }
-                // Each hub has its own window state (screen, panes, scroll); switching hubs
-                // switches all of it, and its theme comes from its own shell.
-                else -> androidx.compose.runtime.key(sel.key) {
-                    val ctl = sel.controller
-                    androidx.compose.runtime.CompositionLocalProvider(
-                        dev.hird.android.core.LocalHubKey provides sel.localKey,
-                        dev.hird.android.ui.LocalOpenHubs provides ::openHubs,
-                        dev.hird.android.ui.LocalCommanderApprovalFocus provides commanderApprovalFocus,
-                    ) {
-                        HirdApp(ctl.store, { name, payload, origin ->
-                            val action = payload as? Map<*, *>
-                            if (name == "composer.action" && action?.get("id") == "toggleCommands") {
-                                HirdRuntime.toggleRunningCommands(ctl, action["key"] as? String, origin)
-                            } else {
-                                if (!origin.readOnly) dev.hird.android.ui.pane.ComposerCaret.observe(name, payload)
-                                ctl.send(name, payload, origin)
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    when {
+                        sel == null || adding.value -> HirdTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
+                            val first = sel == null
+                            ConnectScreen(if (first) HirdRuntime.hubs.current?.address ?: Connection.lastHub(this@MainActivity) else null, adding = !first || HirdRuntime.hubs.hubs.isNotEmpty(),
+                                onConnect = { address, label -> addHub(address, label) },
+                                onImport = if (first && HirdRuntime.hubs.hubs.isEmpty()) ({ preview ->
+                                    HirdRuntime.importHubAddresses(applicationContext, preview)
+                                }) else null,
+                                onDemo = if (first) ({ connectDemo() }) else null,
+                                onHubs = if (first && HirdRuntime.hubs.hubs.isNotEmpty()) ({ Connection.saveMode(this@MainActivity, "hub"); HirdRuntime.startHubs(applicationContext) }) else null,
+                                onCancel = if (!first) ({ adding.value = false }) else null)
+                        }
+                        hubsOpen.value -> HirdTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
+                            dev.hird.android.ui.HubsScreen(onAdd = { adding.value = true }, onLeaveDemo = ::leaveDemo, onClose = { hubsOpen.value = false })
+                        }
+                        failed != null -> HirdTheme(sel.store.view("shell"), sel.store.view("designMetrics")) {
+                            ConnectionFailed(sel.connection.takeIf { sel.hub == null } ?: Connection("hub", hub = sel.fullName), failed,
+                                onRetry = ::retry,
+                                onChange = ::openHubs)
+                        }
+                        // Each hub has its own window state (screen, panes, scroll); switching hubs
+                        // switches all of it, and its theme comes from its own shell.
+                        else -> androidx.compose.runtime.key(sel.key) {
+                            val ctl = sel.controller
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                dev.hird.android.core.LocalHubKey provides sel.localKey,
+                                dev.hird.android.ui.LocalOpenHubs provides ::openHubs,
+                                dev.hird.android.ui.LocalCommanderApprovalFocus provides commanderApprovalFocus,
+                            ) {
+                                HirdApp(ctl.store, { name, payload, origin ->
+                                    val action = payload as? Map<*, *>
+                                    if (name == "composer.action" && action?.get("id") == "toggleCommands") {
+                                        HirdRuntime.toggleRunningCommands(ctl, action["key"] as? String, origin)
+                                    } else {
+                                        if (!origin.readOnly) dev.hird.android.ui.pane.ComposerCaret.observe(name, payload)
+                                        ctl.send(name, payload, origin)
+                                    }
+                                }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
+                                    keepScreenOn = keepScreenOn, onKeepScreenOnChange = ::changeKeepScreenOn)
                             }
-                        }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
-                            keepScreenOn = keepScreenOn, onKeepScreenOnChange = ::changeKeepScreenOn)
+                        }
                     }
                 }
             }
@@ -325,7 +333,11 @@ class MainActivity : ComponentActivity() {
         HirdRuntime.quitListeners -= quit
         // Without "Keep running in the background", closing the last window ends the client.
         val keep = HirdRuntime.running.values.any { it.store.view("shell")["trayOnClose"].flag(true) }
-        if (isFinishing && !keep) HirdRuntime.quit(applicationContext)
+        // A Telecom call owns its own activity and foreground service. Closing the
+        // chat must not end a live or ringing call, even with the general tray disabled.
+        if (isFinishing && !keep && !dev.hird.android.core.CallManager.phase.live &&
+            dev.hird.android.notify.TelecomCalls.incoming == null &&
+            dev.hird.android.notify.TelecomCalls.activeId == null) HirdRuntime.quit(applicationContext)
         super.onDestroy()
     }
 }
@@ -364,11 +376,13 @@ private fun HirdApp(
         side.composerKey = store.view("composer")["key"].text
         var viewer by remember { mutableStateOf<kotlinx.serialization.json.JsonObject?>(null) }
         val pendingErrors = remember(store) { controllerErrors.getOrPut(store) { mutableStateListOf() } }
+        val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
         store.effects = { fx ->
             when (fx) {
                 is FrameEffect.Copy -> clipboard.setText(AnnotatedString(fx.text))
                 is FrameEffect.Error -> pendingErrors.add(ControllerError(fx.text))
-                is FrameEffect.Window -> {}
+                // "Quit HIRD" (Commander, the quit dialog): the whole app, every hub.
+                is FrameEffect.Window -> { if (fx.command == "quit") HirdRuntime.quit(appContext) }
                 is FrameEffect.FilesDocument -> side.document(fx.frame)
                 is FrameEffect.Terminal -> side.terminal(fx.frame)
                 is FrameEffect.ImageViewer -> viewer = fx.frame

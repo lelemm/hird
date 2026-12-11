@@ -74,6 +74,9 @@ export interface VoiceCallEvents {
 }
 
 export interface VoiceCallOptions {
+  parked?: boolean;
+  /** Context from the accepted agent invitation, not a user instruction. */
+  callReason?: string;
   /** The language to speak, a BCP-47 tag (`pt-BR`); absent: the harness's own default. */
   language?: string;
 }
@@ -85,6 +88,8 @@ export interface VoiceCall {
    * for a refusal) the call. `voiceCall/start` answers only then.
    */
   readonly accepted: Promise<void>;
+  /** Hub presence, attributed as an instruction rather than human speech. */
+  presence?(connected: boolean): Promise<void>;
   /** Hang up: `ended` follows (without an error). */
   end(): void;
 }

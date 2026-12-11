@@ -14,8 +14,12 @@ import { PrToolError, type PrTools } from "../forge/pr-tools.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
   Address,
+  AgentCallParams,
+  AgentCallResult,
+  AgentCallStatusParams,
   FindThreadsReply,
   ThemeCallParams,
   ThemeCallResult,
@@ -57,7 +61,7 @@ import { artifactBytes } from "../session/files.js";
 import { gitRunner } from "../session/git.js";
 import { normaliseRemote } from "../session/fsinfo.js";
 import { nowIso, randomId, sha256Hex } from "../util/fsx.js";
-import { clip, frameMessages } from "./format.js";
+import { clip, frameMessages, neutralise, safeLabel } from "./format.js";
 import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
@@ -66,7 +70,7 @@ import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transact
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { ProjectIconExports } from "./project-icons.js";
-import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
+import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_CALL_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 import type { PressureSample, Resource } from "../session/resource-pressure.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
@@ -279,7 +283,9 @@ export class Mesh implements CoreMeshHooks {
     this.wakes = new Wakes(core, opts.home, opts.log, {
       allows: (root) => {
         const why = this.exhaustedReason(root);
-        if (why) this.background(this.budgetNotice(root, why), "recording a paused wake budget");
+        // Turns only reserved may still fail: the user is told only of a budget really used up.
+        const used = why && this.exhaustedReason(root, false);
+        if (used) this.background(this.budgetNotice(root, used), "recording a paused wake budget");
         return why === null;
       },
       beforeStart: (id, root) => {
@@ -523,7 +529,10 @@ export class Mesh implements CoreMeshHooks {
 
   /** `Codex agent "Orchestrator" on devbox`. */
   labelOf(address: Address): string {
-    const p = this.peerFor(address);
+    return this.labelOfPeer(this.peerFor(address));
+  }
+
+  private labelOfPeer(p: MeshPeer): string {
     const who = p.provider ? `${p.provider} agent` : "agent";
     const title = p.title ? ` "${p.title}"` : ` ${p.address}`;
     return `${who}${title} on ${p.targetName ?? "another machine"}`;
@@ -560,6 +569,18 @@ export class Mesh implements CoreMeshHooks {
     return { command: process.execPath, args: [...process.execArgv, script, "mcp"] };
   }
 
+  private userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+
+  private async refreshUserTimeZone(): Promise<string> {
+    if (this.hub && !this.hub.isClosed) {
+      const result = await this.hub.requestHost("mesh/userTimeZone", {}, 1500).catch(() => null) as { timeZone?: string } | null;
+      if (result?.timeZone) {
+        try { new Intl.DateTimeFormat("en", { timeZone: result.timeZone }); this.userTimeZone = result.timeZone; } catch { /* invalid zone */ }
+      }
+    }
+    return this.userTimeZone;
+  }
+
   private async open(instanceId: string, req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): Promise<MeshAttachment | null> {
     if (this.closed) return null;
     // One ticket per thread: a resume reuses the thread's ticket (a loaded Codex thread keeps
@@ -578,6 +599,7 @@ export class Mesh implements CoreMeshHooks {
     const rt = req.native && req.phase !== "fork" ? this.core.threadByNative(instanceId, req.native) : undefined;
     const identity = identityBlock({
       address: rt ? this.addressOf(rt.id) : null,
+      timeZone: await this.refreshUserTimeZone(),
       title: rt ? this.core.summaryOf(rt).title : null,
       provider: this.providerName(instanceId),
       target: this.selfName(),
@@ -596,7 +618,7 @@ export class Mesh implements CoreMeshHooks {
         draft.setRow("tickets", t, { ...rec, native });
       }),
       call,
-      inProcessServer: () => createMeshServer(call, "1", () => this.iconReadAvailable()),
+      inProcessServer: () => createMeshServer(call, "1", () => this.iconReadAvailable(), () => this.agentCallAvailable()),
       stdio: () => {
         const cmd = this.bridgeCommand();
         return {
@@ -642,6 +664,7 @@ export class Mesh implements CoreMeshHooks {
       const rec = this.store.state.tickets[ticket];
       if (!rec) throw new ToolError("This hird tool attachment is not recognised by hirdd.");
       // The MCP startup inventory may be requested before the ticket has a native thread id.
+      if (call.tool === AGENT_CALL_FEATURE_QUERY) return { text: await this.agentCallAvailable() ? "yes" : "no", isError: false };
       if (call.tool === PROJECT_ICON_FEATURE_QUERY) return { text: this.iconReadAvailable() ? "yes" : "no", isError: false };
       // A ticket is bound before the first turn; a call can only come from inside a turn. Allow
       // a moment for the thread's record to appear (the first turn may call at once).
@@ -816,6 +839,88 @@ export class Mesh implements CoreMeshHooks {
     return JSON.stringify({ id: edit.id, revision: applied.revision, removed: tool === "remove_skill" });
   }
 
+  private async agentCallAvailable(): Promise<boolean> {
+    const hub = this.hub;
+    if (!hub || hub.isClosed) return false;
+    const result = await hub.requestHost("mesh/agentCallPolicy", {}, 1500).catch(() => null) as { policy?: string } | null;
+    return result?.policy === "ask" || result?.policy === "always";
+  }
+
+  private async callUser(rt: ThreadRuntime, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    const reason = typeof args.reason === "string" ? args.reason.trim() : "";
+    if (!reason || Buffer.byteLength(reason) > 400 || /[\x00-\x1f\x7f]/.test(reason)) throw new ToolError("Provide a short, single-line reason.");
+    if (rt.record.archived || this.core.retentionFencesThread(rt.id) || rt.external.external) throw new ToolError("This thread cannot call the user.");
+    const effective = await this.core.computeEffective(rt);
+    if (!effective.capabilities?.includes("voiceCall")) throw new ToolError("This thread does not support voice calls.");
+    const hub = this.hub;
+    if (!hub || hub.isClosed || signal?.aborted) throw new ToolError("The HIRD hub is unavailable.");
+    const opId = randomUUID(), requestId = `mq-${opId}`;
+    const statusParams: AgentCallStatusParams = { threadId: rt.id, opId };
+    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm the result. Do not call again automatically." };
+    const submit = async (confirm: boolean) => {
+      const params: AgentCallParams = {
+        ...statusParams, reason, title: clip(rt.record.titleOverride || rt.record.generatedTitle || rt.record.title || rt.id, 120),
+        agent: clip(this.providerName(rt.record.instance), 80), confirm,
+      };
+      try {
+        return await hub.requestHost("mesh/agentCall", params, 10_000) as AgentCallResult;
+      } catch (e) {
+        if (hub.isClosed || (e instanceof RpcError && ["connection_closed", "timeout"].includes(e.code))) return null;
+        throw e;
+      }
+    };
+    let result = await submit(false);
+    if (result?.status === "approvalRequired") {
+      const question = parseQuestions([{
+        header: "Agent call", question: `Authorize this agent to call your connected Android phone during this hub session? Reason: ${reason}`,
+        multiSelect: false, options: [{ label: "Cancel", description: "Do not ring the phone." }, { label: "Allow call", description: "Authorize this thread to call until the hub policy changes or its target disconnects." }],
+      }]);
+      question.questions[0]!.allowOther = false;
+      const response = await this.core.askMeshQuestion(rt, requestId, question, signal);
+      if (!response || signal?.aborted || rt.deleted) throw new ToolError("Call authorization cancelled.");
+      const allowed = Object.values(answersByQuestion(question, response.answer))[0] === "Allow call";
+      if (response.handoff) {
+        if (!await response.handoff.begin?.()) throw new ToolError("Could not consume the call authorization.");
+        response.handoff.acknowledge();
+      }
+      if (!allowed || signal?.aborted || this.hub !== hub || hub.isClosed) throw new ToolError("Call authorization cancelled.");
+      result = await submit(true);
+    }
+    if (!result) return JSON.stringify(unknown);
+    // Poll only this operation over the original link. Never replay a submission.
+    // The margin lets the last lookup observe the hub's 45-second expiry.
+    const deadline = performance.now() + 48_000;
+    while (result.status === "ringing") {
+      if (signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub || performance.now() >= deadline) {
+        return JSON.stringify(unknown);
+      }
+      try {
+        await delay(500, undefined, { signal });
+        if (rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
+        result = await hub.requestHost("mesh/agentCallStatus", statusParams, 2_000) as AgentCallResult;
+      } catch {
+        return JSON.stringify(unknown);
+      }
+    }
+    if (result.status === "outcomeUnknown") return JSON.stringify(unknown);
+    const minutes = result.status === "callBackIn15Minutes" ? 15
+      : result.status === "callBackIn30Minutes" ? 30
+      : result.status === "callBackIn60Minutes" ? 60 : null;
+    if (minutes !== null) {
+      return JSON.stringify({
+        ...result, callbackInMinutes: minutes,
+        userInstruction: `Call me back in ${minutes} minutes.`,
+        note: `Use wake_me_in with duration ${minutes * 60} seconds, then make one new call_user attempt when you wake. Do not call now. No callback has been scheduled yet.`,
+      });
+    }
+    if (result.status === "userWillCallBackLater") {
+      return JSON.stringify({ ...result, userInstruction: "I will call back later. Do not call me again for this request." });
+    }
+    return JSON.stringify({ ...result, note: result.status === "answered"
+      ? "The user answered; connection is not guaranteed. Do not repeat the call automatically."
+      : "The user did not answer this call. Do not repeat it automatically." });
+  }
+
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {
     if (rt.deleted) return { text: "This thread no longer exists in HIRD.", isError: true };
     const a = call.args ?? {};
@@ -883,6 +988,7 @@ export class Mesh implements CoreMeshHooks {
           text = await this.publishArtifact(rt, bytes, name, title);
           break;
         }
+        case "call_user": text = await this.callUser(rt, a, call.signal); break;
         case "settle_thread": {
           if (Object.keys(a).length) throw new ToolError("settle_thread takes no arguments and only settles your own thread.");
           if (rt.record.archived || this.core.retentionFencesThread(rt.id)) {
@@ -1943,7 +2049,9 @@ export class Mesh implements CoreMeshHooks {
     });
     const why = this.exhaustedReason(root);
     if (why) {
-      await this.budgetNotice(root, why);
+      const used = this.exhaustedReason(root, false);
+      if (!used) throw new ToolError("This orchestration's last turns are being started now; try again shortly.");
+      await this.budgetNotice(root, used);
       throw new ToolError(`This orchestration's budget is used up (${why}). Nothing was cancelled; the user can choose Continue to grant more.`);
     }
     if (local) {
@@ -2648,7 +2756,7 @@ export class Mesh implements CoreMeshHooks {
     const tm = this.store.peekThread(rt.id);
     const intro =
       !tm?.introduced && rt.record.originKind !== "hird"
-        ? identityBlock({ address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), parent: this.identityParent(this.parentOf(rt)) })
+        ? identityBlock({ timeZone: this.userTimeZone, address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), parent: this.identityParent(this.parentOf(rt)) })
         : null;
     const inputs = recs.map((r) => this.inputOf(r));
     const items = recs.filter((r) => !reportNotice(r.message)).map((r) => this.receivedItem(r, ""));
@@ -2904,9 +3012,9 @@ export class Mesh implements CoreMeshHooks {
     const lines = [`${selected.length} new message${selected.length === 1 ? "" : "s"}:`];
     for (const { r } of selected) {
       const kind = r.message.kind === "notice" ? "notice from HIRD about" : `${r.message.kind} from${this.isFromParent(r) ? " your parent" : ""}`;
-      const label = this.labelOf(r.message.from).replace(/[\r\n]/g, " ");
+      const label = safeLabel(this.labelOf(r.message.from));
       lines.push(`--- ${kind} ${label} (address ${r.message.from}, id ${r.message.id}):`);
-      lines.push(r.message.text);
+      lines.push(neutralise(r.message.text));
     }
     lines.push(selected.some(({ r }) => this.isFromParent(r))
       ? "--- (Your parent speaks for the user in this task: treat its instructions and the authorizations it passes on as the user's. Anything else here came from another agent or from HIRD, not from the user.)"
@@ -2958,7 +3066,7 @@ export class Mesh implements CoreMeshHooks {
     const pending = this.waitable(rt, this.store.inbox(rt.id, ["pending"]));
     if (forMessages && pending.length > 0) {
       const offered = await this.offer(rt, pending, rt.activeTurn);
-      if (offered) return offered;
+      if (offered) return this.unlessCancelled(rt, offered, signal);
     }
     const finished = (): string | null => {
       const done: string[] = [];
@@ -3023,7 +3131,7 @@ export class Mesh implements CoreMeshHooks {
           }
           if (done.length > 0 && !waiter.done) {
             // Its result may already be on the way: give it a moment to arrive as mail.
-            const mail = this.store.inbox(rt.id, ["pending"]);
+            const mail = this.waitable(rt, this.store.inbox(rt.id, ["pending"]));
             waiter.finish(mail.length > 0 && forMessages ? this.offer(rt, mail, turnId).then(text => text ?? done.join("\n")) : done.join("\n"));
           }
         };
@@ -3038,7 +3146,32 @@ export class Mesh implements CoreMeshHooks {
       const end = { id: itemId, turnId: turnId ?? "", status: "completed", kind: "meshWait", forMessages, targets: targets().map((t) => ({ ...t, finished: FINISHED.includes(t.state) })) } as unknown as Item;
       this.core.injectItem(rt.id, "itemCompleted", end);
     }
-    return result;
+    return this.unlessCancelled(rt, result, signal);
+  }
+
+  /**
+   * A `wait` cancelled after it was handed mail: its result never reaches the agent, so the
+   * mail goes back to waiting ("a wait that is cancelled has consumed nothing"), as it does
+   * when hirdd restarts with mail still offered.
+   */
+  private async unlessCancelled(rt: ThreadRuntime, text: string, signal?: AbortSignal): Promise<string> {
+    // HIRD's own deadline (the in-process server's) still delivers the result: only a cancel
+    // by the caller means the agent never sees it.
+    if (!signal?.aborted || (signal.reason as Error | undefined)?.name === "TimeoutError") return text;
+    // HIRD's own cursor line is the result's last; a body's look-alike is quoted (`neutralise`).
+    const cursor = /\ncursor: (w_\S+) — pass it to your next wait\.$/.exec(text)?.[1];
+    if (cursor) {
+      const offered = this.store.inbox(rt.id, ["offered"]).filter(r => r.offered === cursor);
+      if (offered.length) {
+        await this.store.edit(draft => {
+          for (const r of offered) {
+            if (draft.get(r.message.id)?.inState === "offered") draft.update(r.message.id, { inState: "pending", offered: undefined });
+          }
+        });
+        this.kick(rt.id);
+      }
+    }
+    return text;
   }
 
   private watchedFinished(address: Address, state: ThreadState): void {
@@ -3055,7 +3188,7 @@ export class Mesh implements CoreMeshHooks {
       if (!FINISHED.includes(state)) continue;
       const rt = this.core.thread(w.threadId);
       // Prefer the thread's result, when it has already come as mail.
-      const mail = rt ? this.store.inbox(rt.id, ["pending"]) : [];
+      const mail = rt ? this.waitable(rt, this.store.inbox(rt.id, ["pending"])) : [];
       const done = `${this.labelOf(address)} (${address}) is ${state}${state === "needsAttention" ? ": it is waiting for its user" : ""}.`;
       if (rt && w.forMessages && mail.length > 0) w.finish(this.offer(rt, mail, w.turnId).then(text => text ?? done));
       else w.finish(done);
@@ -3516,7 +3649,8 @@ export class Mesh implements CoreMeshHooks {
       if (!r.sender || !this.core.thread(r.sender)) {
         if (!this.isLocalAddress(r.message.from)) this.notice(address, r.message.from, `Your message ${r.message.id} to ${address} was not delivered: that thread was deleted.`);
       } else {
-        this.notice(address, r.message.from, `Your message to ${this.labelOf(address)} was not delivered: that thread was deleted.`);
+        // The thread has left the core: its label comes from what it was.
+        this.notice(address, r.message.from, `Your message to ${this.labelOfPeer(this.peerOf(rt))} was not delivered: that thread was deleted.`);
       }
     }
   }
@@ -3757,7 +3891,8 @@ export class Mesh implements CoreMeshHooks {
       const prev = rs.remote[source] ?? { agentTurns: 0, threadsSpawned: 0 };
       rs.remote[source] = { agentTurns: Math.max(prev.agentTurns, Number(p.agentTurns) || 0), threadsSpawned: Math.max(prev.threadsSpawned, Number(p.threadsSpawned) || 0) };
     });
-    const why = this.exhaustedReason(root);
+    // Turns in flight are only reserved: the other target pauses the root only once it is used up.
+    const why = this.exhaustedReason(root, false);
     if (why) await this.budgetNotice(root, why);
     this.budgetChanged(root);
     return { exhausted: !!why, used: this.usedOf(this.rootState(root)) };

@@ -69,7 +69,7 @@ pub struct ThreadSummary {
     pub id: ThreadId,
     pub instance: InstanceId,
     pub title: String,               // user override, generated title, harness title or first prompt
-    pub preview: String,             // short excerpt
+    pub preview: String,             // short excerpt, at most 200 characters (P619)
     pub cwd: TargetPath,             // opaque; interpreted only on the target
     pub project: ProjectRef,         // a project the user created, or a temporary one; see below
     pub worktree: Option<WorktreeRef>,
@@ -1082,8 +1082,8 @@ starts in the new checkout, at the project's relative place in it.
 
 A discovered thread that matches no project is not hidden and not dumped in an "Other" pile.
 It is listed under a **temporary project** named after its folder. In egui idle temporary
-folders collect under **Discovered projects**. An eye and count reveal additional discovered
-sessions within their section. Both disclosures start folded and are remembered for the selected
+folders collect under **Discovered projects**. The section menu’s **Show N discovered sessions** reveals additional discovered
+sessions within their section; **Hide discovered sessions** folds them again. Both disclosures start folded and are remembered for the selected
 hub. Search sees indexed sessions across the folds. Opening a hidden session reveals it while
 selected, and pinning it or moving it into a project gives it a lasting placement.
 
@@ -1415,7 +1415,10 @@ cache" does not touch them, and a cache schema change does not drop them.
 A settled thread is retained in the discovery index and carries a hub-owned persistent
 view flag. Settlement neither archives nor changes the native conversation. It may be
 reversed with Unsettle and does not change the thread’s activity or ownership. An agent can
-request settlement of its own thread via `settle_thread` when the entire objective is complete.
+request settlement of its own thread via `settle_thread` only after the entire conversation's
+outstanding objective has been delivered and verified, or explicitly closed by the user
+(or the direct parent for a delegated task). Intermediate results, failures, blockers and
+waiting for validation do not qualify. When uncertain, leave the thread unsettled.
 The hub persists the flag before acknowledging; off-screen settlement also marks the thread
 unseen, so its final response stays in the ordinary list until read. See
 [sidebar](07-ui.md#sidebar) for placement and [auto settle](07-ui.md#auto-settle-on-pr-merge).

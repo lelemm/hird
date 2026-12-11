@@ -207,3 +207,28 @@ fn rosters_are_kept_current_and_queries_are_routed() {
     let e = answer(&alpha, alpha.originate("mesh/query", q).unwrap()).unwrap_err();
     assert_eq!(e.code.as_str(), "target_offline");
 }
+
+/// Removing a target leaves no receipt nobody can collect: one owed to the removed target, or
+/// to the hub's own notices. Otherwise the relay counts it in flight for good and the hub
+/// never exits for idleness.
+#[test]
+fn removing_a_target_leaves_no_receipt_owed_to_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut q = hird_hub::relay::RelayQueue::open(&dir.path().join("relay.db")).unwrap();
+    let (s, d, other) = (TargetId::new("s"), TargetId::new("d"), TargetId::new("o"));
+    // S's message waits for D; a hub notice for S waits too; D's message waits for O.
+    q.accept(&s, Some(&d), &message("m1", &s, &d), false).unwrap();
+    q.accept(&hird_hub::relay::system_source(), Some(&s), &message("n1", &d, &s), false).unwrap();
+    q.accept(&d, Some(&other), &message("m2", &d, &other), false).unwrap();
+
+    // D is removed: S is owed m1's failure receipt, which it can still collect.
+    let owed = q.fail_for_removed(&d).unwrap();
+    assert_eq!(owed.iter().map(|(t, m, _)| (t.as_str(), m.as_str())).collect::<Vec<_>>(), vec![("s", "m1")]);
+    // S is removed too: nothing is owed to it, nor to the hub's notice.
+    q.fail_for_removed(&s).unwrap();
+    // m2 still waits for O; delivered, it owes the removed D nothing.
+    assert_eq!(q.in_flight().unwrap(), 1);
+    let delivered = hird_hub::relay::receipt(ReceiptStatus::Delivered, None, None);
+    assert_eq!(q.finish(&MessageId::new("m2"), &delivered).unwrap(), None);
+    assert_eq!(q.in_flight().unwrap(), 0);
+}

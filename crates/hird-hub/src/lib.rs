@@ -44,6 +44,7 @@ pub mod service_update;
 pub mod imports;
 pub mod interop;
 mod limits;
+pub mod liveness;
 mod load;
 mod lock;
 pub mod mesh;

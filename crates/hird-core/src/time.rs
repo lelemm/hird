@@ -144,6 +144,17 @@ mod tests {
     }
 
     #[test]
+    fn a_named_zone_applies_offsets_at_the_timestamp_not_at_render_time() {
+        let zone = Zone::named("America/New_York").unwrap();
+        let winter = parse_rfc3339("2026-01-01T12:00:00Z").unwrap();
+        let summer = parse_rfc3339("2026-07-01T12:00:00Z").unwrap();
+        assert_eq!(clock_in(winter, zone), "07:00");
+        assert_eq!(clock_in(summer, zone), "08:00");
+        assert_eq!(from_local(2026, 7, 1, 8, 0, zone), summer);
+        assert!(Zone::named("not/a/zone").is_none());
+    }
+
+    #[test]
     fn durations_read_like_the_brief() {
         assert_eq!(duration(12), "12s");
         assert_eq!(duration(41 * 60), "41m");
@@ -154,27 +165,34 @@ mod tests {
     }
 }
 
-/// The host's time zone, as its offset from UTC at the moment of interest (D91). Every time
-/// shown or asked for is in the local time of the computer the window runs on, never the
-/// target's; on the wire and on disk a time is an absolute instant. Core never reads the
-/// zone: the window passes it in alongside "now".
+/// User-facing time zone: a hub-selected IANA zone (with civil-time transitions) or a fixed
+/// offset for legacy/disconnected windows. The target's clock is not consulted. On the wire
+/// and on disk a time is an absolute instant; the window passes its zone in alongside now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Zone {
     /// Seconds east of UTC.
     pub offset: i32,
+    named: Option<chrono_tz::Tz>,
 }
 
 impl Zone {
     /// UTC.
-    pub const UTC: Zone = Zone { offset: 0 };
+    pub const UTC: Zone = Zone { offset: 0, named: None };
 
     /// A zone `offset` seconds east of UTC.
     pub fn new(offset: i32) -> Self {
-        Self { offset }
+        Self { offset, named: None }
+    }
+
+    pub fn named(id: &str) -> Option<Self> {
+        Some(Self { offset: 0, named: Some(id.parse().ok()?) })
     }
 
     fn local(self, secs: i64) -> i64 {
-        secs + i64::from(self.offset)
+        use chrono::{Offset, TimeZone};
+        let offset = self.named.and_then(|zone| zone.timestamp_opt(secs, 0).single())
+            .map_or(self.offset, |dt| dt.offset().fix().local_minus_utc());
+        secs + i64::from(offset)
     }
 }
 
@@ -212,6 +230,20 @@ pub fn local(secs: i64, zone: Zone) -> Local {
 
 /// The instant of a local date and time of day in `zone`.
 pub fn from_local(year: i64, month: u32, day: u32, hour: u32, minute: u32, zone: Zone) -> i64 {
+    if let Some(tz) = zone.named {
+        use chrono::TimeZone;
+        if let Ok(year) = i32::try_from(year) {
+            if let Some(local) = chrono::NaiveDate::from_ymd_opt(year, month, day).and_then(|d| d.and_hms_opt(hour,minute,0)) {
+                // Repeated clock time: choose the earlier instant. A skipped time advances to
+                // the first valid minute, rather than unexpectedly scheduling in the past.
+                for step in 0..=180 {
+                    if let Some(t) = tz.from_local_datetime(&(local + chrono::Duration::minutes(step))).earliest() {
+                        return t.timestamp();
+                    }
+                }
+            }
+        }
+    }
     let days = days_from_civil(year, i64::from(month), i64::from(day));
     days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 - i64::from(zone.offset)
 }

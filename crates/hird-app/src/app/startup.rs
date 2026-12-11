@@ -20,6 +20,9 @@ const SAVE_INTERVAL: Duration = Duration::from_millis(750);
 const PAGE_INTERVAL: Duration = Duration::from_millis(25);
 #[cfg(feature = "hub")]
 const PAGE_RETRY: Duration = Duration::from_secs(30);
+/// How long a saved page's thread must stay unchanged before its page is read again (P617):
+/// a busy worker's turns are saved once, not after each of them. A missing page is read at once.
+const PAGE_SETTLE: Duration = Duration::from_secs(20);
 
 #[cfg(feature = "hub")]
 pub(super) struct Startup {
@@ -30,6 +33,8 @@ pub(super) struct Startup {
     page_index: Option<mpsc::Receiver<PageIndex>>,
     failed_writes: mpsc::Receiver<(ThreadKey, hird_protocol::Timestamp)>,
     page_status: BTreeMap<ThreadKey, (hird_protocol::Timestamp, Option<Instant>)>,
+    /// When each saved page's thread was first seen at its current revision.
+    page_changed: BTreeMap<ThreadKey, (hird_protocol::Timestamp, Instant)>,
     fetching_page: Option<(ThreadKey, hird_protocol::Timestamp)>,
     next_page_at: Option<Instant>,
     scope: String,
@@ -176,7 +181,7 @@ impl Startup {
         })).and_then(Result::ok);
         Self {
             loaded: thread.as_ref().map(|_| loaded), writer: thread.map(|thread| (save, thread)), next, previews,
-            page_index: Some(page_index), failed_writes, page_status: BTreeMap::new(), fetching_page: None, next_page_at: None,
+            page_index: Some(page_index), failed_writes, page_status: BTreeMap::new(), page_changed: BTreeMap::new(), fetching_page: None, next_page_at: None,
             scope, mirror: None, selected: None, hub_id: None,
             order: Default::default(), order_prefs: None, published: false, bound: None,
             dirty: true, saved_at: None, chat: false, needs: 0, retry_inbox_at: None,
@@ -512,7 +517,11 @@ impl HirdApp {
         }
         let mut next_retry = None;
         startup.page_status.retain(|key, _| self.client.state.threads.get(key).is_some_and(|record| !record.summary.archived));
+        startup.page_changed.retain(|key, (stamp, _)| startup.page_status.get(key).is_some_and(|(saved, _)| saved != stamp)
+            && self.client.state.threads.get(key).is_some_and(|record| &record.summary.updated_at == stamp));
+        // A running thread changes again soon: its page is saved once its turn settles (P617).
         let candidate = self.client.state.threads.iter().filter(|(_, record)| !record.summary.archived)
+            .filter(|(_, record)| record.summary.state != hird_protocol::ThreadState::Running)
             .filter(|(key, record)| {
                 match startup.page_status.get(*key) {
                     Some((revision, retry_at)) if revision == &record.summary.updated_at => match retry_at {
@@ -523,13 +532,28 @@ impl HirdApp {
                         }
                         None => false,
                     },
-                    _ => true,
+                    None => true,
+                    Some(_) => {
+                        let stamp = &record.summary.updated_at;
+                        let seen = startup.page_changed.entry((*key).clone()).or_insert_with(|| (stamp.clone(), now));
+                        if &seen.0 != stamp {
+                            *seen = (stamp.clone(), now);
+                        }
+                        let due = seen.1 + PAGE_SETTLE;
+                        if due > now {
+                            next_retry = Some(next_retry.map_or(due, |previous: Instant| previous.min(due)));
+                        }
+                        due <= now
+                    }
                 }
             })
             .max_by(|(_, a), (_, b)| a.summary.updated_at.cmp(&b.summary.updated_at))
             .map(|(key, record)| (key.clone(), record.summary.updated_at.clone()));
         if let Some((key, revision)) = candidate {
-            if self.client.read_startup_page(&key) {
+            // A thread this window holds live is saved from its transcript, without a read.
+            // In the background neither is current nor cheap (P620): it waits for the
+            // foreground, where it is still due.
+            if !self.client.background() && (self.client.startup_page_from_live(&key) || self.client.read_startup_page(&key)) {
                 startup.fetching_page = Some((key, revision));
                 startup.next_page_at = Some(now + PAGE_INTERVAL);
             }
@@ -615,6 +639,7 @@ impl HirdApp {
             hub.startup.dirty = false;
             hub.startup.saved_at = None;
             hub.startup.page_status.clear();
+            hub.startup.page_changed.clear();
             hub.startup.queue(CacheWrite::Clear);
         }
     }

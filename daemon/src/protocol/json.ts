@@ -18,12 +18,26 @@ function compareCodePoints(a: string, b: string): number {
   }
 }
 
+/** Replaces lone surrogates with U+FFFD (`String.prototype.toWellFormed`, ES2024; Node 20+). */
+export function wellFormed(s: string): string {
+  return (s as unknown as { toWellFormed(): string }).toWellFormed();
+}
+
+/** Cuts `s` to at most `max` UTF-16 units without splitting a surrogate pair. */
+export function cutUtf16(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const end = max > 0 && /[\uD800-\uDBFF]/.test(s[max - 1]!) ? max - 1 : max;
+  return s.slice(0, end);
+}
+
 /** Encodes one JSON value canonically. */
 export function canonical(value: unknown): string {
   if (value === null || value === undefined) return "null";
   switch (typeof value) {
     case "string":
-      return JSON.stringify(value);
+      // A lone surrogate (half an emoji left by a UTF-16 cut) would be written as `\udXXX`,
+      // which no strict UTF-8 reader accepts; serde_json fails the whole frame.
+      return JSON.stringify(wellFormed(value));
     case "number":
       return Number.isFinite(value) ? JSON.stringify(value) : "null";
     case "boolean":
@@ -42,7 +56,7 @@ export function canonical(value: unknown): string {
           return v !== undefined && typeof v !== "function";
         })
         .sort(compareCodePoints);
-      return `{${entries.map((k) => `${JSON.stringify(k)}:${canonical((value as Record<string, unknown>)[k])}`).join(",")}}`;
+      return `{${entries.map((k) => `${JSON.stringify(wellFormed(k))}:${canonical((value as Record<string, unknown>)[k])}`).join(",")}}`;
     }
     default:
       return "null";

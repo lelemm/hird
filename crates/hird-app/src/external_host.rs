@@ -68,6 +68,23 @@ fn has_tabs(b: &Browsers, target: &TargetId) -> bool {
 }
 
 impl Browsers {
+    /// Forgets every browser tab, for a new hub or client. What the embedder said about itself
+    /// (`shell.browserHost`, sent once at start) is kept, or the phone's browser would stay
+    /// unusable after a reconnect. The old proxy's tunnels belonged to the replaced link:
+    /// dropping it frees its port.
+    pub(crate) fn reset(&mut self) {
+        let isolated_html = self.external.as_ref().map(|host| host.isolated_html);
+        let host_error = self.host_error.take();
+        *self = Self::default();
+        self.host_error = host_error;
+        if let Some(isolated_html) = isolated_html {
+            self.enable_external_host();
+            if let Some(host) = self.external.as_mut() {
+                host.isolated_html = isolated_html;
+            }
+        }
+    }
+
     /// The embedder runs its own browser host (`shell.browserHost`).
     pub(crate) fn enable_external_host(&mut self) {
         if self.external.is_none() {

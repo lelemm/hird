@@ -1391,6 +1391,7 @@ fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, c
     let (conn, backend) = hub_connection(config, ctx);
     let mut client = hub_client(&conn.attach, &conn.config, ctx);
     client.expect_hub(conn.config.expected_hub_id.clone());
+    client.set_compact_audio(conn.config.is_remote());
     // Remote drafts stay on this device, even while the store is being read (P393).
     if conn.config.is_remote() {
         client.keep_drafts_on_device(Vec::new());
@@ -1558,9 +1559,11 @@ fn waker(ctx: &egui::Context) -> crate::attach::Waker {
     Arc::new(move || ctx.request_repaint())
 }
 
-/// The first wait before a lost remote hub is attached again, and the longest.
+/// The first wait before a lost remote hub is attached again, and the longest. The first try
+/// is quick (a phone that changed network is usually reachable again at once, P618); each
+/// failed try doubles the wait.
 #[cfg(feature = "hub")]
-const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
 #[cfg(feature = "hub")]
 const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -1573,7 +1576,9 @@ fn hub_client(attach: &Arc<Mutex<HubAttach>>, config: &AttachConfig, ctx: &egui:
     });
     let device = hostname.map(|hostname| MessageDevice { hostname, kind });
     // The client id is a placeholder until `hub/hello` returns this host's own.
-    let mut c = Client::new_for_device(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"), window_run(), device);
+    // A remote link is often mobile data: streamed text in 100 ms steps (P617).
+    let coalesce = config.is_remote().then_some(100);
+    let mut c = Client::new_for_link(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"), window_run(), device, coalesce);
     if config.is_remote() {
         c.state.transcript_capacity = 3;
     }
@@ -1946,14 +1951,7 @@ impl HirdApp {
 
     pub(crate) fn reset_demo(&mut self, scenario: Scenario) {
         let (c, h) = demo_client(scenario);
-        let browser_host = self.browsers.external.as_ref().map(|host| host.isolated_html);
-        self.browsers = Default::default();
-        if let Some(isolated_html) = browser_host {
-            self.browsers.enable_external_host();
-            if let Some(host) = self.browsers.external.as_mut() {
-                host.isolated_html = isolated_html;
-            }
-        }
+        self.browsers.reset();
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.client = c;
@@ -2169,14 +2167,22 @@ impl HirdApp {
     }
 
     pub(crate) fn pump_demo(&mut self) -> bool {
+        // A text selection is kept by item position: any change of the list (older pages,
+        // history trimmed at the front, a card inserted) renumbers it, or it would move to
+        // other messages.
+        // Only the items it refers to are remembered (a frame must not copy every id).
+        let selection = self.client.state.selected_thread().filter(|key| self.ui.textsel.tracks_selection_in(key)).and_then(|key| {
+            let transcript = self.client.state.transcripts.get(key)?;
+            let items = transcript.items();
+            let used: BTreeMap<usize, Option<ItemId>> = self.ui.textsel.item_indices().into_iter()
+                .map(|i| (i, items.get(i).map(|item| item.id.clone()))).collect();
+            Some((key.clone(), used))
+        });
         let opening = self.client.state.selected_thread().and_then(|key| {
             let transcript = self.client.state.transcripts.get(key)?;
             if !transcript.has_opening_edge() { return None; }
             let expanded = self.ui.expansion.runs.iter().any(|(thread, _)| thread == key);
-            let selection = self.ui.textsel.tracks_selection_in(key)
-                .then(|| transcript.items().iter().map(|item| item.id.clone()).collect::<Vec<_>>());
-            (expanded || selection.is_some())
-                .then(|| (key.clone(), transcript.partial_head.clone(), transcript.older_cursor.clone(), expanded, selection))
+            expanded.then(|| (key.clone(), transcript.partial_head.clone(), transcript.older_cursor.clone()))
         });
         let mut any = false;
         for _ in 0..1000 {
@@ -2185,29 +2191,31 @@ impl HirdApp {
             }
             any = true;
         }
-        if let Some((key, turn, edge, expanded, selection)) = opening
+        if let Some((key, used)) = selection
+            && let Some(transcript) = self.client.state.transcripts.get(&key)
+            && used.iter().any(|(i, id)| transcript.items().get(*i).map(|item| &item.id) != id.as_ref())
+        {
+            self.ui.textsel.remap_items(|index| match used.get(&index) {
+                Some(Some(id)) => transcript.index_of(id),
+                // Past the end when remembered: it stays past the end.
+                Some(None) | None => Some(transcript.items().len().max(index)),
+            });
+        }
+        if let Some((key, turn, edge)) = opening
             && let Some(transcript) = self.client.state.transcripts.get(&key)
             && transcript.older_cursor != edge
         {
-            if let Some(ids) = selection {
-                self.ui.textsel.remap_items(|index| match ids.get(index) {
-                    Some(id) => transcript.index_of(id),
-                    None => Some(transcript.items().len() + (index - ids.len())),
-                });
+            if let Some(turn) = turn
+                && transcript.partial_head.as_ref() != Some(&turn)
+                && !self.ui.worked.is_open(&key, &turn)
+                && self.ui.expansion.runs.iter().any(|(thread, id)| {
+                    thread == &key && transcript.item(id).is_some_and(|item| item.turn_id == turn)
+                })
+            {
+                self.ui.worked.toggle(&key, &turn);
             }
-            if expanded {
-                if let Some(turn) = turn
-                    && transcript.partial_head.as_ref() != Some(&turn)
-                    && !self.ui.worked.is_open(&key, &turn)
-                    && self.ui.expansion.runs.iter().any(|(thread, id)| {
-                        thread == &key && transcript.item(id).is_some_and(|item| item.turn_id == turn)
-                    })
-                {
-                    self.ui.worked.toggle(&key, &turn);
-                }
-                let map = AttentionMap::compute(&self.client.state);
-                hird_core::activity::rebase_open_runs(&self.client.state, &map, &key, &mut self.ui.expansion);
-            }
+            let map = AttentionMap::compute(&self.client.state);
+            hird_core::activity::rebase_open_runs(&self.client.state, &map, &key, &mut self.ui.expansion);
         }
         #[cfg(feature = "hub")]
         if any && let Some(hub) = &mut self.hub { hub.startup.changed(); }
@@ -3176,6 +3184,27 @@ impl HirdApp {
         }
     }
 
+    /// The window came back into view, or the device's network changed (P618): a hub on
+    /// another machine is probed if its link was quiet (after a network change, whatever it
+    /// was doing), and after a network change a waiting reattach goes at once, from the first
+    /// delay again.
+    pub(crate) fn check_hub_link(&mut self, network_changed: bool) {
+        #[cfg(feature = "hub")]
+        if let Some(h) = &mut self.hub
+            && h.config.is_remote()
+        {
+            if let Ok(a) = h.attach.lock() {
+                a.check_link(network_changed);
+            }
+            if network_changed && h.next_reattach.is_some() {
+                h.reattach_delay = REATTACH_FIRST;
+                h.next_reattach = Some(std::time::Instant::now());
+                self.ctx.request_repaint();
+            }
+        }
+        let _ = network_changed;
+    }
+
     fn remember_composer_message(&mut self, message: Option<String>) {
         use hird_core::compose::MESSAGE_HISTORY_LIMIT;
 
@@ -3225,6 +3254,7 @@ impl HirdApp {
             if remote {
                 self.client.state.transcript_capacity = 3;
             }
+            self.client.set_compact_audio(remote);
             self.client.rebind(Box::new(SharedAttach(conn.attach.clone())));
             (conn, backend)
         } else {
@@ -3245,7 +3275,7 @@ impl HirdApp {
         };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
-        self.browsers = Default::default();
+        self.browsers.reset();
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
@@ -3483,7 +3513,7 @@ impl HirdApp {
                         h.attach = attach;
                         h.prefs_loaded = false;
                         h.prefs_asked = false;
-                        self.browsers = Default::default();
+                        self.browsers.reset();
                         self.preview_ui = Default::default();
                         self.browser_agent = Default::default();
                         return;
@@ -3519,7 +3549,7 @@ impl HirdApp {
                     let attach = Arc::new(Mutex::new(HubAttach::restart(h.config.clone(), waker(&self.ctx))));
                     h.attach = attach.clone();
                     h.restarted = true;
-                    self.browsers = Default::default();
+                    self.browsers.reset();
                     self.preview_ui = Default::default();
                     self.browser_agent = Default::default();
                     self.client.expect_hub(h.config.expected_hub_id.clone());
@@ -3547,7 +3577,7 @@ impl HirdApp {
                 // Attach to nothing: this window is older than the hub. The refused client
                 // keeps the hub's build on every platform (`refused_client`).
                 let c = refused_client(message, hub_build, h.config.is_remote());
-                self.browsers = Default::default();
+                self.browsers.reset();
                 self.preview_ui = Default::default();
                 self.browser_agent = Default::default();
                 self.client = c;
@@ -3989,6 +4019,15 @@ impl HirdApp {
         // Apply everything that arrived since the last frame: a burst of events becomes one
         // repaint. Arrivals from a real hub wake the window through the link's waker.
         self.updater.poll();
+        // A window hidden in the tray (or an Android app out of sight) is in the background
+        // for the hub: it sends only what notifications need (P619).
+        self.client.set_background(self.shell.hidden);
+        #[cfg(feature = "hub")]
+        if let Some(h) = &self.hub
+            && let Ok(a) = h.attach.lock()
+        {
+            a.set_background(self.shell.hidden);
+        }
         let arrived = self.pump_demo();
         crate::btw::upkeep(self,ctx.input(|i|i.focused));
         crate::planning::upkeep(self, ctx.input(|i| i.focused));
@@ -4077,7 +4116,9 @@ impl HirdApp {
         self.drafts_upkeep(ctx, t);
         // The offset changes with daylight saving: look again once a minute (only when a
         // frame happens anyway).
-        if t - self.zone_checked > 60.0 || self.zone_checked == 0.0 {
+        if let Some(zone) = self.client.state.hub.effective_time_zone.as_deref().and_then(hird_core::time::Zone::named) {
+            self.zone = zone;
+        } else if t - self.zone_checked > 60.0 || self.zone_checked == 0.0 {
             self.zone = host_zone();
             self.zone_checked = t.max(f64::MIN_POSITIVE);
         }
@@ -4128,6 +4169,12 @@ impl eframe::App for HirdApp {
     /// that Ctrl+V reaches the window as a key), and text read from the clipboard by a worker
     /// is pasted into the focused field.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.shots.is_none() && !self.shell.hidden && raw.focused && raw.events.iter().any(|e| matches!(e,
+            egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { pressed: true, .. } |
+            egui::Event::PointerMoved(_) | egui::Event::MouseWheel { .. } | egui::Event::Text(_) |
+            egui::Event::WindowFocused(true) | egui::Event::AccessKitActionRequest(_))) {
+            self.client.report_user_activity();
+        }
         #[cfg(all(windows, feature = "renderer-benchmark"))]
         crate::renderer_benchmark::input(self, _ctx, raw);
         for e in &mut raw.events {
@@ -10369,7 +10416,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discovery_more_stays_live_crossing_the_eye_and_its_menu_reveals_the_project() {
+    fn discovery_more_reveals_the_project_without_an_inline_eye() {
         use egui::{Event, PointerButton};
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
@@ -10381,8 +10428,7 @@ pub(crate) mod tests {
         assert!(app.ui.menu.is_none());
         keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, group).center())]);
         let trailing_position = discovery_hit(&ctx, &more).center();
-        keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, &eye).center())]);
-        assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(&eye));
         keys(&ctx, &mut app, vec![Event::PointerMoved(trailing_position)]);
         assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
         click_at(&ctx, &mut app, trailing_position, PointerButton::Primary, Modifiers::NONE);
@@ -10413,7 +10459,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discovery_machine_only_headers_align_their_eyes_and_offer_hidden_session_actions() {
+    fn discovery_machine_only_headers_offer_hidden_session_actions() {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         app.ui.grouping.project = false;
@@ -10421,8 +10467,7 @@ pub(crate) mod tests {
         let gpu = "sidebar.group.g|m:gpu-box";
         let hidden = ThreadKey::new("gpu-box", "sdk-external-0");
         assert!(!app.ui.list_order.contains(&hidden));
-        assert_eq!(discovery_hit(&ctx, "sidebar.group.g|m:devbox.discovered").right(),
-            discovery_hit(&ctx, "sidebar.group.g|m:gpu-box.discovered").right());
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("sidebar.group.g|m:gpu-box.discovered"));
 
         discovery_click(&ctx, &mut app, gpu, egui::PointerButton::Secondary);
         assert_eq!(app.ui.menu, Some(Menu::Header("g|m:gpu-box".into())));
@@ -10446,10 +10491,11 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         let row = ThreadKey::new("devbox", "portal-external-0");
-        let eye = "sidebar.group.g|p:devbox/portal-api|m:devbox.discovered";
+        let group = "sidebar.group.g|p:devbox/portal-api|m:devbox";
         assert!(app.ui.grouping.machine && app.ui.grouping.project);
         assert!(!app.ui.list_order.contains(&row));
-        discovery_click(&ctx, &mut app, eye, Primary);
+        discovery_click(&ctx, &mut app, group, egui::PointerButton::Secondary);
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", Primary);
         assert!(app.ui.list_order.contains(&row));
         for expected in [false, true] {
             discovery_click(&ctx, &mut app, "sidebar.search.group", Primary);
@@ -10528,7 +10574,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discovery_eye_and_aggregate_toggle_independently_with_pointer_and_keyboard() {
+    fn discovery_menu_and_aggregate_toggle_independently() {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         let section = "g|p:devbox/portal-api|m:devbox";
@@ -10541,11 +10587,9 @@ pub(crate) mod tests {
         assert!(!app.ui.list_order.contains(&dormant));
         assert!(app.ui.list_order.contains(&urgent));
         assert!(!app.ui.sidebar_discovery.projects_open);
-        let hit = discovery_hit(&ctx, &eye);
-        let header = discovery_hit(&ctx, &format!("sidebar.group.{section}"));
-        assert!(header.right() < hit.left());
-        click_at(&ctx, &mut app, hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
-        keys(&ctx, &mut app, vec![]);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(&eye));
+        discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), egui::PointerButton::Secondary);
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
         assert!(app.ui.list_order.contains(&external));
         assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(!app.ui.sidebar_discovery.projects_open);
@@ -10560,15 +10604,13 @@ pub(crate) mod tests {
         assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(!app.ui.list_order.contains(&external));
 
-        let eye_hit = discovery_hit(&ctx, &eye);
-        click_at(&ctx, &mut app, eye_hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
-        keys(&ctx, &mut app, vec![]);
+        discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), egui::PointerButton::Secondary);
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
         assert!(!app.ui.collapsed_groups.contains(section));
         assert!(app.ui.list_order.contains(&external));
 
-        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(&eye)));
-        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
-        keys(&ctx, &mut app, vec![]);
+        discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), egui::PointerButton::Secondary);
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
         assert!(!app.ui.list_order.contains(&external));
         assert!(!app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(app.ui.list_order.contains(&urgent));
@@ -10583,7 +10625,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn discovery_commander_defaults_to_the_open_project_and_changes_its_eye_only() {
+    fn discovery_commander_defaults_to_the_open_project_and_changes_its_disclosure_only() {
         let ctx = egui::Context::default();
         let mut app = discovery_scene(&ctx);
         let external = ThreadKey::new("devbox", "portal-external-0");

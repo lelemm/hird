@@ -379,11 +379,10 @@ and activity is quiet.**
 Who is working with whom, and how each worker is doing, is the job of the agents panel, not of
 the transcript.
 
-### Times are always in the UI host's time zone
+### Times are in the hub's user time zone
 
 Every time the interface shows or asks for — "2m", "until Sat 14:30", the mute date picker, a
-message's timestamp, "last seen 3h ago" — uses the **local time zone of the computer the
-window is running on**. Never the target's: a server in another time zone, or one set to UTC,
+message's timestamp, "last seen 3h ago" — uses the **selected hub's user time zone** (automatic uses the hub computer's system zone; older or unattached clients use the UI host's zone). Never the target's: a server in another time zone, or one set to UTC,
 does not change what the user reads or types. On the wire and on disk a time is an absolute
 instant; it is converted only when drawn or entered.
 

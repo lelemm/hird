@@ -3,9 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
 use hird_core::key::ThreadKey;
 use hird_core::voice_call::CallPhase;
+use serde_json::{Value, json};
 
 use crate::app::HirdApp;
 
@@ -27,6 +27,7 @@ struct Session {
     phase: Phase,
     deadline: Instant,
     muted: bool,
+    media_lost: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,10 +38,14 @@ enum Phase {
     Active(Instant),
 }
 
-#[cfg_attr(not(all(any(windows, target_os = "linux"), feature = "preview")), allow(dead_code))]
+#[cfg_attr(
+    not(all(any(windows, target_os = "linux"), feature = "preview")),
+    allow(dead_code)
+)]
 enum Event {
     Offer(String),
     Ready,
+    Lost,
     Failed(String),
 }
 
@@ -57,6 +62,7 @@ impl Peer for hird_preview::VoiceCall {
         Some(match self.try_update()? {
             CallEvent::Offer(sdp) => Event::Offer(sdp),
             CallEvent::Ready => Event::Ready,
+            CallEvent::Lost => Event::Lost,
             CallEvent::Failed(error) => Event::Failed(error),
         })
     }
@@ -78,6 +84,7 @@ impl Session {
             phase: Phase::Preparing,
             deadline: now + OFFER_LIMIT,
             muted: false,
+            media_lost: false,
         }
     }
 
@@ -97,10 +104,21 @@ impl Session {
         }
     }
 
-    fn ready(&mut self, now: Instant) {
+    fn ready(&mut self, now: Instant) -> bool {
         if self.phase == Phase::Connecting {
             self.phase = Phase::Active(now);
+            true
+        } else {
+            matches!(self.phase, Phase::Active(_)) && std::mem::take(&mut self.media_lost)
         }
+    }
+
+    fn lost(&mut self) -> bool {
+        if !matches!(self.phase, Phase::Active(_)) || self.media_lost {
+            return false;
+        }
+        self.media_lost = true;
+        true
     }
 
     fn toggle_mute(&mut self) {
@@ -250,7 +268,16 @@ pub(crate) fn upkeep(app: &mut HirdApp) {
                 }
             }
             Event::Offer(_) => {}
-            Event::Ready => session.ready(now),
+            Event::Ready => {
+                if session.ready(now) {
+                    app.client.voice_call_media(true);
+                }
+            }
+            Event::Lost => {
+                if session.lost() {
+                    app.client.voice_call_media(false);
+                }
+            }
             Event::Failed(error) => {
                 if matches!(session.phase, Phase::Active(_)) {
                     app.client.voice_call_pause();
@@ -481,8 +508,11 @@ mod tests {
         assert_eq!(&*peer.answers.borrow(), &["first"]);
         session.toggle_mute();
         assert!(peer.mutes.borrow().is_empty());
-        session.ready(now);
-        session.ready(now + Duration::from_secs(1));
+        assert!(session.ready(now));
+        assert!(!session.ready(now + Duration::from_secs(1)));
+        assert!(session.lost());
+        assert!(!session.lost());
+        assert!(session.ready(now + Duration::from_secs(2)));
         assert_eq!(session.phase, Phase::Active(now));
         session.toggle_mute();
         session.toggle_mute();

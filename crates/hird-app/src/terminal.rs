@@ -183,7 +183,8 @@ pub(crate) enum Shells {
 enum Call {
     Shells(TargetId),
     List(TargetId),
-    Open(u64),
+    /// The session and the target its shell is started on (to end it if closed while opening).
+    Open(u64, TargetId),
     Attach(u64),
 }
 
@@ -395,9 +396,10 @@ impl Terminals {
         if let Some(shell) = &s.shell {
             params["shell"] = json!(shell.path);
         }
+        let target = s.key.target.clone();
         let rpc = client.preview_request(attach::names::TERMINAL_OPEN, params);
         let _ = restart;
-        self.pending.insert(rpc, Call::Open(id));
+        self.pending.insert(rpc, Call::Open(id, target));
     }
 
     /// The renderer's grid size for a session; the emulator reflows at once, the shell is told.
@@ -521,12 +523,18 @@ impl Terminals {
                 };
                 self.adopt(&target, list.terminals);
             }
-            Call::Open(id) | Call::Attach(id) => {
+            call @ (Call::Open(..) | Call::Attach(_)) => {
+                let (id, opened_on) = match call {
+                    Call::Open(id, target) => (id, Some(target)),
+                    Call::Attach(id) => (id, None),
+                    _ => unreachable!(),
+                };
                 let Some(s) = self.sessions.get_mut(&id) else {
-                    // Closed while opening: end the shell we just started.
-                    if let Ok(v) = result
+                    // Closed while opening: end the shell we just started. The open result
+                    // names only the terminal, so the target comes from the request.
+                    if let Some(target) = opened_on
+                        && let Ok(v) = result
                         && let Some(t) = v.get("terminal").and_then(Value::as_str)
-                        && let Some(target) = v.get("target").and_then(Value::as_str)
                     {
                         let _ = client.preview_request(attach::names::TERMINAL_CLOSE, json!({"target": target, "terminal": t}));
                     }

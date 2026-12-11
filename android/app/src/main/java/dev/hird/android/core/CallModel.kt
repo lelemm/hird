@@ -7,7 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /*
  * A voice call with a thread (docs/plan/voice-call.md, docs/07-ui.md#voice-calls-on-android): this phone is
  * the WebRTC peer, the controller relays the offer and the answer. Everything here is plain
- * Kotlin, unit-tested in CallModelTest; `CallPeer`, `CallAudio` and `CallManager` do the Android
+ * Kotlin, unit-tested in CallModelTest; `CallPeer`, Telecom and `CallManager` do the Android
  * side.
  */
 
@@ -19,9 +19,10 @@ import kotlinx.serialization.json.JsonPrimitive
 object CallWire {
     /** The composer frame's call object; present iff the thread offers a call. */
     const val VIEW = "call"
-    const val START = "composer.callStart"
-    const val END = "composer.callEnd"
-    const val PAUSE = "composer.callPause"
+    const val START = "shell.voiceCallStart"
+    const val END = "shell.voiceCallEnd"
+    const val READY = "shell.voiceCallReady"
+    const val PAUSE = "shell.voiceCallPause"
 
     fun offered(composer: JsonElement?): Boolean = composer[VIEW] is JsonObject
 
@@ -30,6 +31,8 @@ object CallWire {
      * another thread's: then this call's state is unknown, not idle.
      */
     fun callFor(key: String, view: (String) -> JsonElement?): JsonObject? {
+        val detached = view("shell")["voiceCall"]
+        if (detached["key"].text == key) return detached.obj
         val composer = view("composer")
         return if (composer["key"].text == key) composer[VIEW].obj else null
     }
@@ -59,7 +62,7 @@ data class CallFrame(
     val detail: String? = null,
 ) {
     companion object {
-        const val MAX_LINES = 8
+        const val MAX_LINES = 50
 
         fun of(o: JsonObject?): CallFrame {
             val lines = o?.get("transcript").objects.mapNotNull { l ->
@@ -101,6 +104,7 @@ sealed interface CallEffect {
     data class SendStart(val key: String, val sdp: String) : CallEffect
     data class ApplyAnswer(val sdp: String) : CallEffect
     data class SendEnd(val key: String) : CallEffect
+    data class Media(val key: String, val connected: Boolean) : CallEffect
     data class SendPause(val key: String) : CallEffect
     data object ClosePeer : CallEffect
 }
@@ -158,12 +162,12 @@ class CallMachine {
 
     /** The event channel is open (first time), or the network came back. */
     fun connected(now: Long): List<CallEffect> {
-        if (phase != CallPhase.Connecting && phase != CallPhase.Active) return emptyList()
+        if (phase != CallPhase.Connecting && (phase != CallPhase.Active || lostAt == null)) return emptyList()
         if (phase == CallPhase.Connecting) startedAt = now
         phase = CallPhase.Active
         lostAt = null
         deadline = null
-        return emptyList()
+        return listOf(CallEffect.Media(key!!, true))
     }
 
     /** The peer lost its path (ICE disconnected): survived for [LOST_MS]. */
@@ -171,7 +175,7 @@ class CallMachine {
         if (phase != CallPhase.Active || lostAt != null) return emptyList()
         lostAt = now
         deadline = now + LOST_MS
-        return emptyList()
+        return listOf(CallEffect.Media(key!!, false))
     }
 
     fun peerFailed(why: String): List<CallEffect> = if (phase.live) fail(why) else emptyList()
@@ -265,6 +269,10 @@ object CallSdp {
 /** Where the call's sound goes. */
 enum class CallOutput { Earpiece, Speaker, Wired, Usb, Bluetooth }
 
+/** Only the phone's built-in earpiece warrants the proximity screen-off behavior. */
+internal fun callNeedsProximity(live: Boolean, output: CallOutput?) =
+    live && output == CallOutput.Earpiece
+
 object CallRoute {
     private val headsets = listOf(CallOutput.Wired, CallOutput.Usb, CallOutput.Bluetooth)
 
@@ -277,6 +285,32 @@ object CallRoute {
         return headsets.firstOrNull { it in available }
             ?: CallOutput.Earpiece.takeIf { it in available }
             ?: available.firstOrNull()
+    }
+}
+
+/** A single initial route selection once Telecom reports its active endpoints. Explicit
+ * choices made while connecting are queued, and external route changes are not overridden. */
+internal class CallRouteSelection {
+    data class Choice(val output: CallOutput, val explicit: Boolean)
+    private var active = false
+    private var initialized = false
+    private var requestedSpeaker: Boolean? = null
+
+    fun activate() { active = true }
+
+    fun choose(speaker: Boolean) { requestedSpeaker = speaker }
+
+    fun next(available: List<CallOutput>, current: CallOutput?): Choice? {
+        if (!active || available.isEmpty()) return null
+        val requested = requestedSpeaker
+        // An unknown current route (e.g. streaming) must not block an explicit selection.
+        if (current == null && requested == null) return null
+        if (initialized && requested == null) return null
+        initialized = true
+        requestedSpeaker = null
+        val speaker = requested ?: CallRoute.defaultSpeaker(available)
+        val target = if (requested == true) CallOutput.Speaker else CallRoute.pick(available, speaker)
+        return target?.takeIf { it != current }?.let { Choice(it, requested != null) }
     }
 }
 

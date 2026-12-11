@@ -136,6 +136,18 @@ impl RunningHub {
         client
     }
 
+    /// A client that has said hello with these extra fields (P619: `indexPatches`, `background`).
+    pub fn client_with(&self, hello: Value) -> Client {
+        let link = HubClient::connect(&self.socket).expect("connect");
+        let client = Client { link };
+        let mut params = json!({ "build": BUILD });
+        if let (Some(p), Some(extra)) = (params.as_object_mut(), hello.as_object()) {
+            p.extend(extra.clone());
+        }
+        client.call(attach::names::HELLO, params).expect("hello");
+        client
+    }
+
     /// Asks the hub to stop and waits for it.
     pub fn shutdown(mut self) -> HubExit {
         let link = HubClient::connect(&self.socket).expect("connect");

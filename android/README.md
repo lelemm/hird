@@ -142,7 +142,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 | `ui/ThreadScreen.kt`, `ui/Transcript.kt`, `ui/Markdown.kt` | The thread: header, banners, transcript rows, request cards. |
 | `ui/Composer.kt` | The composer, queue, running commands and control row. |
 | `ui/Voice.kt`, `core/VoiceRecorder.kt`, `core/VoiceAudio.kt` | Dictation (docs/07-ui.md#voice-input): the mic in the button row when the frame has `voice`, RECORD_AUDIO asked at the first tap, `AudioRecord` on its own thread at the format's rate (or one the phone opens, resampled), ~100 ms base64 chunks to `composer.voiceAudio`, the words heard so far in place at the caret. The audio math and the caret mapping are unit-tested (`VoiceAudioTest`, `VoiceTapTest`). |
-| `ui/Call.kt`, `core/CallManager.kt`, `core/CallPeer.kt`, `core/CallAudio.kt`, `notify/CallService.kt` | A voice call with a thread ([docs/07-ui.md](../docs/07-ui.md#voice-calls-on-android), contract in [docs/plan/voice-call.md](../docs/plan/voice-call.md)): the phone in the button row when the composer has `call`, the one-time consent sheet, the call bar (state, clock, transcript, Mute, speaker, End). `CallManager` is the process's one call, so it outlives the activity; it belongs to the hub it was started on and goes on when another hub is selected (the call bar and its notification then name that hub; P406); `CallPeer` is the libwebrtc peer (Opus track, `oai-events` data channel, non-trickle offer) on its own thread; `CallAudio` sets communication mode, focus and the output; `CallService` is the microphone foreground service with Mute and End in its notification. |
+| `ui/Call.kt`, `core/CallManager.kt`, `core/CallPeer.kt`, `notify/TelecomCalls.kt`, `notify/CallService.kt` | A voice call with a thread ([docs/07-ui.md](../docs/07-ui.md#voice-calls-on-android), contract in [docs/plan/voice-call.md](../docs/plan/voice-call.md)): the phone in the button row when the composer has `call`, the one-time consent sheet, the standalone call screen (state, clock, scrollable live transcript, icon controls, minimize) and global top-of-app return banner. `CallManager` is the process's one call, so it outlives the activity; it belongs to the hub it was started on and goes on when another hub is selected (the call banner and its notification then name that hub; P406); `CallPeer` is the libwebrtc peer (Opus track, `oai-events` data channel, non-trickle offer) on its own thread; `TelecomCalls` uses the native self-managed connection for mode, focus and confirmed output; `CallProximity` holds the native proximity screen-off wake lock only on the earpiece; `CallService` is the microphone foreground service with Mute and End in its notification. |
 | `core/CallModel.kt` | The call's pure logic, unit-tested in `CallModelTest`: every wire name (`CallWire`), the state machine with its deadlines and stale-frame rules (`CallMachine`), the SDP checks, the `call` frame, output routing, the clock, the consent flag. |
 | `ui/Agents.kt` | The agents pill and the Related agents sheet. |
 | `ui/agents/AgentsModel.kt` | The agents frame as plain values (pill entries, sheet order and folds, budget, time-limit menu, row under a held finger), unit-tested in `AgentsModelTest`. |
@@ -243,6 +243,91 @@ for literal dp and sp values. Pass a revision to compare against a different bas
 takes its design metrics from the controller and uses named local values before the first frame.
 
 ## Testing on the emulator
+
+**Against a real hub on a phone-like link.** `crates/hird-app/tests/android_emulator.rs`
+(`#[ignore]`) runs a hub and the real `hirdd` on its fake provider (which also transcribes and
+takes voice calls) under `$HIRD_EMU_DIR` (default `/tmp/hird-emu`, nothing of the user's own
+HIRD), behind the shaped, tapped proxy of `tests/support/link.rs` (75 ms ± 30 ms, 1 Mbit/s) on
+`127.0.0.1:$HIRD_EMU_PORT` (default 47391). The phone and the rig must be the same build:
+rebuild the x86_64 library after any change under `crates/`.
+
+```sh
+cargo test -p hird-app --features hub --test android_emulator -- --ignored --nocapture &
+adb shell am start -n dev.hird.android/.MainActivity --es hubAddress 10.0.2.2:47391
+echo help | socat - UNIX-CONNECT:/tmp/hird-emu/ctl   # one command per connection
+```
+
+Its commands start turns, streams, approvals and an agent's call in its threads (`viewed`, a
+120-turn transcript; `w0`…`w5`), stall, drop or cut the link (`stall`, `drop`, `offline`,
+`lossy`), and report what crossed it per method since a `mark` (`snap`), with chosen messages
+kept whole (`kept`, `full`: the hello, compression, dictation, `op/settle`, visibility,
+requests). `quit` ends it; remove its directory before the next run.
+
+For an ICE smoke test with the actual Android WebRTC library (no hub or provider needed), build
+and install the debug and instrumentation APKs, grant the debug app microphone permission, and
+run the device test:
+
+```sh
+cd android
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb shell pm grant dev.hird.android android.permission.RECORD_AUDIO
+adb shell am instrument -w dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation
+```
+
+The output reports only whether the SDP is valid and the candidate count, not addresses.
+The standalone screen and return banner can be exercised with the test APK's isolated UI
+fixture (no provider or microphone):
+
+```sh
+adb shell pm grant dev.hird.android android.permission.POST_NOTIFICATIONS
+adb shell am instrument -w -e mode ui dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation
+```
+
+For real Telecom audio routing with a disconnected controller fixture (no provider),
+run `adb shell am instrument -w -e mode route dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation`.
+It checks the route reported by the OS and the actual device of a silent communication audio
+track; where the device exposes both routes it switches speaker → earpiece → speaker.
+Emulator images with a speaker-only audio HAL verify speaker playback but cannot validate
+an earpiece switch. `-e mode route-strict` requires both devices and fails rather than
+skipping the switch.
+
+For the **full WebRTC route regression**, use `-e mode route-webrtc`. This runs the actual
+HIRD self-managed Telecom call and WebRTC peer with a local send-only WebRTC answerer that
+generates a test tone. No external provider is contacted. The smoke test clicks the real
+call screen's route buttons, checks Telecom's confirmed route and the system's active
+communication AudioTrack device, and requires audio RTP packets to keep flowing on every
+route (speaker → earpiece → speaker).
+
+The stock API 36 Google APIs x86_64 emulator's primary audio policy exposes only a speaker.
+For dual-route testing on Arch, create a **dedicated, disposable** AVD named
+`hird-audio-route-test` (pixel_8 profile, API 36 Google APIs x86_64), boot it with
+`-writable-system -no-snapshot`, and verify its identity with
+`adb -s <emulator-serial> emu avd name`. Do not modify a physical phone or the normal
+development AVD. On this test-only image, `adb root` / `adb remount` (reboot and remount
+if requested by the emulator) allow a vendor overlay. Pull
+`/vendor/etc/primary_audio_policy_configuration.xml` and keep the original. In the
+primary module add these three entries alongside the existing Speaker entries:
+
+- under `attachedDevices`: `<item>Earpiece</item>`
+- under `devicePorts`: `<devicePort tagName="Earpiece" type="AUDIO_DEVICE_OUT_EARPIECE" role="sink"/>`
+- under `routes`: `<route type="mix" sink="Earpiece" sources="primary output"/>`
+
+Push the edited XML only to the dedicated emulator's vendor overlay, restore its mode
+(`0644`) and SELinux file context (`restorecon`), and reboot. The unmodified SDK image is
+not changed. Check `adb shell dumpsys media.audio_policy` for both Earpiece and Speaker
+device ports. Install the app and instrumentation APK, grant the permissions as above,
+dismiss the keyguard and set proximity to far (`adb emu sensor set proximity 10`).
+Run the strict and WebRTC route tests on this emulator. The Android audio policy and
+Telecom use distinct logical devices even though the emulator has one host audio backend;
+this verifies actual Android media routing, not the acoustics of a physical handset.
+
+For the native proximity smoke test, set the emulator sensor to far (`adb emu sensor set proximity 10`),
+then run the same instrumentation with `-e mode proximity`. In a second terminal, on
+`PROXIMITY_READY` set proximity to 0; on `PROXIMITY_NEAR_OFF` set it to 10; on
+`PROXIMITY_RELEASED` set it to 0 again. It checks display off, on, and remaining on after
+release. Reset proximity to 10 afterward. This requires an emulator with a proximity sensor.
 
 Without KVM the emulator runs in software (`ANDROID_I_WANT_MY_TCG=yes emulator -avd hird-a3
 -no-window -gpu swiftshader_indirect -accel off`); it boots in about ten minutes. `adb shell input

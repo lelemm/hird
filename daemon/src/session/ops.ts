@@ -28,12 +28,17 @@ type Line =
 /** Reconciles an operation cut off by a crash; `null` when the outcome cannot be told. */
 export type Reconciler = (method: string, opId: string, previous?: ErrorObject) => Promise<Outcome | null>;
 
+/** The recorded outcome of a fenced operation (P618): it never reached the target. */
+export const NOT_DELIVERED = "not_delivered";
+
 export const OP_RETENTION_MS = 14 * 24 * 3600 * 1000;
 const OP_PRUNE_INTERVAL_MS = 60_000;
 
 export class OpLog {
   private records = new Map<string, OpRecord>();
   private inflight = new Map<string, { method: string; result: Promise<unknown> }>();
+  /** Operations whose in-flight entry is an `op/settle` fence, not the operation. */
+  private fencing = new Set<string>();
   private writer: Promise<DurableLog>;
   private readonly timer: NodeJS.Timeout;
   private queuedCutoff?: number;
@@ -172,6 +177,61 @@ export class OpLog {
       this.inflight.delete(opId);
       void this.pruneWhenIdle();
     }
+  }
+
+  /**
+   * `op/settle` (P618): where `opId` stands, without ever running it. An operation the log has
+   * never seen is fenced: recorded as not delivered, so a copy that arrives later (over a
+   * connection the window already gave up on) returns that outcome instead of acting.
+   */
+  async settle(method: string, opId: unknown): Promise<{ state: "done" | "failed" | "running" | "fenced" | "unknown"; result?: unknown; error?: ErrorObject }> {
+    if (this.closing) throw new RpcError("internal_error", "the operation log is stopping");
+    if (typeof opId !== "string" || opId.length === 0) throw new RpcError("invalid_params", "opId is required");
+    if (typeof method !== "string" || method.length === 0) throw new RpcError("invalid_params", "method is required");
+    const pending = this.inflight.get(opId);
+    const used = pending?.method ?? this.records.get(opId)?.method;
+    if (used !== undefined && used !== method) throw new RpcError("invalid_params", `opId ${opId} was used for ${used}`);
+    if (pending) {
+      // A fence being written answers as one; the operation itself is still running.
+      if (!this.fencing.has(opId)) return { state: "running" };
+      await pending.result.catch(() => {});
+    }
+    const record = this.records.get(opId);
+    if (!record) {
+      const result = Promise.resolve().then(async () => {
+        const writer = await this.writer;
+        const at = Date.now();
+        const outcome: Outcome = { ok: false, error: { code: NOT_DELIVERED as ErrorObject["code"], message: `${method} did not reach this target before the client gave it up; it was not carried out.` } };
+        await writer.append(`${JSON.stringify({ op: opId, method, phase: "begin", at } satisfies Line)}\n`);
+        this.records.set(opId, { opId, method, at });
+        this.earliest = Math.min(this.earliest, at);
+        await writer.append(`${JSON.stringify({ op: opId, phase: "end", outcome, at } satisfies Line)}\n`);
+        this.records.get(opId)!.outcome = outcome;
+        throw new RpcError(outcome.error.code, outcome.error.message);
+      });
+      this.fencing.add(opId);
+      this.inflight.set(opId, { method, result });
+      try {
+        await result.catch((error: unknown) => {
+          if (!(error instanceof RpcError) || String(error.code) !== NOT_DELIVERED) throw error;
+        });
+      } catch {
+        throw this.unknown("op/settle", opId);
+      } finally {
+        this.inflight.delete(opId);
+        this.fencing.delete(opId);
+        void this.pruneWhenIdle();
+      }
+      return { state: "fenced" };
+    }
+    let outcome = record.outcome;
+    if (!outcome || (!outcome.ok && outcome.error.code === "outcome_unknown")) {
+      outcome = (await this.reconcile(method, opId, outcome?.ok === false ? outcome.error : undefined)) ?? undefined;
+      if (!outcome || (!outcome.ok && outcome.error.code === "outcome_unknown")) return { state: "unknown" };
+    }
+    if (outcome.ok) return { state: "done", result: structuredClone(outcome.result) };
+    if (String(outcome.error.code) === NOT_DELIVERED) return { state: "fenced" };
+    return { state: "failed", error: structuredClone(outcome.error) };
   }
 
   private unknown(method: string, opId: string): RpcError {
