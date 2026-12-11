@@ -24,11 +24,12 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use hird_protocol::StreamId;
+use hird_protocol::compress::{self, Algorithm};
 use hird_protocol::frame::Frame;
 use hird_protocol::message_chunks;
 use hird_protocol::rpc::{ErrorCode, ErrorObject, Message, RpcId};
@@ -47,12 +48,52 @@ pub struct HubClient {
     connected: Arc<AtomicBool>,
     next_id: AtomicI64,
     closer: Option<Box<dyn Fn() + Send + Sync>>,
+    /// The id of the last `hub/hello` sent: its answer says whether compression starts.
+    hello: Arc<Mutex<Option<RpcId>>>,
+    /// The link's activity, for the dead-link watchdog of a client over TCP (P618).
+    liveness: Option<Arc<crate::liveness::Liveness>>,
+    /// A TCP attach's socket, whose keepalive follows [`HubClient::set_background`] (P620).
+    socket: Option<std::net::TcpStream>,
+    background: AtomicBool,
+}
+
+/// What the reader shares with the writer about compression (docs/03-protocol.md#compressed-frames):
+/// `hub/hello` offers it; the hub's answer picks one; from then on both directions may use
+/// `0x03` frames. The reader turns its own decoding on as it reads the answer, before the next
+/// frame, and the writer compresses every batch after that.
+#[derive(Clone, Default)]
+struct Compression {
+    hello: Arc<Mutex<Option<RpcId>>>,
+    chosen: Arc<OnceLock<Algorithm>>,
+}
+
+impl Compression {
+    /// Called by the reader for every message, before it is handed on. True for the hub's
+    /// `hub/compression` notice, which is this client's business only: the decoder reads
+    /// compressed frames from the next frame on (the hello answer is the first).
+    fn observe(&self, message: &Message, decoder: &mut message_chunks::Decoder) -> bool {
+        let Message::Notification { method, params } = message else { return false };
+        if method != hird_protocol::attach::names::COMPRESSION {
+            return false;
+        }
+        let offered = self.hello.lock().is_ok_and(|hello| hello.is_some());
+        if let Some(algorithm) = params["algorithm"].as_str().and_then(Algorithm::parse).filter(|_| offered)
+            && compress::OFFER.contains(&algorithm)
+        {
+            decoder.enable_compression(algorithm);
+            let _ = self.chosen.set(algorithm);
+        }
+        true
+    }
 }
 
 impl Drop for HubClient {
     /// Closes the socket, so the hub sees the window detach at once (the reader thread holds
     /// a handle to it and would otherwise keep it open).
     fn drop(&mut self) {
+        if let Some(l) = &self.liveness {
+            l.shut();
+        }
         if let Some(close) = self.closer.take() {
             close();
         }
@@ -114,6 +155,8 @@ impl HubClient {
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
+        let compression = Compression::default();
+        let (reading, writing) = (compression.clone(), compression.clone());
         let close = Arc::new(tokio::sync::Notify::new());
         let (alive, closed) = (connected.clone(), close.clone());
         std::thread::Builder::new().name("hird-hub-client-pipe".into()).spawn(move || {
@@ -129,15 +172,16 @@ impl HubClient {
                             Ok(n) => n,
                         };
                         decoder.push(&buf[..n]);
-                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker) {
+                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
                             break;
                         }
                     }
                 };
                 let write = async {
-                    let mut frame = Vec::new();
-                    while let Some(message) = out_rx.recv().await {
-                        if message.encode(&mut frame).is_err() {
+                    let mut compressor = crate::attach_writer::BatchWriter::new(compress::CLIENT_TO_HUB);
+                    while let Some(first) = out_rx.recv().await {
+                        let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else { break };
+                        if frame.is_empty() {
                             continue;
                         }
                         if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() {
@@ -162,6 +206,10 @@ impl HubClient {
             connected,
             next_id: AtomicI64::new(1),
             closer: Some(Box::new(move || close.notify_one())),
+            hello: compression.hello,
+            liveness: None,
+            socket: None,
+            background: AtomicBool::new(false),
         })
     }
 
@@ -180,10 +228,20 @@ impl HubClient {
         crate::tailnet::keep_alive(&socket2::SockRef::from(&stream))?;
         let reader = stream.try_clone()?;
         let closer = stream.try_clone()?;
-        let mut client = Self::start(reader, stream, waker)?;
+        let killer = stream.try_clone()?;
+        let socket = stream.try_clone()?;
+        let liveness = crate::liveness::Liveness::new();
+        let mut client = Self::start_watched(reader, stream, waker, Some(liveness.clone()))?;
+        client.socket = Some(socket);
         client.closer = Some(Box::new(move || {
             let _ = closer.shutdown(std::net::Shutdown::Both);
         }));
+        // A link that stops answering while the client waits is closed (P618); the reader
+        // then sees the end, and the window attaches again.
+        let ping = client.outgoing.clone();
+        liveness.watch(move |m| ping.send(m).is_ok(), move || {
+            let _ = killer.shutdown(std::net::Shutdown::Both);
+        })?;
         Ok(client)
     }
 
@@ -217,20 +275,35 @@ impl HubClient {
     }
 
     fn start(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+        waker: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        Self::start_watched(reader, writer, waker, None)
+    }
+
+    fn start_watched(
         mut reader: impl Read + Send + 'static,
         mut writer: impl Write + Send + 'static,
         waker: impl Fn() + Send + 'static,
+        liveness: Option<Arc<crate::liveness::Liveness>>,
     ) -> std::io::Result<Self> {
         let connected = Arc::new(AtomicBool::new(true));
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
+        let compression = Compression::default();
+        let (reading, writing) = (compression.clone(), compression.clone());
         let alive = connected.clone();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         std::thread::Builder::new().name("hird-hub-client-write".into()).spawn(move || {
-            let mut frame = Vec::new();
-            while let Some(message) = runtime.block_on(out_rx.recv()) {
-                if message.encode(&mut frame).is_err() {
+            let mut compressor = crate::attach_writer::BatchWriter::new(compress::CLIENT_TO_HUB);
+            while let Some(first) = runtime.block_on(out_rx.recv()) {
+                let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else {
+                    alive.store(false, Ordering::SeqCst);
+                    break;
+                };
+                if frame.is_empty() {
                     continue;
                 }
                 if writer.write_all(&frame).and_then(|()| writer.flush()).is_err() {
@@ -240,6 +313,7 @@ impl HubClient {
             }
         })?;
         let alive = connected.clone();
+        let activity = liveness.clone();
         std::thread::Builder::new().name("hird-hub-client-read".into()).spawn(move || {
             let mut decoder = message_chunks::Decoder::new(true);
             let mut buf = vec![0u8; 64 * 1024];
@@ -248,12 +322,18 @@ impl HubClient {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
+                if let Some(l) = &activity {
+                    l.received();
+                }
                 decoder.push(&buf[..n]);
-                if !deliver(&mut decoder, &in_tx, &data_tx, &waker) {
+                if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
                     break;
                 }
             }
             alive.store(false, Ordering::SeqCst);
+            if let Some(l) = &activity {
+                l.shut();
+            }
             waker();
         })?;
         Ok(Self {
@@ -264,13 +344,29 @@ impl HubClient {
             connected,
             next_id: AtomicI64::new(1),
             closer: None,
+            hello: compression.hello,
+            liveness,
+            socket: None,
+            background: AtomicBool::new(false),
         })
     }
 
-    /// Queues a message for the hub. Never blocks.
-    pub fn send(&self, message: Message) -> Result<(), Disconnected> {
+    /// Queues a message for the hub. Never blocks. A `hub/hello` also offers compression.
+    pub fn send(&self, mut message: Message) -> Result<(), Disconnected> {
         if !self.is_connected() {
             return Err(Disconnected);
+        }
+        if let Message::Request { id, method, params } = &mut message
+            && method == hird_protocol::attach::names::HELLO
+            && let Some(params) = params.as_object_mut()
+        {
+            params.entry("compression").or_insert_with(|| compress::offer().into());
+            if let Ok(mut hello) = self.hello.lock() {
+                *hello = Some(id.clone());
+            }
+        }
+        if let Some(l) = &self.liveness {
+            l.sent();
         }
         if matches!(&message, Message::Response { .. }) {
             // Replies to the hub's browser calls can carry screenshots and page snapshots.
@@ -285,6 +381,9 @@ impl HubClient {
         use hird_protocol::schedule::CHUNK_MIN;
         if !self.is_connected() {
             return Err(Disconnected);
+        }
+        if let Some(l) = &self.liveness {
+            l.sent();
         }
         if bytes.len() <= CHUNK_MIN {
             return self.outgoing.data(stream, bytes).map_err(|_| Disconnected);
@@ -317,6 +416,31 @@ impl HubClient {
     pub fn close(&mut self) {
         if let Some(close) = self.closer.take() {
             close();
+        }
+    }
+
+    /// Check a client over TCP's link now (P618): when the app comes back to the foreground,
+    /// if it has been quiet a while; when the network changed (`network_changed`), whatever it
+    /// was doing. A dead link is then closed within [`crate::liveness::PROBE_AFTER`] +
+    /// [`crate::liveness::DEAD_AFTER`]. Costs one small request each way, and back in the
+    /// foreground nothing at all on a link that was busy just now.
+    pub fn check_link(&self, network_changed: bool) {
+        if let Some(l) = &self.liveness {
+            l.check_now(network_changed);
+        }
+    }
+
+    /// The window went to the background or came back (P620): a TCP attach probes an idle link
+    /// after [`crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT`] instead of 30 s, so neither
+    /// its own probes nor the Tailscale heartbeats each probe restarts keep the radio awake.
+    /// Nothing for a local socket; cheap to call on every frame.
+    pub fn set_background(&self, background: bool) {
+        if self.background.swap(background, Ordering::Relaxed) == background {
+            return;
+        }
+        if let Some(socket) = &self.socket {
+            let idle = if background { crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT } else { crate::tailnet::KEEPALIVE_IDLE };
+            let _ = crate::tailnet::keep_alive_after(&socket2::SockRef::from(socket), idle);
         }
     }
 
@@ -360,13 +484,26 @@ impl HubClient {
     }
 }
 
+/// The bytes of one write: `first` and whatever else is queued, compressed once the hub
+/// agreed. `None`: the compressor failed and the connection must end.
+fn next_write(rx: &mut crate::attach_writer::Receiver, first: crate::attach_writer::Packet, compressor: &mut crate::attach_writer::BatchWriter, compression: &Compression) -> Option<Vec<u8>> {
+    if let Some(algorithm) = compression.chosen.get() {
+        compressor.start(*algorithm);
+    }
+    let batch = rx.batch(first, compressor);
+    compressor.encode(&batch).ok()
+}
+
 /// Hands every complete message in `decoder` to the reader side. False when the connection
 /// should end (garbage from the hub, or nobody listening any more).
-fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn()) -> bool {
+fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn(), compression: &Compression) -> bool {
     loop {
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
                 let Ok(message) = Message::from_json(&payload) else { return false };
+                if compression.observe(&message, decoder) || crate::liveness::is_probe_reply(&message) {
+                    continue;
+                }
                 if in_tx.send(message).is_err() {
                     return false;
                 }
@@ -426,6 +563,22 @@ pub(crate) fn tcp_connect(addr: std::net::SocketAddr, local: Option<std::net::So
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P620: in the background a TCP attach probes an idle link after 5 minutes, not 30 s.
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[test]
+    fn a_client_in_the_background_probes_its_idle_link_rarely() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = HubClient::connect_tcp(listener.local_addr().unwrap(), || {}).unwrap();
+        let idle = || socket2::SockRef::from(client.socket.as_ref().unwrap()).tcp_keepalive_time().unwrap();
+        assert_eq!(idle(), crate::tailnet::KEEPALIVE_IDLE);
+        client.set_background(true);
+        assert_eq!(idle(), crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT);
+        client.set_background(true);
+        assert_eq!(idle(), crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT);
+        client.set_background(false);
+        assert_eq!(idle(), crate::tailnet::KEEPALIVE_IDLE);
+    }
 
     /// With nothing listening, a connect whose source is the destination's own address and
     /// port reaches itself (TCP simultaneous open). The client refuses it and keeps nothing,

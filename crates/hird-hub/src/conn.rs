@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, oneshot};
 use hird_protocol::TargetId;
+use hird_protocol::compress;
 use hird_transport::{ConnectCtx, ConnectError, Connector, Stream};
 
+use crate::attach_writer::{BATCH_LIMIT, Batch, BatchWriter};
 use crate::config::Backoff;
 use crate::core::CoreEvent;
 use crate::load::{ControlRequest, WriterLoad};
@@ -26,6 +28,9 @@ pub(crate) struct Outgoing {
     /// Wake the scheduler after writing a paced frame.
     pub(crate) paced: bool,
     pub(crate) control: Option<ControlRequest>,
+    /// The negotiated stream compression, once the handshake agreed on one: the frame may
+    /// travel inside a `0x03` frame (docs/03-protocol.md#compressed-frames).
+    pub(crate) compress: Option<compress::Algorithm>,
 }
 
 /// How the core nudges a supervisor: retry now (never boots a stopped machine), or start —
@@ -161,32 +166,58 @@ async fn pump(
         }
     };
     let write = async {
-        while let Some(frame) = frames.recv().await {
-            let started = Instant::now();
-            load.queue.pop(started.duration_since(frame.queued_at));
-            if let Some(control) = frame.control
-                && let Ok(mut control_age) = load.control_age.lock()
-            {
-                control_age.record(control, started.duration_since(frame.queued_at));
+        // The connection's compression stream: it starts with this connection and ends with it.
+        let mut compressor = BatchWriter::new(hird_protocol::compress::HUB_TO_TARGET);
+        while let Some(first) = frames.recv().await {
+            // Whatever the core has already queued goes out in the same write, in order.
+            let mut raw = first.bytes.len();
+            let mut batch = vec![first];
+            while raw < BATCH_LIMIT {
+                let Ok(next) = frames.try_recv() else { break };
+                raw += next.bytes.len();
+                batch.push(next);
             }
-            load.queued_bytes.fetch_sub(frame.bytes.len(), Ordering::Relaxed);
-            load.in_flight_bytes.store(frame.bytes.len(), Ordering::Relaxed);
-            if let Err(e) = writer.write_all(&frame.bytes).await {
+            let started = Instant::now();
+            let mut wire = Batch::default();
+            for frame in &batch {
+                load.queue.pop(started.duration_since(frame.queued_at));
+                if let Some(control) = frame.control
+                    && let Ok(mut control_age) = load.control_age.lock()
+                {
+                    control_age.record(control, started.duration_since(frame.queued_at));
+                }
+                load.queued_bytes.fetch_sub(frame.bytes.len(), Ordering::Relaxed);
+                if let Some(algorithm) = frame.compress {
+                    compressor.start(algorithm);
+                }
+                wire.push(frame.compress.is_some(), &frame.bytes);
+            }
+            let wire = match compressor.encode_off_loop(wire).await {
+                Ok(wire) => wire,
+                Err(e) => return format!("compression failed: {e}"),
+            };
+            load.in_flight_bytes.store(wire.len(), Ordering::Relaxed);
+            if let Err(e) = writer.write_all(&wire).await {
                 return format!("write failed: {e}");
             }
             if let Err(e) = writer.flush().await {
                 return format!("write failed: {e}");
             }
             load.in_flight_bytes.store(0, Ordering::Relaxed);
-            load.written_bytes.fetch_add(frame.bytes.len(), Ordering::Relaxed);
+            load.written_bytes.fetch_add(wire.len(), Ordering::Relaxed);
             if let Ok(mut duration) = load.duration.lock() { duration.record(started.elapsed()); }
-            if let Some(control) = frame.control
-                && let Ok(mut control_write) = load.control_write.lock()
-            {
-                control_write.record(control, started.elapsed());
+            for frame in &batch {
+                if let Some(control) = frame.control
+                    && let Ok(mut control_write) = load.control_write.lock()
+                {
+                    control_write.record(control, started.elapsed());
+                }
             }
-            if frame.paced && !on_event(ConnEvent::Written { bytes: frame.bytes.len(), elapsed: started.elapsed(), bulk: frame.bulk }) {
-                return "the hub is stopping".to_owned();
+            // The sizes the scheduler adapts its chunks to are raw sizes.
+            for frame in batch.iter().filter(|f| f.paced) {
+                if !on_event(ConnEvent::Written { bytes: frame.bytes.len(), elapsed: started.elapsed(), bulk: frame.bulk }) {
+                    return "the hub is stopping".to_owned();
+                }
             }
         }
         "the hub dropped the connection".to_owned()

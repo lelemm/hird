@@ -43,14 +43,30 @@ pub const RETRY_MAX: Duration = Duration::from_secs(60);
 const MAX_PENDING: usize = 8;
 /// TCP keepalive on both ends: a phone that sleeps or changes network is noticed within
 /// about a minute (idle 30 s, then 3 probes 10 s apart).
-const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+pub(crate) const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const KEEPALIVE_PROBES: u32 = 3;
+
+/// TCP keepalive while the client is in the background (P620). Tailscale keeps its own
+/// heartbeat (a disco ping every 3 s on a direct path, STUN every 20–26 s) running for 45 s after
+/// any packet this host sends, so a probe every 30 s kept both radios awake for good. Nothing
+/// inside the tailnet needs a keepalive against NAT (Tailscale and its DERP relay carry the
+/// path), so in the background it only finds a dead peer: the hub's end, a phone that vanished
+/// without closing, within about 10 minutes; the phone's end, a hub machine that died, within
+/// about 5 (a network change is checked at once, P618).
+pub const BACKGROUND_KEEPALIVE_IDLE_HUB: Duration = Duration::from_secs(600);
+/// The client's end of [`BACKGROUND_KEEPALIVE_IDLE_HUB`].
+pub const BACKGROUND_KEEPALIVE_IDLE_CLIENT: Duration = Duration::from_secs(300);
 
 /// Turns on TCP keepalive for an attach over Tailscale (both the hub's and the client's end).
 /// Where the platform cannot set the interval or the probe count, its defaults apply.
 pub(crate) fn keep_alive(socket: &socket2::SockRef<'_>) -> std::io::Result<()> {
-    let keepalive = socket2::TcpKeepalive::new().with_time(KEEPALIVE_IDLE);
+    keep_alive_after(socket, KEEPALIVE_IDLE)
+}
+
+/// [`keep_alive`] with the first probe after `idle` of silence.
+pub(crate) fn keep_alive_after(socket: &socket2::SockRef<'_>, idle: Duration) -> std::io::Result<()> {
+    let keepalive = socket2::TcpKeepalive::new().with_time(idle);
     #[cfg(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "windows"))]
     let keepalive = keepalive.with_interval(KEEPALIVE_INTERVAL).with_retries(KEEPALIVE_PROBES);
     #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "windows")))]
@@ -370,11 +386,23 @@ async fn admit(stream: TcpStream, peer: SocketAddr, ctx: Arc<Ctx>, mut stop: wat
     }
     let _ = stream.set_nodelay(true);
     let _ = keep_alive(&socket2::SockRef::from(&stream));
+    // A second handle on the socket, to change its keepalive while the client is in the
+    // background (P620). It goes with the client when the hub lets it go.
+    let socket = second_handle(&stream);
     let (reader, writer) = stream.into_split();
     let stopped = async move {
         let _ = stop.wait_for(|stopped| *stopped).await;
     };
-    crate::server::attach(reader, writer, &ctx.core, &ctx.writers, true, stopped);
+    crate::server::attach(reader, writer, &ctx.core, &ctx.writers, true, socket, stopped);
+}
+
+/// Another handle on the connection's socket, for its options only.
+fn second_handle(stream: &TcpStream) -> Option<socket2::Socket> {
+    #[cfg(unix)]
+    let owned = std::os::fd::AsFd::as_fd(stream).try_clone_to_owned();
+    #[cfg(windows)]
+    let owned = std::os::windows::io::AsSocket::as_socket(stream).try_clone_to_owned();
+    owned.ok().map(socket2::Socket::from)
 }
 
 /// Accepts the peer only when its login is this host's own.

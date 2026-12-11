@@ -297,6 +297,7 @@ impl DemoHub {
             thread_wake: None,
             message_source: None,
             latest_family_retention: None,
+            compression: None,
         });
     }
 

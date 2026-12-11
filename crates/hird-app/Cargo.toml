@@ -106,6 +106,7 @@ png = "0.17"
 
 [dev-dependencies]
 hird-transport = { path = "../hird-transport" }
+tokio = { version = "1.43", default-features = false, features = ["io-util", "rt", "time", "sync"] }
 
 [lints]
 workspace = true

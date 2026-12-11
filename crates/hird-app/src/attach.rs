@@ -516,6 +516,26 @@ impl HubAttach {
         }
     }
 
+    /// Probe the link now (P618): back in view if it has been quiet a while, after a network
+    /// change whatever it was doing. A dead one closes within seconds instead of when TCP
+    /// gives up. Nothing for a local socket.
+    pub(crate) fn check_link(&self, network_changed: bool) {
+        if let Ok(g) = self.slot.lock()
+            && let Some(c) = &g.client
+        {
+            c.check_link(network_changed);
+        }
+    }
+
+    /// The window is in the background or back (P620): the link's keepalive follows.
+    pub(crate) fn set_background(&self, background: bool) {
+        if let Ok(g) = self.slot.lock()
+            && let Some(c) = &g.client
+        {
+            c.set_background(background);
+        }
+    }
+
     /// The persisted window-side choices, once (after the connection is up).
     pub fn take_prefs(&mut self) -> Option<Vec<(String, serde_json::Value)>> {
         self.slot.lock().ok()?.prefs.take()

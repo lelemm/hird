@@ -69,7 +69,7 @@ pub struct ThreadSummary {
     pub id: ThreadId,
     pub instance: InstanceId,
     pub title: String,               // user override, generated title, harness title or first prompt
-    pub preview: String,             // short excerpt
+    pub preview: String,             // short excerpt, at most 200 characters (P619)
     pub cwd: TargetPath,             // opaque; interpreted only on the target
     pub project: ProjectRef,         // a project the user created, or a temporary one; see below
     pub worktree: Option<WorktreeRef>,

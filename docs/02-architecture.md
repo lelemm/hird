@@ -52,7 +52,12 @@ whenever it changes: a revision, and per entry the location (target, thread, req
 journal item, the worker's title, the kind, a short title, the plain allow/deny decision ids
 when the toast would offer them, and the creation time. Nested workers that are no list row
 are included, as in the reminder. `hub/notifications/respond {revision, location, decision?}`
-is the toast's action on one entry. A stale revision is refused (`stale`) and nothing is
+is the toast's action on one entry. A client that says `requestFeedPatches: true` in its hello
+gets each later change as `hub/notifications/requestsPatch {base, revision, set, remove}`
+instead: the entries that are new or changed and the locations that left, from the revision
+it holds (it then orders the list by creation time). A list a patch cannot rebuild exactly is
+sent whole, and a client that holds another revision subscribes again (P620).
+A stale revision is refused (`stale`) and nothing is
 answered. A decision goes out on the toast's `request/respond` path with a fresh operation
 id, and its outcome answers the call. Without a decision it is Open: the entry is marked seen
 and the client opens the request itself.
@@ -84,7 +89,11 @@ groups, their visible ordering, pin and unread flags, attention counts, and the 
 selected conversation. The selected conversation's newest page is stored with the
 shell. The other pages use separate files, loaded only when the reader opens that
 conversation. Once the current shell is ready, the client fills missing pages and
-refreshes changed ones a page at a time through the attach protocol. Live
+refreshes changed ones a page at a time through the attach protocol (P617): a running
+conversation waits until its turn settles, one the window holds live is saved from its own
+transcript without a read, and any other is read with `messagesOnly` and 16 KiB, so only
+user and agent text crosses the link. None is read while the window is in the background
+(P620); they catch up when it comes back. Live
 conversation views manage subscriptions and seen status separately. Files for removed or archived
 conversations expire when the reconciled shell is saved.
 
@@ -216,6 +225,54 @@ also records uncaught JavaScript exceptions, but needs its own service superviso
 crashes or signals. If WSL or the entire machine stops, the watcher may stop with it and
 cannot record that exit.
 
+### Index forwarding and background windows (P619)
+
+The hub forwards each target's thread index to its windows itself, after its cache holds the
+change (`crates/hird-hub/src/core/index_feed.rs`):
+
+- **Coalescing.** A change that touches only volatile fields (activity time, preview, git,
+  branch, repo, running commands, artifacts, related and child counts, wake, model) waits up to
+  500 ms with the target's other held changes and leaves with them, the newest summary of each
+  thread once. Any other change, and every removal, flushes what the target holds and goes out
+  at once, after it. Held changes leave in the order the target made them, so a window's sync
+  token never claims a change it has not received.
+- **Patches.** A window that says `indexPatches: true` in `hub/hello` gets the change of a
+  thread the hub already sent as `hub/index/patch { target, threadId, token, set, unset, hash }`:
+  the top-level fields that differ, and `summary_hash` of the result. The window applies it only
+  if the result has that hash; otherwise it asks `hub/index/get { target, threadId }` for the
+  row the hub last sent, and its sync token waits until the answer. Windows that do not ask get
+  whole summaries as before.
+- **Background.** `hub/client/visibility { background }` (or `background` in the hello): a
+  window in the background gets at once what changes a notification it shows (P620): the
+  request reminder's list (as patches when it asked), an incoming agent call and its own
+  calls, removals, and the index changes that can move its "N need you" count — a thread that
+  starts or stops needing the user, a change of its writer, a new thread that already needs
+  the user, and an orchestration root's turn starting or ending or its writer changing (its
+  used-up budget counts as "needs you" only once it is idle, `budget_mark`). Every other index change (running, done, titles, volatile fields) waits for its
+  return; for a thread whose change it skipped, the next one is a patch from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
+  the threads it has open. Its sync token does not move meanwhile. Coming back, it syncs every
+  connected target from that token and subscribes again to the threads the answer lists; their
+  live events stay held until that subscription has sent what the window missed. The
+  desktop window is in the background while hidden in the tray, an Android hub controller while
+  the app is stopped or the hub is not the one shown.
+- **Telemetry on demand.** Target telemetry is read only while a window is in the foreground,
+  and forwarded only on a change of what a window shows or every 30 s
+  ([03](03-protocol.md#target-telemetry)).
+- **First listing.** A window that says `packedIndex: true` in its hello gets its full
+  `thread/sync` listing (empty token) from the hub's cache once the hub's own sync of that
+  connection is done, or while the target is offline. Pages run newest first, limited by the
+  window's `maxBytes` before packing (its first page stays small), each in the answer's
+  `packed` (`attach::PackedRows`: a key table, values repeated across rows — and long strings
+  and objects inside them — sent once, defaults left out) with `changed` empty. A continuation
+  token `hubpage:…` continues after the last row by order; the last page names the snapshot's
+  token, so the next incremental sync goes to the target from there. An inactive thread's row
+  is lean — no model, hold or artifacts (the capped preview stays: the sidebar filter matches it) — and an archived one also has no harness id
+  or `reportsToParent`; every field a sidebar row draws stays. The window fetches the family of
+  a thread it opens whole with `hub/index/rows { target, threadIds }`.
+- **View list.** `hub/view/get { revision? }` answers `{ views: [], revision, unchanged: true }`
+  when the window already holds that revision of the list, so a reattach over a lossy link does
+  not fetch it again.
+
 ### Attaching over Tailscale
 
 The [Android client](14-android.md) and [desktop window](07-ui.md#several-hubs-on-desktop)
@@ -236,7 +293,8 @@ local socket:
   message. The refusal is logged with the peer's address. At most eight connections wait for
   this check at once; more are closed.
 - **What it carries.** An admitted connection is an ordinary attach: the same frames, the same
-  methods, the same `hub/hello` build rule as the local socket. The exception: only a client
+  methods, the same `hub/hello` build rule as the local socket. `HubClient` offers [stream compression](03-protocol.md#compressed-frames)
+  in every hello; once the hub agrees, both directions use `0x03` frames. The exception: only a client
   admitted here may send the frozen `hub/update/request`, which asks the hub to install a newer
   build on this computer ([install](install.md#updating-from-the-phone)). For the hub's direct
   lifecycle controls, a client admitted here is refused
@@ -249,10 +307,20 @@ local socket:
   hub machine's name (`COMPUTERNAME` on Windows). Both are additive; an older hub sends neither
   and the phone knows it by its address ([14](14-android.md#several-hubs-p405)). Both ends turn on TCP keepalive (idle 30 s, then 3 probes 10 s
   apart; the platform's defaults where it cannot set them), so a phone that sleeps or changes
-  network is detached within about a minute. Nothing is paired and nothing is stored: Tailscale already
+  network is detached within about a minute. While the window is in the background the first
+  probe waits 5 minutes on the client's end and 10 on the hub's (P620): nothing inside the
+  tailnet needs a keepalive against NAT, and Tailscale keeps its own heartbeat (a disco ping
+  every 3 s on a direct path) running for 45 s after every packet, so 30 s probes kept the
+  phone's radio awake for good. A request still reaches a live link at once; only a hub
+  machine that died silently is noticed later (a network change is checked at once, P618). That covers an idle link only: TCP keepalive
+  says nothing while data is in flight, when TCP retransmits for many minutes instead. So the
+  client also watches its own link while it waits for something, and closes it after about
+  8.5 s without a byte ([reconnection](#reconnection), P618). Nothing is paired and nothing is stored: Tailscale already
   authenticates both devices, and the hub keeps no key, token or list of devices (invariant 12).
 - **Reattaching.** The phone keeps its client state when the connection drops. In-flight calls
-  fail with `connection lost` and their uncertain operations are never sent again. The next
+  fail with `connection lost` and their uncertain operations are never sent again. A dictation
+  is the exception: its recording is kept and sent to a new dictation after the hello (P618,
+  [voice plan](plan/voice.md#audio-on-the-attach-link-p618)). The next
   hello syncs the index with the last token and restores live subscriptions using each retained
   transcript's epoch and sequence. The hub can reuse positions it still recognises and falls
   back to a snapshot when needed. The phone keeps three recent transcripts alongside the open
@@ -950,7 +1018,16 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 
 ## Reconnection
 
-1. The transport notices the stream closed (EOF, child exit, or missed heartbeats).
+1. The transport notices the stream closed (EOF, child exit, or missed heartbeats). A window
+   attached over TCP (the phone over Tailscale) also notices a link that stopped carrying
+   bytes without closing (P618): once it has sent something and received nothing at all for
+   2.5 s, it sends one `hub/ping` (answered at once by any hub, before or after the hello);
+   after 6 s more of silence it closes the connection and attaches again. Any byte from the
+   hub proves the link, and an idle link sends nothing. Coming back into view probes a link
+   quiet for 10 s; a network change reported by the phone (`shell.network`) probes the link
+   whatever it was doing (a reply streaming in over the old path stops without a sound), and
+   makes a waiting reattach go at once. The first reattach of a hub on another
+   machine waits 250 ms, then twice as long after each failure, up to 30 s.
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.
 3. The connector retries with capped exponential backoff, and immediately on user request or
    when the OS reports the network is back. Settings → Targets → **Retry** sends
@@ -1176,8 +1253,9 @@ each connected target's load section over the regular target connection. The com
 the existing hub and writes JSON to standard output. The hub also replaces `hub-load.json`
 in the hub data directory every ten seconds. Its report includes target intake age, decode
 and service time, ping round trips, bytes written, writer queue age, per-window attach queue
-depth, store worker execution and queue age, and roster fan-out. It uses counts, bytes,
-durations, and target identifiers.
+depth, store worker execution and queue age, and roster fan-out. Each target and each window
+writer also lists its heaviest frames by method and thread event kind (`byKind`: frames and
+bytes each way, P617). It uses counts, bytes, durations, method names and target identifiers.
 
 The cache metrics report SQLite event commit and WAL checkpoint timings, plus rewritten item
 rows and bytes after applying deltas. The hub samples Stop and approval intake, routing,
@@ -1352,6 +1430,19 @@ measurements.
 | `hirdd` daemon bundle (sent on each HIRD update) | under 3 MB |
 | `hirdd` runtime (once per target per runtime version) | as small as the chosen runtime allows; shown with progress |
 | `hirdd` resident memory, idle | under 60 MB |
+
+Stream compression ([P616](03-protocol.md#compressed-frames)) costs memory per connection,
+created only once negotiated and freed with the connection. Each sender sizes its zstd window for
+its receiver ([03](03-protocol.md#compressed-frames)), so the hub's end of a connection stays
+near 1 MiB: 878 KiB per target (a 605 KiB decoder for `hirdd`'s 128 KiB window, a 273 KiB
+encoder) and about 1.4 MiB per attached window or phone (a level-3 encoder of about 1.25 MiB, a
+157 KiB decoder), plus 406 KiB once for the shared `zstd-d1` dictionary tables. Three targets and
+two clients: about 5.8 MiB of the hub's 20 MB budget (measured `ZSTD_sizeof` of the contexts after use; the
+first cut, a 512 KiB window both ways, cost 2.6 MiB per end, 13 MiB for the same five). `hirdd`
+holds 1.5 MiB per hub connection, the phone about 1 MiB. With deflate, about 300 KiB and
+50 KiB. A decompressed `0x03` frame
+needs at most one more 1 MiB frame buffer, the same bound as an ordinary frame. `hirdd`'s side
+runs on Node's thread pool.
 
 Memory is measured for the whole local process tree — the window, the hub, its `ssh` or
 `wsl.exe` children, and the local `hirdd` — not one binary alone.

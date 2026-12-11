@@ -101,6 +101,8 @@ import type {
   MeshUsageParams,
   MeshUsageResult,
   ModelBestUseSetParams,
+  OpSettleParams,
+  OpSettleResult,
   PreviewPortsResult,
   ProjectChangeFolderParams,
   ProjectCloneParams,
@@ -176,6 +178,7 @@ import type {
   ThreadMoveResult,
   ThreadOlderParams,
   ThreadOlderResult,
+  ThreadPatchedParams,
   ThreadPlanDecideParams,
   ThreadPlanReadParams,
   ThreadPlanReadResult,
@@ -256,6 +259,8 @@ export const MAX_FRAME_LEN = 1048576 as const;
 export const FRAME_KIND_MESSAGE = 1 as const;
 /** Frame kind of a data frame (`u32 LE stream` + bytes). */
 export const FRAME_KIND_DATA = 2 as const;
+/** Frame kind of a negotiated compressed frame (the next piece of the connection's stream). */
+export const FRAME_KIND_COMPRESSED = 3 as const;
 /** Initial (and smallest) data chunk. */
 export const DATA_CHUNK_MIN = 16384 as const;
 /** Largest data chunk. */
@@ -327,6 +332,7 @@ export const METHODS = {
   THREAD_LOOKUP: "thread/lookup",
   THREAD_OLDER: "thread/older",
   DISCOVERY_CAPS: "discovery/caps",
+  OP_SETTLE: "op/settle",
   TURN_START: "turn/start",
   TURN_SHELL_COMMAND: "turn/shellCommand",
   TURN_INTERRUPT: "turn/interrupt",
@@ -418,6 +424,7 @@ export const METHODS = {
 export const NOTIFICATIONS = {
   PROVIDER_UPDATED: "provider/updated",
   THREAD_UPDATED: "thread/updated",
+  THREAD_PATCHED: "thread/patched",
   THREAD_REMOVED: "thread/removed",
   THREAD_EVENT: "thread/event",
   INBOX_UPDATED: "inbox/updated",
@@ -622,6 +629,8 @@ export interface RequestMap {
   "thread/older": { params: ThreadOlderParams; result: ThreadOlderResult };
   /** Read, and optionally change, the target's discovery caps. */
   "discovery/caps": { params: DiscoveryCapsParams; result: DiscoveryCapsResult };
+  /** Settle an operation whose answer was lost (P618): its recorded outcome, or, if it */
+  "op/settle": { params: OpSettleParams; result: OpSettleResult };
   /** Send a user message to an existing thread. */
   "turn/start": { params: TurnStartParams; result: TurnStartResult };
   /** Run a command the user typed as `!command` in the thread's composer, then let the agent */
@@ -800,6 +809,8 @@ export interface NotificationMap {
   "provider/updated": ProviderUpdatedParams;
   /** A thread summary changed (including threads created outside HIRD). */
   "thread/updated": ThreadUpdatedParams;
+  /** One summary changed, as the fields that differ (P619, client feature `indexPatches`). */
+  "thread/patched": ThreadPatchedParams;
   /** A thread was positively reported gone. */
   "thread/removed": ThreadRemovedParams;
   /** One journaled thread event. */
@@ -934,6 +945,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "thread/lookup": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "thread/older": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "discovery/caps": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "op/settle": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "turn/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/shellCommand": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/interrupt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -1031,6 +1043,7 @@ export interface NotificationInfo {
 export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: NotificationInfo } = {
   "provider/updated": { direction: "daemonToHost", class: "control" },
   "thread/updated": { direction: "daemonToHost", class: "control" },
+  "thread/patched": { direction: "daemonToHost", class: "control" },
   "thread/removed": { direction: "daemonToHost", class: "control" },
   "thread/event": { direction: "daemonToHost", class: "control" },
   "inbox/updated": { direction: "daemonToHost", class: "control" },

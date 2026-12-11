@@ -143,7 +143,7 @@ fn nothing_but_the_frozen_calls_is_sent_before_the_handshake() {
     let params = TurnInterruptParams { thread_id: ThreadId::new("t"), turn_id: TurnId::new("u"), hold: None };
     assert!(matches!(session.request::<methods::TurnInterrupt>(&params), Err(SessionError::NotReady(_))));
     assert!(session.request::<methods::DaemonStatus>(&Empty {}).is_ok(), "daemon/status is always allowed");
-    assert!(session.request::<methods::Initialize>(&InitializeParams { protocol: SUPPORTED, client: client(), message_chunks: None, workflow_cards: None, client_features: None }).is_err());
+    assert!(session.request::<methods::Initialize>(&InitializeParams { protocol: SUPPORTED, client: client(), message_chunks: None, workflow_cards: None, client_features: None, compression: None }).is_err());
 }
 
 #[test]
@@ -501,4 +501,73 @@ fn preview_advertisement_and_duplex_credit() {
     let id = session.request::<methods::PreviewPorts>(&Empty {}).unwrap();
     send(&mut session, &Message::Error { id: Some(id), error: ErrorObject::new(ErrorCode::MethodNotFound, "missing") });
     assert!(!session.features().unwrap().allows(&Capability::PortForward));
+}
+
+/// Initializes a fresh session against a daemon that answers `compression` with `chosen`.
+fn session_with_compression(chosen: Option<&str>) -> ClientSession {
+    let mut session = ClientSession::new(client());
+    let (messages, _) = Daemon::new().take(&mut session);
+    let Message::Request { id, params, .. } = &messages[0] else { panic!() };
+    assert_eq!(params["compression"], json!(["zstd-d1", "zstd", "deflate"]), "the offer, most preferred first");
+    let negotiated = negotiate(SUPPORTED, SUPPORTED).unwrap();
+    let mut init = initialize_result(answer_json(&negotiated), codegen::SCHEMA_HASH_V1);
+    if let Some(chosen) = chosen {
+        init["compression"] = json!(chosen);
+    }
+    let events = send(&mut session, &Message::Response { id: id.clone(), result: init });
+    assert!(matches!(events.as_slice(), [SessionEvent::Ready(_)]));
+    session
+}
+
+#[test]
+fn compression_is_used_only_when_the_daemon_confirms_an_offered_algorithm() {
+    use hird_protocol::compress::{Algorithm, Encoder};
+    // An older daemon ignores the offer: no 0x03 either way, and one from it is fatal.
+    let mut old = session_with_compression(None);
+    assert_eq!(old.compression(), None);
+    let mut wire = Vec::new();
+    let mut ping = Vec::new();
+    encode_message_frame(&Message::notification("thread/updated", json!({})).to_json(), &mut ping).unwrap();
+    Encoder::new(Algorithm::Zstd, hird_protocol::compress::DAEMON_TO_HUB).encode(&ping, &mut wire).unwrap();
+    assert!(old.receive(&wire).is_err());
+    // A name this build never offered is not taken.
+    assert_eq!(session_with_compression(Some("lz4")).compression(), None);
+    for algorithm in hird_protocol::compress::OFFER {
+        let mut session = session_with_compression(Some(algorithm.name()));
+        assert_eq!(session.compression(), Some(algorithm));
+        // The daemon's frames after the answer may be compressed, mixed with plain ones.
+        let id = session.request_value("ping", json!({})).unwrap();
+        let mut response = Vec::new();
+        encode_message_frame(&Message::Response { id: id.clone(), result: json!({}) }.to_json(), &mut response).unwrap();
+        let mut wire = Vec::new();
+        Encoder::new(algorithm, hird_protocol::compress::DAEMON_TO_HUB).encode(&response, &mut wire).unwrap();
+        let events = session.receive(&wire).unwrap();
+        assert!(matches!(events.as_slice(), [SessionEvent::Response { id: got, .. }] if *got == id), "{events:?}");
+    }
+}
+
+/// P619: the session offers `indexPatches`, rebuilds `thread/patched` into the summary it
+/// stands for, and reports a patch whose base it does not hold.
+#[test]
+fn index_patches_are_offered_and_rebuilt_below_the_dialect() {
+    let mut session = ClientSession::new(client());
+    let mut daemon = Daemon::new();
+    let (messages, _) = daemon.take(&mut session);
+    let Message::Request { params, .. } = &messages[0] else { panic!() };
+    assert!(params["clientFeatures"].as_array().unwrap().contains(&json!("indexPatches")));
+    let (mut session, _) = ready_session();
+
+    let base = json!({ "id": "t1", "instance": "fake", "title": "One", "cwd": "/w", "state": "idle", "control": "free",
+        "originKind": "hird", "createdAt": "2026-12-10T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z", "branch": "main" });
+    let events = send(&mut session, &Message::notification("thread/updated", json!({ "thread": base, "token": "k1", "rev": 1 })));
+    assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { .. })]));
+    let patch = json!({ "threadId": "t1", "token": "k2", "set": { "state": "running" }, "unset": ["branch"], "base": 1, "rev": 2 });
+    let events = send(&mut session, &Message::notification("thread/patched", patch));
+    let [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { thread, token })] = &events[..] else { panic!("{events:?}") };
+    assert_eq!((thread.state.clone(), thread.branch.clone(), token.as_str()), (ThreadState::Running, None, "k2"));
+    assert_eq!(thread.title, "One", "unchanged fields come from the base");
+
+    let stale = json!({ "threadId": "t1", "token": "k3", "set": { "title": "Two" }, "base": 1, "rev": 3 });
+    let events = send(&mut session, &Message::notification("thread/patched", stale));
+    assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadPatchMissed { thread_id, .. })] if thread_id.as_str() == "t1"));
 }

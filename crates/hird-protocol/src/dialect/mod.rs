@@ -459,6 +459,14 @@ pub enum Inbound {
         /// The index token including the change.
         token: SyncToken,
     },
+    /// A `thread/patched` whose base this connection does not hold (P619): the host reads
+    /// the thread's summary again (`thread/lookup`).
+    ThreadPatchMissed {
+        /// The thread.
+        thread_id: crate::ThreadId,
+        /// The index token of the change.
+        token: SyncToken,
+    },
     /// `thread/removed`.
     ThreadRemoved(ThreadRemovedParams),
     /// `provider/updated`.

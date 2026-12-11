@@ -42,6 +42,7 @@ frames:
 | --- | --- |
 | `0x01` message | One UTF-8 JSON object. |
 | `0x02` data | `stream: u32 LE` followed by raw bytes. Used for uploads and other bulk transfers. |
+| `0x03` compressed | The next piece of the connection's compressed stream, once negotiated ([compressed frames](#compressed-frames)). It decompresses to whole `0x01` / `0x02` frames. |
 
 JSON is the MVP encoding because it is debuggable and fast enough. The kind byte leaves room to
 add a binary message encoding later without a breaking change.
@@ -85,6 +86,89 @@ A peer without the extension still uses one-frame JSON. Oversize RPC results ret
 error. If a journal event exceeds the negotiated size limit, its subscription pauses at
 that sequence and records a diagnostic. The original entry remains in the journal, and
 other subscriptions stay connected.
+
+### Compressed frames
+
+**Proposed (P616).** Every framed link may compress: hub ⇄ `hirdd` (local, SSH, WSL) and
+window or phone ⇄ hub (local socket, Tailscale, `hub-bridge`). It is negotiated once per
+connection, in the handshake, like `messageChunks`:
+
+```jsonc
+// initialize params (hub → hirdd), and hub/hello params (window → hub)
+"compression": ["zstd-d1", "zstd", "deflate"] // what the client speaks, most preferred first
+// initialize result, and hub/hello result
+"compression": "zstd-d1"                       // the first offered algorithm the server speaks
+```
+
+A peer that omits the field, or answers without it, gets plain frames both ways. A receiver
+that did not agree treats `0x03` as an unknown kind. When compression starts:
+
+- **`initialize`**: `hirdd` compresses what it writes after its answer; the hub, what it writes
+  after reading it. The answer itself is plain (it is the frozen core).
+- **`hub/hello`**: the hub first sends a plain notice, `hub/compression { algorithm }`, then
+  compresses everything after it — the hello answer included, which is often the largest message
+  of an attach (targets, index patches). The client turns decoding on as it reads the notice and
+  compresses its own frames from then on. `HubClient` consumes the notice. A client that did not
+  offer gets neither the notice nor compressed frames.
+
+- **One stream per direction.** The payloads of all `0x03` frames in one direction are one
+  compressed stream whose window lives as long as the connection, so field names, thread ids and
+  item ids that every event repeats cost almost nothing after the first time. Each `0x03` frame
+  ends with a flush and decompresses to whole inner frames, which go through the ordinary decoder
+  (including [message chunks](#oversized-json-messages)) in wire order. Plain frames stay legal
+  at any time and interleave freely.
+- **zstd-d1** (preferred) is zstd with HIRD's built-in dictionary, `protocol/zstd/d1.dict`:
+  64 KiB trained with `zstd --train-cover` on the *shapes* of real traffic (journal events as
+  both links carry them, index rows, attach messages) with every string that is not a protocol
+  word replaced by filler or a fresh id, plus this repository's docs as prose
+  (`scripts/train-zstd-dictionary.mjs`); it holds no user data. Id 463308041, compiled into the
+  host and generated into `hirdd` (`generated/zstd-d1.ts`). It helps the first kilobytes of a
+  connection — an attach, a reconnect: on held-out real traffic, fresh 4 KiB starts went from
+  28.6 % to 23.4 % of their size and fresh 64 KiB starts from 15.8 % to 15.1 %. (A dictionary
+  trained on the raw traffic reached 19.1 % and 13.4 %, but carried fragments of it, so it is not
+  shipped.) The dictionary never changes: a new one gets a new name (`zstd-d2`), never a version
+  field. **zstd** is the same without a dictionary, for a `hirdd` whose Node has zstd but cannot
+  load a dictionary (`hirdd` tries, once, at start). Either is one zstd frame per direction that
+  never ends; each piece ends with `ZSTD_e_flush`; no checksum.
+- **Tuned by role.** The window decides the receiver's memory, so each sender sizes it for the
+  receiver, and a hub's end of every connection stays under 1 MiB:
+
+  | Sender → receiver | Level | Window | Hash / chain | Sender's state | Receiver's state |
+  | --- | --- | --- | --- | --- | --- |
+  | `hirdd` → hub | 3 | 128 KiB | 2^16 / 2^15 | 1.2 MiB | 605 KiB |
+  | hub → `hirdd` | 1 | 32 KiB | 2^12 / 2^12 | 273 KiB | 221 KiB |
+  | hub → window or phone | 3 | 128 KiB | 2^14 / 2^14 | about 1.25 MiB | 605 KiB |
+  | window or phone → hub | 1 | 16 KiB | 2^12 / 2^12 | 165 KiB | 157 KiB |
+
+  A hub refuses a zstd window above 128 KiB; a window, phone or `hirdd`, above 1 MiB. On the
+  held-out traffic (with the dictionary, a flush per message) a 128 KiB window at level 3 keeps
+  14.6 % of the bytes, against 13.5 % for 512 KiB. The hub → client window is 128 KiB, not
+  64 KiB, so that re-sending a large item stays in reach (on the phone test, opening a thread
+  with a large tool output cost 2.1 KB, against 3.3 KB with 64 KiB); level 3 there would save
+  about 7 % more for 256 KiB more per client.
+- **deflate** (fallback, for a `hirdd` whose Node has no zstd): raw DEFLATE (RFC 1951) at level
+  1 with its 32 KiB window; each piece ends with a sync flush whose `00 00 FF FF` tail is left
+  off and appended again by the receiver, as WebSocket's permessage-deflate does.
+- **Where it happens.** Compression wraps what the writer is about to put on the wire, after
+  [scheduling](#scheduling-and-flow-control) and message chunking, so classes, credit and lanes
+  are unchanged. Frames already queued for the writer go out in one write; consecutive frames
+  share a `0x03` frame up to 16 KiB of raw bytes, so a small control message never waits for a
+  large chunk to decompress. Nothing is held back to wait for more input. A frame above
+  1 MiB − 16 KiB travels plain, so a `0x03` frame always fits the frame limit.
+- **Secrets stay out.** A message that names `request/respond`, `inbox/respond` or
+  `hub/ssh/signIn` (an answer to a secret question or form field, an SSH password) is written as
+  a plain frame in its place, never into the shared context ([threat model](threat-model.md)).
+- **Limits.** One `0x03` frame decompresses to at most 1 MiB + 4 bytes (one largest inner
+  frame). A larger result, corrupt data, an ended stream, an empty payload, a piece that ends
+  inside an inner frame, or a `0x03` frame inside a `0x03` frame is a fatal framing error: the
+  connection closes and reconnects as after any drop. A torn connection never delivers a partial
+  frame.
+- **Reconnect.** The context belongs to the connection. A new connection renegotiates and starts
+  fresh on both sides; resume (journal positions, subscriptions, operation ids) never depends on
+  an old context.
+- **Off the loop.** The hub compresses a batch of more than 16 KiB on its blocking pool, not on
+  its one I/O thread; `hirdd` uses Node's zlib and zstd streams, which run on the thread pool;
+  the window and phone compress on their attach writer thread.
 
 ## Messages
 
@@ -206,7 +290,9 @@ Audio is never journaled or written to disk, on either side. The transcript is n
 event; it only ever reaches the composer of the window that started the dictation. The hub
 relays these as `hub/voice/*` with hub-local stream numbers, like `hub/terminal/*`;
 `hub/voice/start` names the composer (`target?`, `instance?`, `threadId?`), and the hub answers
-with the transcriber it chose (`target`, `instance`, `label`) beside the stream.
+with the transcriber it chose (`target`, `instance`, `label`) beside the stream. A window on a
+remote link may send Opus or IMA ADPCM, which the hub decodes to the target's `pcm16le`
+([voice plan](plan/voice.md#audio-on-the-attach-link-p618), P618): the target never sees it.
 
 ### Voice call
 
@@ -253,7 +339,7 @@ all are additive and older hubs may return method not found. See the
 | `discovery/caps` | Read the target's discovery configuration. An update with `opId` can set `autoDiscover` independently of cap enforcement. A daemon that supports the switch includes `autoDiscover` in its result and in `discovery/updated`. |
 | `project/setDiscovery` | `{ opId, projectId, enabled }` → `{ project }`: thread discovery off or back on for one project (P428, [05](05-threads.md#discovery-off-for-one-project-p428)). Kept in the target's `projects.json`; every project in `project/list` and `project/updated` carries `discovery: "enabled" \| "disabled"`. A project without the field comes from a `hirdd` that cannot change it, and the window offers nothing. |
 | `thread/start` | Create a thread **and send its first message**, as one operation: instance, working directory, model, effort, mode, `fast` (D125), input. Returns the thread id and the first turn id. There is no separate "create empty thread" call: an abandoned draft should leave nothing behind, and one operation is one thing to make idempotent. |
-| `thread/read` | A page of items, newest first, with its journal position and attachment presence. Interactive reads set `maxItems`. The first page includes the compact, ordered `prompts` index and outstanding requests outside the page in `requiredItems`. Pending cards remain in a full read and in a bounded read’s `requiredItems` after their openings have been trimmed, using a verified journal checkpoint if the request ledger is unreadable. If the body cannot be verified, the thread still needs attention and the read shows an unreadable request with its original ID when known. `around` opens a window at a particular item. `cursor` and `newerCursor` identify the adjacent pages independently of live appends. Interactive reads can set `wholeTurns` to extend the item limit through the boundary turn. If the byte limit cuts it, `continuesTurn` signals that the adjacent page continues the boundary turn in the requested direction. A fresh egui open can display the cut and follow the older cursor in the background. Explicit item seeks and ordinary paging collect the boundary turn before displaying the new page. |
+| `thread/read` | A page of items, newest first, with its journal position and attachment presence. Interactive reads set `maxItems`. The first page includes the compact, ordered `prompts` index and outstanding requests outside the page in `requiredItems`. Pending cards remain in a full read and in a bounded read’s `requiredItems` after their openings have been trimmed, using a verified journal checkpoint if the request ledger is unreadable. If the body cannot be verified, the thread still needs attention and the read shows an unreadable request with its original ID when known. `around` opens a window at a particular item. `cursor` and `newerCursor` identify the adjacent pages independently of live appends. Interactive reads can set `wholeTurns` to extend the item limit through the boundary turn. `messagesOnly` (P617) asks for user and agent messages only, without `prompts` or `requiredItems`, for a window's saved startup page; an older target ignores it. If the byte limit cuts it, `continuesTurn` signals that the adjacent page continues the boundary turn in the requested direction. A fresh egui open can display the cut and follow the older cursor in the background. Explicit item seeks and ordinary paging collect the boundary turn before displaying the new page. |
 | `item/read` | A further byte range of one large item's output. |
 | `thread/forkPreview` | What a fork to a given destination would carry: mechanism, turn it cuts at, sizes, what is left out, and the destination account. For a handoff, the transcript's size and its first `maxPreviewBytes`, rendered from the harness's store exactly as the fork would; `unavailableReason` when it cannot fork (no completed turn yet, no history, destination not usable). Changes nothing. |
 | `thread/subscribe` · `unsubscribe` · `ack` | Start or stop live events for a thread, and report how far the client has durably got ([journal and replay](#journal-and-replay)). |
@@ -263,7 +349,7 @@ all are additive and older hubs may return method not found. See the
 | `thread/delete` | `{ opId, threadId, alsoInHarness }` (D110). Removes HIRD's record and journal after any requested native delete succeeds. `alsoInHarness: true` (only under `threadDelete`) asks the harness to delete its session first. A failed native request can leave a partially removed native footprint. The planned family operation requires independent read-back. Absent means `false`. Without it, discovery leaves the session out until it is looked up by id. Followed by `thread/removed`. |
 | `thread/move` | `{ opId, threadId, project?, worktree? }` → `{ thread, workingDirectory? }` (D144). Lists the thread under another project of the **same target** (and optionally a checkout of its repository, by root); without `project` the placement is forgotten. `ThreadSummary.placement` carries it. Under the provider's `threadMoveWorkingDirectory` the agent's folder follows from its next turn, and `workingDirectory` names it; otherwise only the placement changes. Refused for an archived thread and one in use elsewhere (`thread_in_use`). Offered under `threadMove`. Followed by `thread/updated`. |
 | `thread/wakeStop` | `{ opId, threadId, wakeId }` → `{}` under `threadWake`. Cancels the named schedule, including a queued wake. If it has ended or been replaced, the request succeeds without affecting any newer schedule. The optional `ThreadSummary.wake` reports the schedule ID, remaining and total counts, its queued state, and the next deadline when known. |
-| → `thread/updated` · `thread/removed` | Index changes pushed while connected, including for threads created outside HIRD. |
+| → `thread/updated` · `thread/patched` · `thread/removed` | Index changes pushed while connected, including for threads created outside HIRD. `thread/patched` only under the client feature `indexPatches` ([the thread index](#the-thread-index), P619). |
 
 ### Turns
 
@@ -1008,6 +1094,21 @@ A failed inventory read is not an ending; confirmed
 absences remove the commands and leave a transcript notice for commands that ended across the gap. The window derives a parent's
 cross-target list from the worker links in its indexes.
 
+`ThreadSummary.preview` is at most 200 characters (P619): a harness's native preview can be
+a whole first prompt, and the sidebar and agent rows show one line of it.
+
+**Patches on the target link (P619).** A host that offers the client feature `indexPatches` in
+`initialize` (and `hirdd` names it back in `features`) gets each thread's first summary on the
+connection as `thread/updated` with a `rev`, and every later change as
+`thread/patched { threadId, token, set, unset?, base, rev }`: the top-level fields, in wire
+shape, that differ from revision `base`. The host rebuilds the summary below the dialect, so
+nothing above it sees a patch; one whose base it does not hold is read again with
+`thread/lookup`. On such a connection `hirdd` also holds a change of volatile fields only
+(activity time, preview, git, branch, repo, running commands, artifacts, related and child
+counts, wake, model) for up to 300 ms with the connection's other held changes; any other
+change, and every removal, sends what is held first, in the order the changes were made, then
+itself. A host that does not offer it gets every change whole and at once, as before.
+
 `hirdd` keeps its own index of every thread on the target and a change counter. The sync token
 is a position in that counter — it is HIRD's, not any harness's.
 
@@ -1070,6 +1171,17 @@ directory entry must cross its publication barrier before a new effect can run.
   first tries to reconcile from harness evidence (did a thread or turn appear?). If it cannot
   tell, the outcome is **`outcome_unknown`**: shown to the user, never retried automatically.
   One ambiguous send the user must look at is better than a duplicated paid turn.
+- **`op/settle`** `{ opId, method }` → `{ state, result?, error? }` (P618) asks where an
+  operation stands after its answer was lost, without running it: `done` (its recorded
+  result), `failed` (its recorded error), `running`, `unknown` (begun, outcome not known), or
+  `fenced`. An `opId` the log never saw is **fenced**: recorded, durably, as ended with
+  `not_delivered`, so a copy that arrives later (over a connection the client already gave
+  up on) returns that outcome instead of acting; a copy that arrives while the fence is being
+  written joins it. The window asks it, after a reattach or a target's reconnect, for each
+  Send it shows as "may or may not have arrived": `done` makes it an ordinary sent message,
+  `failed` or `fenced` a failed one with **Retry** (a new operation, on the user's click),
+  anything else leaves it as it was. An older `hirdd` answers `method_not_found` and nothing
+  changes. This is a read plus a fence, never a resend (invariant 10).
 
 ## Backpressure
 
@@ -1077,6 +1189,37 @@ directory entry must cross its publication barrier before a new effect can run.
 an item collapse into one `itemUpdated` snapshot whose `throughSeq` names the last sequence
 number it replaces. The client advances its position to `throughSeq`. A slow link costs
 smoothness, never correctness, and never unbounded memory on the target.
+
+### Between the hub and a window on a slow link (P617)
+
+The hub forwards a thread's committed events to the windows holding it. Three rules keep a
+slow or lossy window link (a phone on mobile data) from carrying what it does not need:
+
+- **Coalesced streaming.** `hub/hello` can carry `streamCoalesceMs` (at most 500). A window
+  attached remotely asks for 100 ms; a remote attach that does not say gets 100 ms, the local
+  socket none. For such a window the hub holds `itemDelta` events until that much time has
+  passed **and** the window's writer has sent everything given to it before (at most 2 s), then
+  sends them collapsed: deltas that a later `itemCompleted` or `itemUpdated` of the same item
+  replaces are dropped, and adjacent deltas to the same field of the same item become one
+  event carrying the last sequence number. Any other event goes out at once, after what was
+  held for its thread, so requests, approvals and turn boundaries are never delayed. A join
+  never spans the position of a `thread/read` page the window asked for (none is joined while
+  that read is in flight), so a page is never applied twice. A window therefore sees
+  positions with gaps; it advances to each event's position as before.
+- **Catch-up instead of a reset.** The hub keeps a bounded ring of each thread's latest
+  committed events (1 MiB per thread, 16 MiB in all, least recently used first). A window
+  that subscribes with a position the ring covers is sent the events after it, collapsed the
+  same way, before it joins the thread's live events, and is answered `replay` from its own
+  position. Otherwise the answer is as before: `replay` when the window is exactly at the
+  cache's position, else `reset`.
+- **Current threads read from the hub.** A first interactive `thread/read` page of a thread
+  the hub holds live — subscribed, at the head of what the target sent, its whole history
+  cached in this hub run, not reserved for a family action — is answered from the cache with
+  its exact position, unless the page references an attachment (whose presence only the target
+  knows). Everything else is relayed to the target. The window receives every event after
+  that position, as after any read.
+
+The journal, its numbering and replay between the hub and `hirdd` are unchanged.
 
 ## Versioning and compatibility
 
@@ -1138,8 +1281,11 @@ show as-is.
 
 `target/telemetry` returns a volatile resource snapshot (sample time, optional sampler platform, CPU pressure kind and
 optional value, optional disk pressure kind and percent (PSI or busy-time estimate), optional memory counts and local storage volumes with mount aliases). It is
-a read-only additive request. The hub polls each live connection once per five seconds,
-does not issue overlapping reads, and stops polling legacy daemons that return
-`method_not_found`. It broadcasts the response using the existing target-routed attach
-notification envelope. Clients key snapshots by target rather than thread; no history or
+a read-only additive request. While some attached window is in the foreground (P619), the hub
+polls each live connection once per five seconds, does not issue overlapping reads, and stops
+polling legacy daemons that return `method_not_found`. It forwards a reading to the windows in
+the foreground in the existing target-routed attach notification envelope, only when the
+percentages a window shows change or 30 seconds after the last one it forwarded; a window that
+attaches or comes back to the foreground gets the latest reading at once. A window treats a
+reading older than 45 seconds as gone. Clients key snapshots by target rather than thread; no history or
 telemetry samples are journaled. A disconnected target clears its snapshot.

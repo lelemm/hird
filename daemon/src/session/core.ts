@@ -191,6 +191,19 @@ export interface CoreOptions {
 export const DEFAULT_GIT_REFRESH_MS = 120_000;
 /** The in-use re-check (P386): a few seconds, so a holder leaving shows on its own. */
 export const DEFAULT_CONTROL_REFRESH_MS = 3_000;
+/**
+ * The longest `ThreadSummary.preview`, in characters (P619). A harness's native preview can be
+ * a whole first prompt (Codex: tens of kilobytes); the sidebar and the agent rows show one
+ * line of it, and every index change carries the summary to every attached window.
+ */
+export const PREVIEW_MAX_CHARS = 200;
+
+/** `text` cut to at most `PREVIEW_MAX_CHARS` characters (code points), never splitting one. */
+export function capPreview(text: string): string {
+  if (text.length <= PREVIEW_MAX_CHARS) return text;
+  const chars = Array.from(text);
+  return chars.length <= PREVIEW_MAX_CHARS ? text : chars.slice(0, PREVIEW_MAX_CHARS).join("").trimEnd();
+}
 /** "Interrupt and take over" waits this long for the holder's turn to end (P387). */
 export const TAKE_OVER_WAIT_MS = 30_000;
 
@@ -2055,7 +2068,7 @@ export class Core {
       instance: r.instance,
       nativeId: r.native,
       title: r.titleOverride ?? r.generatedTitle ?? r.title ?? "Untitled",
-      preview: this.journalPreviews.get(rt)?.text ?? r.preview ?? "",
+      preview: capPreview(this.journalPreviews.get(rt)?.text ?? r.preview ?? ""),
       cwd: r.cwd,
       state,
       control: "free",
@@ -2804,6 +2817,8 @@ export class Core {
       let bytes = 0;
       let continuesTurn = false;
       for (const item of source) {
+        // The saved startup page keeps message text only (P617): other items are not sent.
+        if (p.messagesOnly && item.kind !== "userMessage" && item.kind !== "agentMessage") continue;
         const sameTurn = p.wholeTurns && items.at(-1)?.turnId === item.turnId;
         if (items.length >= maxItems && !sameTurn) break;
         const size = Buffer.byteLength(canonical(item));
@@ -2820,7 +2835,8 @@ export class Core {
       const end = forward ? start + items.length : start;
       if (first > 0 && items.length) result.cursor = `${olderPrefix}${items.at(-1)!.id}`;
       if (end < projection.length && items.length) result.newerCursor = `${newerPrefix}${items[0]!.id}`;
-      if (!cursor) {
+      if (!cursor && p.messagesOnly) client.onSnapshot(rt.id, position);
+      else if (!cursor) {
         if (rt.context) result.context = rt.context;
         if (p.around == null) result.prompts = projection.timeline(!!rt.record.spawnedBy);
         const included = new Set(items.map((item) => item.id));

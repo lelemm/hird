@@ -25,6 +25,10 @@ use crate::sidebar_discovery::{OlderError, OlderScope, older_unavailable};
 use crate::state::{AppState, Draft, ForkPreviewState, FsListingState, HelloOutcome, HostUpdate, HostUpdatePhase, HubTransferPhase, NewThreadDraft, Selection};
 use crate::transcript::{PAGE_BYTES, PAGE_ITEMS};
 
+/// The newest message text a saved startup page is read with (P617): a few screens, not a
+/// full history page, since every thread whose summary changes is read again.
+const STARTUP_READ_BYTES: usize = 16 * 1024;
+
 /// Hub-side attach methods this client uses beyond `hird_protocol::attach` (the hub's own
 /// additions; the names are the hub's, repeated here because this crate cannot depend on it).
 pub mod hub_names {
@@ -137,6 +141,12 @@ enum Call {
     Targets,
     Providers(TargetId),
     Sync { target: TargetId, connected: bool, live: BTreeSet<ThreadId> },
+    /// `hub/client/visibility` (P619).
+    Visibility,
+    /// `hub/index/get` for a patch that did not apply (P619).
+    IndexGet(ThreadKey),
+    /// `hub/index/rows` for lean rows (P619).
+    IndexRows(TargetId, Vec<ThreadId>),
     Subscribe(ThreadKey),
     Btw(String, btw::Operation, u64),
     Plans(ThreadKey),
@@ -246,6 +256,8 @@ enum Call {
     Preview(RpcId),
     /// `hub/voice/start` for the running dictation of this composer.
     VoiceStart(crate::attachments::DraftRef),
+    /// `op/settle` for a Send whose answer was lost (P618).
+    OpSettle { key: ThreadKey, op: OpId },
     /// `hub/voice/stop` or `hub/voice/cancel`: only a failure matters.
     VoiceStream,
     /// `hub/voiceCall/start` for the running call with this thread.
@@ -414,6 +426,8 @@ fn control_timing_waits_for_matching_event_and_frame() {
 pub struct Client {
     load: WindowLoad,
     message_device: Option<hird_protocol::MessageDevice>,
+    /// Asked of the hub in `hub/hello`: how long it may hold streamed text (P617).
+    stream_coalesce_ms: Option<u32>,
     /// The state everything is drawn from.
     pub state: AppState,
     host_update_op: Option<OpId>,
@@ -444,6 +458,16 @@ pub struct Client {
     plan_watch: Option<(ThreadKey, u32, bool, usize)>,
     plan_reads_waiting: HashSet<(ThreadKey, u32)>,
     resubscribe_after_read: HashSet<ThreadKey>,
+    /// In the background (P619): the hub sends only what notifications need, and the index
+    /// token stays where it was so coming back syncs everything skipped meanwhile.
+    background: bool,
+    /// Targets to sync again once their pending sync answers: a patch did not apply.
+    resync: BTreeSet<TargetId>,
+    /// Rows a packed listing sent lean (P619): fetched whole when their thread's family opens.
+    lean_rows: HashSet<ThreadKey>,
+    /// The hub's revision of the view list this window holds exactly (P619): a reattach asks
+    /// for the list only if it changed. Forgotten on any change to the list.
+    view_revision: Option<String>,
     pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
     pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
     dismissed_family_archive: Option<String>,
@@ -489,6 +513,10 @@ pub struct Client {
     /// The running dictation (docs/plan/voice.md), and the last one's words until taken.
     dictation: Option<crate::voice::Dictation>,
     dictation_outcome: Option<crate::voice::DictationOutcome>,
+    /// Send dictation audio compactly ([`Client::set_compact_audio`]).
+    compact_audio: bool,
+    /// Sends whose `op/settle` was asked on this connection (P618).
+    settling: std::collections::HashSet<OpId>,
     /// The running voice call (docs/plan/voice-call.md), and the last one's end until taken.
     voice_call: Option<crate::voice_call::VoiceCall>,
     resumable_calls: HashMap<ThreadKey, (String, bool)>,
@@ -572,9 +600,19 @@ impl Client {
         link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId, run: String,
         message_device: Option<hird_protocol::MessageDevice>,
     ) -> Self {
+        Self::new_for_link(link, build, client_id, run, message_device, None)
+    }
+
+    /// As [`Client::new_for_device`], asking the hub to hold streamed text up to
+    /// `stream_coalesce_ms` (P617) from the first hello on.
+    pub fn new_for_link(
+        link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId, run: String,
+        message_device: Option<hird_protocol::MessageDevice>, stream_coalesce_ms: Option<u32>,
+    ) -> Self {
         let mut c = Self {
             load: WindowLoad::default(),
             message_device,
+            stream_coalesce_ms,
             state: AppState::new(),
             host_update_op: None,
             link,
@@ -593,6 +631,10 @@ impl Client {
             seen_connected_targets: HashSet::new(),
             opening_history_enabled: false,
             resubscribe_after_read: HashSet::new(),
+            background: false,
+            resync: BTreeSet::new(),
+            view_revision: None,
+            lean_rows: HashSet::new(),
             next_error: 0,
             mode_results: HashMap::new(),
             composer_files: None,
@@ -626,6 +668,8 @@ impl Client {
             terminal_notes: Vec::new(),
             dictation: None,
             dictation_outcome: None,
+            compact_audio: false,
+            settling: Default::default(),
             voice_call: None,
             resumable_calls: HashMap::new(),
             incoming_agent_call: None,
@@ -687,6 +731,13 @@ impl Client {
             build: self.build.clone(),
             view_lease: (!self.run.is_empty()).then(|| self.run.clone()),
             message_device: self.message_device.clone(),
+            index_patches: Some(true),
+            packed_index: Some(true),
+            background: self.background.then_some(true),
+            request_feed_patches: Some(true),
+            // The transport (`HubClient`) adds the compression it can speak.
+            compression: None,
+            stream_coalesce_ms: self.stream_coalesce_ms,
         };
         self.request(attach::names::HELLO, json!(hello), Call::Hello);
     }
@@ -737,11 +788,14 @@ impl Client {
             }
         }
         self.refresh_host_update_notice();
+        self.settling.clear();
         let error = ErrorObject::new(ErrorCode::OutcomeUnknown, "connection lost");
+        // Before the calls fail: a start in flight is not "may or may not have started" for a
+        // dictation that will start again anyway.
+        self.voice_suspend(&error.message);
         for (_, call) in std::mem::take(&mut self.pending) {
             if !matches!(call, Call::Hello) { self.on_error(call, &error); }
         }
-        self.voice_finish(Some(error.message.clone()));
         self.voice_call_finish(Some(error.message));
         self.resumable_calls.clear();
         self.incoming_agent_call = None;
@@ -1043,6 +1097,12 @@ impl Client {
 
     // ── Voice input (docs/plan/voice.md) ─────────────────────────────────────────────────
 
+    /// The hub is on another machine (a phone over Tailscale): dictation audio goes to it as
+    /// IMA ADPCM, a quarter of the bytes, where the hub can decode it (P618).
+    pub fn set_compact_audio(&mut self, on: bool) {
+        self.compact_audio = on;
+    }
+
     /// Start dictating into a composer (a thread's or a new-thread draft's). Refused while a
     /// dictation is running, or when no transcriber is available
     /// ([`crate::voice::transcriber`], whose reason is the error). The hub makes the final
@@ -1055,16 +1115,63 @@ impl Client {
             hird_protocol::transcription::Choice::Ready(t) => t,
             hird_protocol::transcription::Choice::Unavailable(why) => return Err(why),
         };
-        let (target, instance) = crate::voice::context_of(&self.state, key);
-        let thread = match key {
+        let mut dictation = crate::voice::Dictation::new(key.clone(), chosen.target, chosen.label, chosen.format);
+        dictation.language = language;
+        self.dictation = Some(dictation);
+        self.dictation_outcome = None;
+        if self.state.hub.reconnecting {
+            // Recording starts now; the dictation starts once attached again (P618).
+            if let Some(d) = self.dictation.as_mut() {
+                d.suspended = true;
+            }
+        } else {
+            self.send_voice_start();
+        }
+        Ok(())
+    }
+
+    /// `hub/voice/start` for the running dictation, under a new operation id.
+    fn send_voice_start(&mut self) {
+        let Some(d) = self.dictation.as_ref() else { return };
+        let (key, language) = (d.key.clone(), d.language.clone());
+        let (target, instance) = crate::voice::context_of(&self.state, &key);
+        let thread = match &key {
             crate::attachments::DraftRef::Thread(k) => Some(k.thread.clone()),
             crate::attachments::DraftRef::New(_) => None,
         };
-        let params = attach::HubVoiceStartParams { op_id: self.op_id(), target, instance, thread_id: thread, language };
-        self.dictation = Some(crate::voice::Dictation::new(key.clone(), chosen.target, chosen.label, chosen.format));
-        self.dictation_outcome = None;
-        self.request(attach::names::VOICE_START, serde_json::to_value(&params).unwrap_or_default(), Call::VoiceStart(key.clone()));
-        Ok(())
+        let mono = d.format.as_ref().is_some_and(|f| f.format == hird_protocol::AudioEncoding::Pcm16le && f.channels == 1);
+        // Best first: Opus where it can carry the format, else IMA ADPCM (P618).
+        let opus = d.format.as_ref().is_some_and(|f| hird_protocol::opus_stream::supports(f.sample_rate, f.channels));
+        let encodings = match (self.compact_audio && mono, opus) {
+            (false, _) => Vec::new(),
+            (true, true) => vec![hird_protocol::AudioEncoding::Opus, hird_protocol::AudioEncoding::ImaAdpcm],
+            (true, false) => vec![hird_protocol::AudioEncoding::ImaAdpcm],
+        };
+        let params = attach::HubVoiceStartParams { op_id: self.op_id(), target, instance, thread_id: thread, language, encodings };
+        self.request(attach::names::VOICE_START, serde_json::to_value(&params).unwrap_or_default(), Call::VoiceStart(key));
+    }
+
+    /// The connection to the hub is gone. A dictation whose recording was kept waits, still
+    /// recording; any other ends with the connection (P618).
+    fn voice_suspend(&mut self, why: &str) {
+        let Some(d) = self.dictation.as_mut() else { return };
+        if !d.suspend() {
+            self.voice_finish(Some(why.to_owned()));
+        }
+    }
+
+    /// Attached again: a suspended dictation starts anew with its whole recording, a new
+    /// operation (the old one ended with the old connection: the hub cancels a window's
+    /// dictations when it leaves). Its transcript replaces the words shown so far.
+    fn voice_resume(&mut self) {
+        match self.dictation.as_mut() {
+            Some(d) if d.suspended => {
+                d.resume();
+                self.send_voice_start();
+            }
+            Some(_) => self.voice_finish(Some("The connection to HIRD was interrupted.".into())),
+            None => {}
+        }
     }
 
     /// Recorded audio, in the dictation's format. Sent as credit allows; never blocks.
@@ -1085,6 +1192,11 @@ impl Client {
     /// Drop the dictation and its words.
     pub fn voice_cancel(&mut self) {
         let Some(d) = self.dictation.as_mut() else { return };
+        if d.suspended {
+            // Nothing runs anywhere: the old stream ended with the old connection.
+            self.dictation = None;
+            return;
+        }
         match d.stream {
             Some(stream) => {
                 let params = json!({ "target": d.target, "stream": stream });
@@ -1121,6 +1233,7 @@ impl Client {
         d.stream = Some(opened.stream);
         d.credit = opened.initial_credit;
         d.format = Some(opened.format);
+        d.encoder = d.format.as_ref().and_then(|f| crate::voice::Codec::agreed(started.encoding.as_ref(), f));
         if d.cancel_on_start {
             self.voice_cancel();
             return;
@@ -1639,8 +1752,9 @@ impl Client {
                 self.state.hub.outcome = HelloOutcome::Attached;
                 self.state.hub.last_error = None;
                 self.image_preview_supported = true;
-                // A dictation of an earlier attachment is gone with its stream.
-                self.voice_finish(Some("The connection to HIRD was interrupted.".into()));
+                // A dictation of an earlier attachment is gone with its stream; one that kept
+                // its recording starts again with it (P618).
+                self.voice_resume();
                 // A new media peer needs an explicit resume; discover the hub's grace-period calls.
                 self.voice_call_finish(Some("The connection to HIRD was interrupted.".into()));
                 self.resumable_calls.clear();
@@ -1656,7 +1770,8 @@ impl Client {
                 self.state.hub.build = Some(hello.build);
                 self.project_icons_list();
                 self.request(hub_names::SETTINGS_GET, json!({}), Call::HubSettings);
-                self.request(hub_names::VIEW_GET, json!({}), Call::View);
+                let known = self.view_revision.clone().map_or_else(|| json!({}), |r| json!({ "revision": r }));
+                self.request(hub_names::VIEW_GET, known, Call::View);
                 if self.request_feed {
                     self.request(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({}), Call::RequestFeed);
                 }
@@ -1744,8 +1859,11 @@ impl Client {
                 self.state.skills.insert(key, state);
             }
             Call::Explain(key, item, request) => self.finish_explanation(key, item, request, result.get("text").and_then(Value::as_str)),
+            Call::View if result.get("unchanged").and_then(Value::as_bool) == Some(true) => {}
             Call::View | Call::KeepOrphans => {
                 self.state.apply_view(&result);
+                self.view_revision = matches!(call, Call::View)
+                    .then(|| result.get("revision").and_then(Value::as_str).map(str::to_owned)).flatten();
                 self.clear_shown_unseen();
             }
             Call::RequestFeed => {
@@ -1869,11 +1987,16 @@ impl Client {
                 if !connected && self.state.target(&t).is_some_and(|target| target.connected()) {
                     return; // A fresh sync was requested on reconnect.
                 }
-                let Ok(r) = serde_json::from_value::<ThreadSyncResult>(result) else {
+                let Some((r, lean)) = unpack_sync(result) else {
                     self.state.hub.index_pending.remove(&t);
                     return;
                 };
                 let more = r.more;
+                for s in &r.changed {
+                    let key = ThreadKey::new(t.clone(), s.id.clone());
+                    if live.contains(&s.id) { continue; }
+                    if lean.contains(&s.id) { self.lean_rows.insert(key); } else { self.lean_rows.remove(&key); }
+                }
                 self.state.apply_sync(&t, r, &live);
                 self.clear_shown_unseen();
                 if connected && !more
@@ -1883,6 +2006,8 @@ impl Client {
                 }
                 if more {
                     self.sync_page(&t, live);
+                } else if self.resync.remove(&t) {
+                    self.sync(&t);
                 } else {
                     self.state.hub.index_pending.remove(&t);
                     let warm: Vec<ThreadKey> = self.warm.iter().filter(|k| k.target == t).cloned().collect();
@@ -1891,6 +2016,32 @@ impl Client {
                             self.state.transcripts.insert(k.clone(), crate::transcript::Transcript::new());
                             self.state.recent.push_back(k.clone());
                             self.subscribe(&k);
+                        }
+                    }
+                }
+            }
+            Call::IndexRows(target, _) => {
+                for thread in serde_json::from_value::<attach::IndexRowsResult>(result).map(|r| r.threads).unwrap_or_default() {
+                    let key = ThreadKey::new(target.clone(), thread.id.clone());
+                    if self.lean_rows.remove(&key) {
+                        self.state.upsert_summary(&target, thread);
+                    }
+                }
+            }
+            Call::IndexGet(key) => match serde_json::from_value::<attach::IndexGetResult>(result).ok().and_then(|r| r.thread) {
+                Some(thread) if thread.id == key.thread => {
+                    self.lean_rows.remove(&key);
+                    self.note_sync_live_change(&key.target, &key.thread);
+                    self.state.upsert_summary(&key.target, thread);
+                }
+                _ => self.resync_target(&key.target),
+            },
+            Call::Visibility => {
+                if let Ok(r) = serde_json::from_value::<attach::ClientVisibilityResult>(result) {
+                    for t in r.resubscribe {
+                        let key = ThreadKey::new(t.target, t.thread_id);
+                        if self.state.transcripts.contains_key(&key) {
+                            self.subscribe(&key);
                         }
                     }
                 }
@@ -2001,6 +2152,7 @@ impl Client {
                 self.echo_answered(&key, &op, &result);
                 self.sent(&DraftRef::Thread(key), &draft);
             }
+            Call::OpSettle { key, op } => self.on_settled(&key, &op, result),
             Call::CommandLogs(command) => {
                 if let Some(log) = self.command_log.as_mut().filter(|l| l.command == command)
                     && let Ok(result) = serde_json::from_value::<hird_protocol::CommandLogsResult>(result)
@@ -2372,6 +2524,7 @@ impl Client {
         }
         match call {
             Call::Advisory => {}
+            Call::IndexGet(key) => self.resync_target(&key.target),
             Call::WakeStop(key) => {
                 let message = if error.code == ErrorCode::OutcomeUnknown {
                     format!("Could not confirm whether the wake schedule stopped: {}", error.message)
@@ -2860,7 +3013,7 @@ impl Client {
             Call::ProjectIconList => self.state.project_icons = None,
             Call::Preview(id) => self.preview_replies.push((id, Err(error.message.clone()))),
             Call::VoiceStart(key) => {
-                if self.dictation.as_ref().is_some_and(|d| d.key == key && d.stream.is_none()) {
+                if self.dictation.as_ref().is_some_and(|d| d.key == key && d.stream.is_none() && !d.suspended) {
                     let text = if error.code == ErrorCode::OutcomeUnknown {
                         format!("Voice input may or may not have started, and it was not tried again: {}", error.message)
                     } else {
@@ -2870,6 +3023,13 @@ impl Client {
                 }
             }
             Call::VoiceStream => {}
+            // An older `hirdd` has no `op/settle`: the bubble stays as it was. Offline or cut
+            // off: asked again after the next reconnect.
+            Call::OpSettle { op, .. } => {
+                if error.code != ErrorCode::MethodNotFound {
+                    self.settling.remove(&op);
+                }
+            }
             Call::VoiceCallStart(key) => {
                 if self.voice_call.as_ref().is_some_and(|c| c.key == key && c.call_id.is_none()) {
                     let text = if error.code == ErrorCode::OutcomeUnknown {
@@ -2975,6 +3135,14 @@ impl Client {
                     self.state.hub.request_feed = Some(feed);
                 }
             }
+            attach::names::NOTIFICATIONS_REQUESTS_PATCH => {
+                let Ok(patch) = serde_json::from_value::<attach::RequestFeedPatch>(params) else { return };
+                let applied = self.state.hub.request_feed.as_mut().is_some_and(|feed| feed.apply(&patch));
+                // Not the list it was made from (a change missed): ask for the whole list.
+                if !applied && self.request_feed && !self.pending.values().any(|c| matches!(c, Call::RequestFeed)) {
+                    self.request(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({}), Call::RequestFeed);
+                }
+            }
             attach::names::NOTIFICATIONS_OPEN => {
                 if let Ok(open) = serde_json::from_value::<attach::NotificationOpen>(params) {
                     if let Some(text) = &open.error { self.error(None, text.clone()); }
@@ -3020,8 +3188,14 @@ impl Client {
                 }
             }
             hub_names::VIEW_CHANGED => {
+                self.view_revision = None;
                 self.state.apply_view(&params);
                 self.clear_shown_unseen();
+            }
+            attach::names::INDEX_PATCH => {
+                if let Ok(p) = serde_json::from_value::<attach::IndexPatch>(params) {
+                    self.on_index_patch(p);
+                }
             }
             hub_names::INDEX_CHANGED => {
                 if let Some(t) = params.get("target").and_then(Value::as_str).map(TargetId::new) {
@@ -3131,11 +3305,15 @@ impl Client {
             }
             m::THREAD_UPDATED => {
                 if let Ok(p) = serde_json::from_value::<ThreadUpdatedParams>(n.params) {
+                    let fetching = self.pending.values().any(|c| matches!(c, Call::IndexGet(k) if k.target == target));
                     if !self.note_sync_live_change(&target, &p.thread.id)
+                        && !self.background
+                        && !fetching
                         && let Some(t) = self.state.target_mut(&target)
                     {
                         t.sync_token = p.token;
                     }
+                    self.lean_rows.remove(&ThreadKey::new(target.clone(), p.thread.id.clone()));
                     let coordinator = p.thread.resource_incident.is_some().then(|| ThreadKey::new(target.clone(), p.thread.id.clone()));
                     self.state.upsert_summary(&target, p.thread);
                     if let Some(key) = coordinator && self.showing.iter().flatten().any(|shown| *shown == key) {
@@ -3174,6 +3352,7 @@ impl Client {
 
     fn load_target(&mut self, target: &TargetId) {
         if self.state.target(target).is_some_and(|record| record.connected()) {
+            self.settle_unknown_sends(target);
             // Retry only content reads interrupted by the previous connection, never Plan
             // decisions/toggles. This hook runs after a successful hello or target reconnect.
             let waiting: Vec<_> = self.plan_reads_waiting.iter().filter(|(key, _)| &key.target == target).cloned().collect();
@@ -3201,6 +3380,60 @@ impl Client {
         let first_remote_page = token.as_str().is_empty() && self.drafts_on_device();
         let params = hird_protocol::ThreadSyncParams { token, max_bytes: first_remote_page.then_some(24 * 1024) };
         self.routed(target, m::THREAD_SYNC, json!(params), Call::Sync { target: target.clone(), connected, live });
+    }
+
+    /// `hub/index/patch` (P619): the changed fields of a thread this window holds. A patch
+    /// whose result is not the summary the hub described is not applied; the target is synced
+    /// from the token instead (which has not moved past the change).
+    fn on_index_patch(&mut self, p: attach::IndexPatch) {
+        let key = ThreadKey::new(p.target.clone(), p.thread_id.clone());
+        let next = self.state.summary(&key).and_then(|base| attach::apply_index_patch(base, &p));
+        let Some(next) = next else {
+            // The token stays before this change until the row is fetched.
+            if !self.pending.values().any(|c| matches!(c, Call::IndexGet(k) if *k == key)) {
+                let params = attach::ThreadRef { target: key.target.clone(), thread_id: key.thread.clone() };
+                self.request(attach::names::INDEX_GET, json!(params), Call::IndexGet(key));
+            }
+            return;
+        };
+        let params = ThreadUpdatedParams { thread: next, token: p.token, rev: None };
+        let n = RoutedNotification { target: p.target, method: m::THREAD_UPDATED.to_owned(), params: json!(params) };
+        self.on_routed(n);
+    }
+
+    /// Sync a target from its token, now or once its pending sync answers.
+    fn resync_target(&mut self, target: &TargetId) {
+        if self.pending.values().any(|call| matches!(call, Call::Sync { target: t, .. } if t == target)) {
+            self.resync.insert(target.clone());
+        } else {
+            self.sync(target);
+        }
+    }
+
+    /// The app went to the background or came back (P619): an Android app the user left, a
+    /// window hidden in the tray. In the background the hub sends only requests, state
+    /// changes and what notifications need; coming back, the index is synced from its token
+    /// and the open threads that missed events are subscribed again.
+    pub fn set_background(&mut self, background: bool) {
+        if self.background == background {
+            return;
+        }
+        self.background = background;
+        if !self.state.hub.attached {
+            return; // the next hello says so
+        }
+        self.request(attach::names::CLIENT_VISIBILITY, json!(attach::ClientVisibilityParams { background }), Call::Visibility);
+        if !background {
+            let targets: Vec<TargetId> = self.state.targets.iter().filter(|t| t.connected()).map(|t| t.entry.id.clone()).collect();
+            for t in targets {
+                self.sync(&t);
+            }
+        }
+    }
+
+    /// Whether the app is in the background.
+    pub fn background(&self) -> bool {
+        self.background
     }
 
     /// A push is current for its row but may jump ahead of the page cursor.
@@ -3520,6 +3753,7 @@ impl Client {
             self.set_view(key, all_off);
         }
         self.state.view.remove(key);
+        self.view_revision = None;
         if self.state.selection == Selection::Thread(key.clone()) {
             self.state.selection = Selection::None;
         }
@@ -3533,14 +3767,32 @@ impl Client {
     }
 
     /// Read a single opening page for the local startup cache. This never selects,
-    /// subscribes or publishes presence, and only one background read is in flight.
+    /// subscribes or publishes presence, and only one background read is in flight. Not while
+    /// the app is in the background (P620): the saved pages are brought up to date when it
+    /// comes back, and in the background each read woke the radio.
     pub fn read_startup_page(&mut self, key: &ThreadKey) -> bool {
-        if !self.state.hub.attached || self.state.hub.reconnecting
+        if !self.state.hub.attached || self.state.hub.reconnecting || self.background
             || self.pending.values().any(|call| matches!(call, Call::ReadStartupPage(..)))
         { return false; }
         let Some(hub) = self.state.hub.hub_id.clone() else { return false };
-        let params = json!({ "threadId": key.thread, "maxBytes": PAGE_BYTES, "maxItems": PAGE_ITEMS, "wholeTurns": true });
+        // The saved page keeps message text only, so only messages are asked for (P617). A
+        // target that does not know `messagesOnly` sends an ordinary page, filtered here.
+        let params = json!({ "threadId": key.thread, "maxBytes": STARTUP_READ_BYTES, "maxItems": PAGE_ITEMS, "wholeTurns": true, "messagesOnly": true });
         self.routed(&key.target, m::THREAD_READ, params, Call::ReadStartupPage(key.clone(), hub));
+        true
+    }
+
+    /// The startup page of a thread this window holds live and current, from its transcript:
+    /// nothing crosses the link (P617). False when the transcript is not the live newest window.
+    pub fn startup_page_from_live(&mut self, key: &ThreadKey) -> bool {
+        if !self.state.hub.attached || self.state.hub.reconnecting || self.live_view_unavailable(key) { return false; }
+        let Some(hub) = self.state.hub.hub_id.clone() else { return false };
+        let Some(t) = self.state.transcripts.get(key) else { return false };
+        if t.position.is_none() || t.loading.is_some() || t.newer_cursor.is_some() || t.history_away || t.history_error.is_some() {
+            return false;
+        }
+        let page = crate::startup::SavedPage::from_items(hub, key, t.items().iter().rev());
+        self.startup_page = Some((key.clone(), Some(page)));
         true
     }
 
@@ -3633,8 +3885,45 @@ impl Client {
         );
     }
 
+    /// Fetch whole the lean rows (P619) of `key`'s family: what its agents panel shows.
+    fn complete_family(&mut self, key: &ThreadKey) {
+        if self.lean_rows.is_empty() {
+            return;
+        }
+        let children = self.state.children_index();
+        let mut family = vec![key.clone()];
+        let mut stack = vec![key.address()];
+        let mut seen = BTreeSet::new();
+        while let Some(a) = stack.pop() {
+            if !seen.insert(a.clone()) { continue; }
+            for k in children.get(&a).into_iter().flatten() {
+                family.push(k.clone());
+                stack.push(k.address());
+            }
+        }
+        if let Some(parent) = self.state.summary(key).and_then(|s| s.spawned_by.clone()) {
+            family.extend(children.get(&parent).into_iter().flatten().cloned());
+            family.extend(self.state.key_of(&parent));
+        }
+        let requested: HashSet<ThreadKey> = self.pending.values()
+            .filter_map(|c| match c { Call::IndexRows(t, ids) => Some(ids.iter().map(|id| ThreadKey::new(t.clone(), id.clone())).collect::<Vec<_>>()), _ => None })
+            .flatten().collect();
+        let mut by_target: std::collections::BTreeMap<TargetId, Vec<ThreadId>> = std::collections::BTreeMap::new();
+        for k in family {
+            if self.lean_rows.contains(&k) && !requested.contains(&k) {
+                let ids = by_target.entry(k.target.clone()).or_default();
+                if !ids.contains(&k.thread) { ids.push(k.thread); }
+            }
+        }
+        for (target, thread_ids) in by_target {
+            let params = attach::IndexRowsParams { target: target.clone(), thread_ids: thread_ids.clone() };
+            self.request(attach::names::INDEX_ROWS, json!(params), Call::IndexRows(target, thread_ids));
+        }
+    }
+
     /// Load and follow a transcript while leaving selection and read state alone.
     pub fn watch_transcript(&mut self, key: &ThreadKey) {
+        self.complete_family(key);
         self.state.copies.following.remove(key);
         let detached = self.state.copies.detached.remove(key);
         let fresh = !self.state.transcripts.contains_key(key);
@@ -3872,6 +4161,49 @@ impl Client {
 
     /// `hirdd` answered the send: queued, it leaves the transcript (the queue shows it);
     /// otherwise it waits for its own item, which replaces it.
+    /// After a reattach or a target's reconnect: ask the target where each Send stands whose
+    /// answer was lost (P618). `op/settle` reads the target's operation log and, for one it
+    /// never received, fences it so a late copy is refused: it never sends the message again
+    /// (invariant 10).
+    fn settle_unknown_sends(&mut self, target: &TargetId) {
+        let asks: Vec<(ThreadKey, OpId, String)> = self.state.transcripts.iter()
+            .filter(|(key, _)| &key.target == target)
+            .flat_map(|(key, t)| t.pending().iter()
+                .filter(|p| p.state == crate::sending::SendState::Unknown)
+                .map(move |p| (key.clone(), p.op.clone(), p.method.clone())))
+            .filter(|(_, op, _)| !self.settling.contains(op))
+            .collect();
+        for (key, op, method) in asks {
+            self.settling.insert(op.clone());
+            let params = json!(hird_protocol::OpSettleParams { op_id: op.clone(), method });
+            self.routed(target, m::OP_SETTLE, params, Call::OpSettle { key, op });
+        }
+    }
+
+    /// Where a Send stands, from its target: sent, failed, or never arrived (then Retry is
+    /// offered, a new operation on the user's click). Running or still unknown: unchanged.
+    fn on_settled(&mut self, key: &ThreadKey, op: &OpId, result: Value) {
+        use hird_protocol::OpSettleState as S;
+        let Ok(settled) = serde_json::from_value::<hird_protocol::OpSettleResult>(result) else { return };
+        let failed = match settled.state {
+            S::Done => {
+                self.echo_answered(key, op, &settled.result.unwrap_or_default());
+                return;
+            }
+            S::Failed => settled.error.map_or_else(|| "the target refused it".to_owned(), |e| e.message),
+            S::Fenced => "it did not reach the target before the connection dropped".to_owned(),
+            S::Running | S::Unknown | S::Other(_) => return,
+        };
+        let rev = self.state.next_stamp();
+        if let Some(t) = self.state.transcripts.get_mut(key) {
+            t.update_pending(op, rev, |p| {
+                if p.state == crate::sending::SendState::Unknown {
+                    p.state = crate::sending::SendState::Failed(failed);
+                }
+            });
+        }
+    }
+
     fn echo_answered(&mut self, key: &ThreadKey, op: &OpId, result: &Value) {
         let rev = self.state.next_stamp();
         let Some(t) = self.state.transcripts.get_mut(key) else { return };
@@ -4221,6 +4553,7 @@ impl Client {
     fn view_entry(&mut self, key: &ThreadKey, patch: &crate::state::ViewPatch) -> Value {
         let settled = patch.settled.or_else(|| (patch.unseen == Some(false)
             && self.state.should_settle_resource(key)).then_some(true));
+        self.view_revision = None;
         let v = self.state.view.entry(key.clone()).or_default();
         let mut params = json!({ "target": key.target, "threadId": key.thread });
         if let Some(p) = patch.pinned {
@@ -5259,6 +5592,7 @@ impl Client {
     /// "Clear cache": the hub drops its cache (drafts are never touched), and the window
     /// reloads every target.
     pub fn clear_cache(&mut self) {
+        self.view_revision = None;
         self.request(hub_names::CACHE_CLEAR, json!({}), Call::Ignore);
         self.pending.retain(|_, call| !matches!(call, Call::Sync { .. }));
         let ids: Vec<TargetId> = self.state.targets.iter().map(|t| t.entry.id.clone()).collect();
@@ -5633,6 +5967,125 @@ mod index_tests {
         assert!(client.state.summary(&key("second")).is_some());
         assert!(!client.state.hub.index_pending.contains(&target));
     }
+
+    /// P619: a patch applies when its result is what the hub described; otherwise the row is
+    /// fetched and the token waits before the change.
+    #[test]
+    fn index_patches_apply_or_fetch_the_row() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let target = TargetId::new("local");
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id": target, "name": "Local", "enabled": true, "transport": {"kind": "local"}, "state": {"status": "connected"}}
+        ])).unwrap());
+        let row: ThreadSummary = serde_json::from_value(json!({
+            "id": "t1", "title": "One", "instance": "fake", "cwd": "/work", "state": "idle",
+            "control": "free", "originKind": "interactive", "createdAt": "2026-11-27T00:00:00Z",
+            "updatedAt": "2026-11-27T00:00:00Z"
+        })).unwrap();
+        let key = ThreadKey::new(target.clone(), "t1");
+        client.state.upsert_summary(&target, row.clone());
+        client.state.target_mut(&target).unwrap().sync_token = hird_protocol::SyncToken::new("t0");
+
+        let mut next = row.clone();
+        next.preview = "working".into();
+        let (set, unset) = attach::summary_diff(&row, &next);
+        let patch = |token: &str, hash: String| json!(attach::IndexPatch {
+            target: target.clone(), thread_id: "t1".into(), token: hird_protocol::SyncToken::new(token), set: set.clone(), unset: unset.clone(), hash,
+        });
+        client.on_notification(attach::names::INDEX_PATCH, patch("t1", attach::summary_hash(&next)));
+        assert_eq!(client.state.summary(&key).unwrap().preview, "working");
+        assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t1");
+
+        // A base the hub did not describe: nothing is applied; the row is fetched.
+        client.on_notification(attach::names::INDEX_PATCH, patch("t2", "0000000000000000".into()));
+        assert!(client.pending.values().any(|c| matches!(c, Call::IndexGet(k) if *k == key)));
+        client.on_notification(attach::names::NOTIFICATION, json!({
+            "target": target, "method": m::THREAD_UPDATED, "params": { "thread": row, "token": "t3" }
+        }));
+        assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t1", "the token waits for the fetched row");
+        let id = client.pending.iter().find(|(_, c)| matches!(c, Call::IndexGet(_))).unwrap().0.clone();
+        let mut fetched = next;
+        fetched.title = "Fetched".into();
+        client.handle(Message::Response { id, result: json!({ "thread": fetched }) });
+        assert_eq!(client.state.summary(&key).unwrap().title, "Fetched");
+    }
+
+    /// P619: a packed listing fills the index; lean rows of an opened family are fetched whole.
+    #[test]
+    fn a_packed_listing_is_unpacked_and_an_opened_family_is_fetched_whole() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let target = TargetId::new("local");
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id": target, "name": "Local", "enabled": true, "transport": {"kind": "local"}, "state": {"status": "connected"}}
+        ])).unwrap());
+        let row = |id: &str, parent: Option<&str>| -> ThreadSummary {
+            let mut v = json!({
+                "id": id, "title": id, "instance": "fake", "cwd": "/home/user/project", "state": "done", "preview": format!("asked {id}"),
+                "model": "opus", "control": "free", "originKind": "hird", "createdAt": "2026-11-27T00:00:00Z", "updatedAt": "2026-11-27T00:00:00Z"
+            });
+            if let Some(p) = parent { v["spawnedBy"] = json!(format!("local/{p}")); }
+            serde_json::from_value(v).unwrap()
+        };
+        let rows = vec![row("parent", None), row("worker", Some("parent")), row("other", None)];
+        client.sync(&target);
+        let id = client.pending.iter().find(|(_, c)| matches!(c, Call::Sync { .. })).unwrap().0.clone();
+        client.handle(Message::Response { id, result: json!({
+            "changed": [], "removed": [], "token": "t1", "more": false, "full": true, "packed": attach::pack_rows(&rows)
+        }) });
+        let key = |id: &str| ThreadKey::new(target.clone(), id);
+        assert_eq!(client.state.summary(&key("worker")).unwrap().model, None, "listed lean");
+        assert_eq!(client.state.summary(&key("worker")).unwrap().preview, "asked worker", "the sidebar filter matches the preview");
+        assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t1");
+
+        client.open(&key("worker"));
+        let (id, ids) = client.pending.iter().find_map(|(id, c)| match c { Call::IndexRows(_, ids) => Some((id.clone(), ids.clone())), _ => None }).unwrap();
+        let mut ids: Vec<&str> = ids.iter().map(ThreadId::as_str).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["parent", "worker"], "the opened thread and its parent, not an unrelated thread");
+        client.handle(Message::Response { id, result: json!({ "threads": [rows[0], rows[1]] }) });
+        assert!(client.state.summary(&key("worker")).unwrap().model.is_some());
+        assert_eq!(client.state.summary(&key("other")).unwrap().model, None);
+    }
+
+    /// P619: in the background the token does not move, so coming back syncs what was skipped.
+    #[test]
+    fn the_background_keeps_the_token_and_coming_back_syncs() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let target = TargetId::new("local");
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id": target, "name": "Local", "enabled": true, "transport": {"kind": "local"}, "state": {"status": "connected"}}
+        ])).unwrap());
+        client.state.hub.attached = true;
+        client.state.target_mut(&target).unwrap().sync_token = hird_protocol::SyncToken::new("t0");
+        client.set_background(true);
+        assert!(client.pending.values().any(|c| matches!(c, Call::Visibility)));
+        client.on_notification(attach::names::NOTIFICATION, json!({
+            "target": target, "method": m::THREAD_UPDATED, "params": { "thread": {
+                "id": "t1", "title": "One", "instance": "fake", "cwd": "/work", "state": "needsAttention",
+                "control": "free", "originKind": "interactive", "createdAt": "2026-11-27T00:00:00Z",
+                "updatedAt": "2026-11-27T00:00:00Z" }, "token": "t5" }
+        }));
+        assert!(client.state.summary(&ThreadKey::new(target.clone(), "t1")).is_some(), "state changes still arrive");
+        assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t0");
+        client.set_background(false);
+        assert!(client.pending.values().any(|c| matches!(c, Call::Sync { target: t, .. } if *t == target)));
+    }
+}
+
+/// A `thread/sync` answer, with a packed page (P619) unpacked; and the ids of its lean rows.
+fn unpack_sync(mut result: Value) -> Option<(ThreadSyncResult, HashSet<ThreadId>)> {
+    let mut lean = HashSet::new();
+    if let Some(packed) = result.as_object_mut().and_then(|o| o.remove("packed")) {
+        let packed: attach::PackedRows = serde_json::from_value(packed).ok()?;
+        let rows = attach::unpack_rows(&packed)?;
+        for i in &packed.partial {
+            if let Some(id) = rows.get(*i as usize).and_then(|r| r.get("id")).and_then(Value::as_str) {
+                lean.insert(ThreadId::new(id));
+            }
+        }
+        result["changed"] = Value::Array(rows);
+    }
+    serde_json::from_value(result).ok().map(|r| (r, lean))
 }
 
 #[cfg(test)]
@@ -6835,6 +7288,172 @@ mod voice_tests {
         let (_, params) = last_request(&wire, attach::names::VOICE_START);
         assert!(params.get("target").is_none() && params.get("threadId").is_none(), "{params}");
         assert_eq!(client.dictation().unwrap().key, draft);
+    }
+
+    /// The bytes of `n` samples of a ramp, `pcm16le`.
+    fn ramp(n: i16) -> Vec<u8> {
+        (0..n).flat_map(|i| i.wrapping_mul(300).to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn a_remote_window_sends_ima_adpcm_where_the_hub_decodes_it_and_counts_encoded_bytes() {
+        let (mut client, wire, key) = setup(true);
+        client.set_compact_audio(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        let (id, params) = last_request(&wire, attach::names::VOICE_START);
+        assert_eq!(params["encodings"], json!(["opus", "imaAdpcm"]), "Opus first, where it can carry the format");
+        client.voice_audio(&ramp(11));
+        let mut answer = opened("box", 3, 4);
+        answer["encoding"] = json!("imaAdpcm");
+        deliver(&mut client, &wire, Message::Response { id, result: answer });
+        // Credit 4 (encoded bytes): 8 samples go, 3 wait.
+        assert_eq!(wire.borrow().data.len(), 1);
+        assert_eq!(wire.borrow().data[0].1.len(), 4);
+        client.voice_stop();
+        let (_, stop) = last_request(&wire, attach::names::VOICE_STOP);
+        assert_eq!(stop["bytes"], 6, "4 sent, then 3 samples and a padded half byte");
+        deliver(&mut client, &wire, Message::notification(m::STREAM_CREDIT, json!({ "stream": 3, "bytes": 100 })));
+        let sent: usize = wire.borrow().data.iter().map(|(_, b)| b.len()).sum();
+        assert_eq!(sent, 6);
+        let wire_bytes: Vec<u8> = wire.borrow().data.iter().flat_map(|(_, b)| b.clone()).collect();
+        let back = hird_protocol::adpcm::Decoder::new().decode(&wire_bytes);
+        assert_eq!(back.len(), 24, "12 samples: the 11 and the padding");
+
+        // A hub that does not decode answers without `encoding`: plain PCM.
+        let (mut client, wire, key) = setup(true);
+        client.set_compact_audio(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        let (id, _) = last_request(&wire, attach::names::VOICE_START);
+        client.voice_audio(&ramp(2));
+        deliver(&mut client, &wire, Message::Response { id, result: opened("box", 3, 100) });
+        assert_eq!(wire.borrow().data, vec![(StreamId(3), ramp(2))]);
+        // A local window asks for nothing.
+        let (mut client, wire, key) = setup(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        let (_, params) = last_request(&wire, attach::names::VOICE_START);
+        assert!(params.get("encodings").is_none(), "{params}");
+    }
+
+    /// A Send whose answer was lost: after the reattach the window asks `op/settle` (P618).
+    fn lost_send() -> (Client, Rc<RefCell<Wire>>, ThreadKey, OpId) {
+        let (mut client, wire, key) = setup(false);
+        client.state.drafts.insert(key.clone(), crate::state::Draft { text: "hello".into(), ..Default::default() });
+        client.state.transcripts.get_mut(&key).unwrap().control = Some(hird_protocol::Control::Free);
+        assert!(client.send(&key), "sent");
+        let (_, sent) = last_request(&wire, attach::names::REQUEST);
+        let op = OpId::new(sent["params"]["opId"].as_str().unwrap());
+        client.rebind(Box::new(Recording(wire.clone())));
+        let state = |c: &Client| c.state.transcripts[&key].pending()[0].state.clone();
+        assert_eq!(state(&client), crate::sending::SendState::Unknown);
+        let targets: Vec<_> = client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        let (hello, _) = last_request(&wire, attach::names::HELLO);
+        deliver(&mut client, &wire, Message::Response { id: hello, result: json!({ "build": "test", "targets": targets }) });
+        (client, wire, key, op)
+    }
+
+    fn settle_request(wire: &Rc<RefCell<Wire>>) -> (RpcId, Value) {
+        wire.borrow().sent.iter().rev().find_map(|m| match m {
+            Message::Request { id, method, params } if method == attach::names::REQUEST && params["method"] == m::OP_SETTLE => Some((id.clone(), params.clone())),
+            _ => None,
+        }).expect("an op/settle")
+    }
+
+    #[test]
+    fn a_send_whose_answer_was_lost_is_settled_after_the_reattach_never_sent_again() {
+        let (mut client, wire, key, op) = lost_send();
+        let (id, settle) = settle_request(&wire);
+        assert_eq!(settle["target"], "box");
+        assert_eq!(settle["params"], json!({ "opId": op, "method": "turn/start" }));
+        let turn_starts = wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { params, .. } if params["method"] == "turn/start")).count();
+        assert_eq!(turn_starts, 1, "never sent again");
+        // It never arrived, and now never will: Retry is offered.
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "state": "fenced" }) });
+        let p = client.state.transcripts[&key].pending()[0].clone();
+        assert!(matches!(p.state, crate::sending::SendState::Failed(_)), "{:?}", p.state);
+        assert!(p.can_retry());
+
+        // It ran: the bubble is an ordinary sent message.
+        let (mut client, wire, key, _) = lost_send();
+        let (id, _) = settle_request(&wire);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "state": "done", "result": { "turnId": "turn-9" } }) });
+        let p = client.state.transcripts[&key].pending()[0].clone();
+        assert_eq!(p.state, crate::sending::SendState::Sent);
+        assert_eq!(p.turn.as_ref().map(|t| t.as_str()), Some("turn-9"));
+
+        // An older hirdd: unchanged, and not asked again on this connection.
+        let (mut client, wire, key, _) = lost_send();
+        let (id, _) = settle_request(&wire);
+        deliver(&mut client, &wire, Message::Error { id: Some(id), error: ErrorObject::new(ErrorCode::MethodNotFound, "no") });
+        assert_eq!(client.state.transcripts[&key].pending()[0].state, crate::sending::SendState::Unknown);
+    }
+
+    #[test]
+    fn opus_goes_in_whole_20_ms_packets_and_credit_counts_the_pcm_they_decode_to() {
+        let (mut client, wire, key) = setup(true);
+        client.set_compact_audio(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        let (id, _) = last_request(&wire, attach::names::VOICE_START);
+        // 1.5 frames of 16 kHz audio (a frame is 320 samples, 640 bytes).
+        client.voice_audio(&ramp(480));
+        let mut answer = opened("box", 3, 640 * 4);
+        answer["encoding"] = json!("opus");
+        deliver(&mut client, &wire, Message::Response { id, result: answer });
+        let sent = |w: &Rc<RefCell<Wire>>| w.borrow().data.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>().concat();
+        let mut decoder = hird_protocol::opus_stream::Decoder::new(16_000).unwrap();
+        assert_eq!(decoder.push(&sent(&wire)).unwrap().len(), 640, "one whole frame now; the half waits");
+        client.voice_stop();
+        let (_, stop) = last_request(&wire, attach::names::VOICE_STOP);
+        assert_eq!(stop["bytes"], 1280, "the padded last frame counts whole");
+        let all = sent(&wire);
+        assert!(all.len() < 300, "{} bytes for 40 ms of audio", all.len());
+        let mut decoder = hird_protocol::opus_stream::Decoder::new(16_000).unwrap();
+        assert_eq!(decoder.push(&all).unwrap().len(), 1280);
+    }
+
+    #[test]
+    fn a_dictation_survives_a_lost_connection_and_starts_again_with_the_whole_recording() {
+        let (mut client, wire, key) = setup(true);
+        client.voice_start(&thread(&key), Some("pt-BR".into())).unwrap();
+        let (id, first) = last_request(&wire, attach::names::VOICE_START);
+        deliver(&mut client, &wire, Message::Response { id, result: opened("box", 3, 4) });
+        client.voice_audio(b"0123456789");
+        deliver(&mut client, &wire, Message::notification(attach::names::VOICE_TRANSCRIPT,
+            json!({ "target": "box", "stream": 3, "text": "old words", "final": false })));
+        // The link drops: nothing ends, the recording goes on.
+        client.rebind(Box::new(Recording(wire.clone())));
+        let d = client.dictation().expect("the dictation waits");
+        assert!(d.suspended);
+        assert_eq!(d.text, "old words", "the words so far stay until new ones replace them");
+        assert!(client.take_dictation_outcome().is_none());
+        client.voice_audio(b"ab");
+        client.voice_stop();
+        assert_eq!(wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { method, .. } if method == attach::names::VOICE_START)).count(), 1,
+            "nothing is started while detached");
+        // Attached again: a new start (a new operation), then everything from the beginning.
+        let (hello, _) = last_request(&wire, attach::names::HELLO);
+        wire.borrow_mut().data.clear();
+        deliver(&mut client, &wire, Message::Response { id: hello, result: json!({ "build": "test", "targets": [] }) });
+        let (id, again) = last_request(&wire, attach::names::VOICE_START);
+        assert_ne!(again["opId"], first["opId"]);
+        assert_eq!(again["language"], "pt-BR");
+        deliver(&mut client, &wire, Message::Response { id, result: opened("box", 5, 100) });
+        assert_eq!(wire.borrow().data, vec![(StreamId(5), b"0123456789ab".to_vec())]);
+        let (_, stop) = last_request(&wire, attach::names::VOICE_STOP);
+        assert_eq!(stop, json!({ "target": "box", "stream": 5, "bytes": 12 }));
+        deliver(&mut client, &wire, Message::notification(attach::names::VOICE_TRANSCRIPT,
+            json!({ "target": "box", "stream": 5, "text": "all the words", "final": true })));
+        deliver(&mut client, &wire, Message::notification(attach::names::VOICE_ENDED, json!({ "target": "box", "stream": 5 })));
+        assert_eq!(client.take_dictation_outcome().unwrap().text, "all the words");
+
+        // A cancel while detached ends it at once; nothing is started later.
+        let (mut client, wire, key) = setup(true);
+        client.voice_start(&thread(&key), None).unwrap();
+        client.rebind(Box::new(Recording(wire.clone())));
+        client.voice_cancel();
+        assert!(client.dictation().is_none());
+        let (hello, _) = last_request(&wire, attach::names::HELLO);
+        deliver(&mut client, &wire, Message::Response { id: hello, result: json!({ "build": "test", "targets": [] }) });
+        assert_eq!(wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { method, .. } if method == attach::names::VOICE_START)).count(), 1);
     }
 
     #[test]

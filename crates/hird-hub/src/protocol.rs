@@ -10,9 +10,13 @@
 //! 1. `hub/request { target, method: "thread/subscribe", params: { threadId, epoch?, afterSeq? } }`.
 //!    The hub holds the one upstream subscription (shared by every window) and answers once
 //!    the thread is in the cache: `replay` with nothing to replay when the window's position
-//!    is exactly the cache's, otherwise `reset` with the cache's position.
+//!    is exactly the cache's; `replay` from the window's own position when the hub's ring of
+//!    recent events covers it, the missed events (collapsed) sent before any live one (P617);
+//!    otherwise `reset` with the cache's position.
 //! 2. On `reset`, read the thread from the cache file — items and position in one read
-//!    transaction ([`crate::cache::Cache::thread`]).
+//!    transaction ([`crate::cache::Cache::thread`]). A client on another machine sends
+//!    `thread/read`; the hub answers its first page from the cache while it holds the thread
+//!    live and current, else relays it to the target (P617).
 //! 3. Apply `hub/notification { method: "thread/event" }` events whose position is strictly
 //!    after the one you read. The hub forwards an event only after committing it, so nothing
 //!    is missed and nothing is applied twice.
@@ -646,6 +650,30 @@ impl ThreadView {
 pub struct ViewGetResult {
     /// Every thread that has a preference.
     pub views: Vec<ThreadView>,
+    /// `hub/view/get` only (P619): a digest of the whole list, to send back next time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// The list is the one `revision` names, which the window already holds: `views` is empty.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
+}
+
+/// `hub/view/get` params (P619): the revision the window holds, if any.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewGetParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+}
+
+/// A digest of a view list (FNV-1a 64 of its JSON).
+pub fn views_revision(views: &[ThreadView]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in serde_json::to_vec(views).unwrap_or_default() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 /// `hub/view/set` params: a patch of one thread's view preferences.

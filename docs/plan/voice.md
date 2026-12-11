@@ -123,9 +123,46 @@ window.
 | `hub/voice/ended` | hub → the starting window only | `{ target, stream, error? }` |
 
 The hub keeps no audio and no transcript: nothing is cached or written. If the window
-disconnects the hub sends `voice/cancel`. If the target connection drops the hub sends the
+disconnects the hub sends `voice/cancel`; it does the same for the dictations of an earlier
+connection of the same window run when that run says hello again (`viewLease`, P618). If the target connection drops the hub sends the
 window `hub/voice/ended` with an error. A window that overruns its credit has its dictation
 cancelled. `voice/*` is refused through `hub/request` ("use the hub voice methods").
+
+### Audio on the attach link (P618)
+
+A window whose hub is on another machine (a phone over Tailscale, a PC attached to a remote
+hub) offers `encodings: ["opus", "imaAdpcm"]` in `hub/voice/start`, best first (Opus only where
+it can carry the format: mono at 8, 12, 16, 24 or 48 kHz). When the chosen transcriber takes
+mono `pcm16le`, the hub answers with the first one it decodes as `encoding`.
+
+**Opus** (`hird_protocol::opus_stream`, the pure-Rust `opus-pure` codec on both ends: no C
+library, the same build on every platform). The window encodes 20 ms packets at about
+20 kbit/s (VoIP, speech, complexity 5) at the transcriber's rate and sends
+`[length: u16 LE][packet]` records, which may be split across data frames. On that stream
+**credit counts PCM bytes**: each packet costs the 20 ms of PCM it decodes to, the hub checks
+the decoded length against the target's credit, grants pass through unchanged, and
+`hub/voice/stop`'s `bytes` is the PCM total, passed on unchanged; the last partial frame is
+padded with silence. A record that is not Opus ends the dictation with an error. About 12 KB
+for 5 s at 16 kHz instead of 160 KB. On Android the shared Rust controller encodes, from the
+PCM the app records: no `MediaCodec`, and the same code on the desktop.
+
+**IMA ADPCM** (when Opus cannot carry the format, or the hub does not decode Opus). The hub
+decodes the stream
+(`hird_protocol::adpcm`: no headers, two samples a byte, the earlier in the low nibble, state
+carried across frames, an odd last sample padded) back to `pcm16le` before it forwards it.
+The window then sends a quarter of the bytes (8 KB/s at 16 kHz instead of 32). On that stream
+the window's credit is a quarter of the target's (the remainder carried to the next grant), and
+`hub/voice/stop`'s `bytes` counts encoded bytes, which the hub multiplies by four for the
+target. A hub that does not decode ignores `encodings` and answers without `encoding`; the
+window then sends `format` as it is. The audio is still never written anywhere. A local window
+offers nothing.
+
+**A dictation survives a lost connection (P618).** The window keeps the whole recording in
+memory (up to `maxSeconds`, else two minutes; at most 16 MiB) and keeps recording while it is
+detached. After the next hello it starts a new dictation with a new operation id and sends the
+recording again from the start; the new transcript replaces the words shown. The old dictation
+ended with the old connection (see above), so nothing is transcribed twice into the composer.
+A longer recording, or a cancel while detached, ends as before.
 
 ## Work split
 

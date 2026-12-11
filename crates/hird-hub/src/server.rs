@@ -134,7 +134,7 @@ pub(crate) async fn serve(listener: &Listener, core: mpsc::UnboundedSender<CoreE
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             continue;
         };
-        if !attach(reader, writer, &core, &writers, false, std::future::pending()) {
+        if !attach(reader, writer, &core, &writers, false, None, std::future::pending()) {
             return;
         }
     }
@@ -152,26 +152,36 @@ pub(crate) fn attach(
     core: &mpsc::UnboundedSender<CoreEvent>,
     writers: &mpsc::UnboundedSender<JoinHandle<()>>,
     remote: bool,
+    socket: Option<socket2::Socket>,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> bool {
     let client: ClientKey = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = crate::attach_writer::channel();
-    if core.send(CoreEvent::Attached { client, tx, remote }).is_err() {
+    let inbound = tx.inbound();
+    if core.send(CoreEvent::Attached { client, tx, remote, socket }).is_err() {
         return false;
     }
     let _ = writers.send(tokio::spawn(write_loop(writer, rx)));
     let core = core.clone();
     tokio::spawn(async move {
         tokio::select! {
-            () = read_loop(client, reader, core.clone()) => {}
+            () = read_loop(client, reader, core.clone(), inbound) => {}
             () = stop => { let _ = core.send(CoreEvent::Detached { client }); }
         }
     });
     true
 }
 
-async fn read_loop(client: ClientKey, mut reader: impl AsyncRead + Unpin, core: mpsc::UnboundedSender<CoreEvent>) {
+/// `inbound`: set when the hub agreed to compression in its hello answer; the client sends
+/// `0x03` frames only after reading that answer, so they are refused until then.
+async fn read_loop(
+    client: ClientKey,
+    mut reader: impl AsyncRead + Unpin,
+    core: mpsc::UnboundedSender<CoreEvent>,
+    inbound: std::sync::Arc<std::sync::OnceLock<hird_protocol::compress::Algorithm>>,
+) {
     let mut decoder = message_chunks::Decoder::new(true);
+    decoder.limit_compression_window(hird_protocol::compress::HUB_WINDOW_LOG_MAX);
     let mut buf = vec![0u8; 64 * 1024];
     'outer: loop {
         let n = match reader.read(&mut buf).await {
@@ -180,6 +190,9 @@ async fn read_loop(client: ClientKey, mut reader: impl AsyncRead + Unpin, core: 
         };
         decoder.push(&buf[..n]);
         loop {
+            if let Some(algorithm) = inbound.get() {
+                decoder.enable_compression(*algorithm);
+            }
             match decoder.next_frame() {
                 Ok(Some(Frame::Message(payload))) => match Message::from_json(&payload) {
                     Ok(message) => {
@@ -201,10 +214,18 @@ async fn read_loop(client: ClientKey, mut reader: impl AsyncRead + Unpin, core: 
 }
 
 async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_writer::Receiver) {
-    let mut frame = Vec::new();
-    while let Some(message) = rx.recv().await {
-        if let Err(error) = message.encode(&mut frame) {
-            crate::core::log(format!("cannot send a hub message: {error}"));
+    let mut compressor = crate::attach_writer::BatchWriter::new(hird_protocol::compress::HUB_TO_CLIENT);
+    while let Some(first) = rx.recv().await {
+        let mut batch = rx.batch(first, &mut compressor);
+        let kinds = std::mem::take(&mut batch.kinds);
+        let frame = match compressor.encode_off_loop(batch).await {
+            Ok(frame) => frame,
+            Err(error) => {
+                crate::core::log(format!("cannot compress for a window, closing it: {error}"));
+                break;
+            }
+        };
+        if frame.is_empty() {
             continue;
         }
         use std::sync::atomic::Ordering::Relaxed;
@@ -214,6 +235,10 @@ async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_w
         rx.load.in_flight_bytes.store(0, Relaxed);
         if failed { break; }
         rx.load.written_bytes.fetch_add(frame.len(), Relaxed);
+        // Per-kind figures are raw (uncompressed) bytes; `written_bytes` is what went on the wire.
+        if let Ok(mut load_kinds) = rx.load.kinds.lock() {
+            for (kind, len) in &kinds { load_kinds.record(false, kind, *len); }
+        }
         if let Ok(mut duration) = rx.load.duration.lock() { duration.record(started.elapsed()); }
     }
     let _ = writer.shutdown().await;

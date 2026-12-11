@@ -60,6 +60,17 @@ struct Conn {
 
 #[derive(Debug, Default)]
 struct State {
+    /// `target/telemetry`'s answer; absent: the method is unknown.
+    telemetry: Option<Value>,
+    telemetry_reads: u64,
+    /// The stream compression this daemon speaks; `None`: an older daemon that ignores the offer.
+    compression: Option<hird_protocol::compress::Algorithm>,
+    /// What each connection agreed on in `initialize`.
+    compression_by_conn: BTreeMap<u64, hird_protocol::compress::Algorithm>,
+    /// `0x03` frames received from the hub, over every connection.
+    compressed_in: u64,
+    /// `0x03` frames written to the hub, over every connection.
+    compressed_out: u64,
     features: Option<Vec<hird_protocol::Capability>>,
     threads: BTreeMap<ThreadId, FakeThread>,
     index_changes: u64,
@@ -271,6 +282,16 @@ impl FakeDaemon {
 
     // ── Scripting ──────────────────────────────────────────────────────────────────────
 
+    /// Answers `target/telemetry` with `reading` from now on.
+    pub fn set_telemetry(&self, reading: Value) {
+        self.lock().telemetry = Some(reading);
+    }
+
+    /// How many times `target/telemetry` was read.
+    pub fn telemetry_reads(&self) -> u64 {
+        self.lock().telemetry_reads
+    }
+
     pub fn set_features(&self, features: Vec<hird_protocol::Capability>) {
         self.lock().features = Some(features);
     }
@@ -393,6 +414,17 @@ impl FakeDaemon {
     /// The thread's items as the harness has them.
     pub fn items(&self, thread: &str) -> Vec<Item> {
         self.lock().threads[&ThreadId::new(thread)].items.clone()
+    }
+
+    /// Speaks `algorithm` when the hub offers it (default: an older daemon without compression).
+    pub fn set_compression(&self, algorithm: Option<hird_protocol::compress::Algorithm>) {
+        self.lock().compression = algorithm;
+    }
+
+    /// `0x03` frames received and sent so far.
+    pub fn compressed_frames(&self) -> (u64, u64) {
+        let s = self.lock();
+        (s.compressed_in, s.compressed_out)
     }
 
     /// Drops every live connection, mid-stream (as a dying link would).
@@ -737,18 +769,38 @@ impl FakeDaemon {
         mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
     ) {
         let (mut reader, mut writer) = tokio::io::split(stream);
-        let mut decoder = FrameDecoder::new();
+        let mut decoder = hird_protocol::compress::Decoder::new();
+        // Fresh with every connection, like the real daemon's.
+        let mut encoder: Option<hird_protocol::compress::Encoder> = None;
         let mut buf = vec![0u8; 16 * 1024];
         loop {
             tokio::select! {
                 read = reader.read(&mut buf) => {
                     let n = match read { Ok(0) | Err(_) => break, Ok(n) => n };
+                    let compressed = {
+                        let mut d = FrameDecoder::new();
+                        d.push(&buf[..n]);
+                        std::iter::from_fn(|| d.next_outer(true).ok().flatten())
+                            .filter(|f| matches!(f, hird_protocol::frame::Outer::Compressed(_)))
+                            .count() as u64
+                    };
+                    self.lock().compressed_in += compressed;
                     decoder.push(&buf[..n]);
-                    while let Ok(Some(f)) = decoder.next_frame() {
+                    loop {
+                        let f = match decoder.next_frame() {
+                            Ok(Some(f)) => f,
+                            Ok(None) => break,
+                            // A broken frame ends the connection, as in the real daemon.
+                            Err(_) => { self.lock().conns.remove(&conn_id); return; }
+                        };
                         match f {
                             Frame::Message(payload) => {
                                 if let Ok(message) = Message::from_json(&payload) {
                                     self.on_message(conn_id, message, &tx);
+                                }
+                                // Agreed in this `initialize`: the hub may compress after the answer.
+                                if let Some(algorithm) = self.lock().compression_by_conn.get(&conn_id) {
+                                    decoder.enable(*algorithm);
                                 }
                             }
                             Frame::Data { stream, bytes } => {
@@ -773,6 +825,22 @@ impl FakeDaemon {
                 }
                 out = rx.recv() => {
                     let Some(bytes) = out else { break };
+                    // An empty write is the marker queued right after an agreeing answer.
+                    if bytes.is_empty() {
+                        if let Some(algorithm) = self.lock().compression_by_conn.get(&conn_id) {
+                            encoder = Some(hird_protocol::compress::Encoder::new(*algorithm, hird_protocol::compress::DAEMON_TO_HUB));
+                        }
+                        continue;
+                    }
+                    let bytes = match encoder.as_mut() {
+                        Some(encoder) => {
+                            let mut wire = Vec::new();
+                            if encoder.encode(&bytes, &mut wire).is_err() { break; }
+                            self.lock().compressed_out += 1;
+                            wire
+                        }
+                        None => bytes,
+                    };
                     if writer.write_all(&bytes).await.is_err() { break; }
                 }
             }
@@ -819,6 +887,9 @@ impl FakeDaemon {
                     }
                 }
                 let _ = tx.send(frame(&reply));
+                if method == names::INITIALIZE && self.lock().compression_by_conn.contains_key(&conn_id) {
+                    let _ = tx.send(Vec::new());
+                }
                 for m in out {
                     let _ = tx.send(frame(&m));
                 }
@@ -877,8 +948,14 @@ impl FakeDaemon {
                 let p: InitializeParams = serde_json::from_value(params).map_err(bad)?;
                 let negotiated =
                     negotiate(dialect::SUPPORTED, p.protocol).map_err(|e| e.to_error_object())?;
+                // `s` is this request's lock on the state.
+                let agreed = s.compression.filter(|a| p.compression.as_deref().is_some_and(|o| o.iter().any(|n| n == a.name())));
+                if let Some(a) = agreed {
+                    s.compression_by_conn.insert(conn_id, a);
+                }
                 let result = InitializeResult {
                     message_chunks: None,
+                    compression: agreed.map(|a| a.name().to_owned()),
                     terminal_unavailable_reason: None,
                     features: s.features.clone(),
                     protocol: negotiated.answer(),
@@ -898,6 +975,10 @@ impl FakeDaemon {
                 Ok(serde_json::to_value(result).unwrap())
             }
             names::PING => Ok(json!({})),
+            names::TARGET_TELEMETRY if s.telemetry.is_some() => {
+                s.telemetry_reads += 1;
+                Ok(s.telemetry.clone().unwrap_or_default())
+            }
             m if m.starts_with("hubHost/") => {
                 s.hub_host.calls.push((m.to_owned(), params.clone()));
                 match m {

@@ -246,8 +246,8 @@ fn constants_file(schema: &Value, schema_hash: &str) -> String {
     let frame = &schema["x-yaac-frame"];
     let _ = writeln!(
         out,
-        "/** Hard limit on a frame's length field (kind byte + payload). */\nexport const MAX_FRAME_LEN = {} as const;\n/** Frame kind of a JSON message. */\nexport const FRAME_KIND_MESSAGE = {} as const;\n/** Frame kind of a data frame (`u32 LE stream` + bytes). */\nexport const FRAME_KIND_DATA = {} as const;\n/** Initial (and smallest) data chunk. */\nexport const DATA_CHUNK_MIN = {} as const;\n/** Largest data chunk. */\nexport const DATA_CHUNK_MAX = {} as const;\n",
-        frame["maxFrameLen"], frame["kinds"]["message"], frame["kinds"]["data"], frame["dataChunkMin"], frame["dataChunkMax"]
+        "/** Hard limit on a frame's length field (kind byte + payload). */\nexport const MAX_FRAME_LEN = {} as const;\n/** Frame kind of a JSON message. */\nexport const FRAME_KIND_MESSAGE = {} as const;\n/** Frame kind of a data frame (`u32 LE stream` + bytes). */\nexport const FRAME_KIND_DATA = {} as const;\n/** Frame kind of a negotiated compressed frame (the next piece of the connection's stream). */\nexport const FRAME_KIND_COMPRESSED = {} as const;\n/** Initial (and smallest) data chunk. */\nexport const DATA_CHUNK_MIN = {} as const;\n/** Largest data chunk. */\nexport const DATA_CHUNK_MAX = {} as const;\n",
+        frame["maxFrameLen"], frame["kinds"]["message"], frame["kinds"]["data"], frame["kinds"]["compressed"], frame["dataChunkMin"], frame["dataChunkMax"]
     );
 
     // Method names.

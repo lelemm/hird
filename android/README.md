@@ -244,6 +244,25 @@ takes its design metrics from the controller and uses named local values before 
 
 ## Testing on the emulator
 
+**Against a real hub on a phone-like link.** `crates/hird-app/tests/android_emulator.rs`
+(`#[ignore]`) runs a hub and the real `hirdd` on its fake provider (which also transcribes and
+takes voice calls) under `$HIRD_EMU_DIR` (default `/tmp/hird-emu`, nothing of the user's own
+HIRD), behind the shaped, tapped proxy of `tests/support/link.rs` (75 ms ± 30 ms, 1 Mbit/s) on
+`127.0.0.1:$HIRD_EMU_PORT` (default 47391). The phone and the rig must be the same build:
+rebuild the x86_64 library after any change under `crates/`.
+
+```sh
+cargo test -p hird-app --features hub --test android_emulator -- --ignored --nocapture &
+adb shell am start -n dev.hird.android/.MainActivity --es hubAddress 10.0.2.2:47391
+echo help | socat - UNIX-CONNECT:/tmp/hird-emu/ctl   # one command per connection
+```
+
+Its commands start turns, streams, approvals and an agent's call in its threads (`viewed`, a
+120-turn transcript; `w0`…`w5`), stall, drop or cut the link (`stall`, `drop`, `offline`,
+`lossy`), and report what crossed it per method since a `mark` (`snap`), with chosen messages
+kept whole (`kept`, `full`: the hello, compression, dictation, `op/settle`, visibility,
+requests). `quit` ends it; remove its directory before the next run.
+
 For an ICE smoke test with the actual Android WebRTC library (no hub or provider needed), build
 and install the debug and instrumentation APKs, grant the debug app microphone permission, and
 run the device test:
