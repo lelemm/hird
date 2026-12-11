@@ -324,6 +324,9 @@ pub struct HubState {
     pub message_source: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
     pub reconnecting: bool,
+    /// The attach link's probe has gone unanswered a while (P618): the window says it is
+    /// checking the connection until a byte arrives or the link is given up.
+    pub link_checking: bool,
     /// How `hub/hello` ended.
     pub outcome: HelloOutcome,
     /// The hub's build.

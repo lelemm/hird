@@ -696,6 +696,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_network_change_replaces_an_attempt_stuck_on_the_old_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let mut app = window(AttachConfig { remote: Some(address), ..local(dir.path()) });
+        wait(&mut app, "the attempt did not fail", |a| a.hub.as_ref().unwrap().next_reattach.is_some());
+        // An attempt is in flight (its connect waits on a path that is gone).
+        let stuck = std::sync::Arc::new(std::sync::Mutex::new(crate::attach::HubAttach::stuck()));
+        let h = app.hub.as_mut().unwrap();
+        h.next_reattach = None;
+        h.attach = stuck.clone();
+        app.check_hub_link(false);
+        assert!(std::sync::Arc::ptr_eq(&app.hub.as_ref().unwrap().attach, &stuck), "back in view: the attempt goes on");
+        app.check_hub_link(true);
+        assert!(!std::sync::Arc::ptr_eq(&app.hub.as_ref().unwrap().attach, &stuck), "a network change starts a new one");
+    }
+
+    #[test]
+    fn failed_attempts_right_after_a_network_change_do_not_stretch_the_wait() {
+        use super::super::{NETWORK_SETTLE, REATTACH_SETTLING_MAX};
+        let dir = tempfile::tempdir().unwrap();
+        let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let mut app = window(AttachConfig { remote: Some(address), ..local(dir.path()) });
+        let mut attempt = |app: &mut HirdApp, changed: Option<Instant>| {
+            wait(app, "the attempt did not fail", |a| a.hub.as_ref().unwrap().next_reattach.is_some());
+            let h = app.hub.as_mut().unwrap();
+            h.network_changed_at = changed;
+            h.reattach_delay = Duration::from_millis(800);
+            h.next_reattach = Some(Instant::now());
+            app.hub_upkeep();
+            app.hub.as_ref().unwrap().reattach_delay
+        };
+        assert_eq!(attempt(&mut app, Some(Instant::now())), REATTACH_SETTLING_MAX, "capped while the network settles");
+        assert_eq!(attempt(&mut app, Instant::now().checked_sub(NETWORK_SETTLE)), Duration::from_millis(1600), "doubling again after");
+        assert_eq!(attempt(&mut app, None), Duration::from_millis(1600));
+    }
+
+    #[test]
     fn a_moved_hub_that_does_not_answer_can_be_started_here_again() {
         let dir = tempfile::tempdir().unwrap();
         let config = local(dir.path());

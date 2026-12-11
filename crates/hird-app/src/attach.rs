@@ -505,6 +505,12 @@ impl HubAttach {
         Self { slot, outbox: VecDeque::new() }
     }
 
+    /// An attempt that never ends (tests: a connect stuck on a path that went away).
+    #[cfg(test)]
+    pub(crate) fn stuck() -> Self {
+        Self { slot: Arc::default(), outbox: VecDeque::new() }
+    }
+
     /// Where the connection is.
     pub fn status(&self) -> LinkStatus {
         let Ok(g) = self.slot.lock() else { return LinkStatus::Failed("internal error".into()) };
@@ -525,6 +531,11 @@ impl HubAttach {
         {
             c.check_link(network_changed);
         }
+    }
+
+    /// How long the link's probe has gone unanswered (P618): `None` when none is out.
+    pub(crate) fn link_unanswered_for(&self) -> Option<std::time::Duration> {
+        self.slot.lock().ok().and_then(|g| g.client.as_ref().and_then(HubClient::link_unanswered_for))
     }
 
     /// The window is in the background or back (P620): the link's keepalive follows.

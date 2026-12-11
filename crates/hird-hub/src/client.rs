@@ -231,7 +231,13 @@ impl HubClient {
         let killer = stream.try_clone()?;
         let socket = stream.try_clone()?;
         let liveness = crate::liveness::Liveness::new();
-        let mut client = Self::start_watched(reader, stream, waker, Some(liveness.clone()))?;
+        // The window hears when a probe goes out (and, from the reader, when it is answered):
+        // it says it is checking the connection while one is out a while.
+        let waker = Arc::new(Mutex::new(waker));
+        let probe_waker = waker.clone();
+        let wake = move || if let Ok(w) = waker.lock() { w() };
+        let wake_probe = move || if let Ok(w) = probe_waker.lock() { w() };
+        let mut client = Self::start_watched(reader, stream, wake, Some(liveness.clone()))?;
         client.socket = Some(socket);
         client.closer = Some(Box::new(move || {
             let _ = closer.shutdown(std::net::Shutdown::Both);
@@ -239,7 +245,11 @@ impl HubClient {
         // A link that stops answering while the client waits is closed (P618); the reader
         // then sees the end, and the window attaches again.
         let ping = client.outgoing.clone();
-        liveness.watch(move |m| ping.send(m).is_ok(), move || {
+        liveness.watch(move |m| {
+            let sent = ping.send(m).is_ok();
+            wake_probe();
+            sent
+        }, move || {
             let _ = killer.shutdown(std::net::Shutdown::Both);
         })?;
         Ok(client)
@@ -445,6 +455,11 @@ impl HubClient {
     }
 
     /// Whether the connection is still open (messages already received can still be read).
+    /// How long the link's probe has gone unanswered (P618): `None` when none is out.
+    pub fn link_unanswered_for(&self) -> Option<Duration> {
+        self.liveness.as_ref().and_then(|l| l.unanswered_for())
+    }
+
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
     }
@@ -501,7 +516,11 @@ fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>,
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
                 let Ok(message) = Message::from_json(&payload) else { return false };
-                if compression.observe(&message, decoder) || crate::liveness::is_probe_reply(&message) {
+                if compression.observe(&message, decoder) {
+                    continue;
+                }
+                if crate::liveness::is_probe_reply(&message) {
+                    waker();
                     continue;
                 }
                 if in_tx.send(message).is_err() {

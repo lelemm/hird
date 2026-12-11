@@ -1132,6 +1132,9 @@ pub(crate) struct HubConn {
     /// A remote hub's connection was lost: when to attach again, and the wait after that one.
     next_reattach: Option<std::time::Instant>,
     reattach_delay: std::time::Duration,
+    /// When the device last said its network changed: for a while after, failed attempts
+    /// do not stretch the wait (the VPN is still moving its tunnel to the new network).
+    network_changed_at: Option<std::time::Instant>,
     /// The SSH setup backend's requests and answers (`hub/ssh/*`).
     ssh: std::rc::Rc<std::cell::RefCell<crate::ssh_hub::SshBridge>>,
     /// A hub on another machine: this device keeps its own drafts (P393).
@@ -1380,7 +1383,7 @@ fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate:
     ctx.request_repaint_after(HUB_RECOVERY_GRACE);
     let conn = HubConn {
         startup, attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
-        next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None, recovery_after,
+        next_reattach: None, reattach_delay: REATTACH_FIRST, network_changed_at: None, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None, recovery_after,
     };
     (conn, backend)
 }
@@ -1566,6 +1569,17 @@ fn waker(ctx: &egui::Context) -> crate::attach::Waker {
 const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_millis(250);
 #[cfg(feature = "hub")]
 const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
+/// For this long after a network change, a failed attempt is followed by another within
+/// [`REATTACH_SETTLING_MAX`]: the first attempts on a new network often fail while the VPN
+/// moves its tunnel, and must not push the next one out to [`REATTACH_MAX`].
+#[cfg(feature = "hub")]
+const NETWORK_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(feature = "hub")]
+const REATTACH_SETTLING_MAX: std::time::Duration = std::time::Duration::from_secs(1);
+/// A probe unanswered this long is said ("Checking the connection to the hub…"); most are
+/// answered well before, and a shorter wait would flash it at every check.
+#[cfg(feature = "hub")]
+const CHECKING_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[cfg(feature = "hub")]
 fn hub_client(attach: &Arc<Mutex<HubAttach>>, config: &AttachConfig, ctx: &egui::Context) -> Client {
@@ -3196,8 +3210,12 @@ impl HirdApp {
         if let Some(h) = &mut self.hub
             && h.config.is_remote()
         {
-            if let Ok(a) = h.attach.lock() {
+            let connecting = h.attach.lock().is_ok_and(|a| {
                 a.check_link(network_changed);
+                a.status() == LinkStatus::Connecting
+            });
+            if network_changed {
+                h.network_changed_at = Some(std::time::Instant::now());
             }
             // A lost link waiting out its backoff (up to REATTACH_MAX) attaches again at once
             // when the network changes or the app comes back to the front: the user is looking.
@@ -3205,9 +3223,36 @@ impl HirdApp {
                 h.reattach_delay = REATTACH_FIRST;
                 h.next_reattach = Some(std::time::Instant::now());
                 self.ctx.request_repaint();
+            } else if network_changed && connecting && h.config.remote.is_some() {
+                // An attempt in flight went out over the old network and may wait out its
+                // connect timeout for nothing: start a new one. The old one ends on its own,
+                // and a connection it still makes is closed unused (no hello is ever sent on it).
+                h.reattach_delay = REATTACH_FIRST;
+                self.start_reattach();
+                self.ctx.request_repaint();
             }
         }
         let _ = network_changed;
+    }
+
+    /// A new attach to the same hub, replacing the link the client had (lost, or an attempt
+    /// abandoned). Nothing in flight is re-sent: operation ids settle it after the hello.
+    #[cfg(feature = "hub")]
+    fn start_reattach(&mut self) {
+        let Some(h) = &mut self.hub else { return };
+        let link = if h.device_drafts.is_some() {
+            HubAttach::start(h.config.clone(), waker(&self.ctx))
+        } else {
+            HubAttach::start_with_drafts(h.config.clone(), waker(&self.ctx))
+        };
+        let attach = Arc::new(Mutex::new(link));
+        self.client.rebind(Box::new(SharedAttach(attach.clone())));
+        h.attach = attach;
+        h.prefs_loaded = false;
+        h.prefs_asked = false;
+        self.browsers.reset();
+        self.preview_ui = Default::default();
+        self.browser_agent = Default::default();
     }
 
     fn remember_composer_message(&mut self, message: Option<String>) {
@@ -3394,6 +3439,13 @@ impl HirdApp {
             }
         }
         let status = h.attach.lock().map_or(LinkStatus::Closed, |a| a.status());
+        // A probe left unanswered a while is said, until the hub answers or the link is given
+        // up (P618): the window does not look connected while its actions wait on a dead link.
+        let unanswered = h.attach.lock().ok().and_then(|a| a.link_unanswered_for());
+        if let Some(d) = unanswered.filter(|d| *d < CHECKING_AFTER) {
+            self.ctx.request_repaint_after(CHECKING_AFTER - d);
+        }
+        self.client.set_link_checking(status == LinkStatus::Connected && unanswered.is_some_and(|d| d >= CHECKING_AFTER));
         if let Some(d) = &mut self.desk_hubs {
             if let Some(build) = self.client.state.hub.build.as_deref() {
                 d.saved.record_build(&d.saved.current().key(), build);
@@ -3507,20 +3559,9 @@ impl HirdApp {
                 match h.next_reattach {
                     Some(at) if now >= at => {
                         h.next_reattach = None;
-                        h.reattach_delay = (h.reattach_delay * 2).min(REATTACH_MAX);
-                        let link = if h.device_drafts.is_some() {
-                            HubAttach::start(h.config.clone(), waker(&self.ctx))
-                        } else {
-                            HubAttach::start_with_drafts(h.config.clone(), waker(&self.ctx))
-                        };
-                        let attach = Arc::new(Mutex::new(link));
-                        self.client.rebind(Box::new(SharedAttach(attach.clone())));
-                        h.attach = attach;
-                        h.prefs_loaded = false;
-                        h.prefs_asked = false;
-                        self.browsers.reset();
-                        self.preview_ui = Default::default();
-                        self.browser_agent = Default::default();
+                        let settling = h.network_changed_at.is_some_and(|at| at.elapsed() < NETWORK_SETTLE);
+                        h.reattach_delay = (h.reattach_delay * 2).min(if settling { REATTACH_SETTLING_MAX } else { REATTACH_MAX });
+                        self.start_reattach();
                         return;
                     }
                     Some(at) => self.ctx.request_repaint_after(at - now),

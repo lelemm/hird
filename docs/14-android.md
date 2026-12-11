@@ -227,7 +227,11 @@ network change (Android's default-network callback, `shell.network`: a new defau
 or, under a VPN such as Tailscale, whose default network stays the same, a change of the
 transports it reports, Wi-Fi to mobile data or back) probes the link — even
 one that was receiving a reply a moment ago, since the old path may be gone — and retries a
-waiting reattach at once; so does coming back to the foreground. A dictation keeps recording through a drop and is
+waiting reattach at once; so does coming back to the foreground. After a network change the
+link gets 12 s rather than 6 to answer (the tunnel is moving), an attach attempt in flight is
+restarted on the new network, and failed attempts in the next 30 s are retried within 1 s.
+While the link is being checked the phone says **Checking the connection to the hub…**
+instead of looking connected. A dictation keeps recording through a drop and is
 transcribed whole after the reattach. Measured with `crates/hird-app/tests/remote_latency.rs`
 (`--ignored`; same 75 ms / 1 Mbit/s proxy, a 120-turn thread open, the fake transcriber):
 
