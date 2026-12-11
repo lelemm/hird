@@ -697,6 +697,9 @@ catalogue! {
         /// A thread summary changed (including threads created outside HIRD).
         ThreadUpdated = "thread/updated" as THREAD_UPDATED:
             t::ThreadUpdatedParams, DaemonToHost, Control;
+        /// One summary changed, as the fields that differ (P619, client feature `indexPatches`).
+        ThreadPatched = "thread/patched" as THREAD_PATCHED:
+            t::ThreadPatchedParams, DaemonToHost, Control;
         /// A thread was positively reported gone.
         ThreadRemoved = "thread/removed" as THREAD_REMOVED:
             t::ThreadRemovedParams, DaemonToHost, Control;

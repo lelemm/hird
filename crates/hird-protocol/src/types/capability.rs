@@ -82,6 +82,10 @@ open_enum! {
         ThreadFamilyDelete = "threadFamilyDelete",
         /// Explicit dismissal of user questions and forms.
         RequestDismiss = "requestDismiss",
+        /// As a client feature (P619): `hirdd` sends a summary change of a thread it already
+        /// sent on this connection as `thread/patched`, and coalesces changes of volatile
+        /// fields for a few hundred milliseconds.
+        IndexPatches = "indexPatches",
         /// The harness can delete its own sessions: `thread/delete` may be asked to delete the
         /// session there too (`alsoInHarness`, D110). Without it HIRD removes only its record.
         ThreadDelete = "threadDelete",

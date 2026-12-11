@@ -23,6 +23,7 @@ import { decodeMessage, encodeMessage, MessageDecodeError, RpcError, type Messag
 import { Scheduler, type TrafficClass } from "./scheduler.js";
 import { negotiate, NegotiationError, parseRange, select, supportedRange, type Negotiated } from "./negotiation.js";
 import type { Dialect, FeatureSet } from "./dialect.js";
+import { IndexStream } from "./index-stream.js";
 
 /** What the daemon provides to the frozen core and to `initialize`. */
 export interface FrozenCoreHost {
@@ -92,6 +93,8 @@ export class ServerConnection implements ConnectionView {
   private messageChunks: MessageChunks | null = null;
   private readonly scheduler = new Scheduler();
   private dialect: Dialect | null = null;
+  /** Under the client feature `indexPatches` (P619): patches and coalescing of the index. */
+  private indexStream: IndexStream | null = null;
   private negotiated: Negotiated | null = null;
   private session: SessionHandler | null = null;
   private clientInfo: ClientInfo = { name: "unknown", version: "unknown" };
@@ -379,6 +382,11 @@ export class ServerConnection implements ConnectionView {
     this.dialect.projectIconRead = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("projectIconRead");
     this.dialect.requestDismiss = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("requestDismiss");
     this.dialect.threadWake = Array.isArray(p.clientFeatures) && p.clientFeatures.includes("threadWake");
+    if (Array.isArray(p.clientFeatures) && p.clientFeatures.includes("indexPatches")) {
+      this.indexStream = new IndexStream((method, wire) => {
+        if (!this.closed) this.reply({ type: "notification", method, params: wire }, "control");
+      });
+    }
     if (client.name === "hird" && client.id
       && Array.isArray(p.clientFeatures) && p.clientFeatures.includes("messageSource")) {
       this.dialect.messageSourceClient = client.id;
@@ -395,6 +403,7 @@ export class ServerConnection implements ConnectionView {
     if (this.dialect.messageSourceClient) capabilities.push("messageSource");
     if (this.dialect.threadWake) capabilities.push("threadWake");
     if (this.dialect.requestDismiss) capabilities.push("requestDismiss");
+    if (this.indexStream) capabilities.push("indexPatches");
     const result = {
       protocol: negotiated.answer(),
       ...(p.messageChunks === true ? { messageChunks: true } : {}),
@@ -444,6 +453,12 @@ export class ServerConnection implements ConnectionView {
 
   notify(method: string, params: unknown): boolean {
     if (!this.dialect || this.closed) return false;
+    if (this.indexStream && (method === NOTIFICATIONS.THREAD_UPDATED || method === NOTIFICATIONS.THREAD_REMOVED)) {
+      const wire = this.dialect.encodeNotification(method, params) as never;
+      if (method === NOTIFICATIONS.THREAD_UPDATED) this.indexStream.updated(wire);
+      else this.indexStream.removed(wire);
+      return true;
+    }
     const cls = (NOTIFICATION_INFO as Record<string, { class: TrafficClass }>)[method]?.class ?? "control";
     return this.reply({ type: "notification", method, params: this.dialect.encodeNotification(method, params) }, cls);
   }
@@ -507,6 +522,7 @@ export class ServerConnection implements ConnectionView {
   /** Closes once everything queued is written. */
   close(): void {
     if (this.closed || this.closing) return;
+    this.indexStream?.flush();
     this.closing = true;
     this.flush();
   }
@@ -519,6 +535,7 @@ export class ServerConnection implements ConnectionView {
   private teardown(): void {
     if (this.closed) return;
     this.closed = true;
+    this.indexStream?.close();
     for (const p of this.outgoing.values()) {
       if (p.timer) clearTimeout(p.timer);
       p.reject(new RpcError("connection_closed", `${p.method}: the host connection closed`));

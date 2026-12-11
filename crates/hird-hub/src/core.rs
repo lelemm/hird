@@ -281,6 +281,8 @@ struct Client {
 enum Pending {
     Ping(Instant),
     Telemetry,
+    /// `thread/lookup` for a `thread/patched` this connection could not apply (P619).
+    PatchLookup { thread: ThreadId, token: SyncToken },
     SettlePrs { thread: ThreadId, epoch: String, deadline: Instant },
     Mode { op: OpId, thread: ThreadId },
     Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming> },
@@ -3091,6 +3093,14 @@ impl Core {
                     });
                 }
             }
+            Pending::PatchLookup { thread, token } => {
+                let found = outcome.ok()
+                    .and_then(|v| self.decode_typed::<methods::ThreadLookup>(id, v).ok())
+                    .and_then(|r| r.threads.into_iter().find(|t| t.id == thread));
+                if let Some(thread) = found {
+                    self.on_inbound(id, Inbound::ThreadUpdated { thread, token });
+                }
+            }
             Pending::Telemetry => {
                 if let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) {
                     conn.telemetry_pending = false;
@@ -3173,6 +3183,12 @@ impl Core {
                     Ok(()) => Some(CoreEvent::IndexUpdated { target, thread, token }),
                     Err(e) => Some(CoreEvent::StoreError(e.to_string())),
                 });
+            }
+            Inbound::ThreadPatchMissed { thread_id, token } => {
+                log(format!("{id}: a summary patch of {thread_id} did not apply; reading the thread again"));
+                let params = hird_protocol::ThreadLookupParams { id: thread_id.as_str().to_owned(), instance: None };
+                self.send::<methods::ThreadLookup>(id, &params, Pending::PatchLookup { thread: thread_id, token });
+                self.flush(id);
             }
             Inbound::ThreadRemoved(p) => {
                 let key = (id.clone(), p.thread_id.clone());

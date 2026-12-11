@@ -3230,7 +3230,7 @@ impl Client {
             }
             return;
         };
-        let params = ThreadUpdatedParams { thread: next, token: p.token };
+        let params = ThreadUpdatedParams { thread: next, token: p.token, rev: None };
         let n = RoutedNotification { target: p.target, method: m::THREAD_UPDATED.to_owned(), params: json!(params) };
         self.on_routed(n);
     }

@@ -502,3 +502,29 @@ fn preview_advertisement_and_duplex_credit() {
     send(&mut session, &Message::Error { id: Some(id), error: ErrorObject::new(ErrorCode::MethodNotFound, "missing") });
     assert!(!session.features().unwrap().allows(&Capability::PortForward));
 }
+
+/// P619: the session offers `indexPatches`, rebuilds `thread/patched` into the summary it
+/// stands for, and reports a patch whose base it does not hold.
+#[test]
+fn index_patches_are_offered_and_rebuilt_below_the_dialect() {
+    let mut session = ClientSession::new(client());
+    let mut daemon = Daemon::new();
+    let (messages, _) = daemon.take(&mut session);
+    let Message::Request { params, .. } = &messages[0] else { panic!() };
+    assert!(params["clientFeatures"].as_array().unwrap().contains(&json!("indexPatches")));
+    let (mut session, _) = ready_session();
+
+    let base = json!({ "id": "t1", "instance": "fake", "title": "One", "cwd": "/w", "state": "idle", "control": "free",
+        "originKind": "hird", "createdAt": "2026-12-10T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z", "branch": "main" });
+    let events = send(&mut session, &Message::notification("thread/updated", json!({ "thread": base, "token": "k1", "rev": 1 })));
+    assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { .. })]));
+    let patch = json!({ "threadId": "t1", "token": "k2", "set": { "state": "running" }, "unset": ["branch"], "base": 1, "rev": 2 });
+    let events = send(&mut session, &Message::notification("thread/patched", patch));
+    let [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { thread, token })] = &events[..] else { panic!("{events:?}") };
+    assert_eq!((thread.state.clone(), thread.branch.clone(), token.as_str()), (ThreadState::Running, None, "k2"));
+    assert_eq!(thread.title, "One", "unchanged fields come from the base");
+
+    let stale = json!({ "threadId": "t1", "token": "k3", "set": { "title": "Two" }, "base": 1, "rev": 3 });
+    let events = send(&mut session, &Message::notification("thread/patched", stale));
+    assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadPatchMissed { thread_id, .. })] if thread_id.as_str() == "t1"));
+}
