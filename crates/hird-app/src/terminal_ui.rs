@@ -1114,12 +1114,23 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
         }
     };
     let mut sent = 0;
+    let mut held = false;
     for (at, text) in &pasted {
         send(app, &out[sent..*at]);
         sent = *at;
         app_paste(app, session, text);
+        // A paste waiting for its confirmation goes first: what was typed after it in this
+        // frame is not sent ahead of it (an Enter would run the line without it), and no
+        // later paste replaces it. Input stops while the confirmation is open, as it does on
+        // later frames.
+        if app.browsers.terms.asks_paste(session) {
+            held = true;
+            break;
+        }
     }
-    send(app, &out[sent..]);
+    if !held {
+        send(app, &out[sent..]);
+    }
     // The platform already delivered the clipboard: no second request for it.
     if paste_now && pasted.is_empty() {
         request_paste(&ctx, session);
