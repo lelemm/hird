@@ -9,9 +9,10 @@
 //! - **Patches.** A window that asked for `indexPatches` gets a change of a thread it already
 //!   holds as `hub/index/patch`: the fields that differ from the summary the hub last sent,
 //!   and a hash of the result ([`attach::summary_hash`]).
-//! - **Background.** A window in the background (`hub/client/visibility`) gets only urgent
-//!   changes; for a thread whose volatile change it skipped, the next one is a patch from what
-//!   it holds (whole, if the hub had sent it nothing). It gets no
+//! - **Background.** A window in the background (`hub/client/visibility`) gets only changes
+//!   that can move its "needs you" count ([`attention_changed`], P620); for a thread whose
+//!   change it skipped, the next one is a patch from what it holds (whole, if the hub had sent
+//!   it nothing). It gets no
 //!   target telemetry, no `hub/index/changed`, and no live events of the threads it has open
 //!   (they are named in the answer when it comes back, to subscribe again).
 
@@ -44,6 +45,20 @@ pub(super) struct IndexFeed {
     held: HashMap<TargetId, Vec<(ThreadSummary, SyncToken)>>,
     /// Per target: when a change last went out.
     last_flush: HashMap<TargetId, Instant>,
+}
+
+/// Whether a window in the background needs this change now (P620): it can change the "N need
+/// you" count its notifications show — a thread starts or stops needing the user, one that
+/// needs the user is taken by another program or let go (a thread held elsewhere is not "needs
+/// you" here), or a new thread already needs the user. Everything else — a turn starting and
+/// ending, whose writer flips with it, titles, volatile fields — waits until the window comes
+/// back and syncs from its token.
+pub(super) fn attention_changed(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool {
+    let needs = |s: &ThreadSummary| s.state == hird_protocol::ThreadState::NeedsAttention;
+    match prev {
+        None => needs(next),
+        Some(prev) => needs(prev) != needs(next) || (needs(next) && prev.control.may_act() != next.control.may_act()),
+    }
 }
 
 /// Whether `next` differs from `prev` in an urgent field.
@@ -125,7 +140,7 @@ impl Core {
             self.index_feed.sent.insert(key, (thread, hash));
             return;
         }
-        let is_urgent = urgent(prev.as_ref().map(|(s, _)| s), &thread);
+        let attention = attention_changed(prev.as_ref().map(|(s, _)| s), &thread);
         let patch_from = |base: &ThreadSummary| {
             let (set, unset) = attach::summary_diff(base, &thread);
             Message::notification(attach::names::INDEX_PATCH, to_value(&IndexPatch {
@@ -135,7 +150,7 @@ impl Core {
         let patch = prev.as_ref().map(|(p, _)| patch_from(p));
         let full = Self::routed_notification(target, names::THREAD_UPDATED, to_value(&ThreadUpdatedParams { thread: thread.clone(), token: token.clone() }).unwrap_or_default());
         for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached) {
-            if c.background && !is_urgent {
+            if c.background && !attention {
                 // What it holds stays the base of the change it gets next.
                 c.index_stale.entry(key.clone()).or_insert_with(|| prev.as_ref().map(|(p, _)| p.clone()));
                 continue;
@@ -163,6 +178,7 @@ impl Core {
     pub(super) fn client_visibility(&mut self, client: super::ClientKey, background: bool) -> attach::ClientVisibilityResult {
         let Some(c) = self.clients.get_mut(&client) else { return Default::default() };
         let was = std::mem::replace(&mut c.background, background);
+        c.follow_background();
         if background || !was {
             return Default::default();
         }

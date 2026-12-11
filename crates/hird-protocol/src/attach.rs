@@ -78,6 +78,56 @@ pub struct RequestFeed {
     pub items: Vec<RequestFeedItem>,
 }
 
+/// `hub/notifications/requestsPatch` (P620): a [`RequestFeed`] change for a client that holds
+/// revision `base`. Applied with [`RequestFeed::apply`]; a client that holds another revision
+/// subscribes again (`hub/notifications/subscribe` answers the whole list).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestFeedPatch {
+    pub base: u64,
+    pub revision: u64,
+    /// Entries that are new or changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set: Vec<RequestFeedItem>,
+    /// Entries that left the list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<RequestLocation>,
+}
+
+impl RequestFeed {
+    /// Applies `patch` if this is its base: removed entries go, a changed entry is replaced in
+    /// place, a new one is added at the end, and the list is then ordered by `createdMs`
+    /// (stable). False, and nothing changes, when this list is not the patch's base.
+    pub fn apply(&mut self, patch: &RequestFeedPatch) -> bool {
+        if self.revision != patch.base {
+            return false;
+        }
+        self.items.retain(|i| !patch.remove.contains(&i.location));
+        for item in &patch.set {
+            match self.items.iter_mut().find(|i| i.location == item.location) {
+                Some(old) => *old = item.clone(),
+                None => self.items.push(item.clone()),
+            }
+        }
+        self.items.sort_by_key(|i| i.created_ms);
+        self.revision = patch.revision;
+        true
+    }
+
+    /// The patch from this list to `next`, or `None` when applying it would not give exactly
+    /// `next` (an entry that moved), so the whole list must be sent.
+    pub fn diff(&self, next: &RequestFeed) -> Option<RequestFeedPatch> {
+        let patch = RequestFeedPatch {
+            base: self.revision,
+            revision: next.revision,
+            set: next.items.iter().filter(|i| !self.items.contains(i)).cloned().collect(),
+            remove: self.items.iter().map(|i| &i.location).filter(|l| !next.items.iter().any(|i| &i.location == *l)).cloned().collect(),
+        };
+        let mut check = self.clone();
+        (check.apply(&patch) && check.items == next.items).then_some(patch)
+    }
+}
+
 /// One unseen request of a [`RequestFeed`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,6 +280,10 @@ pub mod names {
     pub const NOTIFICATIONS_SUBSCRIBE: &str = "hub/notifications/subscribe";
     /// Hub → window. The request reminder's list changed ([`super::RequestFeed`]).
     pub const NOTIFICATIONS_REQUESTS: &str = "hub/notifications/requests";
+    /// Hub → a window that asked for `requestFeedPatches` in its hello: the request reminder's
+    /// list changed, as the entries added, changed and removed ([`super::RequestFeedPatch`],
+    /// P620).
+    pub const NOTIFICATIONS_REQUESTS_PATCH: &str = "hub/notifications/requestsPatch";
     /// Window → hub. Answer or open one feed entry ([`super::FeedRespondParams`]).
     pub const NOTIFICATIONS_RESPOND: &str = "hub/notifications/respond";
     /// Terminal open on the selected target.
@@ -565,6 +619,10 @@ pub struct HelloParams {
     /// The client attaches in the background (P619); see `hub/client/visibility`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
+    /// The client applies `hub/notifications/requestsPatch` (P620): a change of the request
+    /// reminder's list arrives as the entries that changed. Absent: the whole list each time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_feed_patches: Option<bool>,
     /// Stream compression the client can send and receive in `0x03` frames, most preferred
     /// first (docs/03-protocol.md#compressed-frames). `HubClient` adds it to every hello.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1585,5 +1643,46 @@ mod index_patch_tests {
         let s = row();
         let back: ThreadSummary = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(summary_hash(&s), summary_hash(&back));
+    }
+}
+
+#[cfg(test)]
+mod request_feed_patch_tests {
+    use super::*;
+
+    fn item(id: &str, created_ms: i64, title: &str) -> RequestFeedItem {
+        RequestFeedItem {
+            location: RequestLocation { target: TargetId::new("t"), thread_id: crate::ThreadId::new("th"), request_id: crate::RequestId::new(id) },
+            item_id: crate::ItemId::new(id),
+            worker: "w".into(),
+            kind: "Approval".into(),
+            title: title.into(),
+            decisions: None,
+            created_ms,
+        }
+    }
+
+    #[test]
+    fn a_patch_carries_only_what_changed_and_rebuilds_the_list() {
+        let old = RequestFeed { revision: 4, items: vec![item("a", 1, "A"), item("b", 2, "B"), item("c", 3, "C")] };
+        let new = RequestFeed { revision: 5, items: vec![item("a", 1, "A"), item("c", 3, "C2"), item("d", 4, "D")] };
+        let patch = old.diff(&new).expect("a patch");
+        assert_eq!((patch.base, patch.revision), (4, 5));
+        assert_eq!(patch.set, vec![item("c", 3, "C2"), item("d", 4, "D")]);
+        assert_eq!(patch.remove, vec![item("b", 2, "B").location]);
+        let mut held = old.clone();
+        assert!(held.apply(&patch));
+        assert_eq!(held, new);
+        // Not its base: nothing changes.
+        assert!(!held.apply(&patch));
+        assert_eq!(held, new);
+    }
+
+    #[test]
+    fn an_order_a_patch_cannot_rebuild_sends_the_whole_list() {
+        // The same creation time, the new entry ahead of an old one: a client cannot tell.
+        let old = RequestFeed { revision: 1, items: vec![item("a", 5, "A")] };
+        let new = RequestFeed { revision: 2, items: vec![item("b", 5, "B"), item("a", 5, "A")] };
+        assert!(old.diff(&new).is_none());
     }
 }

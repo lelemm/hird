@@ -28,7 +28,10 @@ with it, the folder `hirdd` hands a turn is recorded in `received` as `cwd`), `F
 (`workspace`); a thread started with no mode is in the one marked `isDefault`, or in none),
 `FAKE_TRANSCRIBE=ready|refused` (P392: `ready` offers `transcription` at 16 kHz mono — a
 dictation hears `word1 word2 …`, one word per 100 ms of audio, and is recorded in
-`dictations`; `refused` reports a voice surface that is not ready, with its reason).
+`dictations`; `refused` reports a voice surface that is not ready, with its reason),
+`FAKE_VOICE_CALL=1` (or `HIRD_FAKE_VOICE_CALL=1` in hirdd's environment, for the implicit
+instance: it says `voiceCall`, so `/fake mesh call_user {"reason":"…"}` rings a phone; it cannot
+hold the call itself — for measuring how a call reaches the phone, P620).
 
 A new store is seeded with two conversations "created outside HIRD": one `interactive`
 ("Refactor the parser (started in a terminal)") and one `programmatic` ("Nightly lint

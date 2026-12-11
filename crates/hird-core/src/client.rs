@@ -723,6 +723,7 @@ impl Client {
             message_device: self.message_device.clone(),
             index_patches: Some(true),
             background: self.background.then_some(true),
+            request_feed_patches: Some(true),
             // The transport (`HubClient`) adds the compression it can speak.
             compression: None,
             stream_coalesce_ms: self.stream_coalesce_ms,
@@ -3094,6 +3095,14 @@ impl Client {
                     self.state.hub.request_feed = Some(feed);
                 }
             }
+            attach::names::NOTIFICATIONS_REQUESTS_PATCH => {
+                let Ok(patch) = serde_json::from_value::<attach::RequestFeedPatch>(params) else { return };
+                let applied = self.state.hub.request_feed.as_mut().is_some_and(|feed| feed.apply(&patch));
+                // Not the list it was made from (a change missed): ask for the whole list.
+                if !applied && self.request_feed && !self.pending.values().any(|c| matches!(c, Call::RequestFeed)) {
+                    self.request(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({}), Call::RequestFeed);
+                }
+            }
             attach::names::NOTIFICATIONS_OPEN => {
                 if let Ok(open) = serde_json::from_value::<attach::NotificationOpen>(params) {
                     if let Some(text) = &open.error { self.error(None, text.clone()); }
@@ -3716,9 +3725,11 @@ impl Client {
     }
 
     /// Read a single opening page for the local startup cache. This never selects,
-    /// subscribes or publishes presence, and only one background read is in flight.
+    /// subscribes or publishes presence, and only one background read is in flight. Not while
+    /// the app is in the background (P620): the saved pages are brought up to date when it
+    /// comes back, and in the background each read woke the radio.
     pub fn read_startup_page(&mut self, key: &ThreadKey) -> bool {
-        if !self.state.hub.attached || self.state.hub.reconnecting
+        if !self.state.hub.attached || self.state.hub.reconnecting || self.background
             || self.pending.values().any(|call| matches!(call, Call::ReadStartupPage(..)))
         { return false; }
         let Some(hub) = self.state.hub.hub_id.clone() else { return false };

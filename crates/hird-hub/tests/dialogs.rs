@@ -152,3 +152,47 @@ fn dialog_files_require_a_target_that_advertises_scoped_uploads() {
     assert_eq!(result.unwrap_err().code, hird_protocol::rpc::ErrorCode::CapabilityMissing);
     assert_eq!(std::fs::read(source).unwrap(), b"selected bytes");
 }
+
+/// P620: a window that asks for `requestFeedPatches` gets each change of the reminder's list as
+/// the entries that changed, from the revision it holds; others still get the whole list.
+#[test]
+fn the_reminder_list_reaches_a_window_that_asks_as_patches() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    fake.set_features(vec![Capability::Channels]);
+    home.fakes.add(&fake);
+    let hub = home.start();
+    let patched = hub.client_with(json!({ "requestFeedPatches": true }));
+    let plain = hub.client();
+    let mut held: RequestFeed = serde_json::from_value(patched.call(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({})).unwrap()).unwrap();
+    plain.call(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({})).unwrap();
+    let target = patched.add_target("alpha").id;
+    patched.wait_status(&target, ConnectionStatus::Connected);
+    fake.register_channel("ch1", "deployer");
+    let patches = |msgs: &[Message]| -> Vec<attach::RequestFeedPatch> {
+        msgs.iter().filter_map(|m| match m {
+            Message::Notification { method, params } if method == attach::names::NOTIFICATIONS_REQUESTS_PATCH => serde_json::from_value(params.clone()).ok(),
+            _ => None,
+        }).collect()
+    };
+    let wholes = |msgs: &[Message]| msgs.iter().filter(|m| matches!(m, Message::Notification { method, .. } if method == attach::names::NOTIFICATIONS_REQUESTS)).count();
+
+    let (mut seen, mut plain_seen) = (Vec::new(), Vec::new());
+    fake.raise_inbox(dialog("d1"));
+    wait_until("the first patch", || { seen.extend(patched.drain()); !patches(&seen).is_empty() });
+    fake.raise_inbox(dialog("d2"));
+    wait_until("the second patch", || { seen.extend(patched.drain()); patches(&seen).len() >= 2 });
+    let got = patches(&seen);
+    assert_eq!(wholes(&seen), 0, "no whole list to a window that applies patches");
+    assert_eq!((got[0].base, got[0].set.len(), got[0].remove.len()), (held.revision, 1, 0));
+    assert_eq!(got[1].set.len(), 1, "only the new entry: {:?}", got[1]);
+    assert_eq!(got[1].set[0].location.request_id, RequestId::new("d2"));
+    for p in &got {
+        assert!(held.apply(p), "each patch applies to what the window holds");
+    }
+    let current: RequestFeed = serde_json::from_value(plain.call(attach::names::NOTIFICATIONS_SUBSCRIBE, json!({})).unwrap()).unwrap();
+    assert_eq!(held, current);
+    wait_until("the plain window's lists", || { plain_seen.extend(plain.drain()); wholes(&plain_seen) >= 2 });
+    assert!(patches(&plain_seen).is_empty());
+    hub.shutdown();
+}

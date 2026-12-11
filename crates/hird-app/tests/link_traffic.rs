@@ -11,6 +11,11 @@
 //! one thread, sidebar churn, a drop and reconnect mid-stream, and the parallel workers again
 //! over the lossy link. Each prints the bytes per key on both links.
 //!
+//! `a_phone_in_the_background` (P620): the phone in the background with ten busy workers and
+//! approvals answered elsewhere — bytes, frames and wake-ups (sends more than 1, 2 or 10 s apart)
+//! per hour, how soon a request and an agent's call reach it, and how soon it is current after
+//! coming back, four times.
+//!
 //! `#[ignore]`: a measurement, run on demand:
 //! `cargo test -p hird-app --features hub --test link_traffic -- --ignored --nocapture`.
 //! It needs `daemon/dist/hirdd.mjs` and `node` (or `HIRD_RUNTIME`); without them it says so and
@@ -117,6 +122,14 @@ impl Frames {
     }
 }
 
+/// A desktop notifier that shows nothing.
+struct Silent;
+
+impl hird_hub::notify::Notifier for Silent {
+    fn launch_window(&self) {}
+    fn show(&self, _: hird_hub::notify::Notification, _: hird_hub::notify::Activate, _: hird_hub::notify::Updates) {}
+}
+
 /// The hub, the target and a side client on the hub's own socket that drives the threads.
 struct Rig {
     dir: tempfile::TempDir,
@@ -147,6 +160,7 @@ impl Rig {
             .with_env("HIRD_HOME", daemon_home.join(".hird"))
             .with_env("HIRD_SOCKET", dir.path().join("d.sock"))
             .with_env("HIRD_IDLE_TIMEOUT_MS", "3000")
+            .with_env("HIRD_FAKE_VOICE_CALL", "1")
             .with_env("HOME", &daemon_home);
         let paths = HubPaths::under(&dir.path().join("hub"));
         let socket = paths.socket();
@@ -157,6 +171,9 @@ impl Rig {
         let mut config = HubConfig::new(hird_app::BUILD, paths, Arc::new(connectors));
         config.seed_local_target = false;
         config.handle_signals = false;
+        // A real hub always has the desktop's notifier, and follows requests in threads nobody
+        // has open only then; this one shows nothing.
+        config.notifier = Some(Arc::new(Silent));
         // `HIRD_LT_RELAY_READS=1`: every thread read goes to the target, as before P617.
         config.cache_reads = std::env::var_os("HIRD_LT_RELAY_READS").is_none();
         let hub = std::thread::spawn(move || hird_hub::run_hub(config));
@@ -541,6 +558,17 @@ fn notification_view(v: &Value) -> Option<(Vec<(String, String)>, u64)> {
     Some((items, shell["needs"].as_u64().unwrap_or(0)))
 }
 
+/// Answers, as another client, every approval that has been in the hub's list for 6 s.
+fn answer_due(rig: &mut Rig, answered: &mut std::collections::HashSet<(String, String)>) {
+    let due: Vec<(String, String)> = rig.feed.iter()
+        .filter(|(k, (at, gone))| gone.is_none() && at.elapsed() >= Duration::from_secs(6) && !answered.contains(*k))
+        .map(|(k, _)| k.clone()).collect();
+    for (thread, request) in due {
+        answered.insert((thread.clone(), request.clone()));
+        rig.allow(&thread, &request);
+    }
+}
+
 /// Wake-ups and bytes of a timeline, per hour of `span`.
 fn wakeups(name: &str, log: &[Sent], span: Duration) {
     let per_hour = 3600.0 / span.as_secs_f64();
@@ -612,7 +640,11 @@ fn a_phone_in_the_background() {
 
     let phone = Link::start(rig.socket.clone(), shape);
     let pt = phone.tap.clone();
-    let mut f = Frames::start(phone_options(phone.address.clone(), rig.dir.path().join("phone")));
+    let mut options = phone_options(phone.address.clone(), rig.dir.path().join("phone"));
+    if let Mode::Hub { client_hostname, .. } = &mut options.mode {
+        *client_hostname = Some("phone".into());
+    }
+    let mut f = Frames::start(options);
     f.until("the viewed thread in the list", Duration::from_secs(60), |f| {
         f.seen.iter().any(|(_, _, v)| v.pointer("/views/sidebar").is_some_and(|s| s.to_string().contains(&viewed)))
     });
@@ -668,31 +700,37 @@ fn a_phone_in_the_background() {
                 let mk = format!("bg{i}t{}end", turns[i]);
                 let ask = i < BG_WORKERS && Instant::now() >= next_ask;
                 let approve = if ask { asks += 1; next_ask += Duration::from_secs(20); format!("/fake approve deploy {asks}\n") } else { String::new() };
-                rig.turn(t, &format!("/fake pace 20\n/fake reason {}\n{approve}/fake tool cargo check => {}\n/fake say {} {mk}", words("r", 40), words("o", 60), words(&format!("a{i}_"), 200)));
+                rig.turn(t, &format!("/fake pace 20\n/fake reason {}\n{approve}/fake tool cargo check => {}\n/fake say {mk} {}", words("r", 40), words("o", 60), words(&format!("a{i}_"), 200)));
                 marker[i] = Some(mk);
             }
         }
-        let due: Vec<(String, String)> = rig.feed.iter()
-            .filter(|(k, (at, gone))| gone.is_none() && at.elapsed() >= Duration::from_secs(6) && !answered.contains(*k))
-            .map(|(k, _)| k.clone()).collect();
-        for (thread, request) in due {
-            answered.insert((thread.clone(), request.clone()));
-            rig.allow(&thread, &request);
-        }
+        answer_due(&mut rig, &mut answered);
         f.drain_for(Duration::from_millis(100));
         observe(&f, &mut scan, &mut needs_seen, &mut phone_feed);
     }
-    // Let the last turns finish, still in the background.
-    let finals: Vec<(String, String)> = all.iter().cloned().zip(marker.iter().map(|m| m.clone().unwrap_or_default())).collect();
-    rig.wait_done(&finals, Duration::from_secs(120), || {
+    // Let the last turns finish, still in the background, answering what they ask.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        rig.pump();
+        answer_due(&mut rig, &mut answered);
+        let done = all.iter().zip(&marker).all(|(t, mk)| rig.states.get(t).is_some_and(|(s, p)| s != "running" && s != "needsAttention" && mk.as_ref().is_none_or(|mk| p.contains(mk.as_str()))));
+        if done {
+            break;
+        }
+        assert!(Instant::now() < deadline, "turns did not finish: {:?}; requests in the hub's list {:?}, answered {:?}",
+            all.iter().map(|t| rig.states.get(t)).collect::<Vec<_>>(), rig.feed, answered);
         f.drain_for(Duration::from_millis(100));
-    });
+        observe(&f, &mut scan, &mut needs_seen, &mut phone_feed);
+    }
+    f.drain_for(Duration::from_secs(2));
     observe(&f, &mut scan, &mut needs_seen, &mut phone_feed);
     let busy_span = t0.elapsed();
     let busy_log = pt.log_since(t0);
     let busy_m = measured(&format!("background, {BG_WORKERS} workers + the open thread busy"), &m, &pt, &rig.target_tap,
         format!("{} turns, {asks} approvals answered elsewhere", turns.iter().sum::<usize>()));
     wakeups("background busy", &busy_log, busy_span);
+    println!("  view frames the controller wrote meanwhile: {} ({} KB)", f.seen.len() - frames_before,
+        f.seen[frames_before..].iter().map(|(_, n, _)| n).sum::<usize>() / 1000);
 
     // Notification latency: the request in the hub's list → in the phone's frames.
     let mut shown = Vec::new();
@@ -719,35 +757,96 @@ fn a_phone_in_the_background() {
     f.drain_for(idle);
     wakeups("background idle", &pt.log_since(t1), idle);
 
-    // Back in front: how soon the list and the open thread are current.
-    let m = meter(&pt, &rig.target_tap);
-    let back = Instant::now();
+    // An agent calls the user (`call_user`) while the phone is in the background: how soon the
+    // phone rings (its frames carry `shell.incomingAgentCall`).
+    rig.side.request_blocking("hub/settings/update", json!({ "agentCallPolicy": "always" }), Duration::from_secs(10)).unwrap();
+    let caller = workers[0].clone();
     let mark = f.seen.len();
-    f.command("shell.visible", json!({ "shown": true, "hidden": false }));
-    let last_viewed = marker[BG_WORKERS].clone().unwrap();
-    f.seen.drain(..mark);
-    let transcript_at = f.until_transcript("the open thread current", &last_viewed, Duration::from_secs(60));
-    let mut sidebar_at = None;
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while sidebar_at.is_none() {
-        let latest = f.seen.iter().rev().find_map(|(at, _, v)| v.pointer("/views/sidebar").map(|s| (*at, s.to_string())));
-        if let Some((at, s)) = latest
-            && !s.contains("\"status\":\"running\"") && !s.contains("\"status\":\"needs you\"")
-        {
-            sidebar_at = Some(at);
+    let called = Instant::now();
+    rig.turn(&caller, "/fake mesh call_user {\"reason\":\"The deploy needs your decision\"}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let rang = loop {
+        if let Some((at, _, _)) = f.seen[mark..].iter().find(|(_, _, v)| v.pointer("/views/shell/incomingAgentCall").is_some_and(|c| c.is_object())) {
+            break Some(*at);
         }
-        assert!(Instant::now() < deadline, "the list did not become current");
-        f.next(Duration::from_millis(50));
+        if Instant::now() > deadline {
+            break None;
+        }
+        f.next(Duration::from_millis(20));
+    };
+    match rang {
+        Some(rang) => println!("\n== an agent calls the user in the background ==\n  call_user → the phone rings after {:?}", rang.duration_since(called)),
+        None => {
+            let read = rig.routed("thread/read", json!({ "threadId": caller, "maxBytes": 65536 }));
+            let tail: Vec<String> = read["items"].as_array().into_iter().flatten().rev().take(3).map(|i| i.to_string().chars().take(600).collect()).collect();
+            println!("\n== an agent calls the user in the background ==\n  THE PHONE NEVER RANG; the caller's last items: {tail:#?}");
+        }
     }
-    f.drain_for(Duration::from_secs(3));
-    let back_m = measured("back in front", &m, &pt, &rig.target_tap, format!(
-        "open thread current after {:?}, list current after {:?}",
-        transcript_at.saturating_duration_since(back), sidebar_at.unwrap().saturating_duration_since(back)));
+    // The call is not answered; it expires and the caller's turn ends.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        rig.pump();
+        if rig.states.get(&caller).is_some_and(|(s, _)| s != "running") && called.elapsed() > Duration::from_secs(5) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the caller's turn did not end");
+        f.drain_for(Duration::from_millis(200));
+    }
+    f.drain_for(Duration::from_secs(2));
+
+    // Back in front: how soon the list and the open thread are current. Then, three more times:
+    // 20 s in the background while the open thread and three workers each run a turn, and back.
+    let mut returns = Vec::new();
+    let mut back_m = None;
+    for round in 0..4 {
+        if round > 0 {
+            f.command("shell.visibleRequests", json!({ "cards": [] }));
+            f.command("shell.visible", json!({ "shown": false, "hidden": true }));
+            f.drain_for(Duration::from_secs(2));
+            let mut wait = Vec::new();
+            for (i, t) in all.iter().enumerate().filter(|(i, _)| *i < 3 || *i == BG_WORKERS) {
+                let mk = format!("bg{i}r{round}end");
+                rig.turn(t, &format!("/fake pace 20\n/fake tool make => {}\n/fake say {mk} {}", words("o", 60), words(&format!("r{i}_"), 150)));
+                marker[i] = Some(mk.clone());
+                wait.push((t.clone(), mk));
+            }
+            rig.wait_done(&wait, Duration::from_secs(60), || f.drain_for(Duration::from_millis(100)));
+            f.drain_for(Duration::from_secs(20));
+        }
+        let m = meter(&pt, &rig.target_tap);
+        let back = Instant::now();
+        let mark = f.seen.len();
+        f.command("shell.visible", json!({ "shown": true, "hidden": false }));
+        let last_viewed = marker[BG_WORKERS].clone().unwrap();
+        f.seen.drain(..mark);
+        let transcript_at = f.until_transcript("the open thread current", &last_viewed, Duration::from_secs(60));
+        let mut sidebar_at = None;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while sidebar_at.is_none() {
+            let latest = f.seen.iter().rev().find_map(|(at, _, v)| v.pointer("/views/sidebar").map(|s| (*at, s.to_string())));
+            if let Some((at, s)) = latest
+                && !s.contains("\"status\":\"running\"") && !s.contains("\"status\":\"needs you\"")
+            {
+                sidebar_at = Some(at);
+            }
+            assert!(Instant::now() < deadline, "the list did not become current");
+            f.next(Duration::from_millis(50));
+        }
+        let shown = (transcript_at.saturating_duration_since(back), sidebar_at.unwrap().saturating_duration_since(back));
+        returns.push(shown);
+        f.drain_for(Duration::from_secs(3));
+        let name = if round == 0 { "back in front".to_owned() } else { format!("back in front again ({round})") };
+        let measured = measured(&name, &m, &pt, &rig.target_tap, format!("open thread current after {:?}, list current after {:?}", shown.0, shown.1));
+        back_m.get_or_insert(measured);
+    }
+    let back_m = back_m.unwrap();
     println!("\n== summary ==\n  background busy: down {} B / up {} B wire per {:.0} s; back in front: down {} B / up {} B",
         busy_m.phone.down(), busy_m.phone.up(), busy_span.as_secs_f64(), back_m.phone.down(), back_m.phone.up());
+    println!("  back in front, (open thread, list) current after: {returns:?}");
     f.controller.stop();
     let _ = rig.side.request_blocking("hub/shutdown", json!({}), Duration::from_secs(10));
     if let Some(h) = rig.hub.take() {
         let _ = h.join();
     }
 }
+

@@ -112,7 +112,7 @@ fn volatile_changes_wait_and_an_urgent_one_sends_them_first_in_order() {
 }
 
 #[test]
-fn a_window_in_the_background_gets_state_changes_but_not_volatile_ones_nor_telemetry() {
+fn a_window_in_the_background_gets_needs_you_but_not_volatile_changes_nor_telemetry() {
     let home = Home::new();
     let fake = FakeDaemon::new("t");
     fake.set_telemetry(json!({ "sampledAt": 1, "cpuKind": "psi", "cpuPressure": 3.0, "volumes": [] }));
@@ -150,6 +150,47 @@ fn a_window_in_the_background_gets_state_changes_but_not_volatile_ones_nor_telem
     let mut fg = Vec::new();
     wait_until("telemetry", || { fg.extend(bg.drain()); fg.iter().any(|m| routed(m, names::TARGET_TELEMETRY).is_some()) });
     assert!(fake.telemetry_reads() > 0);
+    hub.shutdown();
+}
+
+/// P620: in the background only what can change the "needs you" count goes out: a thread
+/// that starts or stops needing the user. Running, done, a new title wait for the return.
+#[test]
+fn a_window_in_the_background_gets_only_changes_of_the_needs_you_count() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("t");
+    setup(&fake, &home);
+    let hub = home.start();
+    let bg = hub.client_with(json!({ "indexPatches": true, "background": true }));
+    let target = bg.add_target("t").id;
+    bg.wait_status(&target, ConnectionStatus::Connected);
+    wait_until("the hub's own sync", || home.cache().threads(&target).is_ok_and(|t| !t.is_empty()));
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = bg.drain();
+    let index = |msgs: &[Message]| msgs.iter().filter(|m| patch(m).is_some() || routed(m, names::THREAD_UPDATED).is_some()).count();
+
+    let mut row = summary("t1");
+    row.state = ThreadState::Running;
+    row.control = hird_protocol::Control::Mine;
+    fake.originate_notification_thread_updated(&row);
+    row.title = "Renamed".into();
+    fake.originate_notification_thread_updated(&row);
+    row.state = ThreadState::Done;
+    row.control = hird_protocol::Control::Free;
+    fake.originate_notification_thread_updated(&row);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(index(&bg.drain()), 0, "a turn, its writer and a title do not change the count");
+
+    row.state = ThreadState::NeedsAttention;
+    fake.originate_notification_thread_updated(&row);
+    let mut got = Vec::new();
+    wait_until("needs you", || { got.extend(bg.drain()); index(&got) == 1 });
+    row.state = ThreadState::Running;
+    fake.originate_notification_thread_updated(&row);
+    wait_until("no longer needs you", || { got.extend(bg.drain()); index(&got) == 2 });
+    let mut held = summary("t1");
+    apply(&mut held, &got);
+    assert_eq!(held, row, "each change is a patch from what the window holds");
     hub.shutdown();
 }
 
