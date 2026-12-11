@@ -856,7 +856,12 @@ test("a person's input resets the root's wall clock: queued, sent now, steered, 
     await age();
     await c.request("turn/start", { opId: opId(), threadId: root, input: text("now"), delivery: "now" });
     fresh("a message sent now");
-    await untilIdle(d, root);
+    // The queued message runs as its own turn after "now": wait until the queue is empty too,
+    // or the next turn/start can land between the two turns (turn_in_progress).
+    await until(() => {
+      const rt = d.core.thread(root);
+      return rt && !rt.activeTurn && !rt.dispatching && rt.userQueue.length === 0 ? true : null;
+    }, "the queue drained and the thread idle", 15000);
     // An answer to its request.
     const asked = await c.request("turn/start", { opId: opId(), threadId: root, input: text("/fake approve make it") });
     const req = await until(() => [...d.core.thread(root)!.requests.values()].find((r) => r.state === "pending"), "the approval");
