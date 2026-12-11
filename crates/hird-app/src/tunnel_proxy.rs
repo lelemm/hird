@@ -249,9 +249,23 @@ impl TunnelProxy {
         for conn in conns {
             self.close(client, conn, true);
         }
-        self.stop.store(true, Ordering::Release);
-        // Unblock the accept loop.
-        let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
+        self.end_listener();
+    }
+
+    /// Ends the accept loop and frees the port (once).
+    fn end_listener(&self) {
+        if !self.stop.swap(true, Ordering::AcqRel) {
+            // Unblock the accept loop.
+            let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
+        }
+    }
+}
+
+impl Drop for TunnelProxy {
+    /// A proxy dropped without [`TunnelProxy::stop`] (its hub link was replaced, so there is
+    /// nobody to tell) still ends its accept thread and frees its port.
+    fn drop(&mut self) {
+        self.end_listener();
     }
 }
 

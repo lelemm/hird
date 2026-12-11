@@ -1951,14 +1951,7 @@ impl HirdApp {
 
     pub(crate) fn reset_demo(&mut self, scenario: Scenario) {
         let (c, h) = demo_client(scenario);
-        let browser_host = self.browsers.external.as_ref().map(|host| host.isolated_html);
-        self.browsers = Default::default();
-        if let Some(isolated_html) = browser_host {
-            self.browsers.enable_external_host();
-            if let Some(host) = self.browsers.external.as_mut() {
-                host.isolated_html = isolated_html;
-            }
-        }
+        self.browsers.reset();
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.client = c;
@@ -3272,7 +3265,7 @@ impl HirdApp {
         };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
-        self.browsers = Default::default();
+        self.browsers.reset();
         self.preview_ui = Default::default();
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
@@ -3510,7 +3503,7 @@ impl HirdApp {
                         h.attach = attach;
                         h.prefs_loaded = false;
                         h.prefs_asked = false;
-                        self.browsers = Default::default();
+                        self.browsers.reset();
                         self.preview_ui = Default::default();
                         self.browser_agent = Default::default();
                         return;
@@ -3546,7 +3539,7 @@ impl HirdApp {
                     let attach = Arc::new(Mutex::new(HubAttach::restart(h.config.clone(), waker(&self.ctx))));
                     h.attach = attach.clone();
                     h.restarted = true;
-                    self.browsers = Default::default();
+                    self.browsers.reset();
                     self.preview_ui = Default::default();
                     self.browser_agent = Default::default();
                     self.client.expect_hub(h.config.expected_hub_id.clone());
@@ -3574,7 +3567,7 @@ impl HirdApp {
                 // Attach to nothing: this window is older than the hub. The refused client
                 // keeps the hub's build on every platform (`refused_client`).
                 let c = refused_client(message, hub_build, h.config.is_remote());
-                self.browsers = Default::default();
+                self.browsers.reset();
                 self.preview_ui = Default::default();
                 self.browser_agent = Default::default();
                 self.client = c;

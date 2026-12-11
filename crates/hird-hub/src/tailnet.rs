@@ -77,7 +77,15 @@ pub(crate) fn keep_alive_after(socket: &socket2::SockRef<'_>, idle: Duration) ->
 /// Whether two Tailscale logins are the same. They are e-mail-like names, so case does not
 /// matter.
 pub(crate) fn same_login(a: &str, b: &str) -> bool {
-    !a.is_empty() && a.eq_ignore_ascii_case(b)
+    !a.is_empty() && !a.eq_ignore_ascii_case(TAGGED_LOGIN) && a.eq_ignore_ascii_case(b)
+}
+
+/// The login Tailscale gives every tagged node: shared by all of them, so it names no user.
+const TAGGED_LOGIN: &str = "tagged-devices";
+
+/// Whether a Tailscale node description (`Self` of `status`, `Node` of `whois`) has ACL tags.
+fn tagged(node: Option<&Value>) -> bool {
+    node.and_then(|n| n.get("Tags")).and_then(Value::as_array).is_some_and(|tags| !tags.is_empty())
 }
 
 /// This host on the tailnet.
@@ -170,6 +178,9 @@ pub fn parse_status(status: &Value) -> Result<ThisNode, String> {
         return Err(format!("Tailscale is not running on this host (state: {state})."));
     }
     let me = status.get("Self").ok_or("Tailscale did not describe this host.")?;
+    if tagged(Some(me)) {
+        return Err("This host is a tagged Tailscale node: it belongs to no user, so no attach over Tailscale is accepted.".to_owned());
+    }
     let addresses: Vec<IpAddr> = me
         .get("TailscaleIPs")
         .and_then(Value::as_array)
@@ -193,8 +204,12 @@ pub fn parse_status(status: &Value) -> Result<ThisNode, String> {
     Ok(ThisNode { addresses, login: login.to_owned() })
 }
 
-/// `tailscale whois --json <ip>` → `UserProfile.LoginName`.
+/// `tailscale whois --json <ip>` → `UserProfile.LoginName`. A tagged node is refused: its
+/// login is shared by every tagged node on the tailnet.
 pub fn parse_whois(whois: &Value) -> Result<String, String> {
+    if tagged(whois.get("Node")) {
+        return Err("the peer is a tagged Tailscale node".to_owned());
+    }
     whois
         .pointer("/UserProfile/LoginName")
         .and_then(Value::as_str)
@@ -445,6 +460,18 @@ mod tests {
         assert!(same_login("Me@Example.com", "me@example.COM"));
         assert!(!same_login("me@example.com", "you@example.com"));
         assert!(!same_login("", ""));
+        assert!(!same_login("tagged-devices", "tagged-devices"));
+    }
+
+    #[test]
+    fn tagged_nodes_are_refused() {
+        assert!(parse_whois(&json!({ "Node": { "Tags": ["tag:ci"] }, "UserProfile": { "LoginName": "tagged-devices" } })).is_err());
+        let status = json!({
+            "BackendState": "Running",
+            "Self": { "UserID": 1, "TailscaleIPs": ["100.91.112.95"], "Tags": ["tag:server"] },
+            "User": { "1": { "LoginName": "tagged-devices" } }
+        });
+        assert!(parse_status(&status).is_err());
     }
 
     #[test]

@@ -122,6 +122,14 @@ fn hunk_starts(line: &str) -> Option<(u32, u32)> {
     Some((start(old)?, start(new)?))
 }
 
+/// The old and new line counts a hunk header announces (`-a,b +c,d`; a missing count is 1).
+fn hunk_counts(line: &str) -> Option<(u32, u32)> {
+    let rest = line.strip_prefix("@@ ")?;
+    let mut parts = rest.split_whitespace();
+    let count = |s: &str| s.split_once(',').map_or(Some(1), |(_, n)| n.parse::<u32>().ok());
+    Some((count(parts.next()?.strip_prefix('-')?)?, count(parts.next()?.strip_prefix('+')?)?))
+}
+
 #[derive(Default)]
 struct Builder {
     old_path: Option<String>,
@@ -166,6 +174,9 @@ pub fn parse(text: &str) -> Option<Vec<FileDiff>> {
     let mut cur = Builder::default();
     let (mut old_no, mut new_no) = (0u32, 0u32);
     let mut in_hunk = false;
+    // Lines the current hunk still has to come, per side: while any are owed, a `--- x` /
+    // `+++ y` pair is a removed and an added line, not a file header.
+    let mut owed: Option<(u32, u32)> = None;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut i = 0;
     while i < lines.len() {
@@ -175,6 +186,7 @@ pub fn parse(text: &str) -> Option<Vec<FileDiff>> {
             std::mem::take(&mut cur).finish(&mut out);
             cur.started = true;
             in_hunk = false;
+            owed = None;
             // "a/x b/y": the paths, in case no ---/+++ lines follow (a pure rename).
             if let Some((a, b)) = rest.split_once(" b/") {
                 cur.old_path = strip_prefix_path(a);
@@ -185,7 +197,8 @@ pub fn parse(text: &str) -> Option<Vec<FileDiff>> {
             continue;
         }
         let next_is_plus = lines.get(i + 1).is_some_and(|n| n.starts_with("+++ "));
-        if line.starts_with("--- ") && next_is_plus && (!in_hunk || !line[4..].trim().is_empty()) {
+        let hunk_owes = in_hunk && owed.is_some_and(|(o, n)| o > 0 || n > 0);
+        if line.starts_with("--- ") && next_is_plus && !hunk_owes && (!in_hunk || !line[4..].trim().is_empty()) {
             // A file header. Without a `diff --git` line, it starts a new file.
             if !cur.started || !cur.hunks.is_empty() {
                 std::mem::take(&mut cur).finish(&mut out);
@@ -214,6 +227,7 @@ pub fn parse(text: &str) -> Option<Vec<FileDiff>> {
             old_no = o;
             new_no = n;
             in_hunk = true;
+            owed = hunk_counts(line);
         } else if in_hunk && let Some(h) = cur.hunks.last_mut() {
             let (kind, body) = match line.chars().next() {
                 Some('+') => (LineKind::Added, &line[1..]),
@@ -240,6 +254,10 @@ pub fn parse(text: &str) -> Option<Vec<FileDiff>> {
                 }
                 LineKind::NoNewline => (None, None),
             };
+            if let Some((o, n)) = owed.as_mut() {
+                if old.is_some() { *o = o.saturating_sub(1); }
+                if new.is_some() { *n = n.saturating_sub(1); }
+            }
             h.lines.push(DiffLine { kind, old, new, text: body.to_owned() });
         } else if let Some(p) = line.strip_prefix("rename from ") {
             cur.old_path = Some(p.to_owned());
@@ -408,6 +426,9 @@ rename to README.md
 \\ No newline at end of file
 ";
 
+    // A removed `-- x` line and an added `++ y` line inside a hunk.
+    const HEADER_LOOKALIKE: &str = "--- a/notes.md\n+++ b/notes.md\n@@ -1,2 +1,2 @@\n--- x\n+++ y\n context\n";
+
     #[test]
     fn table() {
         // (name, text, expected per file: (title, added, removed, hunks))
@@ -420,6 +441,7 @@ rename to README.md
             ("pure rename", PURE_RENAME, &[("Renamed README → README.md", 0, 0, 0)]),
             ("several hunks, no git header", HUNKS, &[("Edited lib.rs", 2, 1, 2)]),
             ("no trailing newline", NO_NEWLINE, &[("Edited VERSION", 1, 1, 1)]),
+            ("lines that look like a file header", HEADER_LOOKALIKE, &[("Edited notes.md", 1, 1, 1)]),
         ];
         for (name, text, want) in cases {
             let files = parse(text).unwrap_or_else(|| panic!("{name}: not parsed"));

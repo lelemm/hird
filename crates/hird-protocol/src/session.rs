@@ -156,6 +156,9 @@ pub struct ClientSession {
     /// Under `indexPatches` (P619): each thread's last summary on this connection, in wire
     /// shape, and its revision — the base of the next `thread/patched`.
     index_rows: HashMap<String, (serde_json::Map<String, Value>, u64)>,
+    /// Threads whose patch missed: the revision the daemon's next patch will build on, until
+    /// [`ClientSession::index_seed`] hands back the thread as read again.
+    index_missed: HashMap<String, u64>,
 }
 
 impl ClientSession {
@@ -188,6 +191,7 @@ impl ClientSession {
             compression: None,
             stats: crate::wire_stats::WireStats::default(),
             index_rows: HashMap::new(),
+            index_missed: HashMap::new(),
         };
         let params = InitializeParams {
             protocol: local,
@@ -221,17 +225,30 @@ impl ClientSession {
                     && let Some(id) = thread.get("id").and_then(Value::as_str)
                 {
                     self.index_rows.insert(id.to_owned(), (thread.clone(), rev));
+                    self.index_missed.remove(id);
                 }
                 Some((method, params))
             }
             names::THREAD_REMOVED => {
                 if let Some(id) = params.get("threadId").and_then(Value::as_str) {
                     self.index_rows.remove(id);
+                    self.index_missed.remove(id);
                 }
                 Some((method, params))
             }
             names::THREAD_PATCHED => {
-                let Ok(p) = serde_json::from_value::<crate::ThreadPatchedParams>(params) else { return None };
+                let (thread_id, token) = (params.get("threadId").cloned(), params.get("token").cloned());
+                let Ok(p) = serde_json::from_value::<crate::ThreadPatchedParams>(params) else {
+                    // Unreadable: its change is lost and the thread's next patch cannot apply
+                    // either, so read the thread again now.
+                    if let Some(Ok(thread_id)) = thread_id.map(serde_json::from_value::<crate::ThreadId>)
+                        && let Some(Ok(token)) = token.map(serde_json::from_value::<crate::SyncToken>)
+                    {
+                        self.index_rows.remove(thread_id.as_str());
+                        events.push(SessionEvent::Notification(Inbound::ThreadPatchMissed { thread_id, token }));
+                    }
+                    return None;
+                };
                 let id = p.thread_id.as_str().to_owned();
                 match self.index_rows.get_mut(&id) {
                     Some((fields, rev)) if *rev == p.base => {
@@ -244,13 +261,29 @@ impl ClientSession {
                         Some((names::THREAD_UPDATED.to_owned(), serde_json::json!({ "thread": thread, "token": p.token })))
                     }
                     _ => {
+                        // The daemon builds its next patch on this one: once the thread is
+                        // read again (`index_seed`), patches apply again.
                         self.index_rows.remove(&id);
+                        self.index_missed.insert(id, p.rev);
                         events.push(SessionEvent::Notification(Inbound::ThreadPatchMissed { thread_id: p.thread_id, token: p.token }));
                         None
                     }
                 }
             }
             _ => Some((method, params)),
+        }
+    }
+
+    /// A thread read again after [`Inbound::ThreadPatchMissed`] (one `threads` entry of a
+    /// `thread/lookup` result, in wire shape). It becomes the base of the thread's next patch.
+    /// The daemon answered after sending every patch this side has seen, so the summary is at
+    /// least as new as the revision they reached; later patches carry every field that changes.
+    pub fn index_seed(&mut self, thread: &Value) {
+        if let Value::Object(fields) = thread
+            && let Some(id) = fields.get("id").and_then(Value::as_str)
+            && let Some(rev) = self.index_missed.remove(id)
+        {
+            self.index_rows.insert(id.to_owned(), (fields.clone(), rev));
         }
     }
 

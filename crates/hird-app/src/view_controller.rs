@@ -627,13 +627,15 @@ fn voice_insert(app: &mut HirdApp, insert: &mut Option<(String, Value)>) {
 fn notification_digest(app: &HirdApp) -> Option<Value> {
     let state = &app.client.state;
     let feed = state.hub.request_feed.as_ref()?;
-    let call = crate::voice_call::shell_view(app);
-    if call.is_some() {
+    // A call going on changes its view on every word. A finished or refused one only keeps
+    // its last view for the composer: part of the digest, not a reason to build every pass.
+    if app.client.voice_call().is_some() {
         return None;
     }
+    let call = crate::voice_call::shell_view(app);
     let attention = AttentionMap::compute(state);
     Some(json!([
-        feed.revision, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
+        call, feed.revision, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
         state.hub.attached, state.hub.build, state.hub.hub_id, state.hub.host_name, state.hub.last_error,
         app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
     ]))

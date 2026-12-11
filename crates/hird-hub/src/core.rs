@@ -2499,6 +2499,7 @@ impl Core {
         self.stop_target(&p.id, state(ConnectionStatus::Disabled, None));
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
+        self.index_target_removed(&p.id);
         self.browser_target_removed(&p.id);
         let id = p.id.clone();
         self.notifications.remove_target(&id);
@@ -2506,6 +2507,8 @@ impl Core {
         self.open.retain(|(t, _), _| *t != id);
         for c in self.clients.values_mut() {
             c.subs.retain(|(t, _)| *t != id);
+            c.resuming.retain(|(t, _)| *t != id);
+            c.missed_events.retain(|(t, _)| *t != id);
         }
         self.applied.retain(|(t, _), _| *t != id);
         self.committed.retain(|(t, _), _| *t != id);
@@ -3236,6 +3239,14 @@ impl Core {
                 }
             }
             Pending::PatchLookup { thread, token } => {
+                // The thread as read again is the base of its next patch (P619).
+                if let Ok(wire) = &outcome
+                    && let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut())
+                    && let Some(row) = wire.get("threads").and_then(Value::as_array)
+                        .and_then(|rows| rows.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(thread.as_str())))
+                {
+                    conn.session.index_seed(row);
+                }
                 let found = outcome.ok()
                     .and_then(|v| self.decode_typed::<methods::ThreadLookup>(id, v).ok())
                     .and_then(|r| r.threads.into_iter().find(|t| t.id == thread));

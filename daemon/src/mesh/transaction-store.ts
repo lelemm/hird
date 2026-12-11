@@ -288,8 +288,24 @@ export class TransactionalMeshStore {
   inbox(id: string, states: readonly InState[]): ReadOnly<MessageRecord>[] {
     const mailbox = this.recipients.get(id);
     if (!mailbox) return [];
-    return states.flatMap(state => this.records(mailbox.get(state))).sort((a, b) =>
-      a.message.from === b.message.from ? a.message.seq - b.message.seq : (a.storedAt - b.storedAt || this.arrivalOrder(a, b)));
+    // Arrival order, then each sender's messages in sequence order within the places they
+    // hold. (One comparator mixing the two orders is not transitive when relays from one
+    // sender arrive out of order between another's, and the sort could break `seq` order.)
+    const recs = states.flatMap(state => this.records(mailbox.get(state)))
+      .sort((a, b) => a.storedAt - b.storedAt || this.arrivalOrder(a, b));
+    const slots = new Map<string, number[]>();
+    recs.forEach((r, i) => {
+      const own = slots.get(r.message.from);
+      if (own) own.push(i);
+      else slots.set(r.message.from, [i]);
+    });
+    const ordered = recs.slice();
+    for (const own of slots.values()) {
+      if (own.length < 2) continue;
+      const bySeq = own.map(i => recs[i]!).sort((a, b) => a.message.seq - b.message.seq);
+      own.forEach((slot, k) => { ordered[slot] = bySeq[k]!; });
+    }
+    return ordered;
   }
 
   threadsWithMail(): string[] {

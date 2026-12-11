@@ -570,4 +570,18 @@ fn index_patches_are_offered_and_rebuilt_below_the_dialect() {
     let stale = json!({ "threadId": "t1", "token": "k3", "set": { "title": "Two" }, "base": 1, "rev": 3 });
     let events = send(&mut session, &Message::notification("thread/patched", stale));
     assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadPatchMissed { thread_id, .. })] if thread_id.as_str() == "t1"));
+
+    // The thread read again becomes the base of the daemon's next patch, which builds on rev 3.
+    let mut reread = base.clone();
+    reread["title"] = json!("Two");
+    session.index_seed(&reread);
+    let next = json!({ "threadId": "t1", "token": "k4", "set": { "state": "running" }, "base": 3, "rev": 4 });
+    let events = send(&mut session, &Message::notification("thread/patched", next));
+    let [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { thread, .. })] = &events[..] else { panic!("{events:?}") };
+    assert_eq!((thread.title.as_str(), thread.state.clone()), ("Two", ThreadState::Running));
+
+    // An unreadable patch is reported as missed, not dropped silently.
+    let broken = json!({ "threadId": "t1", "token": "k5", "set": "not a map", "base": 4, "rev": 5 });
+    let events = send(&mut session, &Message::notification("thread/patched", broken));
+    assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadPatchMissed { thread_id, .. })] if thread_id.as_str() == "t1"));
 }

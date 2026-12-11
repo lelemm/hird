@@ -1165,6 +1165,11 @@ impl Client {
     /// dictations when it leaves). Its transcript replaces the words shown so far.
     fn voice_resume(&mut self) {
         match self.dictation.as_mut() {
+            // Started while reconnecting and recorded past what is kept: the whole recording
+            // cannot be sent again (as `voice_suspend` ends one that cannot be resumed).
+            Some(d) if d.suspended && d.recorded.is_none() => {
+                self.voice_finish(Some("The recording was too long to send after the connection to HIRD came back.".into()));
+            }
             Some(d) if d.suspended => {
                 d.resume();
                 self.send_voice_start();
@@ -3785,7 +3790,9 @@ impl Client {
     /// The startup page of a thread this window holds live and current, from its transcript:
     /// nothing crosses the link (P617). False when the transcript is not the live newest window.
     pub fn startup_page_from_live(&mut self, key: &ThreadKey) -> bool {
-        if !self.state.hub.attached || self.state.hub.reconnecting || self.live_view_unavailable(key) { return false; }
+        // In the background the hub withholds the open threads' events (P620): the live
+        // transcript may be behind what the summary says.
+        if self.background || !self.state.hub.attached || self.state.hub.reconnecting || self.live_view_unavailable(key) { return false; }
         let Some(hub) = self.state.hub.hub_id.clone() else { return false };
         let Some(t) = self.state.transcripts.get(key) else { return false };
         if t.position.is_none() || t.loading.is_some() || t.newer_cursor.is_some() || t.history_away || t.history_error.is_some() {
@@ -4477,7 +4484,9 @@ impl Client {
         let mut chosen = draft.clone();
         chosen.instance = Some(instance.clone());
         let support = crate::attachments::draft_image_support(&self.state, &chosen);
-        let Some(input) = crate::attachments::input_parts(&draft.draft.text, &draft.draft.attachments, &support, Some(target_id)) else { return false };
+        // Excerpt tokens stand for the code they name, as in a thread's composer (`send`).
+        let message = draft.draft.message_text();
+        let Some(input) = crate::attachments::input_parts(&message, &draft.draft.attachments, &support, Some(target_id)) else { return false };
         let input = crate::skills::attach(&self.state, crate::skills::for_new_thread(&self.state, &chosen), input, &draft.draft.text);
         let Some(cwd) = draft.cwd.clone() else { return false };
         let op = match self.draft_ops.get(&draft_id) {
@@ -4788,6 +4797,9 @@ impl Client {
     /// `None` for a destination forgets the placement (Undo of a thread that had none).
     /// `notice`: the bar's "Moved … · Undo" for a move that needed no confirmation.
     pub fn move_threads(&mut self, moves: &[(ThreadKey, Option<crate::moving::Destination>)], notice: Option<crate::moving::MoveNotice>) {
+        // A thread no longer listed (removed since, then Undo) has nothing to move: a slot
+        // for it would never be answered and the batch never reported.
+        let moves: Vec<_> = moves.iter().filter(|(key, _)| self.state.summary(key).is_some()).cloned().collect();
         if moves.is_empty() {
             return;
         }
@@ -4796,7 +4808,7 @@ impl Client {
         self.moves.insert(batch, moves.iter().map(|(k, _)| (k.clone(), None)).collect());
         self.bulk_report = None;
         self.move_notice = notice;
-        for (key, dest) in moves {
+        for (key, dest) in &moves {
             let Some(before) = self.state.summary(key).cloned() else { continue };
             let op = self.op_id();
             let mut params = json!({ "opId": op, "threadId": key.thread });

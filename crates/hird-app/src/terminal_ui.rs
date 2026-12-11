@@ -855,6 +855,7 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
     let mut picked: Option<MenuPick> = None;
     let mut cycle: Option<bool> = None;
     let mut paste_now = false;
+    let mut pasted: Option<String> = None;
 
     let menu_id = egui::Popup::default_response_id(&resp);
     let keyboard_menu = focused && !paste_pending && !modes.mouse()
@@ -917,8 +918,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
                     typed = true;
                 }
                 egui::Event::Paste(t) => {
-                    app_paste(app, session, t);
-                    return;
+                    // Pasted after this frame's keys are sent, with the rest of the frame.
+                    pasted = Some(t.clone());
                 }
                 _ => {}
             }
@@ -1106,7 +1107,10 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
             app.browsers.terms.input(&mut app.client, session, &out);
         }
     }
-    if paste_now {
+    if let Some(text) = pasted {
+        // The platform already delivered the clipboard: no second request for it.
+        app_paste(app, session, &text);
+    } else if paste_now {
         request_paste(&ctx, session);
     }
     // Its clipboard reply: pasted only while this terminal still holds the keyboard (focused,
