@@ -31,13 +31,17 @@ pub enum Dir {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Tally {
     pub frames: u64,
+    /// Bytes of the plain frames (what the link would carry without compression).
     pub bytes: u64,
+    /// Bytes on the wire: the plain frame, or its share of the `0x03` frame that carried it.
+    pub wire: u64,
 }
 
 impl Tally {
-    fn add(&mut self, bytes: usize) {
+    fn add(&mut self, bytes: usize, wire: u64) {
         self.frames += 1;
         self.bytes += bytes as u64;
+        self.wire += wire;
     }
 }
 
@@ -47,10 +51,13 @@ pub struct Snapshot {
     pub by_key: BTreeMap<(Dir, String), Tally>,
     /// Bytes of object members whose value is `null` (key, quotes, colon, comma, `null`).
     pub null_bytes: [u64; 2],
-    /// `thread/event` bytes for threads no client had open, and for open ones.
+    /// `thread/event` plain bytes for threads no client had open, and for open ones.
     pub unviewed: [u64; 2],
     pub viewed: [u64; 2],
+    /// Bytes on the wire, each way.
     pub total: [u64; 2],
+    /// Plain bytes (inner frames inflated), each way.
+    pub plain: [u64; 2],
 }
 
 fn ix(dir: Dir) -> usize {
@@ -66,7 +73,7 @@ impl Snapshot {
         for (k, t) in &self.by_key {
             let b = before.by_key.get(k).copied().unwrap_or_default();
             if t.bytes > b.bytes || t.frames > b.frames {
-                out.by_key.insert(k.clone(), Tally { frames: t.frames - b.frames, bytes: t.bytes - b.bytes });
+                out.by_key.insert(k.clone(), Tally { frames: t.frames - b.frames, bytes: t.bytes - b.bytes, wire: t.wire - b.wire });
             }
         }
         for i in 0..2 {
@@ -74,14 +81,17 @@ impl Snapshot {
             out.unviewed[i] = self.unviewed[i] - before.unviewed[i];
             out.viewed[i] = self.viewed[i] - before.viewed[i];
             out.total[i] = self.total[i] - before.total[i];
+            out.plain[i] = self.plain[i] - before.plain[i];
         }
         out
     }
 
+    /// Wire bytes up.
     pub fn up(&self) -> u64 {
         self.total[0]
     }
 
+    /// Wire bytes down.
     pub fn down(&self) -> u64 {
         self.total[1]
     }
@@ -93,32 +103,35 @@ impl Snapshot {
             if *d == dir && k.starts_with(prefix) {
                 t.frames += v.frames;
                 t.bytes += v.bytes;
+                t.wire += v.wire;
             }
         }
         t
     }
 
-    /// A table of the heaviest keys, `limit` per direction.
+    /// A table of the heaviest keys on the wire, `limit` per direction.
     pub fn table(&self, limit: usize) -> String {
         let mut out = String::new();
         for dir in [Dir::Down, Dir::Up] {
             let mut rows: Vec<_> = self.by_key.iter().filter(|((d, _), _)| *d == dir).collect();
-            rows.sort_by(|a, b| b.1.bytes.cmp(&a.1.bytes));
+            rows.sort_by(|a, b| b.1.wire.cmp(&a.1.wire).then(b.1.bytes.cmp(&a.1.bytes)));
             let total = self.total[ix(dir)];
             out.push_str(&format!(
-                "    {} total {} B (null members {} B){}\n",
+                "    {} wire {} B, plain {} B (null members {} B){}\n",
                 if dir == Dir::Down { "down" } else { "up" },
                 total,
+                self.plain[ix(dir)],
                 self.null_bytes[ix(dir)],
                 if self.viewed[ix(dir)] + self.unviewed[ix(dir)] > 0 {
-                    format!("; thread/event for open threads {} B, for threads nobody has open {} B", self.viewed[ix(dir)], self.unviewed[ix(dir)])
+                    format!("; thread/event plain for open threads {} B, for threads nobody has open {} B", self.viewed[ix(dir)], self.unviewed[ix(dir)])
                 } else {
                     String::new()
                 }
             ));
+            out.push_str("         wire B     %     plain B  frames  key\n");
             for ((_, k), v) in rows.iter().take(limit) {
-                let pct = if total > 0 { v.bytes as f64 * 100.0 / total as f64 } else { 0.0 };
-                out.push_str(&format!("      {:>9} B {:>5.1}% {:>6} frames  {}\n", v.bytes, pct, v.frames, k));
+                let pct = if total > 0 { v.wire as f64 * 100.0 / total as f64 } else { 0.0 };
+                out.push_str(&format!("      {:>9} {:>5.1}% {:>10} {:>7}  {}\n", v.wire, pct, v.bytes, v.frames, k));
             }
         }
         out
@@ -129,17 +142,21 @@ impl Snapshot {
 struct DirState {
     buf: Vec<u8>,
     desync: bool,
+    /// Inflates `0x03` frames: one compressed stream per direction.
+    inflate: Option<hird_protocol::compress::Decoder>,
 }
 
 #[derive(Default)]
 struct TapState {
-    dirs: [DirState; 2],
+    /// Per connection and direction: each connection is its own frame and compressed stream.
+    dirs: HashMap<(u64, usize), DirState>,
     /// Request ids seen per direction → the key their response is counted under.
     ids: HashMap<(usize, String), String>,
     snap: Snapshot,
 }
 
-/// Decodes the frames passing one link, in both directions, and counts bytes per key.
+/// Decodes the frames passing one link, in both directions, and counts bytes per key: plain
+/// bytes, and wire bytes (a `0x03` frame's bytes shared among the frames it carried, by size).
 #[derive(Default)]
 pub struct Tap {
     state: Mutex<TapState>,
@@ -156,19 +173,21 @@ impl Tap {
         self.state.lock().unwrap().snap.clone()
     }
 
-    pub fn feed(&self, dir: Dir, bytes: &[u8]) {
+    /// Bytes one connection (`conn`, any number unique to it) carried one way.
+    pub fn feed(&self, conn: u64, dir: Dir, bytes: &[u8]) {
         let viewed = self.viewed.lock().unwrap().clone();
         let mut s = self.state.lock().unwrap();
         let s = &mut *s;
         s.snap.total[ix(dir)] += bytes.len() as u64;
-        let d = &mut s.dirs[ix(dir)];
-        if d.desync {
-            s.snap.by_key.entry((dir, "unframed".into())).or_default().add(bytes.len());
+        let state = (conn, ix(dir));
+        if s.dirs.entry(state).or_default().desync {
+            s.snap.plain[ix(dir)] += bytes.len() as u64;
+            s.snap.by_key.entry((dir, "unframed".into())).or_default().add(bytes.len(), bytes.len() as u64);
             return;
         }
-        d.buf.extend_from_slice(bytes);
+        s.dirs.get_mut(&state).unwrap().buf.extend_from_slice(bytes);
         loop {
-            let d = &mut s.dirs[ix(dir)];
+            let d = s.dirs.get_mut(&state).unwrap();
             if d.buf.len() < 5 {
                 return;
             }
@@ -176,39 +195,71 @@ impl Tap {
             if len == 0 || len > (1 << 20) {
                 d.desync = true;
                 let rest = std::mem::take(&mut d.buf);
-                s.snap.by_key.entry((dir, "unframed".into())).or_default().add(rest.len());
+                s.snap.plain[ix(dir)] += rest.len() as u64;
+                s.snap.by_key.entry((dir, "unframed".into())).or_default().add(rest.len(), rest.len() as u64);
                 return;
             }
             if d.buf.len() < 4 + len {
                 return;
             }
             let frame: Vec<u8> = d.buf.drain(..4 + len).collect();
-            let kind = frame[4];
-            let payload = &frame[5..];
-            let key = match kind {
-                0x01 => match serde_json::from_slice::<Value>(payload) {
-                    Ok(v) => {
-                        s.snap.null_bytes[ix(dir)] += null_bytes(&v);
-                        let (key, thread) = classify(&v, dir, &mut s.ids);
-                        if let Some(thread) = thread {
-                            if viewed.contains(&thread) {
-                                s.snap.viewed[ix(dir)] += frame.len() as u64;
-                            } else {
-                                s.snap.unviewed[ix(dir)] += frame.len() as u64;
-                            }
-                        }
-                        key
-                    }
-                    Err(_) => "json?".into(),
-                },
-                0x02 if payload.len() >= 4 => {
-                    let stream = u32::from_le_bytes(payload[..4].try_into().unwrap());
-                    if stream == 0 { "data: chunked JSON".into() } else { "data".into() }
+            if frame[4] != 0x03 {
+                Self::count(s, dir, &frame, frame.len() as u64, &viewed);
+                continue;
+            }
+            // One compressed stream per direction: zstd announces itself by its magic number.
+            let inflate = d.inflate.get_or_insert_with(|| {
+                let mut decoder = hird_protocol::compress::Decoder::new();
+                let zstd = frame[5..].starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
+                decoder.enable(if zstd { hird_protocol::compress::Algorithm::Zstd } else { hird_protocol::compress::Algorithm::Deflate });
+                decoder
+            });
+            let inner = match inflate.decode(&frame) {
+                Ok(inner) => inner,
+                Err(_) => {
+                    s.snap.by_key.entry((dir, "0x03 undecodable".into())).or_default().add(frame.len(), frame.len() as u64);
+                    continue;
                 }
-                k => format!("frame kind 0x{k:02x}"),
             };
-            s.snap.by_key.entry((dir, key)).or_default().add(frame.len());
+            let encoded: Vec<Vec<u8>> = inner.iter().filter_map(|f| f.encode().ok()).collect();
+            let plain: u64 = encoded.iter().map(|f| f.len() as u64).sum::<u64>().max(1);
+            let mut left = frame.len() as u64;
+            for (i, f) in encoded.iter().enumerate() {
+                let share = if i + 1 == encoded.len() { left } else { frame.len() as u64 * f.len() as u64 / plain };
+                left -= share.min(left);
+                Self::count(s, dir, f, share, &viewed);
+            }
         }
+    }
+
+    /// Counts one plain frame that cost `wire` bytes on the wire.
+    fn count(s: &mut TapState, dir: Dir, frame: &[u8], wire: u64, viewed: &HashSet<String>) {
+        s.snap.plain[ix(dir)] += frame.len() as u64;
+        let kind = frame[4];
+        let payload = &frame[5..];
+        let key = match kind {
+            0x01 => match serde_json::from_slice::<Value>(payload) {
+                Ok(v) => {
+                    s.snap.null_bytes[ix(dir)] += null_bytes(&v);
+                    let (key, thread) = classify(&v, dir, &mut s.ids);
+                    if let Some(thread) = thread {
+                        if viewed.contains(&thread) {
+                            s.snap.viewed[ix(dir)] += frame.len() as u64;
+                        } else {
+                            s.snap.unviewed[ix(dir)] += frame.len() as u64;
+                        }
+                    }
+                    key
+                }
+                Err(_) => "json?".into(),
+            },
+            0x02 if payload.len() >= 4 => {
+                let stream = u32::from_le_bytes(payload[..4].try_into().unwrap());
+                if stream == 0 { "data: chunked JSON".into() } else { "data".into() }
+            }
+            k => format!("frame kind 0x{k:02x}"),
+        };
+        s.snap.by_key.entry((dir, key)).or_default().add(frame.len(), wire);
     }
 }
 
@@ -482,7 +533,7 @@ fn pipe(
                     Ok(0) | Err(_) => return,
                     Ok(n) => {
                         // Counted as sent by the peer: what it wrote, whether or not it arrives.
-                        tap.feed(dir, &buf[..n]);
+                        tap.feed(seed / 2, dir, &buf[..n]);
                         if !window.take(n, &stop) || tx.send((Instant::now(), buf[..n].to_vec())).is_err() {
                             return;
                         }
@@ -605,14 +656,17 @@ pub mod target {
         fn connect<'a>(&'a self, ctx: &'a ConnectCtx) -> BoxFuture<'a, Result<Stream, ConnectError>> {
             Box::pin(async move {
                 let s = self.inner.connect(ctx).await?;
+                // Each connection is its own compressed stream.
+                static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let conn = CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let (reader, writer) = if self.delay.is_zero() {
                     (s.reader, s.writer)
                 } else {
                     (delayed_reader(s.reader, self.delay), delayed_writer(s.writer, self.delay))
                 };
                 Ok(Stream {
-                    reader: Box::new(TapRead { inner: reader, tap: self.tap.clone() }),
-                    writer: Box::new(TapWrite { inner: writer, tap: self.tap.clone() }),
+                    reader: Box::new(TapRead { inner: reader, tap: self.tap.clone(), conn }),
+                    writer: Box::new(TapWrite { inner: writer, tap: self.tap.clone(), conn }),
                     child: s.child,
                 })
             })
@@ -630,6 +684,7 @@ pub mod target {
     struct TapRead {
         inner: Box<dyn AsyncRead + Send + Unpin>,
         tap: Arc<Tap>,
+        conn: u64,
     }
 
     impl AsyncRead for TapRead {
@@ -639,7 +694,7 @@ pub mod target {
             if let Poll::Ready(Ok(())) = &r {
                 let got = &buf.filled()[before..];
                 if !got.is_empty() {
-                    self.tap.feed(Dir::Down, got);
+                    self.tap.feed(self.conn, Dir::Down, got);
                 }
             }
             r
@@ -649,13 +704,14 @@ pub mod target {
     struct TapWrite {
         inner: Box<dyn AsyncWrite + Send + Unpin>,
         tap: Arc<Tap>,
+        conn: u64,
     }
 
     impl AsyncWrite for TapWrite {
         fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
             let r = Pin::new(&mut self.inner).poll_write(cx, buf);
             if let Poll::Ready(Ok(n)) = &r {
-                self.tap.feed(Dir::Up, &buf[..*n]);
+                self.tap.feed(self.conn, Dir::Up, &buf[..*n]);
             }
             r
         }
@@ -674,7 +730,7 @@ pub mod target {
             if let &Poll::Ready(Ok(mut n)) = &r {
                 for b in bufs {
                     let take = n.min(b.len());
-                    self.tap.feed(Dir::Up, &b[..take]);
+                    self.tap.feed(self.conn, Dir::Up, &b[..take]);
                     n -= take;
                     if n == 0 {
                         break;

@@ -42,8 +42,44 @@ fn bundle() -> Option<PathBuf> {
     bundle.is_file().then_some(bundle)
 }
 
+/// `n` words of text that compresses about as well as an agent's prose or a tool's output:
+/// drawn at random from a few hundred English and code words, with numbers and paths, so a
+/// compressor finds the vocabulary but not long repeats. Deterministic per `tag`.
 fn words(tag: &str, n: usize) -> String {
-    (0..n).map(|i| format!("{tag}{i}")).collect::<Vec<_>>().join(" ")
+    const VOCABULARY: &str = "the a an of to in is it that for on with as this be are by from at or which you can not \
+        we will if all use when one there has have been more also they their into only new other some these so than \
+        then them would should could about after before because between both each first last most must need next same \
+        such through under until where while without file files function functions module modules test tests error \
+        errors value values type types struct enum trait impl return returns string strings vector map key keys index \
+        thread threads message messages request response client server hub target link frame frames byte bytes buffer \
+        parse parser parsing span spans token tokens line lines column columns path paths config build release debug \
+        warning warnings compile compiling compiled finished running passed failed ignored crate crates package version \
+        dependency dependencies feature features option options default field fields method methods call calls handler \
+        event events state states update updates change changes read write open close start stop send receive queue \
+        lock mutex channel task tasks async await future result ok err some none true false null match loop break \
+        continue let mut fn pub use mod self super where clone copy debug display format println assert check verify \
+        refactor rename move extract inline split merge keep old behaviour behavior carry their own position offset \
+        length size limit page pages cursor item items transcript sidebar window phone network mobile packet loss \
+        retry timeout latency bandwidth stall drop reconnect resume replay journal sequence epoch snapshot cache";
+    let vocabulary: Vec<&str> = VOCABULARY.split_whitespace().collect();
+    let mut seed = tag.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)) | 1;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let r = next();
+        let word = match r % 23 {
+            0 => format!("{}", r % 10_000),
+            1 => format!("src/{}/{}.rs:{}", vocabulary[(r >> 8) as usize % vocabulary.len()], vocabulary[(r >> 20) as usize % vocabulary.len()], (r >> 32) % 900),
+            _ => vocabulary[(r >> 8) as usize % vocabulary.len()].to_owned(),
+        };
+        out.push(if i % 14 == 13 { format!("{word}.") } else { word });
+    }
+    out.join(" ")
 }
 
 struct Frames {
@@ -249,9 +285,9 @@ fn report(m: &Measured) {
     if !m.note.is_empty() {
         println!("  {}", m.note);
     }
-    println!("  phone link (hub ⇄ Android controller): down {} B, up {} B", m.phone.down(), m.phone.up());
+    println!("  phone link (hub ⇄ Android controller): wire down {} B (plain {} B), up {} B", m.phone.down(), m.phone.plain[1], m.phone.up());
     print!("{}", m.phone.table(12));
-    println!("  target link (hub ⇄ hirdd): down {} B, up {} B", m.target.down(), m.target.up());
+    println!("  target link (hub ⇄ hirdd): wire down {} B (plain {} B), up {} B", m.target.down(), m.target.plain[1], m.target.up());
     print!("{}", m.target.table(12));
 }
 
@@ -283,16 +319,18 @@ fn phone_options(address: String, data_dir: PathBuf) -> Options {
 }
 
 fn summary(all: &[Measured]) {
-    println!("\n== summary (bytes, uncompressed) ==");
-    println!("  {:<44} {:>11} {:>9} {:>9} {:>11} {:>9}", "scenario", "phone down", "phone up", "deltas↓", "target ↓", "target ↑");
+    println!("\n== summary (bytes: wire, and plain = without compression) ==");
+    println!("  {:<44} {:>10} {:>10} {:>8} {:>8} {:>10} {:>10} {:>8}", "scenario", "phone↓wire", "phone↓plain", "phone↑", "deltas↓", "target↓wire", "target↓plain", "target↑");
     for m in all {
         println!(
-            "  {:<44} {:>11} {:>9} {:>9} {:>11} {:>9}",
+            "  {:<44} {:>10} {:>10} {:>8} {:>8} {:>10} {:>10} {:>8}",
             m.name,
             m.phone.down(),
+            m.phone.plain[1],
             m.phone.up(),
             m.phone.sum(Dir::Down, "thread/event itemDelta").frames,
             m.target.down(),
+            m.target.plain[1],
             m.target.up()
         );
     }
@@ -370,16 +408,16 @@ fn where_the_bytes_go() {
 
     // ── Tool calls and command output ──
     let m = meter(&pt, &tt);
-    let mut script = String::from("/fake pace 10\n/fake reason Looking at the build first.\n");
+    let mut script = String::from("/fake pace 3\n/fake reason Looking at the build first.\n");
     for i in 0..8 {
-        script.push_str(&format!("/fake tool cargo test -p crate{i} => {}\n", words(&format!("ok{i}_"), 120)));
+        script.push_str(&format!("/fake tool cargo test -p crate{i} => {}\n", words(&format!("ok{i}_"), 400)));
     }
-    script.push_str("/fake big-output 300000\n/fake say TOOLSEND\n");
+    script.push_str("/fake say TOOLSEND\n");
     rig.turn(&viewed, &script);
     f.until_text("the tool turn", "TOOLSEND", Duration::from_secs(120));
     rig.wait_done(&[(viewed.clone(), "TOOLSEND".into())], Duration::from_secs(60), || f.drain_for(Duration::from_millis(50)));
     f.drain_for(Duration::from_secs(1));
-    all.push(measured("tool turn: 8 commands + 300 KB output", &m, &pt, &tt, String::new()));
+    all.push(measured("tool turn: 8 commands, 400 words of output each", &m, &pt, &tt, String::new()));
 
     // ── Parallel workers while the phone views one thread ──
     let parallel = |rig: &mut Rig, f: &mut Frames, tag: &str| {

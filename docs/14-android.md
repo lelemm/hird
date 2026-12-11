@@ -205,15 +205,15 @@ reconnecting while typing 10.2 KB → 3.8 KB; idle 5 s 425 B → 249 B. Over the
 → 14.1 KB (−89 %).
 
 `crates/hird-app/tests/link_traffic.rs` (`--ignored`) breaks the bytes down per method and
-event kind on both links, with 40 threads, through a proxy that can also stall (200 ms – 2 s)
-and drop the link (`tests/support/link.rs`). Uncompressed, phone link, before → after P617:
-a 2000-word answer 267 → 96 KB (delta events 669 → 167); a turn with 8 commands and 300 KB of
-output 255 → 80 KB; 8 workers streaming while the phone views one thread 317 → 55 KB; a 5 s
-drop mid-stream 288 → 98 KB, most of it saved pages deferred from the workers (the reconnect
-itself no longer re-reads the thread); the workers again on a link with 3 stalls 402 → 130 KB;
-all scenarios together 1.62 → 0.54 MB down (−67%), and the target link 1.47 → 0.71 MB (−52%).
-With the target 150 ms away each way, opening a thread the phone had not opened takes about
-1.1 s instead of 1.4–1.65 s, because its page comes from the hub.
+event kind on both links, plain and on the wire (it inflates `0x03` frames), with 40 threads
+and text drawn at random from a few hundred words, through a proxy that can also stall
+(200 ms – 2 s) and drop the link (`tests/support/link.rs`). Against the build before P616,
+P617 and P619, on the wire, phone link down: attach 42 → 5.3 KB; a 2000-word answer
+287 → 11 KB; a turn with 8 commands 325 → 12.5 KB; 8 workers streaming while the phone views
+one thread 307 → 4.8 KB; a 5 s drop mid-stream 265 → 20 KB; the workers again on a link with
+3 stalls 396 → 31 KB; all scenarios together 1.72 MB → 93 KB (−94.6%), and the target link
+1.59 MB → 103 KB (−93.5%). With the target 150 ms away each way, opening a thread the phone
+had not opened takes about 1.1 s instead of 1.4–1.65 s, because its page comes from the hub.
 
 ## In the background (P619)
 
