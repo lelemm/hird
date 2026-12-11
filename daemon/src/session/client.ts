@@ -404,6 +404,7 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.VOICE_CANCEL: core.voice.cancel(this.view, p.stream); return {};
       case METHODS.VOICE_CALL_START: return core.voiceCallStart(this.view, p);
       case METHODS.VOICE_CALL_END: core.calls.end(this.view, p.callId); return {};
+      case METHODS.VOICE_CALL_PRESENCE: await core.calls.presence(this.view, p.callId, p.connected); return {};
       case METHODS.TUNNEL_OPEN:
         return this.tunnels.open(p);
       case METHODS.PREVIEW_PORTS:

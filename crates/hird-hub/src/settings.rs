@@ -55,12 +55,26 @@ pub struct HubSettings {
     /// Automatically settle after a newly observed PR merge; off by default.
     #[serde(default)]
     pub auto_settle_on_pr_merge: bool,
+    #[serde(default)]
+    pub agent_call_policy: hird_protocol::AgentCallPolicy,
+    #[serde(default)]
+    pub agent_call_quiet_periods: Vec<hird_protocol::AgentCallQuietPeriod>,
+    #[serde(default)]
+    pub time_zone: Option<String>,
     /// Durable observation generation, replaced each time monitoring is enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_settle_epoch: Option<String>,
     /// Fields this build does not know.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl HubSettings {
+    pub fn effective_time_zone(&self) -> String {
+        self.time_zone.clone().filter(|id| id.parse::<chrono_tz::Tz>().is_ok())
+            .or_else(|| iana_time_zone::get_timezone().ok().filter(|id| id.parse::<chrono_tz::Tz>().is_ok()))
+            .unwrap_or_else(|| "UTC".into())
+    }
 }
 
 /// The default idle period before an unattended, idle hub exits.
@@ -76,7 +90,7 @@ fn default_idle_exit_secs() -> u64 {
 
 impl Default for HubSettings {
     fn default() -> Self {
-        Self { always: true, idle_exit_secs: DEFAULT_IDLE_EXIT_SECS, explanations: Default::default(), notifications: Default::default(), tailscale_attach: false, auto_settle_on_pr_merge: false, auto_settle_epoch: None, extra: Map::new() }
+        Self { always: true, idle_exit_secs: DEFAULT_IDLE_EXIT_SECS, explanations: Default::default(), notifications: Default::default(), tailscale_attach: false, auto_settle_on_pr_merge: false, agent_call_policy: Default::default(), agent_call_quiet_periods: vec![], time_zone: None, auto_settle_epoch: None, extra: Map::new() }
     }
 }
 

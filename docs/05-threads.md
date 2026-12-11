@@ -1082,8 +1082,8 @@ starts in the new checkout, at the project's relative place in it.
 
 A discovered thread that matches no project is not hidden and not dumped in an "Other" pile.
 It is listed under a **temporary project** named after its folder. In egui idle temporary
-folders collect under **Discovered projects**. An eye and count reveal additional discovered
-sessions within their section. Both disclosures start folded and are remembered for the selected
+folders collect under **Discovered projects**. The section menu’s **Show N discovered sessions** reveals additional discovered
+sessions within their section; **Hide discovered sessions** folds them again. Both disclosures start folded and are remembered for the selected
 hub. Search sees indexed sessions across the folds. Opening a hidden session reveals it while
 selected, and pinning it or moving it into a project gives it a lasting placement.
 

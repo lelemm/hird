@@ -13,6 +13,14 @@ const events = peer.createDataChannel("oai-events");
 let microphone;
 let closed = false;
 let disconnectedTimer;
+let mediaReady = false;
+
+function reportReady() {
+    if (!closed && !mediaReady && peer.connectionState === "connected" && events.readyState === "open") {
+        mediaReady = true;
+        report("Ready");
+    }
+}
 
 function report(event) {
     console.log("hird-call:" + JSON.stringify(event));
@@ -37,17 +45,22 @@ addEventListener("pagehide", close, { once: true });
 peer.addEventListener("connectionstatechange", () => {
     if (peer.connectionState === "failed") fail("The voice connection failed.");
     else if (peer.connectionState === "disconnected") {
+        if (mediaReady) {
+            mediaReady = false;
+            report("Lost");
+        }
         disconnectedTimer ??= setTimeout(() => fail("The voice connection was interrupted."), 20_000);
-    } else {
+    } else if (peer.connectionState === "connected") {
         clearTimeout(disconnectedTimer);
         disconnectedTimer = undefined;
+        reportReady();
     }
 });
 peer.addEventListener("track", event => {
     audio.srcObject = new MediaStream([event.track]);
     audio.play().catch(() => fail("The speaker could not play the call."));
 });
-events.addEventListener("open", () => report("Ready"), { once: true });
+events.addEventListener("open", reportReady, { once: true });
 events.addEventListener("close", () => fail("The voice connection closed."), { once: true });
 
 window.hirdCall = {

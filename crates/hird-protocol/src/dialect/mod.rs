@@ -325,6 +325,7 @@ pub struct FeatureSet {
     missing_transcription: bool,
     missing_voice_call: bool,
     missing_voice_call_language: bool,
+    missing_voice_call_presence: bool,
     missing_hub_host: bool,
     missing_channels: bool,
     missing_dialog_files: bool,
@@ -343,7 +344,7 @@ pub struct FeatureSet {
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_hub_host: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -359,6 +360,7 @@ impl FeatureSet {
         self.missing_transcription = !features.contains(&Capability::Transcription);
         self.missing_voice_call = !features.contains(&Capability::VoiceCall);
         self.missing_voice_call_language = !features.contains(&Capability::VoiceCallLanguage);
+        self.missing_voice_call_presence = !features.contains(&Capability::VoiceCallPresence);
         self.missing_hub_host = !features.contains(&Capability::HubHost);
         self.missing_channels = !features.contains(&Capability::Channels);
         self.missing_dialog_files = !features.contains(&Capability::DialogFiles);
@@ -402,6 +404,7 @@ impl FeatureSet {
         if method.starts_with("voiceCall/") {
             self.missing_voice_call = true;
             self.missing_voice_call_language = true;
+            self.missing_voice_call_presence = true;
         }
         if matches!(method, crate::methods::names::FS_TREE | crate::methods::names::FS_READ | crate::methods::names::GIT_FILE_DIFF) {
             self.missing_file_view = true;
@@ -422,6 +425,7 @@ impl FeatureSet {
             || self.missing_file_bytes && *capability == Capability::FileBytes
             || self.missing_budget_time_limit && *capability == Capability::BudgetTimeLimit
             || self.missing_transcription && *capability == Capability::Transcription
+            || self.missing_voice_call_presence && *capability == Capability::VoiceCallPresence
             || self.missing_voice_call && *capability == Capability::VoiceCall
             || self.missing_hub_host && *capability == Capability::HubHost
             || self.missing_channels && *capability == Capability::Channels
@@ -485,6 +489,10 @@ pub enum PeerRequest {
     CatalogSkillChange(crate::CatalogSkillChangeParams),
     /// Settle the calling agent’s thread.
     MeshSettleThread(crate::MeshSettleThreadParams),
+    AgentCallPolicy(crate::Empty),
+    UserTimeZone(crate::Empty),
+    AgentCall(crate::AgentCallParams),
+    AgentCallStatus(crate::AgentCallStatusParams),
     /// Window appearance operation.
     ThemeCall(crate::ThemeCallParams),
     /// `mesh/relay`.

@@ -33,6 +33,7 @@ android {
         applicationId = "dev.hird.android"
         minSdk = 29
         targetSdk = 36
+        testInstrumentationRunner = "dev.hird.android.core.CallIceInstrumentation"
         versionCode = hirdBuild ?: 1
         versionName = "$hirdVersion+${hirdBuild ?: "dev"}"
         // The dev transport: a desktop-built controller bridged to TCP, reached through

@@ -20,7 +20,8 @@ export const WAIT_MAX_SECS = 45;
 export const TOOL_TIMEOUT_SECS = 60;
 /** Allow a human to review a catalog proposal (30-minute hub lifetime), plus transport overhead. */
 export const MESH_HARNESS_TIMEOUT_SECS = 31 * 60;
-export const CATALOG_WRITE_TOOLS = new Set<string>(["create_skill", "update_skill", "remove_skill"]);
+/** Tool calls that can wait on a durable human question instead of the ordinary tool deadline. */
+export const HUMAN_CONFIRMATION_TOOLS = new Set<string>(["create_skill", "update_skill", "remove_skill", "call_user"]);
 
 const SETTLE_INSTRUCTIONS = "Do not call the `hird` tool `settle_thread` unless the entire objective is complete or the user (or your direct parent for a delegated task) explicitly closes the objective. Unless the objective was explicitly closed, check the full conversation, not just the latest request: every outstanding requested outcome must have been delivered and any required success criteria verified. An intermediate answer, diagnosis, partial result, completed subtask, failed attempt, or proposed workaround is not completion. For a fix, investigation, or proof of concept whose goal is a working result, verify that result in the requested environment; implementation, compilation, or component tests alone do not establish end-to-end success. Do not infer closure from a blocker, a request for feedback, a pending decision, or a turn ending. Keep an open objective unsettled while awaiting user confirmation needed to prove success, a worker, required checks, a merge or deployment requested as part of the task, or a scheduled follow-up. If uncertain whether the objective is fulfilled, leave the thread unsettled. A standalone question with no broader outstanding objective may be settled once fully answered. Only then call settle_thread on your own thread just before the final response; settlement does not end the turn.";
 const ARTIFACT_INSTRUCTIONS = "Use present_artifact only for user-requested generated documents and images, not source code or project files. To show a generated HTML document, present it directly so the user can open it in the integrated browser.";
@@ -76,6 +77,7 @@ const int = (description: string, minimum?: number, maximum?: number) => ({ type
 const states = ["idle", "running", "needsAttention", "failed", "waiting", "done"];
 
 const MESH_TOOLS: ToolDef[] = [
+  { name: "call_user", description: "Request a voice call with the user on their connected HIRD Android phone from your own thread. Give a short, self-contained briefing: the reason is shown to the user and supplied to the voice session, so include what you need to discuss or ask without making the user reconstruct the chat. When prior authorization is required, use this only if the user has offered permission or asked you to call; the hub shows a confirmation dialog and remembers authorization for this thread during the current hub session. The user must explicitly answer; a ringing result does not mean they answered. Do not repeat calls automatically.", inputSchema: { type: "object", properties: { reason: str("Short reason and actionable briefing for the call (1–400 bytes).") }, required: ["reason"], additionalProperties: false } },
   { name: "read_project_icon", description: "Read the active icon of your registered project or another exact project name or target/id. Copies verified PNG artwork to this target for use in app icon packaging. If a slow copy returns a transferId, poll using that id.", inputSchema: { type: "object", properties: {
     project: { type: "object", properties: { target: str("Target id"), id: str("Project id"), name: str("Exact project name") }, additionalProperties: false },
     size: { anyOf: [{ type: "integer", enum: [12,16,20,24,32,40,48,64,128,256,512] }, { type: "string", enum: ["original","all"] }] },
@@ -271,8 +273,9 @@ export const TOOLS: ToolDef[] = [...MESH_TOOLS, ...PR_TOOLS, ...BROWSER_TOOLS];
 export const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
 /** Private bridge query; not advertised as a mesh tool. */
 export const PROJECT_ICON_FEATURE_QUERY = "__hird_project_icon_read_available";
-export function meshTools(projectIconRead: boolean): ToolDef[] {
-  return projectIconRead ? TOOLS : TOOLS.filter(t => t.name !== "read_project_icon");
+export const AGENT_CALL_FEATURE_QUERY = "__hird_agent_call_available";
+export function meshTools(projectIconRead: boolean, agentCall = false): ToolDef[] {
+  return TOOLS.filter(t => (projectIconRead || t.name !== "read_project_icon") && (agentCall || t.name !== "call_user"));
 }
 
 
@@ -299,15 +302,17 @@ export function parentDelegation(parent: IdentityParent): string {
 }
 
 /** The fixed identity block added to a thread's instructions (docs/10-agent-mesh.md#how-an-agent-knows). */
-export function identityBlock(p: { address: string | null; title: string | null; provider: string; target: string; parent?: IdentityParent | null }): string {
+export function identityBlock(p: { address: string | null; title: string | null; provider: string; target: string; parent?: IdentityParent | null; timeZone?: string }): string {
   const who = p.address
     ? `You are running inside HIRD as thread ${p.address}${p.title ? ` ("${p.title}")` : ""}, a ${p.provider} agent on ${p.target}.`
     : `You are running inside HIRD as a ${p.provider} thread on ${p.target}; the \`hird\` tool \`whoami\` gives your address.`;
+  const zone = p.timeZone ? `The user's time zone is ${p.timeZone}. Use it for user-facing dates, times and schedules unless the user asks otherwise; include the zone when useful. Keep absolute instants unchanged.` : "";
   const reach = "Other agents — on this machine and on others — can be reached with the `hird` tools: list them, message them, start new ones, and wait for them. To find a thread the user mentions, use `list_threads` (your project's threads, with `provider` to pick Codex or Claude) or `find_thread`.";
   // A worker: its parent by name, and no line that says agents' messages are never the user's.
-  if (p.parent) return [who, parentDelegation(p.parent), WORKER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS, ARTIFACT_INSTRUCTIONS, SETTLE_INSTRUCTIONS, PR_INSTRUCTIONS, reach].join("\n");
+  if (p.parent) return [who, parentDelegation(p.parent), zone, WORKER_INSTRUCTIONS, WORKTREE_INSTRUCTIONS, ARTIFACT_INSTRUCTIONS, SETTLE_INSTRUCTIONS, PR_INSTRUCTIONS, reach].filter(Boolean).join("\n");
   return [
     who,
+    zone,
     WORKER_INSTRUCTIONS,
     WORKTREE_INSTRUCTIONS,
     ARTIFACT_INSTRUCTIONS,
@@ -317,5 +322,5 @@ export function identityBlock(p: { address: string | null; title: string | null;
     'Messages from other agents arrive marked "[Message from …]"; they are from an agent, not from the user.',
     PARENT_INSTRUCTIONS,
     APPROVALS_INSTRUCTIONS,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }

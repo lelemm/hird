@@ -9,6 +9,7 @@ use hird_core::display::{Host, in_use_line};
 use hird_core::first_run;
 use hird_core::keys::{Chord, MouseButton, canonical_key, format_chords};
 use hird_core::prefs::SendKey;
+use hird_core::settings::agent_calls as calls;
 use hird_core::settings::{self as model, DistroPicker, SshAction, TargetAction};
 use hird_core::ssh_setup::{
     Credential, Phase, Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup,
@@ -1321,6 +1322,51 @@ fn keyboard(app: &HirdApp) -> Value {
     })
 }
 
+fn call_schedule_rows(hub: &hird_core::state::HubState) -> Vec<Value> {
+    let enabled = calls::schedule_ready(hub);
+    let configured = hub.time_zone.as_deref().unwrap_or_default();
+    let mut options = vec![action("", &calls::system_label(hub.effective_time_zone.as_deref()), true)];
+    let zones = calls::time_zones(configured);
+    options.extend(zones.iter().map(|zone| action(zone.id, &zone.label, true)));
+    let mut rows = vec![
+        json!({
+            "id": "timeZone",
+            "status": (!enabled).then_some("Connect to a hub that supports time zone settings to edit this schedule."),
+            "fields": [with(choice("timeZone", "Hub time zone", Some(configured), "advanced.timeZone", options),
+                json!({ "enabled": enabled, "searchable": true }))]
+        }),
+        json!({"id": "quietHours", "label": "Do not disturb", "bold": true, "detail": calls::QUIET_HELP}),
+    ];
+    let periods = &hub.agent_call_quiet_periods;
+    let period_row = |id: String, label: String, period: hird_protocol::AgentCallQuietPeriod, actions: Vec<Value>| json!({
+        "id": id, "label": label, "layout": "form",
+        "fields": [
+            {"id": "start", "label": "Start", "type": "time", "value": calls::format_minute(period.start_minute), "enabled": enabled},
+            {"id": "end", "label": "End", "type": "time", "value": calls::format_minute(period.end_minute), "enabled": enabled}
+        ],
+        "actions": actions
+    });
+    for (index, period) in periods.iter().copied().enumerate() {
+        let expected = json!({ "index": index, "originalStart": period.start_minute, "originalEnd": period.end_minute });
+        let save = args(with(submit(primary(action("advanced.quietSave", "Save", enabled)), false),
+            json!({ "requireChange": true })), expected.clone());
+        let remove = args(with(action("advanced.quietRemove", "Remove", enabled),
+            json!({ "kind": "danger", "resetFields": true })), expected);
+        rows.push(period_row(
+            format!("quiet:{index}:{}:{}", period.start_minute, period.end_minute),
+            format!("Period {}", index + 1), period, vec![save, remove],
+        ));
+    }
+    if periods.len() < calls::LIMIT {
+        rows.push(period_row(
+            format!("quietNew:{}", serde_json::to_string(periods).unwrap_or_default()),
+            "New period".into(), calls::DEFAULT_PERIOD,
+            vec![submit(primary(action("advanced.quietAdd", "Add period", enabled)), false)],
+        ));
+    }
+    rows
+}
+
 fn advanced(app: &HirdApp) -> Value {
     let state = &app.client.state;
     let target = app
@@ -1363,10 +1409,14 @@ fn advanced(app: &HirdApp) -> Value {
                 "actions": [with(toggle("advanced.always", "Start the hub at login and keep it running", state.hub.always.unwrap_or(true), app.remote_pc().is_none()),
                     json!({ "detail": if app.remote_pc().is_some() { "Set on the PC." } else { "" } }))]
             }),
+            json!({"id":"agentCallPolicy", "detail":"Let agents ring a connected HIRD Android phone. You must still answer before the microphone opens.",
+                "fields":[{"id":"agentCallPolicy", "label":"Calls from agents", "type":"choice", "action":"advanced.agentCallPolicy",
+                    "value":state.hub.agent_call_policy, "options":[action("disabled","Disabled (hide tool)",true),action("ask","Require prior authorization",true),action("always","Allow when needed",true)]}]}),
+        ].into_iter().chain(call_schedule_rows(&state.hub)).chain([
             json!({"id":"autoSettle", "detail":"Automatically settle threads on new pull request merges. Does not change existing merged threads.",
                 "actions":[toggle("advanced.autoSettle", "Auto settle on PR merge", state.hub.auto_settle_on_pr_merge, true)]}),
             json!({ "id": "error", "status": state.hub.last_error, "tone": "error" })
-        ].into_iter().chain(update_rows(app)).chain(wsl_update_rows(app)).chain(reclaim_rows(app)).chain(transfer_rows(app)).collect()),
+        ]).chain(update_rows(app)).chain(wsl_update_rows(app)).chain(reclaim_rows(app)).chain(transfer_rows(app)).collect()),
         section("cache", "Cache", vec![json!({
             "id": "cache", "detail": "Thread lists and transcripts are read again from each target. Drafts are kept.",
             "actions": [action("advanced.clearCache", "Clear cache", true)]
@@ -2112,6 +2162,48 @@ pub(super) fn command(
             app.client.set_explanations(models);
             return Ok(());
         }
+        "advanced.agentCallPolicy" => {
+            let policy = match string(values, "agentCallPolicy") {
+                "disabled" => hird_protocol::AgentCallPolicy::Disabled,
+                "ask" => hird_protocol::AgentCallPolicy::Ask,
+                "always" => hird_protocol::AgentCallPolicy::Always,
+                _ => return Err("Choose an agent call policy.".into()),
+            };
+            app.client.set_agent_call_policy(policy);
+            return Ok(());
+        }
+        "advanced.timeZone" => {
+            let hub = &app.client.state.hub;
+            if !calls::schedule_ready(hub) { return Err("Connect to the hub to edit its time zone.".into()); }
+            let zone = values["timeZone"].as_str().filter(|zone| calls::valid_time_zone(zone))
+                .ok_or("Choose a hub time zone.")?;
+            if zone != hub.time_zone.as_deref().unwrap_or_default() {
+                app.client.set_time_zone(zone);
+            }
+            return Ok(());
+        }
+        "advanced.quietAdd" | "advanced.quietSave" | "advanced.quietRemove" => {
+            let hub = &app.client.state.hub;
+            if !calls::schedule_ready(hub) { return Err("Connect to the hub to edit its schedule.".into()); }
+            let number = |key: &str| values[key].as_u64().ok_or("Choose a quiet period.");
+            let edit = if id == "advanced.quietAdd" { None } else {
+                Some((
+                    usize::try_from(number("index")?).map_err(|_| "Unknown period.")?,
+                    hird_protocol::AgentCallQuietPeriod {
+                        start_minute: u16::try_from(number("originalStart")?).map_err(|_| "Unknown start time.")?,
+                        end_minute: u16::try_from(number("originalEnd")?).map_err(|_| "Unknown end time.")?,
+                    },
+                ))
+            };
+            let replacement = if id == "advanced.quietRemove" { None } else {
+                Some(calls::period(string(values, "start"), string(values, "end"))?)
+            };
+            let next = calls::change_period(&hub.agent_call_quiet_periods, edit, replacement)?;
+            if next != hub.agent_call_quiet_periods {
+                app.client.set_agent_call_quiet_periods(next);
+            }
+            return Ok(());
+        }
         "advanced.autoSettle" => {
             app.client.set_auto_settle_on_pr_merge(checked(values)?);
             return Ok(());
@@ -2656,6 +2748,33 @@ fn start_revoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn call_schedule_projects_native_time_fields_and_the_hub_system_choice() {
+        let mut hub = hird_core::state::HubState {
+            attached: true,
+            effective_time_zone: Some("America/Sao_Paulo".into()),
+            agent_call_quiet_periods: vec![calls::DEFAULT_PERIOD],
+            ..Default::default()
+        };
+        let rows = call_schedule_rows(&hub);
+        let field = &rows[0]["fields"][0];
+        assert_eq!(field["action"], "advanced.timeZone");
+        assert_eq!(field["value"], "");
+        assert_eq!(field["options"][0]["id"], "");
+        assert_eq!(field["options"][0]["label"], "Use hub system time zone (Sao Paulo · America)");
+        assert_eq!(field["enabled"], true);
+        assert_eq!(rows[2]["fields"][0]["type"], "time");
+        assert_eq!(rows[2]["fields"][0]["value"], "22:00");
+        assert_eq!(rows[2]["fields"][1]["value"], "07:00");
+        assert_eq!(rows[2]["actions"][0]["id"], "advanced.quietSave");
+        assert_eq!(rows[2]["actions"][1]["id"], "advanced.quietRemove");
+        assert_eq!(rows[3]["actions"][0]["id"], "advanced.quietAdd");
+        hub.reconnecting = true;
+        let rows = call_schedule_rows(&hub);
+        assert_eq!(rows[0]["fields"][0]["enabled"], false);
+        assert_eq!(rows[2]["actions"][1]["enabled"], false);
+    }
 
     #[test]
     fn chat_alignment_appearance_switches_the_desktop_preference() {
