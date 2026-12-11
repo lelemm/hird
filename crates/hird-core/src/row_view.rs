@@ -401,7 +401,7 @@ pub fn header(section: &Section, toggles: bool) -> Option<HeaderView> {
         name,
         count: section.count,
         folded: section.collapsed
-            || (!matches!(section.kind, SectionKind::DiscoveredProjects | SectionKind::Machine(_)) && section.discovery.is_none() && section.visible_rows().is_empty() && section.settled_rows.is_empty()),
+            || (!matches!(section.kind, SectionKind::DiscoveredProjects | SectionKind::Machine(_) | SectionKind::Offline) && section.discovery.is_none() && section.visible_rows().is_empty() && section.settled_rows.is_empty()),
         toggles: toggles && (section.count > 0 || section.discovery.as_ref().is_some_and(|d| d.count > 0)),
         temporary: h.temporary,
         target,

@@ -447,6 +447,34 @@ fn android_sidebar_labels_count_closed_groups_and_keep_their_actions() {
         toggle(&mut app);
         assert_eq!(header(&app, id)["label"], label);
     }
+
+    // A folded project group shows its count once.
+    let map = AttentionMap::compute(&app.client.state);
+    let group = sections(&app, &map).into_iter().find(|s| s.kind == SectionKind::Group && s.count > 0 && s.header.is_some()).unwrap();
+    let name = group.header.as_ref().unwrap().left.clone();
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.toggle", "sectionId": group.id })).unwrap();
+    assert_eq!(header(&app, &group.id)["label"], format!("{name} · {}", group.count));
+}
+
+#[cfg(test)]
+#[test]
+fn android_offline_targets_fold_under_one_heading() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = hird_core::input::Platform::Android;
+    app.ui.grouping = hird_core::sidebar::Grouping { machine: false, project: true, worktree: false, ..app.ui.grouping };
+    let ids = |app: &HirdApp| view(app, &AttentionMap::compute(&app.client.state), 0)["sections"]
+        .as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let open = ids(&app);
+    let at = open.iter().position(|id| id == hird_core::sidebar::OFFLINE_ID).expect("an Offline heading");
+    let offline = view(&app, &AttentionMap::compute(&app.client.state), 0)["sections"][at]["header"].clone();
+    assert_eq!(offline["label"], "Offline");
+    assert_eq!(offline["plainHeading"], true);
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.toggle", "sectionId": hird_core::sidebar::OFFLINE_ID })).unwrap();
+    let folded = ids(&app);
+    assert!(folded.len() < open.len(), "its groups fold away");
+    let header = &view(&app, &AttentionMap::compute(&app.client.state), 0)["sections"][at]["header"];
+    assert!(header["label"].as_str().unwrap().starts_with("Offline · "), "{header}");
 }
 
 #[cfg(test)]
@@ -657,7 +685,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         let header = s.header.as_ref().map(|h| {
             let can_toggle = crate::sidebar::can_toggle_section(app, s);
             let metrics = hird_core::row_view::header(s, can_toggle).expect("section header");
-            let android_name = if s.kind == SectionKind::Group { &h.left } else { &metrics.name };
+            // A folded group's `left` already ends in its count; the name is without it.
+            let android_name = &metrics.name;
             let toggle = (rail || metrics.toggles).then(|| {
                 let label = match s.kind {
                     SectionKind::DiscoveredProjects => discovery::projects_label(s.count, !s.collapsed),
@@ -744,7 +773,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 }
             }
             json!({
-                "label": label, "projectIcon": (!desktop).then(|| h.project.as_deref().and_then(|id| super::settings::projects::icon(app, id, 20))).flatten(), "machine": h.machine, "plainHeading": matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions), "connection": h.connection.as_ref().map(|(_, s)| s),
+                "label": label, "projectIcon": (!desktop).then(|| h.project.as_deref().and_then(|id| super::settings::projects::icon(app, id, 20))).flatten(), "machine": h.machine, "plainHeading": matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions | SectionKind::Offline), "connection": h.connection.as_ref().map(|(_, s)| s),
                 "tone": h.connection.as_ref().map(|(mark, _)| tone(*mark)), "temporary": h.temporary,
                 "olderDaemon": h.older_daemon, "toggle": toggle, "primary": retry, "actions": actions,
                 "inlineHeader": desktop && !rail, "targetLabel": metrics.target, "sessionToggle": session_toggle,

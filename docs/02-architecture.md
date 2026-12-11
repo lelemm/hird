@@ -952,6 +952,8 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
 
 1. The transport notices the stream closed (EOF, child exit, or missed heartbeats).
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.
+   While it is offline the hub answers `provider/list`, `project/list`, `thread/sync` and
+   `thread/read` from its cache, so the threads keep their project names (P616).
 3. The connector retries with capped exponential backoff, and immediately on user request or
    when the OS reports the network is back. Settings → Targets → **Retry** sends
    `hub/targets/enable` with `enabled: true` even for an already enabled offline target.

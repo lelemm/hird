@@ -230,6 +230,8 @@ pub enum SectionKind {
     DiscoveredProjects,
     /// A single session disclosure when all grouping levels are off.
     DiscoveredSessions,
+    /// "Offline": the groups of targets that are not connected, after the other groups (P616).
+    Offline,
     /// "Muted · N", collapsed unless opened.
     Muted,
     /// One global settled disclosure.
@@ -499,6 +501,63 @@ pub fn desktop_sections(
     out
 }
 
+/// The id of the Offline heading, also its fold key.
+pub const OFFLINE_ID: &str = "offline";
+
+/// The one target every thread of a group is on, if it has one.
+fn group_target(state: &AppState, s: &Section) -> Option<TargetId> {
+    let h = s.header.as_ref()?;
+    let mut keys = s.rows.iter().chain(&s.settled_rows).map(|r| &r.key.target)
+        .chain(s.discovery.iter().flat_map(|d| d.action_keys.iter().map(|k| &k.target)));
+    let target = h.folder.as_ref().map(|(target, _)| target)
+        .or_else(|| h.project.as_deref().and_then(|id| state.project(id)).map(|p| &p.target))
+        .or_else(|| keys.clone().next())?;
+    keys.all(|t| t == target).then(|| target.clone())
+}
+
+/// P616: without machine headings, the groups whose target is not connected move under one
+/// **Offline** heading after the other groups (before Discovered projects and the trailing
+/// Muted, Settled and Archived), in their order. `collapsed` folds the heading to itself.
+/// With machine headings, each machine's own heading already says it is offline.
+pub fn offline_sections(state: &AppState, grouping: Grouping, sections: Vec<Section>, collapsed: bool) -> Vec<Section> {
+    if grouping.machine || !(grouping.project || grouping.worktree) {
+        return sections;
+    }
+    let offline = |s: &Section| {
+        s.kind == SectionKind::Group
+            && group_target(state, s).and_then(|t| state.target(&t)).is_some_and(|t| !t.connected())
+    };
+    let mut before = Vec::with_capacity(sections.len());
+    let mut moved = Vec::new();
+    let mut after = Vec::new();
+    for s in sections {
+        // Discovered projects' folders and everything after them stay where they are.
+        if !after.is_empty() || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions
+            | SectionKind::Muted | SectionKind::Settled | SectionKind::Archived) {
+            after.push(s);
+        } else if offline(&s) {
+            moved.push(s);
+        } else {
+            before.push(s);
+        }
+    }
+    if !moved.is_empty() {
+        before.push(Section {
+            id: OFFLINE_ID.into(),
+            kind: SectionKind::Offline,
+            header: Some(simple_header("Offline".into())),
+            collapsed,
+            count: moved.len(),
+            rows: Vec::new(),
+            settled_rows: Vec::new(),
+            discovery: None,
+        });
+        if !collapsed { before.extend(moved); }
+    }
+    before.extend(after);
+    before
+}
+
 fn branch_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary) -> Option<String> {
     let _ = (state, key);
     // Where the user moved it (D144): the checkout it was placed in.
@@ -555,6 +614,13 @@ pub fn title_width(row_width: f32, marks: &[f32], gaps: f32) -> f32 {
     (row_width - marks.iter().sum::<f32>() - gaps).max(0.0)
 }
 
+/// The user project a thread's target resolved, by wire id and display name.
+fn user_project_ref(s: &ThreadSummary) -> Option<(&str, &str)> {
+    let p = s.project.as_ref().filter(|p| p.kind == Some(hird_protocol::ProjectKind::User))?;
+    let name = p.display_name.trim();
+    (!name.is_empty()).then_some((p.id.as_ref()?.as_str(), name))
+}
+
 /// The section a thread is listed under, and its header.
 fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -> (String, Option<Header>) {
     let mut id = String::from("g");
@@ -568,6 +634,12 @@ fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
                 id.push_str(&format!("|p:{}", p.id));
                 left.push(p.name.clone());
                 project = Some(p.id.clone());
+            }
+            // A user project the target resolved but whose record is not here (its target
+            // offline and never listed): its own name, under the project's id, never the folder.
+            None if let Some((wire, name)) = user_project_ref(s) => {
+                id.push_str(&format!("|p:{}/{wire}", key.target));
+                left.push(name.to_owned());
             }
             None => {
                 id.push_str(&format!("|t:{}:{}", key.target, s.cwd));
