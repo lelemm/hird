@@ -7334,9 +7334,12 @@ ${plan.markdown}` : p.feedback!;
       if (rt.record.handoffTranscript) fs.rmSync(path.dirname(rt.record.handoffTranscript), { recursive: true, force: true });
     });
     // Only once the removal can no longer be refused: a thread that stays keeps its mail,
-    // its wakes and waiters, and its open dialogs.
-    await this.channels.threadRemoved(rt.id);
-    await this.mesh?.threadRemoved(rt);
+    // its wakes and waiters, and its open dialogs. The thread is gone either way, so a failure
+    // here is reported and the removal still completes below.
+    for (const [what, step] of [["dialogs", () => this.channels.threadRemoved(rt.id)], ["mesh mail", () => this.mesh?.threadRemoved(rt)]] as const) {
+      try { await step(); }
+      catch (error) { this.opts.log(`thread ${rt.id} was removed, but its ${what} could not be withdrawn: ${(error as Error).message}`); }
+    }
     await this.opts.persistence.syncDirectory(this.threadsDir);
     if (!this.threads.has(rt.id) && this.index.remove(rt.id)) this.broadcast("thread/removed", { threadId: rt.id, token: this.index.token });
     this.activity.emit();

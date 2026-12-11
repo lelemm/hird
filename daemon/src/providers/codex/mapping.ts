@@ -283,7 +283,8 @@ export function mapItem(raw: ThreadItem, turnId: string, final: ItemStatus, skil
         title: str(it.command) ?? "command",
         input: { command: it.command, commandActions: it.commandActions ?? null },
         cwd: str(it.cwd),
-        exitCode: num(it.exitCode),
+        // The wire's `exitCode` is an i32 (an unsigned Windows code would fail its decoding).
+        exitCode: num(it.exitCode) === null ? null : num(it.exitCode)! | 0,
       };
       const duration = num(it.durationMs);
       if (duration !== null && duration >= 0) (item as { durationMs?: number }).durationMs = duration;

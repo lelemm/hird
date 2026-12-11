@@ -188,7 +188,17 @@ impl ViewController {
     /// controller has stopped and its last frame was taken.
     pub fn wait_frame(&self, timeout: Duration) -> Option<String> {
         let frames = self.frames.lock().ok()?;
-        frames.recv_timeout(timeout).ok()
+        match frames.recv_timeout(timeout) {
+            Ok(frame) => Some(frame),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            // The loop has ended (its `stopped` frame was taken): still a wait, or a caller
+            // polling in a loop would spin a core until it stops the controller.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                drop(frames);
+                std::thread::sleep(timeout);
+                None
+            }
+        }
     }
 
     /// Ends the loop (drafts are flushed to the hub first) and waits for its thread. Frames

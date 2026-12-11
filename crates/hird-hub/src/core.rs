@@ -116,7 +116,8 @@ pub(crate) enum CoreEvent {
     /// The cache's durability barrier verified these candidate acknowledgements.
     AckCheckpoint(Result<Vec<AckCandidate>, String>),
     /// A thread's transcript was rebuilt from a snapshot.
-    Rebuilt { target: TargetId, thread: ThreadId, position: JournalPosition },
+    /// A thread's snapshot is in the cache. `serial`: the subscription that read it.
+    Rebuilt { target: TargetId, thread: ThreadId, position: JournalPosition, serial: u64 },
     /// Answer a window's request.
     Reply { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     /// A thread read the hub answered from its cache (P617); `None`: the target must answer it.
@@ -187,8 +188,9 @@ pub(crate) enum CoreEvent {
     RetireReady { client: ClientKey, id: RpcId, choice: std::io::Result<()> },
     /// A store job failed (logged; the cache is disposable).
     StoreError(String),
-    /// Threads the cache evicted to stay under its cap, and an error of the same upkeep job.
-    CacheEvicted(Vec<Key>, Option<String>),
+    /// Threads the cache no longer continues: evicted to stay under its cap (with a store and
+    /// a retention view error of the same upkeep job), or a commit of theirs failed.
+    CacheEvicted { keys: Vec<Key>, store_error: Option<String>, retention_error: Option<String> },
     /// A target's `thread/updated` is in the cache (P619: coalesced, patched, by visibility).
     IndexUpdated { target: TargetId, thread: ThreadSummary, token: SyncToken },
     /// A target's `thread/removed` is in the cache.
@@ -1010,7 +1012,7 @@ impl Core {
             CoreEvent::Conn { target, supervisor, generation, event } => self.on_conn(&target, supervisor, generation, event),
             CoreEvent::Committed { target, thread, events, position } => self.on_committed(&target, thread, events, position),
             CoreEvent::AckCheckpoint(result) => self.on_ack_checkpoint(result),
-            CoreEvent::Rebuilt { target, thread, position } => self.on_rebuilt(&target, &thread, position),
+            CoreEvent::Rebuilt { target, thread, position, serial } => self.on_rebuilt(&target, &thread, position, serial),
             CoreEvent::Reply { client, id, outcome } => self.reply(client, id, outcome),
             CoreEvent::CacheRead { client, id, key, params, outcome } => self.cache_read_done(client, id, key, params, outcome),
             CoreEvent::ProjectIconsChanged { snapshot, notification } => {
@@ -1159,11 +1161,14 @@ impl Core {
                 self.reply(client, id, result);
             }
             CoreEvent::StoreError(e) => log(format!("store: {e}")),
-            CoreEvent::CacheEvicted(keys, error) => {
-                if let Some(e) = error {
+            CoreEvent::CacheEvicted { keys, store_error, retention_error } => {
+                if let Some(e) = store_error {
                     log(format!("store: {e}"));
                 }
                 self.cache_evicted(keys);
+                if let Some(reason) = retention_error {
+                    self.retention.viewer_store_failed(reason);
+                }
             }
             CoreEvent::Signal => self.exit = Some(ExitReason::Signal),
             CoreEvent::HostUpdate(event) => self.host_update_event(event),
@@ -2526,18 +2531,20 @@ impl Core {
         self.kept.remove(&id);
         self.limits_forget(&id);
         self.worker.submit(move |stores| {
-            if let Err(e) = stores.project_icons.reconcile(&id, &[]) {
-                return Some(CoreEvent::StoreError(e));
-            }
-            if let Err(e) = stores.cache.remove_target(&id) {
-                return Some(CoreEvent::StoreError(e.to_string()));
-            }
-            if let Err(e) = stores.drafts.view_remove_target(&id) {
-                return Some(CoreEvent::StoreError(e.to_string()));
-            }
-            // Messages that were waiting for it fail; their senders are told.
-            let receipts = stores.relay.fail_for_removed(&id).unwrap_or_default();
+            // Messages that were waiting for it fail first, whatever else fails: their senders
+            // are told, and nothing stays queued for a target that no longer exists.
+            let receipts = stores.relay.fail_for_removed(&id).unwrap_or_else(|e| {
+                log(format!("store: relay: {e}"));
+                Vec::new()
+            });
             let in_flight = stores.relay.in_flight().unwrap_or(0);
+            for error in [
+                stores.project_icons.reconcile(&id, &[]).err(),
+                stores.cache.remove_target(&id).err().map(|e| e.to_string()),
+                stores.drafts.view_remove_target(&id).err().map(|e| e.to_string()),
+            ].into_iter().flatten() {
+                log(format!("store: {error}"));
+            }
             Some(CoreEvent::ProjectIconsRemoved { snapshot: stores.project_icons.list(), receipts, in_flight })
         });
         self.targets_changed();
@@ -3612,6 +3619,7 @@ impl Core {
         self.flush_batch(&key);
         let Some(sub) = self.sub_mut(id, thread) else { return };
         let Some(position) = sub.snapshot_position else { return };
+        let serial = sub.serial;
         let required_requests = std::mem::take(&mut sub.required_requests);
         let complete = std::mem::take(&mut sub.complete);
         let mut items = std::mem::take(&mut sub.snapshot);
@@ -3624,7 +3632,7 @@ impl Core {
             self.notifications.snapshot(&key, items.iter().chain(&required_requests));
         }
         self.worker.submit(move |s| match s.cache.replace_thread(&target, &th, &items, position, &live) {
-            Ok(()) => Some(CoreEvent::Rebuilt { target, thread: th, position }),
+            Ok(()) => Some(CoreEvent::Rebuilt { target, thread: th, position, serial }),
             Err(e) => Some(CoreEvent::StoreError(e.to_string())),
         });
         if complete { self.whole.insert(key.clone()); } else { self.whole.remove(&key); }
@@ -3634,7 +3642,7 @@ impl Core {
         }
     }
 
-    fn on_rebuilt(&mut self, target: &TargetId, thread: &ThreadId, position: JournalPosition) {
+    fn on_rebuilt(&mut self, target: &TargetId, thread: &ThreadId, position: JournalPosition, serial: u64) {
         let key = (target.clone(), thread.clone());
         let newer = self.committed.get(&key).is_none_or(|c| c.epoch != position.epoch || c.seq <= position.seq);
         if newer {
@@ -3648,8 +3656,12 @@ impl Core {
         for client in self.open.get(&key).into_iter().flatten() {
             self.send_to(*client, message.clone());
         }
-        if let Some(sub) = self.sub_mut(target, thread) {
-            sub.ready = true;
+        // A subscription started since (the thread was dropped from the cache and is read
+        // again) is answered by its own rebuild, not this one.
+        match self.sub_mut(target, thread) {
+            Some(sub) if sub.serial == serial => sub.ready = true,
+            Some(_) => return,
+            None => {}
         }
         self.answer_waiters(target, thread);
     }
@@ -3735,7 +3747,9 @@ impl Core {
         let Some(position) = events.last().map(ThreadEventParams::position_after) else { return };
         self.worker.submit(move |s| match s.cache.commit_events(&target, &thread, &events, position) {
             Ok(()) => Some(CoreEvent::Committed { target, thread, events, position }),
-            Err(e) => Some(CoreEvent::StoreError(e.to_string())),
+            // The positions the core moved ahead no longer match the cache: every later commit
+            // would fail with a gap. It is dropped and rebuilt like an evicted thread.
+            Err(e) => Some(CoreEvent::CacheEvicted { keys: vec![(target, thread)], store_error: Some(e.to_string()), retention_error: None }),
         });
     }
 
@@ -4989,14 +5003,13 @@ impl Core {
                 {
                     // The evicted threads are forgotten by the core all the same.
                     if let Ok(keys) = &cache && !keys.is_empty() {
-                        log(format!("retention views: {error}"));
-                        return Some(CoreEvent::CacheEvicted(keys.clone(), None));
+                        return Some(CoreEvent::CacheEvicted { keys: keys.clone(), store_error: None, retention_error: Some(error) });
                     }
                     return Some(CoreEvent::RetentionViewError(error));
                 }
                 let error = blobs.err().map(|e| e.to_string()).or_else(|| cache.as_ref().err().map(ToString::to_string));
                 match cache {
-                    Ok(keys) if !keys.is_empty() => Some(CoreEvent::CacheEvicted(keys, error)),
+                    Ok(keys) if !keys.is_empty() => Some(CoreEvent::CacheEvicted { keys, store_error: error, retention_error: None }),
                     _ => error.map(CoreEvent::StoreError),
                 }
             });

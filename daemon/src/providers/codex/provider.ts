@@ -1404,7 +1404,9 @@ export class CodexProvider implements HarnessProvider {
     st.status = r.thread.status ?? { type: "idle" };
     st.model = r.model ?? r.thread.model ?? params.model ?? null;
     st.effort = r.reasoningEffort ?? null;
-    st.mode = reportedMode(r) ?? mode?.id ?? null;
+    // `null` is "Codex applied settings no preset describes": never the preset asked for,
+    // whose never-ask mode would let HIRD approve what Codex itself asks about.
+    { const reported = reportedMode(r); st.mode = reported !== undefined ? reported : mode?.id ?? null; }
     st.lastControl = JSON.stringify({ external: false });
     try {
       const turn = await this.beginTurn(st, input, { model: null, effort: params.effort ?? null, mode: null, fast: params.fast ?? null, ultrafast: params.ultrafast, planMode: params.planMode });
@@ -2166,7 +2168,9 @@ export class CodexProvider implements HarnessProvider {
     st.model = r.model ?? r.thread.model ?? null;
     st.effort = opts.effort ?? r.reasoningEffort ?? null;
     st.pendingEffort = opts.effort ?? null;
-    st.mode = reportedMode(r) ?? mode?.id ?? null;
+    // `null` is "Codex applied settings no preset describes": never the preset asked for,
+    // whose never-ask mode would let HIRD approve what Codex itself asks about.
+    { const reported = reportedMode(r); st.mode = reported !== undefined ? reported : mode?.id ?? null; }
     st.lastControl = JSON.stringify({ external: false });
     return r.thread.id;
   }

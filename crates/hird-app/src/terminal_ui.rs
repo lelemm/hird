@@ -906,7 +906,9 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut HirdApp, session: u64, area: Rec
                             if let Some(bytes) = s.term.key(k, mods) {
                                 out.extend(bytes);
                                 typed = true;
-                                skip_text = matches!(k, Key::Char(_));
+                                // Only Alt+char also comes as Text (egui-winit sends none
+                                // with Ctrl): a flag left set would eat the next real key.
+                                skip_text = matches!(k, Key::Char(_)) && !mods.ctrl;
                             }
                         }
                     }

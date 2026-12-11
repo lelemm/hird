@@ -9,8 +9,9 @@ import type { MeshInputMessage } from "../providers/types.js";
  */
 export function neutralise(text: string): string {
   return text
-    .split("\n")
-    .map((l) => (/(^|[\r\u2028\u2029])\s*(\[(Message|Result|Notice|Task|HIRD|End of)\b|-{3,}\s*(message|result|task|notice|\()|cursor:)/i.test(l) ? `(quoted) ${l}` : l))
+    // Every line break a reader may honour starts a line that is checked and quoted.
+    .split(/\r\n|[\n\r\u2028\u2029]/)
+    .map((l) => (/^\s*(\[(Message|Result|Notice|Task|HIRD|End of)\b|-{3,}\s*(message|result|task|notice|\()|cursor:)/i.test(l) ? `(quoted) ${l}` : l))
     .join("\n");
 }
 

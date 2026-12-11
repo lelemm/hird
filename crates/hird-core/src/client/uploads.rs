@@ -526,6 +526,8 @@ impl Client {
     pub(super) fn on_drafts_list(&mut self, result: &Value) {
         let drafts = result.get("drafts").and_then(Value::as_array).cloned().unwrap_or_default();
         let (restart, running) = self.put_back_drafts(drafts);
+        self.drafts_listed = true;
+        self.drafts_before_list.clear();
         self.resume_uploads(restart, running);
     }
 
@@ -552,16 +554,23 @@ impl Client {
             let draft = Draft { text, attachments, excerpts };
             let d = if let Some(new_id) = DraftRef::new_id_of(&key) {
                 let Some(meta) = meta else { continue };
-                // This window's own draft under that id (attached again): already here. A
-                // different one (a draft started before the list came) keeps its id, and the
-                // stored draft is put back under a free one rather than lost.
+                // A draft this window already had under that id is its own, and newer. One
+                // started here before the first list came may be another: an untouched one
+                // gives way to the stored draft; a written one keeps its id (stored again over
+                // the hub's copy) and the stored draft takes a free one.
                 let mut new_id = new_id;
-                if let Some(here) = self.state.new_threads.iter().find(|x| x.id == new_id) {
-                    if here.draft.text == draft.text {
+                if let Some(at) = self.state.new_threads.iter().position(|x| x.id == new_id) {
+                    let here = &self.state.new_threads[at].draft;
+                    if !self.drafts_before_list.contains(&new_id) || here.text == draft.text {
                         continue;
                     }
-                    new_id = self.state.new_threads.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                    self.dirty.insert(DraftRef::New(new_id));
+                    if here.is_empty() {
+                        self.state.new_threads.remove(at);
+                    } else {
+                        self.dirty.insert(DraftRef::New(new_id));
+                        new_id = self.state.new_threads.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+                        self.dirty.insert(DraftRef::New(new_id));
+                    }
                 }
                 let s = |k: &str| meta.get(k).and_then(Value::as_str).map(str::to_owned);
                 self.state.new_threads.push(NewThreadDraft {

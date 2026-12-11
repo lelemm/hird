@@ -434,7 +434,14 @@ export class Persistence {
     const temp = beforeRename ? `${file}.tmp` : `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
     let installed = false;
     try {
-      const handle = await fs.promises.open(temp, "wx", 0o600);
+      const handle = await fs.promises.open(temp, "wx", 0o600).catch(async (error: NodeJS.ErrnoException) => {
+        // The reserved name left by an attempt whose cleanup failed (Windows: a scanner held
+        // it): rewrites of one file run one at a time, so it is stale. Without this, every
+        // later rewrite of that file failed until a restart.
+        if (!beforeRename || error.code !== "EEXIST") throw error;
+        await fs.promises.rm(temp, { force: true });
+        return fs.promises.open(temp, "wx", 0o600);
+      });
       try {
         const chunks = typeof data === "string" ? [Buffer.from(data)] : typeof data === "function" ? data(bytes) : encodeChunks(data, bytes);
         for await (const chunk of chunks) {

@@ -283,7 +283,9 @@ export class Mesh implements CoreMeshHooks {
     this.wakes = new Wakes(core, opts.home, opts.log, {
       allows: (root) => {
         const why = this.exhaustedReason(root);
-        if (why) this.background(this.budgetNotice(root, why), "recording a paused wake budget");
+        // Turns only reserved may still fail: the user is told only of a budget really used up.
+        const used = why && this.exhaustedReason(root, false);
+        if (used) this.background(this.budgetNotice(root, used), "recording a paused wake budget");
         return why === null;
       },
       beforeStart: (id, root) => {
@@ -2044,7 +2046,8 @@ export class Mesh implements CoreMeshHooks {
     });
     const why = this.exhaustedReason(root);
     if (why) {
-      await this.budgetNotice(root, why);
+      const used = this.exhaustedReason(root, false);
+      if (used) await this.budgetNotice(root, used);
       throw new ToolError(`This orchestration's budget is used up (${why}). Nothing was cancelled; the user can choose Continue to grant more.`);
     }
     if (local) {
@@ -3149,8 +3152,8 @@ export class Mesh implements CoreMeshHooks {
    */
   private async unlessCancelled(rt: ThreadRuntime, text: string, signal?: AbortSignal): Promise<string> {
     if (!signal?.aborted) return text;
-    // The cursor line is HIRD's own: a body's look-alike line is quoted (`neutralise`).
-    const cursor = /^cursor: (w_\S+) — /m.exec(text)?.[1];
+    // HIRD's own cursor line is the result's last; a body's look-alike is quoted (`neutralise`).
+    const cursor = /\ncursor: (w_\S+) — pass it to your next wait\.$/.exec(text)?.[1];
     if (cursor) {
       const offered = this.store.inbox(rt.id, ["offered"]).filter(r => r.offered === cursor);
       if (offered.length) {
@@ -3881,7 +3884,8 @@ export class Mesh implements CoreMeshHooks {
       const prev = rs.remote[source] ?? { agentTurns: 0, threadsSpawned: 0 };
       rs.remote[source] = { agentTurns: Math.max(prev.agentTurns, Number(p.agentTurns) || 0), threadsSpawned: Math.max(prev.threadsSpawned, Number(p.threadsSpawned) || 0) };
     });
-    const why = this.exhaustedReason(root);
+    // Turns in flight are only reserved: the other target pauses the root only once it is used up.
+    const why = this.exhaustedReason(root, false);
     if (why) await this.budgetNotice(root, why);
     this.budgetChanged(root);
     return { exhausted: !!why, used: this.usedOf(this.rootState(root)) };

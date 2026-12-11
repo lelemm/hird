@@ -3,12 +3,15 @@
 // command runs on the target, in the thread's folder, with the target user's shell, outside
 // any sandbox — as the harness's own `!` does.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { cutUtf16 } from "../protocol/json.js";
 
 /** Claude Code's Bash tool default (`BASH_DEFAULT_TIMEOUT_MS`). */
 export const USER_SHELL_TIMEOUT_MS = 120_000;
 /** Claude Code's default `bashOutputMaxChars`: what the model is given of each stream. */
 export const USER_SHELL_MAX_CHARS = 30_000;
+/** After a kill, how long the output pipes may stay open once the shell itself has exited. */
+const KILL_GRACE_MS = 2_000;
 
 export interface UserShellResult {
   stdout: string;
@@ -65,10 +68,14 @@ export function runUserShell(o: UserShellOptions): Promise<UserShellResult> {
       detached: process.platform !== "win32",
       windowsHide: true,
     });
+    let grace: NodeJS.Timeout | null = null;
     const kill = () => {
       try {
         if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
-        else child.kill("SIGKILL");
+        else if (child.pid) {
+          // Killing cmd.exe alone leaves what it started holding the output pipes.
+          execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+        } else child.kill("SIGKILL");
       } catch {
         /* already gone */
       }
@@ -84,25 +91,42 @@ export function runUserShell(o: UserShellOptions): Promise<UserShellResult> {
     };
     if (o.signal?.aborted) onAbort();
     else o.signal?.addEventListener("abort", onAbort, { once: true });
-    const take = (stream: "stdout" | "stderr") => (data: Buffer) => {
-      const text = data.toString("utf8");
+    const take = (stream: "stdout" | "stderr") => (text: string) => {
       o.onOutput?.(text);
       const room = Math.max(0, keep - out[stream].length);
-      out[stream] += text.slice(0, room);
-      dropped[stream] += Math.max(0, text.length - room);
+      const kept = cutUtf16(text, room);
+      out[stream] += kept;
+      dropped[stream] += text.length - kept.length;
     };
+    // A string decoder keeps a character split across two chunks whole.
+    child.stdout!.setEncoding("utf8");
+    child.stderr!.setEncoding("utf8");
     child.stdout!.on("data", take("stdout"));
     child.stderr!.on("data", take("stderr"));
     const finish = (code: number | null, signal: NodeJS.Signals | null, error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (grace) clearTimeout(grace);
       o.signal?.removeEventListener("abort", onAbort);
       if (error) out.stderr += `${out.stderr && !out.stderr.endsWith("\n") ? "\n" : ""}${error.message}`;
-      const exitCode = timedOut ? 124 : stopped ? 130 : code ?? (signal ? 128 + (SIGNALS[signal] ?? 0) : error ? 127 : -1);
+      // Windows reports exit codes unsigned (0xC0000005 is 3221225477): as a signed 32-bit
+      // value, the convention there and what the wire's `exitCode` (an i32) can carry.
+      const exitCode = timedOut ? 124 : stopped ? 130 : code !== null ? code | 0 : signal ? 128 + (SIGNALS[signal] ?? 0) : error ? 127 : -1;
       resolve({ stdout: out.stdout, stderr: out.stderr, exitCode, durationMs: Date.now() - started, timedOut, stopped, dropped });
     };
     child.on("error", (e) => finish(null, null, e));
+    // Killed, a process that left the group (or survived taskkill) may keep the pipes open:
+    // once the shell has exited, the command ends after a short grace instead of waiting.
+    child.on("exit", (code, signal) => {
+      if (!timedOut && !stopped) return;
+      grace = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(code, signal);
+      }, KILL_GRACE_MS);
+      grace.unref();
+    });
     child.on("close", (code, signal) => finish(code, signal));
   });
 }
@@ -141,7 +165,7 @@ export function bashMarkup(command: string, r: Pick<UserShellResult, "stdout" | 
     let more = dropped;
     if (t.length > USER_SHELL_MAX_CHARS) {
       more += t.length - USER_SHELL_MAX_CHARS;
-      t = t.slice(0, USER_SHELL_MAX_CHARS);
+      t = cutUtf16(t, USER_SHELL_MAX_CHARS);
     }
     return escapeXmlText(more > 0 ? `${t}\n[output truncated: ${more} more characters not shown]` : t);
   };
