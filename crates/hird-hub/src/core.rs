@@ -3085,6 +3085,16 @@ impl Core {
                     if let Some(c) = self.clients.get(&client) {
                         let _ = c.tx.bulk_reply(Message::Response { id: rid, result });
                     }
+                } else if methods::request_info(m).is_some_and(|info| info.state_changing) {
+                    // A Send, an approval: the user waits on it, so it does not queue behind
+                    // the events already on their way to this window (P618).
+                    if let Some(c) = self.clients.get(&client) {
+                        let message = match outcome {
+                            Ok(result) => Message::Response { id: rid, result },
+                            Err(error) => Message::Error { id: Some(rid), error },
+                        };
+                        let _ = c.tx.op_reply(message);
+                    }
                 } else {
                     self.reply(client, rid, outcome);
                 }

@@ -25,18 +25,55 @@ pub(super) struct Relay {
     remote: StreamId,
     /// Credit from the target, in the target's (`pcm16le`) bytes.
     input_credit: u64,
-    /// The window sends IMA ADPCM, decoded here (P618); its credit is a quarter of the
-    /// target's, and `carry` keeps the target's bytes not yet granted to it.
-    decoder: Option<hird_protocol::adpcm::Decoder>,
+    /// The window's audio is decoded here (P618). With IMA ADPCM its credit is a quarter of
+    /// the target's, and `carry` keeps the target's bytes not yet granted to it; with Opus
+    /// credit counts the PCM the packets decode to, as the target's does.
+    decoder: Option<RelayCodec>,
     carry: u64,
+}
+
+#[derive(Debug)]
+enum RelayCodec {
+    Adpcm(hird_protocol::adpcm::Decoder),
+    Opus(Box<hird_protocol::opus_stream::Decoder>),
+}
+
+impl RelayCodec {
+    /// The first encoding the window offered that this hub decodes for the transcriber's
+    /// `format` (mono `pcm16le`).
+    fn choose(offered: &[hird_protocol::AudioEncoding], format: &hird_protocol::VoiceFormat) -> Option<hird_protocol::AudioEncoding> {
+        use hird_protocol::AudioEncoding as E;
+        if format.format != E::Pcm16le || format.channels != 1 {
+            return None;
+        }
+        offered.iter().find(|e| match e {
+            E::Opus => hird_protocol::opus_stream::supports(format.sample_rate, format.channels),
+            E::ImaAdpcm => true,
+            _ => false,
+        }).cloned()
+    }
+
+    fn new(encoding: &hird_protocol::AudioEncoding, format: &hird_protocol::VoiceFormat) -> Option<Self> {
+        use hird_protocol::AudioEncoding as E;
+        match encoding {
+            E::ImaAdpcm => Some(Self::Adpcm(hird_protocol::adpcm::Decoder::new())),
+            E::Opus => hird_protocol::opus_stream::Decoder::new(format.sample_rate).ok().map(|d| Self::Opus(Box::new(d))),
+            _ => None,
+        }
+    }
+
+    /// Whether the window's credit and byte counts are a quarter of the target's.
+    fn quartered(&self) -> bool {
+        matches!(self, Self::Adpcm(_))
+    }
 }
 
 /// What a pending `voice/*` request was.
 #[derive(Clone, Debug)]
 pub(super) enum VoiceAsk {
-    /// A start through this instance, which the window is told about, and whether the window
-    /// sends IMA ADPCM (P618).
-    Start(Box<(InstanceId, String, bool)>),
+    /// A start through this instance, which the window is told about, and the encoding the
+    /// window's audio will be decoded from (P618).
+    Start(Box<(InstanceId, String, Option<hird_protocol::AudioEncoding>)>),
     /// Stop or cancel of this hub-local stream.
     Stream,
     /// A cancel the hub sent itself (the window left); nobody is answered.
@@ -90,18 +127,16 @@ impl Core {
         };
         // The thread is context for its own target only; another target does not know it.
         let thread_id = p.thread_id.filter(|_| p.target.as_ref() == Some(&chosen.target));
-        // A window on a slow link sends IMA ADPCM, decoded here, when the transcriber takes
-        // mono `pcm16le` (P618).
-        let adpcm = p.encodings.contains(&hird_protocol::AudioEncoding::ImaAdpcm)
-            && chosen.format.format == hird_protocol::AudioEncoding::Pcm16le
-            && chosen.format.channels == 1;
+        // A window on a slow link sends Opus or IMA ADPCM, decoded here, when the transcriber
+        // takes mono `pcm16le` (P618).
+        let encoding = RelayCodec::choose(&p.encodings, &chosen.format);
         let wire = VoiceStartParams { op_id: p.op_id, instance: chosen.instance.clone(), thread_id, language: p.language };
         let Some(conn) = self.targets.get_mut(&chosen.target).and_then(Target::ready_conn) else {
             return Some(Err(err(ErrorCode::TargetOffline, "target offline")));
         };
         match conn.session.request_value(names::VOICE_START, to_value(&wire)) {
             Ok(rid) => {
-                let ask = VoiceAsk::Start(Box::new((chosen.instance, chosen.label, adpcm)));
+                let ask = VoiceAsk::Start(Box::new((chosen.instance, chosen.label, encoding)));
                 conn.pending.insert(rid, Pending::Voice { client, id: id.clone(), ask });
                 self.flush(&chosen.target);
                 None
@@ -131,7 +166,7 @@ impl Core {
             let Some(r) = self.voice.streams.get(&local).filter(|r| r.client == client && r.target == request.target) else {
                 return Some(Err(err(ErrorCode::InvalidParams, "no such dictation")));
             };
-            if method == names::VOICE_STOP && r.decoder.is_some()
+            if method == names::VOICE_STOP && r.decoder.as_ref().is_some_and(RelayCodec::quartered)
                 && let Some(bytes) = request.params.get("bytes").and_then(Value::as_u64)
             {
                 // Every encoded byte becomes four on the target.
@@ -192,17 +227,20 @@ impl Core {
                 .open_interactive_stream(opened.stream, opened.initial_credit)
                 .map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
             conn.voice_streams.insert(opened.stream, stream);
-            let (instance, label, adpcm) = (**chosen).clone();
-            let adpcm = adpcm && opened.format.format == hird_protocol::AudioEncoding::Pcm16le && opened.format.channels == 1;
-            let decoder = adpcm.then(hird_protocol::adpcm::Decoder::new);
-            let (granted, carry) = window_grant(adpcm, opened.initial_credit, 0);
+            let (instance, label, encoding) = (**chosen).clone();
+            // The target's own answer decides: its format may differ from the descriptor's.
+            let decoder = encoding.as_ref()
+                .filter(|e| RelayCodec::choose(std::slice::from_ref(*e), &opened.format).is_some())
+                .and_then(|e| RelayCodec::new(e, &opened.format));
+            let encoding = encoding.filter(|_| decoder.is_some());
+            let quartered = decoder.as_ref().is_some_and(RelayCodec::quartered);
+            let (granted, carry) = window_grant(quartered, opened.initial_credit, 0);
             self.voice.streams.insert(
                 stream,
                 Relay { client, target: target.clone(), remote: opened.stream, input_credit: opened.initial_credit, decoder, carry },
             );
             opened.stream = stream;
             opened.initial_credit = granted;
-            let encoding = adpcm.then_some(hird_protocol::AudioEncoding::ImaAdpcm);
             Ok(to_value(&HubVoiceStartResult { target: target.clone(), instance, label, encoding, opened }))
         });
         if let Some(c) = self.clients.get(&client) {
@@ -221,9 +259,21 @@ impl Core {
             return false;
         };
         let bytes = match &mut r.decoder {
-            Some(d) => d.decode(&bytes),
+            Some(RelayCodec::Adpcm(d)) => d.decode(&bytes),
+            Some(RelayCodec::Opus(d)) => match d.push(&bytes) {
+                Ok(pcm) => pcm,
+                Err(why) => {
+                    let target = r.target.clone();
+                    self.voice_end(stream, Some(why), true);
+                    self.flush(&target);
+                    return true;
+                }
+            },
             None => bytes,
         };
+        if bytes.is_empty() {
+            return true;
+        }
         let Some(left) = r.input_credit.checked_sub(bytes.len() as u64) else {
             // Overran its credit: the dictation is cancelled, and the window told.
             let target = r.target.clone();
@@ -247,7 +297,7 @@ impl Core {
         };
         if let Some(r) = self.voice.streams.get_mut(&stream) {
             r.input_credit = r.input_credit.saturating_add(p.bytes);
-            let (bytes, carry) = window_grant(r.decoder.is_some(), p.bytes, r.carry);
+            let (bytes, carry) = window_grant(r.decoder.as_ref().is_some_and(RelayCodec::quartered), p.bytes, r.carry);
             r.carry = carry;
             let client = r.client;
             if bytes > 0 {

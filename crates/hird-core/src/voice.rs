@@ -106,7 +106,7 @@ pub struct Dictation {
     pub(crate) language: Option<String>,
     /// The hub decodes IMA ADPCM from this window (P618): audio is encoded as it is sent, and
     /// credit and the stop's byte count are in encoded bytes.
-    pub(crate) encoder: Option<hird_protocol::adpcm::Encoder>,
+    pub(crate) encoder: Option<Codec>,
 }
 
 impl Dictation {
@@ -186,12 +186,15 @@ impl Dictation {
         if credit == 0 {
             return None;
         }
-        let bytes: Vec<u8> = match &mut self.encoder {
+        let stopping = self.phase == DictationPhase::Stopping;
+        // The bytes for the link, and the credit they cost.
+        let (bytes, cost): (Vec<u8>, usize) = match &mut self.encoder {
             None => {
                 let n = credit.min(self.queued.len());
-                self.queued.drain(..n).collect()
+                let bytes: Vec<u8> = self.queued.drain(..n).collect();
+                (bytes, n)
             }
-            Some(encoder) => {
+            Some(Codec::Adpcm(encoder)) => {
                 // Whole samples whose encoded bytes fit the credit.
                 let room = (credit * 2).saturating_sub(usize::from(encoder.has_pending()));
                 let samples = (self.queued.len() / 2).min(room);
@@ -200,27 +203,68 @@ impl Dictation {
                     let pcm: Vec<u8> = self.queued.drain(..samples * 2).collect();
                     encoder.encode(&pcm, &mut out);
                 }
-                if self.phase == DictationPhase::Stopping && self.queued.len() < 2 && out.len() < credit {
+                if stopping && self.queued.len() < 2 && out.len() < credit {
                     // The end: the last half byte goes, and an odd stray byte never will.
                     self.queued.clear();
                     out.extend(encoder.finish());
                 }
-                out
+                let n = out.len();
+                (out, n)
+            }
+            Some(Codec::Opus(encoder)) => {
+                // Whole 20 ms frames, each costing the PCM bytes it decodes to; the last
+                // partial frame is padded once the user stopped.
+                let frame = encoder.frame_bytes();
+                let mut out = Vec::new();
+                let mut cost = 0;
+                while credit - cost >= frame && (self.queued.len() >= frame || (stopping && !self.queued.is_empty())) {
+                    let take = frame.min(self.queued.len());
+                    let pcm: Vec<u8> = self.queued.drain(..take).collect();
+                    if encoder.encode_frame(&pcm, &mut out).is_err() {
+                        self.dropped += take as u64;
+                        continue;
+                    }
+                    cost += frame;
+                }
+                (out, cost)
             }
         };
         if bytes.is_empty() {
             return None;
         }
-        self.credit -= bytes.len() as u64;
-        self.sent += bytes.len() as u64;
+        self.credit -= cost as u64;
+        self.sent += cost as u64;
         Some((stream, bytes))
     }
 
-    /// Every byte the hub will have received once the queue drains: `voice/stop`'s `bytes`.
+    /// Every byte the hub will have received once the queue drains: `voice/stop`'s `bytes`
+    /// (for Opus, the PCM bytes the packets decode to).
     pub(crate) fn total_bytes(&self) -> u64 {
         match &self.encoder {
             None => self.sent + self.queued.len() as u64,
-            Some(encoder) => self.sent + encoder.bytes_for(self.queued.len() as u64 / 2),
+            Some(Codec::Adpcm(encoder)) => self.sent + encoder.bytes_for(self.queued.len() as u64 / 2),
+            Some(Codec::Opus(encoder)) => {
+                let frame = encoder.frame_bytes() as u64;
+                self.sent + (self.queued.len() as u64).div_ceil(frame) * frame
+            }
+        }
+    }
+}
+
+/// How this window's audio travels to the hub, when the hub decodes it (P618).
+#[derive(Clone, Debug)]
+pub(crate) enum Codec {
+    Adpcm(hird_protocol::adpcm::Encoder),
+    Opus(Box<hird_protocol::opus_stream::Encoder>),
+}
+
+impl Codec {
+    /// The codec the hub agreed to in its start answer, for `format`; none for plain PCM.
+    pub(crate) fn agreed(encoding: Option<&hird_protocol::AudioEncoding>, format: &VoiceFormat) -> Option<Self> {
+        match encoding? {
+            hird_protocol::AudioEncoding::ImaAdpcm => Some(Self::Adpcm(hird_protocol::adpcm::Encoder::new())),
+            hird_protocol::AudioEncoding::Opus => hird_protocol::opus_stream::Encoder::new(format.sample_rate).ok().map(|e| Self::Opus(Box::new(e))),
+            _ => None,
         }
     }
 }

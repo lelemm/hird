@@ -75,6 +75,10 @@ Review any change that touches one of these with the matching rules below.
    over TCP it is reachable only after the login check. A `viewLease` repeated in a later hello
    ends the dictations of the earlier connection that gave it; the lease is the window's own
    run id, and every attach is the same user, so this cannot reach another user's work.
+   The hub decodes a window's dictation audio (Opus with the pure-Rust `opus-pure` crate, or
+   IMA ADPCM) before forwarding it: input from the user's own window, bounded by credit, and a
+   packet that does not decode ends that dictation. `op/settle` reads the target's operation
+   log and fences an unknown `opId`; it never runs an operation.
 2. **HIRD protocol, hub ↔ `hirdd`** (`hird-protocol`, `daemon/`): one stream per target over
    the local process, `ssh`, or `wsl.exe`. Frames are size-limited; versions are negotiated once
    in `initialize` ([03](03-protocol.md), [09](09-compatibility.md)). Negotiated

@@ -316,7 +316,8 @@ impl Rig {
         let started = Instant::now();
         f.command("composer.voiceStart", json!({ "key": self.key }));
         // Speech-like noise (it does not compress away), 100 ms per chunk at 16 kHz mono.
-        let mut seed = 1u32;
+        // Different audio each time: the link compresses (P616) and would find a repeat.
+        let mut seed = u32::try_from(mark).unwrap_or(0).wrapping_mul(2_654_435_761) | 1;
         let chunk = |seed: &mut u32| -> String {
             let mut pcm = Vec::with_capacity(3200);
             for i in 0..1600 {

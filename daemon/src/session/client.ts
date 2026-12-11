@@ -339,6 +339,9 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.TURN_QUEUE_EDIT:
         await core.queueEdit(this, p as never);
         return {};
+      case METHODS.OP_SETTLE:
+        // P618: a read of the operation log, plus a fence for an operation it never saw.
+        return core.ops.settle(str(p, "method"), (p as Record<string, unknown>).opId);
       case METHODS.COMMAND_LOGS:
         return core.commandLogs(str(p, "threadId"), str(p, "commandId"));
       case METHODS.COMMAND_STOP:

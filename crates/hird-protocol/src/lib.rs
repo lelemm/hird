@@ -35,6 +35,7 @@ pub mod dialog_tree;
 pub mod flows;
 pub mod frame;
 pub mod message_chunks;
+pub mod opus_stream;
 pub mod methods;
 pub mod rpc;
 pub mod schedule;

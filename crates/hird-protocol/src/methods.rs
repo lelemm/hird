@@ -436,6 +436,11 @@ catalogue! {
         DiscoveryCapsMethod = "discovery/caps" as DISCOVERY_CAPS:
             t::DiscoveryCapsParams => t::DiscoveryCapsResult, HostToDaemon, request Control, response Control;
 
+        /// Settle an operation whose answer was lost (P618): its recorded outcome, or, if it
+        /// never arrived, a fence that makes a late copy fail instead of acting. Never runs it.
+        OpSettle = "op/settle" as OP_SETTLE:
+            t::OpSettleParams => t::OpSettleResult, HostToDaemon, request Control, response Control;
+
         // ── Turns ──────────────────────────────────────────────────────────────────────
         /// Send a user message to an existing thread.
         TurnStart = "turn/start" as TURN_START:
