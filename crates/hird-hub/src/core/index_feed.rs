@@ -191,14 +191,23 @@ impl Core {
         let Some(c) = self.clients.get_mut(&client) else { return Default::default() };
         let was = std::mem::replace(&mut c.background, background);
         c.follow_background();
-        if background || !was {
+        if background {
+            // Not caught up yet and away again: still a gap to report on the next return.
+            let resuming: Vec<_> = c.resuming.drain().collect();
+            c.missed_events.extend(resuming);
+            return Default::default();
+        }
+        if !was {
             return Default::default();
         }
         // Back in the foreground: it syncs the index from its token, so nothing it skipped is
         // owed to it whole any more.
         c.index_stale.clear();
-        let mut resubscribe: Vec<attach::ThreadRef> = c.missed_events.drain()
-            .filter(|key| c.subs.contains(key))
+        // Their live events stay held until the window's resubscription has sent the catch-up
+        // (`hold`), so nothing newer than the gap arrives ahead of it.
+        let missed: Vec<_> = c.missed_events.drain().filter(|key| c.subs.contains(key)).collect();
+        c.resuming.extend(missed.iter().cloned());
+        let mut resubscribe: Vec<attach::ThreadRef> = missed.into_iter()
             .map(|(target, thread_id)| attach::ThreadRef { target, thread_id })
             .collect();
         resubscribe.sort_by(|a, b| (&a.target, &a.thread_id).cmp(&(&b.target, &b.thread_id)));

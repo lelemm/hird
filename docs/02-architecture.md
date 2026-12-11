@@ -251,7 +251,8 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   used-up budget counts as "needs you" only once it is idle, `budget_mark`). Every other index change (running, done, titles, volatile fields) waits for its
   return; for a thread whose change it skipped, the next one is a patch from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
   the threads it has open. Its sync token does not move meanwhile. Coming back, it syncs every
-  connected target from that token and subscribes again to the threads the answer lists. The
+  connected target from that token and subscribes again to the threads the answer lists; their
+  live events stay held until that subscription has sent what the window missed. The
   desktop window is in the background while hidden in the tray, an Android hub controller while
   the app is stopped or the hub is not the one shown.
 - **Telemetry on demand.** Target telemetry is read only while a window is in the foreground,

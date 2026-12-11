@@ -288,6 +288,10 @@ struct Client {
     index_stale: HashMap<Key, Option<ThreadSummary>>,
     /// Open threads whose live events this window missed in the background.
     missed_events: HashSet<Key>,
+    /// Open threads it missed events of and has been told to subscribe to again: their live
+    /// events stay held back until that subscription has sent the catch-up, or an event newer
+    /// than the gap would arrive first and the window would refuse the catch-up behind it.
+    resuming: HashSet<Key>,
     /// Held deltas, for a window that asked for coalescing (P617).
     outbox: stream::Outbox,
 }
@@ -977,6 +981,7 @@ impl Core {
                         socket,
                         index_stale: HashMap::new(),
                         missed_events: HashSet::new(),
+                        resuming: HashSet::new(),
                     },
                 );
             }
@@ -3713,6 +3718,8 @@ impl Core {
             match self.clients.get_mut(client) {
                 // A window in the background misses them; it subscribes again when it comes back.
                 Some(c) if c.background => { c.missed_events.insert(key.clone()); }
+                // Back in front but not yet caught up: its resubscription sends these.
+                Some(c) if c.resuming.contains(&key) => {}
                 Some(c) if c.outbox.coalesces() => held.push(*client),
                 _ => direct.push(*client),
             }
@@ -3897,6 +3904,8 @@ impl Core {
         self.open.entry(key.clone()).or_default().insert(client);
         if let Some(c) = self.clients.get_mut(&client) {
             c.subs.insert(key.clone());
+            // Its catch-up (or the answer's reset) is sent: live events may follow it again.
+            c.resuming.remove(key);
         }
     }
 
@@ -3906,6 +3915,7 @@ impl Core {
         self.caught_up.remove(&(client, key.clone()));
         if let Some(c) = self.clients.get_mut(&client) {
             c.subs.remove(key);
+            c.resuming.remove(key);
             c.outbox.released(key);
         }
         let Some(holders) = self.open.get_mut(key) else { return };

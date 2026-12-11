@@ -242,6 +242,19 @@ fn a_window_in_the_background_misses_live_events_and_is_told_to_subscribe_again(
     let r: attach::ClientVisibilityResult =
         serde_json::from_value(c.call(attach::names::CLIENT_VISIBILITY, json!({ "background": false })).unwrap()).unwrap();
     assert_eq!(r.resubscribe, vec![attach::ThreadRef { target: target.clone(), thread_id: "t1".into() }]);
+    // Until it subscribes again, its live events stay held: one newer than the gap would
+    // arrive ahead of the catch-up, and the window would then refuse the catch-up.
+    fake.emit("t1", hird_protocol::ThreadEvent::ItemStarted(hird_protocol::ItemEvent {
+        item: support::fake_daemon::agent_item("a2", "u1", "again", hird_protocol::ItemStatus::Completed),
+    }));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(c.drain().iter().all(|m| routed(m, names::THREAD_EVENT).is_none()), "held until the resubscription");
+    c.subscribe(&target, "t1");
+    let _ = c.drain();
+    fake.emit("t1", hird_protocol::ThreadEvent::ItemStarted(hird_protocol::ItemEvent {
+        item: support::fake_daemon::agent_item("a3", "u1", "live", hird_protocol::ItemStatus::Completed),
+    }));
+    wait_until("live again", || c.drain().iter().any(|m| routed(m, names::THREAD_EVENT).is_some()));
     hub.shutdown();
 }
 
