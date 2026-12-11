@@ -828,7 +828,7 @@ impl FakeDaemon {
                     // An empty write is the marker queued right after an agreeing answer.
                     if bytes.is_empty() {
                         if let Some(algorithm) = self.lock().compression_by_conn.get(&conn_id) {
-                            encoder = Some(hird_protocol::compress::Encoder::new(*algorithm));
+                            encoder = Some(hird_protocol::compress::Encoder::new(*algorithm, hird_protocol::compress::DAEMON_TO_HUB));
                         }
                         continue;
                     }

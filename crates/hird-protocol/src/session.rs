@@ -174,7 +174,12 @@ impl ClientSession {
             next_id: 1,
             pending: HashMap::new(),
             out: Scheduler::new(),
-            decoder: message_chunks::Decoder::new(false),
+            decoder: {
+                // This side is a hub: its decoders stay small.
+                let mut decoder = message_chunks::Decoder::new(false);
+                decoder.limit_compression_window(crate::compress::HUB_WINDOW_LOG_MAX);
+                decoder
+            },
             offered_message_chunks: offer_extensions,
             message_chunks: false,
             compression: None,

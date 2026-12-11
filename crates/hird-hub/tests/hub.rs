@@ -808,7 +808,7 @@ fn question_dismissal_routes_once_to_a_capable_target_and_reaches_other_windows(
 fn a_compressed_link_survives_killed_connections_with_fresh_contexts() {
     let home = Home::new();
     let fake = FakeDaemon::new("alpha");
-    fake.set_compression(Some(hird_protocol::compress::Algorithm::Zstd));
+    fake.set_compression(Some(hird_protocol::compress::Algorithm::ZstdD1));
     home.fakes.add(&fake);
     fake.add_thread("t1");
     let hub = home.start();
@@ -867,14 +867,15 @@ fn an_older_daemon_gets_plain_frames() {
     assert_eq!(fake.compressed_frames(), (0, 0));
 }
 
-/// P616 on the attach link: a window that offers compression in `hub/hello` gets a plain answer
-/// that names the algorithm, then `0x03` frames; its own `0x03` frames are read. A window that
-/// does not offer it (an older build) gets plain frames only.
+/// P616 on the attach link: a window that offers compression in `hub/hello` gets a plain
+/// `hub/compression` notice naming the algorithm, then `0x03` frames, the hello answer first;
+/// its own `0x03` frames are read. A window that does not offer it (an older build) gets plain
+/// frames only.
 #[cfg(unix)]
 #[test]
 fn the_attach_link_compresses_only_after_an_agreeing_hello() {
     use std::io::{Read, Write};
-    use hird_protocol::compress::{Algorithm, Encoder};
+    use hird_protocol::compress::{Algorithm, CLIENT_TO_HUB, Encoder};
     use hird_protocol::frame::{FrameDecoder, Outer, encode_message_frame};
     use hird_protocol::rpc::RpcId;
 
@@ -889,11 +890,13 @@ fn the_attach_link_compresses_only_after_an_agreeing_hello() {
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             while let Some(f) = decoder.next_frame().unwrap() {
-                if let hird_protocol::frame::Frame::Message(payload) = f
-                    && let Ok(Message::Response { id: RpcId::Number(n), result }) = Message::from_json(&payload)
-                    && n == id
-                {
-                    return (result, kinds);
+                let hird_protocol::frame::Frame::Message(payload) = f else { continue };
+                match Message::from_json(&payload) {
+                    Ok(Message::Response { id: RpcId::Number(n), result }) if n == id => return (result, kinds),
+                    Ok(Message::Notification { method, params }) if method == attach::names::COMPRESSION => {
+                        decoder.enable(Algorithm::parse(params["algorithm"].as_str().unwrap()).unwrap());
+                    }
+                    _ => {}
                 }
             }
             let n = stream.read(&mut buf).unwrap();
@@ -915,12 +918,12 @@ fn the_attach_link_compresses_only_after_an_agreeing_hello() {
     let mut stream = std::os::unix::net::UnixStream::connect(&hub.socket).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut decoder = hird_protocol::compress::Decoder::new();
-    stream.write_all(&frame(&Message::request(RpcId::Number(1), attach::names::HELLO, json!({ "build": BUILD, "compression": ["brotli", "zstd", "deflate"] })))).unwrap();
+    stream.write_all(&frame(&Message::request(RpcId::Number(1), attach::names::HELLO, json!({ "build": BUILD, "compression": ["brotli", "zstd-d1", "zstd", "deflate"] })))).unwrap();
     let (hello, kinds) = answer(&mut stream, &mut decoder, 1);
-    assert_eq!(hello["compression"], "zstd", "the first offered algorithm the hub speaks");
-    assert!(kinds.iter().all(|k| *k == 1), "the hello answer and what came before it are plain: {kinds:?}");
-    decoder.enable(Algorithm::Zstd);
-    let mut encoder = Encoder::new(Algorithm::Zstd);
+    assert_eq!(hello["compression"], "zstd-d1", "the first offered algorithm the hub speaks");
+    assert_eq!(kinds.first(), Some(&1), "the notice is plain: {kinds:?}");
+    assert_eq!(kinds.last(), Some(&3), "the hello answer itself is compressed: {kinds:?}");
+    let mut encoder = Encoder::new(Algorithm::ZstdD1, CLIENT_TO_HUB);
     for id in 2..5 {
         let mut wire = Vec::new();
         encoder.encode(&frame(&Message::request(RpcId::Number(id), ext::STATUS, json!({}))), &mut wire).unwrap();

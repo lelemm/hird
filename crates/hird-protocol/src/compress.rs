@@ -9,9 +9,13 @@
 //! frames, which then go through the ordinary decoder in wire order. Plain frames stay legal at
 //! any time.
 //!
-//! - **zstd**: one zstd frame per direction ([`ZSTD_LEVEL`], window `2^`[`ZSTD_WINDOW_LOG`]);
-//!   each payload ends with `ZSTD_e_flush`. The decoder refuses windows above
-//!   `2^`[`ZSTD_WINDOW_LOG_MAX`].
+//! - **zstd-d1**: zstd with the built-in dictionary [`D1`] (64 KiB trained on real HIRD
+//!   traffic), so the first kilobytes of every connection — the hello, the first pages —
+//!   compress as well as the rest. Preferred.
+//! - **zstd**: the same without a dictionary, for a `hirdd` whose Node cannot load one.
+//!   For both, one zstd frame per direction that never ends; each payload ends with
+//!   `ZSTD_e_flush`. The sender's [`Tuning`] depends on its role, so that a hub's end of
+//!   every connection stays under 1 MiB; a decoder refuses windows above its limit.
 //! - **deflate**: raw DEFLATE (RFC 1951) at level 1 with its 32 KiB window; each payload ends
 //!   with a sync flush whose `00 00 FF FF` tail is left off and put back by the receiver.
 //!
@@ -28,10 +32,13 @@ use zstd::stream::raw::{CParameter, DParameter, InBuffer, Operation, OutBuffer};
 
 use crate::frame::{Frame, FrameDecoder, FrameError, KIND_COMPRESSED, KIND_MESSAGE, LENGTH_PREFIX, MAX_FRAME_LEN, Outer};
 
-/// A compression algorithm this build speaks.
+/// A compression algorithm this build speaks. The name is the whole agreement: a new
+/// dictionary is a new name (`zstd-d2`), never a version field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Algorithm {
-    /// Zstandard, preferred.
+    /// Zstandard with the built-in dictionary [`D1`], preferred.
+    ZstdD1,
+    /// Zstandard without a dictionary.
     Zstd,
     /// Raw DEFLATE, the fallback (every Node has it).
     Deflate,
@@ -41,6 +48,7 @@ impl Algorithm {
     /// Its name in the handshake.
     pub const fn name(self) -> &'static str {
         match self {
+            Self::ZstdD1 => "zstd-d1",
             Self::Zstd => "zstd",
             Self::Deflate => "deflate",
         }
@@ -49,6 +57,7 @@ impl Algorithm {
     /// The algorithm a handshake name stands for, if this build speaks it.
     pub fn parse(name: &str) -> Option<Self> {
         match name {
+            "zstd-d1" => Some(Self::ZstdD1),
             "zstd" => Some(Self::Zstd),
             "deflate" => Some(Self::Deflate),
             _ => None,
@@ -57,7 +66,53 @@ impl Algorithm {
 }
 
 /// What this build offers, most preferred first.
-pub const OFFER: [Algorithm; 2] = [Algorithm::Zstd, Algorithm::Deflate];
+pub const OFFER: [Algorithm; 3] = [Algorithm::ZstdD1, Algorithm::Zstd, Algorithm::Deflate];
+
+/// The built-in zstd dictionary of `zstd-d1`: 64 KiB trained with `zstd --train-cover` on the
+/// shapes of real HIRD traffic (journal events as both links carry them, index rows, attach
+/// messages) with every string that is not a protocol word replaced, plus this repository's
+/// docs as prose (scripts/train-zstd-dictionary.mjs). It holds no user data. The same bytes ship in `hirdd`
+/// (generated `daemon/src/protocol/generated/zstd-d1.ts`). Never edited: a new dictionary
+/// gets a new algorithm name.
+pub static D1: &[u8] = include_bytes!("../../../protocol/zstd/d1.dict");
+/// [`D1`]'s dictionary id, checked on load and carried in every zstd frame header.
+pub const D1_ID: u32 = 463_308_041;
+
+/// The checked dictionary: zstd's magic, [`D1_ID`] and 64 KiB. `None` means a broken build.
+fn d1() -> Option<&'static [u8]> {
+    let id = D1.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    (D1.len() == 64 * 1024 && D1.starts_with(&[0x37, 0xa4, 0x30, 0xec]) && id == Some(D1_ID)).then_some(D1)
+}
+
+/// How a sender tunes zstd. The window decides the receiver's memory, so it follows the
+/// receiver: a hub's end of every connection stays under 1 MiB (window 64 KiB or less makes
+/// zstd shrink its block buffers too).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuning {
+    /// zstd level.
+    pub level: i32,
+    /// `log2` of the window.
+    pub window_log: u32,
+    /// `log2` of the hash table.
+    pub hash_log: u32,
+    /// `log2` of the chain table.
+    pub chain_log: u32,
+}
+
+/// `hirdd` toward the hub (mirrored in the daemon): most of the target link's bytes.
+/// 128 KiB window: the hub's decoder needs about 600 KiB.
+pub const DAEMON_TO_HUB: Tuning = Tuning { level: 3, window_log: 17, hash_log: 16, chain_log: 15 };
+/// The hub toward a target: requests, small. About 260 KiB.
+pub const HUB_TO_TARGET: Tuning = Tuning { level: 1, window_log: 15, hash_log: 12, chain_log: 12 };
+/// The hub toward a window or phone: most of the attach link's bytes. About 1 MiB. A 128 KiB
+/// window keeps a re-sent large item (an opened thread's tool output) in reach: on the phone
+/// test, opening such a thread cost 2.1 KB against 3.3 KB with 64 KiB. Level 3 (owner's goal of
+/// at least 90 %): 256 KiB more than level 2, and about 11 % fewer bytes on the phone test.
+pub const HUB_TO_CLIENT: Tuning = Tuning { level: 3, window_log: 17, hash_log: 14, chain_log: 14 };
+/// A window or phone toward the hub: requests, small. The hub's decoder needs about 160 KiB.
+pub const CLIENT_TO_HUB: Tuning = Tuning { level: 1, window_log: 14, hash_log: 12, chain_log: 12 };
+/// The largest window a hub accepts (128 KiB): bounds its decoders.
+pub const HUB_WINDOW_LOG_MAX: u32 = 17;
 
 /// The offer as handshake names.
 pub fn offer() -> Vec<String> {
@@ -69,17 +124,7 @@ pub fn choose<S: AsRef<str>>(offered: &[S]) -> Option<Algorithm> {
     offered.iter().find_map(|name| Algorithm::parse(name.as_ref()))
 }
 
-/// The zstd level: fast enough for a phone, much better than deflate on JSON.
-pub const ZSTD_LEVEL: i32 = 3;
-/// The zstd window a sender uses (`2^19` = 512 KiB per direction). On 67.5 MB of real journal
-/// events it compressed to 15.5 %, against 16.5 % at 256 KiB and 14.9 % at 1 MiB.
-pub const ZSTD_WINDOW_LOG: u32 = 19;
-/// The zstd match tables (`2^16` hash and `2^15` chain entries): on the same data they cost
-/// 0.1 % of ratio against level 3's defaults and save about 384 KiB per compressor.
-pub const ZSTD_HASH_LOG: u32 = 16;
-/// See [`ZSTD_HASH_LOG`].
-pub const ZSTD_CHAIN_LOG: u32 = 15;
-/// The largest zstd window a receiver accepts (1 MiB): bounds the decoder's memory.
+/// The largest zstd window a window, phone or `hirdd` accepts (1 MiB): bounds the decoder.
 pub const ZSTD_WINDOW_LOG_MAX: u32 = 20;
 /// One `0x03` frame never decompresses to more than one largest inner frame.
 pub const MAX_INFLATED: usize = LENGTH_PREFIX + MAX_FRAME_LEN;
@@ -116,10 +161,26 @@ enum Deflater {
     Deflate(Box<Compress>),
 }
 
+/// The dictionary prepared once per process and level (1 to 3), shared by every connection:
+/// 110, 206 and 462 KiB. The level of a prepared dictionary is the level of the stream.
+fn prepared_encoder_dictionary(level: i32) -> Option<&'static zstd::dict::EncoderDictionary<'static>> {
+    use std::sync::OnceLock;
+    static LEVELS: [OnceLock<Option<zstd::dict::EncoderDictionary<'static>>>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    let level = level.clamp(1, 3);
+    let index = usize::try_from(level - 1).unwrap_or(0);
+    LEVELS[index].get_or_init(|| d1().map(|d| zstd::dict::EncoderDictionary::copy(d, level))).as_ref()
+}
+
+fn prepared_decoder_dictionary() -> Option<&'static zstd::dict::DecoderDictionary<'static>> {
+    static DICT: std::sync::OnceLock<Option<zstd::dict::DecoderDictionary<'static>>> = std::sync::OnceLock::new();
+    DICT.get_or_init(|| d1().map(zstd::dict::DecoderDictionary::new)).as_ref()
+}
+
 /// Wraps complete encoded frames in `0x03` frames. One per connection and direction; the
 /// compressor's state is created on first use.
 pub struct Encoder {
     algorithm: Algorithm,
+    tuning: Tuning,
     engine: Option<Deflater>,
 }
 
@@ -130,9 +191,9 @@ impl std::fmt::Debug for Encoder {
 }
 
 impl Encoder {
-    /// A fresh stream.
-    pub fn new(algorithm: Algorithm) -> Self {
-        Self { algorithm, engine: None }
+    /// A fresh stream, tuned for the sender's role ([`HUB_TO_CLIENT`], …).
+    pub fn new(algorithm: Algorithm, tuning: Tuning) -> Self {
+        Self { algorithm, tuning, engine: None }
     }
 
     /// The negotiated algorithm.
@@ -188,7 +249,7 @@ impl Encoder {
         out.reserve(raw.len() + raw.len() / 16 + 256);
         let engine = match &mut self.engine {
             Some(engine) => engine,
-            None => self.engine.insert(Self::start(self.algorithm)?),
+            None => self.engine.insert(Self::start(self.algorithm, self.tuning)?),
         };
         match engine {
             Deflater::Deflate(deflate) => {
@@ -210,20 +271,22 @@ impl Encoder {
         Ok(())
     }
 
-    fn start(algorithm: Algorithm) -> Result<Deflater, FrameError> {
-        Ok(match algorithm {
-            Algorithm::Deflate => Deflater::Deflate(Box::new(Compress::new(Compression::fast(), false))),
-            Algorithm::Zstd => {
-                let failed = |_| FrameError::InvalidCompressed("zstd could not start");
-                let mut zstd = zstd::stream::raw::Encoder::new(ZSTD_LEVEL).map_err(failed)?;
-                zstd.set_parameter(CParameter::WindowLog(ZSTD_WINDOW_LOG)).map_err(failed)?;
-                zstd.set_parameter(CParameter::HashLog(ZSTD_HASH_LOG)).map_err(failed)?;
-                zstd.set_parameter(CParameter::ChainLog(ZSTD_CHAIN_LOG)).map_err(failed)?;
-                zstd.set_parameter(CParameter::ChecksumFlag(false)).map_err(failed)?;
-                zstd.set_parameter(CParameter::ContentSizeFlag(false)).map_err(failed)?;
-                Deflater::Zstd(Box::new(zstd))
+    fn start(algorithm: Algorithm, tuning: Tuning) -> Result<Deflater, FrameError> {
+        let failed = |_| FrameError::InvalidCompressed("zstd could not start");
+        let mut zstd = match algorithm {
+            Algorithm::Deflate => return Ok(Deflater::Deflate(Box::new(Compress::new(Compression::fast(), false)))),
+            Algorithm::Zstd => zstd::stream::raw::Encoder::new(tuning.level).map_err(failed)?,
+            Algorithm::ZstdD1 => {
+                let dictionary = prepared_encoder_dictionary(tuning.level).ok_or(FrameError::InvalidCompressed("the built-in dictionary is broken"))?;
+                zstd::stream::raw::Encoder::with_prepared_dictionary(dictionary).map_err(failed)?
             }
-        })
+        };
+        zstd.set_parameter(CParameter::WindowLog(tuning.window_log)).map_err(failed)?;
+        zstd.set_parameter(CParameter::HashLog(tuning.hash_log)).map_err(failed)?;
+        zstd.set_parameter(CParameter::ChainLog(tuning.chain_log)).map_err(failed)?;
+        zstd.set_parameter(CParameter::ChecksumFlag(false)).map_err(failed)?;
+        zstd.set_parameter(CParameter::ContentSizeFlag(false)).map_err(failed)?;
+        Ok(Deflater::Zstd(Box::new(zstd)))
     }
 }
 
@@ -285,6 +348,7 @@ pub struct Decoder {
     outer: FrameDecoder,
     inner: FrameDecoder,
     algorithm: Option<Algorithm>,
+    window_log_max: u32,
     inflate: Option<Inflate>,
     error: Option<FrameError>,
 }
@@ -314,7 +378,12 @@ impl Default for Decoder {
 impl Decoder {
     /// A decoder that refuses `0x03` until [`Decoder::enable`].
     pub fn new() -> Self {
-        Self { outer: FrameDecoder::new(), inner: FrameDecoder::new(), algorithm: None, inflate: None, error: None }
+        Self { outer: FrameDecoder::new(), inner: FrameDecoder::new(), algorithm: None, window_log_max: ZSTD_WINDOW_LOG_MAX, inflate: None, error: None }
+    }
+
+    /// Refuses zstd windows above `2^window_log_max` (a hub: [`HUB_WINDOW_LOG_MAX`]).
+    pub fn limit_window(&mut self, window_log_max: u32) {
+        self.window_log_max = window_log_max.min(ZSTD_WINDOW_LOG_MAX);
     }
 
     /// Accepts `0x03` frames of `algorithm` from now on: this side agreed to it. Once only;
@@ -377,7 +446,7 @@ impl Decoder {
                 Some(Outer::Compressed(payload)) => {
                     let inflate = match &mut self.inflate {
                         Some(inflate) => inflate,
-                        None => self.inflate.insert(Inflate::start(self.algorithm.unwrap_or(Algorithm::Deflate))?),
+                        None => self.inflate.insert(Inflate::start(self.algorithm.unwrap_or(Algorithm::Deflate), self.window_log_max)?),
                     };
                     inflate.inflate(&payload)?;
                     self.inner.push(&inflate.scratch);
@@ -392,16 +461,18 @@ const BOMB: FrameError = FrameError::InvalidCompressed("a compressed frame decom
 const CORRUPT: FrameError = FrameError::InvalidCompressed("corrupt compressed data");
 
 impl Inflate {
-    fn start(algorithm: Algorithm) -> Result<Self, FrameError> {
-        let engine = match algorithm {
-            Algorithm::Deflate => Inflater::Deflate(Box::new(Decompress::new(false))),
-            Algorithm::Zstd => {
-                let failed = |_| FrameError::InvalidCompressed("zstd could not start");
-                let mut zstd = zstd::stream::raw::Decoder::new().map_err(failed)?;
-                zstd.set_parameter(DParameter::WindowLogMax(ZSTD_WINDOW_LOG_MAX)).map_err(failed)?;
-                Inflater::Zstd(Box::new(zstd))
+    fn start(algorithm: Algorithm, window_log_max: u32) -> Result<Self, FrameError> {
+        let failed = |_| FrameError::InvalidCompressed("zstd could not start");
+        let mut zstd = match algorithm {
+            Algorithm::Deflate => return Ok(Self { engine: Inflater::Deflate(Box::new(Decompress::new(false))), scratch: Vec::new() }),
+            Algorithm::Zstd => zstd::stream::raw::Decoder::new().map_err(failed)?,
+            Algorithm::ZstdD1 => {
+                let dictionary = prepared_decoder_dictionary().ok_or(FrameError::InvalidCompressed("the built-in dictionary is broken"))?;
+                zstd::stream::raw::Decoder::with_prepared_dictionary(dictionary).map_err(failed)?
             }
         };
+        zstd.set_parameter(DParameter::WindowLogMax(window_log_max)).map_err(failed)?;
+        let engine = Inflater::Zstd(Box::new(zstd));
         Ok(Self { engine, scratch: Vec::new() })
     }
 
@@ -492,7 +563,7 @@ mod tests {
     use crate::frame::{encode_data_frame, encode_message_frame};
     use crate::types::StreamId;
 
-    const BOTH: [Algorithm; 2] = OFFER;
+    const BOTH: [Algorithm; 3] = OFFER;
 
     fn message(text: &str) -> Vec<u8> {
         let mut out = Vec::new();
@@ -535,7 +606,7 @@ mod tests {
     /// `raw` through a fresh stream of `algorithm`, flushed, tail stripped for deflate.
     fn raw_stream(algorithm: Algorithm, raw: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(raw.len() + 1024);
-        match Encoder::start(algorithm).unwrap() {
+        match Encoder::start(algorithm, HUB_TO_CLIENT).unwrap() {
             Deflater::Deflate(mut d) => {
                 deflate_into(&mut d, raw, &mut out).unwrap();
                 assert!(out.ends_with(&SYNC_TAIL));
@@ -548,7 +619,8 @@ mod tests {
 
     #[test]
     fn negotiation_picks_the_first_offered_name_this_build_speaks() {
-        assert_eq!(offer(), ["zstd", "deflate"]);
+        assert_eq!(offer(), ["zstd-d1", "zstd", "deflate"]);
+        assert_eq!(choose(&["zstd-d2", "zstd-d1"]), Some(Algorithm::ZstdD1));
         assert_eq!(choose(&["brotli", "deflate", "zstd"]), Some(Algorithm::Deflate));
         assert_eq!(choose(&["zstd", "deflate"]), Some(Algorithm::Zstd));
         assert_eq!(choose::<&str>(&[]), None);
@@ -558,7 +630,7 @@ mod tests {
     #[test]
     fn round_trip() {
         for algorithm in BOTH {
-            let mut enc = Encoder::new(algorithm);
+            let mut enc = Encoder::new(algorithm, HUB_TO_CLIENT);
             let raw = message(&event(1));
             let mut wire = Vec::new();
             enc.encode(&raw, &mut wire).unwrap();
@@ -570,14 +642,14 @@ mod tests {
     #[test]
     fn the_deflate_tail_is_stripped() {
         let mut wire = Vec::new();
-        Encoder::new(Algorithm::Deflate).encode(&message(&event(1)), &mut wire).unwrap();
+        Encoder::new(Algorithm::Deflate, HUB_TO_CLIENT).encode(&message(&event(1)), &mut wire).unwrap();
         assert!(!wire.ends_with(&SYNC_TAIL));
     }
 
     #[test]
     fn many_messages_share_the_window() {
         for algorithm in BOTH {
-            let mut enc = Encoder::new(algorithm);
+            let mut enc = Encoder::new(algorithm, HUB_TO_CLIENT);
             let mut dec = decoder(algorithm);
             let (mut raw_total, mut wire_total) = (0, 0);
             for i in 0..500 {
@@ -600,7 +672,7 @@ mod tests {
     #[test]
     fn plain_and_compressed_frames_interleave_in_wire_order() {
         for algorithm in BOTH {
-            let mut enc = Encoder::new(algorithm);
+            let mut enc = Encoder::new(algorithm, HUB_TO_CLIENT);
             let mut wire = Vec::new();
             wire.extend(message("plain-1"));
             enc.encode(&[message("c-1"), message("c-2")].concat(), &mut wire).unwrap();
@@ -634,7 +706,7 @@ mod tests {
         for algorithm in BOTH {
             let mut wire = Vec::new();
             let raw = [message(&event(1)), secret.clone(), message(&event(2)), routed.clone(), password.clone()].concat();
-            Encoder::new(algorithm).encode(&raw, &mut wire).unwrap();
+            Encoder::new(algorithm, HUB_TO_CLIENT).encode(&raw, &mut wire).unwrap();
             // The secrets are plain, in place.
             assert!(wire.windows(7).any(|w| w == b"hunter2"));
             assert!(wire.windows(secret.len()).any(|w| w == secret));
@@ -648,7 +720,7 @@ mod tests {
     #[test]
     fn groups_stay_small_and_large_frames_go_plain() {
         for algorithm in BOTH {
-            let mut enc = Encoder::new(algorithm);
+            let mut enc = Encoder::new(algorithm, HUB_TO_CLIENT);
             let small: Vec<Vec<u8>> = (0..40).map(|i| message(&format!("{}{}", "x".repeat(1000), i))).collect();
             let big = message(&"y".repeat(MAX_COMPRESS_INPUT));
             let mut raw = small.concat();
@@ -681,7 +753,7 @@ mod tests {
         assert_eq!(raw.len(), MAX_COMPRESS_INPUT);
         for algorithm in BOTH {
             let mut wire = Vec::new();
-            Encoder::new(algorithm).encode(&raw, &mut wire).unwrap();
+            Encoder::new(algorithm, HUB_TO_CLIENT).encode(&raw, &mut wire).unwrap();
             assert_eq!(compressed_frames(&wire), 1);
             assert_eq!(decoder(algorithm).decode(&wire).unwrap(), vec![Frame::Data { stream: StreamId(3), bytes: noise.clone() }]);
         }
@@ -690,7 +762,7 @@ mod tests {
     #[test]
     fn a_compressed_frame_is_refused_unless_agreed() {
         let mut wire = Vec::new();
-        Encoder::new(Algorithm::Zstd).encode(&message("hi"), &mut wire).unwrap();
+        Encoder::new(Algorithm::Zstd, HUB_TO_CLIENT).encode(&message("hi"), &mut wire).unwrap();
         assert_eq!(Decoder::new().decode(&wire).unwrap_err(), FrameError::UnknownKind(KIND_COMPRESSED));
         // The plain decoder never knows the kind.
         assert_eq!(FrameDecoder::new().decode(&wire).unwrap_err(), FrameError::UnknownKind(KIND_COMPRESSED));
@@ -709,6 +781,35 @@ mod tests {
             assert_eq!(dec.decode(&wire).unwrap_err(), BOMB, "{algorithm:?}");
             // Poisoned.
             assert!(dec.decode(&message("x")).is_err());
+        }
+    }
+
+    #[test]
+    fn the_built_in_dictionary_is_intact_and_pays_off_on_a_fresh_connection() {
+        assert!(d1().is_some(), "magic, id and size of protocol/zstd/d1.dict");
+        let hello = message(r#"{"id":1,"result":{"build":"0.1.0+test","clientId":"c_9f2","hubId":"hub_7a1","targets":[{"id":"tbe40bad239a82426984bbbd8","name":"local","state":{"status":"connected"}}]}}"#);
+        let size = |algorithm| {
+            let mut wire = Vec::new();
+            Encoder::new(algorithm, HUB_TO_CLIENT).encode(&hello, &mut wire).unwrap();
+            assert_eq!(decoder(algorithm).decode(&wire).unwrap().len(), 1);
+            wire.len()
+        };
+        let (with, without) = (size(Algorithm::ZstdD1), size(Algorithm::Zstd));
+        assert!(with < without, "{with} with the dictionary, {without} without");
+        // A decoder without the dictionary cannot read it (the frame names the dictionary).
+        let mut wire = Vec::new();
+        Encoder::new(Algorithm::ZstdD1, HUB_TO_CLIENT).encode(&message(&event(1)), &mut wire).unwrap();
+        assert!(decoder(Algorithm::Zstd).decode(&wire).is_err());
+    }
+
+    #[test]
+    fn a_hub_refuses_windows_above_its_limit() {
+        for (tuning, accepted) in [(DAEMON_TO_HUB, true), (CLIENT_TO_HUB, true), (Tuning { window_log: 18, ..DAEMON_TO_HUB }, false)] {
+            let mut wire = Vec::new();
+            Encoder::new(Algorithm::ZstdD1, tuning).encode(&message(&event(1)), &mut wire).unwrap();
+            let mut hub = decoder(Algorithm::ZstdD1);
+            hub.limit_window(HUB_WINDOW_LOG_MAX);
+            assert_eq!(hub.decode(&wire).is_ok(), accepted, "{tuning:?}");
         }
     }
 
@@ -733,7 +834,7 @@ mod tests {
     #[test]
     fn a_truncated_stream_yields_nothing_partial_and_a_reconnect_starts_fresh() {
         for algorithm in BOTH {
-            let mut enc = Encoder::new(algorithm);
+            let mut enc = Encoder::new(algorithm, HUB_TO_CLIENT);
             let mut wire = Vec::new();
             enc.encode(&message(&event(1)), &mut wire).unwrap();
             enc.encode(&message(&event(2)), &mut wire).unwrap();
@@ -744,7 +845,7 @@ mod tests {
             assert!(dec.buffered() > 0);
             // A fresh connection starts a fresh stream: the old context is not needed.
             let mut wire = Vec::new();
-            Encoder::new(algorithm).encode(&message(&event(2)), &mut wire).unwrap();
+            Encoder::new(algorithm, HUB_TO_CLIENT).encode(&message(&event(2)), &mut wire).unwrap();
             assert_eq!(decoder(algorithm).decode(&wire).unwrap(), vec![Frame::Message(event(2).into_bytes())]);
         }
     }
@@ -753,7 +854,7 @@ mod tests {
     fn corrupt_and_empty_payloads_are_fatal() {
         for algorithm in BOTH {
             let mut wire = Vec::new();
-            Encoder::new(algorithm).encode(&message(&event(1)), &mut wire).unwrap();
+            Encoder::new(algorithm, HUB_TO_CLIENT).encode(&message(&event(1)), &mut wire).unwrap();
             let mut corrupt = wire.clone();
             for b in &mut corrupt[LENGTH_PREFIX + 1..] {
                 *b ^= 0xa5;
@@ -783,7 +884,7 @@ mod tests {
     fn a_compressed_frame_cannot_nest() {
         for algorithm in BOTH {
             let mut inner = Vec::new();
-            Encoder::new(algorithm).encode(&message("x"), &mut inner).unwrap();
+            Encoder::new(algorithm, HUB_TO_CLIENT).encode(&message("x"), &mut inner).unwrap();
             let wire = wrap(&raw_stream(algorithm, &inner));
             assert_eq!(decoder(algorithm).decode(&wire).unwrap_err(), FrameError::UnknownKind(KIND_COMPRESSED));
         }

@@ -1404,13 +1404,15 @@ measurements.
 | `hirdd` resident memory, idle | under 60 MB |
 
 Stream compression ([P616](03-protocol.md#compressed-frames)) costs memory per connection,
-created only once negotiated and freed with the connection. zstd at level 3 with a 512 KiB
-window and `hashLog` 16 / `chainLog` 15: about 1.6 MiB per compressor (measured 2.0 MiB with
-level 3's default tables) and 1.0 MiB per decompressor, so about 2.6 MiB per connection on each
-end — on the hub, per target and per attached window or phone, which is a large share of the
-hub's 20 MB budget with several targets; with deflate, about 300 KiB and 50 KiB. A smaller
-window trades ratio for memory: 256 KiB saves about 0.5 MiB per connection end for 1 point of
-ratio on the owner's traffic. A decompressed `0x03` frame
+created only once negotiated and freed with the connection. Each sender sizes its zstd window for
+its receiver ([03](03-protocol.md#compressed-frames)), so the hub's end of a connection stays
+near 1 MiB: 878 KiB per target (a 605 KiB decoder for `hirdd`'s 128 KiB window, a 273 KiB
+encoder) and about 1.4 MiB per attached window or phone (a level-3 encoder of about 1.25 MiB, a
+157 KiB decoder), plus 406 KiB once for the shared `zstd-d1` dictionary tables. Three targets and
+two clients: about 5.8 MiB of the hub's 20 MB budget (measured `ZSTD_sizeof` of the contexts after use; the
+first cut, a 512 KiB window both ways, cost 2.6 MiB per end, 13 MiB for the same five). `hirdd`
+holds 1.5 MiB per hub connection, the phone about 1 MiB. With deflate, about 300 KiB and
+50 KiB. A decompressed `0x03` frame
 needs at most one more 1 MiB frame buffer, the same bound as an ordinary frame. `hirdd`'s side
 runs on Node's thread pool.
 

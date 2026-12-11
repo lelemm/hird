@@ -180,6 +180,7 @@ async fn read_loop(
     inbound: std::sync::Arc<std::sync::OnceLock<hird_protocol::compress::Algorithm>>,
 ) {
     let mut decoder = message_chunks::Decoder::new(true);
+    decoder.limit_compression_window(hird_protocol::compress::HUB_WINDOW_LOG_MAX);
     let mut buf = vec![0u8; 64 * 1024];
     'outer: loop {
         let n = match reader.read(&mut buf).await {
@@ -212,7 +213,7 @@ async fn read_loop(
 }
 
 async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_writer::Receiver) {
-    let mut compressor = crate::attach_writer::BatchWriter::default();
+    let mut compressor = crate::attach_writer::BatchWriter::new(hird_protocol::compress::HUB_TO_CLIENT);
     while let Some(first) = rx.recv().await {
         let mut batch = rx.batch(first, &mut compressor);
         let kinds = std::mem::take(&mut batch.kinds);

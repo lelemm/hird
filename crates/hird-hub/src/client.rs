@@ -65,16 +65,22 @@ struct Compression {
 }
 
 impl Compression {
-    /// Called by the reader for every message, before it is handed on.
-    fn observe(&self, message: &Message, decoder: &mut message_chunks::Decoder) {
-        let Message::Response { id, result } = message else { return };
-        let is_hello = self.hello.lock().is_ok_and(|hello| hello.as_ref() == Some(id));
-        if let Some(algorithm) = result["compression"].as_str().and_then(Algorithm::parse).filter(|_| is_hello)
+    /// Called by the reader for every message, before it is handed on. True for the hub's
+    /// `hub/compression` notice, which is this client's business only: the decoder reads
+    /// compressed frames from the next frame on (the hello answer is the first).
+    fn observe(&self, message: &Message, decoder: &mut message_chunks::Decoder) -> bool {
+        let Message::Notification { method, params } = message else { return false };
+        if method != hird_protocol::attach::names::COMPRESSION {
+            return false;
+        }
+        let offered = self.hello.lock().is_ok_and(|hello| hello.is_some());
+        if let Some(algorithm) = params["algorithm"].as_str().and_then(Algorithm::parse).filter(|_| offered)
             && compress::OFFER.contains(&algorithm)
         {
             decoder.enable_compression(algorithm);
             let _ = self.chosen.set(algorithm);
         }
+        true
     }
 }
 
@@ -169,7 +175,7 @@ impl HubClient {
                     }
                 };
                 let write = async {
-                    let mut compressor = crate::attach_writer::BatchWriter::default();
+                    let mut compressor = crate::attach_writer::BatchWriter::new(compress::CLIENT_TO_HUB);
                     while let Some(first) = out_rx.recv().await {
                         let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else { break };
                         if frame.is_empty() {
@@ -284,7 +290,7 @@ impl HubClient {
         let alive = connected.clone();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         std::thread::Builder::new().name("hird-hub-client-write".into()).spawn(move || {
-            let mut compressor = crate::attach_writer::BatchWriter::default();
+            let mut compressor = crate::attach_writer::BatchWriter::new(compress::CLIENT_TO_HUB);
             while let Some(first) = runtime.block_on(out_rx.recv()) {
                 let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else {
                     alive.store(false, Ordering::SeqCst);
@@ -471,8 +477,7 @@ fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>,
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
                 let Ok(message) = Message::from_json(&payload) else { return false };
-                compression.observe(&message, decoder);
-                if crate::liveness::is_probe_reply(&message) {
+                if compression.observe(&message, decoder) || crate::liveness::is_probe_reply(&message) {
                     continue;
                 }
                 if in_tx.send(message).is_err() {

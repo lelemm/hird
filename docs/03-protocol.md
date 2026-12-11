@@ -95,15 +95,21 @@ connection, in the handshake, like `messageChunks`:
 
 ```jsonc
 // initialize params (hub → hirdd), and hub/hello params (window → hub)
-"compression": ["zstd", "deflate"]          // what the client speaks, most preferred first
+"compression": ["zstd-d1", "zstd", "deflate"] // what the client speaks, most preferred first
 // initialize result, and hub/hello result
-"compression": "zstd"                       // the first offered algorithm the server speaks
+"compression": "zstd-d1"                       // the first offered algorithm the server speaks
 ```
 
-A peer that omits the field, or answers without it, gets plain frames both ways. Each side
-sends `0x03` frames only after the answer that agreed: the server after writing it, the client
-after reading it. The answer itself is always plain. A receiver that did not agree treats
-`0x03` as an unknown kind.
+A peer that omits the field, or answers without it, gets plain frames both ways. A receiver
+that did not agree treats `0x03` as an unknown kind. When compression starts:
+
+- **`initialize`**: `hirdd` compresses what it writes after its answer; the hub, what it writes
+  after reading it. The answer itself is plain (it is the frozen core).
+- **`hub/hello`**: the hub first sends a plain notice, `hub/compression { algorithm }`, then
+  compresses everything after it — the hello answer included, which is often the largest message
+  of an attach (targets, index patches). The client turns decoding on as it reads the notice and
+  compresses its own frames from then on. `HubClient` consumes the notice. A client that did not
+  offer gets neither the notice nor compressed frames.
 
 - **One stream per direction.** The payloads of all `0x03` frames in one direction are one
   compressed stream whose window lives as long as the connection, so field names, thread ids and
@@ -111,10 +117,35 @@ after reading it. The answer itself is always plain. A receiver that did not agr
   ends with a flush and decompresses to whole inner frames, which go through the ordinary decoder
   (including [message chunks](#oversized-json-messages)) in wire order. Plain frames stay legal
   at any time and interleave freely.
-- **zstd** (preferred): level 3, a 512 KiB window (`windowLog` 19), `hashLog` 16 and
-  `chainLog` 15, no checksum, one zstd frame
-  per direction that never ends; each piece ends with `ZSTD_e_flush`. A receiver refuses a
-  window above 1 MiB.
+- **zstd-d1** (preferred) is zstd with HIRD's built-in dictionary, `protocol/zstd/d1.dict`:
+  64 KiB trained with `zstd --train-cover` on the *shapes* of real traffic (journal events as
+  both links carry them, index rows, attach messages) with every string that is not a protocol
+  word replaced by filler or a fresh id, plus this repository's docs as prose
+  (`scripts/train-zstd-dictionary.mjs`); it holds no user data. Id 463308041, compiled into the
+  host and generated into `hirdd` (`generated/zstd-d1.ts`). It helps the first kilobytes of a
+  connection — an attach, a reconnect: on held-out real traffic, fresh 4 KiB starts went from
+  28.6 % to 23.4 % of their size and fresh 64 KiB starts from 15.8 % to 15.1 %. (A dictionary
+  trained on the raw traffic reached 19.1 % and 13.4 %, but carried fragments of it, so it is not
+  shipped.) The dictionary never changes: a new one gets a new name (`zstd-d2`), never a version
+  field. **zstd** is the same without a dictionary, for a `hirdd` whose Node has zstd but cannot
+  load a dictionary (`hirdd` tries, once, at start). Either is one zstd frame per direction that
+  never ends; each piece ends with `ZSTD_e_flush`; no checksum.
+- **Tuned by role.** The window decides the receiver's memory, so each sender sizes it for the
+  receiver, and a hub's end of every connection stays under 1 MiB:
+
+  | Sender → receiver | Level | Window | Hash / chain | Sender's state | Receiver's state |
+  | --- | --- | --- | --- | --- | --- |
+  | `hirdd` → hub | 3 | 128 KiB | 2^16 / 2^15 | 1.2 MiB | 605 KiB |
+  | hub → `hirdd` | 1 | 32 KiB | 2^12 / 2^12 | 273 KiB | 221 KiB |
+  | hub → window or phone | 3 | 128 KiB | 2^14 / 2^14 | about 1.25 MiB | 605 KiB |
+  | window or phone → hub | 1 | 16 KiB | 2^12 / 2^12 | 165 KiB | 157 KiB |
+
+  A hub refuses a zstd window above 128 KiB; a window, phone or `hirdd`, above 1 MiB. On the
+  held-out traffic (with the dictionary, a flush per message) a 128 KiB window at level 3 keeps
+  14.6 % of the bytes, against 13.5 % for 512 KiB. The hub → client window is 128 KiB, not
+  64 KiB, so that re-sending a large item stays in reach (on the phone test, opening a thread
+  with a large tool output cost 2.1 KB, against 3.3 KB with 64 KiB); level 3 there would save
+  about 7 % more for 256 KiB more per client.
 - **deflate** (fallback, for a `hirdd` whose Node has no zstd): raw DEFLATE (RFC 1951) at level
   1 with its 32 KiB window; each piece ends with a sync flush whose `00 00 FF FF` tail is left
   off and appended again by the receiver, as WebSocket's permessage-deflate does.

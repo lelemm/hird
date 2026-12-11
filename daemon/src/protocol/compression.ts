@@ -15,18 +15,26 @@
 import * as zlib from "node:zlib";
 import { FRAME_KIND_COMPRESSED, FRAME_KIND_MESSAGE } from "./generated/constants.js";
 import { FrameDecoder, FrameError, LENGTH_PREFIX, MAX_FRAME_LEN, type Frame } from "./frame.js";
+import { ZSTD_D1_BASE64, ZSTD_D1_ID } from "./generated/zstd-d1.js";
 
-export type Algorithm = "zstd" | "deflate";
+/** `zstd-d1` is zstd with the built-in dictionary; a new dictionary gets a new name. */
+export type Algorithm = "zstd-d1" | "zstd" | "deflate";
 
 export const KIND_COMPRESSED = FRAME_KIND_COMPRESSED;
+/** How this daemon tunes zstd toward the hub (compress.rs `DAEMON_TO_HUB`): a 128 KiB window
+ * keeps the hub's decoder near 600 KiB; smaller tables than level 3's cost 0.1 % of ratio. */
 export const ZSTD_LEVEL = 3;
-/** 512 KiB per direction: 15.5 % of real journal traffic, against 14.9 % at 1 MiB. */
-export const ZSTD_WINDOW_LOG = 19;
-/** Smaller match tables than level 3's: 0.1 % of ratio for about 384 KiB less per compressor. */
+export const ZSTD_WINDOW_LOG = 17;
 export const ZSTD_HASH_LOG = 16;
 export const ZSTD_CHAIN_LOG = 15;
 /** The largest window accepted from the host (1 MiB): bounds the decoder's memory. */
 export const ZSTD_WINDOW_LOG_MAX = 20;
+
+/** The `zstd-d1` dictionary, checked: zstd's magic, its id, 64 KiB. Null means a broken build. */
+export const ZSTD_D1: Buffer | null = (() => {
+  const bytes = Buffer.from(ZSTD_D1_BASE64, "base64");
+  return bytes.length === 64 * 1024 && bytes.readUInt32LE(0) === 0xec30a437 && bytes.readUInt32LE(4) === ZSTD_D1_ID ? bytes : null;
+})();
 /** One `0x03` frame never decompresses to more than one largest inner frame. */
 export const MAX_INFLATED = LENGTH_PREFIX + MAX_FRAME_LEN;
 /** Inner frames larger than this travel plain: their compressed form always fits one frame. */
@@ -36,11 +44,29 @@ export const GROUP_LIMIT = 16 * 1024;
 const TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
 const SECRET_METHODS = ['"request/respond"', '"inbox/respond"', '"hub/ssh/signIn"'];
 
-/** What this runtime can speak, most preferred first. zstd needs Node 22.15 or later. */
+/** Whether this Node's zstd takes a dictionary (newer than its first zstd release): tried once. */
+function dictionariesWork(): boolean {
+  if (!ZSTD_D1) return false;
+  try {
+    const sample = Buffer.from('{"method":"thread/event","params":{"epoch":1}}');
+    const packed = zlib.zstdCompressSync(sample, { dictionary: ZSTD_D1 } as zlib.ZstdOptions);
+    const plain = zlib.zstdCompressSync(sample);
+    return packed.length < plain.length && zlib.zstdDecompressSync(packed, { dictionary: ZSTD_D1 } as zlib.ZstdOptions).equals(sample);
+  } catch {
+    return false;
+  }
+}
+
+let available: Algorithm[] | null = null;
+
+/** What this runtime can speak, most preferred first. zstd needs Node 22.15 or later; a
+ * stage-0 system Node may be older, so this is probed, never assumed. */
 export function supported(): Algorithm[] {
-  return typeof zlib.createZstdCompress === "function" && typeof zlib.createZstdDecompress === "function"
-    ? ["zstd", "deflate"]
-    : ["deflate"];
+  if (!available) {
+    const zstd = typeof zlib.createZstdCompress === "function" && typeof zlib.createZstdDecompress === "function";
+    available = zstd ? [...(dictionariesWork() ? ["zstd-d1" as const] : []), "zstd", "deflate"] : ["deflate"];
+  }
+  return available;
 }
 
 /** The first offered algorithm this runtime speaks, or null. */
@@ -70,13 +96,15 @@ class Engine {
 
   constructor(algorithm: Algorithm, compress: boolean) {
     const c = zlib.constants;
-    if (algorithm === "zstd") {
+    if (algorithm !== "deflate") {
+      const dictionary = algorithm === "zstd-d1" ? { dictionary: ZSTD_D1! } : {};
       this.stream = compress
         ? zlib.createZstdCompress({
             flush: c.ZSTD_e_flush,
             params: { [c.ZSTD_c_compressionLevel]: ZSTD_LEVEL, [c.ZSTD_c_windowLog]: ZSTD_WINDOW_LOG, [c.ZSTD_c_hashLog]: ZSTD_HASH_LOG, [c.ZSTD_c_chainLog]: ZSTD_CHAIN_LOG, [c.ZSTD_c_checksumFlag]: 0, [c.ZSTD_c_contentSizeFlag]: 0 },
-          })
-        : zlib.createZstdDecompress({ params: { [c.ZSTD_d_windowLogMax]: ZSTD_WINDOW_LOG_MAX } });
+            ...dictionary,
+          } as zlib.ZstdOptions)
+        : zlib.createZstdDecompress({ params: { [c.ZSTD_d_windowLogMax]: ZSTD_WINDOW_LOG_MAX }, ...dictionary } as zlib.ZstdOptions);
     } else {
       this.stream = compress
         ? zlib.createDeflateRaw({ level: 1, flush: c.Z_SYNC_FLUSH })
@@ -116,8 +144,17 @@ class Engine {
         this.settle(this.failure);
         return;
       }
-      // The write callback comes after the chunk is processed and its output pushed.
-      this.stream.write(input, (e) => this.settle?.(e ? (this.failure ?? new FrameError("invalidCompressed", `invalid compressed frame: ${e.message}`)) : this.failure));
+      // The write callback comes after the chunk is processed and all its output pushed. Pushed
+      // output may still sit in the readable buffer, to be emitted on a later tick: wait until it
+      // is, so every call returns exactly its own output.
+      const drained = () => {
+        if (this.failure || this.stream.readableLength === 0) this.settle?.(this.failure);
+        else setImmediate(drained);
+      };
+      this.stream.write(input, (e) => {
+        if (e) this.settle?.(this.failure ?? new FrameError("invalidCompressed", `invalid compressed frame: ${e.message}`));
+        else drained();
+      });
     });
   }
 

@@ -197,12 +197,13 @@ Echo of a key in the controller: about 3 ms at the 90th percentile, independent 
 Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. Streaming a
 400-word answer in the open thread: about 19 KB down.
 
-With compression (P616, measured 2026-12-10 against the same build without it): a 20 MB tool
-output in an unopened thread, 39.3 KB → 2.4 KB down; opening that thread 41.6 KB → 1.3 KB;
-streaming the 400-word answer 23.4 KB → 1.8 KB down; attaching to a listed thread 7.7 KB →
-3.7 KB both ways (the hello and the first messages of a fresh context cost the most);
-reconnecting while typing 10.2 KB → 3.8 KB; idle 5 s 425 B → 249 B. Over the whole run, 129.6 KB
-→ 14.1 KB (−89 %).
+With compression (P616, measured 2026-12-10 against the same build without it, with P619
+and the `zstd-d1` dictionary): a 20 MB tool output in an unopened thread, 39.3 KB → 2.5 KB
+down; opening that thread 41.6 KB → 2.0 KB; streaming the 400-word answer 23.4 KB → 2.0 KB
+down; attaching to a listed thread 7.7 KB → 3.2 KB both ways; reconnecting while typing
+10.2 KB → 3.8 KB; idle 5 s 425 B → 229 B. Over the whole run, 129.6 KB → 14.4 KB (−89 %), the
+same as the first cut with 512 KiB windows: the hub's per-client memory cap (about 1 MiB) costs
+about what the dictionary and the compressed hello answer win back.
 
 `crates/hird-app/tests/link_traffic.rs` (`--ignored`) breaks the bytes down per method and
 event kind on both links, with 40 threads, through a proxy that can also stall (200 ms – 2 s)
