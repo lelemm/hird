@@ -206,6 +206,9 @@ pub struct HubConfig {
     pub cache_cap_bytes: u64,
     /// Cap on the bytes read when a thread's transcript is rebuilt after a `reset`.
     pub rebuild_cap_bytes: u64,
+    /// Answer a window's first page of a thread the hub holds live and current from the cache
+    /// instead of the target (P617). On by default; off to measure the difference.
+    pub cache_reads: bool,
     /// Add the default local target on first run. On Windows, also add it to existing settings
     /// from builds that lacked a native daemon.
     pub seed_local_target: bool,
@@ -387,6 +390,7 @@ impl HubConfig {
             voice_call_stop_limit: Duration::from_secs(15),
             cache_cap_bytes: 256 * 1024 * 1024,
             rebuild_cap_bytes: 8 * 1024 * 1024,
+            cache_reads: true,
             seed_local_target: true,
             first_run_always: true,
             test_methods: false,

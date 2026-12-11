@@ -39,5 +39,6 @@ pub mod themes;
 pub mod session;
 pub mod transcription;
 pub mod types;
+pub mod wire_stats;
 
 pub use types::*;

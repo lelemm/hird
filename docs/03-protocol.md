@@ -246,7 +246,7 @@ A dropped target ends it with an error and clears its marker. See the attach-sid
 | `discovery/caps` | Read the target's discovery configuration. An update with `opId` can set `autoDiscover` independently of cap enforcement. A daemon that supports the switch includes `autoDiscover` in its result and in `discovery/updated`. |
 | `project/setDiscovery` | `{ opId, projectId, enabled }` → `{ project }`: thread discovery off or back on for one project (P428, [05](05-threads.md#discovery-off-for-one-project-p428)). Kept in the target's `projects.json`; every project in `project/list` and `project/updated` carries `discovery: "enabled" \| "disabled"`. A project without the field comes from a `hirdd` that cannot change it, and the window offers nothing. |
 | `thread/start` | Create a thread **and send its first message**, as one operation: instance, working directory, model, effort, mode, `fast` (D125), input. Returns the thread id and the first turn id. There is no separate "create empty thread" call: an abandoned draft should leave nothing behind, and one operation is one thing to make idempotent. |
-| `thread/read` | A page of items, newest first, with its journal position and attachment presence. Interactive reads set `maxItems`. The first page includes the compact, ordered `prompts` index and outstanding requests outside the page in `requiredItems`. Pending cards remain in a full read and in a bounded read’s `requiredItems` after their openings have been trimmed, using a verified journal checkpoint if the request ledger is unreadable. If the body cannot be verified, the thread still needs attention and the read shows an unreadable request with its original ID when known. `around` opens a window at a particular item. `cursor` and `newerCursor` identify the adjacent pages independently of live appends. Interactive reads can set `wholeTurns` to extend the item limit through the boundary turn. If the byte limit cuts it, `continuesTurn` signals that the adjacent page continues the boundary turn in the requested direction. A fresh egui open can display the cut and follow the older cursor in the background. Explicit item seeks and ordinary paging collect the boundary turn before displaying the new page. |
+| `thread/read` | A page of items, newest first, with its journal position and attachment presence. Interactive reads set `maxItems`. The first page includes the compact, ordered `prompts` index and outstanding requests outside the page in `requiredItems`. Pending cards remain in a full read and in a bounded read’s `requiredItems` after their openings have been trimmed, using a verified journal checkpoint if the request ledger is unreadable. If the body cannot be verified, the thread still needs attention and the read shows an unreadable request with its original ID when known. `around` opens a window at a particular item. `cursor` and `newerCursor` identify the adjacent pages independently of live appends. Interactive reads can set `wholeTurns` to extend the item limit through the boundary turn. `messagesOnly` (P617) asks for user and agent messages only, without `prompts` or `requiredItems`, for a window's saved startup page; an older target ignores it. If the byte limit cuts it, `continuesTurn` signals that the adjacent page continues the boundary turn in the requested direction. A fresh egui open can display the cut and follow the older cursor in the background. Explicit item seeks and ordinary paging collect the boundary turn before displaying the new page. |
 | `item/read` | A further byte range of one large item's output. |
 | `thread/forkPreview` | What a fork to a given destination would carry: mechanism, turn it cuts at, sizes, what is left out, and the destination account. For a handoff, the transcript's size and its first `maxPreviewBytes`, rendered from the harness's store exactly as the fork would; `unavailableReason` when it cannot fork (no completed turn yet, no history, destination not usable). Changes nothing. |
 | `thread/subscribe` · `unsubscribe` · `ack` | Start or stop live events for a thread, and report how far the client has durably got ([journal and replay](#journal-and-replay)). |
@@ -1070,6 +1070,37 @@ directory entry must cross its publication barrier before a new effect can run.
 an item collapse into one `itemUpdated` snapshot whose `throughSeq` names the last sequence
 number it replaces. The client advances its position to `throughSeq`. A slow link costs
 smoothness, never correctness, and never unbounded memory on the target.
+
+### Between the hub and a window on a slow link (P617)
+
+The hub forwards a thread's committed events to the windows holding it. Three rules keep a
+slow or lossy window link (a phone on mobile data) from carrying what it does not need:
+
+- **Coalesced streaming.** `hub/hello` can carry `streamCoalesceMs` (at most 500). A window
+  attached remotely asks for 100 ms; a remote attach that does not say gets 100 ms, the local
+  socket none. For such a window the hub holds `itemDelta` events until that much time has
+  passed **and** the window's writer has sent everything given to it before (at most 2 s), then
+  sends them collapsed: deltas that a later `itemCompleted` or `itemUpdated` of the same item
+  replaces are dropped, and adjacent deltas to the same field of the same item become one
+  event carrying the last sequence number. Any other event goes out at once, after what was
+  held for its thread, so requests, approvals and turn boundaries are never delayed. A join
+  never spans the position of a `thread/read` page the window asked for (none is joined while
+  that read is in flight), so a page is never applied twice. A window therefore sees
+  positions with gaps; it advances to each event's position as before.
+- **Catch-up instead of a reset.** The hub keeps a bounded ring of each thread's latest
+  committed events (1 MiB per thread, 16 MiB in all, least recently used first). A window
+  that subscribes with a position the ring covers is sent the events after it, collapsed the
+  same way, before it joins the thread's live events, and is answered `replay` from its own
+  position. Otherwise the answer is as before: `replay` when the window is exactly at the
+  cache's position, else `reset`.
+- **Current threads read from the hub.** A first interactive `thread/read` page of a thread
+  the hub holds live — subscribed, at the head of what the target sent, its whole history
+  cached in this hub run, not reserved for a family action — is answered from the cache with
+  its exact position, unless the page references an attachment (whose presence only the target
+  knows). Everything else is relayed to the target. The window receives every event after
+  that position, as after any read.
+
+The journal, its numbering and replay between the hub and `hirdd` are unchanged.
 
 ## Versioning and compatibility
 

@@ -203,6 +203,7 @@ async fn read_loop(client: ClientKey, mut reader: impl AsyncRead + Unpin, core: 
 async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_writer::Receiver) {
     let mut frame = Vec::new();
     while let Some(message) = rx.recv().await {
+        let kind = message.kind();
         if let Err(error) = message.encode(&mut frame) {
             crate::core::log(format!("cannot send a hub message: {error}"));
             continue;
@@ -214,6 +215,7 @@ async fn write_loop(mut writer: impl AsyncWrite + Unpin, mut rx: crate::attach_w
         rx.load.in_flight_bytes.store(0, Relaxed);
         if failed { break; }
         rx.load.written_bytes.fetch_add(frame.len(), Relaxed);
+        if let Ok(mut kinds) = rx.load.kinds.lock() { kinds.record(false, &kind, frame.len()); }
         if let Ok(mut duration) = rx.load.duration.lock() { duration.record(started.elapsed()); }
     }
     let _ = writer.shutdown().await;

@@ -15,6 +15,14 @@ pub(crate) enum Packet {
 }
 
 impl Packet {
+    /// The key the packet's bytes are counted under in load diagnostics (P617).
+    pub(crate) fn kind(&self) -> String {
+        match self {
+            Self::Rpc(msg) => hird_protocol::wire_stats::message_key(msg, None),
+            Self::Data(..) => "data".to_owned(),
+        }
+    }
+
     pub(crate) fn encode(self, buffer: &mut Vec<u8>) -> Result<(), FrameError> {
         buffer.clear();
         match self {

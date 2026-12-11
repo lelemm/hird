@@ -114,6 +114,8 @@ pub(crate) enum CoreEvent {
     Rebuilt { target: TargetId, thread: ThreadId, position: JournalPosition },
     /// Answer a window's request.
     Reply { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
+    /// A thread read the hub answered from its cache (P617); `None`: the target must answer it.
+    CacheRead { client: ClientKey, id: RpcId, key: Key, params: Value, outcome: Option<Result<Value, String>> },
     ProjectIconsChanged { snapshot: attach::HubProjectIconListResult, notification: Option<Message> },
     ProjectIconRead { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     ProjectIconChunk { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
@@ -346,6 +348,8 @@ struct Sub {
     /// The cache holds the thread at a position consistent with this subscription.
     ready: bool,
     acked: Option<JournalPosition>,
+    /// The rebuild read the thread to its first item (not cut at the rebuild cap).
+    complete: bool,
 }
 
 impl Sub {
@@ -592,6 +596,11 @@ pub(crate) struct Core {
     committed: HashMap<Key, JournalPosition>,
     /// Recently committed events, to catch a window up without a reset (P617).
     rings: stream::Rings,
+    /// Set while a read the cache could not answer is relayed to its target.
+    relay_reads: bool,
+    /// Threads whose cache holds their whole history (rebuilt to the first item in this run),
+    /// so a page from it lists every pending request.
+    whole: HashSet<Key>,
     /// Windows sent what they missed when they subscribed: answered `replay` from their position.
     caught_up: HashMap<(ClientKey, Key), Seq>,
     tokens: HashMap<TargetId, SyncToken>,
@@ -756,6 +765,8 @@ impl Core {
             applied: HashMap::new(),
             committed: HashMap::new(),
             rings: stream::Rings::default(),
+            relay_reads: false,
+            whole: HashSet::new(),
             caught_up: HashMap::new(),
             tokens: loaded.tokens.into_iter().collect(),
             notifications: Default::default(),
@@ -937,6 +948,7 @@ impl Core {
             CoreEvent::AckCheckpoint(result) => self.on_ack_checkpoint(result),
             CoreEvent::Rebuilt { target, thread, position } => self.on_rebuilt(&target, &thread, position),
             CoreEvent::Reply { client, id, outcome } => self.reply(client, id, outcome),
+            CoreEvent::CacheRead { client, id, key, params, outcome } => self.cache_read_done(client, id, key, params, outcome),
             CoreEvent::ProjectIconsChanged { snapshot, notification } => {
                 self.broadcast(&Message::notification(attach::names::PROJECT_ICON_CHANGED, to_value(&snapshot)));
                 if let Some(n) = notification { self.broadcast(&n); }
@@ -3251,6 +3263,7 @@ impl Core {
                         waiters,
                         ready: false,
                         acked: None,
+                        complete: false,
                     },
                 );
             }
@@ -3351,6 +3364,7 @@ impl Core {
             self.finish_rebuild(id, thread);
             return;
         }
+        sub.complete = cursor.is_none();
         if let Some(cursor) = cursor
             && sub.snapshot_bytes < cap
         {
@@ -3393,6 +3407,7 @@ impl Core {
         let Some(sub) = self.sub_mut(id, thread) else { return };
         let Some(position) = sub.snapshot_position else { return };
         let required_requests = std::mem::take(&mut sub.required_requests);
+        let complete = std::mem::take(&mut sub.complete);
         let mut items = std::mem::take(&mut sub.snapshot);
         items.reverse(); // pages are newest first
         let live = sub.subscribed.as_ref().map(LiveState::from_subscribed).unwrap_or_default();
@@ -3406,6 +3421,7 @@ impl Core {
             Ok(()) => Some(CoreEvent::Rebuilt { target, thread: th, position }),
             Err(e) => Some(CoreEvent::StoreError(e.to_string())),
         });
+        if complete { self.whole.insert(key.clone()); } else { self.whole.remove(&key); }
         self.applied.insert(key, position);
         for event in buffered {
             self.on_thread_event(id, event);
@@ -3824,6 +3840,9 @@ impl Core {
         let Some(info) = methods::request_info(method) else {
             return Some(Err(err(ErrorCode::MethodNotFound, format!("unknown method {method}"))));
         };
+        if method == names::THREAD_READ && self.cfg.cache_reads && !self.relay_reads && self.read_from_hub_cache(client, rid, &target, &request.params) {
+            return None;
+        }
         let connected = self.targets.get(&target).is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready));
         if !connected {
             if method == names::THREAD_SET_MODE {
@@ -3929,6 +3948,61 @@ impl Core {
                 None
             }
             Err(e) => Some(Err(err(ErrorCode::InvalidParams, e.to_string()))),
+        }
+    }
+
+    /// A thread's newest page, answered from the cache when the hub holds the thread live and
+    /// its cache is at the head of what the target sent (P617): the window is spared a round
+    /// trip to the target and the target link carries nothing. The page and its position come
+    /// from one read of the cache, so the window misses nothing that follows. False: relay it.
+    fn read_from_hub_cache(&mut self, client: ClientKey, rid: &RpcId, target: &TargetId, params: &Value) -> bool {
+        let Ok(p) = serde_json::from_value::<ThreadReadParams>(params.clone()) else { return false };
+        if p.cursor.is_some() || p.around.is_some() || p.max_items.is_none() {
+            return false; // only a first interactive page
+        }
+        let key = (target.clone(), p.thread_id.clone());
+        let Some(committed) = self.committed.get(&key).copied() else { return false };
+        let current = self.whole.contains(&key) && self.applied.get(&key) == Some(&committed) && !self.batch.contains_key(&key)
+            && !self.retention.contains(&key)
+            && self.targets.get(target).and_then(|t| t.conn.as_ref()).is_some_and(|c| c.ready)
+            && self.targets.get(target).and_then(|t| t.conn.as_ref()).and_then(|c| c.subs.get(&p.thread_id))
+                .is_some_and(|sub| sub.ready && matches!(sub.phase, Phase::Live) && sub.epoch == Some(committed.epoch));
+        if !current {
+            return false;
+        }
+        if let Some(c) = self.clients.get_mut(&client).filter(|c| c.outbox.coalesces()) {
+            c.outbox.read_started(&key);
+        }
+        let (id, params) = (rid.clone(), params.clone());
+        self.worker.submit(move |s| {
+            let outcome = read_from_cache(&mut s.cache, &key.0, &p);
+            // Attachment presence is the target's to say: a page that has any goes there.
+            let outcome = match outcome {
+                Ok(v) if v.to_string().contains("\"uploadId\"") => None,
+                Err(_) => None,
+                ok => Some(ok),
+            };
+            Some(CoreEvent::CacheRead { client, id, key, params, outcome })
+        });
+        true
+    }
+
+    fn cache_read_done(&mut self, client: ClientKey, id: RpcId, key: Key, params: Value, outcome: Option<Result<Value, String>>) {
+        let position = outcome.as_ref().and_then(|o| o.as_ref().ok())
+            .and_then(|r| serde_json::from_value::<JournalPosition>(r["position"].clone()).ok());
+        if let Some(c) = self.clients.get_mut(&client).filter(|c| c.outbox.coalesces()) {
+            c.outbox.read_finished(&key, position);
+        }
+        match outcome {
+            Some(outcome) => self.reply(client, id, outcome.map_err(|e| err(ErrorCode::InternalError, e))),
+            None => {
+                self.relay_reads = true;
+                let routed = RoutedRequest { target: key.0, method: names::THREAD_READ.to_owned(), params };
+                if let Some(outcome) = self.on_routed(client, &id, routed) {
+                    self.reply(client, id, outcome);
+                }
+                self.relay_reads = false;
+            }
         }
     }
 
@@ -4708,6 +4782,7 @@ impl Core {
                 "target": t.def.id,
                 "intakeAge": t.load.intake.snapshot(),
                 "bytesRead": t.load.bytes_read,
+                "byKind": t.conn.as_ref().map(|c| c.session.wire_stats().snapshot(20)),
                 "decodePerRead": t.load.decode.snapshot(),
                 "servicePerMessage": t.load.service.snapshot(),
                 "pingRoundTrip": t.load.ping.snapshot(),
@@ -4860,7 +4935,14 @@ fn window_mode(position: JournalPosition, request: &ThreadSubscribeParams) -> Su
 /// bounded by bytes, all valid at the cached position.
 fn read_from_cache(cache: &mut crate::cache::Cache, target: &TargetId, p: &ThreadReadParams) -> Result<Value, String> {
     let cached = cache.thread(target, &p.thread_id).map_err(|e| e.to_string())?;
-    let Some(cached) = cached else { return Err("the thread is not cached".into()) };
+    let Some(mut cached) = cached else { return Err("the thread is not cached".into()) };
+    if p.messages_only == Some(true) {
+        // A saved startup page: messages only, like the target's (P617).
+        cached.items.retain(|item| matches!(item.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_)));
+        let page = hird_protocol::cached_history_page(&cached.items, p)?;
+        return Ok(to_value(&ThreadReadResult { items: page.items, position: cached.position, cursor: None, newer_cursor: None,
+            continues_turn: None, prompts: None, required_items: None, uploads: vec![], context: None }));
+    }
     let cursor = p.cursor.as_ref().map(PageCursor::as_str);
     let interactive = p.around.is_some() || cursor.is_some_and(|c| c.starts_with("history:") || c.starts_with("history-newer:"))
         || (cursor.is_none() && p.max_items.is_some());

@@ -526,36 +526,93 @@ pub mod target {
     use std::pin::Pin;
     use std::sync::Arc;
     use std::task::{Context, Poll};
+    use std::time::Duration;
 
     use hird_hub::{ConnectorFactory, DefaultConnectors};
     use hird_hub::settings::TargetDef;
     use hird_transport::{BoxFuture, ConnectCtx, ConnectError, Connector, Stream};
-    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
     pub struct TappedConnectors {
         pub inner: DefaultConnectors,
         pub tap: Arc<Tap>,
+        /// Added each way, as if the target were on another continent (zero: none).
+        pub delay: Duration,
     }
 
     impl ConnectorFactory for TappedConnectors {
         fn connector(&self, target: &TargetDef) -> Result<Arc<dyn Connector>, String> {
             let inner = self.inner.connector(target)?;
-            Ok(Arc::new(TappedConnector { inner, tap: self.tap.clone() }))
+            Ok(Arc::new(TappedConnector { inner, tap: self.tap.clone(), delay: self.delay }))
         }
     }
 
     struct TappedConnector {
         inner: Arc<dyn Connector>,
         tap: Arc<Tap>,
+        delay: Duration,
+    }
+
+    /// Bytes from `from` reach the returned reader `delay` later, in order.
+    fn delayed_reader(mut from: Box<dyn AsyncRead + Send + Unpin>, delay: Duration) -> Box<dyn AsyncRead + Send + Unpin> {
+        let (near, far) = tokio::io::duplex(1 << 20);
+        let (_, mut write) = tokio::io::split(near);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(tokio::time::Instant, Vec<u8>)>();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            while let Ok(n) = from.read(&mut buf).await {
+                if n == 0 || tx.send((tokio::time::Instant::now() + delay, buf[..n].to_vec())).is_err() {
+                    return;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some((at, bytes)) = rx.recv().await {
+                tokio::time::sleep_until(at).await;
+                if write.write_all(&bytes).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Box::new(far)
+    }
+
+    /// Bytes written to the returned writer reach `to` `delay` later, in order.
+    fn delayed_writer(mut to: Box<dyn AsyncWrite + Send + Unpin>, delay: Duration) -> Box<dyn AsyncWrite + Send + Unpin> {
+        let (near, far) = tokio::io::duplex(1 << 20);
+        let (mut read, _) = tokio::io::split(far);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(tokio::time::Instant, Vec<u8>)>();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            while let Ok(n) = read.read(&mut buf).await {
+                if n == 0 || tx.send((tokio::time::Instant::now() + delay, buf[..n].to_vec())).is_err() {
+                    return;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some((at, bytes)) = rx.recv().await {
+                tokio::time::sleep_until(at).await;
+                if to.write_all(&bytes).await.is_err() || to.flush().await.is_err() {
+                    return;
+                }
+            }
+        });
+        Box::new(near)
     }
 
     impl Connector for TappedConnector {
         fn connect<'a>(&'a self, ctx: &'a ConnectCtx) -> BoxFuture<'a, Result<Stream, ConnectError>> {
             Box::pin(async move {
                 let s = self.inner.connect(ctx).await?;
+                let (reader, writer) = if self.delay.is_zero() {
+                    (s.reader, s.writer)
+                } else {
+                    (delayed_reader(s.reader, self.delay), delayed_writer(s.writer, self.delay))
+                };
                 Ok(Stream {
-                    reader: Box::new(TapRead { inner: s.reader, tap: self.tap.clone() }),
-                    writer: Box::new(TapWrite { inner: s.writer, tap: self.tap.clone() }),
+                    reader: Box::new(TapRead { inner: reader, tap: self.tap.clone() }),
+                    writer: Box::new(TapWrite { inner: writer, tap: self.tap.clone() }),
                     child: s.child,
                 })
             })

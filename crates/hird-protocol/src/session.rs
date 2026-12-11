@@ -151,6 +151,7 @@ pub struct ClientSession {
     decoder: message_chunks::Decoder,
     offered_message_chunks: bool,
     message_chunks: bool,
+    stats: crate::wire_stats::WireStats,
 }
 
 impl ClientSession {
@@ -175,6 +176,7 @@ impl ClientSession {
             decoder: message_chunks::Decoder::new(false),
             offered_message_chunks: offer_extensions,
             message_chunks: false,
+            stats: crate::wire_stats::WireStats::default(),
         };
         let params = InitializeParams {
             protocol: local,
@@ -332,15 +334,28 @@ impl ClientSession {
         self.out.on_written(bytes, elapsed);
     }
 
+    /// Bytes per method and event kind on this link, each way (P617).
+    pub fn wire_stats(&self) -> &crate::wire_stats::WireStats {
+        &self.stats
+    }
+
     /// Feeds received bytes; returns what happened. An error is fatal: close the connection.
     pub fn receive(&mut self, bytes: &[u8]) -> Result<Vec<SessionEvent>, SessionError> {
         self.decoder.push(bytes);
         let mut events = Vec::new();
         while let Some(frame) = self.decoder.next_frame()? {
             match frame {
-                Frame::Data { stream, bytes } => events.push(SessionEvent::Data { stream, bytes }),
+                Frame::Data { stream, bytes } => {
+                    self.stats.record(true, "data", bytes.len() + 9);
+                    events.push(SessionEvent::Data { stream, bytes });
+                }
                 Frame::Message(payload) => {
                     let message = Message::from_json(&payload)?;
+                    let answered = match &message {
+                        Message::Response { id, .. } | Message::Error { id: Some(id), .. } => self.pending.get(id).copied(),
+                        _ => None,
+                    };
+                    self.stats.record(true, &crate::wire_stats::message_key(&message, answered), payload.len() + 5);
                     self.on_message(message, &mut events)?;
                 }
             }
@@ -457,6 +472,8 @@ impl ClientSession {
     }
 
     fn push_message(&mut self, class: Class, message: &Message) -> Result<(), FrameError> {
+        let bytes = serde_json::to_vec(message).map_or(0, |v| v.len()) + 5;
+        self.stats.record(false, &crate::wire_stats::message_key(message, None), bytes);
         if self.message_chunks { self.out.push_chunkable_message(class, message) }
         else { self.out.push_message(class, message) }
     }

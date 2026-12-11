@@ -175,12 +175,34 @@ The phone's link is often mobile data, so the attach carries only what is on scr
 - **The sidebar fills a page at a time.** A phone starting without an index requests a 24 KiB
   first page from each connected target. It can show those rows while the rest of the index
   arrives (P400).
+- **Streamed text in 100 ms steps (P617).** The phone asks the hub (`streamCoalesceMs`) to
+  hold a thread's streamed text up to 100 ms, and longer while the link has not drained after
+  a stall, and to send it joined. Requests, approvals and item and turn boundaries are never
+  held ([03](03-protocol.md#between-the-hub-and-a-window-on-a-slow-link-p617)).
+- **Back from a network change without a re-read (P617).** The hub keeps the latest events
+  of each thread; the phone, subscribing again at its own position, is sent only what it
+  missed, collapsed, and keeps its transcript.
+- **Saved pages are text, read when a thread settles (P617).** Refreshing the saved startup
+  pages asks for user and agent messages only (16 KiB), waits until a thread's turn has ended
+  and it has been unchanged for 20 s, and uses the phone's own live transcript when it has
+  one. A thread the hub holds live is read from the hub's cache, not the target.
 
 Measured with `crates/hird-app/tests/remote_link.rs` (`--ignored`): the Android controller
 through a 75 ms-each-way, 1 Mbit/s loopback proxy to a real hub and `hirdd` (fake provider).
 Echo of a key in the controller: about 3 ms at the 90th percentile, independent of the link.
 Typing 59 keys: 0 bytes on the link (about 1.4 KB before P393). Idle: 0 bytes. Streaming a
 400-word answer in the open thread: about 19 KB down.
+
+`crates/hird-app/tests/link_traffic.rs` (`--ignored`) breaks the bytes down per method and
+event kind on both links, with 40 threads, through a proxy that can also stall (200 ms – 2 s)
+and drop the link (`tests/support/link.rs`). Uncompressed, phone link, before → after P617:
+a 2000-word answer 267 → 96 KB (delta events 669 → 167); a turn with 8 commands and 300 KB of
+output 255 → 80 KB; 8 workers streaming while the phone views one thread 317 → 55 KB; a 5 s
+drop mid-stream 288 → 98 KB, most of it saved pages deferred from the workers (the reconnect
+itself no longer re-reads the thread); the workers again on a link with 3 stalls 402 → 130 KB;
+all scenarios together 1.62 → 0.54 MB down (−67%), and the target link 1.47 → 0.71 MB (−52%).
+With the target 150 ms away each way, opening a thread the phone had not opened takes about
+1.1 s instead of 1.4–1.65 s, because its page comes from the hub.
 
 ## Startup
 

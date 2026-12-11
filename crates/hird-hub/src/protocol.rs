@@ -10,9 +10,13 @@
 //! 1. `hub/request { target, method: "thread/subscribe", params: { threadId, epoch?, afterSeq? } }`.
 //!    The hub holds the one upstream subscription (shared by every window) and answers once
 //!    the thread is in the cache: `replay` with nothing to replay when the window's position
-//!    is exactly the cache's, otherwise `reset` with the cache's position.
+//!    is exactly the cache's; `replay` from the window's own position when the hub's ring of
+//!    recent events covers it, the missed events (collapsed) sent before any live one (P617);
+//!    otherwise `reset` with the cache's position.
 //! 2. On `reset`, read the thread from the cache file — items and position in one read
-//!    transaction ([`crate::cache::Cache::thread`]).
+//!    transaction ([`crate::cache::Cache::thread`]). A client on another machine sends
+//!    `thread/read`; the hub answers its first page from the cache while it holds the thread
+//!    live and current, else relays it to the target (P617).
 //! 3. Apply `hub/notification { method: "thread/event" }` events whose position is strictly
 //!    after the one you read. The hub forwards an event only after committing it, so nothing
 //!    is missed and nothing is applied twice.

@@ -77,6 +77,20 @@ impl Frames {
         }
     }
 
+    /// Waits until a frame's transcript view contains `text`; the time it appeared.
+    fn until_transcript(&mut self, what: &str, text: &str, timeout: Duration) -> Instant {
+        let deadline = Instant::now() + timeout;
+        let mut checked = 0;
+        loop {
+            if let Some((at, _, _)) = self.seen[checked..].iter().find(|(_, _, v)| v.pointer("/views/transcript").is_some_and(|t| t.to_string().contains(text))) {
+                return *at;
+            }
+            checked = self.seen.len();
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            self.next(Duration::from_millis(50));
+        }
+    }
+
     /// Waits until a frame from now on contains `text`; the time it appeared.
     fn until_text(&mut self, what: &str, text: &str, timeout: Duration) -> Instant {
         let mark = self.seen.len();
@@ -134,10 +148,14 @@ impl Rig {
         let paths = HubPaths::under(&dir.path().join("hub"));
         let socket = paths.socket();
         let target_tap = Tap::new();
-        let connectors = link::target::TappedConnectors { inner: DefaultConnectors { local, wsl: Default::default() }, tap: target_tap.clone() };
+        // `HIRD_LT_TARGET_DELAY_MS`: a remote target, this much further away each way.
+        let delay = std::env::var("HIRD_LT_TARGET_DELAY_MS").ok().and_then(|v| v.parse().ok()).map_or(Duration::ZERO, Duration::from_millis);
+        let connectors = link::target::TappedConnectors { inner: DefaultConnectors { local, wsl: Default::default() }, tap: target_tap.clone(), delay };
         let mut config = HubConfig::new(hird_app::BUILD, paths, Arc::new(connectors));
         config.seed_local_target = false;
         config.handle_signals = false;
+        // `HIRD_LT_RELAY_READS=1`: every thread read goes to the target, as before P617.
+        config.cache_reads = std::env::var_os("HIRD_LT_RELAY_READS").is_none();
         let hub = std::thread::spawn(move || hird_hub::run_hub(config));
         let deadline = Instant::now() + Duration::from_secs(20);
         while !socket.exists() {
@@ -297,7 +315,7 @@ fn where_the_bytes_go() {
     let mut all = Vec::new();
 
     // Threads that exist before the phone attaches: one to view, the workers, idle ones.
-    let viewed = rig.new_thread("/fake say ready");
+    let viewed = rig.new_thread("/fake say VIEWEDOPENING ready");
     let workers: Vec<String> = (0..WORKERS).map(|i| rig.new_thread(&format!("/fake say worker {i} ready"))).collect();
     for i in 0..IDLE_THREADS {
         rig.new_thread(&format!("/fake say idle thread {i}"));
@@ -329,10 +347,15 @@ fn where_the_bytes_go() {
 
     // ── Open a thread ──
     let m = meter(&pt, &tt);
+    let t0 = Instant::now();
+    let mark = f.seen.len();
     f.command("sidebar.open", json!({ "id": format!("{}/{viewed}", rig.target) }));
     f.until("the thread's composer", Duration::from_secs(30), |f| f.composer["key"].as_str().is_some_and(|k| k.contains(&viewed)));
+    f.seen.drain(..mark);
+    let shown = f.until_transcript("the opened transcript", "VIEWEDOPENING", Duration::from_secs(30));
+    let first_open = shown.duration_since(t0);
     f.drain_for(Duration::from_secs(2));
-    all.push(measured("open the viewed thread", &m, &pt, &tt, String::new()));
+    all.push(measured("open the viewed thread", &m, &pt, &tt, format!("transcript shown after {first_open:?}")));
 
     // ── A long streamed answer ──
     let m = meter(&pt, &tt);
@@ -396,6 +419,24 @@ fn where_the_bytes_go() {
     rig.wait_done(&wait, Duration::from_secs(60), || f.drain_for(Duration::from_millis(50)));
     f.drain_for(Duration::from_secs(2));
     all.push(measured("sidebar churn: 10 new threads with short answers", &m, &pt, &tt, String::new()));
+
+    // ── Opening threads the phone has not opened (each a first open, after the saved pages) ──
+    let m = meter(&pt, &tt);
+    let mut opens = Vec::new();
+    for (i, w) in workers.iter().take(3).enumerate() {
+        let t0 = Instant::now();
+        let mark = f.seen.len();
+        f.command("sidebar.open", json!({ "id": format!("{}/{w}", rig.target) }));
+        f.until("the worker's composer", Duration::from_secs(30), |f| f.composer["key"].as_str().is_some_and(|k| k.contains(w.as_str())));
+        f.seen.drain(..mark);
+        let shown = f.until_transcript("the worker's transcript", &format!("pGO{i}"), Duration::from_secs(30));
+        opens.push(shown.duration_since(t0));
+        f.drain_for(Duration::from_secs(1));
+    }
+    f.command("sidebar.open", json!({ "id": format!("{}/{viewed}", rig.target) }));
+    f.until("back in the viewed thread", Duration::from_secs(30), |f| f.composer["key"].as_str().is_some_and(|k| k.contains(&viewed)));
+    f.drain_for(Duration::from_secs(1));
+    all.push(measured("open 3 worker threads", &m, &pt, &tt, format!("transcripts shown after {opens:?}")));
 
     // ── Drop and reconnect mid-stream ──
     let m = meter(&pt, &tt);
