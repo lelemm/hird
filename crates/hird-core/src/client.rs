@@ -487,12 +487,6 @@ pub struct Client {
     attach_ids: u64,
     /// Drafts changed since they were last stored in the hub.
     dirty: std::collections::BTreeSet<DraftRef>,
-    /// The hub's stored drafts have been listed once: later lists (a reattach) find this
-    /// window's own drafts, already here.
-    drafts_listed: bool,
-    /// New-thread drafts started in this window before that first list: their ids may be
-    /// the hub's stored drafts' too.
-    drafts_before_list: std::collections::HashSet<u64>,
     /// Drafts kept on this device rather than in the hub's draft store (a client on another
     /// machine, P393): `None` for a window on the hub's machine.
     device_drafts: Option<uploads::DeviceDrafts>,
@@ -654,8 +648,6 @@ impl Client {
             command_log: None,
             attach_ids: 0,
             dirty: std::collections::BTreeSet::new(),
-            drafts_listed: false,
-            drafts_before_list: std::collections::HashSet::new(),
             device_drafts: None,
             orphans: std::collections::VecDeque::new(),
             showing: None,
@@ -4306,9 +4298,6 @@ impl Client {
 
     fn new_draft(&mut self, target: Option<TargetId>, cwd: Option<hird_protocol::TargetPath>) -> u64 {
         let id = self.state.new_threads.iter().map(|d| d.id).max().unwrap_or(0) + 1;
-        if !self.drafts_listed {
-            self.drafts_before_list.insert(id);
-        }
         self.state.new_threads.push(NewThreadDraft {
             id,
             target,

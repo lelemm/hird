@@ -511,9 +511,9 @@ export class UploadStore {
         fs.linkSync(blob, target);
         return { path: target, meta: m };
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === "EEXIST") continue;
-        if (code !== "EXDEV" && code !== "EPERM" && code !== "EMLINK" && code !== "ENOTSUP") throw error;
+        // Taken: the next name. Anything else (another filesystem, one without hard links):
+        // a copy, as before.
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
       }
       try {
         fs.copyFileSync(blob, target, fs.constants.COPYFILE_EXCL);

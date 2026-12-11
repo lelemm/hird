@@ -4305,6 +4305,9 @@ ${plan.markdown}` : p.feedback!;
       try {
         await provider.steer!(rt.record.native, turn, input);
       } catch (e) {
+        if (e instanceof InputOutcomeUnknown) {
+          throw rpc("outcome_unknown", `The harness may have taken the message into the running turn: ${e.message}. It will not be sent again automatically.`);
+        }
         throw rpc("provider_unavailable", `the harness did not take the message into the running turn: ${(e as Error).message}`);
       }
       // What was added is in the transcript, as what it is.

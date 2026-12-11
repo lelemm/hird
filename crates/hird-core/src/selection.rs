@@ -285,6 +285,13 @@ pub struct Drag {
 }
 
 impl Drag {
+    /// The transcript items (positions) this drag refers to.
+    pub fn items(&self) -> impl Iterator<Item = usize> {
+        let s = self.selection.map(|s| [s.anchor.unit.item, s.focus.unit.item]);
+        let u = self.unit.map(|(a, b)| [a.unit.item, b.unit.item]);
+        s.into_iter().chain(u).flatten()
+    }
+
     /// Preserve the selected text positions when the transcript's items move.
     pub fn remap_items(&mut self, index: impl Fn(usize) -> Option<usize>) {
         let remap = |mut pos: TextPos| {

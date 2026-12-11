@@ -2170,9 +2170,13 @@ impl HirdApp {
         // A text selection is kept by item position: any change of the list (older pages,
         // history trimmed at the front, a card inserted) renumbers it, or it would move to
         // other messages.
+        // Only the items it refers to are remembered (a frame must not copy every id).
         let selection = self.client.state.selected_thread().filter(|key| self.ui.textsel.tracks_selection_in(key)).and_then(|key| {
             let transcript = self.client.state.transcripts.get(key)?;
-            Some((key.clone(), transcript.items().iter().map(|item| item.id.clone()).collect::<Vec<_>>()))
+            let items = transcript.items();
+            let used: BTreeMap<usize, Option<ItemId>> = self.ui.textsel.item_indices().into_iter()
+                .map(|i| (i, items.get(i).map(|item| item.id.clone()))).collect();
+            Some((key.clone(), used))
         });
         let opening = self.client.state.selected_thread().and_then(|key| {
             let transcript = self.client.state.transcripts.get(key)?;
@@ -2187,13 +2191,14 @@ impl HirdApp {
             }
             any = true;
         }
-        if let Some((key, ids)) = selection
+        if let Some((key, used)) = selection
             && let Some(transcript) = self.client.state.transcripts.get(&key)
-            && !transcript.items().iter().map(|item| &item.id).eq(ids.iter())
+            && used.iter().any(|(i, id)| transcript.items().get(*i).map(|item| &item.id) != id.as_ref())
         {
-            self.ui.textsel.remap_items(|index| match ids.get(index) {
-                Some(id) => transcript.index_of(id),
-                None => Some(transcript.items().len() + (index - ids.len())),
+            self.ui.textsel.remap_items(|index| match used.get(&index) {
+                Some(Some(id)) => transcript.index_of(id),
+                // Past the end when remembered: it stays past the end.
+                Some(None) | None => Some(transcript.items().len().max(index)),
             });
         }
         if let Some((key, turn, edge)) = opening

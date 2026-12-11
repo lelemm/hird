@@ -188,9 +188,13 @@ pub(crate) enum CoreEvent {
     RetireReady { client: ClientKey, id: RpcId, choice: std::io::Result<()> },
     /// A store job failed (logged; the cache is disposable).
     StoreError(String),
-    /// Threads the cache no longer continues: evicted to stay under its cap (with a store and
-    /// a retention view error of the same upkeep job), or a commit of theirs failed.
+    /// Threads the cache evicted to stay under its cap, with a store and a retention view error
+    /// of the same upkeep job.
     CacheEvicted { keys: Vec<Key>, store_error: Option<String>, retention_error: Option<String> },
+    /// The snapshot of the subscription `serial` could not be stored.
+    RebuildFailed { target: TargetId, thread: ThreadId, serial: u64, error: String },
+    /// A commit of the subscription `serial` failed.
+    CommitFailed { key: Key, serial: Option<u64>, error: String },
     /// A target's `thread/updated` is in the cache (P619: coalesced, patched, by visibility).
     IndexUpdated { target: TargetId, thread: ThreadSummary, token: SyncToken },
     /// A target's `thread/removed` is in the cache.
@@ -1168,6 +1172,22 @@ impl Core {
                 self.cache_evicted(keys);
                 if let Some(reason) = retention_error {
                     self.retention.viewer_store_failed(reason);
+                }
+            }
+            CoreEvent::CommitFailed { key, serial, error } => self.commit_failed(key, serial, &error),
+            CoreEvent::RebuildFailed { target, thread, serial, error } => {
+                // Its windows are told instead of waiting for good, and the thread is not live
+                // (no commit chases a cache that holds nothing) until it is opened again.
+                log(format!("store: {error}"));
+                if self.sub_mut(&target, &thread).is_some_and(|sub| sub.serial == serial) {
+                    let key = (target.clone(), thread.clone());
+                    self.applied.remove(&key);
+                    self.committed.remove(&key);
+                    self.whole.remove(&key);
+                    self.rings.forget(&key);
+                    let params = ThreadUnsubscribeParams { thread_id: thread.clone() };
+                    self.send::<methods::ThreadUnsubscribe>(&target, &params, Pending::Ignore);
+                    self.fail_sub(&target, &thread, &err(ErrorCode::InternalError, format!("the hub could not store this thread: {error}")));
                 }
             }
             CoreEvent::Signal => self.exit = Some(ExitReason::Signal),
@@ -3633,7 +3653,7 @@ impl Core {
         }
         self.worker.submit(move |s| match s.cache.replace_thread(&target, &th, &items, position, &live) {
             Ok(()) => Some(CoreEvent::Rebuilt { target, thread: th, position, serial }),
-            Err(e) => Some(CoreEvent::StoreError(e.to_string())),
+            Err(e) => Some(CoreEvent::RebuildFailed { target, thread: th, serial, error: e.to_string() }),
         });
         if complete { self.whole.insert(key.clone()); } else { self.whole.remove(&key); }
         self.applied.insert(key, position);
@@ -3745,12 +3765,29 @@ impl Core {
 
     fn submit_commit(&self, (target, thread): Key, events: Vec<ThreadEventParams>) {
         let Some(position) = events.last().map(ThreadEventParams::position_after) else { return };
+        let serial = self.targets.get(&target).and_then(|t| t.conn.as_ref()).and_then(|c| c.subs.get(&thread)).map(|s| s.serial);
         self.worker.submit(move |s| match s.cache.commit_events(&target, &thread, &events, position) {
             Ok(()) => Some(CoreEvent::Committed { target, thread, events, position }),
-            // The positions the core moved ahead no longer match the cache: every later commit
-            // would fail with a gap. It is dropped and rebuilt like an evicted thread.
-            Err(e) => Some(CoreEvent::CacheEvicted { keys: vec![(target, thread)], store_error: Some(e.to_string()), retention_error: None }),
+            Err(e) => Some(CoreEvent::CommitFailed { key: (target, thread), serial, error: e.to_string() }),
         });
+    }
+
+    /// A commit failed: the positions the core moved ahead no longer match the cache, and every
+    /// later commit of the thread would fail with a gap. The subscription that made it reads the
+    /// thread again, once: the commits queued behind it fail too, under the same serial, and
+    /// are only logged.
+    fn commit_failed(&mut self, key: Key, serial: Option<u64>, error: &str) {
+        log(format!("store: {error}"));
+        let (id, thread) = &key;
+        let current = self.sub_mut(id, thread).map(|sub| sub.serial);
+        if serial.is_some() && current == serial {
+            self.cache_evicted(vec![key]);
+        } else if current.is_none() {
+            self.applied.remove(&key);
+            self.committed.remove(&key);
+            self.whole.remove(&key);
+            self.rings.forget(&key);
+        }
     }
 
     fn on_committed(&mut self, target: &TargetId, thread: ThreadId, events: Vec<ThreadEventParams>, position: JournalPosition) {

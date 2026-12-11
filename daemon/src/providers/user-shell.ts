@@ -4,6 +4,7 @@
 // any sandbox — as the harness's own `!` does.
 
 import { execFile, spawn } from "node:child_process";
+import path from "node:path";
 import { cutUtf16 } from "../protocol/json.js";
 
 /** Claude Code's Bash tool default (`BASH_DEFAULT_TIMEOUT_MS`). */
@@ -69,16 +70,33 @@ export function runUserShell(o: UserShellOptions): Promise<UserShellResult> {
       windowsHide: true,
     });
     let grace: NodeJS.Timeout | null = null;
+    let exited: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+    // Killed, a process that left the group (or survived taskkill) may keep the pipes open:
+    // once the shell has exited, the command ends after a short grace instead of waiting.
+    const armGrace = () => {
+      if (grace || !exited || !(timedOut || stopped)) return;
+      const { code, signal } = exited;
+      grace = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(code, signal);
+      }, KILL_GRACE_MS);
+      grace.unref();
+    };
     const kill = () => {
       try {
         if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
-        else if (child.pid) {
+        else if (child.pid && !exited) {
           // Killing cmd.exe alone leaves what it started holding the output pipes.
-          execFile("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, () => {});
+          const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+          execFile(taskkill, ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }, (error) => {
+            if (error) try { child.kill("SIGKILL"); } catch { /* already gone */ }
+          });
         } else child.kill("SIGKILL");
       } catch {
         /* already gone */
       }
+      armGrace();
     };
     const timer = setTimeout(() => {
       timedOut = true;
@@ -91,10 +109,13 @@ export function runUserShell(o: UserShellOptions): Promise<UserShellResult> {
     };
     if (o.signal?.aborted) onAbort();
     else o.signal?.addEventListener("abort", onAbort, { once: true });
+    const full = { stdout: false, stderr: false };
     const take = (stream: "stdout" | "stderr") => (text: string) => {
       o.onOutput?.(text);
-      const room = Math.max(0, keep - out[stream].length);
+      // Once cut, nothing more is kept (a later chunk would follow the cut out of order).
+      const room = full[stream] ? 0 : Math.max(0, keep - out[stream].length);
       const kept = cutUtf16(text, room);
+      if (kept.length < text.length) full[stream] = true;
       out[stream] += kept;
       dropped[stream] += text.length - kept.length;
     };
@@ -116,16 +137,9 @@ export function runUserShell(o: UserShellOptions): Promise<UserShellResult> {
       resolve({ stdout: out.stdout, stderr: out.stderr, exitCode, durationMs: Date.now() - started, timedOut, stopped, dropped });
     };
     child.on("error", (e) => finish(null, null, e));
-    // Killed, a process that left the group (or survived taskkill) may keep the pipes open:
-    // once the shell has exited, the command ends after a short grace instead of waiting.
     child.on("exit", (code, signal) => {
-      if (!timedOut && !stopped) return;
-      grace = setTimeout(() => {
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        finish(code, signal);
-      }, KILL_GRACE_MS);
-      grace.unref();
+      exited = { code, signal };
+      armGrace();
     });
     child.on("close", (code, signal) => finish(code, signal));
   });

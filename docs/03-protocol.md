@@ -1102,8 +1102,9 @@ a whole first prompt, and the sidebar and agent rows show one line of it.
 connection as `thread/updated` with a `rev`, and every later change as
 `thread/patched { threadId, token, set, unset?, base, rev }`: the top-level fields, in wire
 shape, that differ from revision `base`. The host rebuilds the summary below the dialect, so
-nothing above it sees a patch; one whose base it does not hold is read again with
-`thread/lookup`. On such a connection `hirdd` also holds a change of volatile fields only
+nothing above it sees a patch; one whose base it does not hold (or cannot read) is read again
+with `thread/lookup`. Answering a `thread/lookup`, `hirdd` forgets the base it last sent for
+each thread found, so that thread's next change goes whole and becomes the base again. On such a connection `hirdd` also holds a change of volatile fields only
 (activity time, preview, git, branch, repo, running commands, artifacts, related and child
 counts, wake, model) for up to 300 ms with the connection's other held changes; any other
 change, and every removal, sends what is held first, in the order the changes were made, then

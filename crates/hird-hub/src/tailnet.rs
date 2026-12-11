@@ -178,9 +178,6 @@ pub fn parse_status(status: &Value) -> Result<ThisNode, String> {
         return Err(format!("Tailscale is not running on this host (state: {state})."));
     }
     let me = status.get("Self").ok_or("Tailscale did not describe this host.")?;
-    if tagged(Some(me)) {
-        return Err("This host is a tagged Tailscale node: it belongs to no user, so no attach over Tailscale is accepted.".to_owned());
-    }
     let addresses: Vec<IpAddr> = me
         .get("TailscaleIPs")
         .and_then(Value::as_array)
@@ -466,12 +463,15 @@ mod tests {
     #[test]
     fn tagged_nodes_are_refused() {
         assert!(parse_whois(&json!({ "Node": { "Tags": ["tag:ci"] }, "UserProfile": { "LoginName": "tagged-devices" } })).is_err());
+        // A tagged host still knows its addresses (the hub move uses them); its login, shared
+        // by every tagged node, admits nobody.
         let status = json!({
             "BackendState": "Running",
             "Self": { "UserID": 1, "TailscaleIPs": ["100.91.112.95"], "Tags": ["tag:server"] },
             "User": { "1": { "LoginName": "tagged-devices" } }
         });
-        assert!(parse_status(&status).is_err());
+        let me = parse_status(&status).unwrap();
+        assert!(!same_login(&me.login, "tagged-devices"));
     }
 
     #[test]

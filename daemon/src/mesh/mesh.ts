@@ -529,7 +529,10 @@ export class Mesh implements CoreMeshHooks {
 
   /** `Codex agent "Orchestrator" on devbox`. */
   labelOf(address: Address): string {
-    const p = this.peerFor(address);
+    return this.labelOfPeer(this.peerFor(address));
+  }
+
+  private labelOfPeer(p: MeshPeer): string {
     const who = p.provider ? `${p.provider} agent` : "agent";
     const title = p.title ? ` "${p.title}"` : ` ${p.address}`;
     return `${who}${title} on ${p.targetName ?? "another machine"}`;
@@ -2047,7 +2050,8 @@ export class Mesh implements CoreMeshHooks {
     const why = this.exhaustedReason(root);
     if (why) {
       const used = this.exhaustedReason(root, false);
-      if (used) await this.budgetNotice(root, used);
+      if (!used) throw new ToolError("This orchestration's last turns are being started now; try again shortly.");
+      await this.budgetNotice(root, used);
       throw new ToolError(`This orchestration's budget is used up (${why}). Nothing was cancelled; the user can choose Continue to grant more.`);
     }
     if (local) {
@@ -3151,7 +3155,9 @@ export class Mesh implements CoreMeshHooks {
    * when hirdd restarts with mail still offered.
    */
   private async unlessCancelled(rt: ThreadRuntime, text: string, signal?: AbortSignal): Promise<string> {
-    if (!signal?.aborted) return text;
+    // HIRD's own deadline (the in-process server's) still delivers the result: only a cancel
+    // by the caller means the agent never sees it.
+    if (!signal?.aborted || (signal.reason as Error | undefined)?.name === "TimeoutError") return text;
     // HIRD's own cursor line is the result's last; a body's look-alike is quoted (`neutralise`).
     const cursor = /\ncursor: (w_\S+) — pass it to your next wait\.$/.exec(text)?.[1];
     if (cursor) {
@@ -3643,7 +3649,8 @@ export class Mesh implements CoreMeshHooks {
       if (!r.sender || !this.core.thread(r.sender)) {
         if (!this.isLocalAddress(r.message.from)) this.notice(address, r.message.from, `Your message ${r.message.id} to ${address} was not delivered: that thread was deleted.`);
       } else {
-        this.notice(address, r.message.from, `Your message to ${this.labelOf(address)} was not delivered: that thread was deleted.`);
+        // The thread has left the core: its label comes from what it was.
+        this.notice(address, r.message.from, `Your message to ${this.labelOfPeer(this.peerOf(rt))} was not delivered: that thread was deleted.`);
       }
     }
   }

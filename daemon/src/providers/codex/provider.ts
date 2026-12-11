@@ -920,7 +920,7 @@ export class CodexProvider implements HarnessProvider {
     if (r.thread.status) st.status = r.thread.status;
     if (r.thread.model !== undefined && (!st.subscribed || !st.model)) st.model = r.thread.model ?? null;
     if (r.thread.reasoningEffort !== undefined && (!st.subscribed || !st.effort)) st.effort = r.thread.reasoningEffort ?? null;
-    if (!this.isActive(st.status) && st.foreignTurn) st.foreignTurn = null;
+    if (!this.isActive(st.status) && st.foreignTurn && !st.subscribed) st.foreignTurn = null;
     if (st.status?.type === "notLoaded") st.foreignSeen = false;
     return r.thread;
   }
@@ -1728,7 +1728,10 @@ export class CodexProvider implements HarnessProvider {
     } catch (e) {
       st.sentClientIds.delete(clientId);
       st.ownInputsPending = Math.max(0, st.ownInputsPending - 1);
-      throw e;
+      // Only a JSON-RPC error is Codex refusing the input. A dropped connection or a reply that
+      // never came may follow its acceptance: that is not known, and never sent again.
+      if (e instanceof CodexRpcError && e.code !== undefined) throw e;
+      throw new InputOutcomeUnknown((e as Error).message);
     } finally {
       steering.pending--;
     }

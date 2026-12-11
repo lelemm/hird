@@ -145,10 +145,12 @@ pub fn start(config: &str) -> Result<i64, String> {
     // The table stays locked while the controller starts (it returns at once), so two starts
     // on one dataDir cannot both pass the check.
     let table = CONTROLLERS.lock().map_err(|_| "internal error")?;
-    let in_use = |table: &mut Table| data_dir.as_ref().is_some_and(|dir| table.live.values().any(|l| l.data_dir.as_ref() == Some(dir)));
+    let holder = |table: &mut Table, stopping: bool| data_dir.as_ref().is_some_and(|dir|
+        table.live.values().any(|l| l.data_dir.as_ref() == Some(dir) && (l.stopping || !stopping)));
+    let in_use = |table: &mut Table| holder(table, false);
     // A controller ending on this dataDir is waited for: it flushes the device drafts the new
-    // one reads.
-    let (mut table, _) = ENDED.wait_timeout_while(table, DATA_DIR_WAIT, |table| in_use(table)).map_err(|_| "internal error")?;
+    // one reads. A live one refuses at once.
+    let (mut table, _) = ENDED.wait_timeout_while(table, DATA_DIR_WAIT, |table| holder(table, true)).map_err(|_| "internal error")?;
     if let Some(dir) = &data_dir
         && in_use(&mut table)
     {
@@ -180,7 +182,14 @@ pub fn poll_frame(handle: i64) -> Option<String> {
 /// The next frame, waiting up to `timeout_ms` (a negative wait is no wait).
 pub fn wait_frame(handle: i64, timeout_ms: i64) -> Option<String> {
     let controller = get(handle)?;
-    controller.wait_frame(Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0)))
+    let timeout = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
+    let frame = controller.wait_frame(timeout);
+    // A loop that has ended answers at once: still a wait, or the app's frame thread, which
+    // polls in a loop, would spin a core until it stops the controller.
+    if frame.is_none() && controller.ended() {
+        std::thread::sleep(timeout);
+    }
+    frame
 }
 
 /// Ends the controller and forgets the handle. Its `dataDir` stays taken until it has ended
