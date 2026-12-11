@@ -154,7 +154,8 @@ fn a_window_in_the_background_gets_needs_you_but_not_volatile_changes_nor_teleme
 }
 
 /// P620: in the background only what can change the "needs you" count goes out: a thread
-/// that starts or stops needing the user. Running, done, a new title wait for the return.
+/// that starts or stops needing the user. A worker's running, done, a new title wait for the
+/// return (an orchestration root's busy flips do go out: its budget mark depends on them).
 #[test]
 fn a_window_in_the_background_gets_only_changes_of_the_needs_you_count() {
     let home = Home::new();
@@ -170,6 +171,10 @@ fn a_window_in_the_background_gets_only_changes_of_the_needs_you_count() {
     let index = |msgs: &[Message]| msgs.iter().filter(|m| patch(m).is_some() || routed(m, names::THREAD_UPDATED).is_some()).count();
 
     let mut row = summary("t1");
+    row.spawned_by = Some(serde_json::from_value(json!("tcadadcac6b0f07345f094192/hird-parent")).unwrap());
+    fake.originate_notification_thread_updated(&row);
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = bg.drain();
     row.state = ThreadState::Running;
     row.control = hird_protocol::Control::Mine;
     fake.originate_notification_thread_updated(&row);

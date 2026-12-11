@@ -53,11 +53,23 @@ pub(super) struct IndexFeed {
 /// you" here), or a new thread already needs the user. Everything else — a turn starting and
 /// ending, whose writer flips with it, titles, volatile fields — waits until the window comes
 /// back and syncs from its token.
+///
+/// An orchestration root (a thread no agent spawned) is the exception: whether its used-up
+/// budget counts as "needs you" depends on whether it is still busy (`budget_mark`), and on
+/// whether this program may act in it, so its busy/idle and writer flips go out too. Roots
+/// are the few threads the user started; their workers, the many, still wait.
 pub(super) fn attention_changed(prev: Option<&ThreadSummary>, next: &ThreadSummary) -> bool {
-    let needs = |s: &ThreadSummary| s.state == hird_protocol::ThreadState::NeedsAttention;
+    use hird_protocol::ThreadState;
+    let needs = |s: &ThreadSummary| s.state == ThreadState::NeedsAttention;
+    let busy = |s: &ThreadSummary| matches!(s.state, ThreadState::Running | ThreadState::Waiting);
+    let root = next.spawned_by.is_none();
     match prev {
         None => needs(next),
-        Some(prev) => needs(prev) != needs(next) || (needs(next) && prev.control.may_act() != next.control.may_act()),
+        Some(prev) => {
+            needs(prev) != needs(next)
+                || ((needs(next) || root) && prev.control.may_act() != next.control.may_act())
+                || (root && busy(prev) != busy(next))
+        }
     }
 }
 
@@ -197,5 +209,34 @@ impl Core {
     /// Whether any attached window in the foreground shows target telemetry.
     pub(super) fn telemetry_wanted(&self) -> bool {
         self.clients.values().any(|c| c.hello == super::Hello::Attached && !c.background)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attention_changed;
+    use hird_protocol::ThreadSummary;
+
+    fn row(state: &str, spawned_by: Option<&str>) -> ThreadSummary {
+        let mut v = serde_json::json!({ "id": "t1", "instance": "fake", "title": "T", "cwd": "/w", "state": state,
+            "control": "free", "originKind": "hird", "createdAt": "2026-12-10T00:00:00Z", "updatedAt": "2026-12-10T00:00:00Z" });
+        if let Some(parent) = spawned_by {
+            v["spawnedBy"] = serde_json::json!(parent);
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_roots_end_of_turn_reaches_a_background_window_but_a_workers_does_not() {
+        // A root's Running → Done can turn its used-up budget from "reached" into "paused",
+        // which counts as "needs you" (budget_mark): the window must see it.
+        assert!(attention_changed(Some(&row("running", None)), &row("done", None)));
+        assert!(attention_changed(Some(&row("done", None)), &row("running", None)));
+        // A worker's turn flips stay held back; only "needs you" itself moves the count.
+        let worker = Some("tcadadcac6b0f07345f094192/hird-parent");
+        assert!(!attention_changed(Some(&row("running", worker)), &row("done", worker)));
+        assert!(attention_changed(Some(&row("running", worker)), &row("needsAttention", worker)));
+        // Unchanged busy-ness is not news for a root either.
+        assert!(!attention_changed(Some(&row("done", None)), &row("idle", None)));
     }
 }

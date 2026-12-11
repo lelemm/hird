@@ -247,7 +247,8 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   request reminder's list (as patches when it asked), an incoming agent call and its own
   calls, removals, and the index changes that can move its "N need you" count — a thread that
   starts or stops needing the user, a change of its writer, a new thread that already needs
-  the user. Every other index change (running, done, titles, volatile fields) waits for its
+  the user, and an orchestration root's turn starting or ending or its writer changing (its
+  used-up budget counts as "needs you" only once it is idle, `budget_mark`). Every other index change (running, done, titles, volatile fields) waits for its
   return; for a thread whose change it skipped, the next one is a patch from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
   the threads it has open. Its sync token does not move meanwhile. Coming back, it syncs every
   connected target from that token and subscribes again to the threads the answer lists. The
