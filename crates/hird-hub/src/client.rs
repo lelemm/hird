@@ -52,6 +52,9 @@ pub struct HubClient {
     hello: Arc<Mutex<Option<RpcId>>>,
     /// The link's activity, for the dead-link watchdog of a client over TCP (P618).
     liveness: Option<Arc<crate::liveness::Liveness>>,
+    /// A TCP attach's socket, whose keepalive follows [`HubClient::set_background`] (P620).
+    socket: Option<std::net::TcpStream>,
+    background: AtomicBool,
 }
 
 /// What the reader shares with the writer about compression (docs/03-protocol.md#compressed-frames):
@@ -205,6 +208,8 @@ impl HubClient {
             closer: Some(Box::new(move || close.notify_one())),
             hello: compression.hello,
             liveness: None,
+            socket: None,
+            background: AtomicBool::new(false),
         })
     }
 
@@ -224,8 +229,10 @@ impl HubClient {
         let reader = stream.try_clone()?;
         let closer = stream.try_clone()?;
         let killer = stream.try_clone()?;
+        let socket = stream.try_clone()?;
         let liveness = crate::liveness::Liveness::new();
         let mut client = Self::start_watched(reader, stream, waker, Some(liveness.clone()))?;
+        client.socket = Some(socket);
         client.closer = Some(Box::new(move || {
             let _ = closer.shutdown(std::net::Shutdown::Both);
         }));
@@ -339,6 +346,8 @@ impl HubClient {
             closer: None,
             hello: compression.hello,
             liveness,
+            socket: None,
+            background: AtomicBool::new(false),
         })
     }
 
@@ -417,6 +426,20 @@ impl HubClient {
     pub fn check_link(&self) {
         if let Some(l) = &self.liveness {
             l.check_now();
+        }
+    }
+
+    /// The window went to the background or came back (P620): a TCP attach probes an idle link
+    /// after [`crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT`] instead of 30 s, so neither
+    /// its own probes nor the Tailscale heartbeats each probe restarts keep the radio awake.
+    /// Nothing for a local socket; cheap to call on every frame.
+    pub fn set_background(&self, background: bool) {
+        if self.background.swap(background, Ordering::Relaxed) == background {
+            return;
+        }
+        if let Some(socket) = &self.socket {
+            let idle = if background { crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT } else { crate::tailnet::KEEPALIVE_IDLE };
+            let _ = crate::tailnet::keep_alive_after(&socket2::SockRef::from(socket), idle);
         }
     }
 
@@ -539,6 +562,22 @@ pub(crate) fn tcp_connect(addr: std::net::SocketAddr, local: Option<std::net::So
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P620: in the background a TCP attach probes an idle link after 5 minutes, not 30 s.
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    #[test]
+    fn a_client_in_the_background_probes_its_idle_link_rarely() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = HubClient::connect_tcp(listener.local_addr().unwrap(), || {}).unwrap();
+        let idle = || socket2::SockRef::from(client.socket.as_ref().unwrap()).tcp_keepalive_time().unwrap();
+        assert_eq!(idle(), crate::tailnet::KEEPALIVE_IDLE);
+        client.set_background(true);
+        assert_eq!(idle(), crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT);
+        client.set_background(true);
+        assert_eq!(idle(), crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT);
+        client.set_background(false);
+        assert_eq!(idle(), crate::tailnet::KEEPALIVE_IDLE);
+    }
 
     /// With nothing listening, a connect whose source is the destination's own address and
     /// port reaches itself (TCP simultaneous open). The client refuses it and keeps nothing,

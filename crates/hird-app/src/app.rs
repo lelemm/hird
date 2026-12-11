@@ -4018,6 +4018,12 @@ impl HirdApp {
         // A window hidden in the tray (or an Android app out of sight) is in the background
         // for the hub: it sends only what notifications need (P619).
         self.client.set_background(self.shell.hidden);
+        #[cfg(feature = "hub")]
+        if let Some(h) = &self.hub
+            && let Ok(a) = h.attach.lock()
+        {
+            a.set_background(self.shell.hidden);
+        }
         let arrived = self.pump_demo();
         crate::btw::upkeep(self,ctx.input(|i|i.focused));
         crate::planning::upkeep(self, ctx.input(|i| i.focused));

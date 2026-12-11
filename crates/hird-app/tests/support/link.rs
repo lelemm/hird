@@ -56,6 +56,8 @@ pub struct Snapshot {
     pub viewed: [u64; 2],
     /// Bytes on the wire, each way.
     pub total: [u64; 2],
+    /// Bytes in `0x03` frames on the wire, each way.
+    pub compressed: [u64; 2],
     /// Plain bytes (inner frames inflated), each way.
     pub plain: [u64; 2],
 }
@@ -81,6 +83,7 @@ impl Snapshot {
             out.unviewed[i] = self.unviewed[i] - before.unviewed[i];
             out.viewed[i] = self.viewed[i] - before.viewed[i];
             out.total[i] = self.total[i] - before.total[i];
+            out.compressed[i] = self.compressed[i] - before.compressed[i];
             out.plain[i] = self.plain[i] - before.plain[i];
         }
         out
@@ -153,6 +156,8 @@ struct TapState {
     /// Request ids seen per direction → the key their response is counted under.
     ids: HashMap<(usize, String), String>,
     snap: Snapshot,
+    /// Every frame counted, in order (wake-ups, P620).
+    log: Vec<Sent>,
 }
 
 /// Decodes the frames passing one link, in both directions, and counts bytes per key: plain
@@ -203,6 +208,9 @@ impl Tap {
                 return;
             }
             let frame: Vec<u8> = d.buf.drain(..4 + len).collect();
+            if frame[4] == 0x03 {
+                s.snap.compressed[ix(dir)] += frame.len() as u64;
+            }
             if frame[4] != 0x03 {
                 Self::count(s, dir, &frame, frame.len() as u64, &viewed);
                 continue;
@@ -259,8 +267,42 @@ impl Tap {
             }
             k => format!("frame kind 0x{k:02x}"),
         };
-        s.snap.by_key.entry((dir, key)).or_default().add(frame.len(), wire);
+        s.snap.by_key.entry((dir, key.clone())).or_default().add(frame.len(), wire);
+        s.log.push(Sent { at: Instant::now(), dir, key, wire: wire as usize, plain: frame.len() });
     }
+
+    /// Every frame counted since `since`, in order.
+    pub fn log_since(&self, since: Instant) -> Vec<Sent> {
+        self.state.lock().unwrap().log.iter().filter(|e| e.at >= since).cloned().collect()
+    }
+}
+
+/// One frame as the tap saw it pass, for the timeline of a link (wake-ups).
+#[derive(Clone, Debug)]
+pub struct Sent {
+    pub at: Instant,
+    pub dir: Dir,
+    pub key: String,
+    /// Bytes on the wire (a share of its compressed frame).
+    pub wire: usize,
+    /// The frame's size uncompressed.
+    pub plain: usize,
+}
+
+/// Bursts of traffic on a link: sends less than `gap` apart are one burst, as a mobile radio
+/// that is still up after the previous send does not wake again. Each burst is one wake-up.
+pub fn bursts(log: &[Sent], gap: Duration) -> Vec<(Instant, Instant, Vec<&Sent>)> {
+    let mut out: Vec<(Instant, Instant, Vec<&Sent>)> = Vec::new();
+    for e in log {
+        match out.last_mut() {
+            Some((_, end, members)) if e.at.duration_since(*end) <= gap => {
+                *end = e.at;
+                members.push(e);
+            }
+            _ => out.push((e.at, e.at, vec![e])),
+        }
+    }
+    out
 }
 
 fn null_bytes(v: &Value) -> u64 {

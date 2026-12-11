@@ -193,6 +193,8 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
     let mut composer_history_loading = false;
     let mut selected_settings_target = None;
     let mut once = true;
+    // In the background, what the notifications show as of the last frame (P620).
+    let mut background_digest: Option<Value> = None;
     let mut paste_for: Option<String> = None;
     let mut insert = None;
     let mut paste_sequence = 0;
@@ -216,7 +218,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             || composer::markdown_deadline(&app).is_some_and(|at| at <= Instant::now());
         if once || due {
             let frame_started = Instant::now();
-            once = false;
+            let by_command = std::mem::take(&mut once);
             refresh_browser = true;
             let mut next = deadline.lock().expect("repaint deadline");
             if next.is_some_and(|at| at <= Instant::now()) {
@@ -333,6 +335,13 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     app.browsers.fit_window(&thread, one_view, focused);
                 }
             }
+            // Out of sight, a pass that no command asked for rebuilds the views only when what
+            // the notifications and the hub's entry show has changed (P620): the hub's messages
+            // in the background are few, and most of them change nothing on a notification.
+            let digest = (!window_shown && app.shell.hidden).then(|| notification_digest(&app)).flatten();
+            let unchanged = !by_command && digest.is_some() && digest == background_digest;
+            background_digest = digest;
+            if !unchanged {
             let current = app.with_startup(|app| {
                 let mut current = view(
                     app,
@@ -398,6 +407,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 write_frame(&mut stdout, &frame)?;
                 previous = current;
                 app.client.observe_frame(frame_started.elapsed());
+            }
             }
         }
         let browser_woke = browser_dirty.swap(false, Ordering::AcqRel);
@@ -607,6 +617,26 @@ fn voice_insert(app: &mut HirdApp, insert: &mut Option<(String, Value)>) {
             *insert = Some((store, json!({ "id": id, "text": words })));
         }
     }
+}
+
+/// What a controller in the background shows outside its views (P620): the request
+/// notifications, the "N need you" count, an incoming agent call, the voice call, and the hub's
+/// entry in the hub list. `None` when it cannot be told this way — no request list from the
+/// hub (the notifications then read the list's rows), or a voice call going on — and every
+/// pass builds the views as in the foreground.
+fn notification_digest(app: &HirdApp) -> Option<Value> {
+    let state = &app.client.state;
+    let feed = state.hub.request_feed.as_ref()?;
+    let call = crate::voice_call::shell_view(app);
+    if call.is_some() {
+        return None;
+    }
+    let attention = AttentionMap::compute(state);
+    Some(json!([
+        feed.revision, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
+        state.hub.attached, state.hub.build, state.hub.hub_id, state.hub.host_name, state.hub.last_error,
+        app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
+    ]))
 }
 
 fn write_frame(stdout: &mut impl Write, frame: &Value) -> io::Result<()> {

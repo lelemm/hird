@@ -191,6 +191,12 @@ export interface FakeOptions {
    * `refused` reports a voice surface that is not ready, absent: none.
    */
   transcribe?: "ready" | "refused";
+  /**
+   * Says it can hold a voice call (`voiceCall`), so its threads may use `call_user` (FAKE_VOICE_CALL=1,
+   * or HIRD_FAKE_VOICE_CALL=1 in hirdd's environment for the implicit instance). It cannot
+   * actually start one: for measuring how an agent's call reaches a phone (P620).
+   */
+  voiceCall?: boolean;
 }
 
 /** What the fake transcribes. */
@@ -364,6 +370,7 @@ export class FakeProvider implements HarnessProvider {
     if (this.options.moveCwd !== false) caps.push("threadMoveWorkingDirectory");
     if (this.meshHooks) caps.push("meshTools");
     if (this.options.transcribe === "ready") caps.push("transcription");
+    if (this.options.voiceCall) caps.push("voiceCall");
     const transcription = this.options.transcribe === "ready" ? { transcription: { format: FAKE_VOICE_FORMAT } }
       : this.options.transcribe === "refused" ? { transcription: { unavailable: "The fake transcribes only when FAKE_TRANSCRIBE=ready." } } : {};
     return {
@@ -980,6 +987,11 @@ export class FakeProvider implements HarnessProvider {
     };
   }
 
+  /** Only so `voiceCall` can be offered (FAKE_VOICE_CALL): the fake holds no call. */
+  startVoiceCall(): never {
+    throw new Error("The fake provider cannot hold a voice call.");
+  }
+
   async effective(thread: NativeId): Promise<ThreadEffective> {
     const t = this.thread(thread);
     const model = MODELS.find((m) => m.id === t.settings.model) ?? MODELS[0]!;
@@ -1469,6 +1481,7 @@ export const fakeProviderFactory: ProviderFactory = {
       sideChat: env.FAKE_BTW === "1",
       modes: modesFrom(env.FAKE_MODES),
       ...(env.FAKE_TRANSCRIBE === "ready" || env.FAKE_TRANSCRIBE === "refused" ? { transcribe: env.FAKE_TRANSCRIBE } : {}),
+      voiceCall: (env.FAKE_VOICE_CALL ?? process.env.HIRD_FAKE_VOICE_CALL) === "1",
     });
   },
   // The harness home (P300) is the fake's store folder, `FAKE_STORE`.

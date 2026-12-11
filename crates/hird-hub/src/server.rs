@@ -134,7 +134,7 @@ pub(crate) async fn serve(listener: &Listener, core: mpsc::UnboundedSender<CoreE
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             continue;
         };
-        if !attach(reader, writer, &core, &writers, false, std::future::pending()) {
+        if !attach(reader, writer, &core, &writers, false, None, std::future::pending()) {
             return;
         }
     }
@@ -152,12 +152,13 @@ pub(crate) fn attach(
     core: &mpsc::UnboundedSender<CoreEvent>,
     writers: &mpsc::UnboundedSender<JoinHandle<()>>,
     remote: bool,
+    socket: Option<socket2::Socket>,
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> bool {
     let client: ClientKey = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = crate::attach_writer::channel();
     let inbound = tx.inbound();
-    if core.send(CoreEvent::Attached { client, tx, remote }).is_err() {
+    if core.send(CoreEvent::Attached { client, tx, remote, socket }).is_err() {
         return false;
     }
     let _ = writers.send(tokio::spawn(write_loop(writer, rx)));

@@ -100,7 +100,8 @@ pub(crate) enum CoreEvent {
     NotificationDestination(attach::NotificationOpen, Vec<Key>),
     PendingModes(TargetId, u64, Vec<hird_protocol::ThreadSetModeParams>),
     /// A window connected; `remote`: over Tailscale, admitted as this host's own login.
-    Attached { client: ClientKey, tx: crate::attach_writer::Sender, remote: bool },
+    /// `socket`: a handle on a TCP attach's socket, for its keepalive (P620).
+    Attached { client: ClientKey, tx: crate::attach_writer::Sender, remote: bool, socket: Option<socket2::Socket> },
     /// Raw interactive input from a window.
     ClientData { client: ClientKey, stream: StreamId, bytes: Vec<u8> },
     /// A message from a window.
@@ -269,6 +270,10 @@ struct Client {
     visible_requests: Option<HashSet<attach::RequestLocation>>,
     /// Receives the request reminder's list (`hub/notifications/subscribe`).
     feed: bool,
+    /// Applies `hub/notifications/requestsPatch` (P620).
+    feed_patches: bool,
+    /// The revision of the request list this window holds.
+    feed_revision: Option<u64>,
     browser_device: Option<attach::BrowserDevice>,
     browser_watch: Option<Key>,
     /// Applies `hub/index/patch` (P619).
@@ -277,6 +282,8 @@ struct Client {
     packed_index: bool,
     /// In the background (`hub/client/visibility`, P619).
     background: bool,
+    /// The TCP socket of an attach over Tailscale, whose keepalive follows `background` (P620).
+    socket: Option<socket2::Socket>,
     /// Threads whose change this window skipped in the background, with the summary it holds.
     index_stale: HashMap<Key, Option<ThreadSummary>>,
     /// Open threads whose live events this window missed in the background.
@@ -286,6 +293,14 @@ struct Client {
 }
 
 impl Client {
+    /// A TCP attach's keepalive follows whether the window is in the background (P620).
+    fn follow_background(&self) {
+        if let Some(socket) = &self.socket {
+            let idle = if self.background { crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_HUB } else { crate::tailnet::KEEPALIVE_IDLE };
+            let _ = crate::tailnet::keep_alive_after(&socket2::SockRef::from(socket), idle);
+        }
+    }
+
     /// Whether the window's writer has sent everything given to it.
     fn drained(&self) -> bool {
         self.tx.load.queue.pending() == 0 && self.tx.load.in_flight_bytes.load(Ordering::Relaxed) == 0
@@ -933,7 +948,7 @@ impl Core {
             CoreEvent::RetentionTarget { target, method, input, reply } => self.retention_target_call(target, method, input, reply),
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
             CoreEvent::NotificationDestination(open, lineage) => self.show_notification_destination(open, &lineage),
-            CoreEvent::Attached { client, tx, remote } => {
+            CoreEvent::Attached { client, tx, remote, socket } => {
                 self.clients.insert(
                     client,
                     Client {
@@ -951,12 +966,15 @@ impl Core {
                         showing: HashSet::new(),
                         visible_requests: None,
                         feed: false,
+                        feed_patches: false,
+                        feed_revision: None,
                         browser_device: None,
                         outbox: stream::Outbox::default(),
                         browser_watch: None,
                         index_patches: false,
                         packed_index: false,
                         background: false,
+                        socket,
                         index_stale: HashMap::new(),
                         missed_events: HashSet::new(),
                     },
@@ -1530,6 +1548,7 @@ impl Core {
             attach::names::NOTIFICATIONS_SUBSCRIBE => {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.feed = true;
+                    c.feed_revision = Some(self.notifications.feed.revision);
                 }
                 Some(Ok(to_value(&self.notifications.feed)))
             }
@@ -1959,7 +1978,9 @@ impl Core {
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
                 c.index_patches = hello.index_patches == Some(true);
                 c.packed_index = hello.packed_index == Some(true);
+                c.feed_patches = hello.request_feed_patches == Some(true);
                 c.background = hello.background == Some(true);
+                c.follow_background();
                 let ms = hello.stream_coalesce_ms.unwrap_or(if c.remote { REMOTE_COALESCE_MS } else { 0 });
                 c.outbox.window = Duration::from_millis(u64::from(ms.min(500)));
             }
@@ -4823,6 +4844,23 @@ impl Core {
         });
     }
 
+    /// The request reminder's list changed: to every window that subscribed, as a patch from
+    /// the revision it holds when it asked for patches (P620), else whole.
+    fn send_request_feed(&mut self) {
+        let feed = &self.notifications.feed;
+        let sent = std::mem::replace(&mut self.notifications.feed_sent, feed.clone());
+        let patch = sent.diff(feed).map(|p| Message::notification(attach::names::NOTIFICATIONS_REQUESTS_PATCH, to_value(&p)));
+        let full = Message::notification(attach::names::NOTIFICATIONS_REQUESTS, to_value(feed));
+        for c in self.clients.values_mut().filter(|c| c.feed) {
+            let message = match &patch {
+                Some(p) if c.feed_patches && c.feed_revision == Some(sent.revision) => p.clone(),
+                _ => full.clone(),
+            };
+            c.feed_revision = Some(feed.revision);
+            let _ = c.tx.send(message);
+        }
+    }
+
     pub(crate) fn tick(&mut self) {
         self.flush_outboxes();
         let now = Instant::now();
@@ -4832,11 +4870,7 @@ impl Core {
             |loc| self.clients.values().any(|c| c.visible_requests.as_ref().is_some_and(|v| v.contains(loc))),
             self.cfg.notifier.as_deref(), &self.tx);
         if std::mem::take(&mut self.notifications.feed_changed) {
-            let feed = to_value(&self.notifications.feed);
-            let to: Vec<_> = self.clients.iter().filter(|(_, c)| c.feed).map(|(k, _)| *k).collect();
-            for client in to {
-                self.send_to(client, Message::notification(attach::names::NOTIFICATIONS_REQUESTS, feed.clone()));
-            }
+            self.send_request_feed();
         }
         self.index_tick(now);
         self.voice_call_tick(now);

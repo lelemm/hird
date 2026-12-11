@@ -526,6 +526,15 @@ impl HubAttach {
         }
     }
 
+    /// The window is in the background or back (P620): the link's keepalive follows.
+    pub(crate) fn set_background(&self, background: bool) {
+        if let Ok(g) = self.slot.lock()
+            && let Some(c) = &g.client
+        {
+            c.set_background(background);
+        }
+    }
+
     /// The persisted window-side choices, once (after the connection is up).
     pub fn take_prefs(&mut self) -> Option<Vec<(String, serde_json::Value)>> {
         self.slot.lock().ok()?.prefs.take()

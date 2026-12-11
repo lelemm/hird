@@ -52,7 +52,12 @@ whenever it changes: a revision, and per entry the location (target, thread, req
 journal item, the worker's title, the kind, a short title, the plain allow/deny decision ids
 when the toast would offer them, and the creation time. Nested workers that are no list row
 are included, as in the reminder. `hub/notifications/respond {revision, location, decision?}`
-is the toast's action on one entry. A stale revision is refused (`stale`) and nothing is
+is the toast's action on one entry. A client that says `requestFeedPatches: true` in its hello
+gets each later change as `hub/notifications/requestsPatch {base, revision, set, remove}`
+instead: the entries that are new or changed and the locations that left, from the revision
+it holds (it then orders the list by creation time). A list a patch cannot rebuild exactly is
+sent whole, and a client that holds another revision subscribes again (P620).
+A stale revision is refused (`stale`) and nothing is
 answered. A decision goes out on the toast's `request/respond` path with a fresh operation
 id, and its outcome answers the call. Without a decision it is Open: the entry is marked seen
 and the client opens the request itself.
@@ -87,7 +92,8 @@ conversation. Once the current shell is ready, the client fills missing pages an
 refreshes changed ones a page at a time through the attach protocol (P617): a running
 conversation waits until its turn settles, one the window holds live is saved from its own
 transcript without a read, and any other is read with `messagesOnly` and 16 KiB, so only
-user and agent text crosses the link. Live
+user and agent text crosses the link. None is read while the window is in the background
+(P620); they catch up when it comes back. Live
 conversation views manage subscriptions and seen status separately. Files for removed or archived
 conversations expire when the reconciled shell is saved.
 
@@ -237,9 +243,12 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   row the hub last sent, and its sync token waits until the answer. Windows that do not ask get
   whole summaries as before.
 - **Background.** `hub/client/visibility { background }` (or `background` in the hello): a
-  window in the background gets requests, the request reminder's list, state changes and
-  removals at once; for a thread whose volatile change it skipped, the next change is a patch
-  from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
+  window in the background gets at once what changes a notification it shows (P620): the
+  request reminder's list (as patches when it asked), an incoming agent call and its own
+  calls, removals, and the index changes that can move its "N need you" count — a thread that
+  starts or stops needing the user, a change of its writer, a new thread that already needs
+  the user. Every other index change (running, done, titles, volatile fields) waits for its
+  return; for a thread whose change it skipped, the next one is a patch from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
   the threads it has open. Its sync token does not move meanwhile. Coming back, it syncs every
   connected target from that token and subscribes again to the threads the answer lists. The
   desktop window is in the background while hidden in the tray, an Android hub controller while
@@ -296,7 +305,12 @@ local socket:
   hub machine's name (`COMPUTERNAME` on Windows). Both are additive; an older hub sends neither
   and the phone knows it by its address ([14](14-android.md#several-hubs-p405)). Both ends turn on TCP keepalive (idle 30 s, then 3 probes 10 s
   apart; the platform's defaults where it cannot set them), so a phone that sleeps or changes
-  network is detached within about a minute. That covers an idle link only: TCP keepalive
+  network is detached within about a minute. While the window is in the background the first
+  probe waits 5 minutes on the client's end and 10 on the hub's (P620): nothing inside the
+  tailnet needs a keepalive against NAT, and Tailscale keeps its own heartbeat (a disco ping
+  every 3 s on a direct path) running for 45 s after every packet, so 30 s probes kept the
+  phone's radio awake for good. A request still reaches a live link at once; only a hub
+  machine that died silently is noticed later (a network change is checked at once, P618). That covers an idle link only: TCP keepalive
   says nothing while data is in flight, when TCP retransmits for many minutes instead. So the
   client also watches its own link while it waits for something, and closes it after about
   8.5 s without a byte ([reconnection](#reconnection), P618). Nothing is paired and nothing is stored: Tailscale already

@@ -240,16 +240,57 @@ transcribed whole after the reattach. Measured with `crates/hird-app/tests/remot
 | Drop in the middle of a dictation | dictation lost | all words, 0.17 s after Stop |
 | A Send whose answer was lost | "may or may not have arrived", for good | settled after the reattach |
 
-## In the background (P619)
+## In the background (P619, P620)
 
 When the app stops (`onStop`), and for every saved hub that is not the one shown, the hub
 controller tells its hub it is in the background (`shell.visible` → `hub/client/visibility`,
-[02](02-architecture.md#index-forwarding-and-background-windows-p619)). The hub then sends
-it requests, the request reminder's list, and thread state changes and removals — what the
-notifications need — and holds back the rest of the index, target telemetry and the live events
-of open conversations. On `onStart` the controller syncs each target's index from the token it
-had and subscribes again to the open conversations that missed events. Ten workers' turns cost a
-backgrounded phone about 6 KB, against 870 KB before.
+[02](02-architecture.md#index-forwarding-and-background-windows-p619)). A phone in the
+background is a long-lived, mostly idle link kept by the foreground service, where each send
+wakes the radio for seconds. So it gets only what changes something it shows outside the app
+(P620):
+
+| What | When it arrives in the background |
+| --- | --- |
+| A request that needs the user, one answered elsewhere (its notification goes), a change of a request's text | At once, as a patch of the request list (`hub/notifications/requestsPatch`): the entries that changed, with the location, kind, short title, worker and the allow/deny ids the notification's buttons need |
+| The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user — as patches |
+| An agent calling the user (`call_user`), the phone's own voice call | At once |
+| A hub moving, the answer to a notification's Allow once / Deny | At once |
+| Everything else of the index (running, done, titles, previews, git), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; the phone syncs from its token when it comes back |
+| The phone's own saved-page refreshes | Not made; they resume in front |
+
+The controller does not rebuild its views for a message that changes none of the above: in
+the background it builds a frame only when the request list, the count, an incoming call, the
+voice call or the hub's own entry (name, connection, a move) changed, or when the app sent a
+command. The attach's TCP keepalive waits 5 minutes on the phone's end (10 on the hub's)
+instead of 30 s ([02](02-architecture.md#attaching-over-tailscale)): with Tailscale each probe
+also restarted 45 s of its own 3-second heartbeat, so the 30 s probes kept the radio awake.
+A request still arrives at once on a live link; a hub machine that died silently is noticed
+within about 5 minutes, and a network change at once (P618).
+
+On `onStart` the controller syncs each target's index from the token it had and subscribes
+again to the open conversations that missed events; the views it last showed stay on screen
+meanwhile.
+
+Measured with `crates/hird-app/tests/link_traffic.rs` (`a_phone_in_the_background`,
+`--ignored`): the Android controller in the background over the lossy proxy (75 ms each way,
+1 Mbit/s, stalls of 0.2–2 s), ten workers and the open thread running 214 turns in 126 s, one
+approval every 20 s answered on another client 6 s later. Before → after P620:
+
+| | Before (P619) | After (P620) |
+| --- | --- | --- |
+| Bytes on the wire, both ways, per hour of that load | 801 KB (5.9 MB uncompressed) | 46 KB (219 KB uncompressed) |
+| Frames on the link | 497 | 25 |
+| Wake-ups (sends more than 2 s apart) per hour of that load | 571 | 343 — each one a request appearing or leaving |
+| Idle in the background, per hour | 60 wake-ups, 309 KB (saved-page reads) | none |
+| View frames the controller built | 201 (25 MB of JSON) | 23 (1.7 MB) |
+| A request on the phone after it reaches the hub's list | 11–102 ms | 8–94 ms |
+| `call_user` → the phone rings | 143 ms | 131 ms |
+| Back in front: open thread / list current | 0.35–0.48 s / 0.22 s | 0.41–0.72 s / 0.03–0.23 s |
+
+Not in those numbers (below the application): the TCP keepalive. Before, both ends probed every
+30 s, and each probe kept Tailscale's 3-second heartbeat going for 45 s, so the radio of an
+idle phone never rested; after, at most one probe every 5 minutes from the phone and every
+10 from the hub, each followed by at most 45 s of heartbeat.
 
 A fresh phone's first index is packed by the hub (P619,
 [02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833
