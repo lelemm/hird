@@ -165,7 +165,9 @@ test("compression: an older host gets plain frames; a newer one a compressed str
       assert.equal(init.compression, supported()[0]);
       // Requests go compressed; answers come back compressed.
       const started: any = await c.request("thread/start", { opId: opId(), instance: FAKE, cwd: home, input: text("/fake say hello compressed world") });
-      await c.request("thread/subscribe", { threadId: started.threadId });
+      // From the start of its journal: the turn may already be over (a subscription without a
+      // position does not replay it).
+      await c.request("thread/subscribe", { threadId: started.threadId, epoch: daemon.core.position(started.threadId).epoch, afterSeq: 0 });
       await c.waitEvent((e) => e.threadId === started.threadId && e.event.type === "turnCompleted", "turn completed");
       assert.deepEqual(await c.request("ping"), {});
       const wire = Buffer.concat(c.rawIn);
