@@ -292,3 +292,63 @@ fn a_reattach_gets_the_view_list_only_when_it_changed() {
     assert_ne!(changed["revision"], json!(revision));
     hub.shutdown();
 }
+
+#[test]
+fn a_packed_full_listing_comes_from_the_cache_in_pages_and_lean_rows_can_be_fetched_whole() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("t");
+    for i in 0..30 {
+        fake.add_thread(&format!("r{i:02}"));
+        let mut s = summary(&format!("r{i:02}"));
+        s.preview = format!("first prompt of r{i:02}");
+        s.updated_at = format!("2026-12-{:02}T00:00:00.000Z", 1 + i % 28).into();
+        s.archived = i % 3 == 0;
+        s.model = Some("opus".into());
+        if i == 7 { s.state = ThreadState::Running; }
+        fake.originate_notification_thread_updated(&s);
+    }
+    home.fakes.add(&fake);
+    let hub = home.start();
+    let c = hub.client_with(json!({ "packedIndex": true }));
+    let target = c.add_target("t").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    wait_until("the hub's own sync", || home.cache().threads(&target).is_ok_and(|t| t.len() == 30));
+
+    let mut token = String::new();
+    let mut rows: Vec<ThreadSummary> = Vec::new();
+    let mut lean = Vec::new();
+    let mut pages = 0;
+    loop {
+        let r = c.routed(&target, names::THREAD_SYNC, json!({ "token": token, "maxBytes": 2048 })).unwrap();
+        assert_eq!(r["full"], pages == 0, "only the first page is a full listing");
+        assert_eq!(r["changed"], json!([]));
+        let packed: attach::PackedRows = serde_json::from_value(r["packed"].clone()).unwrap();
+        let page: Vec<ThreadSummary> = attach::unpack_rows(&packed).unwrap().into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+        lean.extend(packed.partial.iter().map(|i| page[*i as usize].id.clone()));
+        rows.extend(page);
+        pages += 1;
+        token = r["token"].as_str().unwrap().to_owned();
+        if r["more"] != true { break; }
+    }
+    assert!(pages > 1);
+    assert!(!token.starts_with("hubpage:"), "the last page names the snapshot's own token");
+    assert_eq!(rows.len(), 30);
+    assert!(rows.windows(2).all(|w| w[0].updated_at.as_str() >= w[1].updated_at.as_str()), "newest first");
+    let running = rows.iter().find(|r| r.id.as_str() == "r07").unwrap();
+    assert_eq!(running.preview, "first prompt of r07", "an active row keeps its preview");
+    assert!(!lean.iter().any(|id| id.as_str() == "r07"));
+    let archived = rows.iter().find(|r| r.id.as_str() == "r00").unwrap();
+    assert_eq!((archived.model.as_ref(), archived.preview.as_str()), (None, ""), "an archived row is a stub");
+
+    let whole: attach::IndexRowsResult = serde_json::from_value(
+        c.call(attach::names::INDEX_ROWS, json!({ "target": target, "threadIds": ["r00", "r01"] })).unwrap()).unwrap();
+    assert_eq!(whole.threads.len(), 2);
+    assert!(whole.threads.iter().all(|t| t.model.as_ref().map(|m| m.as_str()) == Some("opus") && t.preview.starts_with("first prompt")));
+
+    // A window that did not ask gets the target's own listing.
+    let plain = hub.client();
+    let r = plain.routed(&target, names::THREAD_SYNC, json!({ "token": "" })).unwrap();
+    assert!(r.get("packed").is_none());
+    assert_eq!(r["changed"].as_array().map(Vec::len), Some(30));
+    hub.shutdown();
+}

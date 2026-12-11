@@ -141,6 +141,8 @@ enum Call {
     Visibility,
     /// `hub/index/get` for a patch that did not apply (P619).
     IndexGet(ThreadKey),
+    /// `hub/index/rows` for lean rows (P619).
+    IndexRows(TargetId, Vec<ThreadId>),
     Subscribe(ThreadKey),
     Btw(String, btw::Operation, u64),
     Plans(ThreadKey),
@@ -452,6 +454,8 @@ pub struct Client {
     background: bool,
     /// Targets to sync again once their pending sync answers: a patch did not apply.
     resync: BTreeSet<TargetId>,
+    /// Rows a packed listing sent lean (P619): fetched whole when their thread's family opens.
+    lean_rows: HashSet<ThreadKey>,
     /// The hub's revision of the view list this window holds exactly (P619): a reattach asks
     /// for the list only if it changed. Forgotten on any change to the list.
     view_revision: Option<String>,
@@ -605,6 +609,7 @@ impl Client {
             background: false,
             resync: BTreeSet::new(),
             view_revision: None,
+            lean_rows: HashSet::new(),
             next_error: 0,
             mode_results: HashMap::new(),
             composer_files: None,
@@ -698,6 +703,7 @@ impl Client {
             view_lease: (!self.run.is_empty()).then(|| self.run.clone()),
             message_device: self.message_device.clone(),
             index_patches: Some(true),
+            packed_index: Some(true),
             background: self.background.then_some(true),
         };
         self.request(attach::names::HELLO, json!(hello), Call::Hello);
@@ -1844,11 +1850,16 @@ impl Client {
                 if !connected && self.state.target(&t).is_some_and(|target| target.connected()) {
                     return; // A fresh sync was requested on reconnect.
                 }
-                let Ok(r) = serde_json::from_value::<ThreadSyncResult>(result) else {
+                let Some((r, lean)) = unpack_sync(result) else {
                     self.state.hub.index_pending.remove(&t);
                     return;
                 };
                 let more = r.more;
+                for s in &r.changed {
+                    let key = ThreadKey::new(t.clone(), s.id.clone());
+                    if live.contains(&s.id) { continue; }
+                    if lean.contains(&s.id) { self.lean_rows.insert(key); } else { self.lean_rows.remove(&key); }
+                }
                 self.state.apply_sync(&t, r, &live);
                 self.clear_shown_unseen();
                 if connected && !more
@@ -1872,8 +1883,17 @@ impl Client {
                     }
                 }
             }
+            Call::IndexRows(target, _) => {
+                for thread in serde_json::from_value::<attach::IndexRowsResult>(result).map(|r| r.threads).unwrap_or_default() {
+                    let key = ThreadKey::new(target.clone(), thread.id.clone());
+                    if self.lean_rows.remove(&key) {
+                        self.state.upsert_summary(&target, thread);
+                    }
+                }
+            }
             Call::IndexGet(key) => match serde_json::from_value::<attach::IndexGetResult>(result).ok().and_then(|r| r.thread) {
                 Some(thread) if thread.id == key.thread => {
+                    self.lean_rows.remove(&key);
                     self.note_sync_live_change(&key.target, &key.thread);
                     self.state.upsert_summary(&key.target, thread);
                 }
@@ -3128,6 +3148,7 @@ impl Client {
                     {
                         t.sync_token = p.token;
                     }
+                    self.lean_rows.remove(&ThreadKey::new(target.clone(), p.thread.id.clone()));
                     let coordinator = p.thread.resource_incident.is_some().then(|| ThreadKey::new(target.clone(), p.thread.id.clone()));
                     self.state.upsert_summary(&target, p.thread);
                     if let Some(key) = coordinator && self.showing.iter().flatten().any(|shown| *shown == key) {
@@ -3680,8 +3701,45 @@ impl Client {
         );
     }
 
+    /// Fetch whole the lean rows (P619) of `key`'s family: what its agents panel shows.
+    fn complete_family(&mut self, key: &ThreadKey) {
+        if self.lean_rows.is_empty() {
+            return;
+        }
+        let children = self.state.children_index();
+        let mut family = vec![key.clone()];
+        let mut stack = vec![key.address()];
+        let mut seen = BTreeSet::new();
+        while let Some(a) = stack.pop() {
+            if !seen.insert(a.clone()) { continue; }
+            for k in children.get(&a).into_iter().flatten() {
+                family.push(k.clone());
+                stack.push(k.address());
+            }
+        }
+        if let Some(parent) = self.state.summary(key).and_then(|s| s.spawned_by.clone()) {
+            family.extend(children.get(&parent).into_iter().flatten().cloned());
+            family.extend(self.state.key_of(&parent));
+        }
+        let requested: HashSet<ThreadKey> = self.pending.values()
+            .filter_map(|c| match c { Call::IndexRows(t, ids) => Some(ids.iter().map(|id| ThreadKey::new(t.clone(), id.clone())).collect::<Vec<_>>()), _ => None })
+            .flatten().collect();
+        let mut by_target: std::collections::BTreeMap<TargetId, Vec<ThreadId>> = std::collections::BTreeMap::new();
+        for k in family {
+            if self.lean_rows.contains(&k) && !requested.contains(&k) {
+                let ids = by_target.entry(k.target.clone()).or_default();
+                if !ids.contains(&k.thread) { ids.push(k.thread); }
+            }
+        }
+        for (target, thread_ids) in by_target {
+            let params = attach::IndexRowsParams { target: target.clone(), thread_ids: thread_ids.clone() };
+            self.request(attach::names::INDEX_ROWS, json!(params), Call::IndexRows(target, thread_ids));
+        }
+    }
+
     /// Load and follow a transcript while leaving selection and read state alone.
     pub fn watch_transcript(&mut self, key: &ThreadKey) {
+        self.complete_family(key);
         self.state.copies.following.remove(key);
         let detached = self.state.copies.detached.remove(key);
         let fresh = !self.state.transcripts.contains_key(key);
@@ -5706,6 +5764,42 @@ mod index_tests {
         assert_eq!(client.state.summary(&key).unwrap().title, "Fetched");
     }
 
+    /// P619: a packed listing fills the index; lean rows of an opened family are fetched whole.
+    #[test]
+    fn a_packed_listing_is_unpacked_and_an_opened_family_is_fetched_whole() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        let target = TargetId::new("local");
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id": target, "name": "Local", "enabled": true, "transport": {"kind": "local"}, "state": {"status": "connected"}}
+        ])).unwrap());
+        let row = |id: &str, parent: Option<&str>| -> ThreadSummary {
+            let mut v = json!({
+                "id": id, "title": id, "instance": "fake", "cwd": "/home/user/project", "state": "done", "preview": format!("asked {id}"),
+                "control": "free", "originKind": "hird", "createdAt": "2026-11-27T00:00:00Z", "updatedAt": "2026-11-27T00:00:00Z"
+            });
+            if let Some(p) = parent { v["spawnedBy"] = json!(format!("local/{p}")); }
+            serde_json::from_value(v).unwrap()
+        };
+        let rows = vec![row("parent", None), row("worker", Some("parent")), row("other", None)];
+        client.sync(&target);
+        let id = client.pending.iter().find(|(_, c)| matches!(c, Call::Sync { .. })).unwrap().0.clone();
+        client.handle(Message::Response { id, result: json!({
+            "changed": [], "removed": [], "token": "t1", "more": false, "full": true, "packed": attach::pack_rows(&rows)
+        }) });
+        let key = |id: &str| ThreadKey::new(target.clone(), id);
+        assert_eq!(client.state.summary(&key("worker")).unwrap().preview, "", "listed lean");
+        assert_eq!(client.state.target(&target).unwrap().sync_token.as_str(), "t1");
+
+        client.open(&key("worker"));
+        let (id, ids) = client.pending.iter().find_map(|(id, c)| match c { Call::IndexRows(_, ids) => Some((id.clone(), ids.clone())), _ => None }).unwrap();
+        let mut ids: Vec<&str> = ids.iter().map(ThreadId::as_str).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["parent", "worker"], "the opened thread and its parent, not an unrelated thread");
+        client.handle(Message::Response { id, result: json!({ "threads": [rows[0], rows[1]] }) });
+        assert_eq!(client.state.summary(&key("worker")).unwrap().preview, "asked worker");
+        assert_eq!(client.state.summary(&key("other")).unwrap().preview, "");
+    }
+
     /// P619: in the background the token does not move, so coming back syncs what was skipped.
     #[test]
     fn the_background_keeps_the_token_and_coming_back_syncs() {
@@ -5729,6 +5823,22 @@ mod index_tests {
         client.set_background(false);
         assert!(client.pending.values().any(|c| matches!(c, Call::Sync { target: t, .. } if *t == target)));
     }
+}
+
+/// A `thread/sync` answer, with a packed page (P619) unpacked; and the ids of its lean rows.
+fn unpack_sync(mut result: Value) -> Option<(ThreadSyncResult, HashSet<ThreadId>)> {
+    let mut lean = HashSet::new();
+    if let Some(packed) = result.as_object_mut().and_then(|o| o.remove("packed")) {
+        let packed: attach::PackedRows = serde_json::from_value(packed).ok()?;
+        let rows = attach::unpack_rows(&packed)?;
+        for i in &packed.partial {
+            if let Some(id) = rows.get(*i as usize).and_then(|r| r.get("id")).and_then(Value::as_str) {
+                lean.insert(ThreadId::new(id));
+            }
+        }
+        result["changed"] = Value::Array(rows);
+    }
+    serde_json::from_value(result).ok().map(|r| (r, lean))
 }
 
 #[cfg(test)]
