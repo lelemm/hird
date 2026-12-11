@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -7442,6 +7442,38 @@ export interface ThreadOlderResult {
 }
 
 /**
+ * `thread/patched` notification (P619, under the client feature `indexPatches`): a summary
+ * change, as the top-level fields that differ from the revision `base` this connection last
+ * received for the thread (in `thread/updated` or `thread/patched`).
+ */
+export interface ThreadPatchedParams {
+  /**
+   * The revision this patch applies to.
+   */
+  base: number;
+  /**
+   * The revision it makes.
+   */
+  rev: number;
+  /**
+   * Changed fields with their new values, in the summary's wire shape.
+   */
+  set?: { [key: string]: unknown };
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+  /**
+   * The index token that includes this change.
+   */
+  token: SyncToken;
+  /**
+   * Optional fields that are now absent (`hirdd` leaves the list out when it is empty).
+   */
+  unset?: string[];
+}
+
+/**
  * Where HIRD lists a thread that the user moved (D144): a project on the same target and,
  * optionally, one checkout of that project's repository. HIRD's own record, kept by `hirdd`
  * so every host sees it, and apart from the harness's working directory (`cwd`). While it is
@@ -8140,6 +8172,11 @@ export interface ThreadUpdateResult {
  * `thread/updated` notification: one summary changed, pushed while connected.
  */
 export interface ThreadUpdatedParams {
+  /**
+   * Under `indexPatches` (P619): this summary's revision on this connection, the base of
+   * a later `thread/patched`.
+   */
+  rev?: number | null;
   /**
    * The new summary.
    */

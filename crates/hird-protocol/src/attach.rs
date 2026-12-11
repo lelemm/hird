@@ -332,6 +332,9 @@ pub mod names {
     /// patch ([`super::ThreadRef`] → [`super::IndexGetResult`], P619). For a patch that did
     /// not apply.
     pub const INDEX_GET: &str = "hub/index/get";
+    /// Window → hub: whole summaries of some threads, for rows a packed listing sent lean
+    /// ([`super::IndexRowsParams`] → [`super::IndexRowsResult`], P619).
+    pub const INDEX_ROWS: &str = "hub/index/rows";
     /// Window → hub: this client is in the background or back in the foreground
     /// ([`super::ClientVisibilityParams`] → [`super::ClientVisibilityResult`], P619).
     pub const CLIENT_VISIBILITY: &str = "hub/client/visibility";
@@ -578,6 +581,10 @@ pub struct HelloParams {
     /// Absent: as the hub decides (a remote attach gets 100 ms, the local socket none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_coalesce_ms: Option<u32>,
+    /// The client reads a full index listing as [`PackedRows`] in `thread/sync`'s `packed`
+    /// (P619), served by the hub from its cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packed_index: Option<bool>,
 }
 
 /// The hub forwards an unchanged target telemetry reading again after this long (P619).
@@ -665,6 +672,173 @@ pub struct ClientVisibilityResult {
 pub struct IndexGetResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<crate::ThreadSummary>,
+}
+
+/// `hub/index/rows` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRowsParams {
+    pub target: TargetId,
+    pub thread_ids: Vec<crate::ThreadId>,
+}
+
+/// `hub/index/rows` result: the summaries the hub has of those threads.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRowsResult {
+    #[serde(default)]
+    pub threads: Vec<crate::ThreadSummary>,
+}
+
+/// A page of thread summaries packed for a window that asked for `packedIndex` (P619).
+///
+/// Each row is a flat list of pairs `k, v`: for `k ≥ 0`, field `keys[k]` has the value `v`;
+/// for `k < 0`, field `keys[-k - 1]` has the value `shared[v]`. Inside a shared value, an
+/// object `{"$": n}` stands for `shared[n]` (an earlier entry): a repeated object or a long
+/// repeated string. Fields at their default ([`PACK_DEFAULTS`]) are left out and put back by
+/// [`unpack_rows`]. Rows named in `partial` are lean: an inactive thread leaves out what only
+/// its open view shows (preview, model, hold, artifacts) and an archived one also its harness
+/// id; the window fetches them whole (`hub/index/rows`) when it opens that family.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackedRows {
+    pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<Value>,
+    pub rows: Vec<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partial: Vec<u32>,
+}
+
+/// Fields a summary always serializes, at the value [`pack_rows`] leaves out.
+pub const PACK_DEFAULTS: &[(&str, fn() -> Value)] = &[
+    ("archived", || Value::Bool(false)),
+    ("fast", || Value::Bool(false)),
+    ("children", || Value::from(0)),
+    ("peers", || Value::from(0)),
+    ("agents", || Value::from("ask")),
+    ("control", || Value::from("free")),
+];
+
+/// Fields an inactive thread's lean row leaves out: only its open view shows them.
+const INACTIVE_LEAN: &[&str] = &["preview", "model", "hold", "artifacts"];
+/// Fields an archived thread's lean row also leaves out.
+const ARCHIVED_LEAN: &[&str] = &["nativeId", "reportsToParent"];
+/// The shortest string shared inside a shared value.
+const SHARED_STRING: usize = 16;
+/// Values never shared: unique per row.
+const UNSHARED: &[&str] = &["id", "nativeId", "title", "preview", "createdAt", "updatedAt"];
+
+/// Packs `rows` for a window. Lean rows are listed in `partial`.
+pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
+    use std::collections::HashMap;
+    let mut out = PackedRows::default();
+    let mut keys: HashMap<String, i64> = HashMap::new();
+    let mut shared: HashMap<String, i64> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let Ok(Value::Object(fields)) = serde_json::to_value(row) else { continue };
+        let active = row.turn_active == Some(true)
+            || matches!(row.state, crate::ThreadState::Running | crate::ThreadState::NeedsAttention | crate::ThreadState::Waiting);
+        let mut lean = false;
+        let mut packed = Vec::with_capacity(fields.len() * 2);
+        for (k, v) in fields {
+            if PACK_DEFAULTS.iter().any(|(d, value)| *d == k && value() == v) {
+                continue;
+            }
+            let dropped = (!active && INACTIVE_LEAN.contains(&k.as_str())) || (row.archived && ARCHIVED_LEAN.contains(&k.as_str()));
+            if dropped {
+                lean |= v != Value::String(String::new());
+                continue;
+            }
+            let next = keys.len() as i64;
+            let ki = *keys.entry(k.clone()).or_insert_with(|| { out.keys.push(k.clone()); next });
+            let text = serde_json::to_string(&v).unwrap_or_default();
+            if text.len() >= 8 && !UNSHARED.contains(&k.as_str()) {
+                let si = match shared.get(&text) {
+                    Some(si) => *si,
+                    None => {
+                        let deep = share_inside(&v, &mut shared, &mut out.shared);
+                        let si = out.shared.len() as i64;
+                        out.shared.push(deep);
+                        shared.insert(text, si);
+                        si
+                    }
+                };
+                packed.push(Value::from(-ki - 1));
+                packed.push(Value::from(si));
+            } else {
+                packed.push(Value::from(ki));
+                packed.push(v);
+            }
+        }
+        if lean {
+            out.partial.push(i as u32);
+        }
+        out.rows.push(packed);
+    }
+    out
+}
+
+/// `v` with its repeated objects and long strings replaced by references to `table`.
+fn share_inside(v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>) -> Value {
+    let mut share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
+        let text = serde_json::to_string(v).unwrap_or_default();
+        let next = table.len() as i64;
+        let i = *index.entry(text).or_insert_with(|| { table.push(v.clone()); next });
+        serde_json::json!({ "$": i })
+    };
+    match v {
+        Value::Object(fields) => {
+            let text = serde_json::to_string(v).unwrap_or_default();
+            if let Some(i) = index.get(&text) {
+                return serde_json::json!({ "$": i });
+            }
+            Value::Object(fields.iter().map(|(k, x)| (k.clone(), match x {
+                Value::String(s) if s.len() >= SHARED_STRING => share(x, index, table),
+                Value::Object(_) => share_inside(x, index, table),
+                _ => x.clone(),
+            })).collect())
+        }
+        _ => v.clone(),
+    }
+}
+
+/// `v` with the references [`share_inside`] made replaced by the values (of `done`, the
+/// entries before it).
+fn resolve(v: &Value, done: &[Value]) -> Option<Value> {
+    match v {
+        Value::Object(fields) if fields.len() == 1 && fields.contains_key("$") => {
+            done.get(usize::try_from(fields["$"].as_u64()?).ok()?).cloned()
+        }
+        Value::Object(fields) => fields.iter().map(|(k, x)| Some((k.clone(), resolve(x, done)?))).collect::<Option<_>>().map(Value::Object),
+        _ => Some(v.clone()),
+    }
+}
+
+/// The summaries of a [`PackedRows`], as JSON objects; `None` if it is malformed.
+pub fn unpack_rows(p: &PackedRows) -> Option<Vec<Value>> {
+    let mut shared = Vec::with_capacity(p.shared.len());
+    for v in &p.shared {
+        let value = resolve(v, &shared)?;
+        shared.push(value);
+    }
+    p.rows.iter().map(|row| {
+        let mut fields = serde_json::Map::new();
+        for pair in row.chunks(2) {
+            let [k, v] = pair else { return None };
+            let k = k.as_i64()?;
+            let (key, value) = if k >= 0 {
+                (p.keys.get(usize::try_from(k).ok()?)?, v.clone())
+            } else {
+                (p.keys.get(usize::try_from(-k - 1).ok()?)?, shared.get(usize::try_from(v.as_u64()?).ok()?)?.clone())
+            };
+            fields.insert(key.clone(), value);
+        }
+        for (k, value) in PACK_DEFAULTS {
+            fields.entry((*k).to_owned()).or_insert_with(value);
+        }
+        Some(Value::Object(fields))
+    }).collect()
 }
 
 /// A thread on a target.
@@ -1550,9 +1724,10 @@ mod index_patch_tests {
 
     fn row() -> ThreadSummary {
         serde_json::from_value(serde_json::json!({
-            "id": "t1", "title": "One", "instance": "fake", "cwd": "/work", "state": "idle",
+            "id": "t1", "title": "One", "instance": "fake", "cwd": "/home/user/project", "state": "idle",
             "control": "free", "originKind": "interactive", "createdAt": "2026-11-27T00:00:00Z",
-            "updatedAt": "2026-11-27T00:00:00Z", "branch": "main"
+            "updatedAt": "2026-11-27T00:00:00Z", "branch": "main",
+            "hold": { "by": "target/a-long-parent-thread-id", "label": "Held for review", "at": "2026-11-27T00:00:00Z" }
         })).unwrap()
     }
 
@@ -1582,6 +1757,39 @@ mod index_patch_tests {
         let mut other = prev;
         other.title = "Renamed elsewhere".into();
         assert_eq!(apply_index_patch(&other, &p), None, "the title would be wrong");
+    }
+
+    #[test]
+    fn packed_rows_unpack_to_the_same_summaries_except_lean_fields() {
+        let mut running = row();
+        running.id = "t2".into();
+        running.state = crate::ThreadState::Running;
+        running.preview = "working".into();
+        let mut idle = row();
+        idle.preview = "said hello".into();
+        let mut archived = row();
+        archived.id = "t3".into();
+        archived.archived = true;
+        archived.model = Some("opus".into());
+        let rows = vec![running.clone(), idle.clone(), archived.clone()];
+        let packed = pack_rows(&rows);
+        assert_eq!(packed.partial, [1, 2]);
+        let back: Vec<ThreadSummary> = unpack_rows(&packed).unwrap().into_iter().map(|v| serde_json::from_value(v).unwrap()).collect();
+        assert_eq!(back[0], running, "an active row is whole");
+        let mut lean_idle = idle;
+        lean_idle.preview = String::new();
+        lean_idle.hold = None;
+        assert_eq!(back[1], lean_idle);
+        assert_eq!(back[1].hold, None, "an inactive row's hold is left for its open view");
+        let mut lean_archived = archived;
+        lean_archived.model = None;
+        lean_archived.hold = None;
+        lean_archived.native_id = None;
+        assert_eq!(back[2], lean_archived);
+        // The shared folder, project and branch are sent once.
+        // The folder all three share is sent once.
+        let text = serde_json::to_string(&packed).unwrap();
+        assert_eq!(text.matches("/home/user/project").count(), 1, "{text}");
     }
 
     #[test]

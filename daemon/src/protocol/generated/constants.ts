@@ -176,6 +176,7 @@ import type {
   ThreadMoveResult,
   ThreadOlderParams,
   ThreadOlderResult,
+  ThreadPatchedParams,
   ThreadPlanDecideParams,
   ThreadPlanReadParams,
   ThreadPlanReadResult,
@@ -420,6 +421,7 @@ export const METHODS = {
 export const NOTIFICATIONS = {
   PROVIDER_UPDATED: "provider/updated",
   THREAD_UPDATED: "thread/updated",
+  THREAD_PATCHED: "thread/patched",
   THREAD_REMOVED: "thread/removed",
   THREAD_EVENT: "thread/event",
   INBOX_UPDATED: "inbox/updated",
@@ -802,6 +804,8 @@ export interface NotificationMap {
   "provider/updated": ProviderUpdatedParams;
   /** A thread summary changed (including threads created outside HIRD). */
   "thread/updated": ThreadUpdatedParams;
+  /** One summary changed, as the fields that differ (P619, client feature `indexPatches`). */
+  "thread/patched": ThreadPatchedParams;
   /** A thread was positively reported gone. */
   "thread/removed": ThreadRemovedParams;
   /** One journaled thread event. */
@@ -1033,6 +1037,7 @@ export interface NotificationInfo {
 export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: NotificationInfo } = {
   "provider/updated": { direction: "daemonToHost", class: "control" },
   "thread/updated": { direction: "daemonToHost", class: "control" },
+  "thread/patched": { direction: "daemonToHost", class: "control" },
   "thread/removed": { direction: "daemonToHost", class: "control" },
   "thread/event": { direction: "daemonToHost", class: "control" },
   "inbox/updated": { direction: "daemonToHost", class: "control" },

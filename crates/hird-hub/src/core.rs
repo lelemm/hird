@@ -9,6 +9,7 @@ mod host_update;
 mod index_feed;
 mod inbox;
 mod notifications;
+mod packed_index;
 mod limits;
 mod preview;
 mod project_icon_generation;
@@ -272,6 +273,8 @@ struct Client {
     browser_watch: Option<Key>,
     /// Applies `hub/index/patch` (P619).
     index_patches: bool,
+    /// Reads a full listing packed, served from the cache (P619).
+    packed_index: bool,
     /// In the background (`hub/client/visibility`, P619).
     background: bool,
     /// Threads whose change this window skipped in the background, with the summary it holds.
@@ -295,6 +298,8 @@ impl Client {
 enum Pending {
     Ping(Instant),
     Telemetry,
+    /// `thread/lookup` for a `thread/patched` this connection could not apply (P619).
+    PatchLookup { thread: ThreadId, token: SyncToken },
     SettlePrs { thread: ThreadId, epoch: String, deadline: Instant },
     Mode { op: OpId, thread: ThreadId },
     Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming>, read: Option<ThreadId> },
@@ -409,6 +414,8 @@ struct Conn {
     telemetry_unsupported: bool,
     telemetry_pending: bool,
     telemetry_last: telemetry::LastReading,
+    /// The hub's own sync of this connection has listed the whole index into the cache.
+    index_synced: bool,
     sync_full: bool,
     legacy_retention: Option<retention::LegacyRetentionIndex>,
 }
@@ -626,6 +633,8 @@ pub(crate) struct Core {
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
     index_feed: index_feed::IndexFeed,
+    /// Each target's instances whose last scan was incomplete, from the hub's own sync.
+    stale_instances: HashMap<TargetId, Vec<hird_protocol::InstanceId>>,
     batch: BTreeMap<Key, Vec<ThreadEventParams>>,
     in_flight: u64,
     supervisors: Arc<AtomicU64>,
@@ -793,6 +802,7 @@ impl Core {
             notifications: Default::default(),
             thread_states,
             index_feed: Default::default(),
+            stale_instances: HashMap::new(),
             batch: BTreeMap::new(),
             in_flight: loaded.in_flight,
             supervisors: Arc::new(AtomicU64::new(0)),
@@ -945,6 +955,7 @@ impl Core {
                         outbox: stream::Outbox::default(),
                         browser_watch: None,
                         index_patches: false,
+                        packed_index: false,
                         background: false,
                         index_stale: HashMap::new(),
                         missed_events: HashSet::new(),
@@ -1512,6 +1523,7 @@ impl Core {
                 Err(e) => Some(Err(e)),
             },
             attach::names::INBOX_LIST => Some(Ok(self.inbox_list())),
+            attach::names::INDEX_ROWS => self.index_rows(client, id, params),
             attach::names::INDEX_GET => Some(parse::<attach::ThreadRef>(params).map(|t| to_value(&self.index_get(client, &t)))),
             attach::names::CLIENT_VISIBILITY => Some(parse::<attach::ClientVisibilityParams>(params)
                 .map(|p| to_value(&self.client_visibility(client, p.background)))),
@@ -1946,6 +1958,7 @@ impl Core {
                 });
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
                 c.index_patches = hello.index_patches == Some(true);
+                c.packed_index = hello.packed_index == Some(true);
                 c.background = hello.background == Some(true);
                 let ms = hello.stream_coalesce_ms.unwrap_or(if c.remote { REMOTE_COALESCE_MS } else { 0 });
                 c.outbox.window = Duration::from_millis(u64::from(ms.min(500)));
@@ -2556,6 +2569,7 @@ impl Core {
                     telemetry_unsupported: false,
                     telemetry_pending: false,
                     telemetry_last: Default::default(),
+                    index_synced: false,
                     sync_full: false,
                     legacy_retention: None,
                 });
@@ -3185,6 +3199,14 @@ impl Core {
                     });
                 }
             }
+            Pending::PatchLookup { thread, token } => {
+                let found = outcome.ok()
+                    .and_then(|v| self.decode_typed::<methods::ThreadLookup>(id, v).ok())
+                    .and_then(|r| r.threads.into_iter().find(|t| t.id == thread));
+                if let Some(thread) = found {
+                    self.on_inbound(id, Inbound::ThreadUpdated { thread, token });
+                }
+            }
             Pending::Telemetry => {
                 if let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) {
                     conn.telemetry_pending = false;
@@ -3221,6 +3243,9 @@ impl Core {
         let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) else { return };
         let first_full = result.full && !conn.sync_full;
         conn.sync_full = result.full && result.more;
+        if !result.more {
+            conn.index_synced = true;
+        }
         if let Some(index) = &mut conn.legacy_retention {
             if first_full { index.threads.clear(); }
             for removed in &result.removed { index.threads.remove(removed); }
@@ -3244,6 +3269,7 @@ impl Core {
             self.send::<ThreadSync>(id, &params, Pending::Sync);
         }
         self.index_synced(id, &result.changed, &result.removed);
+        self.stale_instances.insert(id.clone(), result.stale_instances.clone());
         let target = id.clone();
         self.worker.submit(move |s| match s.cache.apply_index(&target, &result.changed, &result.removed, &result.token, first_full) {
             Ok(()) => Some(CoreEvent::IndexChanged(target)),
@@ -3263,6 +3289,12 @@ impl Core {
                     Ok(()) => Some(CoreEvent::IndexUpdated { target, thread, token }),
                     Err(e) => Some(CoreEvent::StoreError(e.to_string())),
                 });
+            }
+            Inbound::ThreadPatchMissed { thread_id, token } => {
+                log(format!("{id}: a summary patch of {thread_id} did not apply; reading the thread again"));
+                let params = hird_protocol::ThreadLookupParams { id: thread_id.as_str().to_owned(), instance: None };
+                self.send::<methods::ThreadLookup>(id, &params, Pending::PatchLookup { thread: thread_id, token });
+                self.flush(id);
             }
             Inbound::ThreadRemoved(p) => {
                 let key = (id.clone(), p.thread_id.clone());
@@ -3928,6 +3960,10 @@ impl Core {
                 if let Err(error) = self.preview_check(&target) {
                     return Some(Err(error));
                 }
+            }
+            names::THREAD_SYNC if self.serves_packed_sync(client, &target, &request.params) => {
+                self.packed_sync(client, rid, &target, &request.params);
+                return None;
             }
             names::THREAD_SUBSCRIBE => {
                 let outcome = self.window_subscribe(client, rid, &target, request.params);

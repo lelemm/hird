@@ -349,7 +349,7 @@ all are additive and older hubs may return method not found. See the
 | `thread/delete` | `{ opId, threadId, alsoInHarness }` (D110). Removes HIRD's record and journal after any requested native delete succeeds. `alsoInHarness: true` (only under `threadDelete`) asks the harness to delete its session first. A failed native request can leave a partially removed native footprint. The planned family operation requires independent read-back. Absent means `false`. Without it, discovery leaves the session out until it is looked up by id. Followed by `thread/removed`. |
 | `thread/move` | `{ opId, threadId, project?, worktree? }` → `{ thread, workingDirectory? }` (D144). Lists the thread under another project of the **same target** (and optionally a checkout of its repository, by root); without `project` the placement is forgotten. `ThreadSummary.placement` carries it. Under the provider's `threadMoveWorkingDirectory` the agent's folder follows from its next turn, and `workingDirectory` names it; otherwise only the placement changes. Refused for an archived thread and one in use elsewhere (`thread_in_use`). Offered under `threadMove`. Followed by `thread/updated`. |
 | `thread/wakeStop` | `{ opId, threadId, wakeId }` → `{}` under `threadWake`. Cancels the named schedule, including a queued wake. If it has ended or been replaced, the request succeeds without affecting any newer schedule. The optional `ThreadSummary.wake` reports the schedule ID, remaining and total counts, its queued state, and the next deadline when known. |
-| → `thread/updated` · `thread/removed` | Index changes pushed while connected, including for threads created outside HIRD. |
+| → `thread/updated` · `thread/patched` · `thread/removed` | Index changes pushed while connected, including for threads created outside HIRD. `thread/patched` only under the client feature `indexPatches` ([the thread index](#the-thread-index), P619). |
 
 ### Turns
 
@@ -1096,6 +1096,18 @@ cross-target list from the worker links in its indexes.
 
 `ThreadSummary.preview` is at most 200 characters (P619): a harness's native preview can be
 a whole first prompt, and the sidebar and agent rows show one line of it.
+
+**Patches on the target link (P619).** A host that offers the client feature `indexPatches` in
+`initialize` (and `hirdd` names it back in `features`) gets each thread's first summary on the
+connection as `thread/updated` with a `rev`, and every later change as
+`thread/patched { threadId, token, set, unset?, base, rev }`: the top-level fields, in wire
+shape, that differ from revision `base`. The host rebuilds the summary below the dialect, so
+nothing above it sees a patch; one whose base it does not hold is read again with
+`thread/lookup`. On such a connection `hirdd` also holds a change of volatile fields only
+(activity time, preview, git, branch, repo, running commands, artifacts, related and child
+counts, wake, model) for up to 300 ms with the connection's other held changes; any other
+change, and every removal, sends what is held first, in the order the changes were made, then
+itself. A host that does not offer it gets every change whole and at once, as before.
 
 `hirdd` keeps its own index of every thread on the target and a change counter. The sync token
 is a position in that counter — it is HIRD's, not any harness's.

@@ -247,6 +247,10 @@ of open conversations. On `onStart` the controller syncs each target's index fro
 had and subscribes again to the open conversations that missed events. Ten workers' turns cost a
 backgrounded phone about 6 KB, against 870 KB before.
 
+A fresh phone's first index is packed by the hub (P619,
+[02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833
+threads, 289 KB instead of 3.01 MB, with the rows' sidebar fields intact.
+
 ## Startup
 
 A returning phone shows the selected hub's last saved list or the newest saved conversation

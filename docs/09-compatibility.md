@@ -55,6 +55,12 @@ Still once per connection, in the handshake, and never on packets.
   hash of each build's whole current schema, because two builds that speak the same version
   may legitimately differ by an optional field one of them added later.
 
+`indexPatches` (P619) is an optional negotiated feature: the host offers it in
+`clientFeatures`, and only then does `hirdd` send `thread/patched` and hold volatile index
+changes. The host turns a patch back into the `thread/updated` it stands for before the
+dialect decodes it, so dialect steps never see a patch. An older `hirdd` ignores the offer and
+sends whole summaries; an older host never offers it.
+
 `threadFamilyRetention` is an optional negotiated feature for family Archive and
 Restore. A new hub never sends family methods to a daemon that omitted it. Its
 review names an unverified participant and keeps that family unchanged. A newer

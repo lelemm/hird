@@ -247,6 +247,17 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
 - **Telemetry on demand.** Target telemetry is read only while a window is in the foreground,
   and forwarded only on a change of what a window shows or every 30 s
   ([03](03-protocol.md#target-telemetry)).
+- **First listing.** A window that says `packedIndex: true` in its hello gets its full
+  `thread/sync` listing (empty token) from the hub's cache once the hub's own sync of that
+  connection is done, or while the target is offline. Pages run newest first, limited by the
+  window's `maxBytes` before packing (its first page stays small), each in the answer's
+  `packed` (`attach::PackedRows`: a key table, values repeated across rows — and long strings
+  and objects inside them — sent once, defaults left out) with `changed` empty. A continuation
+  token `hubpage:…` continues after the last row by order; the last page names the snapshot's
+  token, so the next incremental sync goes to the target from there. An inactive thread's row
+  is lean — no preview, model, hold or artifacts — and an archived one also has no harness id
+  or `reportsToParent`; every field a sidebar row draws stays. The window fetches the family of
+  a thread it opens whole with `hub/index/rows { target, threadIds }`.
 - **View list.** `hub/view/get { revision? }` answers `{ views: [], revision, unchanged: true }`
   when the window already holds that revision of the list, so a reattach over a lossy link does
   not fetch it again.

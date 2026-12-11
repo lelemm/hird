@@ -133,7 +133,7 @@ impl Core {
             }).unwrap_or_default())
         };
         let patch = prev.as_ref().map(|(p, _)| patch_from(p));
-        let full = Self::routed_notification(target, names::THREAD_UPDATED, to_value(&ThreadUpdatedParams { thread: thread.clone(), token: token.clone() }).unwrap_or_default());
+        let full = Self::routed_notification(target, names::THREAD_UPDATED, to_value(&ThreadUpdatedParams { thread: thread.clone(), token: token.clone(), rev: None }).unwrap_or_default());
         for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached) {
             if c.background && !is_urgent {
                 // What it holds stays the base of the change it gets next.

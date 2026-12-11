@@ -153,6 +153,9 @@ pub struct ClientSession {
     message_chunks: bool,
     compression: Option<crate::compress::Algorithm>,
     stats: crate::wire_stats::WireStats,
+    /// Under `indexPatches` (P619): each thread's last summary on this connection, in wire
+    /// shape, and its revision — the base of the next `thread/patched`.
+    index_rows: HashMap<String, (serde_json::Map<String, Value>, u64)>,
 }
 
 impl ClientSession {
@@ -184,6 +187,7 @@ impl ClientSession {
             message_chunks: false,
             compression: None,
             stats: crate::wire_stats::WireStats::default(),
+            index_rows: HashMap::new(),
         };
         let params = InitializeParams {
             protocol: local,
@@ -191,7 +195,7 @@ impl ClientSession {
             message_chunks: offer_extensions.then_some(true),
             workflow_cards: offer_extensions.then_some(true),
             compression: offer_extensions.then(crate::compress::offer),
-            client_features: offer_extensions.then(|| vec![crate::Capability::ThreadFamilyRetention, crate::Capability::ThreadFamilyDelete, crate::Capability::MessageSource, crate::Capability::ThreadWake, crate::Capability::ProjectIconRead, crate::Capability::RequestDismiss]),
+            client_features: offer_extensions.then(|| vec![crate::Capability::ThreadFamilyRetention, crate::Capability::ThreadFamilyDelete, crate::Capability::MessageSource, crate::Capability::ThreadWake, crate::Capability::ProjectIconRead, crate::Capability::RequestDismiss, crate::Capability::IndexPatches]),
         };
         let params = serde_json::to_value(params).unwrap_or(Value::Null);
         let id = session.queue_request(names::INITIALIZE, params, Class::Control).expect("initialize fits a frame");
@@ -204,6 +208,50 @@ impl ClientSession {
     /// session itself returns plain frames from [`ClientSession::poll_transmit`].
     pub fn compression(&self) -> Option<crate::compress::Algorithm> {
         self.compression
+    }
+
+    /// The index notifications in wire shape, below the dialect (P619): remembers each
+    /// summary sent with a revision, and turns a `thread/patched` back into the
+    /// `thread/updated` it stands for. A patch whose base this connection does not hold is
+    /// reported as [`Inbound::ThreadPatchMissed`].
+    fn index_wire(&mut self, method: String, params: Value, events: &mut Vec<SessionEvent>) -> Option<(String, Value)> {
+        match method.as_str() {
+            names::THREAD_UPDATED => {
+                if let (Some(Value::Object(thread)), Some(rev)) = (params.get("thread"), params.get("rev").and_then(Value::as_u64))
+                    && let Some(id) = thread.get("id").and_then(Value::as_str)
+                {
+                    self.index_rows.insert(id.to_owned(), (thread.clone(), rev));
+                }
+                Some((method, params))
+            }
+            names::THREAD_REMOVED => {
+                if let Some(id) = params.get("threadId").and_then(Value::as_str) {
+                    self.index_rows.remove(id);
+                }
+                Some((method, params))
+            }
+            names::THREAD_PATCHED => {
+                let Ok(p) = serde_json::from_value::<crate::ThreadPatchedParams>(params) else { return None };
+                let id = p.thread_id.as_str().to_owned();
+                match self.index_rows.get_mut(&id) {
+                    Some((fields, rev)) if *rev == p.base => {
+                        for k in &p.unset {
+                            fields.remove(k);
+                        }
+                        fields.extend(p.set);
+                        *rev = p.rev;
+                        let thread = Value::Object(fields.clone());
+                        Some((names::THREAD_UPDATED.to_owned(), serde_json::json!({ "thread": thread, "token": p.token })))
+                    }
+                    _ => {
+                        self.index_rows.remove(&id);
+                        events.push(SessionEvent::Notification(Inbound::ThreadPatchMissed { thread_id: p.thread_id, token: p.token }));
+                        None
+                    }
+                }
+            }
+            _ => Some((method, params)),
+        }
     }
 
     /// Whether the handshake has succeeded.
@@ -391,6 +439,7 @@ impl ClientSession {
                     // Nothing but responses is expected before the handshake; ignore it.
                     return Ok(());
                 };
+                let Some((method, params)) = self.index_wire(method, params, events) else { return Ok(()) };
                 let inbound = dialect.decode_notification(&method, params)?;
                 if let Inbound::StreamCredit(credit) = &inbound {
                     self.out.grant_credit(credit.stream, credit.bytes);
