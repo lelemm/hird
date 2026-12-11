@@ -27,6 +27,11 @@ pub const PROBE_AFTER: Duration = Duration::from_millis(2_500);
 /// Silence after the probe, before the link counts as dead. Together about 8.5 s: long
 /// enough for a few lost segments on a mobile path, short enough that a Send does not wait.
 pub const DEAD_AFTER: Duration = Duration::from_secs(6);
+/// After a network change the probe waits this long instead of [`DEAD_AFTER`]: the phone's
+/// VPN (Tailscale) is moving its tunnel to the new network, and a connection inside it
+/// survives the move once the new path is up (a few seconds, longer through a relay). Closing
+/// it sooner would trade a link about to recover for a new attach over the same path.
+pub const DEAD_AFTER_NETWORK_CHANGE: Duration = Duration::from_secs(12);
 /// [`Liveness::check_now`] probes a link that has been quiet at least this long, unless the
 /// network changed (then any link is probed: the path it used may be gone).
 pub const QUIET_BEFORE_CHECK: Duration = Duration::from_secs(10);
@@ -54,6 +59,10 @@ pub(crate) struct Liveness {
     waiting_since: AtomicU64,
     /// A check was asked for ([`Liveness::check_now`]): `CHECK_*`.
     check: AtomicU8,
+    /// Milliseconds since `epoch` + 1 when the unanswered probe went out (0: none out).
+    probe_out: AtomicU64,
+    /// The network changed since the last byte received: a probe waits longer.
+    network_changed: AtomicBool,
     closed: AtomicBool,
     watchdog: Mutex<Option<Thread>>,
 }
@@ -65,6 +74,8 @@ impl Liveness {
             last_rx: AtomicU64::new(0),
             waiting_since: AtomicU64::new(0),
             check: AtomicU8::new(CHECK_NONE),
+            probe_out: AtomicU64::new(0),
+            network_changed: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             watchdog: Mutex::new(None),
         })
@@ -84,6 +95,16 @@ impl Liveness {
     pub(crate) fn received(&self) {
         self.last_rx.store(self.now(), Ordering::Relaxed);
         self.waiting_since.store(0, Ordering::Relaxed);
+        self.probe_out.store(0, Ordering::Relaxed);
+        self.network_changed.store(false, Ordering::Relaxed);
+    }
+
+    /// How long the probe now out has gone unanswered (`None`: no probe out, or the link is
+    /// over). The window says it is checking the connection while this lasts.
+    pub(crate) fn unanswered_for(&self) -> Option<Duration> {
+        let out = self.probe_out.load(Ordering::Relaxed);
+        if out == 0 || self.closed.load(Ordering::Relaxed) { return None; }
+        Some(Duration::from_millis(self.now().saturating_sub(out - 1)))
     }
 
     /// Something was queued for the hub: from now on, silence counts.
@@ -99,6 +120,9 @@ impl Liveness {
     /// path that may be gone — a reply streaming in when the phone changed network would
     /// otherwise wait for TCP keepalive.
     pub(crate) fn check_now(&self, network_changed: bool) {
+        if network_changed {
+            self.network_changed.store(true, Ordering::Relaxed);
+        }
         self.check.fetch_max(if network_changed { CHECK_ALWAYS } else { CHECK_IF_QUIET }, Ordering::Relaxed);
         self.wake();
     }
@@ -135,7 +159,8 @@ impl Liveness {
                     continue;
                 }
                 let silent = now.saturating_sub(since - 1);
-                if silent >= millis(t.probe + t.dead) {
+                let dead = if me.network_changed.load(Ordering::Relaxed) { t.dead.max(t.network_dead) } else { t.dead };
+                if silent >= millis(t.probe + dead) {
                     me.closed.store(true, Ordering::Relaxed);
                     close();
                     return;
@@ -144,11 +169,12 @@ impl Liveness {
                     probed_for = since;
                     probes += 1;
                     let id = RpcId::String(format!("{PROBE_ID_PREFIX}{probes}"));
+                    let _ = me.probe_out.compare_exchange(0, now + 1, Ordering::Relaxed, Ordering::Relaxed);
                     if !ping(Message::request(id, attach::names::PING, serde_json::json!({}))) {
                         return;
                     }
                 }
-                let next = if silent < millis(t.probe) { millis(t.probe) - silent } else { millis(t.probe + t.dead) - silent };
+                let next = if silent < millis(t.probe) { millis(t.probe) - silent } else { millis(t.probe + dead) - silent };
                 std::thread::park_timeout(Duration::from_millis(next.max(10)));
             }
         })?;
@@ -163,12 +189,13 @@ impl Liveness {
 struct Timing {
     probe: Duration,
     dead: Duration,
+    network_dead: Duration,
     quiet: Duration,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { probe: PROBE_AFTER, dead: DEAD_AFTER, quiet: QUIET_BEFORE_CHECK }
+        Self { probe: PROBE_AFTER, dead: DEAD_AFTER, network_dead: DEAD_AFTER_NETWORK_CHANGE, quiet: QUIET_BEFORE_CHECK }
     }
 }
 
@@ -181,7 +208,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    const FAST: Timing = Timing { probe: Duration::from_millis(40), dead: Duration::from_millis(80), quiet: Duration::from_millis(30) };
+    const FAST: Timing = Timing { probe: Duration::from_millis(40), dead: Duration::from_millis(80), network_dead: Duration::from_millis(400), quiet: Duration::from_millis(30) };
 
     fn watched() -> (Arc<Liveness>, mpsc::Receiver<Message>, mpsc::Receiver<()>) {
         let l = Liveness::new();
@@ -256,5 +283,47 @@ mod tests {
         l.received();
         assert!(closed.recv_timeout(Duration::from_millis(200)).is_err());
         l.shut();
+    }
+
+    #[test]
+    fn an_unanswered_probe_is_reported_until_a_byte_arrives() {
+        let (l, pings, closed) = watched();
+        assert_eq!(l.unanswered_for(), None, "nothing out");
+        l.sent();
+        assert_eq!(l.unanswered_for(), None, "a send is not a probe");
+        pings.recv_timeout(Duration::from_secs(5)).expect("a probe");
+        assert!(l.unanswered_for().is_some(), "the probe is out");
+        l.received();
+        assert_eq!(l.unanswered_for(), None, "answered");
+        assert!(closed.recv_timeout(Duration::from_millis(200)).is_err());
+        l.shut();
+        assert_eq!(l.unanswered_for(), None, "over");
+    }
+
+    #[test]
+    fn after_a_network_change_the_probe_waits_longer_before_giving_the_link_up() {
+        // FAST: an ordinary probe gives up 80 ms after it went out; after a network change,
+        // 400 ms (the VPN moving its tunnel to the new network).
+        let (l, pings, closed) = watched();
+        std::thread::sleep(Duration::from_millis(50));
+        l.check_now(true);
+        pings.recv_timeout(Duration::from_secs(5)).expect("a probe");
+        let probed = Instant::now();
+        assert!(closed.recv_timeout(Duration::from_millis(200)).is_err(), "not at the ordinary deadline");
+        closed.recv_timeout(Duration::from_secs(5)).expect("given up in the end");
+        assert!(probed.elapsed() >= Duration::from_millis(300));
+        // A byte received ends the grace: the next silence has the ordinary deadline.
+        let (l, pings, closed) = watched();
+        std::thread::sleep(Duration::from_millis(50));
+        l.check_now(true);
+        pings.recv_timeout(Duration::from_secs(5)).expect("a probe");
+        l.received();
+        l.sent();
+        pings.recv_timeout(Duration::from_secs(5)).expect("a probe for the send");
+        let probed = Instant::now();
+        closed.recv_timeout(Duration::from_secs(5)).expect("closed");
+        if std::env::var_os("CI").is_none() {
+            assert!(probed.elapsed() < Duration::from_millis(300), "the ordinary deadline again");
+        }
     }
 }

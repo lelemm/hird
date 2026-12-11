@@ -1025,8 +1025,17 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
    after 6 s more of silence it closes the connection and attaches again. Any byte from the
    hub proves the link, and an idle link sends nothing. Coming back into view probes a link
    quiet for 10 s; a network change reported by the phone (`shell.network`) probes the link
-   whatever it was doing (a reply streaming in over the old path stops without a sound), and
-   makes a waiting reattach go at once. The first reattach of a hub on another
+   whatever it was doing (a reply streaming in over the old path stops without a sound).
+   Either one makes a waiting reattach go at once, from the first delay again: a phone back
+   in the foreground does not sit out a backoff that grew while it was in the background.
+   After a network change the probe waits 12 s instead of 6 before giving the link up: the
+   phone's VPN (Tailscale) is moving its tunnel to the new network, and a connection inside it
+   survives the move once the new path is up. An attempt to attach that is in flight when the
+   network changes is replaced by a new one (the old one ends on its own, and a connection it
+   still makes is closed without a hello), and for 30 s after a network change a failed
+   attempt is followed by another within 1 s instead of a doubling wait. While a probe has gone
+   unanswered for a second, an attached window says **Checking the connection to the hub…**
+   (an Info notice, its own condition) until a byte arrives or the link is given up. The first reattach of a hub on another
    machine waits 250 ms, then twice as long after each failure, up to 30 s.
 2. The target is marked *offline* in the UI. Its threads stay visible from cache, read-only.
    While it is offline the hub answers `provider/list`, `project/list`, `thread/sync` and

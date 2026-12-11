@@ -749,8 +749,23 @@ impl Client {
         self.state.hub.outcome = HelloOutcome::Rejected(message);
     }
 
+    /// The attach link's probe has gone unanswered a while, or not any more (P618): while it
+    /// is, an attached window says it is checking the connection. The link is given up within
+    /// seconds if nothing arrives ([`Client::connection_lost`] then says so instead).
+    pub fn set_link_checking(&mut self, checking: bool) {
+        let checking = checking && self.state.hub.attached;
+        if checking == self.state.hub.link_checking { return; }
+        self.state.hub.link_checking = checking;
+        if checking {
+            self.condition_notice(NoticeCondition::HubLinkCheck, None, "Checking the connection to the hub…".into(), NoticeTone::Info);
+        } else {
+            self.clear_condition(&NoticeCondition::HubLinkCheck);
+        }
+    }
+
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
     pub fn connection_lost(&mut self) {
+        self.set_link_checking(false);
         self.load.stop.pending = None;
         self.load.approval.pending = None;
         for target in &mut self.state.targets {

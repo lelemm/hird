@@ -223,9 +223,15 @@ events already queued for the phone, and a Send left as "may or may not have arr
 settled after the reattach (`op/settle`): sent, or failed with Retry. A
 recorded chunk no longer rebuilds the controller's views. A link that stops carrying bytes
 while the phone waits for an answer is given up after about 8.5 s and attached again, and a
-network change (Android's default-network callback, `shell.network`) probes the link — even
+network change (Android's default-network callback, `shell.network`: a new default network,
+or, under a VPN such as Tailscale, whose default network stays the same, a change of the
+transports it reports, Wi-Fi to mobile data or back) probes the link — even
 one that was receiving a reply a moment ago, since the old path may be gone — and retries a
-waiting reattach at once. A dictation keeps recording through a drop and is
+waiting reattach at once; so does coming back to the foreground. After a network change the
+link gets 12 s rather than 6 to answer (the tunnel is moving), an attach attempt in flight is
+restarted on the new network, and failed attempts in the next 30 s are retried within 1 s.
+While the link is being checked the phone says **Checking the connection to the hub…**
+instead of looking connected. A dictation keeps recording through a drop and is
 transcribed whole after the reattach. Measured with `crates/hird-app/tests/remote_latency.rs`
 (`--ignored`; same 75 ms / 1 Mbit/s proxy, a 120-turn thread open, the fake transcriber):
 
@@ -301,7 +307,9 @@ threads, 289 KB instead of 3.01 MB, with the rows' sidebar fields intact (measur
 
 A returning phone shows the selected hub's last saved list or the newest saved conversation
 page while it connects. The private cache can contain text pasted into titles or messages.
-**Updating…** marks the read-only view. Selecting a saved conversation opens its local
+**Updating…** marks the read-only view. Its saved conversation scrolls; a tap, press or long
+press inside it does nothing (the chat pane consumes the press before anything in it sees it,
+and lets a drag through). Selecting a saved conversation opens its local
 page if available. The client fills missing pages in the background after attaching. The phone keeps the order of surviving groups and
 threads as the live index arrives, then replaces changed sections together. If the hub is
 unreachable, Retry and Hubs remain available over the saved view. If the address answers

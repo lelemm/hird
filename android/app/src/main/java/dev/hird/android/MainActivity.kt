@@ -59,6 +59,10 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
@@ -499,7 +503,30 @@ private fun HirdApp(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 val thread: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit = { m, compact, expanded, covered ->
                     val threadSemantics = if (origin.readOnly) Modifier.clearAndSetSemantics {} else Modifier
-                    Box(m.then(threadSemantics).then(input.threadRegion(threadId.takeUnless { covered || settingsCover || opening != null }, send))) {
+                    // The saved chat is read-only but still readable: the parent sees each press
+                    // first (Initial pass) and consumes its down, and the up of one that did not
+                    // move, so no tap, long press or button inside acts. Moves go through, so the
+                    // saved messages scroll (and fling: a drag's up is left alone).
+                    val savedOnly = if (origin.readOnly) Modifier.pointerInput(Unit) {
+                        val slop = viewConfiguration.touchSlop
+                        val downAt = mutableMapOf<PointerId, Offset>()
+                        val dragged = mutableSetOf<PointerId>()
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach {
+                                if (it.changedToDownIgnoreConsumed()) {
+                                    downAt[it.id] = it.position
+                                    dragged.remove(it.id)
+                                    it.consume()
+                                } else if (it.changedToUpIgnoreConsumed()) {
+                                    downAt.remove(it.id)
+                                    if (!dragged.remove(it.id)) it.consume()
+                                } else if (downAt[it.id]?.let { from -> (it.position - from).getDistance() > slop } == true) {
+                                    dragged.add(it.id)
+                                }
+                            }
+                        }
+                    } else Modifier
+                    Box(m.then(threadSemantics).then(savedOnly).then(input.threadRegion(threadId.takeUnless { covered || settingsCover || opening != null }, send))) {
                         if (opening != null) {
                             dev.hird.android.ui.ConversationPlaceholder(shell, opening, openTimedOut, showList.takeIf { compact }) {
                                 if (shell["hub"]["unreachable"].flag()) onRetry() else navigate(opening.command, mapOf("id" to opening.id))
@@ -509,11 +536,6 @@ private fun HirdApp(
                                 onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded,
                                 covered = covered || settingsCover)
                         }
-                        if (origin.readOnly) Box(Modifier.matchParentSize().pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                            }
-                        })
                     }
                 }
                 val shellSemantics = if (waiting) Modifier.clearAndSetSemantics {} else Modifier

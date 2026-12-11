@@ -131,6 +131,13 @@ object HirdRuntime {
 
     private var networkWatch: android.net.ConnectivityManager.NetworkCallback? = null
 
+    /** The transports that say which physical network carries the default one. */
+    private val UNDERLYING = listOf(
+        android.net.NetworkCapabilities.TRANSPORT_WIFI,
+        android.net.NetworkCapabilities.TRANSPORT_CELLULAR,
+        android.net.NetworkCapabilities.TRANSPORT_ETHERNET,
+    )
+
     /**
      * Tells every controller when the phone's network comes up or changes (P618): a link
      * that went quiet is probed at once, and a hub waiting to be attached again is tried now
@@ -141,8 +148,27 @@ object HirdRuntime {
         val cm = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            // Read and written on the callback's own thread only.
+            private var transports: Set<Int>? = null
+
             override fun onAvailable(network: android.net.Network) {
                 main.post { broadcast("shell.network", emptyMap<String, Any?>()) }
+            }
+
+            // Under a VPN (Tailscale) the default network is the VPN's, and it stays the same
+            // network when Wi-Fi gives way to mobile data or back: onAvailable is not called.
+            // What changes is the transports it reports (the underlying network's), so a change
+            // of those is a network change too. Signal strength and the like change the
+            // capabilities often; they are not.
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                val now = UNDERLYING.filterTo(mutableSetOf()) { caps.hasTransport(it) }
+                val before = transports
+                transports = now
+                if (before != null && before != now) main.post { broadcast("shell.network", emptyMap<String, Any?>()) }
+            }
+
+            override fun onLost(network: android.net.Network) {
+                transports = null
             }
         }
         if (runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess) networkWatch = callback
