@@ -373,7 +373,7 @@ mod tests {
         tx.send(Message::notification("event", json!({ "n": 1 }))).unwrap();
         tx.op_reply(Message::Response { id: RpcId::Number(8), result: json!({}) }).unwrap();
         let first = rx.recv().await.unwrap();
-        let mut writer = BatchWriter::default();
+        let mut writer = BatchWriter::new(hird_protocol::compress::HUB_TO_CLIENT);
         let batch = rx.batch(first, &mut writer);
         let order: Vec<String> = batch.kinds.iter().map(|(k, _)| k.clone()).collect();
         assert_eq!(order.len(), 3, "{order:?}");
