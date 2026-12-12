@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "schedules" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "schedules" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -1227,6 +1227,11 @@ export interface DesktopEndpoint {
    */
   kind: DesktopEndpointKind;
   /**
+   * SHA-256 of the desktop machine's identity (Windows' `MachineGuid`, or `/etc/machine-id`),
+   * so the hub can tell two targets reach the same machine (docs/18-desktop.md, P698).
+   */
+  machineId?: string | null;
+  /**
    * TCP port for `tunnel/open`.
    */
   port: number;
@@ -1246,7 +1251,41 @@ export type DesktopEndpointKind = "windowsHost" | "thisMachine" | "typed";
  */
 export interface DesktopEndpointsResult {
   endpoints: DesktopEndpoint[];
+  /**
+   * Entra join of the Windows host running the sign-in page, if known. Informational only.
+   */
+  entraJoined?: boolean | null;
   reason?: string | null;
+}
+
+/**
+ * P693. The hub decides when the RDP server needs Entra and supplies that
+ * server's resource. The target hosts the page even for a different machine.
+ */
+export interface DesktopEntraSignInParams {
+  authority?: string | null;
+  loginHint?: string | null;
+  /**
+   * Public confirmation of the hub's ephemeral PoP key.
+   */
+  reqCnf: string;
+  resource: string;
+}
+
+/**
+ * Remove the per-user SDK cache and sign-in profiles, even after eligibility changes.
+ */
+export interface DesktopEntraSignInRemoveParams {
+  opId: OpId;
+}
+
+/**
+ * One sign-in only. Never persist or forward to the window.
+ */
+export interface DesktopEntraSignInResult {
+  aadNonce: string;
+  accessToken: string;
+  resource: string;
 }
 
 /**
@@ -1835,7 +1874,7 @@ export type Epoch = number;
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ErrorCode = "protocol_unsupported" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
+export type ErrorCode = "protocol_unsupported" | "entra_not_eligible" | "entra_policy_blocked" | "entra_needs_user" | "entra_authority" | "entra_cancelled" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
 
 /**
  * The error object: `code`, `message`, `data`. Frozen core.

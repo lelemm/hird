@@ -9,6 +9,8 @@ import { recordTime } from "../util/load.js";
 
 import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
 import { discoverPorts } from "./preview-ports.js";
+import { entraJoined } from "./entra-windows.js";
+import { signIn, removeEntra } from "./entra.js";
 import { desktopEndpoints, probeDesktop, probeParams } from "./desktop.js";
 import { shells } from "./terminal-shells.js";
 import { Tunnels } from "./tunnels.js";
@@ -77,6 +79,7 @@ export class ClientSession implements SessionHandler, ClientLink {
   private pumpScheduled = false;
   private waitingWritable = false;
   private closed = false;
+  private readonly disconnected = new AbortController();
   private closeListeners: Array<() => void> = [];
 
   get subscriptionCount(): number {
@@ -414,8 +417,17 @@ export class ClientSession implements SessionHandler, ClientLink {
         return this.tunnels.open(p);
       case METHODS.PREVIEW_PORTS:
         return { ports: await discoverPorts() };
-      case METHODS.DESKTOP_ENDPOINTS:
-        return desktopEndpoints();
+      case METHODS.DESKTOP_ENTRA_SIGN_IN:
+        return signIn(p, this.disconnected.signal);
+      case METHODS.DESKTOP_ENTRA_SIGN_IN_REMOVE:
+        return core.ops.run(method, p.opId, async () => {
+          await removeEntra();
+          return {};
+        });
+      case METHODS.DESKTOP_ENDPOINTS: {
+        const [result, joined] = await Promise.all([desktopEndpoints(), entraJoined()]);
+        return joined === undefined ? result : { ...result, entraJoined: joined };
+      }
       case METHODS.DESKTOP_PROBE: {
         const { host, port } = probeParams(p);
         return probeDesktop(host, port);
@@ -504,6 +516,7 @@ export class ClientSession implements SessionHandler, ClientLink {
       }
     }
     this.closed = true;
+    this.disconnected.abort();
     this.hooks.hubHost?.close(this.view, () => this.hooks.hubHostLaunchDone());
     this.core.terminals.drop(this.view);
     this.core.voice.drop(this.view);

@@ -339,6 +339,7 @@ pub struct FeatureSet {
     missing_worktrees: bool,
     missing_worktree_base: bool,
     missing_remote_desktop: bool,
+    missing_entra_sign_in: bool,
     missing_project_icon_generate: bool,
     missing_project_icon_read: bool,
     missing_request_dismiss: bool,
@@ -347,7 +348,7 @@ pub struct FeatureSet {
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_remote_desktop: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_schedules: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_remote_desktop: false, missing_entra_sign_in: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_schedules: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -375,6 +376,7 @@ impl FeatureSet {
         self.missing_project_clone = !features.contains(&Capability::ProjectClone);
         self.missing_worktrees = !features.contains(&Capability::Worktrees);
         self.missing_worktree_base = !features.contains(&Capability::WorktreeBase);
+        self.missing_entra_sign_in = !features.contains(&Capability::EntraSignIn);
         self.missing_remote_desktop = !features.contains(&Capability::RemoteDesktop);
         self.missing_project_icon_generate = !features.contains(&Capability::ProjectIconGenerate);
         self.missing_project_icon_read = !features.contains(&Capability::ProjectIconRead);
@@ -392,7 +394,11 @@ impl FeatureSet {
         if method.starts_with("terminal/") { self.missing_terminal = true; }
         if method == crate::methods::names::PROJECT_ICON_GENERATE { self.missing_project_icon_generate = true; }
         if method == crate::methods::names::PROJECT_CLONE { self.missing_project_clone = true; }
-        if method.starts_with("desktop/") { self.missing_remote_desktop = true; }
+        if matches!(method, crate::methods::names::DESKTOP_ENTRA_SIGN_IN | crate::methods::names::DESKTOP_ENTRA_SIGN_IN_REMOVE) {
+            self.missing_entra_sign_in = true;
+        } else if method.starts_with("desktop/") {
+            self.missing_remote_desktop = true;
+        }
         if method == crate::methods::names::WORKTREE_BRANCHES {
             self.missing_worktree_base = true;
         } else if method.starts_with("worktree/") {
@@ -452,6 +458,7 @@ impl FeatureSet {
             || self.missing_project_change_folder && *capability == Capability::ProjectChangeFolder
             || self.missing_project_clone && *capability == Capability::ProjectClone
             || self.missing_worktrees && *capability == Capability::Worktrees
+            || self.missing_entra_sign_in && *capability == Capability::EntraSignIn
             || self.missing_remote_desktop && *capability == Capability::RemoteDesktop
             || (self.missing_worktrees || self.missing_worktree_base) && *capability == Capability::WorktreeBase
             || self.missing_project_icon_generate && matches!(capability, Capability::ProjectIconGenerate | Capability::ImageGeneration)
@@ -736,6 +743,14 @@ impl Negotiated {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_entra_does_not_hide_other_desktops() {
+        let mut features = FeatureSet::FULL;
+        features.observe_missing(crate::methods::names::DESKTOP_ENTRA_SIGN_IN);
+        assert!(features.allows(&Capability::RemoteDesktop));
+        assert!(!features.allows(&Capability::EntraSignIn));
+    }
 
     #[test]
     fn exactly_one_dialect_per_supported_version_and_at_most_four() {

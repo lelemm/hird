@@ -368,6 +368,8 @@ enum Pending {
     DesktopEndpoints,
     /// `desktop/probe`; `reply`: the window that added it.
     DesktopProbe { desktop: hird_protocol::attach::DesktopRef, reply: Option<(ClientKey, RpcId)> },
+    /// `desktop/entraSignIn` for a desktop that requires Entra.
+    DesktopEntra { desktop: hird_protocol::attach::DesktopRef },
     /// `daemon/handover`; **Update now** answers the window that asked.
     Handover { reply: Option<(ClientKey, RpcId)> },
     /// `provider/rateLimits` (D161).
@@ -3294,6 +3296,7 @@ impl Core {
             Pending::TunnelOpen { owner, opaque } => self.tunnel_opened(id, owner, opaque, outcome),
             Pending::DesktopEndpoints => self.desktop_endpoints_answered(id, outcome),
             Pending::DesktopProbe { desktop, reply } => self.desktop_probed(id, &desktop, reply, outcome),
+            Pending::DesktopEntra { desktop } => self.desktop_entra_answered(id, &desktop, outcome),
             Pending::Receipt { message_id, receipt } => {
                 if outcome.is_ok() {
                     self.worker.submit(move |s| {

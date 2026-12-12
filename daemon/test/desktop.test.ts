@@ -123,6 +123,7 @@ function env(over: Partial<Environment>): Environment {
     wsl: async () => true,
     networkingMode: async () => "nat",
     routes: async () => ROUTE,
+    machineId: async () => "m1",
     ask: fake({}),
     ...over,
   };
@@ -132,7 +133,7 @@ test("WSL with NAT lists the Windows host at the default gateway, probed", async
   const r = await desktopEndpoints(env({ ask: fake({}, { reach: "rdp", confirm: { kind: "accepted", selected: 8 } }) }));
   assert.equal(r.endpoints.length, 1);
   const e = r.endpoints[0]!;
-  assert.deepEqual([e.host, e.port, e.kind, e.protocol, e.probe.reach], ["172.21.224.1", 3389, "windowsHost", "rdp", "rdp"]);
+  assert.deepEqual([e.host, e.port, e.kind, e.protocol, e.probe.reach, e.machineId], ["172.21.224.1", 3389, "windowsHost", "rdp", "rdp", "m1"]);
 });
 
 test("WSL with mirrored networking lists loopback", async () => {
@@ -166,6 +167,17 @@ test("askRdp reads a real Connection Confirm and closes", async () => {
     const a = await askRdp("127.0.0.1", port, METHOD_FLAGS.tls, true);
     assert.deepEqual(a, { reach: "rdp", confirm: { kind: "refused", code: 5 } });
     assert.equal(seen[0]!.readUInt32LE(15), 0x01);
+  } finally {
+    server.close();
+  }
+});
+
+test("an answer is kept when the TLS handshake after it stalls", async () => {
+  const accepted = Buffer.from("030000130ed00000123400020f080001000000", "hex");
+  const { server, port } = await serve((s) => s.once("data", () => s.write(accepted)));
+  try {
+    const a = await askRdp("127.0.0.1", port, METHOD_FLAGS.tls, true, 300);
+    assert.deepEqual(a, { reach: "rdp", confirm: { kind: "accepted", selected: 1 } });
   } finally {
     server.close();
   }

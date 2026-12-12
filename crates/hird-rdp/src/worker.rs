@@ -57,6 +57,11 @@ impl Read for Pipe {
                 buf[..n].copy_from_slice(&self.pending[self.pos..self.pos + n]);
                 self.pos += n;
                 self.shared.consumed.fetch_add(n as u64, Ordering::AcqRel);
+                if self.pos == self.pending.len() {
+                    // The caller grants credit back from `take_consumed`: tell it, even when the
+                    // bytes are only part of a PDU, or a sender out of credit would stall.
+                    (self.wake)();
+                }
                 return Ok(n);
             }
             if self.eof {

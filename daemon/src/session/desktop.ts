@@ -14,6 +14,7 @@
 // the first accepted method to read the certificate, and closes. No credential is ever sent.
 
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { Socket } from "node:net";
 import { endianness } from "node:os";
@@ -116,6 +117,8 @@ export function askRdp(host: string, port: number, protocols: number, readCertif
     const socket = new Socket();
     let received = Buffer.alloc(0);
     let settled = false;
+    /** An answer already read: a later TLS stall still keeps it. */
+    let confirmed: Confirm | undefined;
     const done = (ask: Ask) => {
       if (settled) return;
       settled = true;
@@ -123,7 +126,7 @@ export function askRdp(host: string, port: number, protocols: number, readCertif
       socket.destroy();
       resolve(ask);
     };
-    const timer = setTimeout(() => done({ reach: "timeout" }), timeoutMs);
+    const timer = setTimeout(() => done(confirmed ? { reach: "rdp", confirm: confirmed } : { reach: "timeout" }), timeoutMs);
     socket.on("error", (e: NodeJS.ErrnoException) => done({ reach: e.code === "ECONNREFUSED" ? "refused" : "unreachable" }));
     socket.on("close", () => done({ reach: received.length ? "notRdp" : "unreachable" }));
     const onData = (bytes: Buffer) => {
@@ -132,6 +135,7 @@ export function askRdp(host: string, port: number, protocols: number, readCertif
       if (confirm.kind === "incomplete") return;
       if (confirm.kind === "notRdp") return done({ reach: "notRdp" });
       if (confirm.kind !== "accepted" || !readCertificate || confirm.selected === 0) return done({ reach: "rdp", confirm });
+      confirmed = confirm;
       socket.off("data", onData);
       const secure = tlsConnect({ socket, rejectUnauthorized: false });
       secure.on("error", () => done({ reach: "rdp", confirm }));
@@ -235,6 +239,8 @@ export interface Environment {
   networkingMode(): Promise<string | null>;
   /** `/proc/net/route`. */
   routes(): Promise<string>;
+  /** A stable identity of the machine whose desktop `kind` is, hashed; null if unknown. */
+  machineId(kind: DesktopEndpoint["kind"]): Promise<string | null>;
   ask: Asker;
 }
 
@@ -256,6 +262,24 @@ export const systemEnvironment: Environment = {
     }
   },
   routes: () => fs.readFile("/proc/net/route", "utf8").catch(() => ""),
+  async machineId(kind) {
+    // Windows' MachineGuid (no administrator needed), for the Windows host of WSL or Windows
+    // itself; /etc/machine-id for a Linux machine's own server. Hashed: only equality matters.
+    const windows = kind === "windowsHost" || process.platform === "win32";
+    let raw: string | null = null;
+    if (windows) {
+      const reg = process.platform === "win32" ? `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\reg.exe` : "/mnt/c/Windows/System32/reg.exe";
+      try {
+        const { stdout } = await run(reg, ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"], { timeout: 3000, windowsHide: true });
+        raw = /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(stdout)?.[1] ?? null;
+      } catch {
+        raw = null;
+      }
+    } else {
+      raw = (await fs.readFile("/etc/machine-id", "utf8").catch(() => "")).trim() || null;
+    }
+    return raw ? createHash("sha256").update(raw.toLowerCase()).digest("hex") : null;
+  },
   ask: (host, port, protocols, readCertificate) => askRdp(host, port, protocols, readCertificate),
 };
 
@@ -300,9 +324,9 @@ export async function desktopEndpoints(env: Environment = systemEnvironment): Pr
   const { list, reason } = await candidates(env);
   const endpoints = await Promise.all(
     list.map(async (c): Promise<DesktopEndpoint> => {
-      const probe = await probeDesktop(c.host, RDP_PORT, env.ask);
+      const [probe, machineId] = await Promise.all([probeDesktop(c.host, RDP_PORT, env.ask), env.machineId(c.kind)]);
       if (probe.reach !== "rdp") probe.reason = explainCandidate(c, RDP_PORT, probe.reach);
-      return { host: c.host, port: RDP_PORT, kind: c.kind, protocol: "rdp", probe };
+      return { host: c.host, port: RDP_PORT, kind: c.kind, protocol: "rdp", probe, ...(machineId ? { machineId } : {}) };
     }),
   );
   return { endpoints, ...(reason ? { reason } : {}) };

@@ -590,7 +590,7 @@ fn index_patches_are_offered_and_rebuilt_below_the_dialect() {
     assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadPatchMissed { thread_id, .. })] if thread_id.as_str() == "t1"));
 
     // hirdd sends the thread's next change whole after the hub's lookup: patches apply again.
-    let mut whole = base.clone();
+    let mut whole = base;
     whole["title"] = json!("Two");
     let events = send(&mut session, &Message::notification("thread/updated", json!({ "thread": whole, "token": "k3", "rev": 3 })));
     assert!(matches!(&events[..], [SessionEvent::Notification(dialect::Inbound::ThreadUpdated { .. })]));
