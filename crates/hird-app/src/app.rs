@@ -8392,7 +8392,7 @@ pub(crate) mod tests {
         let draft = app.client.state.new_threads[0].id;
         let project = Project {
             id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
-            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None,
+            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None, default_tier: None,
             repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
         };
         app.client.state.projects.push(project.clone());

@@ -645,6 +645,9 @@ catalogue! {
 
         ProjectSetDiscovery = "project/setDiscovery" as PROJECT_SET_DISCOVERY:
             t::ProjectSetDiscoveryParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
+        /// Set the permission tier a project's new threads start in (P628, `projectDefaultTier`).
+        ProjectSetDefaultTier = "project/setDefaultTier" as PROJECT_SET_DEFAULT_TIER:
+            t::ProjectSetDefaultTierParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
         /// Delete a project; its folder and threads are untouched.
         ProjectDelete = "project/delete" as PROJECT_DELETE:
             t::ProjectDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;

@@ -26,6 +26,8 @@ struct Flow {
     icon_mutation: bool,
     dialog_closed: bool,
     pending_kind: String,
+    /// Defaults… (P628): the tier chosen in the dialog, by key (`harnessDefault`, `ask`, `auto`).
+    tier: String,
 }
 
 fn flow(app: &HirdApp) -> Flow {
@@ -155,6 +157,10 @@ pub(super) fn view(app: &HirdApp) -> Value {
                     project_action("remove", "Remove project…", p, reason)
                 ] })),
             ];
+            // P628: only for a project whose hirdd keeps a default tier.
+            if hird_core::project_defaults::plate(p).is_some() && let Some(children) = actions[1]["children"].as_array_mut() {
+                children.insert(2, project_action("defaults", hird_core::project_defaults::MENU_ITEM, p, reason));
+            }
             if let Some(on) = p.discovery {
                 actions.push(available(args(toggle("projects.discovery", &format!("Discover threads in {}", p.name), on, true), json!({ "project": p.id })), reason));
             }
@@ -170,7 +176,8 @@ pub(super) fn view(app: &HirdApp) -> Value {
                     }
                 }
             }
-            let status = reason.or_else(|| (p.folder_missing == Some(true)).then_some("Folder missing"));
+            let status = reason.or_else(|| (p.folder_missing == Some(true)).then_some("Folder missing"))
+                .or_else(|| hird_core::project_defaults::status(p));
             rows.push(json!({ "id": p.id, "label": p.name, "bold": true, "detail": caption(p.folder.clone(), &sharing), "status": status, "projectIcon": icon(app, &p.id, 32), "actions": actions }));
         }
         if rows.is_empty() { rows.push(json!({ "id": "empty", "detail": "No projects" })); }
@@ -231,7 +238,9 @@ pub(super) fn view(app: &HirdApp) -> Value {
     json!({ "sections": sections, "projectIconDialog": (icon_flow(&flow) && !flow.dialog_closed).then(||flow_row(app,&flow,&snapshot)) })
 }
 
-fn icon_flow(f:&Flow)->bool {matches!(f.kind.as_str(),"icon"|"choose"|"chooseTarget"|"generate"|"review"|"recover"|"removeIcon")}
+/// The flows Android shows as a modal dialog over Settings (P605): the icon actions, and
+/// Defaults… (P628).
+fn icon_flow(f:&Flow)->bool {matches!(f.kind.as_str(),"icon"|"choose"|"chooseTarget"|"generate"|"review"|"recover"|"removeIcon"|"defaults")}
 fn flow_row(app: &HirdApp, f: &Flow, snapshot: &Value) -> Value {
     let p = f.project.as_deref().and_then(|id| app.client.state.project(id));
     let mut fields = Vec::new();
@@ -248,8 +257,18 @@ fn flow_row(app: &HirdApp, f: &Flow, snapshot: &Value) -> Value {
         "generate" => "Generate icon",
         "recover" => "Recovered generation",
         "review" => "Review shared icon",
+        "defaults" => hird_core::project_defaults::TITLE,
         _ => "Project icon",
     };
+    // Defaults… (P628): the shared descriptor's choices, by tier; never Full access.
+    if f.kind == "defaults" && let Some(plate) = p.and_then(hird_core::project_defaults::plate) {
+        let options = plate.options.iter().map(|o| with(action(o.key, o.label, f.pending.is_none()), json!({ "detail": o.detail }))).collect();
+        // A radio list: each choice with its line under it, as the egui plate draws it.
+        let mut tier = choice("tier", plate.field, Some(&f.tier), "projects.setTier", options);
+        tier["type"] = json!("radio");
+        fields.push(tier);
+        detail.push_str(&format!("\n{}", plate.note));
+    }
     if matches!(f.kind.as_str(), "add" | "rename") {
         fields.push(field("name", "Name", &f.name, "Project name"));
     }
@@ -480,7 +499,7 @@ pub(super) fn command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(),
     if values["flowSerial"].as_u64().is_some_and(|serial| serial != f.serial) {
         return Err("This Projects flow has changed. Review the current action.".into());
     }
-    if matches!(action_id,"add"|"rename"|"folder"|"remove"|"removeIcon"|"icon"|"choose"|"chooseTarget"|"generate"|"review"|"recoverGeneration"|"cancelRecoveredGeneration"|"dismissRecovery")
+    if matches!(action_id,"add"|"rename"|"folder"|"defaults"|"remove"|"removeIcon"|"icon"|"choose"|"chooseTarget"|"generate"|"review"|"recoverGeneration"|"cancelRecoveredGeneration"|"dismissRecovery")
         && (app.project_icons.busy() || app.project_icons.preview.is_some() || f.pending.is_some() || f.picker.is_some() || !f.kind.is_empty()) {
         return Err("Finish or cancel the current Projects operation first.".into());
     }
@@ -502,6 +521,19 @@ pub(super) fn command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(),
             app.project_icons.error = None;
             f = Flow { target: Some(p.target.clone()), project: Some(p.id.clone()), kind: action_id.into(), name: p.name.clone(), folder: p.folder.clone(), serial: f.serial + 1, ..Default::default() };
             if action_id=="chooseTarget" {app.project_icons.browser=Some(crate::project_icons::target_browser::Browser::open(&mut app.client,arg)?);}
+        }
+        "defaults" => {
+            let p = state.project(arg).ok_or("Project not found.")?;
+            let plate = hird_core::project_defaults::plate(p).ok_or("This target cannot keep a project's default mode; update it first.")?;
+            if !ready(app, &p.target) { return Err("Target offline.".into()); }
+            let tier = plate.options.iter().find(|o| o.tier == plate.current).map_or("harnessDefault", |o| o.key);
+            f = Flow { target: Some(p.target.clone()), project: Some(p.id.clone()), kind: "defaults".into(), name: p.name.clone(), folder: p.folder.clone(),
+                tier: tier.into(), serial: f.serial + 1, ..Default::default() };
+        }
+        "setTier" if f.kind == "defaults" => {
+            let tier = string(values, "tier");
+            if !hird_core::project_defaults::options().iter().any(|o| o.key == tier) { return Err("Choose Harness default, Ask or Auto.".into()); }
+            f.tier = tier.to_owned();
         }
         "discovery" => {
             let p = state.project(string(values, "project")).ok_or("Project not found.")?;
@@ -721,6 +753,15 @@ pub(super) fn command(app: &mut HirdApp, id: &str, values: &Value) -> Result<(),
                         save(app,f);
                         return Ok(());
                     }
+                    "defaults" => {
+                        if !ready(app, &target) { f.error = Some("Target offline.".into()); save(app, f); return Ok(()); }
+                        let tier = hird_core::project_defaults::options().into_iter().find(|o| o.key == f.tier).ok_or("Choose Harness default, Ask or Auto.")?.tier;
+                        let id = project.ok_or("Project not found.")?;
+                        f.pending = Some(app.client.set_project_default_tier(&id, tier).ok_or("This target cannot keep a project's default mode; update it first.")?);
+                        f.pending_kind = "registration".into();
+                        save(app, f);
+                        return Ok(());
+                    }
                     "removeIcon" => {
                         let p = app.client.state.project(project.as_deref().ok_or("Project not found.")?).ok_or("Project not found.")?;
                         let expected = expectation(&snapshot(app), p).ok_or("Icon unavailable.")?;
@@ -880,4 +921,45 @@ fn add_project_browse_opens_the_picker_at_home_and_use_fills_the_flow() {
     // A relative folder is refused before anything is sent.
     command(&mut app, "projects.submit", &json!({ "flowSerial": f.serial, "name": "x", "folder": "relative" })).unwrap();
     assert_eq!(flow(&app).error.as_deref(), Some(hird_core::folder_picker::RELATIVE));
+}
+
+#[cfg(test)]
+#[test]
+fn defaults_open_as_a_dialog_by_tier_and_save_the_chosen_tier_on_the_target() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = hird_core::input::Platform::Android;
+    app.ui.settings = true;
+    app.ui.settings_page = Page::Projects;
+    for _ in 0..6 { app.pump_demo(); }
+    let p = app.client.state.projects.iter().find(|p| p.default_tier.is_some()).cloned().expect("a demo project whose hirdd keeps a default tier");
+    // The ⋯ menu carries Defaults…; the status slot says nothing for the harness default.
+    let v = view(&app);
+    let row = v["sections"].as_array().unwrap().iter().flat_map(|s| s["rows"].as_array().unwrap().iter()).find(|r| r["id"] == json!(p.id)).unwrap().clone();
+    let menu: Vec<_> = row["actions"][1]["children"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(menu, ["Rename…", "Change folder…", "Defaults…", "Remove project…"]);
+    assert!(row["status"].is_null());
+
+    command(&mut app, &format!("projects.defaults:{}", p.id), &json!({})).unwrap();
+    let v = view(&app);
+    let dialog = &v["projectIconDialog"];
+    assert_eq!(dialog["label"], "Project defaults", "a modal dialog over Settings (P605)");
+    let field = &dialog["fields"][0];
+    assert_eq!((field["type"].as_str(), field["value"].as_str()), (Some("radio"), Some("harnessDefault")));
+    let options: Vec<_> = field["options"].as_array().unwrap().iter().map(|o| o["label"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(options, ["Harness default", "Ask", "Auto"], "never Full access");
+    assert!(dialog["detail"].as_str().unwrap().contains("Full access is not offered"));
+
+    let serial = flow(&app).serial;
+    assert!(command(&mut app, "projects.setTier", &json!({ "tier": "fullAccess" })).is_err());
+    command(&mut app, "projects.setTier", &json!({ "tier": "auto" })).unwrap();
+    command(&mut app, "projects.submit", &json!({ "flowSerial": serial })).unwrap();
+    let sent: Vec<_> = app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, _)| method == "project/setDefaultTier").collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].2["tier"], "auto");
+    for _ in 0..6 { app.pump_demo(); upkeep(&mut app); }
+    assert!(flow(&app).kind.is_empty(), "the dialog closes when the target answers");
+    let v = view(&app);
+    let row = v["sections"].as_array().unwrap().iter().flat_map(|s| s["rows"].as_array().unwrap().iter()).find(|r| r["id"] == json!(p.id)).unwrap().clone();
+    assert_eq!(row["status"], "Starts in Auto");
 }

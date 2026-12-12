@@ -276,6 +276,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.projectChangeFolder(p as never);
       case METHODS.PROJECT_SET_DISCOVERY:
         return core.projectSetDiscovery(p as never);
+      case METHODS.PROJECT_SET_DEFAULT_TIER:
+        return core.projectSetDefaultTier(p as never);
       case METHODS.WORKTREE_LIST:
         return core.worktreeList(p as never);
       case METHODS.WORKTREE_CREATE:

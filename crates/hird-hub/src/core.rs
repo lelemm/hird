@@ -4150,6 +4150,9 @@ impl Core {
         if method == names::PROJECT_CHANGE_FOLDER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectChangeFolder)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support changing project folders.")));
         }
+        if method == names::PROJECT_SET_DEFAULT_TIER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectDefaultTier)) {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot keep a project's default mode; update it first.")));
+        }
         if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
         }

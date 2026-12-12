@@ -992,6 +992,7 @@ impl Fleet {
             folder_missing: None,
             created_at,
             discovery: Some(hird_protocol::ProjectDiscovery::Enabled),
+            default_tier: Some(hird_protocol::ProjectDefaultTier::HarnessDefault),
         };
         list.push(p.clone());
         self.resolve_projects(target);

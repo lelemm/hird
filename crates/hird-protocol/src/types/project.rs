@@ -35,6 +35,25 @@ pub struct Project {
     /// which then offers no way to change it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery: Option<ProjectDiscovery>,
+    /// The permission tier the project's new threads start in (P628, proposed). Always sent by
+    /// a `hirdd` that has the `projectDefaultTier` feature (`harnessDefault` when none is set);
+    /// absent from an older one, which then offers no way to set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tier: Option<ProjectDefaultTier>,
+}
+
+open_enum! {
+    /// The permission tier a project's new threads start in (P628), by tier (P437) so that it
+    /// reads the same for every provider. Never `fullAccess`: a mode that never asks is
+    /// confirmed on one thread each time (D71, N37), so it cannot be a project's default.
+    pub enum ProjectDefaultTier fallback Other {
+        /// No default: a new thread starts in its harness's own default mode.
+        HarnessDefault = "harnessDefault",
+        /// The `ask` tier: anything that changes something asks first.
+        Ask = "ask",
+        /// The `auto` tier: the harness lets some changes proceed and asks about the rest.
+        Auto = "auto",
+    }
 }
 
 open_enum! {
@@ -135,7 +154,22 @@ pub struct ProjectSetDiscoveryParams {
     pub enabled: bool,
 }
 
-/// Result of `project/create`, `project/rename` and `project/setDiscovery`.
+/// `project/setDefaultTier` (P628, proposed; under the `projectDefaultTier` feature): the
+/// permission tier the project's new threads start in. HIRD answers no approval itself: the
+/// tier only picks the mode a new thread's harness runs in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSetDefaultTierParams {
+    /// Operation id.
+    pub op_id: OpId,
+    /// The project.
+    pub project_id: ProjectId,
+    /// The tier; `harnessDefault` clears it. Anything else is refused.
+    pub tier: ProjectDefaultTier,
+}
+
+/// Result of `project/create`, `project/rename`, `project/setDiscovery` and
+/// `project/setDefaultTier`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectResult {

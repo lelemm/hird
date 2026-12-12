@@ -428,7 +428,9 @@ where the hub reads it, and the field says so.
   desktop sidebar. A schedule opens as the draft screen, and its hour uses the system time
   picker ([07](07-ui.md#schedules-tab)).
 - **Project defaults (P628).** **Defaults…** in Settings → Projects opens as a modal dialog
-  over Settings, as the icon actions do ([07](07-ui.md#projects)).
+  over Settings, as the icon actions do ([07](07-ui.md#projects)). *Built:* the dialog lists the
+  tiers as radio rows with their lines, from the same descriptor as the egui plate; the row's
+  status says *Starts in Auto*.
 - **Tell me when it finishes (P629).** In a thread's menu. Its notification or ring reaches a
   phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).
 

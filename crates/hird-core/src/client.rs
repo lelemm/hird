@@ -4525,7 +4525,8 @@ impl Client {
         if let Some(e) = &draft.effort {
             params["effort"] = json!(e);
         }
-        if let Some(md) = &draft.mode {
+        // The user's choice, else the project's default tier (P628) on this instance.
+        if let Some(md) = crate::project_defaults::draft_mode(&self.state, &chosen) {
             params["mode"] = json!(md);
         }
         if draft.plan_mode {
@@ -5004,6 +5005,20 @@ impl Client {
         let params = json!({ "opId": op, "projectId": p.wire_id, "name": name });
         self.routed(&p.target, m::PROJECT_RENAME, params,
             Call::TargetAction { target: p.target.clone(), action: "rename the project" });
+    }
+
+    /// Set the permission tier a project's new threads start in (`project/setDefaultTier`, P628);
+    /// `project/updated` brings the new state. Only for a project whose `hirdd` says it can, and
+    /// never Full access (the wire type has no such value). Returns the request id so a plate
+    /// can keep its draft and show a failure.
+    pub fn set_project_default_tier(&mut self, project_id: &str, tier: hird_protocol::ProjectDefaultTier) -> Option<RpcId> {
+        let p = self.state.projects.iter().find(|p| p.id == project_id && p.default_tier.is_some()).cloned()?;
+        let params = hird_protocol::ProjectSetDefaultTierParams {
+            op_id: self.op_id(),
+            project_id: p.wire_id.as_str().into(),
+            tier,
+        };
+        Some(self.project_registration_request(&p.target, m::PROJECT_SET_DEFAULT_TIER, &params))
     }
 
     /// Turn thread discovery off or back on for a project (`project/setDiscovery`, P428);

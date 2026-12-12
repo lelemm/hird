@@ -346,6 +346,7 @@ fn project(id: &str, name: &str, folder: &str, discovery: Option<ProjectDiscover
         discovery,
         icon_repo_identity: None,
         folder_missing: None,
+        default_tier: None,
     }
 }
 

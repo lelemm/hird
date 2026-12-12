@@ -77,6 +77,9 @@ open_enum! {
         /// As a daemon feature: `hirdd` implements `worktree/branches` and `worktree/create`'s
         /// `base` (P613).
         WorktreeBase = "worktreeBase",
+        /// As a daemon feature: `hirdd` stores a project's default permission tier and answers
+        /// `project/setDefaultTier` (P628, proposed).
+        ProjectDefaultTier = "projectDefaultTier",
         ThreadWake = "threadWake",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.

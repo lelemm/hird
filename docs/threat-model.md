@@ -350,8 +350,12 @@ confirmed.
   unquoted on a command line. A never-ask mode cannot be saved in a schedule (N37). A run
   cannot answer an approval or a question. Reading events uses the target's existing forge
   login and opens no listener.
-- **Project default tier (P628).** The stored tier is never `fullAccess`. HIRD still answers
-  no approval itself; the harness asks less.
+- **Project default tier (P628).** The stored tier is never `fullAccess`: `hirdd` refuses any
+  value but `harnessDefault`, `ask` and `auto`, and reads anything else found in `projects.json`
+  as `harnessDefault`; the wire type has no Full access value, and the window never picks a mode
+  that never asks for it (P649). Only the user's window sets it (`project/setDefaultTier`, an
+  operation id, never re-sent); no MCP tool reads or writes it, so an agent cannot raise the
+  tier of the threads after it. HIRD still answers no approval itself; the harness asks less.
 - **Tell me when it finishes (P629).** The notification names the thread and its state only,
   and its content is private on the lock screen, as a request's is.
 - **Resume at a limit (P630).** Off by default, per instance. The wake carries no new text
