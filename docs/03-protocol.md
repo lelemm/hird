@@ -155,8 +155,9 @@ that did not agree treats `0x03` as an unknown kind. When compression starts:
   share a `0x03` frame up to 16 KiB of raw bytes, so a small control message never waits for a
   large chunk to decompress. Nothing is held back to wait for more input. A frame above
   1 MiB − 16 KiB travels plain, so a `0x03` frame always fits the frame limit.
-- **Secrets stay out.** A message that names `request/respond`, `inbox/respond` or
-  `hub/ssh/signIn` (an answer to a secret question or form field, an SSH password) is written as
+- **Secrets stay out.** A message that names `request/respond`, `inbox/respond`,
+  `hub/ssh/signIn` or `providerInstance/signInCode` (an answer to a secret question or form
+  field, an SSH password, a harness sign-in code) is written as
   a plain frame in its place, never into the shared context ([threat model](threat-model.md)).
 - **Limits.** One `0x03` frame decompresses to at most 1 MiB + 4 bytes (one largest inner
   frame). A larger result, corrupt data, an ended stream, an empty payload, a piece that ends
@@ -329,7 +330,10 @@ all are additive and older hubs may return method not found. See the
 | `provider/list` | All provider instances on this target, each with a full [descriptor](04-providers.md#the-contract): status, backend in use, capabilities, models. |
 | `provider/refresh` | Force a re-probe of one instance or all (re-detect install, sign-in, models). |
 | `providerInstance/add` · `update` · `remove` | Manage instances: kind, optional name, endpoint settings such as a socket path. |
+| `providerInstance/maintain` | `{ opId, instance, action: signIn \| update \| restartDaemon, confirmed }` → `{ outcome, command?, interrupts?, reason?, output?, url?, userCode?, acceptsCode }` (P633, *Proposed*). Runs the harness's own sign-in, updater or daemon restart, on the user's click only, under the `harnessSignIn` / `harnessUpdate` / `harnessDaemonRestart` capabilities. An update or a restart answers `needsConfirmation` (the command, and the turns a restart would interrupt) until `confirmed`, sent with a new operation id; `uncertain` is shown and never re-sent ([04](04-providers.md#backend-selection)). |
+| `providerInstance/signInCode` | `{ opId, instance, code }`: the code a sign-in page showed, for a sign-in that answered `acceptsCode`. A secret: its frames stay out of the shared compression context. |
 | → `provider/updated` | An instance's descriptor changed. Carries a monotonically increasing `revision`. |
+| → `providerInstance/maintenance` | `{ instance, action, outcome, reason? }`: a sign-in the user started has ended; the instance is probed again. |
 
 ### Threads
 

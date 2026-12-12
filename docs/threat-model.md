@@ -125,8 +125,9 @@ Review any change that touches one of these with the matching rules below.
     user saved starts a turn on a target with nobody present, at a time or on a forge event
     that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
     new MCP tool, `propose_schedule`; the user saves it.
-17. **Harness maintenance** (*Proposed*, P633, not built): on the user's click `hirdd` runs a
-    harness's own updater and restarts its daemon.
+17. **Harness maintenance** (*Proposed*, P633, built): on the user's click `hirdd` runs a
+    harness's own sign-in, updater and daemon restart (`providerInstance/maintain`,
+    `providerInstance/signInCode`).
 18. **Tailnet machines as hub candidates** (*Proposed*, P632, not built): the hub lists the
     machines of its own Tailscale login and offers to add one as an SSH target.
 
@@ -164,7 +165,8 @@ A change that breaks one is a finding unless the same change adds a decision tha
   file an agent reads, a tool's output) shares the compressed context with whatever else flows in
   that direction, and the encrypted transport (SSH, WireGuard) still shows lengths. Messages that
   may carry a secret therefore never enter the context: a message frame naming
-  `request/respond`, `inbox/respond` or `hub/ssh/signIn` is always written plain
+  `request/respond`, `inbox/respond`, `hub/ssh/signIn` or `providerInstance/signInCode` is
+  always written plain
   (`hird_protocol::compress::SECRET_METHODS`, mirrored in `daemon/src/protocol/compression.ts`),
   and so is every fragment of an oversized JSON message (data stream `0`), whose method a
   fragment cannot show.
@@ -362,11 +364,26 @@ confirmed.
   `read_thread` already lets read those threads (D183). A query is bounded in size and time.
 - **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
   the host key confirmed by the user. Being on the tailnet grants nothing by itself.
-- **Harness maintenance (P633).** Update, daemon restart and sign-in run only on the user's
-  action from an attached client, each with an operation id; never from an agent, a schedule
-  or a timer. The commands are the harness's own, with arguments HIRD builds; nothing in them
-  comes from a message or a page. HIRD installs no harness. The code an update brings is
-  chosen by the harness's updater, as when the user runs it in a terminal.
+- **Harness maintenance (P633, built).** Update, daemon restart and sign-in run only on the
+  user's action from an attached client, through `providerInstance/maintain`, each with an
+  operation id in the operation log (a repeated id never runs the command again); never from an
+  agent, a schedule or a timer — the `hird` MCP tools have none of it (tested), and nothing in
+  `hirdd` calls it by itself. The commands are the harness's own (`codex login --device-auth`,
+  `codex update`, `codex app-server daemon restart`, `claude auth login`, `claude update`),
+  run with the executable and environment the instance already uses and arguments HIRD builds;
+  nothing in them comes from a message or a page, and no shell is involved. An update or a
+  restart runs only with `confirmed`, after the client showed the command and, for a restart,
+  the turns it would interrupt. HIRD installs no harness. The code an update brings is chosen
+  by the harness's updater, as when the user runs it in a terminal.
+  - *Sign-in.* The address the harness prints is opened in the client's browser: a target that
+    is not trusted could print any address, but it can already show the user any text; the
+    address is shown beside the sign-in, and `hirdd` takes only an `https` address. The sign-in code the user
+    pastes back (`providerInstance/signInCode`) is written to that command's input only, is
+    never logged or echoed in a result, and its frames stay out of the shared compression
+    context. One sign-in per instance runs at a time and ends after 15 minutes.
+  - *Restart.* It interrupts every client of that Codex daemon, HIRD's turns and other
+    programs'; the confirmation lists the threads HIRD knows of and says other programs are
+    interrupted too.
 
 ### Compatibility code (invariant 5)
 

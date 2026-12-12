@@ -1366,3 +1366,59 @@ and nine successive Stop blocks with the same reason and distinct invocation UUI
 - HIRD's own live mesh question returns a cancelled tool result. When the daemon
   has positive evidence that the asking request is gone, there is no provider
   handoff. In either case the decision is recorded under [P600](../decisions.md).
+
+## Harness maintenance: sign-in, update, daemon restart (verified 2026-12-12, P633)
+
+Read from the installed tools on the owner's Arch machine with `--help` and read-only commands
+only: nothing was updated, stopped, restarted, signed in or signed out. The two sign-in commands
+were started once each in a **throwaway** config folder (`CLAUDE_CONFIG_DIR` / `CODEX_HOME` set
+to a new temporary directory) and stopped after a few seconds, only to see what they print
+without a terminal; no account was touched.
+
+**Claude Code 2.1.332** (npm global install, `claude doctor`: "Running: npm-global (2.1.332)",
+"Auto-updates: enabled", channel `latest`):
+
+| Command | What its help / output says |
+| --- | --- |
+| `claude update` (alias `upgrade`) | "Check for updates and install if available; package-manager installs update through the package manager". No option. There is **no check-only command**: `claude doctor` reports the running version, the install method and auto-update state, not the latest version. |
+| `claude auth login` | Options `--claudeai` (default), `--console`, `--email`, `--sso`. Without a terminal it prints `Opening browser to sign in…`, `If the browser didn't open, visit:`, an `https://claude.ai/oauth/authorize?…` address, then `Paste code here if prompted >` and **reads the code from its standard input**. |
+| `claude auth status` | `--json` (default) or `--text`; `loggedIn`, method, account. Already used by the probe. |
+| `claude install [target]` | Installs the native build. **HIRD never runs it** (owner: HIRD does not install a harness). |
+
+Whether `claude update` disturbs a running session could not be observed without updating.
+The Claude provider runs `claude` as SDK child processes; on Linux a running process keeps the
+file it started from, and the provider resolves the executable when it is created (`realpath`),
+so an update applies to processes started after it, and the instance is probed again at once.
+On Windows a running `claude.exe` may be locked: an update may fail there and says so. Not
+verified on Windows.
+
+**Codex, codex-cli 0.172.0** (npm global install; managed daemon package
+`~/.codex/packages/app-server-daemon/current`):
+
+| Command | What its help / output says |
+| --- | --- |
+| `codex update` | "Update Codex to the latest version". Only `-c`, `--enable`, `--disable`. Updates the CLI. |
+| `codex app-server daemon version` | "Print local CLI and running app-server versions as JSON". Read-only. On this machine: `{"status":"running","backend":"pid","managedCodexPath":"…/packages/app-server-daemon/current/bin/codex","managedCodexVersion":"0.177.3","socketPath":"…","cliVersion":"0.172.0","appServerVersion":"0.177.3"}` — the **daemon runs its own managed package**, here newer than the CLI. |
+| `codex app-server daemon restart` | "Restart the local app server daemon". No option of its own. |
+| `codex app-server daemon stop` | "Stop the local app server daemon". HIRD does not use it. |
+| `codex app-server daemon update` | "Update the daemon package (may interrupt running work)"; `-y/--yes` skips its own prompt; `--from-cli` "Copy and pin this CLI package". HIRD does not use it (see below). |
+| `codex app-server daemon start` | "Start … if it is not already running". Already used (P13, P130). |
+| `$CODEX_HOME/version.json` | Codex's own update check: `{"latest_version":"0.175.0","last_checked_at":"…","dismissed_version":null}`. |
+| `codex login` | Starts a local server on `localhost:1455` and prints an `https://auth.openai.com/oauth/authorize?…redirect_uri=http://127.0.0.1:1455/…` address — a browser on another machine cannot reach that callback. It says so itself: "On a remote or headless machine? Use `codex login --device-auth` instead." |
+| `codex login --device-auth` | Prints `https://auth.openai.com/codex/device` and a one-time code (`XXXX-XXXXX`, "expires in 15 minutes"), in ANSI colour, and waits. Works with the browser anywhere. |
+
+**What each button runs** (P633, as built):
+
+- **Sign in…** — Codex: `codex login --device-auth` (the address and the code are shown; the
+  address opens in the client's browser, which may be on another machine than the target).
+  Claude Code: `claude auth login`; the address opens in the client's browser and the code the
+  page shows is pasted back into HIRD, which writes it to the command's input.
+- **Update to ‹version›… / Update…** — `codex update`; `claude update`. The harness's own
+  updater, so HIRD chooses no location and no package manager. Codex's version comes from
+  `version.json`; Claude Code reports none without installing, so its button has no version.
+- **daemon still on ‹version› · Restart** — Codex only (a capability, not a kind check):
+  `codex app-server daemon restart`, offered when `daemon version` says the **managed package**
+  is newer than the running app server, since a restart runs the package. It is not offered
+  when only the CLI is newer than the daemon (a restart would start the same package again);
+  `daemon update --from-cli` would pin the CLI's package but replaces the daemon's own update
+  channel, which is a choice HIRD leaves to the user (open question, P674).
