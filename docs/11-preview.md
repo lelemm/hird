@@ -525,7 +525,8 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   answer is journaled before the grant is written: a crash between the two leaves no grant, and
   the agent is asked again.
 - With a grant, an agent may also drive a tab the user opened in that profile; from then on it
-  is that thread's tab. A tab another thread drives stays that thread's.
+  is that thread's tab (owner, 2026-12-12). The user's own tabs and casts need no grant: only
+  agents' tools ask. A tab another thread drives stays that thread's.
 - The tools behave as in the window's browser: the same page scripts
   (`daemon/src/browser/page-scripts.ts`, kept equal to the window's by a test), the same
   addresses, key names, load wait (20 s bound, 1.5 s grace) and messages. Tab ids start with
@@ -563,7 +564,8 @@ Intune-managed Cloud PC**, as is everything about that machine.
   **Copy** and how long it lasts; per paired profile **Open** (when not running) and **Forget**,
   and under it the threads whose agents may use it, each with **Revoke** (P680).
 - Choosing a profile for a thread does not let its agents use it: they ask in the thread like
-  any other (P680). The user's own actions in the cast need no such permission.
+  any other (P680). The user's own actions in the cast need no such permission (owner,
+  2026-12-12).
 - **The tabs** of the thread there appear in its browser area, the user's and its agents'
   (an agent's added without changing the user's view). Closing one closes it on the target.
 - **One cast per tab, in the client that shows it.** The window casts only the visible

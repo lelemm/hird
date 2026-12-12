@@ -337,7 +337,7 @@ inspection executes catalog files, and neither alters a loaded revision.
   start the browser itself, without HIRD. No key `hirdd` can read is out of its reach: the OS
   keyring and every file of the user are open to the same user. What limits it is the
   harness's own approval mode for commands (P342, P437), which HIRD shows on every thread. This
-  is accepted, as for every same-user program; the permission still stops the agent's browser
+  risk is **accepted by the owner** (2026-12-12, P680), as for every same-user program; the permission still stops the agent's browser
   tools, and the user sees the browser's debugging bar whenever a tab is driven.
 - **The user can see and stop it.** While HIRD drives a tab, the browser shows its own bar,
   "… started debugging this browser", with **Cancel**, in every window of the profile. Agents'
