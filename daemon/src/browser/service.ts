@@ -1,7 +1,8 @@
 // The browser on the target (P638): the user's own browsers, through HIRD's extension in the
 // profiles they paired. Lists browsers × profiles, pairs and forgets profiles, opens a profile
-// that is not running, and carries out agents' `browser_*` tools in a paired profile the user
-// allowed agents to use, with no window or phone attached.
+// that is not running, and carries out agents' `browser_*` tools in a paired profile, with no
+// window or phone attached. Listing tabs needs nothing more; everything else needs the user's
+// permission for that thread and that profile, asked in the thread (P680).
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -17,6 +18,14 @@ import { detectBrowsers, findInstance, openProfile, profilesOf, type BrowserKind
 
 /** HIRD's extension id: Chrome derives it from the public key in extension/src/manifest.json. */
 export const EXTENSION_ID = "epdphlcmihhcbdglgplobajpclnfkfjk";
+
+/** What an agent asks to do in a profile, for the request the user answers (P680). */
+export interface BrowserAsk { pairing: string; browser: string; profile: string; summary: string }
+/**
+ * Asks the user in the thread. Resolves once they allowed it (the grant is recorded by then);
+ * throws, in words for the agent, when they denied it or have not answered yet.
+ */
+export type BrowserAuthorize = (threadId: string, ask: BrowserAsk) => Promise<void>;
 const DIAGNOSTICS_MAX = 2000;
 const DETECT_CACHE_MS = 2000;
 
@@ -48,7 +57,10 @@ export class TargetBrowserService {
   readonly bridge: Bridge;
   readonly extensionIds: string[];
   private detected: { at: number; value: Promise<BrowserKind[]> } | null = null;
+  /** Tabs by name. A tab an agent listed but no thread drives yet has `threadId` "". */
   private readonly tabs = new Map<string, AgentTab>();
+  /** Raises the permission request; set by the agent mesh. Without it, agents only list. */
+  authorize: BrowserAuthorize | null = null;
   /** Profiles whose tabs are being checked again after their extension reconnected. */
   private readonly reconciling = new Map<string, Promise<void>>();
   private nextTab = 1;
@@ -179,16 +191,16 @@ export class TargetBrowserService {
   private profileRow(dir: string, name: string, extension: TargetBrowserProfile["extension"], pairing?: Pairing): TargetBrowserProfile {
     return {
       dir, name, extension,
-      ...(pairing ? { pairing: { id: pairing.id, agents: pairing.agents, pairedAt: pairing.pairedAt,
+      ...(pairing ? { pairing: { id: pairing.id, grants: (pairing.grants ?? []).map(g => ({ threadId: g.threadId, grantedAt: g.grantedAt })), pairedAt: pairing.pairedAt,
         ...(pairing.extensionVersion ? { extensionVersion: pairing.extensionVersion } : {}),
         ...(pairing.browserVersion ? { browserVersion: pairing.browserVersion } : {}) } } : {}),
       connected: !!pairing && !!this.bridge.connections.get(pairing.id)?.open,
     };
   }
 
-  async pair(agents: boolean): Promise<{ code: string; expiresAt: number }> {
+  async pair(): Promise<{ code: string; expiresAt: number }> {
     try {
-      const r = await this.bridge.newCode(agents);
+      const r = await this.bridge.newCode();
       this.changed();
       return r;
     } catch (e) {
@@ -206,8 +218,19 @@ export class TargetBrowserService {
     if (changed) this.saveThreads();
   }
 
-  setAgents(id: string, agents: boolean): void {
-    if (!this.bridge.setAgents(id, agents)) throw new RpcError("invalid_params", "There is no such pairing.");
+  /** Whether this thread's agents may use the profile holding this pairing (P680). */
+  granted(pairing: string, threadId: string): boolean {
+    return this.bridge.pairings().some(p => p.id === pairing && (p.grants ?? []).some(g => g.threadId === threadId));
+  }
+
+  /** The user allowed a thread's agents to use a profile. */
+  grant(pairing: string, threadId: string): void {
+    if (!this.bridge.setGrant(pairing, threadId, true)) throw new RpcError("invalid_params", "There is no such pairing.");
+  }
+
+  /** `targetBrowser/revoke`: the thread's agents are asked again next time. */
+  revoke(pairing: string, threadId: string): void {
+    if (!this.bridge.setGrant(pairing, threadId, false)) throw new RpcError("invalid_params", "There is no such pairing.");
   }
 
   async open(browser: string, dir: string): Promise<void> {
@@ -222,74 +245,106 @@ export class TargetBrowserService {
 
   // ── Agents' browser tools ──────────────────────────────────────────────────────────────
 
-  /** A connected profile agents may use, if any. */
-  agentConnection(): Connection | undefined {
-    for (const p of this.bridge.pairings()) {
-      if (!p.agents) continue;
-      const c = this.bridge.connections.get(p.id);
-      if (c?.open) return c;
-    }
-    return undefined;
-  }
-
-  /** Agents may use the profile holding this pairing: the user's **Agents** switch, and only it. */
-  private agentsAllowed(pairing: string): boolean {
-    return this.bridge.pairings().some(p => p.id === pairing && p.agents);
+  /** The connected profiles, in the list's order. */
+  private connected(): Connection[] {
+    return this.bridge.pairings().map(p => this.bridge.connections.get(p.id)).filter((c): c is Connection => !!c?.open);
   }
 
   /**
-   * Agents' calls of this thread stay here: it uses a profile here that agents may use, or has
-   * tabs here they may still use.
+   * The profile an agent's new tab opens in: the one the user chose for the thread's browser,
+   * else one this thread may use already, else the first connected.
    */
-  servesThread(threadId: string): boolean {
+  private openConnection(threadId: string): Connection | undefined {
     const chosen = this.threadPairing.get(threadId);
-    if (chosen) return this.agentsAllowed(chosen);
-    for (const t of this.tabs.values()) if (t.threadId === threadId && this.agentsAllowed(t.pairing)) return true;
+    if (chosen) return this.bridge.connections.get(chosen)?.open ? this.bridge.connections.get(chosen) : undefined;
+    const all = this.connected();
+    return all.find(c => this.granted(c.pairing.id, threadId)) ?? all[0];
+  }
+
+  /** The thread's browser uses a profile here, or the thread drives tabs here: its calls stay here. */
+  servesThread(threadId: string): boolean {
+    if (this.threadPairing.has(threadId)) return true;
+    for (const t of this.tabs.values()) if (t.threadId === threadId) return true;
     return false;
   }
 
-  /**
-   * The connection an agent's new tab goes to: the profile the user chose for the thread, or
-   * else a profile the user allowed agents to use.
-   */
-  private connectionFor(threadId: string): Connection | undefined {
-    const chosen = this.threadPairing.get(threadId);
-    if (chosen) {
-      if (!this.agentsAllowed(chosen)) {
-        throw new RpcError("policy_denied", "The user does not let agents use the browser profile this thread uses on its machine.");
-      }
-      return this.bridge.connections.get(chosen)?.open ? this.bridge.connections.get(chosen) : undefined;
-    }
-    return this.agentConnection();
+  /** A paired profile is connected: agents can at least list its tabs. */
+  available(): boolean {
+    return this.connected().length > 0;
   }
 
-  available(): boolean {
-    return !!this.agentConnection();
+  /** "Microsoft Edge" and "Work" for a pairing, for the request the user answers. */
+  private async names(pairing: string): Promise<{ browser: string; profile: string }> {
+    for (const b of (await this.list()).browsers) {
+      const p = b.profiles.find(x => x.pairing?.id === pairing);
+      if (p) return { browser: b.id === "other" ? "A browser" : b.name, profile: p.name };
+    }
+    return { browser: "A browser", profile: "a paired profile" };
+  }
+
+  /** Nothing but listing runs before the user allowed this thread to use the profile (P680). */
+  private async permit(threadId: string, pairing: string, summary: string): Promise<void> {
+    if (this.granted(pairing, threadId)) return;
+    if (!this.authorize) throw new RpcError("policy_denied", "The user has not allowed this thread's agents to use this browser profile.");
+    await this.authorize(threadId, { pairing, ...(await this.names(pairing)), summary });
+    if (!this.granted(pairing, threadId)) throw new RpcError("policy_denied", "The user has not allowed this thread's agents to use this browser profile.");
+  }
+
+  /** Every tab of the connected profiles, titles and addresses only: what agents may read unasked. */
+  private async listAll(): Promise<BrowserTab[]> {
+    const out: BrowserTab[] = [];
+    for (const conn of this.connected()) {
+      let open: { tabId: number; windowId: number; url: string; title: string; status: string }[];
+      try {
+        open = await conn.call("tabs.query", {}) as typeof open;
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(open)) continue;
+      const ids = new Set(open.map(t => t.tabId));
+      for (const [name, t] of this.tabs) if (t.pairing === conn.pairing.id && !t.threadId && !ids.has(t.tabId)) this.tabs.delete(name);
+      for (const o of open) {
+        let t = [...this.tabs.values()].find(x => x.pairing === conn.pairing.id && x.tabId === o.tabId);
+        if (!t) {
+          t = { name: `tb-${this.nextTab++}`, threadId: "", pairing: conn.pairing.id, tabId: o.tabId, windowId: o.windowId,
+            url: o.url, title: o.title, loading: o.status === "loading", busySeen: false, attached: false, events: [], seq: 0 };
+          this.tabs.set(t.name, t);
+        }
+        if (o.url.startsWith("chrome-extension://") || o.url.startsWith("devtools://")) continue;
+        out.push({ tab: t.name, url: o.url || t.url, title: o.title, loading: o.status === "loading" });
+      }
+    }
+    return out;
   }
 
   /** `browser/call` carried out by `hirdd` in the target browser. */
   async call(p: BrowserCallParams): Promise<BrowserCallResult> {
     const action = p.action as BrowserAction;
     await this.settled();
-    if (action.kind === "list") {
-      return { kind: "list", tabs: [...this.tabs.values()].filter(t => t.threadId === p.threadId).map(t => this.wire(t)) };
-    }
+    if (action.kind === "list") return { kind: "list", tabs: await this.listAll() };
     if (action.kind === "open") {
-      const conn = this.connectionFor(p.threadId);
+      const conn = this.openConnection(p.threadId);
       if (!conn) {
         throw new RpcError("no_window", this.threadPairing.has(p.threadId)
           ? "The browser profile this thread uses on its machine is not connected; open it there."
-          : "No browser profile on this machine is paired for agents, and no HIRD window is open.");
+          : "No paired browser profile on this machine is connected, and no HIRD window is open.");
       }
-      const { tab, started } = await this.openTab(p.threadId, conn, address(action.url));
+      const url = address(action.url);
+      await this.permit(p.threadId, conn.pairing.id, `Open ${url} in a new window`);
+      if (!conn.open) throw new RpcError("internal_error", "The browser profile disconnected.");
+      const { tab, started } = await this.openTab(p.threadId, conn, url);
       const state = await this.waitLoad(tab, started);
       return { kind: "open", ...state };
     }
     const name = (action as { tab: string }).tab;
     const tab = this.tabs.get(name);
-    if (!tab || tab.threadId !== p.threadId) throw noTab(name);
-    if (!this.agentsAllowed(tab.pairing)) {
-      throw new RpcError("policy_denied", "The user stopped agents using this browser profile.");
+    if (!tab || (tab.threadId && tab.threadId !== p.threadId)) throw noTab(name);
+    await this.permit(p.threadId, tab.pairing, summarize(action, tab));
+    if (this.tabs.get(name) !== tab) throw noTab(name);
+    // A tab the user opened becomes this thread's once its agent may drive it.
+    if (!tab.threadId) {
+      tab.threadId = p.threadId;
+      this.tabsChanged(p.threadId);
     }
     const conn = this.bridge.connections.get(tab.pairing);
     if (!conn?.open) throw new RpcError("internal_error", "The browser profile holding this tab is not connected.");
@@ -349,7 +404,7 @@ export class TargetBrowserService {
   }
 
   private tabsChanged(threadId: string): void {
-    if (this.tabsTimers.has(threadId)) return;
+    if (!threadId || this.tabsTimers.has(threadId)) return;
     const timer = setTimeout(() => {
       this.tabsTimers.delete(threadId);
       this.opts.broadcast("targetBrowser/tabsChanged", this.threadState(threadId));
@@ -536,5 +591,23 @@ export class TargetBrowserService {
         }
         break;
     }
+  }
+}
+
+/** One plain line for the request: what the agent asked to do, and where. */
+function summarize(action: BrowserAction, tab: AgentTab): string {
+  const page = tab.title ? `“${tab.title}” (${tab.url})` : tab.url || "a tab";
+  switch (action.kind) {
+    case "navigate": return action.url ? `Go to ${action.url} in ${page}` : `Go ${action.history ?? "back"} in ${page}`;
+    case "snapshot": return `Read the page ${page}`;
+    case "screenshot": return `Take a picture of ${page}`;
+    case "click": return `Click in ${page}`;
+    case "type": return `Type in ${page}`;
+    case "press": return `Press keys in ${page}`;
+    case "eval": return `Run a script in ${page}`;
+    case "console": return `Read the console of ${page}`;
+    case "network": return `Read the network requests of ${page}`;
+    case "close": return `Close ${page}`;
+    default: return `Use ${page}`;
   }
 }

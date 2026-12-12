@@ -439,7 +439,7 @@ the user's browser profile ── HIRD extension ── WebSocket, dialled ─�
 | | Local host (CEF, WebView) | Browser on target |
 | --- | --- | --- |
 | Which browser | HIRD's own engine on the PC or phone | The user's own Chrome, Edge, Chromium or Brave on the target, in a profile they paired, with its sign-ins and its machine's policies |
-| An agent's `browser_*` tools with no client attached | "No HIRD window is open" | Carried out by `hirdd` in a profile the user allowed agents to use |
+| An agent's `browser_*` tools with no client attached | "No HIRD window is open" | Carried out by `hirdd` in a paired profile: listing tabs unasked, anything else once the user allowed that thread (P680) |
 | Network | The PC's or the phone's (target-local addresses through HIRD's tunnel) | Everything leaves from the target, as that browser always does |
 | What a page sees | An ordinary browser | An ordinary browser: `navigator.webdriver` is false (spike). The user sees the browser's bar "… started debugging this browser · Cancel" while HIRD drives a tab |
 | A tap or a scroll | Handled on the device | A round trip on the link (about 1 s on a 1 Mbit/s phone link; spike) |
@@ -469,8 +469,7 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
 
 ### Pairing and the loopback listener (P638)
 
-- The user asks HIRD to **pair a browser profile** (`targetBrowser/pair`), choosing whether
-  agents may use it. HIRD shows a one-time code, `hird:<port>:<secret>`, valid 10 minutes, which
+- The user asks HIRD to **pair a browser profile** (`targetBrowser/pair`). HIRD shows a one-time code, `hird:<port>:<secret>`, valid 10 minutes, which
   the user pastes into the extension's popup in that profile. A browser started with an
   extension page as its address does not open it, so there is no automatic pairing; the paste is
   also the user's explicit consent for that profile.
@@ -490,8 +489,6 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   (`targetBrowser/unpair`) disconnects the profile and refuses it from then on; the extension
   keeps its copy until the user chooses **Forget** in its popup, because a refusal comes before
   any proof and could come from something that is not HIRD.
-- Agents lose a profile as soon as the user turns **Agents** off: calls on tabs they already
-  have there are refused, and their threads go back to a window.
 - **Keeping the connection.** `hirdd` pings every 20 s (WebSocket traffic keeps an MV3 service
   worker alive), and the extension's 30-second alarm re-dials after a worker suspend or a
   `hirdd` restart; it backs off from 1 s to 30 s.
@@ -505,14 +502,34 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
 
 ### Agents' browser tools through it
 
-- When no window serves a thread's browser (the hub answers `no_window`) and a connected profile
-  allows agents, `hirdd` carries out `browser/call` there itself. A thread whose tabs are there
+- When no window serves a thread's browser (the hub answers `no_window`) and a paired profile is
+  connected, `hirdd` carries out `browser/call` there itself. A thread whose tabs are there
   keeps using it. A window, when one is open, still serves the thread as before; slice 2 adds
   the host choice.
+- **Permission (P680, decided by the owner on 2026-12-12).** With no permission, an agent may
+  list the tabs of the paired profiles on its own machine: their titles and addresses, and an
+  id for each, nothing else. Anything more needs the user's permission for that thread and that
+  profile: opening, navigating, reading the page, a picture, clicking, typing, keys, scripts,
+  console, network, closing. `hirdd` asks in the agent's thread with a **browser permission**
+  request (`browserPermission`) naming the browser, the profile, the machine and what the agent
+  asked to do; it is an ordinary HIRD request: journaled before anything else, counted in
+  *Needs you*, drawn by egui and Android from the shared controller, answered only by the user
+  (never by HIRD, never by another agent's message, and not by HIRD in a never-ask mode, since
+  it is not a harness tool approval), and it holds neither the thread nor its composer (P600).
+  Nothing runs before the answer; a tool call waits 40 s and then tells the agent the request is
+  still open, and a later answer is told to the agent.
+- **The grant** is for that thread and that profile, and lasts until the user revokes it
+  (Settings → Browsers lists the threads holding one, each with **Revoke**;
+  `targetBrowser/revoke`) or forgets the profile. A worker does not inherit its parent's grant.
+  A denial is remembered for the turn it answered, so the agent is not asked again at once. The
+  answer is journaled before the grant is written: a crash between the two leaves no grant, and
+  the agent is asked again.
+- With a grant, an agent may also drive a tab the user opened in that profile; from then on it
+  is that thread's tab. A tab another thread drives stays that thread's.
 - The tools behave as in the window's browser: the same page scripts
   (`daemon/src/browser/page-scripts.ts`, kept equal to the window's by a test), the same
   addresses, key names, load wait (20 s bound, 1.5 s grace) and messages. Tab ids start with
-  `tb-`; an agent sees only its own thread's tabs.
+  `tb-`.
 - **Each agent tab is a window of its own** (P635): only the tab in front of a window renders.
   It opens blank, gets `chrome.debugger`, console and network watching, and then loads the
   address, so the page's first requests are seen. The user sees the window and the debugging
@@ -542,9 +559,11 @@ Intune-managed Cloud PC**, as is everything about that machine.
   profile…** opens Settings → Browsers.
 - **The Commander**: **Browser on the machine…** (`browser-on-machine`) lists the same profiles.
 - **Settings → Browsers**: per target, the browser × profile list with whether the extension is
-  installed, paired and connected; **Pair a browser profile** (with **Agents may use it**)
-  shows the one-time code with **Copy** and how long it lasts; per paired profile **Agents**
-  and **Forget**.
+  installed, paired and connected; **Pair a browser profile** shows the one-time code with
+  **Copy** and how long it lasts; per paired profile **Open** (when not running) and **Forget**,
+  and under it the threads whose agents may use it, each with **Revoke** (P680).
+- Choosing a profile for a thread does not let its agents use it: they ask in the thread like
+  any other (P680). The user's own actions in the cast need no such permission.
 - **The tabs** of the thread there appear in its browser area, the user's and its agents'
   (an agent's added without changing the user's view). Closing one closes it on the target.
 - **One cast per tab, in the client that shows it.** The window casts only the visible

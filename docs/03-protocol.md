@@ -625,10 +625,10 @@ reached through HIRD's browser extension, which dials `hirdd` on loopback
 
 | Method | Purpose |
 | --- | --- |
-| `targetBrowser/list` | `{}` → `{ browsers: [{ id, name, side?, canOpen, profiles: [{ dir, name, extension, pairing?, connected }] }], extensionIds, listener: { listening, port?, error? } }`. The target's Chromium-family browsers (a WSL target: the Windows side's, `side: "windows"`) and each one's profiles from its `Local State`; `extension` is `installed` or `missing`, read from the profile's preferences; `pairing` is `{ id, agents, pairedAt, extensionVersion?, browserVersion? }`. A paired profile `hirdd` could not place is listed under the browser `other`. Read-only. |
-| `targetBrowser/pair` | `{ opId, agents }` → `{ code, expiresAt }`: a one-time code (`hird:<port>:<secret>`, 10 minutes) the user pastes into the extension's popup in the profile to pair. `hirdd` starts listening on loopback if it was not. `agents`: whether agents' `browser_*` tools may use that profile. |
+| `targetBrowser/list` | `{}` → `{ browsers: [{ id, name, side?, canOpen, profiles: [{ dir, name, extension, pairing?, connected }] }], extensionIds, listener: { listening, port?, error? } }`. The target's Chromium-family browsers (a WSL target: the Windows side's, `side: "windows"`) and each one's profiles from its `Local State`; `extension` is `installed` or `missing`, read from the profile's preferences; `pairing` is `{ id, grants: [{ threadId, grantedAt }], pairedAt, extensionVersion?, browserVersion? }`, `grants` being the threads the user allowed to use it (P680). A paired profile `hirdd` could not place is listed under the browser `other`. Read-only. |
+| `targetBrowser/pair` | `{ opId }` → `{ code, expiresAt }`: a one-time code (`hird:<port>:<secret>`, 10 minutes) the user pastes into the extension's popup in the profile to pair. `hirdd` starts listening on loopback if it was not. |
 | `targetBrowser/unpair` | `{ opId, pairing }` → `{}`: forget a pairing; its extension is disconnected and refused from then on. It keeps its copy until the user chooses **Forget** in its popup: a refusal comes before any proof, so it could come from something that is not HIRD, and the extension never deletes a pairing on its word. |
-| `targetBrowser/setAgents` | `{ opId, pairing, agents }` → `{}`. |
+| `targetBrowser/revoke` | `{ opId, pairing, threadId }` → `{}`: take back a thread's permission to use the profile (P680); its agents are asked again next time. |
 | `targetBrowser/open` | `{ opId, browser, profileDir }` → `{}`: start the browser on that profile with `--profile-directory` and no other switch; a running browser opens the profile in its own process. Its extension connects by itself. |
 | `targetBrowser/changed` | Notification, daemon → host: the whole `targetBrowser/list` result, after a pairing, a connection or a disconnection. |
 | `targetBrowser/tabs` | `{ threadId }` → `{ threadId, pairing?, connected, tabs: [{ tab, url, title, loading }] }`: the profile this thread's browser uses on the target and the thread's tabs there (the user's and its agents'). Read-only. |
@@ -644,8 +644,14 @@ reached through HIRD's browser extension, which dials `hirdd` on loopback
 | `targetBrowser/castClosed` | Notification, host → daemon: `{ cast }`. The hub sends it when the client that owned the cast detaches, or when a frame comes for a cast it does not know. |
 
 Agents' `browser/call` is unchanged on the wire. When no window serves it (the hub answers
-`no_window`) and a paired profile allows agents, `hirdd` carries it out in that profile itself;
-a thread whose tabs are there stays there. Its tab ids start with `tb-`.
+`no_window`) and a paired profile is connected, `hirdd` carries it out in that profile itself;
+a thread whose tabs are there stays there. Its tab ids start with `tb-`. `list` needs nothing
+more and returns the tabs of every connected paired profile, titles and addresses only; any
+other action first needs the user's permission for that thread and profile, which `hirdd` asks
+with a `browserPermission` request in the thread (P680): `{ requestKind: "browserPermission",
+pairing, browser, profile, summary }`, answered `{ requestKind: "browserPermission", allow }`.
+Like `meshPermission` it is `hirdd`'s own request: it outlives its turn, only a client answers
+it, and HIRD never answers it itself.
 
 ### Skills
 

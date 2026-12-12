@@ -277,6 +277,8 @@ export interface CoreMeshHooks {
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void;
   /** Adds the mesh's relationships to a summary. */
   decorate(rt: ThreadRuntime, summary: ThreadSummary): void;
+  /** Answers a `browserPermission` request (P680). */
+  respondBrowser?(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
   /** Answers a request the mesh raised (`meshPermission`). */
   respond(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
   applyPermissionDecision?(rt: ThreadRuntime, decision: MeshPermissionDecision): void | Promise<void>;
@@ -980,7 +982,7 @@ export class Core {
           if (turnEnded && r.recoveredQuestion) r.recoveredQuestion.detached = true;
         }
         // An idle turn probe cannot settle a request recovered from staging.
-        else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
+        else if (r.state === "pending" && ended && r.turnId === turn && !hirdOwnRequest(r)
           && !r.recoveredPending && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
           await this.setRequestState(rt, r, "expired", null);
         }
@@ -1720,8 +1722,8 @@ export class Core {
     return this.targetBrowser.list();
   }
 
-  targetBrowserPair(p: { opId: string; agents: boolean }): Promise<TargetBrowserPairResult> {
-    return this.ops.run("targetBrowser/pair", p.opId, () => this.targetBrowser.pair(p.agents === true));
+  targetBrowserPair(p: { opId: string }): Promise<TargetBrowserPairResult> {
+    return this.ops.run("targetBrowser/pair", p.opId, () => this.targetBrowser.pair());
   }
 
   targetBrowserUnpair(p: { opId: string; pairing: string }): Promise<Record<string, never>> {
@@ -1731,9 +1733,9 @@ export class Core {
     });
   }
 
-  targetBrowserSetAgents(p: { opId: string; pairing: string; agents: boolean }): Promise<Record<string, never>> {
-    return this.ops.run("targetBrowser/setAgents", p.opId, async () => {
-      try { this.targetBrowser.setAgents(String(p.pairing), p.agents === true); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+  targetBrowserRevoke(p: { opId: string; pairing: string; threadId: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/revoke", p.opId, async () => {
+      try { this.targetBrowser.revoke(String(p.pairing), String(p.threadId)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
       return {};
     });
   }
@@ -2401,7 +2403,7 @@ export class Core {
   private requestCanSurviveHandover(rt: ThreadRuntime, rec: RequestRecord): boolean {
     if (rt.requestLedgerUnknown || (rec.turnId && rt.activeTurn === rec.turnId)) return false;
     // HIRD-owned permission prompts intentionally outlive their asking turn.
-    if (rec.requestKind === "meshPermission") return false;
+    if (hirdOwnRequest(rec)) return false;
     if (this.isQuestion(rec)) return this.questionDismissal(rt, rec)?.kind === "local";
     if (!rec.turnId) return false;
     const provider = this.registry.get(rt.record.instance)?.provider;
@@ -6203,6 +6205,12 @@ ${plan.markdown}` : p.feedback!;
         await this.mesh.respond(rt, rec, p.response, client);
         return {};
       }
+      if (rec.requestKind === "browserPermission") {
+        // hirdd's own request (P680): the user's answer for the thread and the profile.
+        if (!this.mesh?.respondBrowser) throw notActed("capability_missing", "the agent mesh is not available");
+        await this.mesh.respondBrowser(rt, rec, p.response, client);
+        return {};
+      }
       // A sub-agent's answer is its parent's orchestration acted on.
       await this.mesh?.humanInput?.(writer ?? rt);
       if (rec.meshQuestion && questionAnswer) {
@@ -8059,8 +8067,8 @@ ${plan.markdown}` : p.feedback!;
         await this.endMeshQuestion(rt, r, ev.status === "interrupted" && !r.recoveredPending);
         continue;
       }
-      // A mesh permission prompt is hirdd's own, not the harness's: it outlives the turn.
-      if (r.requestKind === "meshPermission") continue;
+      // A mesh or browser permission prompt is hirdd's own, not the harness's: it outlives the turn.
+      if (hirdOwnRequest(r)) continue;
       if (r.state === "pending" && r.dismissStop) continue; // settle the explicit dismissal after the durable turn ending
       if (r.state === "pending" && (r.recoveredQuestion || (this.isQuestion(r) && r.recoveredPending))) {
         // Recovered requests remain visible until the user can settle them.
@@ -8672,4 +8680,9 @@ export { lastSeqOf, applyDelta };
 /** The user message a `!command` is journaled as (P344): the text `!command`, as a command. */
 function shellParts(command: string): InputPart[] {
   return [{ type: "text", text: `!${command}`, role: "command" } as InputPart];
+}
+
+/** A request hirdd raised itself, not the harness: it outlives its turn and only the user answers it. */
+function hirdOwnRequest(r: RequestRecord): boolean {
+  return r.requestKind === "meshPermission" || r.requestKind === "browserPermission";
 }

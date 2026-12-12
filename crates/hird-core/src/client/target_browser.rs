@@ -56,9 +56,9 @@ impl Client {
     }
 
     /// A one-time pairing code for the target; it arrives in `state.target_browser.codes`.
-    pub fn target_browser_pair(&mut self, target: &TargetId, agents: bool) {
+    pub fn target_browser_pair(&mut self, target: &TargetId) {
         let op = self.op_id();
-        self.routed(target, m::TARGET_BROWSER_PAIR, json!({ "opId": op, "agents": agents }), Call::TargetBrowser(TbCall::Pair(target.clone())));
+        self.routed(target, m::TARGET_BROWSER_PAIR, json!({ "opId": op }), Call::TargetBrowser(TbCall::Pair(target.clone())));
     }
 
     pub fn target_browser_unpair(&mut self, target: &TargetId, pairing: &str) {
@@ -66,9 +66,10 @@ impl Client {
         self.routed(target, m::TARGET_BROWSER_UNPAIR, json!({ "opId": op, "pairing": pairing }), Call::TargetBrowser(TbCall::Act(target.clone())));
     }
 
-    pub fn target_browser_set_agents(&mut self, target: &TargetId, pairing: &str, agents: bool) {
+    /// Take back a thread's permission to use a paired profile (P680).
+    pub fn target_browser_revoke(&mut self, target: &TargetId, pairing: &str, thread: &hird_protocol::ThreadId) {
         let op = self.op_id();
-        self.routed(target, m::TARGET_BROWSER_SET_AGENTS, json!({ "opId": op, "pairing": pairing, "agents": agents }),
+        self.routed(target, m::TARGET_BROWSER_REVOKE, json!({ "opId": op, "pairing": pairing, "threadId": thread }),
             Call::TargetBrowser(TbCall::Act(target.clone())));
     }
 

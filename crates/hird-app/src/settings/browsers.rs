@@ -1,6 +1,8 @@
 //! Settings → Browsers (P638): the user's own browsers on each machine, the profiles where HIRD's
 //! extension is installed, and pairing them. A profile is paired by pasting a one-time code into
-//! the extension's popup there; agents use only the profiles the user allows.
+//! the extension's popup there. Agents may list a profile's tabs; anything more needs the user's
+//! permission, asked in the agent's thread (P680); here each paired profile lists the threads
+//! holding one, with Revoke.
 use egui::Ui;
 use hird_protocol::TargetBrowserExtension;
 
@@ -36,16 +38,9 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp) {
         };
         ui.label(egui::RichText::new(line).color(p.text2));
         // Pairing.
-        let agents_id = ui.scope_id().with(("target-browser-agents", &id));
-        let mut agents = ui.data(|d| d.get_temp::<bool>(agents_id)).unwrap_or(true);
-        ui.horizontal(|ui| {
-            if ui.button("Pair a browser profile").clicked() {
-                app.client.target_browser_pair(&id, agents);
-            }
-            if ui.checkbox(&mut agents, "Agents may use it").changed() {
-                ui.data_mut(|d| d.insert_temp(agents_id, agents));
-            }
-        });
+        if ui.button("Pair a browser profile").clicked() {
+            app.client.target_browser_pair(&id);
+        }
         if let Some((code, expires)) = app.client.state.target_browser.codes.get(&id).cloned() {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
             if expires > now {
@@ -80,10 +75,6 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp) {
                     };
                     ui.label(egui::RichText::new(status).color(p.text2));
                     if let Some(pairing) = &prof.pairing {
-                        let mut allow = pairing.agents;
-                        if ui.checkbox(&mut allow, "Agents").changed() {
-                            app.client.target_browser_set_agents(&id, &pairing.id, allow);
-                        }
                         if !prof.connected && b.can_open && !prof.dir.is_empty() && ui.button("Open").clicked() {
                             app.client.target_browser_open_profile(&id, &b.id, &prof.dir);
                         }
@@ -92,6 +83,20 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp) {
                         }
                     }
                 });
+                // The threads whose agents the user allowed to use this profile (P680).
+                if let Some(pairing) = &prof.pairing {
+                    for g in &pairing.grants {
+                        let key = hird_core::key::ThreadKey::new(id.clone(), g.thread_id.clone());
+                        let title = app.client.state.summary(&key).map_or_else(|| g.thread_id.to_string(), |s| s.title.clone());
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.);
+                            ui.label(egui::RichText::new(format!("Agents of “{title}” may use it")).color(p.text2));
+                            if ui.button("Revoke").clicked() {
+                                app.client.target_browser_revoke(&id, &pairing.id, &g.thread_id);
+                            }
+                        });
+                    }
+                }
             }
         }
     }

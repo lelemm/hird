@@ -29,10 +29,10 @@ fn a_thread_uses_a_paired_profile_and_shows_its_tab_through_a_cast() {
     let paired = c.state.target_browser.paired(&target);
     assert_eq!(paired.len(), 1);
     assert_eq!(paired[0].label, "Microsoft Edge · Work");
-    assert!(paired[0].connected && paired[0].agents);
+    assert!(paired[0].connected);
 
     // A pairing code.
-    c.target_browser_pair(&target, true);
+    c.target_browser_pair(&target);
     settle(&mut c, &hub);
     assert!(c.state.target_browser.codes[&target].0.starts_with("hird:"));
 

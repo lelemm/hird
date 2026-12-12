@@ -149,7 +149,7 @@ import type {
   TargetBrowserOpenParams,
   TargetBrowserPairParams,
   TargetBrowserPairResult,
-  TargetBrowserSetAgentsParams,
+  TargetBrowserRevokeParams,
   TargetBrowserTabParams,
   TargetBrowserThreadParams,
   TargetBrowserThreadState,
@@ -423,7 +423,7 @@ export const METHODS = {
   TARGET_BROWSER_LIST: "targetBrowser/list",
   TARGET_BROWSER_PAIR: "targetBrowser/pair",
   TARGET_BROWSER_UNPAIR: "targetBrowser/unpair",
-  TARGET_BROWSER_SET_AGENTS: "targetBrowser/setAgents",
+  TARGET_BROWSER_REVOKE: "targetBrowser/revoke",
   TARGET_BROWSER_OPEN: "targetBrowser/open",
   TARGET_BROWSER_TABS: "targetBrowser/tabs",
   TARGET_BROWSER_USE: "targetBrowser/use",
@@ -812,8 +812,8 @@ export interface RequestMap {
   "targetBrowser/pair": { params: TargetBrowserPairParams; result: TargetBrowserPairResult };
   /** Forget a pairing. */
   "targetBrowser/unpair": { params: TargetBrowserUnpairParams; result: Empty };
-  /** Allow or stop agents using a paired profile. */
-  "targetBrowser/setAgents": { params: TargetBrowserSetAgentsParams; result: Empty };
+  /** Take back a thread's permission to use a paired profile (P680). */
+  "targetBrowser/revoke": { params: TargetBrowserRevokeParams; result: Empty };
   /** Open a profile that is not running. */
   "targetBrowser/open": { params: TargetBrowserOpenParams; result: Empty };
   /** A thread's browser on the target: its profile and tabs. */
@@ -1087,7 +1087,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "targetBrowser/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/pair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/unpair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
-  "targetBrowser/setAgents": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/revoke": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/open": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/tabs": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/use": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

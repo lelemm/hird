@@ -319,6 +319,15 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                 },
             )
         }
+        RequestBody::BrowserPermission(b) => {
+            if pending {
+                actions = vec![
+                    json!({ "id": "browser:allow", "label": "Allow", "enabled": true, "primary": true }),
+                    json!({ "id": "browser:deny", "label": "Deny", "enabled": true, "key": "Escape" }),
+                ];
+            }
+            ("permission", requests::BROWSER_PERMISSION_TITLE.to_owned(), requests::browser_permission_text(b, &state.target_name(&key.target), pending))
+        }
         RequestBody::Dialog(d) => {
             let draft = app.ui.dialog_drafts.get(&(key.target.clone(), key.thread.clone(), request.request_id.clone()));
             let mut frame = super::inbox::frame(d, &state.target_name(&key.target), draft, pending);
@@ -1352,6 +1361,11 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
             }
             Some(RequestResponse::Question(QuestionAnswers { answers }))
         }
+        RequestBody::BrowserPermission(_) => match id {
+            "browser:allow" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: true })),
+            "browser:deny" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false })),
+            _ => None,
+        },
         RequestBody::MeshPermission(_) => {
             let decision = match id {
                 "permission:allow" => PermissionDecision::Allow,
@@ -1817,6 +1831,36 @@ pub(super) fn diff(old: &Value, new: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_projects_a_browser_permission_card_and_answers_it() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "browser-permission");
+        app.ui.platform = hird_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projected = view(&app, &map, &mut md);
+        let rows = projected["rows"].as_array().unwrap();
+        let card = rows.iter().find(|row| row["id"] == "request:bp-demo").expect("the card");
+        assert_eq!(card["kind"], "permission");
+        assert_eq!(card["title"], requests::BROWSER_PERMISSION_TITLE);
+        let body = card.to_string();
+        assert!(body.contains("Microsoft Edge · Work on devbox"), "{body}");
+        assert!(body.contains("Open https://crm.contoso.example/customers in a new window"), "{body}");
+        let ids: Vec<_> = card["actions"].as_array().unwrap().iter().map(|a| string(a, "id").to_owned()).collect();
+        assert_eq!(ids, ["browser:allow", "browser:deny"]);
+        let response = answer(
+            &match &app.client.state.transcripts[&key].item(&ItemId::from("request:bp-demo")).unwrap().body {
+                hird_protocol::ItemBody::Request(r) => r.clone(),
+                _ => unreachable!(),
+            },
+            "browser:deny",
+            &json!({}),
+        );
+        assert_eq!(response, Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false })));
+    }
 
     #[test]
     fn android_timeline_projects_and_opens_loaded_compaction_boundaries() {

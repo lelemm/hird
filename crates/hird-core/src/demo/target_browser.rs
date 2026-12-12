@@ -21,6 +21,8 @@ pub(crate) struct DemoTargetBrowser {
     tabs: Vec<(TargetId, String, String, String)>,
     next: u64,
     seq: u64,
+    /// Threads whose grant on the Work profile the user revoked (P680); the demo grants one.
+    revoked: Vec<String>,
     /// What the window sent: (method, params).
     pub(crate) seen: Vec<(String, Value)>,
 }
@@ -43,11 +45,13 @@ fn base64(bytes: &[u8]) -> String {
 
 impl Inner {
     fn tb_list(&self) -> Value {
+        let s_grants: Vec<Value> = ["t-billing"].into_iter().filter(|t| !self.target_browser.revoked.iter().any(|r| r == t))
+            .map(|t| json!({ "threadId": t, "grantedAt": 1_797_000_100_000u64 })).collect();
         json!({
             "browsers": [
                 { "id": "edge", "name": "Microsoft Edge", "canOpen": true, "profiles": [
                     { "dir": "Default", "name": "Work", "extension": "installed", "connected": true,
-                      "pairing": { "id": PAIRING, "agents": true, "pairedAt": 1_797_000_000_000u64, "extensionVersion": "0.1.0+demo", "browserVersion": "Microsoft Edge 158.0.4370.45" } },
+                      "pairing": { "id": PAIRING, "grants": s_grants, "pairedAt": 1_797_000_000_000u64, "extensionVersion": "0.1.0+demo", "browserVersion": "Microsoft Edge 158.0.4370.45" } },
                     { "dir": "Profile 1", "name": "Personal", "extension": "installed", "connected": false },
                 ] },
                 { "id": "chrome", "name": "Google Chrome", "canOpen": true, "profiles": [
@@ -74,7 +78,10 @@ impl Inner {
             m::TARGET_BROWSER_LIST => self.ready.push_back(result(id, self.tb_list())),
             m::TARGET_BROWSER_PAIR => self.ready.push_back(result(id, json!({ "code": "hird:47123:demo2pairing7code3for4you",
                 "expiresAt": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) + 600_000 }))),
-            m::TARGET_BROWSER_UNPAIR | m::TARGET_BROWSER_SET_AGENTS | m::TARGET_BROWSER_OPEN => {
+            m::TARGET_BROWSER_UNPAIR | m::TARGET_BROWSER_REVOKE | m::TARGET_BROWSER_OPEN => {
+                if method == m::TARGET_BROWSER_REVOKE {
+                    self.target_browser.revoked.push(thread.clone());
+                }
                 self.ready.push_back(result(id, json!({})));
                 let list = self.tb_list();
                 self.ready.push_back(routed(target, m::TARGET_BROWSER_CHANGED, list));

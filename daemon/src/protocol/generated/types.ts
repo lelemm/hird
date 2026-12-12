@@ -621,6 +621,40 @@ export interface BrowserOpenParams {
 }
 
 /**
+ * The answer to a `browserPermission` request.
+ */
+export interface BrowserPermissionAnswer {
+  /**
+   * Whether the user allowed it.
+   */
+  allow: boolean;
+}
+
+/**
+ * "An agent wants to use your browser" (P680): raised by `hirdd` when an agent's browser tool
+ * needs more than listing tabs in a paired browser profile on the thread's machine. The answer
+ * covers that thread and that profile until the user revokes it or forgets the profile.
+ */
+export interface BrowserPermissionRequest {
+  /**
+   * The browser's name ("Microsoft Edge").
+   */
+  browser: string;
+  /**
+   * The pairing of the profile asked for.
+   */
+  pairing: string;
+  /**
+   * The profile's name ("Work").
+   */
+  profile: string;
+  /**
+   * What the agent asked to do, as one plain line ("Open https://intranet/ in a new tab").
+   */
+  summary: string;
+}
+
+/**
  * Press a key, optionally with modifiers (`Enter`, `Tab`, `Control+a`).
  */
 export interface BrowserPressParams {
@@ -5795,7 +5829,9 @@ export type RequestItem = ({
   requestKind: "dialog";
 } & DialogRequest) | ({
   requestKind: "meshPermission";
-} & MeshPermissionRequest));
+} & MeshPermissionRequest) | ({
+  requestKind: "browserPermission";
+} & BrowserPermissionRequest));
 
 /**
  * How a request was resolved.
@@ -5868,7 +5904,9 @@ export type RequestResponse = ({
   requestKind: "dialog";
 } & DialogAnswer) | ({
   requestKind: "meshPermission";
-} & MeshPermissionAnswer);
+} & MeshPermissionAnswer) | ({
+  requestKind: "browserPermission";
+} & BrowserPermissionAnswer);
 
 /**
  * The state of a request item. Always exactly one.
@@ -6501,6 +6539,21 @@ export interface TargetBrowserFrameAckParams {
 }
 
 /**
+ * A thread whose agents the user allowed to use a profile (P680): until revoked, or until the
+ * profile is forgotten.
+ */
+export interface TargetBrowserGrant {
+  /**
+   * When the user allowed it, in milliseconds since the epoch.
+   */
+  grantedAt: number;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
  * One input sample, as the client captured it: `kind` names the field that holds it.
  */
 export interface TargetBrowserInput {
@@ -6691,10 +6744,6 @@ export interface TargetBrowserOpenParams {
  */
 export interface TargetBrowserPairParams {
   /**
-   * Whether agents may use the profile once paired.
-   */
-  agents: boolean;
-  /**
    * Operation id.
    */
   opId: OpId;
@@ -6719,10 +6768,6 @@ export interface TargetBrowserPairResult {
  */
 export interface TargetBrowserPairing {
   /**
-   * Agents' `browser_*` tools may use this profile when no window serves the thread.
-   */
-  agents: boolean;
-  /**
    * The browser's own name and version, as the extension last announced them.
    */
   browserVersion?: string | null;
@@ -6731,7 +6776,11 @@ export interface TargetBrowserPairing {
    */
   extensionVersion?: string | null;
   /**
-   * The pairing's id, for `targetBrowser/unpair` and `targetBrowser/setAgents`.
+   * The threads whose agents the user allowed to use this profile (P680).
+   */
+  grants?: TargetBrowserGrant[];
+  /**
+   * The pairing's id, for `targetBrowser/unpair` and `targetBrowser/revoke`.
    */
   id: string;
   /**
@@ -6775,13 +6824,10 @@ export interface TargetBrowserProfile {
 }
 
 /**
- * Allow or stop agents using a paired profile.
+ * Take back a thread's permission to use a paired profile (P680). Its agents are asked again
+ * the next time they need more than the list of tabs.
  */
-export interface TargetBrowserSetAgentsParams {
-  /**
-   * Agents may use it.
-   */
-  agents: boolean;
+export interface TargetBrowserRevokeParams {
   /**
    * Operation id.
    */
@@ -6790,6 +6836,10 @@ export interface TargetBrowserSetAgentsParams {
    * The pairing.
    */
   pairing: string;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
 }
 
 /**

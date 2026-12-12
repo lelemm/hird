@@ -104,7 +104,7 @@ export async function inspectBrowser(
   def: ToolDef, args: Record<string, unknown>, threadId: string,
   request: ((p: BrowserCallParams) => Promise<unknown>) | null, acceptsImage: () => Promise<boolean>,
 ): Promise<MeshToolResult> {
-  if (!request) throw new RpcError("no_window", "No HIRD window is open, and no browser profile on this machine is paired for agents; the browser needs one or the other.");
+  if (!request) throw new RpcError("no_window", "No HIRD window is open, and no paired browser profile on this machine is connected; the browser needs one or the other.");
   const action = parseAction(def, args);
   if (action.kind === "screenshot" && !await acceptsImage()) {
     throw new RpcError("capability_missing", "This model has no confirmed image input support. Use browser_snapshot for text.");

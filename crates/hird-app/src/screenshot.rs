@@ -35,6 +35,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
     ("target-browser-tab", "target-browser-tab"),
     ("target-browser-settings", "target-browser-settings"),
+    ("browser-permission", "browser-permission"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1223,6 +1224,13 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
     if matches!(id, "target-browser-tab" | "target-browser-settings") {
         setup(app, "03");
         target_browser_fixture(app, id == "target-browser-settings");
+        return;
+    }
+    if id == "browser-permission" {
+        setup(app, "03");
+        browser_permission_fixture(app);
+        app.ui.scroll_to = Some("request:bp-demo".into());
+        app.ui.scroll_end = false;
         return;
     }
     if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
@@ -3839,7 +3847,7 @@ fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
     if settings {
         app.ui.settings = true;
         app.ui.settings_page = Page::Browsers;
-        app.client.target_browser_pair(&key.target, true);
+        app.client.target_browser_pair(&key.target);
         return;
     }
     app.client.target_browser_use(&key, Some("p-demo-work"));
@@ -3854,3 +3862,23 @@ fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
     app.browsers.sync_target(&key, state.as_ref());
 }
 
+/// P680: an agent asks to use a paired browser profile on the thread's machine.
+pub(crate) fn browser_permission_fixture(app: &mut HirdApp) -> hird_protocol::RequestId {
+    use hird_protocol::{BrowserPermissionRequest, Item, ItemBody, ItemId, ItemStatus, RequestBody, RequestId, RequestItem, RequestState};
+    let key = app.client.state.selected_thread().expect("a thread").clone();
+    let t = app.client.state.transcripts.get_mut(&key).expect("its transcript");
+    let turn = t.items().last().map(|i| i.turn_id.clone()).expect("a turn");
+    let request_id = RequestId::new("bp-demo");
+    t.upsert(Item {
+        id: ItemId::new("request:bp-demo"), turn_id: turn, status: ItemStatus::InProgress, started_at: None, completed_at: None,
+        body: ItemBody::Request(RequestItem {
+            dismiss_stops_turn: None, dismissible: None, request_id: request_id.clone(), blocking: true,
+            state: RequestState::Pending, resolution: None,
+            body: RequestBody::BrowserPermission(BrowserPermissionRequest {
+                pairing: "p-demo-work".into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
+                summary: "Open https://crm.contoso.example/customers in a new window".into(),
+            }),
+        }),
+    }, u64::MAX / 2);
+    request_id
+}

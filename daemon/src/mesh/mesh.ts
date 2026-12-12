@@ -69,6 +69,7 @@ import { BRIDGE_DISCONNECTED } from "./link.js";
 import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type RootState, type StateFile } from "./store.js";
 import { TransactionalMeshStore, type MeshEdit, type ReadOnly } from "./transaction-store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
+import type { BrowserAsk } from "../browser/service.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { ProjectIconExports } from "./project-icons.js";
 import { identityBlock, type IdentityParent, PROJECT_ICON_FEATURE_QUERY, AGENT_CALL_FEATURE_QUERY, TOOLS, MESH_HARNESS_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
@@ -268,6 +269,12 @@ export class Mesh implements CoreMeshHooks {
   private backgroundFailure = false;
   private readonly waitMaxMs: number;
   private readonly permissionWaitMs: number;
+  /** Browser permission prompts (P680), by thread and pairing: raising, open, and their waiters. */
+  private readonly browserRaising = new Map<string, Promise<string>>();
+  private readonly browserOpen = new Map<string, string>();
+  private readonly browserWaiters = new Map<string, ((allow: boolean) => void)[]>();
+  /** A denial is remembered for the turn it answered, so the agent is not asked again at once. */
+  private readonly browserDenied = new Map<string, string>();
   private readonly remotePollMs: number;
 
   constructor(
@@ -309,6 +316,7 @@ export class Mesh implements CoreMeshHooks {
     this.remotePollMs = opts.remotePollMs ?? 5000;
     this.stopWaitMs = opts.stopWaitMs ?? 5000;
     core.mesh = this;
+    core.targetBrowser.authorize = (threadId, ask) => this.authorizeBrowser(threadId, ask);
     core.registry.setMeshHooks((instanceId) => this.hooksFor(instanceId));
     core.heldAndIdle.on((threadId) => {
       this.wakes.idle(threadId);
@@ -1885,6 +1893,76 @@ export class Mesh implements CoreMeshHooks {
     this.core.updateIndex(rt);
     this.budgetChanged(root);
     for (const id of this.threadsWithMail()) this.kick(id);
+  }
+
+  /**
+   * An agent wants more than the list of tabs in a paired browser profile (P680): ask the user
+   * in its thread, once per thread and profile until they answer. Resolves once allowed (the
+   * grant is recorded first); throws, in words for the agent, when denied or not yet answered.
+   * Only the user answers it, from a client: never HIRD, never another agent (invariant 8, 13).
+   */
+  private async authorizeBrowser(threadId: string, ask: BrowserAsk): Promise<void> {
+    const rt = await this.core.requireThread(threadId);
+    const key = `${threadId}\n${ask.pairing}`;
+    const where = `${ask.browser} · ${ask.profile}`;
+    if (rt.activeTurn && this.browserDenied.get(key) === rt.activeTurn) {
+      throw new RpcError("policy_denied", `The user did not allow this thread's agents to use ${where} on this machine. Carry on without it.`);
+    }
+    if (this.stopping.signal.aborted) throw new ToolError("hirdd is stopping");
+    let id = this.browserOpen.get(key);
+    if (!id || rt.requests.get(id)?.state !== "pending") {
+      let raising = this.browserRaising.get(key);
+      if (!raising) {
+        const fresh = randomId("bp-", 12);
+        raising = this.core.raiseMeshRequest(threadId, fresh, { requestKind: "browserPermission", ...ask })
+          .then(() => { this.browserOpen.set(key, fresh); return fresh; })
+          .finally(() => this.browserRaising.delete(key));
+        this.browserRaising.set(key, raising);
+      }
+      id = await raising;
+    }
+    const known = rt.requests.get(id);
+    const answer = known?.state === "resolved" && known.resolution?.answer?.requestKind === "browserPermission"
+      ? known.resolution.answer.allow
+      : await new Promise<boolean | null>((resolve) => {
+        const timer = setTimeout(() => resolve(null), this.permissionWaitMs);
+        timer.unref();
+        const list = this.browserWaiters.get(id!) ?? [];
+        list.push((allow) => { clearTimeout(timer); resolve(allow); });
+        this.browserWaiters.set(id!, list);
+      });
+    if (answer === null) {
+      throw new RpcError("policy_denied", `The user has not yet answered whether this thread's agents may use ${where}. The request stays open in the thread; try again after they answer. Listing the tabs needs no permission.`);
+    }
+    if (!answer) throw new RpcError("policy_denied", `The user did not allow this thread's agents to use ${where} on this machine. Carry on without it.`);
+  }
+
+  /** `request/respond` for a `browserPermission` (from `Core.requestRespond`). */
+  async respondBrowser(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void> {
+    if (response.requestKind !== "browserPermission" || typeof response.allow !== "boolean") {
+      throw new RpcError("invalid_params", "a browser permission answer is required");
+    }
+    const asked = rec.raised?.request;
+    if (asked?.requestKind !== "browserPermission") throw new RpcError("invalid_params", "this is not a browser permission request");
+    const key = `${rt.id}\n${asked.pairing}`;
+    // Journaled first; then the grant. A crash between them leaves no grant: the agent is asked again.
+    await this.core.resolveOwnRequest(rt, rec, response, client);
+    let granted = false;
+    if (response.allow) {
+      try { this.core.targetBrowser.grant(asked.pairing, rt.id); granted = true; } catch { /* the profile was forgotten meanwhile */ }
+    } else if (rec.turnId) this.browserDenied.set(key, rec.turnId);
+    if (this.browserOpen.get(key) === rec.requestId) this.browserOpen.delete(key);
+    const waiters = this.browserWaiters.get(rec.requestId) ?? [];
+    this.browserWaiters.delete(rec.requestId);
+    if (waiters.length > 0) for (const w of waiters) w(granted);
+    else {
+      // The tool call gave up waiting: tell the agent at its next turn or wait.
+      const where = `${asked.browser} · ${asked.profile}`;
+      this.notice(this.addressOf(rt.id), this.addressOf(rt.id), granted
+        ? `The user allowed this thread's agents to use ${where} on this machine. You can now try again what you asked for.`
+        : `The user did not allow this thread's agents to use ${where} on this machine.`);
+    }
+    this.core.updateIndex(rt);
   }
 
   /** Called after the permission resolution's journal barrier and on restart. */
@@ -3538,7 +3616,7 @@ export class Mesh implements CoreMeshHooks {
       return;
     }
     // A worker blocked on its user is seen by its parent (passively).
-    this.notice(this.addressOf(rt.id), tm.spawnedBy, `Your worker ${this.labelOf(this.addressOf(rt.id))} is waiting for its user to answer ${rec.requestKind === "approval" ? "an approval" : "a question"}. It cannot continue until the user answers; you cannot answer for them.`, tm.spawnRoot ?? null);
+    this.notice(this.addressOf(rt.id), tm.spawnedBy, `Your worker ${this.labelOf(this.addressOf(rt.id))} is waiting for its user to answer ${rec.requestKind === "approval" ? "an approval" : rec.requestKind === "browserPermission" ? "whether it may use a browser profile" : "a question"}. It cannot continue until the user answers; you cannot answer for them.`, tm.spawnRoot ?? null);
   }
 
   decorate(rt: ThreadRuntime, s: ThreadSummary): void {
