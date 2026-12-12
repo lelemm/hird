@@ -27,16 +27,15 @@ impl TargetPipe {
         for (key, name) in std::mem::take(&mut app.browsers.closed_target) {
             client.target_tab_close(&key, &name);
         }
-        // List and tabs are live after the initial read. Asking on every repaint would
-        // turn each reply into another read, including on a completely static page.
+        // Core deduplicates reads and invalidates them when the target goes offline.
+        if let Some(key) = visible {
+            client.target_browser_refresh(&key.target);
+            client.target_browser_thread(key);
+        }
         let visible = visible.filter(|k| client.target_browser_supported(&k.target));
         if self.selected.as_ref() != visible {
             self.selected = visible.cloned();
             self.mirrored = None;
-            if let Some(key) = visible {
-                client.target_browser_refresh(&key.target);
-                client.target_browser_thread(key);
-            }
         }
         if let Some(key) = visible {
             let state = client.state.target_browser.threads.get(key);
@@ -298,15 +297,21 @@ mod tests {
         let input = seen(&app, m::TARGET_BROWSER_INPUT);
         assert_eq!(input.len(), 1);
         assert_eq!(input[0]["samples"][1]["text"]["composing"], true);
-        let cast = app
-            .client
+        let id = p["cast"].as_str().unwrap();
+        let cast = app.client.state.target_browser.casts.get_mut(id).unwrap();
+        let name = cast.tab.clone();
+        cast.stalled = true;
+        cast.editable = true;
+        let state = pipe.target.describe(&app.client, &key, &name);
+        assert_eq!(state["notice"], STALLED);
+        assert_eq!(state["editable"], true);
+        app.client
             .state
             .target_browser
             .casts
-            .get_mut(p["cast"].as_str().unwrap())
-            .unwrap();
-        cast.ended = Some("Another client is showing this tab.".into());
-        let name = cast.tab.clone();
+            .get_mut(id)
+            .unwrap()
+            .ended = Some("Another client is showing this tab.".into());
         assert_eq!(
             pipe.target.describe(&app.client, &key, &name)["notice"],
             "Another client is showing this tab."
@@ -316,5 +321,14 @@ mod tests {
         assert_eq!(seen(&app, m::TARGET_BROWSER_CAST).len(), 1);
         pipe.target.update(&mut app, None, &mut Vec::new()).unwrap();
         assert!(app.client.state.target_browser.casts.is_empty());
+        assert_eq!(
+            pipe.target.describe(&app.client, &key, &name)["ready"],
+            false
+        );
+        update(&mut app, &mut pipe);
+        assert_eq!(
+            pipe.target.describe(&app.client, &key, &name)["ready"],
+            true
+        );
     }
 }

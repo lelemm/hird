@@ -391,7 +391,9 @@ to open **Settings → Browsers**. That page shows the extension and connection 
 a one-time code with Copy and the time left, Open for stopped profiles that can be launched,
 Forget and each permitted thread with Revoke. **Use this device's browser instead** closes
 the thread’s tabs on the machine. Choosing a profile gives the agent no permission. Its
-request appears in **Needs you** and in the conversation with Allow and Deny.
+request appears in **Needs you** and in the conversation with Allow and Deny. The composer
+stays available while the request waits. Answering a copy in a parent conversation gives
+the decision to the worker that asked.
 
 Only the visible target tab casts. The controller sends one JPEG at a time in a separate
 `castFrame` view. Android decodes it off the UI thread and acknowledges it after drawing.

@@ -115,9 +115,8 @@ pub(super) fn upkeep(app: &mut HirdApp, target: Option<&TargetId>) {
     crate::settings::targets::poll_import(app);
     projects::upkeep(app);
     if app.ui.settings && app.ui.settings_page == Page::Browsers {
-        let missing: Vec<_> = app.client.state.targets.iter().map(|t| &t.entry.id)
-            .filter(|id| !app.client.state.target_browser.lists.contains_key(*id)).cloned().collect();
-        for id in missing { app.client.target_browser_refresh(&id); }
+        let targets: Vec<_> = app.client.state.targets.iter().map(|t| t.entry.id.clone()).collect();
+        for id in targets { app.client.target_browser_refresh(&id); }
     }
     let mut actions = Vec::new();
     if let Some(s) = &mut app.ui.set.ssh

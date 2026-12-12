@@ -2359,6 +2359,7 @@ mod tests {
         app.apply(vec![Action::Open(root.clone())]);
         app.client.set_showing(vec![root.clone()]);
         app.pump_demo();
+        assert!(hird_core::queue::composer_guard(&app.client.state, &worker).is_none());
         let id = hird_core::copies::copy_id(&worker, &"u-browser".into());
         command(&mut app, "transcript.action", &json!({
             "threadId": root.address(), "id": id, "action": "browser:allow"

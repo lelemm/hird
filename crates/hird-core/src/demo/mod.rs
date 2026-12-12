@@ -2340,7 +2340,7 @@ impl Inner {
                 let users = k(USERS);
                 let body = ItemBody::Request(hird_protocol::RequestItem {
                     dismiss_stops_turn: None, dismissible: None, request_id: "bp-demo".into(),
-                    blocking: true, state: RequestState::Pending, resolution: None,
+                    blocking: false, state: RequestState::Pending, resolution: None,
                     body: hird_protocol::RequestBody::BrowserPermission(hird_protocol::BrowserPermissionRequest {
                         pairing: target_browser::PAIRING.into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
                         summary: "Open https://crm.contoso.example/customers in a new window".into(),
