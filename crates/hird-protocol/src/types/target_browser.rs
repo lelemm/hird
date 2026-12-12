@@ -21,10 +21,11 @@ open_enum! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetBrowserPairing {
-    /// The pairing's id, for `targetBrowser/unpair` and `targetBrowser/setAgents`.
+    /// The pairing's id, for `targetBrowser/unpair` and `targetBrowser/revoke`.
     pub id: String,
-    /// Agents' `browser_*` tools may use this profile when no window serves the thread.
-    pub agents: bool,
+    /// The threads whose agents the user allowed to use this profile (P680).
+    #[serde(default)]
+    pub grants: Vec<TargetBrowserGrant>,
     /// When the profile was paired, in milliseconds since the epoch.
     pub paired_at: u64,
     /// The extension's version, as it last announced itself.
@@ -33,6 +34,17 @@ pub struct TargetBrowserPairing {
     /// The browser's own name and version, as the extension last announced them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_version: Option<String>,
+}
+
+/// A thread whose agents the user allowed to use a profile (P680): until revoked, or until the
+/// profile is forgotten.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserGrant {
+    /// The thread.
+    pub thread_id: super::ThreadId,
+    /// When the user allowed it, in milliseconds since the epoch.
+    pub granted_at: u64,
 }
 
 /// One profile of a browser on the target.
@@ -104,8 +116,6 @@ pub struct TargetBrowserListResult {
 pub struct TargetBrowserPairParams {
     /// Operation id.
     pub op_id: OpId,
-    /// Whether agents may use the profile once paired.
-    pub agents: bool,
 }
 
 /// A one-time pairing code.
@@ -128,16 +138,17 @@ pub struct TargetBrowserUnpairParams {
     pub pairing: String,
 }
 
-/// Allow or stop agents using a paired profile.
+/// Take back a thread's permission to use a paired profile (P680). Its agents are asked again
+/// the next time they need more than the list of tabs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct TargetBrowserSetAgentsParams {
+pub struct TargetBrowserRevokeParams {
     /// Operation id.
     pub op_id: OpId,
     /// The pairing.
     pub pairing: String,
-    /// Agents may use it.
-    pub agents: bool,
+    /// The thread.
+    pub thread_id: super::ThreadId,
 }
 
 /// Open a profile that is not running: `hirdd` starts the browser with that profile and no

@@ -31,7 +31,7 @@ impl RequestKindWord {
     pub fn of(body: &RequestBody) -> Self {
         match body {
             RequestBody::Approval(_) => Self::Approval,
-            RequestBody::MeshPermission(_) => Self::Permission,
+            RequestBody::MeshPermission(_) | RequestBody::BrowserPermission(_) => Self::Permission,
             RequestBody::Question(_) => Self::Question,
             RequestBody::Form(_) => Self::Form,
             RequestBody::Dialog(_) => Self::Dialog,

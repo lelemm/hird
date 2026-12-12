@@ -333,10 +333,17 @@ inspection executes catalog files, and neither alters a loaded revision.
 - **The user can see and stop it.** While HIRD drives a tab, the browser shows its own bar,
   "… started debugging this browser", with **Cancel**, in every window of the profile. Agents'
   tabs open in windows of their own.
-- **Agents use only profiles the user allowed** (`agents` on the pairing, changeable with
-  `targetBrowser/setAgents`), and only their own thread's tabs (`tb-…` ids). A signed-in
-  profile gives an agent that session with nobody watching; that is why it is a separate choice
-  per profile.
+- **Agents act in a profile only with the user's permission for that thread** (P680). A
+  signed-in profile gives an agent that session with nobody watching, so anything beyond
+  listing tabs waits for a `browserPermission` request the user answers in the thread. Only a
+  client answers it: an agent's message is never an answer, no tool answers it, and HIRD does
+  not answer it in a never-ask mode. The grant is per thread and per profile (a worker does not
+  inherit it), lasts until revoked or the profile is forgotten, and is written only after the
+  answer is journaled.
+- **Listing is open to the machine's agents.** With no permission, an agent of a thread on the
+  same target may read the titles and addresses of the paired profiles' tabs. That is the
+  user's data: it stays on that target's agents (other targets' agents reach their own `hirdd`
+  only), and each listing is recorded in the transcript as the tool call it is.
 - **What HIRD reads.** The browser's `Local State` (profile names), each profile's preferences
   (whether the extension is installed) and the extension's own storage folder (to place a
   profile). Never cookies, passwords, history or another extension's data. It never copies a

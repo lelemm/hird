@@ -69,7 +69,7 @@ test("the listener refuses other origins, wrong codes and wrong proofs, and stay
   t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
   await service.start();
   assert.equal((await service.list()).listener.listening, false, "nothing paired: not listening");
-  const { code } = await service.pair(true);
+  const { code } = await service.pair();
   const [, port, secret] = code.split(":");
   const list = await service.list();
   assert.equal(list.listener.listening, true);
@@ -187,7 +187,7 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
     fs.rmSync(work, { recursive: true, force: true });
   });
   await service.start();
-  const { code } = await service.pair(true);
+  const { code } = await service.pair();
   fs.writeFileSync(path.join(ext, "test-pairing.json"), JSON.stringify({ code }));
 
   // The profile is not running: HIRD starts it with --profile-directory and its extension pairs.
@@ -200,11 +200,13 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   }, 30_000);
   assert.ok(placed);
   assert.equal(placed.extension, "installed");
-  assert.equal(placed.pairing!.agents, true);
+  assert.deepEqual(placed.pairing!.grants, [], "no thread may use it yet");
   assert.match(placed.pairing!.browserVersion ?? "", /\d+\./);
 
-  // The agents' tools.
+  // The agents' tools. Listing needs no permission; the first tool beyond it asks the user (P680).
   const thread = "thread-1";
+  const asked: any[] = [];
+  service.authorize = async (threadId, ask) => { asked.push({ threadId, ...ask }); service.grant(ask.pairing, threadId); };
   const call = (action: any) => service.call({ threadId: thread, action } as any) as Promise<any>;
   const opened = await call({ kind: "open", url });
   assert.equal(opened.kind, "open");
@@ -212,9 +214,16 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   assert.equal(opened.loading, false);
   const tab = opened.tab;
   assert.match(tab, /^tb-/);
-  assert.deepEqual((await call({ kind: "list" })).tabs.map((x: any) => x.tab), [tab]);
-  assert.deepEqual((await service.call({ threadId: "someone-else", action: { kind: "list" } } as any) as any).tabs, [], "a thread sees only its own tabs");
-  await assert.rejects(service.call({ threadId: "someone-else", action: { kind: "snapshot", tab } } as any), /There is no tab/);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].threadId, thread);
+  assert.match(asked[0].summary, /^Open http:\/\/127\.0\.0\.1:\d+\/ in a new window$/);
+  assert.equal(asked[0].browser, (await service.list()).browsers.find(b => b.id === "edge")!.name, "the request names the browser");
+  const listed = (await call({ kind: "list" })).tabs;
+  assert.ok(listed.some((x: any) => x.tab === tab && x.title === "Spike page"), "the agent's tab is listed");
+  assert.deepEqual(Object.keys(listed[0]).sort(), ["loading", "tab", "title", "url"], "titles and addresses only");
+  const other = (await service.call({ threadId: "someone-else", action: { kind: "list" } } as any) as any).tabs;
+  assert.ok(other.some((x: any) => x.tab === tab), "any thread here may list the profile's tabs");
+  await assert.rejects(service.call({ threadId: "someone-else", action: { kind: "snapshot", tab } } as any), /There is no tab/, "but not drive another thread's tab");
 
   const snap = (await call({ kind: "snapshot", tab })).tree as string;
   assert.match(snap, /heading "Hello" level=1/);
@@ -248,10 +257,11 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   service = new TargetBrowserService({ home, env, log, broadcast: () => {} });
   await service.start();
   await until("the extension to come back", () => service.available(), 90_000);
+  // The grant outlives the restart: no request this time (the new service has no way to ask).
   const again = await service.call({ threadId: thread, action: { kind: "open", url } } as any) as any;
   assert.equal(again.title, "Spike page");
   await service.call({ threadId: thread, action: { kind: "close", tab: again.tab } } as any);
-  assert.deepEqual(((await service.call({ threadId: thread, action: { kind: "list" } } as any)) as any).tabs, []);
+  assert.ok(!((await service.call({ threadId: thread, action: { kind: "list" } } as any)) as any).tabs.some((x: any) => x.tab === again.tab));
 
   // Forgetting the pairing disconnects the profile; the listener stops.
   const port = (await service.list()).listener.port!;
@@ -281,13 +291,13 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   }
 });
 
-test("a tab that cannot be driven leaves nothing behind, and agents lose existing tabs when the user says so", async (t) => {
+test("a tab that cannot be driven leaves nothing behind, and a revoked thread is refused on its tabs", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
   const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
   t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
   const calls: string[] = [];
   let refuseAttach = true;
-  const pairing = { id: "p-test", secret: "s", agents: true, pairedAt: 0 };
+  const pairing = { id: "p-test", secret: "s", pairedAt: 0, grants: [{ threadId: "th", grantedAt: 0 }] };
   (service.bridge as any).stored.pairings.push(pairing);
   const fake = Object.assign(new (await import("node:events")).EventEmitter(), {
     pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
@@ -307,16 +317,15 @@ test("a tab that cannot be driven leaves nothing behind, and agents lose existin
   refuseAttach = false;
   const opened = await service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any) as any;
   assert.equal(service.servesThread("th"), true);
-  service.setAgents("p-test", false);
-  assert.equal(service.servesThread("th"), false, "the thread goes back to the window");
-  await assert.rejects(service.call({ threadId: "th", action: { kind: "eval", tab: opened.tab, expression: "1" } } as any), /stopped agents/);
+  service.revoke("p-test", "th");
+  await assert.rejects(service.call({ threadId: "th", action: { kind: "eval", tab: opened.tab, expression: "1" } } as any), /has not allowed/);
 });
 
 test("a reconnected profile's tabs are checked again: closed ones are forgotten, the rest refreshed", async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
   const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
   t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
-  const pairing = { id: "p-test", secret: "s", agents: true, pairedAt: 0 };
+  const pairing = { id: "p-test", secret: "s", pairedAt: 0, grants: [{ threadId: "th", grantedAt: 0 }] };
   (service.bridge as any).stored.pairings.push(pairing);
   const { EventEmitter } = await import("node:events");
   let windowId = 10;
@@ -357,13 +366,15 @@ test("a tab dragged to another window outlives its first window; a removed tab i
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
   const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
   t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
-  const pairing = { id: "p-test", secret: "s", agents: true, pairedAt: 0 };
+  const pairing = { id: "p-test", secret: "s", pairedAt: 0, grants: [{ threadId: "th", grantedAt: 0 }] };
   (service.bridge as any).stored.pairings.push(pairing);
   const { EventEmitter } = await import("node:events");
+  let gone = false;
   const conn = Object.assign(new EventEmitter(), {
     pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
     call: async (op: string) => {
       if (op === "windows.create") return { windowId: 9, tabs: [{ tabId: 5, url: "about:blank", title: "" }] };
+      if (op === "tabs.query") return gone ? [] : [{ tabId: 5, windowId: 12, url: "http://x/", title: "X", status: "complete" }];
       if (op === "tabs.update") setTimeout(() => (service as any).onEvent(conn, { name: "tabs.updated", tabId: 5, url: "http://x/", title: "X", status: "complete" }), 5);
       return {};
     },
@@ -374,5 +385,6 @@ test("a tab dragged to another window outlives its first window; a removed tab i
   (service as any).onEvent(conn, { name: "windows.removed", windowId: 9 });
   assert.equal(await list(), 1, "the tab was moved out before its first window closed");
   (service as any).onEvent(conn, { name: "tabs.removed", tabId: 5, windowId: 12 });
+  gone = true;
   assert.equal(await list(), 0);
 });

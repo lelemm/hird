@@ -143,7 +143,7 @@ import type {
   TargetBrowserOpenParams,
   TargetBrowserPairParams,
   TargetBrowserPairResult,
-  TargetBrowserSetAgentsParams,
+  TargetBrowserRevokeParams,
   TargetBrowserUnpairParams,
   TargetTelemetry,
   TerminalAttachParams,
@@ -413,7 +413,7 @@ export const METHODS = {
   TARGET_BROWSER_LIST: "targetBrowser/list",
   TARGET_BROWSER_PAIR: "targetBrowser/pair",
   TARGET_BROWSER_UNPAIR: "targetBrowser/unpair",
-  TARGET_BROWSER_SET_AGENTS: "targetBrowser/setAgents",
+  TARGET_BROWSER_REVOKE: "targetBrowser/revoke",
   TARGET_BROWSER_OPEN: "targetBrowser/open",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
@@ -791,8 +791,8 @@ export interface RequestMap {
   "targetBrowser/pair": { params: TargetBrowserPairParams; result: TargetBrowserPairResult };
   /** Forget a pairing. */
   "targetBrowser/unpair": { params: TargetBrowserUnpairParams; result: Empty };
-  /** Allow or stop agents using a paired profile. */
-  "targetBrowser/setAgents": { params: TargetBrowserSetAgentsParams; result: Empty };
+  /** Take back a thread's permission to use a paired profile (P680). */
+  "targetBrowser/revoke": { params: TargetBrowserRevokeParams; result: Empty };
   /** Open a profile that is not running. */
   "targetBrowser/open": { params: TargetBrowserOpenParams; result: Empty };
   /** Target → hub: carry a message to another target; answered once durably queued. */
@@ -1044,7 +1044,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "targetBrowser/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/pair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/unpair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
-  "targetBrowser/setAgents": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/revoke": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/open": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

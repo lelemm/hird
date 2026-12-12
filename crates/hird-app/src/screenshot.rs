@@ -33,6 +33,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("browser-permission", "browser-permission"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1216,6 +1217,13 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         crate::project_icons::demo_fixture(app);
         if matches!(scene,"settings-browser"|"settings-dialog"){crate::settings::projects::demo_icon_dialog(app,scene=="settings-browser");}
+        return;
+    }
+    if id == "browser-permission" {
+        setup(app, "03");
+        browser_permission_fixture(app);
+        app.ui.scroll_to = Some("request:bp-demo".into());
+        app.ui.scroll_end = false;
         return;
     }
     if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
@@ -3815,4 +3823,25 @@ fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
     let mut writer = enc.write_header().map_err(|e| e.to_string())?;
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
     writer.write_image_data(&bytes).map_err(|e| e.to_string())
+}
+
+/// P680: an agent asks to use a paired browser profile on the thread's machine.
+pub(crate) fn browser_permission_fixture(app: &mut HirdApp) -> hird_protocol::RequestId {
+    use hird_protocol::{BrowserPermissionRequest, Item, ItemBody, ItemId, ItemStatus, RequestBody, RequestId, RequestItem, RequestState};
+    let key = app.client.state.selected_thread().expect("a thread").clone();
+    let t = app.client.state.transcripts.get_mut(&key).expect("its transcript");
+    let turn = t.items().last().map(|i| i.turn_id.clone()).expect("a turn");
+    let request_id = RequestId::new("bp-demo");
+    t.upsert(Item {
+        id: ItemId::new("request:bp-demo"), turn_id: turn, status: ItemStatus::InProgress, started_at: None, completed_at: None,
+        body: ItemBody::Request(RequestItem {
+            dismiss_stops_turn: None, dismissible: None, request_id: request_id.clone(), blocking: true,
+            state: RequestState::Pending, resolution: None,
+            body: RequestBody::BrowserPermission(BrowserPermissionRequest {
+                pairing: "p-demo-work".into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
+                summary: "Open https://crm.contoso.example/customers in a new window".into(),
+            }),
+        }),
+    }, u64::MAX / 2);
+    request_id
 }

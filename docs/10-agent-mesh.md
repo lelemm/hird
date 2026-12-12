@@ -209,6 +209,7 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `read_project_icon` | Copy the project's native-aspect original and square PNG sizes to the caller's target. Defaults to the caller's project. For an app icon, feed those files into the app's icon build and let it package ICO, ICNS or other platform resources. See [reading a project icon](#reading-a-project-icon). |
 
 | `pr_list` · `pr_get` · `pr_create` · `pr_checks` · `pr_rerun_checks` · `pr_comments` · `pr_reply` | Pull requests of the caller's branch — see [pull requests](#pull-requests). |
+| `browser_list` · `browser_open` · `browser_navigate` · `browser_snapshot` · `browser_screenshot` · `browser_click` · `browser_type` · `browser_press` · `browser_eval` · `browser_console` · `browser_network` · `browser_close` | The thread's browser: in a HIRD window, or with none, in a paired browser profile on the caller's machine ([11](11-preview.md#agents-browser-tools-through-it)). There, `browser_list` needs no permission and gives the tabs' titles and addresses; every other tool first needs the user's permission for this thread and that profile, asked in the thread with a `browserPermission` request only the user answers (P680). A worker does not inherit its parent's permission. |
 
 #### Scheduled wakes
 

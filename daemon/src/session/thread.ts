@@ -304,7 +304,7 @@ function requestDiskImage(record: RequestRecord): RequestRecord {
 }
 
 function retainPendingRequest(record: RequestRecord): RequestRecord {
-  if (record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission") {
+  if (record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission" && record.requestKind !== "browserPermission") {
     record.recoveredPending = true;
   }
   return record;

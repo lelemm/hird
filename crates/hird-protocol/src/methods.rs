@@ -670,9 +670,9 @@ catalogue! {
         /// Forget a pairing.
         TargetBrowserUnpair = "targetBrowser/unpair" as TARGET_BROWSER_UNPAIR:
             t::TargetBrowserUnpairParams => t::Empty, HostToDaemon, request Control, response Control, op;
-        /// Allow or stop agents using a paired profile.
-        TargetBrowserSetAgents = "targetBrowser/setAgents" as TARGET_BROWSER_SET_AGENTS:
-            t::TargetBrowserSetAgentsParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Take back a thread's permission to use a paired profile (P680).
+        TargetBrowserRevoke = "targetBrowser/revoke" as TARGET_BROWSER_REVOKE:
+            t::TargetBrowserRevokeParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Open a profile that is not running.
         TargetBrowserOpen = "targetBrowser/open" as TARGET_BROWSER_OPEN:
             t::TargetBrowserOpenParams => t::Empty, HostToDaemon, request Control, response Control, op;

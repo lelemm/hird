@@ -38,8 +38,9 @@ export const codeId = (code: string) => createHash("sha256").update(code).digest
 export interface Pairing {
   id: string;
   secret: string;
-  agents: boolean;
   pairedAt: number;
+  /** Threads whose agents the user allowed to use this profile (P680). */
+  grants?: { threadId: string; grantedAt: number }[];
   instance?: string;
   extensionVersion?: string;
   browserVersion?: string;
@@ -92,7 +93,7 @@ export interface BridgeOptions {
 export class Bridge extends EventEmitter {
   private readonly file: string;
   private stored: Stored;
-  private readonly codes = new Map<string, { code: string; agents: boolean; expiresAt: number }>();
+  private readonly codes = new Map<string, { code: string; expiresAt: number }>();
   private servers: WebSocketServer[] = [];
   private starting: Promise<void> | null = null;
   readonly connections = new Map<string, Connection>();
@@ -182,10 +183,10 @@ export class Bridge extends EventEmitter {
   }
 
   /** A one-time code for `targetBrowser/pair`: `hird:<port>:<secret>`. */
-  async newCode(agents: boolean): Promise<{ code: string; expiresAt: number }> {
+  async newCode(): Promise<{ code: string; expiresAt: number }> {
     const secret = base32(randomBytes(20));
     const expiresAt = Date.now() + CODE_LIFETIME_MS;
-    this.codes.set(codeId(secret), { code: secret, agents, expiresAt });
+    this.codes.set(codeId(secret), { code: secret, expiresAt });
     await this.listen();
     if (!this.listening) {
       this.codes.delete(codeId(secret));
@@ -207,10 +208,13 @@ export class Bridge extends EventEmitter {
     return true;
   }
 
-  setAgents(id: string, agents: boolean): boolean {
+  /** Allow (`grant`) or stop a thread's agents using a profile. False: no such pairing. */
+  setGrant(id: string, threadId: string, grant: boolean): boolean {
     const p = this.stored.pairings.find(x => x.id === id);
     if (!p) return false;
-    p.agents = agents;
+    const had = (p.grants ?? []).some(g => g.threadId === threadId);
+    if (had === grant) return true;
+    p.grants = grant ? [...(p.grants ?? []), { threadId, grantedAt: Date.now() }] : (p.grants ?? []).filter(g => g.threadId !== threadId);
     this.save();
     this.emit("changed");
     return true;
@@ -273,7 +277,7 @@ export class Bridge extends EventEmitter {
           this.codes.delete(code!);
           // A profile paired again replaces its old pairing.
           this.stored.pairings = this.stored.pairings.filter(p => !(info.instance && p.instance === info.instance));
-          pairing = { id: "p-" + base32(randomBytes(10)), secret: base32(randomBytes(32)), agents: c.agents, pairedAt: Date.now() };
+          pairing = { id: "p-" + base32(randomBytes(10)), secret: base32(randomBytes(32)), pairedAt: Date.now() };
           this.stored.pairings.push(pairing);
           ws.send(JSON.stringify({ t: "paired", pairing: pairing.id, secret: pairing.secret }));
         }
