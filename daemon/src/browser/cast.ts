@@ -57,6 +57,8 @@ export class Cast {
   /** A native frame may arrive while the client is drawing a catch-up picture. */
   private waiting?: { session: number; data: string; width: number; height: number };
   private dirty = false;
+  /** When the last input, resize or load happened. */
+  private changedAt = 0;
   private settling?: NodeJS.Timeout;
   private capturing = false;
   private lastFrame = Date.now();
@@ -159,8 +161,13 @@ export class Cast {
     if (this.ended) return;
     if (method === "Page.loadEventFired") this.changed();
     if (method === "Page.screencastFrame") {
-      this.dirty = false;
-      clearTimeout(this.settling);
+      // A frame that may show an earlier state (captured before the last change, delivered
+      // after it) does not cancel the pending catch-up: only one arriving after a quiet
+      // settle time can be trusted to include the last change.
+      if (Date.now() - this.changedAt >= SETTLE_MS) {
+        this.dirty = false;
+        clearTimeout(this.settling);
+      }
       this.lastFrame = Date.now();
       if (this.stalled) { this.stalled = false; this.t.state({ stalled: false }); }
       const meta = params.metadata ?? {};
@@ -211,6 +218,7 @@ export class Cast {
 
   private changed(): void {
     this.dirty = true;
+    this.changedAt = Date.now();
     this.settle();
   }
 
@@ -224,6 +232,8 @@ export class Cast {
   /** One picture after activity, only if the stream stayed silent. A screenshot says
    * nothing about visibility, so only native frames above clear a stall or reset its probe. */
   private async catchUp(): Promise<void> {
+    // A frame went out since the timer was set: the next ack settles again.
+    if (this.ended || this.inFlight || this.capturing) return;
     this.dirty = false;
     this.capturing = true;
     const seq = this.seq;

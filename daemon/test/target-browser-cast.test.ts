@@ -192,7 +192,7 @@ test("stopping during startup cancels remaining commands and unwinds a late scre
 });
 
 test("damage while a frame waits for ack gets one catch-up picture, never a static-page loop", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const f = fake();
   const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
     const result = await f.target.send(method, params);
@@ -237,7 +237,7 @@ test("damage while a frame waits for ack gets one catch-up picture, never a stat
 });
 
 test("a native frame wins the race with a pending catch-up screenshot", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const f = fake();
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -254,5 +254,40 @@ test("a native frame wins the race with a pending catch-up screenshot", async t 
   release();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(f.frames, [1]);
+  await c.stop();
+});
+
+test("a frame captured before the last change does not cancel the catch-up (real run, 1 in 10)", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const f = fake();
+  const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+    const result = await f.target.send(method, params);
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 0, pageY: 0, scale: 1 } };
+    if (method === "Page.captureScreenshot") return { data: "FINAL" };
+    return result;
+  } }, viewport);
+  await c.start();
+  const advance = async (ms = SETTLE_MS) => {
+    t.mock.timers.tick(ms);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  const captures = () => f.sent.filter(s => s.method === "Page.captureScreenshot").length;
+  const ackLast = () => c.ack(f.frames[f.frames.length - 1]);
+  // Settle what the start left: a first frame, then whatever catch-up follows it.
+  await advance(SETTLE_MS * 4);
+  c.onEvent("Page.screencastFrame", { sessionId: 1, data: "A" });
+  await ackLast();
+  await advance(SETTLE_MS * 4);
+  if (captures()) { await ackLast(); await advance(SETTLE_MS * 4); }
+  const before = captures();
+  // The last change, then at once a frame the browser had rendered before it.
+  c.onEvent("Page.loadEventFired", {});
+  c.onEvent("Page.screencastFrame", { sessionId: 2, data: "STALE" });
+  await ackLast();
+  await advance();
+  assert.equal(captures(), before + 1, "one catch-up still follows");
+  await ackLast();
+  await advance(SETTLE_MS * 4);
+  assert.equal(captures(), before + 1, "and only one");
   await c.stop();
 });
