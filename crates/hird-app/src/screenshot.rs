@@ -36,6 +36,8 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("schedules-list", "schedules-list"),
     ("schedules-draft", "schedules-draft"),
     ("schedule-proposal", "schedule-proposal"),
+    ("schedule-run", "schedule-run"),
+    ("schedules-strip", "schedules-strip"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1219,6 +1221,33 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         crate::project_icons::demo_fixture(app);
         if matches!(scene,"settings-browser"|"settings-dialog"){crate::settings::projects::demo_icon_dialog(app,scene=="settings-browser");}
+        return;
+    }
+    if id == "schedule-run" {
+        setup(app, "03");
+        schedules_fixture(app, false);
+        app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+        // A listed thread; its machine keeps the same schedules, so its row names one.
+        let k = threads::ci();
+        if let Some(list) = app.client.state.schedules.values().next().cloned() {
+            app.client.state.schedules.insert(k.target.clone(), list);
+        }
+        if let Some(h) = app.demo.clone() {
+            h.schedule_run(&k, "sch-1", "Started by schedule · Weekdays 08:00");
+            h.drain();
+        }
+        app.pump_demo();
+        if let Some(r) = app.client.state.threads.get_mut(&k) {
+            r.summary.schedule = Some(hird_protocol::ScheduleId::new("sch-1"));
+        }
+        app.open(&k, None);
+        app.ui.scroll_end = true;
+        return;
+    }
+    if id == "schedules-strip" {
+        setup(app, "03");
+        schedules_fixture(app, false);
+        app.ui.sidebar.collapsed = true;
         return;
     }
     if id == "schedule-proposal" {

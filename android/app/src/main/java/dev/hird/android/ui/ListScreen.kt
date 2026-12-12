@@ -661,6 +661,13 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                         if (line2 != null) {
                             val branch = line2["branch"].text?.takeIf(String::isNotBlank)
                             line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
+                            // A schedule's run (P627): the clock and the schedule's name.
+                            line2["schedule"].text?.let {
+                                DesignIcon("clock", c.muted)
+                                Spacer(Modifier.width(metrics.xs))
+                                T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                Spacer(Modifier.width(metrics.s))
+                            }
                             val location = line2["location"].text
                             if (location != null) {
                                 T(location, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))

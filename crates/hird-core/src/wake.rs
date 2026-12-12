@@ -35,6 +35,9 @@ pub struct Card {
 pub enum Row {
     Ended { label: String },
     Delivery { label: String, schedule: ItemId },
+    /// A schedule's run (P627): "Started by schedule · Weekdays 08:00", a centred divider
+    /// like a wake's, opening the schedule.
+    ScheduleRun { label: String, schedule: hird_protocol::ScheduleId },
 }
 
 #[derive(Debug)]
@@ -43,6 +46,8 @@ pub enum Entry<'a> {
     Ended { id: &'a str, state: &'a str, total: u64 },
     Delivery { id: &'a str, ordinal: u64, total: u64, has_schedule: bool },
     UncertainNotice(&'a str),
+    /// A schedule's run divider (P627), by its schedule.
+    ScheduleRun(&'a str),
 }
 
 /// The schedule is sticky for its entire lifetime, including the last woken turn.
@@ -170,6 +175,7 @@ pub fn entry(item: &Item) -> Option<Entry<'_>> {
                 id, ordinal: d["ordinal"].as_u64()?, total: d["total"].as_u64()?, has_schedule: true,
             }),
             "wakeUncertain" => return Some(Entry::UncertainNotice(id)),
+            "scheduleRun" if !id.is_empty() => return Some(Entry::ScheduleRun(id)),
             _ => {}
         }
     }
@@ -197,6 +203,10 @@ pub fn row(item: &Item, zone: Zone) -> Option<Row> {
                 _ => return None,
             };
             Some(Row::Ended { label })
+        }
+        Entry::ScheduleRun(id) => {
+            let ItemBody::Notice(notice) = &item.body else { return None };
+            Some(Row::ScheduleRun { label: notice.text.clone(), schedule: hird_protocol::ScheduleId::new(id) })
         }
         Entry::Delivery { id, ordinal, total, .. } => {
             let mut label = format!("Woken by HIRD · {ordinal} of {total}");

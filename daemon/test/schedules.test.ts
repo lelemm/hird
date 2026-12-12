@@ -223,6 +223,27 @@ test("continue the same thread: later runs send the prompt to it; an archived th
   assert.equal(replaced.threadId, replaced.runs![0]!.threadId);
 });
 
+test("a run that continues a thread gives its root the usual budget again", async (t) => {
+  const s = await setup(t);
+  await s.c.request("mesh/policy", { opId: opId(), update: { budget: { agentTurns: 3 } } });
+  const saved = await s.save({ runMode: "sameThread", prompt: "/fake say Again" });
+  const first = await s.runNow(saved.id);
+  const threadId = first.runs![0]!.threadId!;
+  await untilIdle(s.d, threadId);
+  const root = s.d.mesh.addressOf(threadId);
+  // The root's agents spent its whole allowance since the last run.
+  type Internals = { store: { edit(f: (draft: unknown) => void): Promise<unknown> }; editRoot(draft: unknown, root: string): { agentTurns: number }; normalise(a: string): string };
+  const mesh = s.d.mesh as unknown as Internals;
+  await mesh.store.edit((draft) => { mesh.editRoot(draft, mesh.normalise(root)).agentTurns = 3; });
+  assert.equal((await s.c.request("mesh/budget", { root })).exhausted, true);
+  const second = await s.runNow(saved.id);
+  assert.equal(second.runs![0]!.outcome, "started");
+  const after = await s.c.request("mesh/budget", { root });
+  assert.equal(after.exhausted, false, "the run has the usual budget");
+  assert.ok(after.allowance.agentTurns >= after.used.agentTurns + 3, JSON.stringify(after));
+  await untilIdle(s.d, threadId);
+});
+
 test("a never-ask mode is refused, and so is a malformed draft", async (t) => {
   const s = await setup(t);
   const refused = async (over: Partial<ScheduleDraft>, code: string, pattern: RegExp) => {

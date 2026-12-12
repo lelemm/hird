@@ -2017,12 +2017,19 @@ fn sticky_wake(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, wake: &hird_prot
 fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &hird_core::state::AppState, key: &ThreadKey, item: &hird_protocol::Item, zone: hird_core::time::Zone, actions: &mut Vec<Action>) {
     use hird_core::wake::{self, Row};
     let Some(row) = wake::row(item, zone) else { return };
+    let mut run_of = None;
     let (label, divider) = match row {
         Row::Ended { label } => (label, false),
         Row::Delivery { label, .. } => (label, true),
+        Row::ScheduleRun { label, schedule } => {
+            run_of = Some(hird_core::schedules::ScheduleKey { target: key.target.clone(), id: schedule });
+            (label, true)
+        }
     };
+    // A run's divider opens its schedule while it exists (P627).
+    let run_of = run_of.filter(|k| hird_core::schedules::find(state, k).is_some());
     let destination = wake::destination(state, key, item);
-    let navigable = destination.is_some();
+    let navigable = destination.is_some() || run_of.is_some();
     let sense = if navigable { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), wake::TRANSCRIPT_HEIGHT), sense);
     let response = crate::ux::scroll_control(ui, response);
@@ -2058,10 +2065,13 @@ fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &hird_core::state::AppState, 
         let anchor: crate::anchors::Anchor = if navigable { crate::ux::Painted::same(rect).into() }
             else { crate::ux_side::passive(crate::ux::Painted::same(rect)) };
         crate::ux_side::record_visible(ui, "wake.delivery", anchor);
-        if response.clicked()
-            && let Some(destination) = destination
-        {
-            actions.push(Action::GoToWakeSchedule(key.clone(), destination));
+        if response.clicked() {
+            if let Some(destination) = destination {
+                actions.push(Action::GoToWakeSchedule(key.clone(), destination));
+            } else if let Some(schedule) = run_of {
+                actions.push(Action::SidebarTab(hird_core::schedules::SidebarTab::Schedules));
+                actions.push(Action::OpenSchedule(schedule));
+            }
         }
     } else {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));

@@ -254,6 +254,8 @@ export interface CoreMeshHooks {
    * answer to one of its requests — before it is acted on (D164).
    */
   humanInput?(rt: ThreadRuntime): void | Promise<void>;
+  /** A schedule's run continues `rt` (P627): its root gets the usual budget again. */
+  scheduledRun?(rt: ThreadRuntime): void | Promise<void>;
   /** A committed composer queue change may unblock a waiting turn. */
   userMessageQueued?(rt: ThreadRuntime): void;
   /** Store any automatic reports before closing the turn in the journal. */
@@ -3515,7 +3517,10 @@ export class Core {
     }
     const eff = rt.effective ?? (await this.computeEffective(rt));
     const parts = this.validateParts([{ type: "text", text: prompt }], overrides.model ? this.modelImageSupport(inst.descriptor, overrides.model) : eff.imageInput);
-    await this.mesh?.humanInput?.(rt);
+    // Each run has the usual budget of an orchestration root (P627), as after the user's
+    // Continue; a run that starts a new thread is a new root and has it already.
+    if (this.mesh?.scheduledRun) await this.mesh.scheduledRun(rt);
+    else await this.mesh?.humanInput?.(rt);
     try {
       return await this.submit(rt, { origin: "user", parts, overrides, driver: null, leadingItems: [notice] }, "now");
     } catch (e) {

@@ -896,6 +896,14 @@ impl Projection<'_> {
                 let item = &items[index];
                 let (kind, label, actions) = match wake::row(item, self.app.zone) {
                     Some(wake::Row::Ended { label }) => ("wakeOutcome", label, vec![]),
+                    // A schedule's run (P627): the same divider; it opens the schedule.
+                    Some(wake::Row::ScheduleRun { label, schedule }) => {
+                        let key = hird_core::schedules::ScheduleKey { target: self.key.target.clone(), id: schedule };
+                        let actions = hird_core::schedules::find(&self.app.client.state, &key)
+                            .map(|_| sidebar_view::action("openSchedule", "Open the schedule", true))
+                            .into_iter().collect::<Vec<_>>();
+                        ("wakeDelivery", label, actions)
+                    }
                     Some(wake::Row::Delivery { label, .. }) => {
                         let actions = wake::destination(&self.app.client.state, self.key, item)
                             .map(|_| sidebar_view::action("openWakeSchedule", wake::OPEN_SCHEDULE_HELP, true))
@@ -1498,6 +1506,15 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
     }
     let act = string(p, "action");
     let id = ItemId::from(string(p, "id"));
+    if act == "openSchedule" {
+        let schedule = app.client.state.transcripts.get(&k).and_then(|t| t.item(&id)).and_then(|item| match wake::row(item, app.zone) {
+            Some(wake::Row::ScheduleRun { schedule, .. }) => Some(hird_core::schedules::ScheduleKey { target: k.target.clone(), id: schedule }),
+            _ => None,
+        }).filter(|s| hird_core::schedules::find(&app.client.state, s).is_some());
+        let schedule = schedule.ok_or("This schedule is no longer there.")?;
+        app.apply(vec![Action::SidebarTab(hird_core::schedules::SidebarTab::Schedules), Action::OpenSchedule(schedule)]);
+        return Ok(());
+    }
     if act == "stopWakeSchedule" || act == "openWakeSchedule" {
         let state = &app.client.state;
         let action = if act == "stopWakeSchedule" {

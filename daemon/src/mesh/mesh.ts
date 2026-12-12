@@ -1717,6 +1717,25 @@ export class Mesh implements CoreMeshHooks {
     this.budgetChanged(root);
   }
 
+  /**
+   * A schedule's run continues `rt` (P627): its root gets the usual budget again — another
+   * allowance of turns on top of what is used, and the clock starts again — as the user's
+   * Continue gives it. The root's time limit stays as it is.
+   */
+  async scheduledRun(rt: ThreadRuntime): Promise<void> {
+    const root = this.rootOf(rt);
+    if (!this.isLocalAddress(root)) return this.humanInput(rt);
+    const key = this.normalise(root);
+    await this.store.edit(draft => {
+      const rs = this.editRoot(draft, key);
+      const used = this.usedOf(rs);
+      rs.allowance = { ...rs.allowance, agentTurns: Math.max(rs.allowance.agentTurns, used.agentTurns + draft.state.policy.budget.agentTurns) };
+      rs.lastHumanAt = Date.now();
+      rs.exhaustedNoticed = false;
+    });
+    this.budgetChanged(key);
+  }
+
   private count(draft: MeshEdit, root: Address, field: "agentTurns" | "threadsSpawned"): void {
     const key = this.normalise(root);
     if (this.isLocalAddress(key)) {
