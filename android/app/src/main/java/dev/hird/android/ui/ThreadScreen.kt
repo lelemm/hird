@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -78,6 +79,9 @@ fun ThreadScreen(
 ) {
     // Expanded and short (a phone held sideways, P626) put a side tab beside the chat.
     val split = expanded || short
+    // Short with the keyboard open: only the header's own row, the editor's row, and what fits between.
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    val tight = foldsComposer(short, androidx.compose.foundation.layout.WindowInsets.isImeVisible)
     var addingSide by remember { mutableStateOf(false) }
     val startup = StartupFrame.from(shell)
     val c = LocalHird.current
@@ -408,10 +412,10 @@ fun ThreadScreen(
         val tabsInHeader = short && browser != null && browser["tabs"].objects.isNotEmpty()
         Header(shell, (if (activePlanTab && sideVisible && !split) leavePlan else if (backToAgents != null && !short) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
             onAddSide = { addingSide = true }.takeIf { canAddSide && split },
-            listDrawer = short,
+            listDrawer = short, extras = !tight,
             tabs = if (tabsInHeader) { m -> SideTabs(browser, shell["threadId"].str, send, addingSide, side, m) { addingSide = it } } else null,
         ) { threadMenu = true }
-        if (rows.isNotEmpty() && chatVisible) when (historyStatus) {
+        if (rows.isNotEmpty() && chatVisible && !tight) when (historyStatus) {
             ConversationHistory.Syncing, ConversationHistory.Opening ->
                 T("Syncing…", type.small, c.muted, modifier = Modifier.padding(horizontal = metrics.gutter))
             ConversationHistory.Offline, ConversationHistory.Failed -> Row(
@@ -488,7 +492,7 @@ private fun ThreadTranscriptRow(
 @Composable
 private fun Header(
     shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Unit, send: (String, Any?) -> Unit, onTitle: () -> Unit, onAddSide: (() -> Unit)? = null,
-    listDrawer: Boolean = false, tabs: (@Composable (Modifier) -> Unit)? = null, onMenu: () -> Unit,
+    listDrawer: Boolean = false, tabs: (@Composable (Modifier) -> Unit)? = null, extras: Boolean = true, onMenu: () -> Unit,
 ) {
     val c = LocalHird.current
     val type = LocalType.current
@@ -544,8 +548,9 @@ private fun Header(
         if (onAddSide != null) IconButton(YIcon.CirclePlus, "Open beside the chat", size = metrics.actionIcon, strokeWidth = 1.7f, onClick = onAddSide)
         IconButton(YIcon.More, "Thread menu", size = metrics.actionIcon, strokeWidth = 3f, onClick = onMenu)
     }
-    dev.hird.android.ui.transcript.HeaderBudget(shell, send, Modifier.padding(start = leadingSpace + metrics.xs, end = metrics.s))
-    for (links in listOf(shell["links"].objects, shell["related"].objects)) if (links.isNotEmpty()) {
+    // `extras`: the budget and the link rows, which give way to the keyboard in the short layout.
+    if (extras) dev.hird.android.ui.transcript.HeaderBudget(shell, send, Modifier.padding(start = leadingSpace + metrics.xs, end = metrics.s))
+    if (extras) for (links in listOf(shell["links"].objects, shell["related"].objects)) if (links.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = leadingSpace + metrics.xs, bottom = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
             for (l in links) {
                 val id = l["id"].text

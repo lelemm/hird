@@ -114,7 +114,8 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
             }
         }
         if (!folded) ControlRow(composer, act, logo, send)
-        else if (controlsOpen) {
+        // The sheet takes the keyboard's focus, so the row unfolds behind it; it stays open regardless.
+        if (controlsOpen) {
             ActionSheet(null, foldedControls(composer), { controlsOpen = false }) { a ->
                 if (a.id == FOLDED_PLAN) send("planning.toggle", null) else act(a)
             }
@@ -146,7 +147,10 @@ internal fun foldedControls(composer: JsonObject): List<ActionItem> {
     return buildList {
         if (planAfter < 0) planItem?.let(::add)
         controls.forEachIndexed { i, a ->
-            add(a.copy(label = a.detail ?: a.label, detail = a.children.firstOrNull { it.checked == true }?.label))
+            val label = a.detail ?: a.label
+            // The current choice beside the name, unless the name already says it ("effort: high").
+            val choice = a.children.firstOrNull { it.checked == true }?.label?.takeUnless { label.contains(it, ignoreCase = true) }
+            add(a.copy(label = label, detail = choice))
             if (i == planAfter) planItem?.let(::add)
         }
     }
@@ -313,8 +317,13 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
             Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable { setText(value.text.removePrefix("!"), 0) }.padding(8.dp)) { Icon(YIcon.Close, c.muted, size = 15.dp) }
         }
     }
+    // Folded (P626): the buttons sit on the editor's row. The editor keeps its place in the tree
+    // either way, so folding (which the keyboard opening causes) does not take its focus.
+    val folded = onControls != null
+    // (The editor's block below keeps its indentation so its lines stay as they were.)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     Box(
-        Modifier.fillMaxWidth().padding(top = 8.dp).clip(shape).background(c.input)
+        Modifier.weight(1f).padding(top = LocalMetrics.current.s).clip(shape).background(c.input)
             .then(if (focused) Modifier.border(2.dp, c.focus, shape) else Modifier)
             .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 14.dp),
     ) {
@@ -337,8 +346,10 @@ private fun Editor(composer: JsonObject, key: String, send: (String, Any?) -> Un
             modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
         )
     }
-    if (shell) shellView?.get("hint").text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = 4.dp, start = 4.dp)) }
-    ButtonRow(composer, key, send, shell, value.text.isEmpty(), history, onControls, clear = { setText("", 0) }) { text -> setText(text, text.length) }
+    if (folded) Column { ButtonRow(composer, key, send, shell, value.text.isEmpty(), history, onControls, clear = { setText("", 0) }) { text -> setText(text, text.length) } }
+    }
+    if (shell && !folded) shellView?.get("hint").text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = LocalMetrics.current.xs, start = LocalMetrics.current.xs)) }
+    if (!folded) ButtonRow(composer, key, send, shell, value.text.isEmpty(), history, null, clear = { setText("", 0) }) { text -> setText(text, text.length) }
 }
 
 /** Focus is an edge-triggered command, not a property to restore when mounting an editor.
@@ -445,7 +456,10 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     val voiceUi = remember(key) { VoiceUi(key, send) { dev.hird.android.core.VoiceLanguage.current(appContext) } }
     SideEffect { voiceUi.updateSender(send) }
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Folded (P626) the row sits after the editor: no spacer, and dictation, calls, clear and
+    // history wait until the keyboard closes.
+    val folded = onControls != null
+    Row(if (folded) Modifier.padding(top = LocalMetrics.current.s) else Modifier.fillMaxWidth().padding(top = LocalMetrics.current.composerRowGap), verticalAlignment = Alignment.CenterVertically) {
         // + attaches; touch and hold offers Paste, which goes through the controller (a large
         // paste then offers Attach as file, as on desktop).
         if (!shell) attach?.let { a ->
@@ -467,18 +481,18 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
             }
         }
         ActionItem.of(composer["cancelEdit"])?.let { a -> TextAction(a.label, a.enabled && editable) { act(a) } }
-        Spacer(Modifier.weight(1f))
+        if (!folded) Spacer(Modifier.weight(1f))
         // Clear the draft: shown whenever there is text (leaving `!` mode too, since the `!` goes).
         // Dictation (voice input): on every composer, a draft's too; disabled with the reason when no
         // connected machine can transcribe (P392).
         // The microphone is the call's while one runs (docs/plan/voice-call.md): no dictation then.
-        if (voice != null && !shell) VoiceButton(voice, voiceUi, editable && !dev.hird.android.core.CallManager.phase.live && !dev.hird.android.core.CallManager.closing, composer["voiceStopToken"].text)
+        if (voice != null && !shell && !folded) VoiceButton(voice, voiceUi, editable && !dev.hird.android.core.CallManager.phase.live && !dev.hird.android.core.CallManager.closing, composer["voiceStopToken"].text)
         // A voice call with the thread, only where the composer carries `call` (the capability).
-        if (!shell) CallButton(composer, key, editable)
-        if (!empty && editable) IconButton(YIcon.Close, "Clear the message") { clear() }
+        if (!shell && !folded) CallButton(composer, key, editable)
+        if (!empty && editable && !folded) IconButton(YIcon.Close, "Clear the message") { clear() }
         // Folded (P626): model, effort, mode and the rest behind one button.
         onControls?.let { IconButton(YIcon.Controls, "Model and controls", onClick = it) }
-        if (if (shell) composer["shell"]["history"].list.isNotEmpty() else empty) {
+        if (!folded && (if (shell) composer["shell"]["history"].list.isNotEmpty() else empty)) {
             IconButton(YIcon.History, if (shell) "Command history" else "Message history") {
                 if (!shell) send("composer.loadHistory", null)
                 historySheet = true
@@ -497,9 +511,9 @@ private fun ButtonRow(composer: JsonObject, key: String, send: (String, Any?) ->
         }
     }
     if (attachMenu) ActionSheet(null, listOfNotNull(attach, ActionItem.of(composer["paste"])), { attachMenu = false }) { act(it) }
-    if (voice != null && !shell) VoiceStatus(voice, voiceUi, composer["voiceStopToken"].text)
+    if (voice != null && !shell && !folded) VoiceStatus(voice, voiceUi, composer["voiceStopToken"].text)
     turnStopError?.let { T(it, type.small, c.failure) }
-    composer["hint"].text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = 2.dp, start = 4.dp)) }
+    if (!folded) composer["hint"].text?.let { T(it, type.small, c.muted, modifier = Modifier.padding(top = LocalMetrics.current.hair, start = LocalMetrics.current.xs)) }
 }
 
 /**

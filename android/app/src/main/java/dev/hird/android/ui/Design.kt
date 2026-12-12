@@ -43,6 +43,7 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
         (design["phone"]["composerControls"][name].double?.toFloat() ?: fallback).dp
 
     val composerButtonHeight = composerControl("buttonHeight", 40f)
+    val composerRowGap = composerControl("rowGap", 6f)
     val composerIconHit = composerControl("iconHit", 44f)
     val composerButtonPadX = composerControl("buttonPadX", 18f)
     val composerButtonPadY = composerControl("buttonPadY", 9f)

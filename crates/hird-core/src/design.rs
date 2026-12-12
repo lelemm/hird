@@ -125,6 +125,8 @@ pub mod phone {
     pub const COMPOSER_MONO: Type = Type { line: 18.0, ..text::MONO };
     pub const COMPOSER_ACTION_SIZE: f32 = 15.0;
     pub const COMPOSER_BUTTON_HEIGHT: f32 = 40.0;
+    /// Space above the composer's button row.
+    pub const COMPOSER_ROW_GAP: f32 = 6.0;
     pub const COMPOSER_ICON_HIT: f32 = 44.0;
     pub const COMPOSER_BUTTON_PAD_X: f32 = 18.0;
     pub const COMPOSER_BUTTON_PAD_Y: f32 = 9.0;
@@ -484,7 +486,7 @@ pub fn metrics() -> Value {
             "actionSize": phone::COMPOSER_ACTION_SIZE,
         },
         "composerControls": {
-            "buttonHeight": phone::COMPOSER_BUTTON_HEIGHT, "iconHit": phone::COMPOSER_ICON_HIT,
+            "buttonHeight": phone::COMPOSER_BUTTON_HEIGHT, "rowGap": phone::COMPOSER_ROW_GAP, "iconHit": phone::COMPOSER_ICON_HIT,
             "buttonPadX": phone::COMPOSER_BUTTON_PAD_X, "buttonPadY": phone::COMPOSER_BUTTON_PAD_Y,
             "menuInset": phone::COMPOSER_MENU_INSET, "menuTitleGap": phone::COMPOSER_MENU_TITLE_GAP,
             "menuCheckSlot": phone::COMPOSER_MENU_CHECK_SLOT, "menuCheck": phone::COMPOSER_MENU_CHECK,

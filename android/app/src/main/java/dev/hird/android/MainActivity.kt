@@ -53,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -571,9 +572,14 @@ private fun HirdApp(
                         val scope = androidx.compose.runtime.rememberCoroutineScope()
                         val closeDrawer: () -> Unit = { scope.launch { drawer.close() } }
                         val openDrawer: () -> Unit = { focus.clearFocus(force = true); scope.launch { drawer.open() } }
+                        // Whatever opens another thread (a pick, Needs you, a scene, a link) closes the drawer.
+                        LaunchedEffect(opened) { drawer.close() }
                         if (drawer.isOpen) BackHandler(onBack = closeDrawer)
                         else if (!origin.readOnly && shell["canBack"].flag()) BackHandler { navigate("shell.back", null) }
+                        // Clipped: the closed drawer sits just off the left edge, which would otherwise
+                        // show in the side inset a landscape cutout or navigation bar leaves.
                         androidx.compose.material3.ModalNavigationDrawer(
+                            modifier = Modifier.clipToBounds(),
                             drawerState = drawer, gesturesEnabled = drawer.isOpen, scrimColor = c.scrim,
                             drawerContent = {
                                 androidx.compose.material3.ModalDrawerSheet(

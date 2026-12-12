@@ -62,6 +62,13 @@ class FormFactorTest {
         assertEquals("Ask", items[3].detail)
         assertEquals(2, items[3].children.size)
         assertEquals("Turn Plan on", items[2].label)
+        // "High" is already in the effort's name; it is not repeated under it.
+        assertEquals("Effort", items[1].label)
+        assertEquals("High", items[1].detail)
+        val named = foldedControls(composer("""{"controls":[{"id":"effort","label":"High","detail":"effort: high","enabled":true,
+            "children":[{"id":"effort:high","label":"high","enabled":true,"checked":true}]}]}"""))
+        assertEquals("effort: high", named[0].label)
+        assertEquals(null, named[0].detail)
     }
 
     @Test

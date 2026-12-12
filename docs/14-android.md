@@ -135,7 +135,8 @@ at expanded width the desktop layout as it is.
 
 **Proposed (P626).** A phone held sideways gets a layout of its own, chosen by height as well
 as width; see [form factors](design/android-screens.md#form-factors). It is built, apart from
-the cast browser tab (P622 is not built), and stays Proposed until the owner confirms it.
+the cast browser tab (P622 is not built), checked on the phone and tablet emulators (what was
+and was not checked is listed there), and stays Proposed until the owner confirms it.
 
 ### Keep the screen on (P431)
 
