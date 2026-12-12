@@ -5,7 +5,7 @@
 // `session/maintenance.ts`, and only when a client asks with an operation id: never by itself,
 // from an agent, a schedule or a timer. It never installs a harness.
 
-import type { MaintenanceAction } from "../protocol/generated/index.js";
+import type { HarnessPart, MaintenanceAction, MaintenanceStep } from "../protocol/generated/index.js";
 
 /** One of the harness's own commands, with arguments HIRD builds (nothing from a message). */
 export interface MaintenanceCommand {
@@ -25,8 +25,31 @@ export interface MaintenanceCommand {
   };
 }
 
-/** The adapter's part: the command an action runs on this instance, or null when it has none. */
-export type MaintenanceCommands = (action: MaintenanceAction) => MaintenanceCommand | null;
+/** One recorded step of an action: a command and the part of the harness it acts on. */
+export interface MaintenanceStepCommand extends MaintenanceCommand {
+  part: HarnessPart;
+  /** The version now, and the one it would bring, when known. */
+  from?: string | null;
+  to?: string | null;
+  /** It may interrupt running work (a daemon package update): confirmed like a restart. */
+  interruptsWork?: boolean;
+}
+
+/**
+ * The adapter's part: the steps an action runs on this instance, in order, or null when it has
+ * none. An update may have two (the CLI, then the daemon's package, P674); a part that is
+ * already current is left out, so an empty list means there is nothing to update.
+ */
+export type MaintenanceCommands = (action: MaintenanceAction) => Promise<MaintenanceStepCommand[] | null>;
+
+/** How a step is described on the wire (a plan, or with its outcome). */
+export function stepOf(c: MaintenanceStepCommand): MaintenanceStep {
+  return {
+    part: c.part, command: c.display,
+    ...(c.from ? { from: c.from } : {}), ...(c.to ? { to: c.to } : {}),
+    interruptsWork: c.interruptsWork === true,
+  };
+}
 
 /** Numeric parts of a dotted version ("0.177.3-x86_64…" → [0, 177, 3]); null when it has none. */
 export function versionParts(v: string | null | undefined): number[] | null {

@@ -14,12 +14,13 @@ import type {
   Capability,
   InterruptedTurn,
   MaintenanceAction,
+  MaintenanceStep,
   ProviderInstanceMaintainParams,
   ProviderInstanceMaintainResult,
 } from "../protocol/generated/index.js";
 import { NOTIFICATIONS } from "../protocol/generated/index.js";
 import { RpcError } from "../protocol/rpc.js";
-import { readSignIn, tail, type MaintenanceCommand } from "../providers/maintenance.js";
+import { readSignIn, stepOf, tail, type MaintenanceCommand } from "../providers/maintenance.js";
 import type { ProviderRegistry } from "../providers/registry.js";
 
 const CAPABILITY: Record<string, Capability> = {
@@ -52,6 +53,8 @@ export interface MaintenanceDeps {
 export class HarnessMaintenance {
   private readonly signIns = new Map<string, SignInRun>();
   private readonly running = new Set<string>();
+  /** The last plan shown for confirmation, per instance and action: what a confirmation covers. */
+  private readonly offered = new Map<string, Set<string>>();
   private disposed = false;
 
   constructor(private readonly deps: MaintenanceDeps) {}
@@ -63,22 +66,42 @@ export class HarnessMaintenance {
     if (!capability || !(instance.descriptor.capabilities ?? []).includes(capability)) {
       throw new RpcError("capability_missing", `${instance.descriptor.displayName} offers no ${action} from HIRD`);
     }
-    const command = instance.provider?.maintenanceCommand?.(action) ?? null;
-    if (!command) throw new RpcError("capability_missing", `${instance.descriptor.displayName} has no command for ${action} here`);
+    const steps = (await instance.provider?.maintenanceCommand?.(action)) ?? null;
+    if (!steps) throw new RpcError("capability_missing", `${instance.descriptor.displayName} has no command for ${action} here`);
+    if (steps.length === 0) throw new RpcError("capability_missing", `${instance.descriptor.displayName} is already current: there is nothing to update`);
     const id = instance.config.id;
-    if (action === "signIn") return this.signIn(id, command);
-    if (p.confirmed !== true) {
-      // Nothing runs until the user has seen what it would interrupt.
-      return { outcome: "needsConfirmation", command: command.display, interrupts: action === "restartDaemon" ? this.deps.interrupts(id) : [], acceptsCode: false };
+    if (action === "signIn") return this.signIn(id, steps[0]!);
+    const plan = steps.map(stepOf);
+    const display = steps.map((c) => c.display).join(", then ");
+    const key = `${id}\u0000${action}`;
+    const interrupting = action === "restartDaemon" || steps.some((c) => c.interruptsWork === true);
+    // Nothing runs until the user has seen it. A confirmed request runs only what was shown:
+    // a step that was not in the last plan offered (the versions changed since) asks again.
+    const offered = this.offered.get(key);
+    const seen = p.confirmed === true && offered !== undefined && plan.every((s) => offered.has(`${s.part}\u0000${s.command}`));
+    if (!seen) {
+      this.offered.set(key, new Set(plan.map((s) => `${s.part}\u0000${s.command}`)));
+      return { outcome: "needsConfirmation", command: display, interrupts: interrupting ? this.deps.interrupts(id) : [], steps: plan, acceptsCode: false };
     }
     if (this.running.has(id) || this.signIns.has(id)) {
       throw new RpcError("limit_exceeded", `a maintenance command is already running for ${instance.descriptor.displayName}`);
     }
+    this.offered.delete(key);
     this.running.add(id);
     try {
-      this.deps.log(`maintenance: running \`${command.display}\` for ${id} on the user's request`);
-      const result = await this.runToEnd(command);
-      return result;
+      // One step after the other; one that did not finish well stops the rest (never re-sent).
+      const done: MaintenanceStep[] = [];
+      let last: ProviderInstanceMaintainResult | null = null;
+      for (const command of steps) {
+        if (last && last.outcome !== "done") {
+          done.push({ ...stepOf(command), outcome: "notStarted", reason: "the step before it did not finish" });
+          continue;
+        }
+        this.deps.log(`maintenance: running \`${command.display}\` for ${id} on the user's request`);
+        last = await this.runToEnd(command);
+        done.push({ ...stepOf(command), outcome: last.outcome, ...(last.reason ? { reason: last.reason } : {}), ...(last.output ? { output: last.output } : {}) });
+      }
+      return { ...last!, command: display, steps: done };
     } finally {
       this.running.delete(id);
       await this.deps.reprobe(id).catch((e: unknown) => this.deps.log(`maintenance: re-probe of ${id} failed: ${(e as Error).message}`));

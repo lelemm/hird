@@ -1413,12 +1413,26 @@ verified on Windows.
   address opens in the client's browser, which may be on another machine than the target).
   Claude Code: `claude auth login`; the address opens in the client's browser and the code the
   page shows is pasted back into HIRD, which writes it to the command's input.
-- **Update to ‹version›… / Update…** — `codex update`; `claude update`. The harness's own
-  updater, so HIRD chooses no location and no package manager. Codex's version comes from
-  `version.json`; Claude Code reports none without installing, so its button has no version.
+- **Update to ‹version›… / Update…** — Codex: `codex update`, then
+  `codex app-server daemon update --yes` (owner's decision, P674: both on one click), each only
+  when `version.json` says that part is behind; Claude Code: `claude update`. The harness's own
+  updaters, so HIRD chooses no location and no package manager. Claude Code reports no version
+  without installing, so its button has no version.
+
+  What the codex binary says about the daemon package (read with `strings` on the installed
+  0.172.0 executable, not run): the package has its own updater process (`daemon-updater.pid`)
+  on "production updates"; `--from-cli` prints "The selected package will be pinned. Run
+  `codex app-server daemon update` to return to production updates." — so plain `daemon update`
+  takes the package back to the production channel and installs the latest release there. The
+  package directory on the owner's machine went 0.177.1 → 0.177.3 on 2026-12-11 without anyone
+  running it (`releases/`, `selection-history`, `auto-update-version`). Whether `daemon update`
+  restarts the running server could not be established without running it; HIRD keeps
+  offering **Restart** whenever the installed package is newer than the running server.
+  On this machine (package 0.177.3, CLI 0.172.0, `version.json` 0.175.0) plain `daemon update`
+  would most likely find the package already current; `--from-cli` would copy and pin the
+  0.172.0 CLI package, an older one, and stop its production updates.
 - **daemon still on ‹version› · Restart** — Codex only (a capability, not a kind check):
   `codex app-server daemon restart`, offered when `daemon version` says the **managed package**
   is newer than the running app server, since a restart runs the package. It is not offered
   when only the CLI is newer than the daemon (a restart would start the same package again);
-  `daemon update --from-cli` would pin the CLI's package but replaces the daemon's own update
-  channel, which is a choice HIRD leaves to the user (open question, P674).
+  The owner then decided that Update updates both the CLI and the package (P674, below).

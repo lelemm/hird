@@ -73,7 +73,7 @@ import type {
 } from "../types.js";
 import { CompactionUnconfirmed } from "../types.js";
 import { connectBackend, findCodexExecutable, planEndpoint, realExec, withBinOnPath, type EndpointPlan, type Exec } from "./backend.js";
-import { newer, type MaintenanceCommand } from "../maintenance.js";
+import { newer, stepOf, type MaintenanceStepCommand } from "../maintenance.js";
 import type { HarnessMaintenance, MaintenanceAction } from "../../protocol/generated/index.js";
 import { collabStatus, fastTier, subagentStatusOf, mapItem, mapModel, mapServerRequest, planState, skillPathKey, threadInfo, tokenUsage, turnStatus, usageDelta, type MappedRequest } from "./mapping.js";
 import { InputOutcomeUnknown } from "../types.js";
@@ -1117,38 +1117,75 @@ export class CodexProvider implements HarnessProvider {
   }
 
   /**
-   * What the user can do from Settings, read from Codex itself (codex-cli 0.172.0):
-   * `codex app-server daemon version` prints the CLI's version, the running app server's and
-   * the managed daemon package's as JSON (read-only); `$CODEX_HOME/version.json` is Codex's
-   * own update check (`latest_version`). A restart runs the managed package, so it is offered
-   * only when that package is newer than the running server.
+   * The versions, read from Codex itself (codex-cli 0.172.0): `codex app-server daemon version`
+   * prints the CLI's, the running app server's and the managed daemon package's as JSON
+   * (read-only); `$CODEX_HOME/version.json` is Codex's own update check (`latest_version`).
    */
-  private async maintenanceFacts(): Promise<{ capabilities: Capability[]; info: HarnessMaintenance | null }> {
-    const found = this.maintenanceBin();
-    if (!found) return { capabilities: [], info: null };
-    const capabilities: Capability[] = ["harnessSignIn", "harnessUpdate"];
-    const info: HarnessMaintenance = {};
-    let cli: string | null = null;
+  private async maintenanceVersions(found: { bin: string; env: NodeJS.ProcessEnv }): Promise<{ running: boolean; cli: string | null; server: string | null; managed: string | null; latest: string | null }> {
+    const out = { running: false, cli: null as string | null, server: null as string | null, managed: null as string | null, latest: null as string | null };
     try {
       const r = await this.exec(found.bin, ["app-server", "daemon", "version"], found.env, 20_000);
       const v = r.code === 0 ? JSON.parse(r.stdout) as { status?: string; cliVersion?: string; appServerVersion?: string; managedCodexVersion?: string } : null;
-      cli = typeof v?.cliVersion === "string" ? v.cliVersion : null;
-      if (v?.status === "running" && typeof v.appServerVersion === "string") {
-        capabilities.push("harnessDaemonRestart");
-        if (typeof v.managedCodexVersion === "string" && newer(v.managedCodexVersion, v.appServerVersion)) {
-          info.daemonRunning = v.appServerVersion;
-          info.daemonInstalled = v.managedCodexVersion;
-        }
-      }
+      const str = (x: unknown) => (typeof x === "string" && x ? x : null);
+      out.cli = str(v?.cliVersion);
+      out.managed = str(v?.managedCodexVersion);
+      out.server = str(v?.appServerVersion);
+      out.running = v?.status === "running" && out.server !== null;
     } catch {
-      /* no versions: no restart offer */
+      /* no versions */
     }
     const home = this.plan.env.CODEX_HOME || path.join(this.plan.env.HOME ?? os.homedir(), ".codex");
     try {
       const latest = (JSON.parse(fs.readFileSync(path.join(home, "version.json"), "utf8")) as { latest_version?: unknown }).latest_version;
-      if (typeof latest === "string" && cli && newer(latest, cli)) info.updateAvailable = latest;
+      if (typeof latest === "string" && latest) out.latest = latest;
     } catch {
       /* Codex has not checked for updates here */
+    }
+    return out;
+  }
+
+  /**
+   * What **Update…** runs (owner, 2026-12-12, P674: the CLI and the daemon's package on one
+   * click), in order, leaving out a part that is already as new as Codex's own update check says:
+   * `codex update`, then `codex app-server daemon update --yes` ("may interrupt running work";
+   * `--yes` because HIRD's confirmation is the prompt). Without a known latest version, both run
+   * and each updater decides. Never `--from-cli`, which pins the package and leaves the
+   * production updates.
+   */
+  private updateSteps(found: { bin: string; env: NodeJS.ProcessEnv }, v: { cli: string | null; managed: string | null; latest: string | null }): MaintenanceStepCommand[] {
+    const steps: MaintenanceStepCommand[] = [];
+    const to = (from: string | null) => (v.latest && newer(v.latest, from) ? v.latest : null);
+    if (!v.latest || !v.cli || newer(v.latest, v.cli)) {
+      steps.push({ part: "cli", file: found.bin, args: ["update"], env: found.env, display: "codex update", timeoutMs: 10 * 60_000, from: v.cli, to: to(v.cli) });
+    }
+    if (v.managed && (!v.latest || newer(v.latest, v.managed))) {
+      steps.push({ part: "daemon", file: found.bin, args: ["app-server", "daemon", "update", "--yes"], env: found.env,
+        display: "codex app-server daemon update --yes", timeoutMs: 10 * 60_000, from: v.managed, to: to(v.managed), interruptsWork: true });
+    }
+    return steps;
+  }
+
+  /**
+   * What the user can do from Settings. A restart runs the managed package, so it is offered only
+   * when that package is newer than the running server (P674).
+   */
+  private async maintenanceFacts(): Promise<{ capabilities: Capability[]; info: HarnessMaintenance | null }> {
+    const found = this.maintenanceBin();
+    if (!found) return { capabilities: [], info: null };
+    const v = await this.maintenanceVersions(found);
+    const capabilities: Capability[] = ["harnessSignIn", "harnessUpdate"];
+    const info: HarnessMaintenance = {
+      ...(v.cli ? { cliVersion: v.cli } : {}),
+      ...(v.managed ? { daemonPackage: v.managed } : {}),
+      updateParts: this.updateSteps(found, v).map(stepOf),
+    };
+    if (v.latest && v.cli && newer(v.latest, v.cli)) info.updateAvailable = v.latest;
+    if (v.running) {
+      capabilities.push("harnessDaemonRestart");
+      if (v.managed && newer(v.managed, v.server)) {
+        info.daemonRunning = v.server!;
+        info.daemonInstalled = v.managed;
+      }
     }
     return { capabilities, info };
   }
@@ -1156,20 +1193,21 @@ export class CodexProvider implements HarnessProvider {
   /**
    * The command for each button (verified on codex-cli 0.172.0, docs/research/harness-surfaces.md):
    * sign-in is the device-code flow (`codex login --device-auth`), which works when the browser
-   * is on another machine; update is `codex update`; restart is `codex app-server daemon restart`.
+   * is on another machine; update is `codex update` then `codex app-server daemon update --yes`
+   * (each only when not current); restart is `codex app-server daemon restart`.
    */
-  maintenanceCommand(action: MaintenanceAction): MaintenanceCommand | null {
+  async maintenanceCommand(action: MaintenanceAction): Promise<MaintenanceStepCommand[] | null> {
     const found = this.maintenanceBin();
     if (!found) return null;
     const { bin, env } = found;
     switch (action) {
       case "signIn":
-        return { file: bin, args: ["login", "--device-auth"], env, display: "codex login --device-auth", timeoutMs: 15 * 60_000,
-          signIn: { userCode: /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,6})\b/, acceptsCode: false } };
+        return [{ part: "cli", file: bin, args: ["login", "--device-auth"], env, display: "codex login --device-auth", timeoutMs: 15 * 60_000,
+          signIn: { userCode: /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,6})\b/, acceptsCode: false } }];
       case "update":
-        return { file: bin, args: ["update"], env, display: "codex update", timeoutMs: 10 * 60_000 };
+        return this.updateSteps(found, await this.maintenanceVersions(found));
       case "restartDaemon":
-        return { file: bin, args: ["app-server", "daemon", "restart"], env, display: "codex app-server daemon restart", timeoutMs: 2 * 60_000 };
+        return [{ part: "daemon", file: bin, args: ["app-server", "daemon", "restart"], env, display: "codex app-server daemon restart", timeoutMs: 2 * 60_000, interruptsWork: true }];
       default:
         return null;
     }

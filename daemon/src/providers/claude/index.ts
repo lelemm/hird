@@ -78,7 +78,7 @@ import type {
   TurnOverrides,
 } from "../types.js";
 import { CompactionUnconfirmed, InputOutcomeUnknown, PeerInputDenied, SideChatRefused, NativeHistoryMissing } from "../types.js";
-import type { MaintenanceCommand } from "../maintenance.js";
+import type { MaintenanceStepCommand } from "../maintenance.js";
 import type { MaintenanceAction } from "../../protocol/generated/index.js";
 import { peerXml, supportsPeerInput as harnessVersionAtLeast } from "../../mesh/format.js";
 import { ASK_TOOL, answeredInput, approvalRequest, approvalResult, delegablePlanExit, normaliseQuestions, proposedPlan, type ToolPermissionContext } from "./questions.js";
@@ -854,7 +854,12 @@ export class ClaudeProvider implements HarnessProvider {
     }
     if (!this.options.executable || result.status === "unreachable") return result;
     const extra = (["harnessSignIn", "harnessUpdate"] as const).filter((c) => !result.capabilities.includes(c));
-    return { ...result, capabilities: [...result.capabilities, ...extra], maintenance: result.maintenance ?? {} };
+    const version = result.harnessVersion ?? null;
+    return { ...result, capabilities: [...result.capabilities, ...extra], maintenance: {
+      ...(version ? { cliVersion: version } : {}),
+      // One part, no known target version: `claude update` checks and installs (P675).
+      updateParts: [{ part: "cli", command: "claude update", ...(version ? { from: version } : {}), interruptsWork: false }],
+    } };
   }
 
   /**
@@ -864,15 +869,16 @@ export class ClaudeProvider implements HarnessProvider {
    * a newer version if there is one (through the package manager for a package-manager install).
    * Claude Code has no daemon.
    */
-  maintenanceCommand(action: MaintenanceAction): MaintenanceCommand | null {
+  async maintenanceCommand(action: MaintenanceAction): Promise<MaintenanceStepCommand[] | null> {
     const exe = this.options.executable;
     if (!exe) return null;
     const env = { ...this.options.env };
+    const from = this.harnessVersion ?? null;
     switch (action) {
       case "signIn":
-        return { file: exe, args: ["auth", "login"], env, display: "claude auth login", timeoutMs: 15 * 60_000, signIn: { acceptsCode: true } };
+        return [{ part: "cli", file: exe, args: ["auth", "login"], env, display: "claude auth login", timeoutMs: 15 * 60_000, signIn: { acceptsCode: true } }];
       case "update":
-        return { file: exe, args: ["update"], env, display: "claude update", timeoutMs: 10 * 60_000 };
+        return [{ part: "cli", file: exe, args: ["update"], env, display: "claude update", timeoutMs: 10 * 60_000, from }];
       default:
         return null;
     }

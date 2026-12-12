@@ -141,15 +141,19 @@ Rules:
   | Action | Codex | Claude Code |
   | --- | --- | --- |
   | `signIn` | `codex login --device-auth` (address and one-time code) | `claude auth login` (address; the code the page shows comes back through `providerInstance/signInCode`) |
-  | `update` | `codex update`; the version offered is `latest_version` from `$CODEX_HOME/version.json` | `claude update`; no version is known beforehand (P675) |
+  | `update` | Two recorded steps (P674): `codex update` (the CLI), then `codex app-server daemon update --yes` (the daemon's package; it may interrupt running work), each only when `latest_version` in `$CODEX_HOME/version.json` is newer than that part (both when it is unknown); never `--from-cli` | `claude update`, one step; no version is known beforehand (P675) |
   | `restartDaemon` | `codex app-server daemon restart`, offered when `codex app-server daemon version` says the managed package is newer than the running server (P674) | — (no daemon) |
 
   They run under the instance's environment (its `CODEX_HOME` / `CLAUDE_CONFIG_DIR`), with the
   executable the instance already uses and arguments HIRD builds. An instance with an explicit
-  socket is connect-only and offers none. `update` and `restartDaemon` answer
-  `needsConfirmation` — the command, and for a restart every turn it would interrupt (threads of
-  the same store with a running turn in HIRD or known to be in use elsewhere) — until the
-  request carries `confirmed`, sent with a new operation id. A command that exits 0 is `done`,
+  socket is connect-only and offers none. The descriptor's `maintenance.updateParts` says what
+  an update would change (part, command, from → to); empty, nothing is offered. `update` and
+  `restartDaemon` answer `needsConfirmation` — the steps, and when one may interrupt work (a
+  restart, a daemon package update) every turn it would interrupt (threads of the same store
+  with a running turn in HIRD or known to be in use elsewhere) — until the request carries
+  `confirmed`, sent with a new operation id; a confirmed request whose plan has a step that was
+  not shown asks again. The steps run in order, each recorded in `steps`; one that does not
+  finish well leaves the rest `notStarted`. A command that exits 0 is `done`,
   one that exits otherwise `failed` (with its last lines); one cut off by its time limit (10
   minutes for an update, 2 for a restart) is `uncertain` and is never re-sent. A sign-in answers
   `signInStarted` once its address is printed and goes on until the user finishes it in the

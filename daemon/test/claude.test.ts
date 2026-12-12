@@ -495,12 +495,13 @@ test("probe reports models and their efforts exactly as listed, and closes its q
   // P633: Claude Code's own sign-in and updater, on the user's click (verified on 2.1.332).
   assert.ok(signedOut.capabilities.includes("harnessSignIn") && signedOut.capabilities.includes("harnessUpdate"));
   assert.ok(!signedOut.capabilities.includes("harnessDaemonRestart"), "Claude Code has no daemon");
-  const signIn = r.provider.maintenanceCommand("signIn")!;
-  assert.deepEqual([signIn.file, ...signIn.args], ["/nonexistent/claude", "auth", "login"]);
-  assert.equal(signIn.signIn?.acceptsCode, true, "it reads the code the page shows");
-  const update = r.provider.maintenanceCommand("update")!;
-  assert.deepEqual([update.file, ...update.args], ["/nonexistent/claude", "update"]);
-  assert.equal(r.provider.maintenanceCommand("restartDaemon"), null);
+  const [signIn] = (await r.provider.maintenanceCommand("signIn"))!;
+  assert.deepEqual([signIn!.file, ...signIn!.args], ["/nonexistent/claude", "auth", "login"]);
+  assert.equal(signIn!.signIn?.acceptsCode, true, "it reads the code the page shows");
+  const update = (await r.provider.maintenanceCommand("update"))!;
+  assert.deepEqual(update.map((c) => [c.part, c.file, ...c.args]), [["cli", "/nonexistent/claude", "update"]], "one step: Claude Code has no daemon package");
+  assert.deepEqual(signedOut.maintenance?.updateParts?.map((s) => s.command), ["claude update"]);
+  assert.equal(await r.provider.maintenanceCommand("restartDaemon"), null);
   const none = new ClaudeProvider({ sdk: r.sdk, executable: null, env: {}, stateDir: path.join(r.dir, "none") });
   const missing = await none.probe();
   assert.equal(missing.status, "notInstalled");

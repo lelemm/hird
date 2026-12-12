@@ -369,7 +369,8 @@ confirmed.
   operation id in the operation log (a repeated id never runs the command again); never from an
   agent, a schedule or a timer — the `hird` MCP tools have none of it (tested), and nothing in
   `hirdd` calls it by itself. The commands are the harness's own (`codex login --device-auth`,
-  `codex update`, `codex app-server daemon restart`, `claude auth login`, `claude update`),
+  `codex update`, `codex app-server daemon update --yes`, `codex app-server daemon restart`,
+  `claude auth login`, `claude update`),
   run with the executable and environment the instance already uses and arguments HIRD builds;
   nothing in them comes from a message or a page, and no shell is involved. An update or a
   restart runs only with `confirmed`, after the client showed the command and, for a restart,
@@ -382,9 +383,12 @@ confirmed.
     pastes back (`providerInstance/signInCode`) is written to that command's input only, is
     never logged or echoed in a result, and its frames stay out of the shared compression
     context. One sign-in per instance runs at a time and ends after 15 minutes.
-  - *Restart.* It interrupts every client of that Codex daemon, HIRD's turns and other
-    programs'; the confirmation lists the threads HIRD knows of and says other programs are
-    interrupted too.
+  - *Restart, daemon package update.* They may interrupt every client of that Codex daemon,
+    HIRD's turns and other programs'; the confirmation lists the threads HIRD knows of and says
+    other programs are interrupted too. An update's steps run in order and a step that did not
+    finish stops the rest; a confirmation covers only the steps it showed. `--yes` replaces
+    Codex's own prompt with HIRD's confirmation; `--from-cli` (which pins a package) is never
+    passed.
 
 ### Compatibility code (invariant 5)
 

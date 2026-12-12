@@ -56,7 +56,7 @@ import type {
 import { chunks, parseScript, type Step } from "./script.js";
 import type { Dictation, DictationEvents, DictationOptions } from "../../voice/types.js";
 import { meshAgentCall } from "../agentcalls.js";
-import { newer, type MaintenanceCommand } from "../maintenance.js";
+import { newer, stepOf, type MaintenanceStepCommand } from "../maintenance.js";
 
 export const FAKE_KIND = "fake";
 
@@ -414,15 +414,43 @@ export class FakeProvider implements HarnessProvider {
     return null;
   }
 
-  private async maintenanceFacts(): Promise<{ capabilities: Capability[]; info: HarnessMaintenance | null }> {
-    const cli = this.harnessCli();
-    if (!cli) return { capabilities: [], info: null };
-    const v = await new Promise<{ cli?: string; running?: string; installed?: string; latest?: string } | null>((resolve) => {
+  /** `<cli> version`: `{cli, running, installed, latest}`, the shape of Codex's own versions. */
+  private versions(cli: { file: string; env: NodeJS.ProcessEnv }): Promise<{ cli?: string; running?: string; installed?: string; latest?: string } | null> {
+    return new Promise((resolve) => {
       execFile(cli.file, ["version"], { env: cli.env, timeout: 10_000 }, (err, stdout) => {
         try { resolve(err ? null : JSON.parse(String(stdout))); } catch { resolve(null); }
       });
     });
-    const info: HarnessMaintenance = {};
+  }
+
+  /** As Codex (P674): the CLI, then the daemon package, each only when older than `latest`. */
+  private updateSteps(cli: { file: string; env: NodeJS.ProcessEnv }, v: { cli?: string; installed?: string; latest?: string } | null, timeoutMs: number): MaintenanceStepCommand[] {
+    const name = this.options.harnessCli!;
+    const steps: MaintenanceStepCommand[] = [];
+    const to = (from?: string) => (v?.latest && newer(v.latest, from) ? v.latest : null);
+    if (!v?.latest || !v.cli || newer(v.latest, v.cli)) {
+      steps.push({ part: "cli", file: cli.file, args: ["update"], env: cli.env, display: `${name} update`, timeoutMs, from: v?.cli ?? null, to: to(v?.cli) });
+    }
+    if (v?.installed && (!v.latest || newer(v.latest, v.installed))) {
+      steps.push({ part: "daemon", file: cli.file, args: ["daemon", "update", "--yes"], env: cli.env, display: `${name} daemon update --yes`, timeoutMs,
+        from: v.installed, to: to(v.installed), interruptsWork: true });
+    }
+    return steps;
+  }
+
+  private timeoutMs(cli: { env: NodeJS.ProcessEnv }): number {
+    return Number.parseInt(cli.env.FAKE_HARNESS_TIMEOUT_MS ?? "", 10) || 30_000;
+  }
+
+  private async maintenanceFacts(): Promise<{ capabilities: Capability[]; info: HarnessMaintenance | null }> {
+    const cli = this.harnessCli();
+    if (!cli) return { capabilities: [], info: null };
+    const v = await this.versions(cli);
+    const info: HarnessMaintenance = {
+      ...(v?.cli ? { cliVersion: v.cli } : {}),
+      ...(v?.installed ? { daemonPackage: v.installed } : {}),
+      updateParts: this.updateSteps(cli, v, this.timeoutMs(cli)).map(stepOf),
+    };
     if (v?.latest && newer(v.latest, v.cli)) info.updateAvailable = v.latest;
     if (v?.running && v.installed && newer(v.installed, v.running)) {
       info.daemonRunning = v.running;
@@ -431,18 +459,18 @@ export class FakeProvider implements HarnessProvider {
     return { capabilities: ["harnessSignIn", "harnessUpdate", ...(v?.running ? ["harnessDaemonRestart" as const] : [])], info };
   }
 
-  maintenanceCommand(action: MaintenanceAction): MaintenanceCommand | null {
+  async maintenanceCommand(action: MaintenanceAction): Promise<MaintenanceStepCommand[] | null> {
     const cli = this.harnessCli();
     if (!cli) return null;
-    const timeoutMs = Number.parseInt(cli.env.FAKE_HARNESS_TIMEOUT_MS ?? "", 10) || 30_000;
+    const timeoutMs = this.timeoutMs(cli);
     const name = this.options.harnessCli!;
     switch (action) {
       case "signIn":
-        return { file: cli.file, args: ["login"], env: cli.env, display: `${name} login`, timeoutMs, signIn: { userCode: /code:\s*([A-Z0-9-]+)/, acceptsCode: true } };
+        return [{ part: "cli", file: cli.file, args: ["login"], env: cli.env, display: `${name} login`, timeoutMs, signIn: { userCode: /code:\s*([A-Z0-9-]+)/, acceptsCode: true } }];
       case "update":
-        return { file: cli.file, args: ["update"], env: cli.env, display: `${name} update`, timeoutMs };
+        return this.updateSteps(cli, await this.versions(cli), timeoutMs);
       case "restartDaemon":
-        return { file: cli.file, args: ["daemon", "restart"], env: cli.env, display: `${name} daemon restart`, timeoutMs };
+        return [{ part: "daemon", file: cli.file, args: ["daemon", "restart"], env: cli.env, display: `${name} daemon restart`, timeoutMs, interruptsWork: true }];
       default:
         return null;
     }
