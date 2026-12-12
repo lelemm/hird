@@ -93,6 +93,7 @@ import dev.hird.android.ui.ThreadScreen
 import dev.hird.android.ui.TranscriptStates
 import dev.hird.android.ui.HirdTheme
 import dev.hird.android.ui.backGoesToAgentList
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     /** The selected hub's controller, or none while the connection screen is up (P404). */
@@ -501,7 +502,8 @@ private fun HirdApp(
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars.only(sides))
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(sides))) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                val thread: @Composable (Modifier, Boolean, Boolean, Boolean) -> Unit = { m, compact, expanded, covered ->
+                // `onList`: the short layout's drawer (P626); null elsewhere.
+                val thread: @Composable (Modifier, Boolean, Boolean, Boolean, (() -> Unit)?) -> Unit = { m, compact, expanded, covered, onList ->
                     val threadSemantics = if (origin.readOnly) Modifier.clearAndSetSemantics {} else Modifier
                     // The saved chat is read-only but still readable: the parent sees each press
                     // first (Initial pass) and consumes its down, and the up of one that did not
@@ -533,18 +535,25 @@ private fun HirdApp(
                             }
                         } else androidx.compose.runtime.CompositionLocalProvider(dev.hird.android.ui.LocalBrowserInput provides input) {
                             ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
-                                onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded,
-                                covered = covered || settingsCover)
+                                onBack = onList ?: showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact || onList != null, expanded = expanded,
+                                covered = covered || settingsCover, short = onList != null)
                         }
                     }
                 }
                 val shellSemantics = if (waiting) Modifier.clearAndSetSemantics {} else Modifier
                 androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().then(shellSemantics)) {
-                    val wide = maxWidth
-                    val wideLayout = wide >= metrics.mediumWidth
-                    val expanded = wide >= metrics.expandedWidth
+                    // Width picks the class; a wide window that is also short (a phone held
+                    // sideways) gets its own layout, not the tablet's (P626).
+                    val form = dev.hird.android.ui.FormFactor.of(maxWidth.value, maxHeight.value, metrics)
+                    val wideLayout = form.listBeside
+                    val expanded = form == dev.hird.android.ui.FormFactor.Expanded
                     val listCoversChat = wideLayout && !expanded && fullListOnMedium
-                    val isThreadPaneVisible = if (wideLayout) !listCoversChat else screen == Screen.Thread
+                    val drawer = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+                    val isThreadPaneVisible = when {
+                        form == dev.hird.android.ui.FormFactor.Short -> true
+                        wideLayout -> !listCoversChat
+                        else -> screen == Screen.Thread
+                    }
                     val visibleThread = threadId.takeIf {
                         !origin.readOnly && !settingsCover && isThreadPaneVisible && opening == null
                             && store.view("transcript")["threadId"].text == it
@@ -556,7 +565,29 @@ private fun HirdApp(
                         if (visibleThread != null) androidx.compose.runtime.withFrameNanos { }
                         send("shell.threadVisible", mapOf("id" to visibleThread))
                     }
-                    if (wideLayout) {
+                    if (form == dev.hird.android.ui.FormFactor.Short) {
+                        // Wide and short (P626): the thread takes the whole width; the list is a drawer
+                        // opened from the header, closed by Back, a pick, or a tap outside it.
+                        val scope = androidx.compose.runtime.rememberCoroutineScope()
+                        val closeDrawer: () -> Unit = { scope.launch { drawer.close() } }
+                        val openDrawer: () -> Unit = { focus.clearFocus(force = true); scope.launch { drawer.open() } }
+                        if (drawer.isOpen) BackHandler(onBack = closeDrawer)
+                        else if (!origin.readOnly && shell["canBack"].flag()) BackHandler { navigate("shell.back", null) }
+                        androidx.compose.material3.ModalNavigationDrawer(
+                            drawerState = drawer, gesturesEnabled = drawer.isOpen, scrimColor = c.scrim,
+                            drawerContent = {
+                                androidx.compose.material3.ModalDrawerSheet(
+                                    drawerState = drawer, modifier = Modifier.width(metrics.expandedListWidth),
+                                    drawerContainerColor = c.canvas, drawerContentColor = c.text,
+                                    drawerShape = androidx.compose.foundation.shape.RoundedCornerShape(metrics.zero),
+                                    drawerTonalElevation = metrics.zero,
+                                ) {
+                                    ListScreen(store.view("sidebar"), shell, navigate, openThread = { closeDrawer() },
+                                        onNeeds = { navigate("shell.needs", null); closeDrawer() }, onClose = closeDrawer)
+                                }
+                            },
+                        ) { thread(Modifier.fillMaxSize(), false, false, drawer.isOpen, openDrawer) }
+                    } else if (wideLayout) {
                         // Medium and expanded width (A04): the list and the thread side by side, as the
                         // desktop does in a narrow window; one hairline between the regions.
                         if (!origin.readOnly && shell["canBack"].flag() && !listCoversChat) BackHandler { navigate("shell.back", null) }
@@ -570,7 +601,7 @@ private fun HirdApp(
                                     fullListOnMedium = true
                                 }
                                 Box(Modifier.width(metrics.hairline).fillMaxHeight().background(c.rule))
-                                thread(Modifier.weight(1f).fillMaxHeight(), false, expanded, listCoversChat)
+                                thread(Modifier.weight(1f).fillMaxHeight(), false, expanded, listCoversChat, null)
                             }
                         }) { measurables, constraints ->
                             val chat = measurables.single().measure(constraints)
@@ -613,7 +644,7 @@ private fun HirdApp(
                                 if (opening != null || stale || backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
                                 else navigate("shell.back", null)
                             }
-                            thread(Modifier.fillMaxSize(), true, false, false)
+                            thread(Modifier.fillMaxSize(), true, false, false, null)
                         }
                     }
                 }

@@ -74,7 +74,10 @@ fun ThreadScreen(
     shell: JsonElement?, transcript: JsonElement?, composer: JsonElement?, agents: JsonElement?, sidebar: JsonElement?, history: JsonElement?,
     states: TranscriptStates, send: (String, Any?) -> Unit, onBack: () -> Unit, onNeeds: () -> Unit, showBack: Boolean = true,
     browser: JsonElement? = null, side: SidePaneState? = null, expanded: Boolean = false, covered: Boolean = false,
+    short: Boolean = false,
 ) {
+    // Expanded and short (a phone held sideways, P626) put a side tab beside the chat.
+    val split = expanded || short
     var addingSide by remember { mutableStateOf(false) }
     val startup = StartupFrame.from(shell)
     val c = LocalHird.current
@@ -150,12 +153,15 @@ fun ThreadScreen(
         side?.chooseChat(browser)
         send("browser.chat", mapOf("thread" to threadId))
     }
-    BackHandler(enabled = activePlanTab && sideVisible && !expanded && !covered, onBack = leavePlan)
+    BackHandler(enabled = activePlanTab && sideVisible && !split && !covered, onBack = leavePlan)
     val sendInChat: (String, Any?) -> Unit = { command, payload ->
         if (command == "planning.open") side?.chatChosen = false
         send(command, payload)
     }
-    val chatVisible = !sideVisible || expanded && !browser["fullScreen"].flag()
+    val fullScreen = sideVisible && browser["fullScreen"].flag()
+    val chatVisible = !sideVisible || split && !fullScreen
+    // Short: a full-screen side tab takes the system bars too; a swipe from the edge shows them.
+    if (short && fullScreen && !covered) ImmersiveSystemBars()
     val canAddSide = browser != null && browser["tabs"].objects.isEmpty()
     val agentEntries = remember(agents) { if (agents["visible"].flag()) pillEntries(agents) else emptyList() }
     val agentPillWidth = maxOf(metrics.touch, metrics.dp("agentsPill", "width", 44f))
@@ -392,14 +398,18 @@ fun ThreadScreen(
             val logo = remember(sidebar, threadId) { threadLogo(sidebar, threadId) }
             androidx.compose.runtime.CompositionLocalProvider(LocalThreadTitle provides shell["title"].str) {
                 // Sending a message ends the visit's "Unread from here" divider.
-                Composer(composer, { cmd, payload -> if (cmd == "composer.send" || cmd == "composer.sendNow") unreadClear[0](); sendInChat(cmd, payload) }, history, logo)
+                Composer(composer, { cmd, payload -> if (cmd == "composer.send" || cmd == "composer.sendNow") unreadClear[0](); sendInChat(cmd, payload) }, history, logo, short = short)
             }
         }
     }
 
     Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
-        Header(shell, (if (activePlanTab && sideVisible && !expanded) leavePlan else if (backToAgents != null) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
-            onAddSide = { addingSide = true }.takeIf { canAddSide && expanded },
+        // Short: the thread header and the tab strip share one row (P626).
+        val tabsInHeader = short && browser != null && browser["tabs"].objects.isNotEmpty()
+        Header(shell, (if (activePlanTab && sideVisible && !split) leavePlan else if (backToAgents != null && !short) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
+            onAddSide = { addingSide = true }.takeIf { canAddSide && split },
+            listDrawer = short,
+            tabs = if (tabsInHeader) { m -> SideTabs(browser, shell["threadId"].str, send, addingSide, side, m) { addingSide = it } } else null,
         ) { threadMenu = true }
         if (rows.isNotEmpty() && chatVisible) when (historyStatus) {
             ConversationHistory.Syncing, ConversationHistory.Opening ->
@@ -414,10 +424,10 @@ fun ThreadScreen(
             ConversationHistory.Ready -> Unit
         }
         // The side pane's tabs (Files, Terminal, Browser) beside the chat, at compact width.
-        if (browser != null) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
+        if (browser != null && !tabsInHeader) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
         Spacer(Modifier.height(4.dp))
         when {
-            sideVisible && expanded && !browser["fullScreen"].flag() ->
+            sideVisible && split && !fullScreen ->
                 SideSplit(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f)) {
                     Column(Modifier.fillMaxSize(), content = chat)
                 }
@@ -446,7 +456,7 @@ fun ThreadScreen(
         val related = ActionItem("nav.agents", agents["title"].text ?: "Related agents", true, null, false, null, emptyList(), false)
             .takeIf { agents["visible"].flag() && (!chatVisible || agentEntries.isEmpty()) }
         val addSide = ActionItem("nav.addSide", "Files, Terminal or Browser", true, null, false, null, emptyList(), false)
-            .takeIf { canAddSide && !expanded }
+            .takeIf { canAddSide && !split }
         val actions = ActionItem.list(selected?.get("actions")) + threadCommands + listOfNotNull(addSide, related)
         ActionSheet(shell["title"].str, actions, { threadMenu = false }) { a ->
             when {
@@ -476,18 +486,25 @@ private fun ThreadTranscriptRow(
 }
 
 @Composable
-private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Unit, send: (String, Any?) -> Unit, onTitle: () -> Unit, onAddSide: (() -> Unit)? = null, onMenu: () -> Unit) {
+private fun Header(
+    shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Unit, send: (String, Any?) -> Unit, onTitle: () -> Unit, onAddSide: (() -> Unit)? = null,
+    listDrawer: Boolean = false, tabs: (@Composable (Modifier) -> Unit)? = null, onMenu: () -> Unit,
+) {
     val c = LocalHird.current
     val type = LocalType.current
     val metrics = LocalMetrics.current
     val leadingSpace = if (onBack == null) metrics.m else metrics.touch
-    Row(Modifier.fillMaxWidth().padding(horizontal = metrics.xs), verticalAlignment = Alignment.Top) {
-        if (onBack != null) IconButton(YIcon.Back, "Back to the list", size = metrics.actionIcon, onClick = onBack)
-        else Spacer(Modifier.width(leadingSpace))
-        Column(Modifier.weight(1f).heightIn(min = metrics.touch)
+    // With the tab strip on the same row the title keeps to one line and gives the tabs the rest.
+    val oneRow = tabs != null
+    Row(Modifier.fillMaxWidth().padding(horizontal = metrics.xs), verticalAlignment = if (oneRow) Alignment.CenterVertically else Alignment.Top) {
+        if (onBack != null) {
+            if (listDrawer) IconButton(YIcon.Menu, "Threads", size = metrics.actionIcon, onClick = onBack)
+            else IconButton(YIcon.Back, "Back to the list", size = metrics.actionIcon, onClick = onBack)
+        } else Spacer(Modifier.width(leadingSpace))
+        Column(Modifier.weight(if (oneRow) 0.4f else 1f).heightIn(min = metrics.touch)
             .clip(RoundedCornerShape(metrics.controlRadius)).clickable(onClickLabel = "Thread details", onClick = onTitle)
             .padding(vertical = metrics.xs), verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
-            T(shell["title"].str, type.title, maxLines = 2)
+            T(shell["title"].str, type.title, maxLines = if (oneRow) 1 else 2)
             val mark = shell["mark"].text
             val tag = shell["tag"].text
             val location = shell["location"].text
@@ -501,10 +518,10 @@ private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Un
                         Icon(YIcon.Lock, c.muted, size = metrics.icon, strokeWidth = 1.8f)
                         Spacer(Modifier.width(metrics.xs))
                     }
-                    tag?.let { T(it, type.ui, toneColor(shell["tagTone"].text, c), modifier = Modifier.weight(1f)) }
+                    tag?.let { T(it, type.ui, toneColor(shell["tagTone"].text, c), modifier = Modifier.weight(1f), maxLines = if (oneRow) 1 else Int.MAX_VALUE) }
                 }
             }
-            if (location != null || onBack != null && dev.hird.android.core.HirdRuntime.running.size > 1) {
+            if (!oneRow && (location != null || onBack != null && dev.hird.android.core.HirdRuntime.running.size > 1)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (onBack != null && dev.hird.android.core.HirdRuntime.running.size > 1) {
                         HubBadge(subtle = true)
@@ -522,6 +539,7 @@ private fun Header(shell: JsonElement?, onBack: (() -> Unit)?, onNeeds: () -> Un
                 }
             }
         }
+        tabs?.invoke(Modifier.weight(0.6f))
         NeedsButton(shell["needs"].int ?: 0, onNeeds)
         if (onAddSide != null) IconButton(YIcon.CirclePlus, "Open beside the chat", size = metrics.actionIcon, strokeWidth = 1.7f, onClick = onAddSide)
         IconButton(YIcon.More, "Thread menu", size = metrics.actionIcon, strokeWidth = 3f, onClick = onMenu)
@@ -565,4 +583,20 @@ private fun threadLogo(sidebar: JsonElement?, threadId: String): Pair<String, an
         return null
     }
     return if (threadId.isEmpty()) null else walk(sidebar)
+}
+
+/**
+ * Hides the status and navigation bars while it is in the composition, and shows them again when
+ * it leaves; a swipe from the edge shows them for a moment (P626, a full-screen side tab).
+ */
+@Composable
+private fun ImmersiveSystemBars() {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view) {
+        val window = (view.context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        controller?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        onDispose { controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars()) }
+    }
 }

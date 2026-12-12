@@ -99,6 +99,10 @@ pub mod phone {
     pub const MEDIUM_WIDTH: f32 = 600.0;
     pub const EXPANDED_WIDTH: f32 = 840.0;
     pub const EXPANDED_LIST_WIDTH: f32 = 340.0;
+    /// Below this window height (dp) a wide window is **short**: a phone held sideways gets the
+    /// landscape layout, not the tablet's (P626). 480 dp is Android's own compact-height bound;
+    /// it is to be confirmed on real devices.
+    pub const SHORT_HEIGHT: f32 = 480.0;
     pub const STARTUP_STATUS_INSET: f32 = 60.0;
     pub const PR_DESCRIPTION_HEIGHT: f32 = 110.0;
     pub const FILE_MIN_WIDTH: f32 = 400.0;
@@ -464,7 +468,8 @@ fn shadow_json(s: Shadow) -> Value {
 pub fn metrics() -> Value {
     let phone = json!({
         "mediumWidth": phone::MEDIUM_WIDTH, "expandedWidth": phone::EXPANDED_WIDTH,
-        "expandedListWidth": phone::EXPANDED_LIST_WIDTH, "startupStatusInset": phone::STARTUP_STATUS_INSET,
+        "expandedListWidth": phone::EXPANDED_LIST_WIDTH, "shortHeight": phone::SHORT_HEIGHT,
+        "startupStatusInset": phone::STARTUP_STATUS_INSET,
         "prDescriptionHeight": phone::PR_DESCRIPTION_HEIGHT,
         "fileMinWidth": phone::FILE_MIN_WIDTH, "fileMaxWidth": phone::FILE_MAX_WIDTH,
         "touch": phone::TOUCH, "one": phone::ONE,
@@ -632,5 +637,16 @@ mod tests {
         }
         assert_eq!(m["type"]["title"]["size"], 20.0);
         assert_eq!(m["icons"]["more"], 0xEA7C);
+    }
+
+    #[test]
+    fn a_phone_held_sideways_is_short_and_a_tablet_is_not() {
+        // P626: a 412 × 915 dp phone in landscape is wide enough for Medium or Expanded, but
+        // its height is below the short bound; a tablet's height (≥ 600 dp) is above it.
+        let m = metrics();
+        let short = m["phone"]["shortHeight"].as_f64().unwrap() as f32;
+        assert_eq!(short, phone::SHORT_HEIGHT);
+        assert!(412.0 < short && short < 600.0);
+        assert!(915.0 >= phone::EXPANDED_WIDTH);
     }
 }
