@@ -1,11 +1,15 @@
 # 18 — Remote desktop
 
-A **Desktop** tab in the side pane ([12](12-files.md#the-pane-and-its-tabs)) shows a graphical
-desktop that the thread's target can reach, and lets the user work in it: the Windows host of a
-WSL target, the target machine itself, or any RDP server the target reaches by name or address.
-The pixels and the input travel over the target's one connection (invariant 1), as the web
-preview's do ([11](11-preview.md)); nothing new is opened to the target and nothing is installed
-on the desktop's machine.
+**Desktops** is a place of its own in the sidebar, beside **Threads** and **Schedules**
+([07](07-ui.md#the-sidebar-switch)). It lists the graphical desktops the hub can reach and
+shows one in the main area, where the user works in it: the Windows host of a WSL target, a
+target machine itself, or any RDP server a target reaches by name or address. The pixels and the
+input travel over the target's one connection (invariant 1); nothing new is opened to the target
+and nothing is installed on the desktop's machine.
+
+A desktop is **not part of a thread** (the owner's decision, 2026-12-12): one Windows machine
+takes one session, so a desktop belongs to the hub, which holds its connection, and every client
+of the hub sees the same session ([Who owns a session](#who-owns-a-session-p698)).
 
 Status: ***Proposed*** (P690–P699). The owner asked for the feature on 2026-12-10 and set its
 bar on 2026-12-11: it must not be fixed on one use case (the first proof of concept signed in
@@ -14,9 +18,11 @@ chosen by the kind of machine: HIRD asks the server what it accepts, chooses fro
 moves to the next way when a typed failure says this one cannot work.
 
 ```
-window (hird-rdp, IronRDP) ──hub/preview/tunnel──▶ hub ──tunnel/open──▶ hirdd ──TCP──▶ RDP server <host>:<port>
-         ▲ frames, pointer, keys                                         │
-         └──────────── desktop/endpoints, desktop/probe, desktop/entraSignIn (HIRD protocol)
+egui window ─┐  hub/desktop/* (frames as QOI rectangles,      hub: hird-rdp (IronRDP), one session per desktop
+Android ─────┴─ pointer, keys, sign-in steps) ──attach──▶      │ tunnel/open (opaque)
+                                                                 ▼
+                                    hirdd on the target ──TCP──▶ RDP server <host>:<port>
+                                    (desktop/endpoints, desktop/probe, desktop/entraSignIn)
 ```
 
 ## What it must never need
@@ -31,9 +37,9 @@ These are the owner's rules for the desktop's machine (2026-12-10 and 2026-12-12
   target is for the Entra sign-in on a Cloud PC, under the user's own `%LOCALAPPDATA%`, run by
   Windows' own `powershell.exe` ([below](#signing-in-with-entra-id-p693)).
 - **No second connection** to the target (invariant 1). The RDP stream is one tunnel on the
-  target's existing connection, opened with `hub/preview/tunnel` (P380) and `tunnel/open`.
-- **The window opens no socket to the target** (invariant 14). The RDP client runs in the
-  window process (and in the controller on Android), fed bytes from the hub tunnel.
+  target's existing connection, opened by the hub with `tunnel/open`.
+- **The window opens no socket to the target** (invariant 14). The RDP client runs in the hub;
+  windows and phones get pictures and send input over the attach protocol.
 
 ## What the user turns on, and HIRD does not
 
@@ -57,9 +63,9 @@ endpoints, each probed ([next section](#what-the-server-accepts-p691)):
 
 | Kind | Found how |
 | --- | --- |
-| `windowsHost` | In a WSL distribution: the Windows host, on the distribution's own virtual network. With NAT networking the host is the distribution's default gateway (`/proc/net/route`); with mirrored networking (`wslinfo --networking-mode`) it shares loopback, `127.0.0.1`. No firewall rule or port proxy is involved: Windows' Remote Desktop rule already admits the WSL network when it admits the LAN. |
+| `windowsHost` | In a WSL distribution: the Windows host, on the distribution's own virtual network. With NAT networking the host is the distribution's default gateway (`/proc/net/route`); with mirrored networking (`wslinfo --networking-mode`) it shares loopback, `127.0.0.1`. No firewall rule or port proxy is added by HIRD; on the Cloud PC tried, the Windows host answered from WSL with no rule of HIRD's (to verify on an ordinary Windows). |
 | `thisMachine` | The target's own RDP server on loopback (Windows' Remote Desktop, xrdp, GNOME Remote Desktop, KRdp). |
-| `typed` | Any `host[:port]` the user types in the tab. It is resolved and reached **on the target**, exactly as `tunnel/open` reaches it (P323), so the tab can show a machine on the target's LAN or VPN that the user's own machine cannot see. The default port is 3389. |
+| `typed` | Any `host[:port]` the user adds with **New** in Desktops, choosing the target to reach it from. It is resolved and reached **on the target**, exactly as `tunnel/open` reaches it (P323), so Desktops can show a machine on the target's LAN or VPN that the user's own machine cannot see. The default port is 3389. |
 
 Each endpoint carries `protocol: "rdp"`. The field is there so that a later VNC endpoint
 (`"vnc"`, RFB) is an additive value of an open enum rather than a new method; nothing else of
@@ -68,7 +74,7 @@ VNC is designed here.
 A candidate whose port refuses, times out or answers as something else is listed with that
 outcome and a sentence the user can act on ("Turn on Remote Desktop in Settings → System →
 Remote Desktop"; "Windows Firewall may block Remote Desktop from WSL; HIRD does not change
-firewall rules"). The tab offers every endpoint that answered as RDP, the discovered ones first.
+firewall rules"). Desktops lists every endpoint of every connected target that answered as RDP, the discovered ones first, and the typed ones the user saved. The hub asks each target with `desktop/endpoints` when it connects and when Desktops is opened, not on a timer.
 
 ## What the server accepts (P691)
 
@@ -115,7 +121,7 @@ found as a WSL gateway address (`172.x.y.1`) has no other usable name.
 
 ## Choosing how to sign in (P692)
 
-The tab offers **only the methods the probe found accepted**, in this order of preference, and
+A desktop offers **only the methods the probe found accepted**, in this order of preference, and
 remembers the user's choice per endpoint (target, host, port) in the hub
 ([Certificates and memory](#certificates-and-what-is-remembered-p695)):
 
@@ -128,10 +134,10 @@ remembers the user's choice per endpoint (target, host, port) in the hub
    is decided [below](#where-the-sign-in-runs).
 3. **Sign in on the remote screen** (`tls`), when the server accepts TLS without NLA (xrdp's
    default, and Windows with NLA turned off). HIRD connects with no credentials and the server's
-   own logon screen appears in the tab; the user types there. Nothing passes through HIRD's
+   own logon screen appears in the desktop; the user types there. Nothing passes through HIRD's
    forms.
 
-The user can pick another accepted method from the tab's toolbar at any time; a failure that
+The user can pick another accepted method from the desktop's toolbar at any time; a failure that
 says the chosen method cannot work moves to the next accepted one and says why
 ([Typed failures](#typed-failures-p694)). A server that accepts none of the three gets a
 sentence naming what it asked for (for example "This server requires standard RDP security,
@@ -143,15 +149,15 @@ RDS AAD Auth (MS-RDPBCGR 5.4.5.4) needs an access token for the host's resource,
 proof-of-possession (PoP) key, and an Entra nonce. The RDP client then signs an assertion over
 the server's nonce with that key.
 
-- **The PoP key never leaves the RDP client** (the window, or the phone's controller). It is an
-  RSA-2048 key made for one sign-in and held in memory only. What leaves is `req_cnf`, the key's
+- **The PoP key never leaves the RDP client**, which is the hub. It is an RSA-2048 key made
+  for one sign-in and held in memory only. What leaves is `req_cnf`, the key's
   RFC 7638 thumbprint, for the token request.
 - **Nothing is fixed in code that belongs to the tenant.** The public client (`a85cf173-4192-42f8-
   81fa-777a763e6e2c`, the Microsoft Remote Desktop client that FreeRDP's `/sec:aad` also uses),
   its redirect (`<authority host>/common/oauth2/nativeclient`), the authority
   (`https://login.microsoftonline.com/common` by default) and the resource form
   (`ms-device-service://termsrv.wvd.microsoft.com/name/<computer name>`) are defaults in one
-  table, each overridable per endpoint in the tab's **Sign-in options**: authority host and
+  table, each overridable per desktop in its **Sign-in options**: authority host and
   tenant (FreeRDP's `/azure:ad:` and `tenantid:`), resource name, and account hint. Endpoints
   are read from the authority's OpenID configuration (`/.well-known/openid-configuration`), as
   FreeRDP 3 does, so a sovereign cloud is a different authority host, not new code.
@@ -172,22 +178,23 @@ device itself can satisfy that. So the page runs in one of two places:
   agent's presence); no route is offered on a guess. The device's own single sign-on completes
   the page without a prompt (proven on a Cloud PC on 2026-12-10, even when started over a
   non-interactive SSH session).
-- **In the window's own browser** everywhere else that accepts Entra: the browser host's
-  off-screen tab on the desktop ([11](11-preview.md#the-browser-host)), the system WebView on
+- **In the client's own browser** everywhere else that accepts Entra: the browser host's
+  off-screen tab in the egui window ([11](11-preview.md#the-browser-host)), the system WebView on
   Android, or, without either, the system browser, with the final `…/nativeclient?code=…`
-  address pasted back. The window builds the PKCE pair, catches the redirect, and redeems the
-  code itself. An ordinary Windows machine is not signed in this way: it asks for a user name
+  address pasted back. The hub builds the PKCE pair and the authorize address; the client shows
+  the page, catches the redirect and hands the code to the hub, which redeems it from its own
+  network with the verifier and `req_cnf`. An ordinary Windows machine is not signed in this way: it asks for a user name
   and password.
 
-If the window route ends with a Conditional Access error that demands a managed device
-(`AADSTS53000`, `AADSTS53001`, `AADSTS53003`), the tab says so. On a Cloud PC that is the
+If the client's route ends with a Conditional Access error that demands a managed device
+(`AADSTS53000`, `AADSTS53001`, `AADSTS53003`), the desktop says so. On a Cloud PC that is the
 target's own desktop it moves to the target route; anywhere else it explains that this machine
 can only be reached from a device the organisation manages.
 
 ### The target route on Windows
 
 `desktop/entraSignIn { resource, reqCnf, authority?, loginHint? }` (HIRD protocol, under
-`entraSignIn`) runs on the target:
+`entraSignIn`), sent by the hub, runs on the target:
 
 1. `hirdd` builds the PKCE pair and starts **Windows' own** `powershell.exe -NoProfile -Sta
    -NonInteractive -Command -` and writes a script to its standard input (no script file, so
@@ -215,8 +222,8 @@ slice 2, not yet built). Two sources can feed it, in this order:
    a screencast of its own WebView in process, through `CoreWebView2.CallDevToolsProtocolMethodAsync`
    (`Page.startScreencast`, and `Input.dispatchMouseEvent` / `dispatchKeyEvent` / `insertText`
    for the user's input). Frames go out on its standard output and input comes in on its
-   standard input, framed, to `hirdd`, which presents them to the client as one more cast tab
-   with the same frame and input messages (P624, P625). Nothing listens on a port and no
+   standard input, framed, to `hirdd`, which the hub presents to the client
+   in the same way as a cast tab (P624, P625), inside the desktop's sign-in step. Nothing listens on a port and no
    debugging switch is used. Whether a managed WebView2 allows these calls is to be verified
    on the Cloud PC.
 2. **A paired browser profile on the Cloud PC**, when the user has one (P638): `hirdd` opens the
@@ -226,7 +233,7 @@ slice 2, not yet built). Two sources can feed it, in this order:
 So the interactive step **depends on the cast's slice 2**; the silent path does not and is built
 first. Until the cast exists, a sign-in that does not finish silently is cancelled after 2
 minutes with "The sign-in on the Cloud PC needs you; open the Cloud PC and sign in once, then try
-again", and the window's own browser is offered when the authority does not require the device.
+again", and the client's own browser is offered when the authority does not require the device.
 
 **What HIRD places on Windows, and how it goes away.** The SDK assemblies are not part of
 Windows. `hirdd` downloads the NuGet package `Microsoft.Web.WebView2` at a version pinned in
@@ -238,21 +245,21 @@ sign-in files**, delete `%LOCALAPPDATA%\HIRD\webview2-sdk\` and `entra-signin\`.
 written outside `%LOCALAPPDATA%\HIRD\`, and nothing runs after the sign-in.
 
 Where policy forbids it (Constrained Language Mode under AppLocker or WDAC, or the WebView2
-runtime missing), `hirdd` reports `entraSignIn` absent with the reason, and the tab shows it.
+runtime missing), `hirdd` reports `entraSignIn` absent with the reason, and the desktop shows it.
 
 ### The token and the nonce
 
 The access token is useless without the PoP key, but it is still treated as a secret: it is
 never journaled, logged, cached or shown; `desktop/entraSignIn` is a secret method, so its
-frames never enter the compressed context (P616); and the RDP client drops the token as soon as
+frames never enter the compressed context (P616); and the hub drops the token as soon as
 the server has accepted the assertion.
 
 ## Typed failures (P694)
 
-The session reports failures as values, not sentences, and the tab chooses the next step from
-them. IronRDP's typed errors (`ConnectorErrorKind::Negotiation`, `Credssp` with the SSPI error
+The session reports failures as values, not sentences, and the desktop chooses the next step
+from them. IronRDP's typed errors (`ConnectorErrorKind::Negotiation`, `Credssp` with the SSPI error
 kind, `EntraAuth` with its HRESULT, and the server's Set Error Info and disconnect reasons) are
-kept, never flattened to text and searched for words.
+kept, never flattened to text and searched for words. The hub reports them to clients as values, and each client words them.
 
 | Failure | Shown | Next |
 | --- | --- | --- |
@@ -272,10 +279,10 @@ The server certificate is **pinned on first use**, as HIRD does for SSH host key
 
 - The pin is the certificate's SHA-256, kept by the **hub** in `<data>/desktop/servers.json`
   (user-only), keyed by target, host and port, with the user's chosen method, the user name
-  (never a password) and the Entra options. Every window and the phone use the same file, read
-  and written through `hub/desktop/servers`, `hub/desktop/remember` and `hub/desktop/forget`.
+  (never a password), the Entra options and, for a typed address, the address itself. Every
+  client sees the same list through `hub/desktop/list`.
 - First contact with a **discovered** endpoint (`windowsHost`, `thisMachine`), whose last hop
-  never leaves the target's machine, pins silently and shows the fingerprint in the tab's
+  never leaves the target's machine, pins silently and shows the fingerprint in the desktop's
   information. First contact with a **typed** address shows the certificate's name and
   fingerprint and asks the user to accept it before any credential or token is sent, whatever
   the method.
@@ -291,7 +298,7 @@ the screen.
 
 ## The session (P696)
 
-`hird-rdp` (IronRDP, MIT/Apache-2.0) runs one session on its own thread with no socket and no
+`hird-rdp` (IronRDP, MIT/Apache-2.0) runs in the hub, one session per desktop, on its own thread with no socket and no
 async runtime: tunnel bytes in, bytes for the tunnel out, decoded regions into a shared RGBA
 screen with its dirty rectangle, and a wake when there is something new.
 
@@ -307,13 +314,13 @@ screen with its dirty rectangle, and a wake when there is something new.
   `ConnectionActivationSequence` and continues; it does not end the session.
 - **"Another user is signed in."** Windows asks this inside the session when the account already
   has a session (a Cloud PC used from the Windows app, a laptop in use). It is ordinary screen
-  content: the tab shows it and the user answers with the pointer or keys. HIRD never answers
-  it. Before connecting to a discovered endpoint whose machine has an active console session,
-  the tab says that signing in may disconnect it.
-- **Size.** The session asks for the tab's size in device pixels; a resize after connecting
+  content: the desktop shows it and the user answers with the pointer or keys. HIRD never
+  answers it. Before signing in, the sign-in step says that signing in may disconnect a
+  session of the same account elsewhere.
+- **Size.** The session asks for the driving client's area in device pixels; a resize after connecting
   uses the Display Control channel when the server offers it, else the picture scales.
-- **Hidden tab.** When the tab is hidden or the window is out of sight, the session sends
-  Suppress Output and the server stops sending pictures; on return, Refresh Rect redraws.
+- **Nobody looking.** When no client shows the desktop, the session sends Suppress Output and
+  the server stops sending pictures; when one does again, it asks for a full redraw.
 
 ## The tunnel's traffic (P697)
 
@@ -321,28 +328,120 @@ RDP over TLS is already encrypted and, for the picture, compressed. On HIRD's li
 
 - The desktop's tunnel is opened **opaque**: its data frames travel plain, outside the shared
   compressed stream, so random TLS bytes neither cost CPU on both ends nor push useful history
-  out of the window. `opaque` is an additive field of `tunnel/open` and `hub/preview/tunnel`;
-  an older side ignores it and keeps compressing.
-- The picture (target → window) is **bulk** class and the input (window → target) is
+  out of the window. `opaque` is an additive field of `tunnel/open`; an older `hirdd` ignores
+  it and keeps compressing. The pictures to clients are already compressed (QOI) and travel
+  plain too.
+- Pictures (hub → client) are **bulk** class and input (client → hub → target) is
   **interactive**, so a desktop never delays terminal echo or voice and a key press never
   waits behind a frame.
 - Inside RDP, bulk compression (RDP 6.1) is offered; RemoteFX and the planar codec are the
   bitmap codecs.
 
-## The tab (P698)
+## Who owns a session (P698)
 
-- **Desktop**: the screen is an egui texture updated with the dirty rectangle only; the UI
-  repaints when the session wakes it, never on a timer (invariant 7). Pointer and wheel map to
-  desktop pixels; keys map to set-1 scancodes from egui's physical keys, so the remote keyboard
-  layout decides characters. While the tab has focus it takes every key egui receives; leaving
-  it sends Release All.
-- **Toolbar**: the endpoint picker (with **Type an address…**), the method, Sign-in options,
-  Ctrl+Alt+Del, Reconnect, Fit / 100 %, and the certificate.
-- **Android** gets the tab from the shared controller (P376); the session runs in the
-  controller and frames reach Compose through a shared buffer, not JSON view frames. Touch maps
-  to the pointer (P375's touch mapping): tap is a click, touch and hold a right-click, two-finger
-  drag the wheel, pinch zooms the picture; a keyboard button opens the soft keyboard, whose text
-  is sent as Unicode key events.
+The owner's decision of 2026-12-12: the desktop belongs to the hub, not to a thread or a window.
+The rest of this section is *Proposed*.
+
+- **One session per desktop.** Opening a desktop that has a session joins it, from any client.
+  Nothing on the wire names a thread.
+- **Every client that shows it gets the pictures**; input is taken from any of them. The client
+  that last interacted **drives**: the desktop's size follows its area, as the cast's viewport
+  follows the client that last interacted (P624). The others scale the picture.
+- **Pictures to clients.** The hub decodes RDP and sends each client the changed rectangles,
+  encoded as QOI (lossless, fast on both sides, pure Rust), one frame in flight per client,
+  acknowledged when drawn. A slow client (a phone on a mobile link) gets fewer frames, each
+  merged from every change since its last, never a backlog. Whether a lossy encoding is
+  worth it on a mobile link is to be measured with `link_traffic` before it is added.
+- **When no client shows it**, the session keeps its connection with output suppressed for
+  **10 minutes**, so switching to a thread and back, or a phone locking its screen, does not
+  sign the user in again. Then the hub disconnects; Windows keeps the user's session signed in
+  (a disconnect, not a sign-out), and the next open signs in again. **Disconnect** in the
+  toolbar ends it at once. A hub restart ends every session.
+- **Needs you.** A sign-in step that needs the user (a password, a certificate decision, an
+  Entra page that did not finish by itself) is a hub-level item in Needs you, named after the
+  desktop, not a thread's request. Screen content (Windows' own prompts) is not.
+- **No agent tools.** Agents have no access to desktops in this design; giving them some would
+  be a later decision of its own.
+
+## The Desktops place
+
+- **The switch.** The sidebar's switch reads **Threads | Schedules | Desktops** (P627's
+  component, a third entry; in a narrow sidebar a third icon, a monitor). The Commander has **Go
+  to Desktops**. Android has the same third tab, from the shared controller (P376).
+- **The list**, drawn like the thread list and grouped by machine (target). Line 1: the state
+  mark (connected, signing in, needs you, failed), the desktop's name (the certificate's name,
+  else the address). Line 2: the target, `host:port` when typed, and the method. **New** in this
+  place adds a desktop by address, from a chosen target. Search filters it.
+- **The main area** is the desktop: its picture, and the sign-in steps in place (the method
+  choice, the user name and password, the certificate, the Entra page or its progress). The
+  toolbar has the method, Sign-in options, Ctrl+Alt+Del, Fit / 100 %, Disconnect, and the
+  certificate.
+- **egui**: the picture is a texture updated with the changed rectangles only; the UI repaints
+  when the hub sends a frame, never on a timer (invariant 7). Pointer and wheel map to desktop
+  pixels; keys map to set-1 scancodes from egui's physical keys, so the remote keyboard layout
+  decides characters. While the desktop has focus it takes every key egui receives; losing
+  focus sends Release All.
+- **Android**: frames reach Compose through a shared buffer, not JSON view frames. Touch maps
+  to the pointer (P375's touch mapping): tap is a click, touch and hold a right-click,
+  two-finger drag the wheel, pinch zooms the picture; a keyboard button opens the soft
+  keyboard, whose text is sent as Unicode key events.
+
+## A thread beside the desktop (P698, the owner's request)
+
+The owner's request of 2026-12-12: while working in a desktop, the user keeps an eye on a
+thread and talks to it, without leaving the desktop.
+
+- **The side panel.** The desktop's toolbar has **Thread** (a speech bubble). It opens a slim
+  panel at the right with a thread picker in its header (the thread list's search and rows, in
+  a menu) and that thread below, in the narrow layout: transcript, Needs-you cards and composer,
+  fully usable (read, send, answer requests and approvals). It is the **same egui thread view**
+  that already works beside the side pane (its 320-point minimum, the composer's buttons on
+  their own row below 500 points; [07](07-ui.md#composer)), drawn in a column, not a new chat.
+  What egui lacks today is only the panel's header picker and hiding the transcript's timeline
+  gutter at that width. The panel's width is dragged and remembered; the last thread chosen is
+  remembered per desktop in the window. Choosing a thread binds nothing: the desktop stays
+  hub-level and one session per desktop; the panel is a view of a thread beside it.
+- **The desktop fits its area by resizing, not scaling.** When the area changes — the panel
+  opens, closes or its divider is dragged, the window is resized, full screen toggles, a phone
+  turns — the hub asks the server for the area's real size over the **Display Control** channel
+  (MS-RDPEDISP; IronRDP 0.13 exposes `encode_resize` once the channel is up), once the size has
+  stayed put for 300 ms (so a moving divider sends one request, not dozens), without
+  reconnecting; the server answers with a reactivation at the new size
+  ([The session](#the-session-p696)). Until it does, and on a server that refuses or lacks
+  Display Control, the last picture is scaled to fit, letterboxed, and the toolbar's size menu
+  says why ("This server does not resize; the picture is scaled"). The
+  size requested follows the driving client ([Who owns a session](#who-owns-a-session-p698));
+  others scale. Whether Windows and xrdp grant it over this link is to be verified.
+- **Full screen, in two forms** (the owner's request, 2026-12-12). **Full screen** in the
+  toolbar gives the desktop the whole window, with the chat either **docked** or **over** the
+  desktop, and the user switches between them from the chat's header (a dock and an undock
+  button):
+  - **Docked**: the side panel keeps its piece of the screen at the right and the desktop is
+    resized to exactly what is left, so the remote screen announces the size it really has.
+    Dragging the divider resizes it again (debounced, above).
+  - **Over the desktop**: the desktop keeps the whole screen and the panel closes into a
+    **bubble**: the chosen thread's
+  harness icon in a 40-point circle at the bottom-right corner, draggable to any edge and
+  remembered. It wears the thread's marks as the Pill does: a needs-you badge, the unseen
+  outline, the running arc. A click expands the chat over the desktop as a floating panel the
+  size of the side panel, anchored to the bubble's edge; a click on the desktop, or Escape in
+  the chat, collapses it. With no thread chosen the bubble opens the picker. The desktop is
+  not resized when the overlay opens.
+- **HIRD's sign-in steps are never covered.** A sign-in step (method, password, certificate,
+  Entra progress) is drawn in the desktop's area above everything: while one shows, an expanded
+  chat collapses to the bubble, and the bubble moves off the step's card. Windows' own prompts
+  are part of the picture; the bubble can be dragged off them.
+- **Keys go to exactly one place.** A click in the picture gives the desktop the keyboard; a
+  click in the chat or the bubble gives it to the chat. While the desktop holds the keyboard it
+  takes every key, except **Ctrl+Alt+Home**, which hands the keyboard back to HIRD (the chat,
+  or the toolbar when no chat is open), and **Ctrl+Alt+Break**, which toggles full screen, as
+  Windows' Remote Desktop client does. Whenever the desktop loses the keyboard it sends Release
+  All, so no key stays pressed on the remote side.
+- **Android.** A desktop opens full screen. The bubble is there; a tap opens the chat as a
+  bottom sheet at half height (dragged up to full), with the thread picker in its header; the
+  picture stays visible above it and refits when the sheet settles. The soft keyboard serves
+  whichever has focus: the composer, or the desktop's keyboard button. Turning the phone refits
+  the desktop. A larger screen (tablet, unfolded) gets the side panel as on the desktop.
 
 ## Kerberos (P699)
 
@@ -353,17 +452,30 @@ each KDC request through its own tunnel to port 88. Not in the first slices.
 
 ## Protocol summary
 
-| Method | Where | Purpose |
-| --- | --- | --- |
-| `desktop/endpoints` | host → daemon | → `{ endpoints: [ { host, port, kind, protocol, outcome, reason? } ] }` |
-| `desktop/probe` | host → daemon | `{ host, port }` → `{ outcome, methods, certificate? }` |
-| `desktop/entraSignIn` | host → daemon, feature `entraSignIn` | `{ resource, reqCnf, authority?, loginHint? }` → `{ accessToken, aadNonce, resource }`; secret method |
-| `hub/desktop/servers` / `remember` / `forget` | window → hub | The remembered methods, user names, options and certificate pins |
-| `tunnel/open`, `hub/preview/tunnel` | existing | Gain the additive `opaque` field (P697) |
+HIRD protocol (hub → `hirdd`):
+
+| Method | Purpose |
+| --- | --- |
+| `desktop/endpoints` | → `{ endpoints: [ { host, port, kind, protocol, probe } ], reason? }` |
+| `desktop/probe` | `{ host, port }` → `{ reach, methods: [ { method, accepted, failureCode? } ], certificate?, reason? }` |
+| `desktop/entraSignIn` | feature `entraSignIn`: `{ resource, reqCnf, authority?, loginHint? }` → `{ accessToken, aadNonce, resource }`; a secret method |
+| `tunnel/open` | existing; gains the additive `opaque` field (P697) |
+
+Attach protocol (client → hub), *Proposed*:
+
+| Method | Purpose |
+| --- | --- |
+| `hub/desktop/list` | The desktops of every target and the saved typed ones, with their probe, remembered method and state; changes arrive as `hub/desktop/changed` |
+| `hub/desktop/add` / `remove` | Save or forget a typed address (and its pin) |
+| `hub/desktop/open` | `{ desktop, width, height }` → `{ stream }`: join or start the session; frames arrive on `stream` |
+| `hub/desktop/answer` | A sign-in step: the method, a certificate decision, user name and password (a secret method), or the Entra code from the client's browser |
+| `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |
+| `hub/desktop/frameAck`, `hub/desktop/hide` | Pacing; this client no longer shows it |
+| `hub/desktop/disconnect` | End the session now |
 
 The daemon advertises `remoteDesktop` and, where eligible, `entraSignIn` in `initialize`'s
 features; a daemon without them answers `method_not_found`, which the dialect folds into a
-missing feature, and the + menu shows Desktop disabled with the reason.
+missing feature, and Desktops lists that target's desktops as unavailable with the reason.
 
 ## What is verified
 
@@ -374,5 +486,5 @@ missing feature, and the + menu shows Desktop disabled with the reason.
 | IronRDP 0.12 keeps typed negotiation, CredSSP and Entra errors; requests RDSAAD alone in Entra mode; leaves `DeactivateAll` to the client | Its source, `ironrdp-connector` 0.12.0 and `ironrdp-session` 0.13.0 | 2026-12-12 |
 | FreeRDP 3 uses the same client id, `nativeclient` redirect and `/name/<host>` resource, with configurable authority host and tenant | `xfreerdp3 /help` and the strings of `libfreerdp3` 3.33.1 | 2026-12-12 |
 | On a Cloud PC, the server prefers RDSAAD and refuses NTLM; the PowerShell + WebView2 host signs in silently through SSO; the token redeemed on the target let the client reach the logon screen in about 4 s | Proof of concept on the owner's Cloud PC | 2026-12-10 |
-| TLS-only servers, Windows with NLA off, reactivation after the logon screen, a typed address, Android; reaching a WSL host's RDP without a firewall rule on an ordinary Windows | Not yet (the last was seen on one Cloud PC only) | — |
+| TLS-only servers, Windows with NLA off, reactivation after the logon screen, a typed address, clients sharing a session, Android; reaching a WSL host's RDP without a firewall rule on an ordinary Windows | Not yet (the last was seen on one Cloud PC only) | — |
 | Which signal tells a Windows 365 Cloud PC apart; in-process screencast in a managed WebView2 | Needs the owner's Cloud PC | — |
