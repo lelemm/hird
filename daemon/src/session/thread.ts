@@ -25,7 +25,7 @@ import type {
   TurnOrigin,
   WorktreeRef,
 } from "../protocol/generated/types.js";
-import type { ExternalControl, MeshInputMessage, NativeDeleteMember, NativeId, RaisedRequest, TurnOverrides } from "../providers/types.js";
+import { hirdOwnedRequest, type ExternalControl, type MeshInputMessage, type NativeDeleteMember, type NativeId, type RaisedRequest, type TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
 import { sha256Hex } from "../util/fsx.js";
@@ -306,7 +306,7 @@ function requestDiskImage(record: RequestRecord): RequestRecord {
 }
 
 function retainPendingRequest(record: RequestRecord): RequestRecord {
-  if (record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission") {
+  if (record.state === "pending" && !record.meshQuestion && !hirdOwnedRequest(record.requestKind)) {
     record.recoveredPending = true;
   }
   return record;
@@ -558,9 +558,21 @@ export class ThreadRuntime {
     if (wasUnknown && !this.queueLedger.isUnknown) this.persistence.published(path.join(this.dir, "queue.json"));
   }
 
+  /**
+   * Pending requests that hold the thread: everything but a schedule proposal (P627), which
+   * nothing waits on — messages, wakes and the user's own sends go ahead while it is open, as
+   * with a question (P600). It still needs the user ([`pendingProposalCount`]).
+   */
   pendingRequestCount(): number {
     let n = 0;
-    for (const r of this.requests.values()) if (r.state === "pending") n++;
+    for (const r of this.requests.values()) if (r.state === "pending" && r.requestKind !== "scheduleProposal") n++;
+    return n;
+  }
+
+  /** Open schedule proposals: they count in Needs you and hold nothing. */
+  pendingProposalCount(): number {
+    let n = 0;
+    for (const r of this.requests.values()) if (r.state === "pending" && r.requestKind === "scheduleProposal") n++;
     return n;
   }
 

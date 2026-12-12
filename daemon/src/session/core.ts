@@ -97,7 +97,7 @@ import type {
 import { METHODS } from "../protocol/generated/constants.js";
 import { canonical, cutUtf16 } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
-import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
+import { hirdOwnedRequest, InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
 import { NativeHistoryMissing, SideChatRefused } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, MeshToolResult, RaisedRequest, NativeArchiveMember, NativeDeleteMember, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
@@ -516,6 +516,11 @@ export class Core {
   /** Folder trust in the harnesses (D147). */
   readonly folderTrust: FolderTrust;
   readonly clients = new Set<ClientLink>();
+  /**
+   * Answers a `scheduleProposal` (P627): set by the daemon to its schedules. Throws `NotActed`
+   * when nothing was saved, so a corrected answer is not stuck behind the operation id.
+   */
+  scheduleProposalAnswerer: ((rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink) => Promise<void>) | null = null;
   /** Fires when running turns or pending requests change (idle tracking, hand-over). */
   readonly activity = new Emitter<void>();
   /** Fires with a thread id whenever a thread becomes held by hirdd and idle. */
@@ -969,7 +974,7 @@ export class Core {
           if (turnEnded && r.recoveredQuestion) r.recoveredQuestion.detached = true;
         }
         // An idle turn probe cannot settle a request recovered from staging.
-        else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
+        else if (r.state === "pending" && ended && r.turnId === turn && !hirdOwnedRequest(r.requestKind)
           && !r.recoveredPending && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
           await this.setRequestState(rt, r, "expired", null);
         }
@@ -2000,7 +2005,7 @@ export class Core {
    * and the harness resumes it.
    */
   hasPendingUserWork(rt: ThreadRuntime): boolean {
-    return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
+    return rt.pendingRequestCount() > 0 || rt.pendingProposalCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
       || this.journalHasUnverifiedRequest(rt);
   }
 
@@ -2323,8 +2328,8 @@ export class Core {
    * Preserve unverified storage and any request with a live delivery channel. */
   private requestCanSurviveHandover(rt: ThreadRuntime, rec: RequestRecord): boolean {
     if (rt.requestLedgerUnknown || (rec.turnId && rt.activeTurn === rec.turnId)) return false;
-    // HIRD-owned permission prompts intentionally outlive their asking turn.
-    if (rec.requestKind === "meshPermission") return false;
+    // HIRD-owned permission prompts and schedule proposals intentionally outlive their asking turn.
+    if (hirdOwnedRequest(rec.requestKind)) return false;
     if (this.isQuestion(rec)) return this.questionDismissal(rt, rec)?.kind === "local";
     if (!rec.turnId) return false;
     const provider = this.registry.get(rt.record.instance)?.provider;
@@ -5081,7 +5086,9 @@ ${plan.markdown}` : p.feedback!;
   /** Raises hirdd's own request (`meshPermission`): journaled durably, listed like any request. */
   async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
     const rt = await this.requireThread(threadId);
-    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking: true });
+    // A schedule proposal holds nothing: the agent's call has returned and no turn waits on it.
+    const blocking = request.requestKind !== "scheduleProposal";
+    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking });
   }
 
   /** Opens a question, or reattaches the original call after its transport reconnects. */
@@ -5911,7 +5918,8 @@ ${plan.markdown}` : p.feedback!;
   }
 
   private composerBlockedByRequest(rt: ThreadRuntime): boolean {
-    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r));
+    // A schedule proposal leaves the composer free, as a question does (P600, P627).
+    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r) && r.requestKind !== "scheduleProposal");
   }
 
   /** No negative lookup of an unhydrated provider session proves a lost request. */
@@ -6189,6 +6197,13 @@ ${plan.markdown}` : p.feedback!;
         // hirdd's own request: answered by the mesh, never by the harness.
         if (!this.mesh) throw notActed("capability_missing", "the agent mesh is not available");
         await this.mesh.respond(rt, rec, p.response, client);
+        return {};
+      }
+      if (rec.requestKind === "scheduleProposal") {
+        // hirdd's own request for an agent's proposal: saved by the schedules, never by HIRD itself.
+        if (!this.scheduleProposalAnswerer) throw notActed("capability_missing", "schedules are not available on this target");
+        await this.scheduleProposalAnswerer(rt, rec, p.response, client);
+        this.updateIndex(rt);
         return {};
       }
       // A sub-agent's answer is its parent's orchestration acted on.
@@ -8047,8 +8062,9 @@ ${plan.markdown}` : p.feedback!;
         await this.endMeshQuestion(rt, r, ev.status === "interrupted" && !r.recoveredPending);
         continue;
       }
-      // A mesh permission prompt is hirdd's own, not the harness's: it outlives the turn.
-      if (r.requestKind === "meshPermission") continue;
+      // A mesh permission prompt or a schedule proposal is hirdd's own, not the harness's: it
+      // outlives the turn.
+      if (hirdOwnedRequest(r.requestKind)) continue;
       if (r.state === "pending" && r.dismissStop) continue; // settle the explicit dismissal after the durable turn ending
       if (r.state === "pending" && (r.recoveredQuestion || (this.isQuestion(r) && r.recoveredPending))) {
         // Recovered requests remain visible until the user can settle them.

@@ -286,6 +286,9 @@ open_union! {
         Dialog(DialogRequest) = "dialog",
         /// Permission to work with other agents, with the budget.
         MeshPermission(MeshPermissionRequest) = "meshPermission",
+        /// A schedule an agent proposes (`propose_schedule`, P627). Raised by `hirdd`, answered
+        /// only by the user from a client.
+        ScheduleProposal(super::ScheduleProposalRequest) = "scheduleProposal",
     }
 }
 
@@ -369,6 +372,8 @@ open_union! {
         Dialog(DialogAnswer) = "dialog",
         /// Answers a permission request.
         MeshPermission(MeshPermissionAnswer) = "meshPermission",
+        /// Answers a schedule proposal.
+        ScheduleProposal(super::ScheduleProposalAnswer) = "scheduleProposal",
     }
 }
 

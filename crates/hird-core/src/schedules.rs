@@ -106,12 +106,15 @@ pub struct ScheduleForm {
     pub status: FormStatus,
     /// The operation id of the save in flight, kept until it is answered (no blind retries).
     pub op: Option<OpId>,
+    /// **Edit…** on an agent's proposal: Save answers that request (the thread, the request)
+    /// instead of sending `schedule/save`.
+    pub proposal: Option<(ThreadKey, hird_protocol::RequestId)>,
 }
 
 impl Default for ScheduleForm {
     fn default() -> Self {
         Self { id: None, title: String::new(), days: vec![1, 2, 3, 4, 5], hour: 8, minute: 0,
-            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None }
+            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None, proposal: None }
     }
 }
 
@@ -522,6 +525,103 @@ pub fn row_view(state: &AppState, row: &ScheduleRow) -> crate::row_view::RowView
         meta_trailing: None,
         menu: false,
         is_self: false,
+    }
+}
+
+// ── Proposals (`propose_schedule`) ──────────────────────────────────────────────────────────
+
+/// The card's title.
+pub const PROPOSED: &str = "Schedule proposed";
+/// The card's buttons.
+pub const SAVE_PROPOSAL: &str = "Save schedule";
+/// Opens the proposal as a schedule draft.
+pub const EDIT_PROPOSAL: &str = "Edit…";
+/// Leaves nothing behind.
+pub const DISMISS_PROPOSAL: &str = "Dismiss";
+/// The answered card, saved as proposed.
+pub const SAVED: &str = "Saved as a schedule";
+/// The answered card, saved after editing.
+pub const SAVED_EDITED: &str = "Saved as a schedule, edited";
+/// The answered card, dismissed.
+pub const DISMISSED: &str = "Dismissed";
+
+/// What a proposal card shows: everything the schedule would do, the whole prompt included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalView {
+    /// "Schedule proposed · Weekdays 08:00".
+    pub title: String,
+    /// The schedule's title.
+    pub name: String,
+    /// "Project hird · worktree feature-x" or the folder.
+    pub place: String,
+    /// "Mode Ask", or "The harness's default mode".
+    pub mode: String,
+    /// "A new thread each run" / "Continue this thread".
+    pub runs: String,
+    /// The whole prompt.
+    pub prompt: String,
+    /// The hub's zone the hour is in.
+    pub zone: String,
+}
+
+/// The card of a `scheduleProposal` request in `key`'s thread.
+pub fn proposal_view(state: &AppState, key: &ThreadKey, body: &hird_protocol::RequestBody) -> Option<ProposalView> {
+    let hird_protocol::RequestBody::ScheduleProposal(p) = body else { return None };
+    let d = &p.draft;
+    let project = d.project.as_ref().and_then(|wire| state.projects.iter().find(|x| x.target == key.target && x.wire_id == wire.as_str()));
+    let branch = project.and_then(|x| state.worktrees.get(&x.id))
+        .and_then(|ws| ws.iter().find(|w| w.folder == d.cwd || w.root == d.cwd)).and_then(|w| w.branch.clone());
+    let place = match (project, branch) {
+        (Some(x), Some(b)) => format!("{} · worktree {b}", x.name),
+        (Some(x), None) => format!("{} · {}", x.name, d.cwd),
+        (None, _) => d.cwd.to_string(),
+    };
+    let mode = d.mode.as_ref().map_or_else(|| "The harness's default mode".to_owned(), |m| {
+        let name = state.target(&key.target).and_then(|t| t.provider(&d.instance))
+            .and_then(|p| p.modes.iter().find(|x| &x.id == m)).map_or_else(|| m.to_string(), |x| x.display_name.clone());
+        format!("Mode {name}")
+    });
+    let zone = match &d.when { ScheduleWhen::Weekly(w) => w.time_zone.clone(), ScheduleWhen::Unknown(_) => String::new() };
+    Some(ProposalView {
+        title: format!("{PROPOSED} · {}", when_words(&d.when)),
+        name: if d.title.trim().is_empty() { first_line(&d.prompt) } else { d.title.clone() },
+        place,
+        mode,
+        runs: if d.run_mode == ScheduleRunMode::SameThread { "Continue this thread".to_owned() } else { RUN_MODES[0].1.to_owned() },
+        prompt: d.prompt.clone(),
+        zone,
+    })
+}
+
+/// The answer **Save schedule** (as proposed, or with the user's `edited` draft) or
+/// **Dismiss** sends.
+pub fn proposal_response(save: bool, edited: Option<ScheduleDraft>) -> hird_protocol::RequestResponse {
+    use hird_protocol::{ScheduleProposalAnswer, ScheduleProposalDecision};
+    hird_protocol::RequestResponse::ScheduleProposal(ScheduleProposalAnswer {
+        decision: if save { ScheduleProposalDecision::Save } else { ScheduleProposalDecision::Dismiss },
+        draft: if save { edited } else { None },
+        schedule_id: None,
+    })
+}
+
+/// "Saved as a schedule", "Saved as a schedule, edited", "Dismissed".
+pub fn proposal_summary(answer: &hird_protocol::RequestResponse) -> Option<&'static str> {
+    let hird_protocol::RequestResponse::ScheduleProposal(a) = answer else { return None };
+    Some(match (&a.decision, a.draft.is_some()) {
+        (hird_protocol::ScheduleProposalDecision::Save, false) => SAVED,
+        (hird_protocol::ScheduleProposalDecision::Save, true) => SAVED_EDITED,
+        _ => DISMISSED,
+    })
+}
+
+/// A proposal as a schedule draft (**Edit…**): the same fields, with Save answering it.
+pub fn fill_from_proposal(state: &AppState, key: &ThreadKey, request: &hird_protocol::RequestId, proposal: &ScheduleDraft, draft: &mut NewThreadDraft) {
+    let schedule = Schedule { id: ScheduleId::new(""), draft: proposal.clone(), paused: false, next_run_at: None,
+        thread_id: None, runs: vec![], created_at: hird_protocol::Timestamp::default(), proposal: None };
+    fill_draft(state, &key.target, &schedule, draft);
+    if let Some(f) = draft.schedule.as_mut() {
+        f.id = None;
+        f.proposal = Some((key.clone(), request.clone()));
     }
 }
 

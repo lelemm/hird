@@ -133,6 +133,9 @@ pub struct Schedule {
     pub runs: Vec<ScheduleRun>,
     /// When it was created.
     pub created_at: Timestamp,
+    /// The agent's proposal it was saved from, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ScheduleProposalOrigin>,
 }
 
 /// `schedule/list`: every schedule on the target.
@@ -197,6 +200,53 @@ pub struct ScheduleChangedParams {
     /// The deleted schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<ScheduleId>,
+}
+
+/// Where a schedule came from when an agent proposed it (`propose_schedule`): the proposing
+/// thread, stamped by `hirdd` from the tool call's ticket, and the request the user answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleProposalOrigin {
+    /// The thread that proposed it.
+    pub thread_id: ThreadId,
+    /// The proposal request in that thread.
+    pub request_id: super::RequestId,
+}
+
+/// A schedule an agent proposes to the user (`propose_schedule`, a `scheduleProposal` request).
+/// Nothing runs until the user saves it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleProposalRequest {
+    /// The schedule as proposed: the *when* (in the hub's user time), the prompt, and the
+    /// proposing thread's instance, folder, model, effort and mode. With `sameThread` the
+    /// schedule continues the proposing thread.
+    pub draft: ScheduleDraft,
+}
+
+open_enum! {
+    /// The user's answer to a schedule proposal.
+    pub enum ScheduleProposalDecision fallback Unknown {
+        /// **Save schedule** (as proposed, or as edited).
+        Save = "save",
+        /// **Dismiss**: nothing is left behind.
+        Dismiss = "dismiss",
+    }
+}
+
+/// Answer to a schedule proposal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleProposalAnswer {
+    /// Save or dismiss.
+    pub decision: ScheduleProposalDecision,
+    /// The schedule as the user edited it (**Edit…**); the proposed one when absent. Ignored
+    /// with `dismiss`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<ScheduleDraft>,
+    /// The schedule saved, filled by `hirdd` when it records the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_id: Option<ScheduleId>,
 }
 
 /// Keeps `Empty` in this module's vocabulary for `schedule/list` params.

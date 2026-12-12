@@ -11,6 +11,7 @@ import { Catalog, parseCatalogEdit } from "./catalog.js";
 import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsResult } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
 import { PrToolError, type PrTools } from "../forge/pr-tools.js";
+import type { Schedules } from "../session/schedules.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -696,6 +697,8 @@ export class Mesh implements CoreMeshHooks {
 
   /** The pull-request tools (D121), when the forge is attached. */
   prTools: PrTools | null = null;
+  /** The target's schedules, for `propose_schedule` (P627). */
+  schedules: Schedules | null = null;
 
   private resourceIncident: string | undefined;
 
@@ -1051,6 +1054,12 @@ export class Mesh implements CoreMeshHooks {
           }
           const wake = this.wakes.schedule(rt, root, duration * 1000, quantity);
           text = `HIRD scheduled ${quantity === 1 ? "one wake" : `${quantity} wakes`}. The first is due at ${wake.nextFireAt}. End your turn so HIRD can deliver the wake.\nWake schedule ID: ${wake.id}`;
+          break;
+        }
+        case "propose_schedule": {
+          // The proposing thread is `rt`, from the ticket; nothing in `a` names a thread.
+          if (!this.schedules) throw new ToolError("Schedules are not available on this machine.");
+          text = await this.schedules.propose(rt, a, await this.refreshUserTimeZone());
           break;
         }
         case "notify_when_done":
@@ -2408,6 +2417,14 @@ export class Mesh implements CoreMeshHooks {
     this.opts.log(`mesh: stored message ${id}, follow-up failed: ${error}`);
   }
 
+  /** A passive notice from HIRD to a local thread about itself (a schedule proposal's outcome). */
+  hirdNotice(threadId: string, text: string): void {
+    const rt = this.core.thread(threadId);
+    if (!rt || rt.deleted) return;
+    const self = this.addressOf(rt.id);
+    this.notice(self, self, text, null);
+  }
+
   /** A passive notice from HIRD: never starts a turn; handed over with the next turn or wait. */
   private notice(about: Address, to: Address, text: string, root?: Address | null): void {
     this.background(this.send({ from: about, fromRt: null, to, kind: "notice", text, root: root ?? null, sentItem: false }), "saving a notice");
@@ -3511,7 +3528,8 @@ export class Mesh implements CoreMeshHooks {
   }
 
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void {
-    if (rec.requestKind === "meshPermission") return;
+    // HIRD's own requests: a schedule proposal does not block the worker, and a permission prompt is the mesh's.
+    if (rec.requestKind === "meshPermission" || rec.requestKind === "scheduleProposal") return;
     const tm = this.store.peekThread(rt.id);
     if (!tm?.spawnedBy) return;
     const request = rec.raised?.request;

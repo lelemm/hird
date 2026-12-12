@@ -22,6 +22,8 @@ pub enum RequestKindWord {
     Permission,
     /// A dialog an integrator app opened (docs/16-external-dialogs.md).
     Dialog,
+    /// A schedule an agent proposes (P627).
+    Schedule,
     /// A kind this build does not know.
     Other,
 }
@@ -35,6 +37,7 @@ impl RequestKindWord {
             RequestBody::Question(_) => Self::Question,
             RequestBody::Form(_) => Self::Form,
             RequestBody::Dialog(_) => Self::Dialog,
+            RequestBody::ScheduleProposal(_) => Self::Schedule,
             RequestBody::Unknown(_) if crate::permission::parse(body).is_some() => Self::Permission,
             RequestBody::Unknown(_) => Self::Other,
         }
@@ -42,6 +45,12 @@ impl RequestKindWord {
 
     pub fn is_question_or_form(self) -> bool {
         matches!(self, Self::Question | Self::Form)
+    }
+
+    /// A pending request of this kind leaves the composer free (P600): questions and forms,
+    /// and a schedule proposal (P627), which nothing waits on.
+    pub fn leaves_composer_free(self) -> bool {
+        matches!(self, Self::Question | Self::Form | Self::Schedule)
     }
 
     /// "approval", "question", …
@@ -52,6 +61,7 @@ impl RequestKindWord {
             Self::Form => "form",
             Self::Permission => "permission",
             Self::Dialog => "dialog",
+            Self::Schedule => "schedule proposal",
             Self::Other => "request",
         }
     }
