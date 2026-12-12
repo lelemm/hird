@@ -536,7 +536,7 @@ export interface BrowserEvalResult {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type BrowserHistory = "back" | "forward" | "reload";
+export type BrowserHistory = "back" | "forward" | "reload" | "stop";
 
 /**
  * Read a tab’s bounded diagnostics buffer.
@@ -6896,11 +6896,15 @@ export interface TargetBrowserThreadParams {
  */
 export interface TargetBrowserThreadState {
   /**
-   * The profile's extension is connected now.
+   * The chosen profile is connected, or, without a choice, any tab is connected.
    */
   connected: boolean;
   /**
-   * The pairing the thread uses; absent: the thread does not use the browser on the target.
+   * Tab names whose own profile is connected. Older daemons only report `connected`.
+   */
+  connectedTabs?: string[] | null;
+  /**
+   * The pairing chosen by the user. Agents may have tabs before that choice.
    */
   pairing?: string | null;
   /**

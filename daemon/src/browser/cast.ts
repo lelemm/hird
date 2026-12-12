@@ -56,6 +56,11 @@ export class Cast {
   private viewport: TargetBrowserViewport;
   private isolated: number | null = null;
   private ended = false;
+  private starting?: Promise<void>;
+  private stopping?: Promise<void>;
+  private scriptId?: string;
+  private binding = false;
+  private screencast = false;
   private lastEditable: boolean | undefined;
 
   constructor(readonly id: string, readonly tabName: string, private readonly t: CastTarget, viewport: TargetBrowserViewport,
@@ -63,24 +68,48 @@ export class Cast {
     this.viewport = viewport;
   }
 
-  async start(): Promise<void> {
+  get stopped(): boolean { return this.ended; }
+
+  start(): Promise<void> {
+    return this.starting ??= this.begin();
+  }
+
+  private async begin(): Promise<void> {
+    if (this.ended) return;
     await this.applyViewport(this.viewport);
+    if (this.ended) return;
     await this.focusWatch().catch(() => { /* focus reporting is a hint */ });
+    if (this.ended) return;
+    this.screencast = true;
     await this.t.send("Page.startScreencast", { format: "jpeg", quality: 70, maxFramesInFlight: 1,
       maxWidth: Math.round(this.viewport.width * this.viewport.scale), maxHeight: Math.round(this.viewport.height * this.viewport.scale) });
+    if (this.ended) return;
     this.lastFrame = Date.now();
     this.watch = setInterval(() => void this.checkStall(), this.timing.checkMs);
     this.watch.unref?.();
   }
 
-  async stop(reason?: string): Promise<void> {
-    if (this.ended) return;
+  stop(reason?: string): Promise<void> {
+    return this.stopping ??= this.finish(reason);
+  }
+
+  private async finish(reason?: string): Promise<void> {
     this.ended = true;
     if (this.watch) clearInterval(this.watch);
     if (this.timer) clearTimeout(this.timer);
     this.queue.length = 0;
     if (reason) this.t.state({ ended: reason });
-    await this.t.send("Page.stopScreencast").catch(() => { /* the tab may be gone */ });
+    // Let the outstanding command finish before undoing it. The next cast waits for cleanup.
+    await this.starting?.catch(() => {});
+    const undo = (method: string, params?: Record<string, unknown>) =>
+      this.t.send(method, params).catch(() => { /* the tab may be gone */ });
+    await Promise.all([
+      this.screencast && undo("Page.stopScreencast"),
+      this.scriptId && undo("Page.removeScriptToEvaluateOnNewDocument", { identifier: this.scriptId }),
+      this.binding && undo("Runtime.removeBinding", { name: FOCUS_BINDING }),
+      undo("Emulation.clearDeviceMetricsOverride"),
+      undo("Emulation.setTouchEmulationEnabled", { enabled: false }),
+    ]);
   }
 
   private async applyViewport(v: TargetBrowserViewport): Promise<void> {
@@ -88,14 +117,21 @@ export class Cast {
     const height = Math.max(1, Math.min(4096, Math.round(v.height)));
     const scale = Math.max(0.5, Math.min(4, v.scale || 1));
     await this.t.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: !!v.mobile });
+    if (this.ended) return;
     await this.t.send("Emulation.setTouchEmulationEnabled", { enabled: !!v.touch, ...(v.touch ? { maxTouchPoints: 5 } : {}) });
   }
 
   private async focusWatch(): Promise<void> {
     await this.t.send("Runtime.addBinding", { name: FOCUS_BINDING, executionContextName: FOCUS_WORLD });
-    await this.t.send("Page.addScriptToEvaluateOnNewDocument", { source: FOCUS_SCRIPT, worldName: FOCUS_WORLD });
+    this.binding = true;
+    if (this.ended) return;
+    const script = await this.t.send("Page.addScriptToEvaluateOnNewDocument", { source: FOCUS_SCRIPT, worldName: FOCUS_WORLD });
+    this.scriptId = script.identifier;
+    if (this.ended) return;
     const tree = await this.t.send("Page.getFrameTree");
+    if (this.ended) return;
     const world = await this.t.send("Page.createIsolatedWorld", { frameId: tree.frameTree.frame.id, worldName: FOCUS_WORLD });
+    if (this.ended) return;
     this.isolated = world.executionContextId;
     await this.t.send("Runtime.evaluate", { expression: FOCUS_SCRIPT, contextId: this.isolated });
   }
@@ -169,6 +205,7 @@ export class Cast {
       this.viewport = viewport;
       await this.applyViewport(viewport).catch(() => { /* reported by the next frame */ });
     }
+    if (this.ended) return;
     const timed = samples.map(sample => ({ sample, t: timeOf(sample) })).filter((x): x is { sample: TargetBrowserInput; t: number } => x.t !== undefined);
     if (!timed.length) return;
     // The first sample fixes the client's clock against ours, plus the playout delay. Later

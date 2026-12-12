@@ -137,3 +137,28 @@ test("touch, keys and text become the matching DevTools input", async () => {
   assert.equal(f.sent.find(s => s.method === "Input.dispatchTouchEvent")!.params.touchPoints.length, 2, "both fingers");
   await c.stop();
 });
+
+test("stopping during startup cancels remaining commands and unwinds a late screencast", async () => {
+  for (const pause of ["Emulation.setDeviceMetricsOverride", "Page.addScriptToEvaluateOnNewDocument", "Page.startScreencast"]) {
+    const f = fake();
+    let reached!: () => void, release!: () => void;
+    const waiting = new Promise<void>(resolve => { reached = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+      const result = await f.target.send(method, params);
+      if (method === pause) { reached(); await gate; }
+      return method === "Page.addScriptToEvaluateOnNewDocument" ? { identifier: "script" } : result;
+    } }, viewport);
+    const start = c.start();
+    await waiting;
+    const stop = c.stop("Closed");
+    release();
+    await Promise.all([start, stop]);
+    const methods = f.sent.map(s => s.method);
+    assert.deepEqual(methods.filter(m => m.endsWith("Screencast")), pause === "Page.startScreencast"
+      ? ["Page.startScreencast", "Page.stopScreencast"] : []);
+    assert.equal(methods.includes("Page.getFrameTree"), pause === "Page.startScreencast");
+    assert.equal(methods.includes("Page.removeScriptToEvaluateOnNewDocument"), pause !== "Emulation.setDeviceMetricsOverride");
+    assert.deepEqual(f.states, [{ ended: "Closed" }]);
+  }
+});

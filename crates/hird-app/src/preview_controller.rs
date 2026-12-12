@@ -1124,7 +1124,7 @@ mod tests {
         browsers.sync_target(&key, None);
         assert_eq!(browsers.areas[&key].tabs.len(), 1);
         let state = |pairing: Option<&str>, tabs: Vec<Remote>| State {
-            thread_id: "th".into(), pairing: pairing.map(Into::into), connected: true, tabs };
+            thread_id: "th".into(), pairing: pairing.map(Into::into), connected: true, connected_tabs: None, tabs };
         let tab = Remote { tab: "tb-1".into(), url: "http://x/".into(), title: "X".into(), loading: false };
         browsers.sync_target(&key, Some(&state(Some("p"), vec![tab])));
         let t = &browsers.areas[&key].tabs[0];

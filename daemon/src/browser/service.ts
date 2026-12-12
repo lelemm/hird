@@ -67,6 +67,8 @@ export class TargetBrowserService {
   /** The paired profile each thread's browser uses (`targetBrowser/use`), kept on disk. */
   private readonly threadPairing = new Map<string, string>();
   private readonly threadsFile: string;
+  private readonly replacements = new Map<string, Promise<void>>();
+  private readonly pendingCasts = new Set<TargetBrowserCastParams>();
   private readonly casts = new Map<string, { cast: Cast; tab: AgentTab }>();
   private readonly tabsTimers = new Map<string, NodeJS.Timeout>();
 
@@ -115,16 +117,21 @@ export class TargetBrowserService {
     this.changeTimer.unref?.();
   }
 
+  private profileChanged(id: string): void {
+    for (const [thread, pairing] of this.threadPairing) if (pairing === id) this.tabsChanged(thread);
+    for (const tab of this.tabs.values()) if (tab.pairing === id) this.tabsChanged(tab.threadId);
+  }
+
   private async onConnected(c: Connection): Promise<void> {
     c.on("event", (m: any) => this.onEvent(c, m));
     c.on("close", () => {
       for (const t of this.tabs.values()) if (t.pairing === c.pairing.id) t.attached = false;
       for (const [id, x] of this.casts) if (x.tab.pairing === c.pairing.id) void this.endCast(id, "The browser profile disconnected.");
-      for (const [thread, pairing] of this.threadPairing) if (pairing === c.pairing.id) this.tabsChanged(thread);
+      this.profileChanged(c.pairing.id);
     });
     // Events while it was away are lost: check the tabs it holds before serving them again.
     const r = this.reconcile(c).finally(() => {
-      for (const [thread, pairing] of this.threadPairing) if (pairing === c.pairing.id) this.tabsChanged(thread);
+      this.profileChanged(c.pairing.id);
     });
     this.reconciling.set(c.pairing.id, r);
     void r.finally(() => { if (this.reconciling.get(c.pairing.id) === r) this.reconciling.delete(c.pairing.id); });
@@ -397,11 +404,14 @@ export class TargetBrowserService {
 
   threadState(threadId: string): TargetBrowserThreadState {
     const pairing = this.threadPairing.get(threadId);
+    const tabs = [...this.tabs.values()].filter(t => t.threadId === threadId);
+    const connectedTabs = tabs.filter(t => this.bridge.connections.get(t.pairing)?.open).map(t => t.name);
     return {
       threadId,
       ...(pairing ? { pairing } : {}),
-      connected: !!pairing && !!this.bridge.connections.get(pairing)?.open,
-      tabs: [...this.tabs.values()].filter(t => t.threadId === threadId).map(t => this.wire(t)),
+      connected: pairing ? !!this.bridge.connections.get(pairing)?.open : connectedTabs.length > 0,
+      connectedTabs,
+      tabs: tabs.map(t => this.wire(t)),
     };
   }
 
@@ -460,14 +470,35 @@ export class TargetBrowserService {
     const d = this.driver(conn, tab);
     if (action.url !== undefined && action.url !== null) await d.navigate(address(action.url));
     else if (action.history === "back" || action.history === "forward" || action.history === "reload") await d.history(action.history);
-    else throw new RpcError("invalid_params", "Give url, or history back, forward or reload.");
+    else if (action.history === "stop") {
+      if (!tab.attached) await this.attach(conn, tab);
+      await d.send("Page.stopLoading");
+      tab.loading = false;
+    } else throw new RpcError("invalid_params", "Give url, or history back, forward, reload or stop.");
     this.tabsChanged(threadId);
     return this.threadState(threadId);
   }
 
   /** `targetBrowser/cast`: one cast per tab; a new one ends the previous. */
   async cast(p: TargetBrowserCastParams): Promise<void> {
-    await this.settled();
+    this.pendingCasts.add(p);
+    const previous = this.replacements.get(p.tab);
+    const next = (async () => {
+      // A failed request reports its error to its own caller, without blocking the next one.
+      await previous?.catch(() => {});
+      await this.settled();
+      if (this.pendingCasts.has(p)) await this.replaceCast(p);
+    })();
+    this.replacements.set(p.tab, next);
+    try {
+      await next;
+    } finally {
+      this.pendingCasts.delete(p);
+      if (this.replacements.get(p.tab) === next) this.replacements.delete(p.tab);
+    }
+  }
+
+  private async replaceCast(p: TargetBrowserCastParams): Promise<void> {
     const tab = this.tabs.get(p.tab);
     if (!tab || tab.threadId !== p.threadId) throw noTab(p.tab);
     const conn = this.bridge.connections.get(tab.pairing);
@@ -476,6 +507,8 @@ export class TargetBrowserService {
     for (const [id, x] of this.casts) if (x.tab.name === tab.name && id !== p.cast) await this.endCast(id, "The tab is shown on another device.");
     await this.endCast(p.cast);
     if (!tab.attached) await this.attach(conn, tab);
+    if (!this.pendingCasts.has(p)) return;
+    if (this.tabs.get(p.tab) !== tab) throw noTab(p.tab);
     const id = p.cast;
     const cast = new Cast(id, tab.name, {
       send: (method, params) => conn.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} }),
@@ -486,21 +519,24 @@ export class TargetBrowserService {
     try {
       await cast.start();
     } catch (e) {
-      this.casts.delete(id);
+      await this.endCast(id);
       throw new RpcError("internal_error", `The browser would not cast this tab: ${(e as Error).message}`);
     }
+    if (cast.stopped) return;
     this.opts.broadcast("targetBrowser/castState", { cast: id, url: tab.url, title: tab.title, loading: tab.loading });
   }
 
   async uncast(id: string): Promise<void> {
+    // The request can still be queued behind another device or attaching the debugger.
+    for (const p of this.pendingCasts) if (p.cast === id) this.pendingCasts.delete(p);
     await this.endCast(id);
   }
 
   private async endCast(id: string, reason?: string): Promise<void> {
     const x = this.casts.get(id);
     if (!x) return;
-    this.casts.delete(id);
     await x.cast.stop(reason);
+    if (this.casts.get(id) === x) this.casts.delete(id);
   }
 
   async frameAck(id: string, seq: number): Promise<void> {
@@ -509,7 +545,7 @@ export class TargetBrowserService {
 
   async input(p: TargetBrowserInputParams): Promise<void> {
     const x = this.casts.get(p.cast);
-    if (!x) throw new RpcError("invalid_params", "That cast has ended.");
+    if (!x || x.cast.stopped) throw new RpcError("invalid_params", "That cast has ended.");
     await x.cast.input(Array.isArray(p.samples) ? p.samples.slice(0, 500) : [], p.viewport ?? undefined);
   }
 
@@ -574,7 +610,7 @@ export class TargetBrowserService {
         if (m.status === "complete") tab.loading = false;
         this.tabsChanged(tab.threadId);
         for (const [id, x] of this.casts) {
-          if (x.tab === tab) this.opts.broadcast("targetBrowser/castState", { cast: id, url: tab.url, title: tab.title, loading: tab.loading });
+          if (x.tab === tab && !x.cast.stopped) this.opts.broadcast("targetBrowser/castState", { cast: id, url: tab.url, title: tab.title, loading: tab.loading });
         }
         break;
       case "tabs.removed":
