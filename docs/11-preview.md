@@ -523,7 +523,8 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   answer is journaled before the grant is written: a crash between the two leaves no grant, and
   the agent is asked again.
 - With a grant, an agent may also drive a tab the user opened in that profile; from then on it
-  is that thread's tab. A tab another thread drives stays that thread's.
+  is that thread's tab (owner, 2026-12-12). The user's own tabs and casts need no grant: only
+  agents' tools ask. A tab another thread drives stays that thread's.
 - The tools behave as in the window's browser: the same page scripts
   (`daemon/src/browser/page-scripts.ts`, kept equal to the window's by a test), the same
   addresses, key names, load wait (20 s bound, 1.5 s grace) and messages. Tab ids start with
