@@ -244,6 +244,32 @@ test("a run that continues a thread gives its root the usual budget again", asyn
   await untilIdle(s.d, threadId);
 });
 
+test("a run renews the thread's own root even when its last turn belonged to another orchestration", async (t) => {
+  const s = await setup(t);
+  await s.c.request("mesh/policy", { opId: opId(), update: { budget: { agentTurns: 3 } } });
+  const saved = await s.save({ runMode: "sameThread", prompt: "/fake say Again" });
+  const threadId = (await s.runNow(saved.id)).runs![0]!.threadId!;
+  await untilIdle(s.d, threadId);
+  const root = s.d.mesh.addressOf(threadId);
+  type Internals = {
+    store: { edit(f: (draft: { editThread(id: string): { currentRoot?: string } }) => void): Promise<unknown> };
+    editRoot(draft: unknown, root: string): { agentTurns: number }; normalise(a: string): string;
+  };
+  const mesh = s.d.mesh as unknown as Internals;
+  // Its own root is spent, and a mesh message last made it part of another root's work.
+  const other = s.d.mesh.addressOf("other-orchestrator");
+  await mesh.store.edit((draft) => {
+    mesh.editRoot(draft, mesh.normalise(root)).agentTurns = 3;
+    mesh.editRoot(draft, mesh.normalise(other));
+    draft.editThread(threadId).currentRoot = mesh.normalise(other);
+  });
+  assert.equal((await s.c.request("mesh/budget", { root })).exhausted, true);
+  assert.equal((await s.runNow(saved.id)).runs![0]!.outcome, "started");
+  await untilIdle(s.d, threadId);
+  const after = await s.c.request("mesh/budget", { root });
+  assert.equal(after.exhausted, false, "the run's own root, which it now belongs to, has the usual budget");
+});
+
 test("a never-ask mode is refused, and so is a malformed draft", async (t) => {
   const s = await setup(t);
   const refused = async (over: Partial<ScheduleDraft>, code: string, pattern: RegExp) => {
@@ -372,4 +398,50 @@ test("a run cut off by a stop is recorded as uncertain and never started again",
   assert.match(after!.runs![0]!.message!, /may have started/);
   assert.equal(s.d.core.allThreads().filter((rt) => rt.record.schedule === saved.id).length, 0);
   assert.equal(JSON.parse(readFileSync(path.join(s.home, "schedules.json"), "utf8")).schedules[0].inFlight, undefined);
+});
+
+test("a continued thread is let go when the schedule's folder changes, also while its first run starts", async (t) => {
+  const s = await setup(t);
+  const other = mkdtempSync(path.join(os.tmpdir(), "sched-other-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const saved = await s.save({ runMode: "sameThread", prompt: "/fake say Again" });
+  const first = await s.runNow(saved.id);
+  assert.ok(first.threadId, "the first run is continued");
+  await untilIdle(s.d, first.threadId!);
+  const moved = await s.save({ runMode: "sameThread", prompt: "/fake say Again", cwd: other }, saved.id);
+  assert.equal(moved.threadId, undefined, "another folder: the old thread is not continued");
+
+  // Saved with another folder while a first run is starting: that run is not continued.
+  const core = s.d.core as unknown as { startThreadForSchedule: (p: unknown) => Promise<{ threadId: string }> };
+  const start = core.startThreadForSchedule.bind(core);
+  core.startThreadForSchedule = async (p) => {
+    await s.save({ runMode: "sameThread", prompt: "/fake say Again", cwd: s.cwd }, saved.id);
+    return start(p);
+  };
+  const raced = await s.runNow(saved.id);
+  core.startThreadForSchedule = start;
+  assert.equal(raced.runs![0]!.outcome, "started");
+  assert.equal(raced.threadId, undefined, "the run started in the old folder is not the continued thread");
+  await untilIdle(s.d, raced.runs![0]!.threadId!);
+});
+
+test("a run skipped while another is starting keeps that launch's recovery marker", async (t) => {
+  const s = await setup(t);
+  const saved = await s.save();
+  const file = path.join(s.home, "schedules.json");
+  let marker: unknown;
+  const core = s.d.core as unknown as { startThreadForSchedule: (p: unknown) => Promise<{ threadId: string }> };
+  const start = core.startThreadForSchedule.bind(core);
+  core.startThreadForSchedule = async (p) => {
+    const overlapping = await s.runNow(saved.id);
+    assert.equal(overlapping.runs![0]!.outcome, "skipped");
+    marker = JSON.parse(readFileSync(file, "utf8")).schedules[0].inFlight;
+    return start(p);
+  };
+  const done = await s.runNow(saved.id);
+  core.startThreadForSchedule = start;
+  assert.ok(marker, "the first launch's marker survived the overlapping skip");
+  assert.equal(done.runs![0]!.outcome, "started");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).schedules[0].inFlight, undefined, "cleared by the launch that set it");
+  await untilIdle(s.d, done.runs![0]!.threadId!);
 });

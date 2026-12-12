@@ -11,7 +11,8 @@ import path from "node:path";
 import type { Item, Schedule, ScheduleDraft } from "../src/protocol/generated/types.js";
 import type { ScheduleClock } from "../src/session/schedules.js";
 import type { Daemon } from "../src/session/daemon.js";
-import { FORGE_EVENT_POLL_MS, diffEvents, forgeDataFrame, validBranchName } from "../src/forge/events.js";
+import { FORGE_EVENT_POLL_MS, diffEvents, forgeDataFrame, readForgeEvents, validBranchName } from "../src/forge/events.js";
+import { BRANCH_CHECK_PAGES, GithubAdapter } from "../src/forge/github.js";
 import { RATE_PAUSE_MS } from "../src/forge/forge.js";
 import { FakeGh, fakeRunner } from "./forge-fake.js";
 import { FAKE, fakeOf, opId, RpcFailure, startDaemon, TestClient, tmpHome, until } from "./helpers.js";
@@ -129,6 +130,35 @@ test("dedupe: reviews and issues remember what is open now; checks remember ever
 });
 
 // ── Saving ───────────────────────────────────────────────────────────────────────────────
+
+test("checks are read to the end of the rollup, from one commit; a rollup too long to read fires nothing", async () => {
+  const gh = new FakeGh();
+  gh.checkPage = 2;
+  const adapter = new GithubAdapter(fakeRunner(gh), { host: "github.com", owner: "acme", repo: "app" }, "local", os.tmpdir());
+  const check = (id: number, status: string, conclusion: string | null) => ({ id, name: `c${id}`, status, conclusion });
+  const when = { type: "forge", event: "checksFailed", branch: "main" } as const;
+  // Five contexts over three pages; the one still running is on the last page.
+  gh.branches.main = { sha: "a".repeat(40), headline: "Head", checks: [
+    check(1, "COMPLETED", "FAILURE"), check(2, "COMPLETED", "SUCCESS"), check(3, "COMPLETED", "SUCCESS"),
+    check(4, "COMPLETED", "SUCCESS"), check(5, "IN_PROGRESS", null),
+  ] };
+  const head = await adapter.branchChecks("main");
+  assert.equal(head!.checks.length, 5);
+  assert.equal(head!.complete, true);
+  assert.equal(gh.checkPages, 3);
+  const later = gh.calls.filter((a) => a[0] === "api").slice(1);
+  assert.ok(later.every((a) => a.includes(`oid=${"a".repeat(40)}`)), "later pages are read from the same commit");
+  assert.deepEqual((await readForgeEvents(adapter, "acme/app", when)).events, [], "a check still running on a later page holds the event");
+  gh.branches.main.checks[4] = check(5, "COMPLETED", "SUCCESS");
+  assert.equal((await readForgeEvents(adapter, "acme/app", when)).events.length, 1);
+  // Longer than the pages read: not complete, and no event, however many failures were seen.
+  gh.branches.main.checks = Array.from({ length: BRANCH_CHECK_PAGES * 2 + 1 }, (_, i) => check(10 + i, "COMPLETED", "FAILURE"));
+  gh.checkPages = 0;
+  const long = await adapter.branchChecks("main");
+  assert.equal(long!.complete, false);
+  assert.equal(gh.checkPages, BRANCH_CHECK_PAGES);
+  assert.deepEqual((await readForgeEvents(adapter, "acme/app", when)).events, []);
+});
 
 test("the capability is advertised; a forge when needs a GitHub project and a valid branch; it has no next run", async (t) => {
   const s = await setup(t);

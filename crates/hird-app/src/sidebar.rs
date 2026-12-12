@@ -319,6 +319,16 @@ pub(crate) fn search(app: &mut HirdApp, ctx: &egui::Context, opener: Option<egui
     app.ui.focus_search = true;
 }
 
+/// Shows the sidebar: the drawer over the forced strip on a narrow window, the inline
+/// sidebar otherwise. Does nothing when it is already shown.
+pub(crate) fn reveal(app: &mut HirdApp, ctx: &egui::Context, fallback: &'static str) {
+    if forced_strip(app, ctx) {
+        open_drawer(app, ctx, None, fallback);
+    } else {
+        app.ui.sidebar.collapsed = false;
+    }
+}
+
 fn open_drawer(app: &mut HirdApp, ctx: &egui::Context, opener: Option<egui::Id>, fallback: &'static str) {
     if app.ui.sidebar_drawer.is_none() {
         let opener = opener.or_else(|| ctx.memory(|m| m.focused()))

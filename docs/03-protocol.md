@@ -681,7 +681,9 @@ asks GitHub through the target's `gh` login, the one the pull-request badges use
 same limiter and rate-limit pause, every 5 minutes (never more often than the badges' list goes
 stale). For `checksFailed` it reads the branch's head commit and its checks
 (`gh api graphql`, `ref(qualifiedName: "refs/heads/<branch>")…statusCheckRollup.contexts`,
-the branch passed as a GraphQL variable); for `reviewRequested`,
+the branch passed as a GraphQL variable; the contexts are paged 100 at a time, later pages read
+from the same commit by its oid, up to 10 pages — a rollup longer than that is not read to its
+end and fires nothing, since a check not read may still be running); for `reviewRequested`,
 `gh pr list -R <host>/<owner>/<repo> --search review-requested:@me --state open`; for
 `issueAssigned`, `gh issue list -R … --assignee @me --state open` (each `--json
 number,title,url,author`). The first read after a save that changes the *when* or project, after

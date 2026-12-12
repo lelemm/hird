@@ -87,7 +87,8 @@ export async function readForgeEvents(gh: GithubAdapter, slug: string, when: For
     if (!head) throw new Error(`The branch ${branch} is not on GitHub (${slug}).`);
     // Only a finished set of checks with a failure is an event: a check still running may yet
     // fail, and firing on the first failure would fire again on the next one.
-    if (head.checks.length === 0 || head.checks.some((c) => c.state === "pending")) return { events: [], complete: true };
+    // A rollup not read to its end may hide a check still running: no event until it is.
+    if (!head.complete || head.checks.length === 0 || head.checks.some((c) => c.state === "pending")) return { events: [], complete: true };
     const failed = head.checks.filter((c) => c.state === "failure");
     if (failed.length === 0) return { events: [], complete: true };
     // A re-run gives the check a new id: a new failure of the same commit is a new event.

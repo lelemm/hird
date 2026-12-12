@@ -43,6 +43,9 @@ export class FakeGh {
   defaultBranch = "main";
   /** Forge events (P627): each branch's head commit and its checks. */
   branches: Record<string, { sha: string; headline: string; checks: Array<{ id: number; name: string; status: string; conclusion: string | null }> }> = {};
+  /** Check contexts per GraphQL page (GitHub's is 100), and how many pages were read. */
+  checkPage = 100;
+  checkPages = 0;
   /** Open pull requests with a review requested of `@me`. */
   reviewRequested: Array<{ number: number; title: string; author?: string }> = [];
   /** Open issues assigned to `@me`. */
@@ -107,19 +110,28 @@ export class FakeGh {
     }))));
     if (a === "pr" && b === "list" && flag("--search") === "review-requested:@me") return rows(this.reviewRequested, "pull");
     if (a === "issue" && b === "list" && flag("--assignee") === "@me") return rows(this.assigned, "issues");
-    if (a === "api" && args.find((x) => x.startsWith("query="))?.includes("ref(qualifiedName:")) {
+    const query = args.find((x) => x.startsWith("query="));
+    if (a === "api" && (query?.includes("ref(qualifiedName:") || query?.includes("object(oid:"))) {
       const field = (k: string) => args.find((x) => x.startsWith(`${k}=`))?.slice(k.length + 1);
-      const ref = field("ref") ?? "";
-      const head = ref.startsWith("refs/heads/") ? this.branches[ref.slice("refs/heads/".length)] : undefined;
-      if (!head) return this.ok(JSON.stringify({ data: { repository: { ref: null } } }));
       const owner = field("owner");
       const name = field("name");
+      const later = query.includes("object(oid:");
+      const ref = field("ref") ?? "";
+      const head = later ? Object.values(this.branches).find((h) => h.sha === field("oid"))
+        : ref.startsWith("refs/heads/") ? this.branches[ref.slice("refs/heads/".length)] : undefined;
+      if (!head) return this.ok(JSON.stringify({ data: { repository: later ? { object: null } : { ref: null } } }));
+      // Contexts come in pages of `checkPage`; the cursor is the index of the next one.
+      this.checkPages++;
+      const from = later ? Number(field("after")) : 0;
+      const to = from + this.checkPage;
+      const contexts = { nodes: head.checks.slice(from, to).map((c) => ({
+        __typename: "CheckRun", databaseId: c.id, name: c.name, status: c.status, conclusion: c.conclusion,
+        detailsUrl: `https://github.com/${owner}/${name}/actions/runs/9${c.id}/job/${c.id}`, checkSuite: { workflowRun: { workflow: { name: "CI" } } },
+      })), pageInfo: { hasNextPage: to < head.checks.length, endCursor: String(to) } };
+      if (later) return this.ok(JSON.stringify({ data: { repository: { object: { __typename: "Commit", statusCheckRollup: { contexts } } } } }));
       return this.ok(JSON.stringify({ data: { repository: { ref: { target: {
         __typename: "Commit", oid: head.sha, url: `https://github.com/${owner}/${name}/commit/${head.sha}`, messageHeadline: head.headline,
-        statusCheckRollup: { contexts: { nodes: head.checks.map((c) => ({
-          __typename: "CheckRun", databaseId: c.id, name: c.name, status: c.status, conclusion: c.conclusion,
-          detailsUrl: `https://github.com/${owner}/${name}/actions/runs/9${c.id}/job/${c.id}`, checkSuite: { workflowRun: { workflow: { name: "CI" } } },
-        })) } },
+        statusCheckRollup: { contexts },
       } } } } }));
     }
     if (a === "pr" && b === "list") {

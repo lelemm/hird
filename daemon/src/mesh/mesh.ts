@@ -1723,9 +1723,9 @@ export class Mesh implements CoreMeshHooks {
    * Continue gives it. The root's time limit stays as it is.
    */
   async scheduledRun(rt: ThreadRuntime): Promise<void> {
-    const root = this.rootOf(rt);
-    if (!this.isLocalAddress(root)) return this.humanInput(rt);
-    const key = this.normalise(root);
+    // The run is a user-origin turn: it makes the thread the root of what follows
+    // (`turnStarted`), whichever orchestration its last mesh turn belonged to.
+    const key = this.normalise(this.addressOf(rt.id));
     await this.store.edit(draft => {
       const rs = this.editRoot(draft, key);
       const used = this.usedOf(rs);

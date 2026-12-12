@@ -145,16 +145,19 @@ fun ScheduleWhen(composer: JsonObject, send: (String, Any?) -> Unit) {
     val metrics = LocalMetrics.current
     val words = type.prose
     val context = LocalContext.current
-    var days by remember { mutableStateOf<ActionItem?>(null) }
-    var kinds by remember { mutableStateOf<ActionItem?>(null) }
+    // Which sheet is open; its items come from each new frame, so ticks and choices show at once.
+    var daysOpen by remember { mutableStateOf(false) }
+    var kindsOpen by remember { mutableStateOf(false) }
     val forge = schedule["forge"].text
+    // A forge event has no days: a day sheet left open does not come back with days and an hour.
+    LaunchedEffect(forge) { if (forge != null) daysOpen = false }
     FlowRow(Modifier.padding(horizontal = metrics.panelInset), horizontalArrangement = Arrangement.spacedBy(metrics.s, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(metrics.xs), itemVerticalAlignment = Alignment.CenterVertically) {
         // Days and an hour, or a forge event where the target reads them (P627).
         val kind = ActionItem.of(schedule["kind"])
-        if (kind != null) Selector(kind.label, words) { kinds = kind } else T(schedule["lead"].str, words, c.muted)
+        if (kind != null) Selector(kind.label, words) { kindsOpen = true } else T(schedule["lead"].str, words, c.muted)
         if (forge == null) {
-            ActionItem.of(schedule["days"])?.let { d -> Selector(d.label, words) { days = d } }
+            ActionItem.of(schedule["days"])?.let { d -> Selector(d.label, words) { daysOpen = true } }
             T(schedule["at"].str, words, c.muted)
             Selector(schedule["clock"].str, words) {
                 // The system time picker (P627).
@@ -175,10 +178,10 @@ fun ScheduleWhen(composer: JsonObject, send: (String, Any?) -> Unit) {
         }
         T(",", words, c.muted)
     }
-    kinds?.let { k -> ActionSheet(k.label, k.children, { kinds = null }) { a ->
+    ActionItem.of(schedule["kind"])?.takeIf { kindsOpen }?.let { k -> ActionSheet(k.label, k.children, { kindsOpen = false }) { a ->
         send("composer.action", mapOf("key" to key, "id" to a.id))
     } }
-    days?.let { d -> ActionSheet(d.label, d.children, { days = null }, keepOpenOnCheck = true) { a ->
+    ActionItem.of(schedule["days"])?.takeIf { daysOpen }?.let { d -> ActionSheet(d.label, d.children, { daysOpen = false }, keepOpenOnCheck = true) { a ->
         send("composer.action", mapOf("key" to key, "id" to a.id))
     } }
 }
