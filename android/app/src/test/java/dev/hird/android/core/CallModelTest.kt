@@ -125,7 +125,71 @@ class CallModelTest {
         assertEquals(CallPhase.Offering, m.phase)
         m.controller("starting", null)
         assertEquals(listOf(CallEffect.ClosePeer), m.controller("idle", null))
+        assertEquals(CallPhase.Failed, m.phase)
+        assertEquals("The call ended before audio connected.", m.error)
+    }
+
+    @Test fun a_repeated_refusal_with_a_new_attempt_is_visible_even_if_starting_was_coalesced() {
+        val m = CallMachine()
+        m.start("k1", "error", 0, "busy")
+        m.offer(offer, 1)
+        val shell = obj("""{"voiceCall":{"key":"k1","state":"error","error":"busy","attemptId":"second"}}""")
+        val frame = CallFrame.of(CallWire.callFor("k1") { if (it == "shell") shell else null })
+        assertEquals("second", frame.attemptId)
+        assertTrue(m.controller(frame.state, frame.error, exactAttempt = frame.attemptId == "first").isEmpty())
+        assertEquals(listOf(CallEffect.ClosePeer), m.controller(frame.state, frame.error, exactAttempt = frame.attemptId == "second"))
+        assertEquals("busy", m.error)
+    }
+
+    @Test fun telecom_aborts_before_readiness_are_failures_and_only_end_a_forwarded_offer() {
+        val m = CallMachine()
+        m.startFailed("Android could not start the call.")
+        assertEquals(CallPhase.Failed, m.phase)
+        m.start("k1", "idle", 0)
+        assertEquals(listOf(CallEffect.ClosePeer), m.telecomDisconnected())
+        assertEquals(CallPhase.Failed, m.phase)
+        offering(m)
+        m.answer("c1", "v=0", 200)
+        assertEquals(listOf(CallEffect.SendEnd("k1"), CallEffect.ClosePeer), m.telecomDisconnected())
+        assertEquals(CallPhase.Failed, m.phase)
+        assertTrue(m.telecomDisconnected().isEmpty())
+        offering(m)
+        m.answer("c2", "v=0", 200)
+        m.connected(300)
+        assertEquals(listOf(CallEffect.SendEnd("k1"), CallEffect.ClosePeer), m.telecomDisconnected())
         assertEquals(CallPhase.Ended, m.phase)
+        assertNull(m.error)
+    }
+
+    @Test fun ice_and_channel_may_arrive_in_either_order_and_loss_requires_a_fresh_path() {
+        val a = CallReadiness()
+        assertFalse(a.channelOpened())
+        assertTrue(a.iceConnected())
+        assertFalse(a.iceConnected())
+        assertTrue(a.iceLost())
+        assertFalse(a.iceLost())
+        assertTrue(a.iceConnected())
+        val b = CallReadiness()
+        assertFalse(b.iceConnected())
+        assertFalse(b.iceLost())
+        assertFalse(b.channelOpened())
+        assertTrue(b.iceConnected())
+        val c = CallReadiness()
+        assertFalse(c.iceConnected())
+        assertTrue(c.channelOpened())
+        assertFalse(c.channelOpened())
+    }
+
+    @Test fun a_remote_end_during_reconnection_keeps_the_interruption_visible() {
+        val m = offering()
+        m.answer("c1", "v=0", 200)
+        m.connected(300)
+        m.lost(400)
+        assertTrue(m.reconnecting)
+        assertEquals(listOf(CallEffect.ClosePeer), m.controller("idle", null, exactAttempt = true))
+        assertFalse(m.reconnecting)
+        assertEquals(CallPhase.Failed, m.phase)
+        assertNotNull(m.error)
     }
 
     @Test fun an_error_that_differs_from_the_one_at_start_is_fresh() {
@@ -163,6 +227,7 @@ class CallModelTest {
         assertEquals(CallPhase.Active, m.phase)
         assertTrue(m.tick(1_000 + CallMachine.LOST_MS - 1).isEmpty())
         assertEquals(listOf(CallEffect.Media("k1", true)), m.connected(5_000))
+        assertFalse(m.reconnecting)
         assertEquals(10L, m.startedAt)
         assertNull(m.deadline)
         m.lost(6_000)

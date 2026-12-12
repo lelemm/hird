@@ -33,6 +33,7 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
     val mediumWidth = dp("phone", "mediumWidth", 600f)
     val expandedWidth = dp("phone", "expandedWidth", 840f)
     val expandedListWidth = dp("phone", "expandedListWidth", 340f)
+    val shortHeight = dp("phone", "shortHeight", 480f)
     val startupStatusInset = dp("phone", "startupStatusInset", 60f)
     val prDescriptionHeight = dp("phone", "prDescriptionHeight", 110f)
     val fileMinWidth = dp("phone", "fileMinWidth", 400f)
@@ -42,6 +43,7 @@ class HirdMetrics(private val design: JsonElement?, val compact: Boolean) {
         (design["phone"]["composerControls"][name].double?.toFloat() ?: fallback).dp
 
     val composerButtonHeight = composerControl("buttonHeight", 40f)
+    val composerRowGap = composerControl("rowGap", 6f)
     val composerIconHit = composerControl("iconHit", 44f)
     val composerButtonPadX = composerControl("buttonPadX", 18f)
     val composerButtonPadY = composerControl("buttonPadY", 9f)

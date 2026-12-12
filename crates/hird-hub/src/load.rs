@@ -128,6 +128,8 @@ pub(crate) struct WriterLoad {
     pub(crate) queued_bytes: AtomicUsize,
     pub(crate) in_flight_bytes: AtomicUsize,
     pub(crate) written_bytes: AtomicUsize,
+    pub(crate) received_bytes: AtomicUsize,
+    pub(crate) longest_write_ms: AtomicUsize,
     pub(crate) duration: Mutex<Histogram>,
     pub(crate) control_age: Mutex<ControlLoad>,
     pub(crate) control_write: Mutex<ControlLoad>,
