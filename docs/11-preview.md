@@ -543,8 +543,9 @@ works out by itself which of the two can run (owner).
   locked or disconnected, or the window is covered or minimized. **Answered for Wayland:
   no** ([spike](research/browser-on-target-spike.md#5-with-a-window-frames-when-covered-minimized-hidden-or-locked)). On
   Hyprland a covered or minimized window gives 0 frames, whatever the anti-throttling
-  switches, and a covered one still reports `visible` to the page and to DevTools. Only frames
-  going silent shows it (P634). **Answered for Windows 11:** without the anti-throttling
+  switches, and a covered one still reports `visible` to the page and to DevTools. What shows it
+  is frames going silent together with a requested animation frame that does not fire; silence
+  alone also happens on a page that does not change (P634). **Answered for Windows 11:** without the anti-throttling
   switches, covered, locked and disconnected all give 0 frames; **with them all three keep
   rendering**, and only minimized stops. *Still to verify:* a locked Wayland session, a real RDP
   disconnect, and X11 under a window manager.

@@ -341,7 +341,10 @@ in that session. *Flags* means the same three switches as above.
   minimized stops. So on Windows, P624's worry (frames stop when the session is locked or
   disconnected) is answered by launching with the switches.
 - **On Wayland, `document.visibilityState` and `screencastVisibilityChanged` do not report the
-  covered case**; only frames going silent shows it. On Windows they do report it (without the
+  covered case**. Frames going silent does not show it alone either, since a page that does not
+  change stops sending frames too; what tells them apart is a requested `requestAnimationFrame`,
+  which a static visible page still runs and a covered or minimized window did not (0/s in every
+  run above). On Windows they do report it (without the
   switches).
 - **The proposed "Confirm" step can misjudge.** "With no frame in a few seconds, close it and
   open it headless" treats a window that happened to open covered (behind a fullscreen app) as
@@ -467,7 +470,7 @@ opened. This is noisy: pages keep loading and the browser merges renderer proces
      means a graphical session the browser could connect to.
    - Never decide it from a first frame, and never fall back to headless because frames are
      missing.
-   - Detect a stall by frames going silent, not by `visibilityState`.
+   - Detect a stall by frames going silent **and** a requested animation frame not firing within a second (a static page also stops sending frames, but still runs a requested `requestAnimationFrame`; a covered or minimized window ran none, 0/s, in every run above), not by `visibilityState`.
    - Tell the user "The window on *target* is covered or minimized; frames resume when it is
      shown", with **Reopen headless**. Covering is ordinary use, not a rare event.
    - The cases the client can name differ by platform. On Wayland, covered and minimized look
