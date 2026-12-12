@@ -87,6 +87,8 @@ interface ForgeState {
   failures: number;
   /** The last error recorded as a run: the same error again is not recorded again. */
   lastError?: string;
+  /** The repository the baseline was read from (`host/owner/repo`): another one starts anew. */
+  repo?: string;
 }
 
 interface StoreFile {
@@ -647,10 +649,16 @@ export class Schedules {
       const state: ForgeState = s.forgeState ?? { baseline: false, seen: [], failures: 0 };
       const project = s.draft.project ? this.core.projects.get(s.draft.project) : undefined;
       let read: ForgeRead | null = null;
+      let repo = "";
       let error: unknown = null;
       try {
         if (!project) throw new ForgeError("The schedule's project is no longer on this target.");
-        read = await this.forge.readEvents(project.folder, (gh, repo) => readForgeEvents(gh, repo.slug, when));
+        // Events are read from the repository of the folder its runs start in, so an event and
+        // the run it starts are about the same repository.
+        read = await this.forge.readEvents(s.draft.cwd, (gh, r) => {
+          repo = `${r.host}/${r.slug}`;
+          return readForgeEvents(gh, r.slug, when);
+        });
       } catch (e) {
         error = e;
       }
@@ -670,10 +678,13 @@ export class Schedules {
         else this.put({ ...current, forgeState: next }, false);
         return;
       }
-      const diff = diffEvents(when.event, state.baseline ? state.seen : [], read);
-      const next: ForgeState = { baseline: true, seen: diff.seen, failures: 0, nextPollAt: new Date(now + FORGE_EVENT_POLL_MS).toISOString() };
+      // The folder's repository changed (another remote): what was seen is about another
+      // repository, so this read is a new baseline.
+      const baseline = state.baseline && (state.repo === undefined || state.repo === repo);
+      const diff = diffEvents(when.event, baseline ? state.seen : [], read);
+      const next: ForgeState = { baseline: true, seen: diff.seen, failures: 0, nextPollAt: new Date(now + FORGE_EVENT_POLL_MS).toISOString(), repo };
       this.put({ ...current, forgeState: next }, false);
-      if (state.baseline) fresh = diff.fresh;
+      if (baseline) fresh = diff.fresh;
     } finally {
       this.polling.delete(id);
       if (fresh.length === 0) this.check(id);
@@ -833,9 +844,10 @@ export class Schedules {
     const project = draft.project ? this.core.projects.get(draft.project) : undefined;
     if (!project) throw invalid("A schedule on a forge event needs a project: it watches the project's repository.");
     if (!this.forge) throw new RpcError("capability_missing", "Forge events are not available on this target.");
-    const found = await this.forge.repoOfFolder(project.folder).catch(() => null);
+    // Events are read from the repository of the folder the runs start in.
+    const found = await this.forge.repoOfFolder(draft.cwd).catch(() => null);
     if (!found) {
-      throw invalid(`The project's folder ${project.folder} is not a Git checkout with a remote on GitHub, so it has no forge events HIRD can read.`);
+      throw invalid(`The folder ${draft.cwd} is not a Git checkout with a remote on GitHub, so it has no forge events HIRD can read.`);
     }
     if (found.repo.kind === "azureDevOps") throw invalid("Forge events are not available for Azure DevOps yet.");
     if (found.repo.kind !== "github") throw invalid(`Forge events are available only for repositories on GitHub; this project's is on ${String(found.repo.kind)}.`);

@@ -42,7 +42,8 @@ export class FakeGh {
   nextNumber = 100;
   defaultBranch = "main";
   /** Forge events (P627): each branch's head commit and its checks. */
-  branches: Record<string, { sha: string; headline: string; checks: Array<{ id: number; name: string; status: string; conclusion: string | null }> }> = {};
+  /** Checks on a branch head; `createdAt` set: a commit status (`StatusContext`, its state in `conclusion`). */
+  branches: Record<string, { sha: string; headline: string; checks: Array<{ id: number; name: string; status: string; conclusion: string | null; createdAt?: string }> }> = {};
   /** Check contexts per GraphQL page (GitHub's is 100), and how many pages were read. */
   checkPage = 100;
   checkPages = 0;
@@ -124,10 +125,12 @@ export class FakeGh {
       this.checkPages++;
       const from = later ? Number(field("after")) : 0;
       const to = from + this.checkPage;
-      const contexts = { nodes: head.checks.slice(from, to).map((c) => ({
+      const contexts = { nodes: head.checks.slice(from, to).map((c) => c.createdAt ? {
+        __typename: "StatusContext", context: c.name, state: c.conclusion ?? "PENDING", targetUrl: `https://ci.example/${c.id}`, createdAt: c.createdAt,
+      } : {
         __typename: "CheckRun", databaseId: c.id, name: c.name, status: c.status, conclusion: c.conclusion,
         detailsUrl: `https://github.com/${owner}/${name}/actions/runs/9${c.id}/job/${c.id}`, checkSuite: { workflowRun: { workflow: { name: "CI" } } },
-      })), pageInfo: { hasNextPage: to < head.checks.length, endCursor: String(to) } };
+      }), pageInfo: { hasNextPage: to < head.checks.length, endCursor: String(to) } };
       if (later) return this.ok(JSON.stringify({ data: { repository: { object: { __typename: "Commit", statusCheckRollup: { contexts } } } } }));
       return this.ok(JSON.stringify({ data: { repository: { ref: { target: {
         __typename: "Commit", oid: head.sha, url: `https://github.com/${owner}/${name}/commit/${head.sha}`, messageHeadline: head.headline,

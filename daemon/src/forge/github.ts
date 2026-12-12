@@ -290,7 +290,7 @@ export class GithubAdapter implements ForgeAdapter {
   /** The head commit of `branch` and its checks, or null when the branch is not on the forge. */
   async branchChecks(branch: string): Promise<BranchChecks | null> {
     const contexts =
-      "nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl}} pageInfo{hasNextPage endCursor}";
+      "nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt}} pageInfo{hasNextPage endCursor}";
     const q =
       `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{__typename ... on Commit{oid url messageHeadline statusCheckRollup{contexts(first:100){${contexts}}}}}}}}`;
     // Later pages are read from the same commit, by its oid, so a push between pages cannot mix two.
@@ -327,7 +327,9 @@ export class GithubAdapter implements ForgeAdapter {
       const workflow = c.checkSuite?.workflowRun?.workflow?.name;
       const name = c.name ?? c.context ?? "check";
       return {
-        id: c.databaseId !== undefined ? `run:${c.databaseId}` : `status:${name}:${c.state ?? ""}`,
+        // A status context is the latest status posted under its name: its time tells a new
+        // failure on the same commit from the one already seen.
+        id: c.databaseId !== undefined ? `run:${c.databaseId}` : `status:${name}:${c.state ?? ""}:${c.createdAt ?? ""}`,
         name: workflow && c.name ? `${workflow} / ${c.name}` : name,
         state: checkStateOf(c),
         ...(c.detailsUrl ?? c.targetUrl ? { url: c.detailsUrl ?? c.targetUrl } : {}),
@@ -364,7 +366,7 @@ export interface BranchChecks {
 /** Pages of 100 check contexts read for one branch head before giving up on it. */
 export const BRANCH_CHECK_PAGES = 10;
 
-type RollupNode = RollupItem & { databaseId?: number; checkSuite?: { workflowRun?: { workflow?: { name?: string } } | null } | null };
+type RollupNode = RollupItem & { databaseId?: number; createdAt?: string; checkSuite?: { workflowRun?: { workflow?: { name?: string } } | null } | null };
 type RollupPage = { nodes?: RollupNode[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } };
 
 export interface ForgeListed {

@@ -49,7 +49,7 @@ function gitRepo(origin: string | null): string {
   return dir;
 }
 
-interface Stored { forgeState?: { baseline: boolean; seen: string[]; failures: number; lastError?: string; nextPollAt?: string } }
+interface Stored { forgeState?: { baseline: boolean; seen: string[]; failures: number; lastError?: string; nextPollAt?: string; repo?: string } }
 
 async function setup(t: TestContext) {
   const home = tmpHome("sched-forge-");
@@ -160,6 +160,24 @@ test("checks are read to the end of the rollup, from one commit; a rollup too lo
   assert.deepEqual((await readForgeEvents(adapter, "acme/app", when)).events, []);
 });
 
+test("a commit status that fails again on the same commit is a new failure", async () => {
+  const gh = new FakeGh();
+  const adapter = new GithubAdapter(fakeRunner(gh), { host: "github.com", owner: "acme", repo: "app" }, "local", os.tmpdir());
+  const when = { type: "forge", event: "checksFailed", branch: "main" } as const;
+  const status = (state: string, createdAt: string) => ({ id: 1, name: "ci/jenkins", status: "", conclusion: state, createdAt });
+  gh.branches.main = { sha: "a".repeat(40), headline: "Head", checks: [status("FAILURE", "2026-12-12T10:00:00Z")] };
+  const first = await readForgeEvents(adapter, "acme/app", when);
+  assert.equal(first.events.length, 1);
+  // Re-run: pending, then failing again on the same commit.
+  gh.branches.main.checks = [status("PENDING", "2026-12-12T10:05:00Z")];
+  assert.deepEqual((await readForgeEvents(adapter, "acme/app", when)).events, []);
+  gh.branches.main.checks = [status("FAILURE", "2026-12-12T10:09:00Z")];
+  const again = await readForgeEvents(adapter, "acme/app", when);
+  assert.equal(again.events.length, 1);
+  assert.notEqual(again.events[0]!.key, first.events[0]!.key);
+  assert.equal(diffEvents("checksFailed", [first.events[0]!.key], again).fresh.length, 1, "not taken for the failure already seen");
+});
+
 test("the capability is advertised; a forge when needs a GitHub project and a valid branch; it has no next run", async (t) => {
   const s = await setup(t);
   const { hello } = await (async () => {
@@ -249,6 +267,27 @@ test("checks: the first read is a baseline; a new failure fires once; the same f
   s.gh.branches.main.checks = [{ id: 4, name: "test", status: "COMPLETED", conclusion: "FAILURE" }];
   s.clock.advanceBy(FORGE_EVENT_POLL_MS);
   await until(() => s.runs(saved.id).length === 2 ? true : undefined, "the re-run's failure");
+});
+
+test("what was seen in another repository is not a baseline: the folder's new repository starts anew", async (t) => {
+  const s = await setup(t);
+  s.gh.reviewRequested = [{ number: 7, title: "Old request" }];
+  const review = await s.save({ type: "forge", event: "reviewRequested" });
+  await s.untilPolled(review.id, () => s.stored(review.id).forgeState?.baseline === true, "baseline");
+  assert.equal(s.stored(review.id).forgeState!.repo, "github.com/acme/widgets", "the baseline knows its repository");
+  // The baseline was read from another repository (the folder's remote changed since).
+  const state = s.stored(review.id).forgeState!;
+  state.repo = "github.com/acme/elsewhere";
+  s.gh.reviewRequested.push({ number: 8, title: "Already open here" });
+  s.clock.advanceBy(FORGE_EVENT_POLL_MS);
+  await s.untilPolled(review.id, () => s.stored(review.id).forgeState?.repo === "github.com/acme/widgets", "a new baseline");
+  await s.readsDone();
+  assert.deepEqual(s.runs(review.id), [], "what is open in this repository is the new baseline, not new events");
+  s.gh.reviewRequested.push({ number: 9, title: "Really new" });
+  s.clock.advanceBy(FORGE_EVENT_POLL_MS);
+  const run = await until(() => s.runs(review.id)[0], "the new request's run");
+  assert.equal(run.outcome, "started");
+  await untilIdle(s.d, run.threadId!);
 });
 
 test("a review request and an issue assignment fire once each", async (t) => {

@@ -679,7 +679,8 @@ words: `When checks fail on <branch>`, `When a review is asked of you`,
 Events are read, not received: nothing listens. While a forge schedule is not paused, `hirdd`
 asks GitHub through the target's `gh` login, the one the pull-request badges use, under the
 same limiter and rate-limit pause, every 5 minutes (never more often than the badges' list goes
-stale). For `checksFailed` it reads the branch's head commit and its checks
+stale). It reads the repository of the schedule's folder, the one its runs start in. For
+`checksFailed` it reads the branch's head commit and its checks
 (`gh api graphql`, `ref(qualifiedName: "refs/heads/<branch>")…statusCheckRollup.contexts`,
 the branch passed as a GraphQL variable; the contexts are paged 100 at a time, later pages read
 from the same commit by its oid, up to 10 pages — a rollup longer than that is not read to its
@@ -687,10 +688,11 @@ end and fires nothing, since a check not read may still be running); for `review
 `gh pr list -R <host>/<owner>/<repo> --search review-requested:@me --state open`; for
 `issueAssigned`, `gh issue list -R … --assignee @me --state open` (each `--json
 number,title,url,author`). The first read after a save that changes the *when* or project, after
-a resume, and of a new schedule is the baseline: it fires nothing. After it each new occurrence
+a resume, of a new schedule, and from another repository than the last read (the folder's remote
+changed) is the baseline: it fires nothing. After it each new occurrence
 fires one run: a finished set of checks on a new head commit with a failure (keyed by the
-commit and the failed checks' ids, so a re-run that fails again is new; checks still running are
-not an event), a pull request newly asking for the user's review, an issue newly assigned (a
+commit and the failed checks' ids — for a commit status, its context and the time it was posted
+— so a re-run that fails again is new; checks still running are not an event), a pull request newly asking for the user's review, an issue newly assigned (a
 request or assignment made again after it went away is new). Events found by one read share one
 run (at most 10 listed). The keys seen are kept with the schedule on the target (at most 500)
 and written before the run starts, so a restart or a crash does not fire one again.
