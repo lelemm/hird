@@ -113,12 +113,15 @@ pub struct ScheduleForm {
     /// **Edit…** on an agent's proposal: Save answers that request (the thread, the request)
     /// instead of sending `schedule/save`.
     pub proposal: Option<(ThreadKey, hird_protocol::RequestId)>,
+    /// What was sent under `op`: an uncertain save is settled with exactly this before an
+    /// edited draft is sent as a new operation.
+    pub sent: Option<serde_json::Value>,
 }
 
 impl Default for ScheduleForm {
     fn default() -> Self {
         Self { id: None, title: String::new(), days: vec![1, 2, 3, 4, 5], hour: 8, minute: 0,
-            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None, proposal: None }
+            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None, proposal: None, sent: None }
     }
 }
 

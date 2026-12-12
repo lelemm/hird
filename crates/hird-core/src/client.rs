@@ -169,7 +169,8 @@ enum Call {
     /// `schedule/list` of a target (P627).
     ScheduleList(TargetId),
     /// `schedule/save` of a schedule draft.
-    ScheduleSave { draft: u64, target: TargetId },
+    /// `edited`: this settles an uncertain earlier save; the draft as edited is saved after it.
+    ScheduleSave { draft: u64, target: TargetId, edited: bool },
     /// **Run now**, **Pause** / **Resume**, **Delete**.
     ScheduleAction { key: crate::schedules::ScheduleKey, action: ScheduleAction },
     Fork { target: TargetId },
