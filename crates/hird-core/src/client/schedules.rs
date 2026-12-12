@@ -149,18 +149,27 @@ impl Client {
             self.respond(&key, &request, &response, summary.to_owned());
             return true;
         }
-        let existing = form.id.clone();
-        // The same operation id until the target answers (invariant 10).
-        let op = form.op.clone().unwrap_or_else(|| self.op_id());
+        let mut body = json!({ "draft": wire });
+        if let Some(id) = form.id.clone() {
+            body["id"] = json!(id);
+        }
+        // The same operation id until the target answers (invariant 10), and only ever with what
+        // was first sent under it: a draft edited since an uncertain save first settles that save
+        // (the target applies it once, or answers what it did), then goes as a new operation.
+        let (op, mut params, edited) = match (form.op.clone(), form.sent.clone()) {
+            (Some(op), Some(sent)) => {
+                let edited = sent != body;
+                (op, sent, edited)
+            }
+            _ => (self.op_id(), body, false),
+        };
         if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft_id).and_then(|d| d.schedule.as_mut()) {
             f.status = FormStatus::Saving;
             f.op = Some(op.clone());
+            f.sent = Some(params.clone());
         }
-        let mut params = json!({ "opId": op, "draft": wire });
-        if let Some(id) = existing {
-            params["id"] = json!(id);
-        }
-        self.routed(&target, m::SCHEDULE_SAVE, params, Call::ScheduleSave { draft: draft_id, target: target.clone() });
+        params["opId"] = json!(op);
+        self.routed(&target, m::SCHEDULE_SAVE, params, Call::ScheduleSave { draft: draft_id, target: target.clone(), edited });
         true
     }
 
@@ -192,7 +201,7 @@ impl Client {
                     self.state.schedules.insert(target, r.schedules);
                 }
             }
-            Call::ScheduleSave { draft, target } => {
+            Call::ScheduleSave { draft, target, edited } => {
                 let Ok(r) = serde_json::from_value::<ScheduleResult>(result) else {
                     self.schedule_save_failed(draft, "The machine's answer could not be read.".to_owned());
                     return;
@@ -203,6 +212,11 @@ impl Client {
                     f.id = Some(id);
                     f.status = FormStatus::Editing;
                     f.op = None;
+                    f.sent = None;
+                }
+                // The earlier save is settled: now the draft as the user edited it.
+                if edited {
+                    self.save_schedule(draft);
                 }
             }
             Call::ScheduleAction { key, action } => {
@@ -230,6 +244,7 @@ impl Client {
                     && let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft).and_then(|d| d.schedule.as_mut())
                 {
                     f.op = None;
+                    f.sent = None;
                 }
                 self.schedule_save_failed(draft, text);
             }
