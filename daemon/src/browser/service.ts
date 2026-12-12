@@ -2,9 +2,14 @@
 // profiles they paired. Lists browsers × profiles, pairs and forgets profiles, opens a profile
 // that is not running, and carries out agents' `browser_*` tools in a paired profile the user
 // allowed agents to use, with no window or phone attached.
+import fs from "node:fs";
+import path from "node:path";
 import type {
-  BrowserAction, BrowserCallParams, BrowserCallResult, BrowserTab, TargetBrowser, TargetBrowserListResult, TargetBrowserProfile,
+  BrowserAction, BrowserCallParams, BrowserCallResult, BrowserTab, TargetBrowser, TargetBrowserCastParams, TargetBrowserInputParams,
+  TargetBrowserListResult, TargetBrowserProfile, TargetBrowserThreadState,
 } from "../protocol/generated/types.js";
+import { writeAtomic } from "../util/fsx.js";
+import { Cast } from "./cast.js";
 import { RpcError } from "../protocol/rpc.js";
 import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, noTab, runOnTab, type Diagnostic, type TabDriver } from "./actions.js";
 import { Bridge, type Connection, type Pairing } from "./bridge.js";
@@ -46,6 +51,11 @@ export class TargetBrowserService {
   private readonly tabs = new Map<string, AgentTab>();
   private nextTab = 1;
   private changeTimer: NodeJS.Timeout | null = null;
+  /** The paired profile each thread's browser uses (`targetBrowser/use`), kept on disk. */
+  private readonly threadPairing = new Map<string, string>();
+  private readonly threadsFile: string;
+  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab }>();
+  private readonly tabsTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly opts: TargetBrowserOptions) {
     // HIRDD_TARGET_BROWSER_EXTENSION_IDS adds ids (comma-separated), for a store listing's id.
@@ -54,6 +64,15 @@ export class TargetBrowserService {
     this.bridge = new Bridge({ home: opts.home, extensionIds: this.extensionIds, log: opts.log });
     this.bridge.on("changed", () => this.changed());
     this.bridge.on("connected", (c: Connection) => this.onConnected(c));
+    this.threadsFile = path.join(opts.home, "target-browser-threads.json");
+    try {
+      const saved = JSON.parse(fs.readFileSync(this.threadsFile, "utf8")) as Record<string, string>;
+      for (const [k, v] of Object.entries(saved)) if (typeof v === "string") this.threadPairing.set(k, v);
+    } catch { /* none yet */ }
+  }
+
+  private saveThreads(): void {
+    writeAtomic(this.threadsFile, JSON.stringify(Object.fromEntries(this.threadPairing), null, 2), 0o600);
   }
 
   /** Start listening if anything is paired. */
@@ -85,7 +104,10 @@ export class TargetBrowserService {
     c.on("event", (m: any) => this.onEvent(c, m));
     c.on("close", () => {
       for (const t of this.tabs.values()) if (t.pairing === c.pairing.id) t.attached = false;
+      for (const [id, x] of this.casts) if (x.tab.pairing === c.pairing.id) void this.endCast(id, "The browser profile disconnected.");
+      for (const [thread, pairing] of this.threadPairing) if (pairing === c.pairing.id) this.tabsChanged(thread);
     });
+    for (const [thread, pairing] of this.threadPairing) if (pairing === c.pairing.id) this.tabsChanged(thread);
     // Learn which profile folder this is, from the instance id in the extension's storage.
     const browsers = await this.browsers();
     const place = c.info.instance ? findInstance(browsers, this.extensionIds, c.info.instance) : undefined;
@@ -142,7 +164,12 @@ export class TargetBrowserService {
 
   unpair(id: string): void {
     if (!this.bridge.unpair(id)) throw new RpcError("invalid_params", "There is no such pairing.");
-    for (const [name, t] of this.tabs) if (t.pairing === id) this.tabs.delete(name);
+    for (const [name, t] of this.tabs) if (t.pairing === id) this.forgetTab(name);
+    let changed = false;
+    for (const [thread, pairing] of [...this.threadPairing]) {
+      if (pairing === id) { this.threadPairing.delete(thread); this.tabsChanged(thread); changed = true; }
+    }
+    if (changed) this.saveThreads();
   }
 
   setAgents(id: string, agents: boolean): void {
@@ -171,10 +198,21 @@ export class TargetBrowserService {
     return undefined;
   }
 
-  /** The thread already has tabs here, so its calls stay here. */
+  /** The thread uses a profile here, or already has tabs here: its calls stay here. */
   servesThread(threadId: string): boolean {
+    if (this.threadPairing.has(threadId)) return true;
     for (const t of this.tabs.values()) if (t.threadId === threadId) return true;
     return false;
+  }
+
+  /**
+   * The connection a thread's new tab goes to: the profile the user chose for the thread, or
+   * else a profile the user allowed agents to use.
+   */
+  private connectionFor(threadId: string): Connection | undefined {
+    const chosen = this.threadPairing.get(threadId);
+    if (chosen) return this.bridge.connections.get(chosen)?.open ? this.bridge.connections.get(chosen) : undefined;
+    return this.agentConnection();
   }
 
   available(): boolean {
@@ -188,21 +226,13 @@ export class TargetBrowserService {
       return { kind: "list", tabs: [...this.tabs.values()].filter(t => t.threadId === p.threadId).map(t => this.wire(t)) };
     }
     if (action.kind === "open") {
-      const conn = this.agentConnection();
-      if (!conn) throw new RpcError("no_window", "No browser profile on this machine is paired for agents, and no HIRD window is open.");
-      const url = address(action.url);
-      // Each agent tab is a window of its own (P635): only the tab in front of a window renders.
-      // The window opens blank so console and network are watched from the page's first request.
-      const w = await conn.call("windows.create", { url: "about:blank", focused: false });
-      const t0 = w.tabs?.[0];
-      if (!t0) throw new RpcError("internal_error", "The browser did not open a window.");
-      const tab: AgentTab = { name: `tb-${this.nextTab++}`, threadId: p.threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
-        url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
-      this.tabs.set(tab.name, tab);
-      await this.attach(conn, tab);
-      const started = Date.now();
-      tab.loadStarted = started;
-      await conn.call("tabs.update", { tabId: tab.tabId, url });
+      const conn = this.connectionFor(p.threadId);
+      if (!conn) {
+        throw new RpcError("no_window", this.threadPairing.has(p.threadId)
+          ? "The browser profile this thread uses on its machine is not connected; open it there."
+          : "No browser profile on this machine is paired for agents, and no HIRD window is open.");
+      }
+      const { tab, started } = await this.openTab(p.threadId, conn, address(action.url));
       const state = await this.waitLoad(tab, started);
       return { kind: "open", ...state };
     }
@@ -212,12 +242,157 @@ export class TargetBrowserService {
     const conn = this.bridge.connections.get(tab.pairing);
     if (!conn?.open) throw new RpcError("internal_error", "The browser profile holding this tab is not connected.");
     if (action.kind === "close") {
-      this.tabs.delete(name);
+      this.forgetTab(name);
       await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* already gone */ });
       return { kind: "close" };
     }
     if (!tab.attached) await this.attach(conn, tab);
     return runOnTab(this.driver(conn, tab), action);
+  }
+
+  /**
+   * A new tab for the thread, in a window of its own (P635: only the tab in front of a window
+   * renders). The window opens blank so console and network are watched from the first request.
+   */
+  private async openTab(threadId: string, conn: Connection, url: string): Promise<{ tab: AgentTab; started: number }> {
+    const w = await conn.call("windows.create", { url: "about:blank", focused: false });
+    const t0 = w.tabs?.[0];
+    if (!t0) throw new RpcError("internal_error", "The browser did not open a window.");
+    const tab: AgentTab = { name: `tb-${this.nextTab++}`, threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
+      url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
+    this.tabs.set(tab.name, tab);
+    await this.attach(conn, tab);
+    const started = Date.now();
+    tab.loadStarted = started;
+    await conn.call("tabs.update", { tabId: tab.tabId, url });
+    this.tabsChanged(threadId);
+    return { tab, started };
+  }
+
+  private forgetTab(name: string): void {
+    const tab = this.tabs.get(name);
+    if (!tab) return;
+    this.tabs.delete(name);
+    for (const [id, x] of this.casts) if (x.tab.name === name) void this.endCast(id, "The tab was closed.");
+    this.tabsChanged(tab.threadId);
+  }
+
+  // ── A thread's browser on the target, for the user (slice 2) ───────────────────────────
+
+  threadState(threadId: string): TargetBrowserThreadState {
+    const pairing = this.threadPairing.get(threadId);
+    return {
+      threadId,
+      ...(pairing ? { pairing } : {}),
+      connected: !!pairing && !!this.bridge.connections.get(pairing)?.open,
+      tabs: [...this.tabs.values()].filter(t => t.threadId === threadId).map(t => this.wire(t)),
+    };
+  }
+
+  private tabsChanged(threadId: string): void {
+    if (this.tabsTimers.has(threadId)) return;
+    const timer = setTimeout(() => {
+      this.tabsTimers.delete(threadId);
+      this.opts.broadcast("targetBrowser/tabsChanged", this.threadState(threadId));
+    }, 150);
+    timer.unref?.();
+    this.tabsTimers.set(threadId, timer);
+  }
+
+  /** `targetBrowser/use`: the thread's browser uses this pairing, or stops (closing its tabs there). */
+  async use(threadId: string, pairing: string | undefined): Promise<TargetBrowserThreadState> {
+    if (pairing !== undefined && !this.bridge.pairings().some(x => x.id === pairing)) {
+      throw new RpcError("invalid_params", "There is no such pairing.");
+    }
+    const before = this.threadPairing.get(threadId);
+    if (pairing === before) return this.threadState(threadId);
+    // A handoff closes the tabs of the previous host (P444).
+    for (const t of [...this.tabs.values()]) {
+      if (t.threadId !== threadId) continue;
+      const conn = this.bridge.connections.get(t.pairing);
+      this.forgetTab(t.name);
+      await conn?.call("tabs.remove", { tabId: t.tabId }).catch(() => { /* gone */ });
+    }
+    if (pairing === undefined) this.threadPairing.delete(threadId);
+    else this.threadPairing.set(threadId, pairing);
+    this.saveThreads();
+    this.tabsChanged(threadId);
+    return this.threadState(threadId);
+  }
+
+  /** `targetBrowser/tab`: the user opens, closes or navigates a tab; it does not wait for the load. */
+  async userTab(threadId: string, action: BrowserAction): Promise<TargetBrowserThreadState> {
+    if (action.kind === "open") {
+      const pairing = this.threadPairing.get(threadId);
+      if (!pairing) throw new RpcError("invalid_params", "This thread does not use a browser on its machine; choose a profile first.");
+      const conn = this.bridge.connections.get(pairing);
+      if (!conn?.open) throw new RpcError("invalid_params", "That browser profile is not connected; open it on its machine.");
+      await this.openTab(threadId, conn, address(action.url));
+      return this.threadState(threadId);
+    }
+    if (action.kind !== "close" && action.kind !== "navigate") throw new RpcError("invalid_params", "Only open, close and navigate.");
+    const tab = this.tabs.get(action.tab);
+    if (!tab || tab.threadId !== threadId) throw noTab(action.tab);
+    const conn = this.bridge.connections.get(tab.pairing);
+    if (action.kind === "close") {
+      this.forgetTab(tab.name);
+      await conn?.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* gone */ });
+      return this.threadState(threadId);
+    }
+    if (!conn?.open) throw new RpcError("invalid_params", "That browser profile is not connected.");
+    const d = this.driver(conn, tab);
+    if (action.url !== undefined && action.url !== null) await d.navigate(address(action.url));
+    else if (action.history === "back" || action.history === "forward" || action.history === "reload") await d.history(action.history);
+    else throw new RpcError("invalid_params", "Give url, or history back, forward or reload.");
+    this.tabsChanged(threadId);
+    return this.threadState(threadId);
+  }
+
+  /** `targetBrowser/cast`: one cast per tab; a new one ends the previous. */
+  async cast(p: TargetBrowserCastParams): Promise<void> {
+    const tab = this.tabs.get(p.tab);
+    if (!tab || tab.threadId !== p.threadId) throw noTab(p.tab);
+    const conn = this.bridge.connections.get(tab.pairing);
+    if (!conn?.open) throw new RpcError("invalid_params", "That browser profile is not connected.");
+    if (typeof p.cast !== "string" || !p.cast || p.cast.length > 128) throw new RpcError("invalid_params", "A cast id is required.");
+    for (const [id, x] of this.casts) if (x.tab.name === tab.name && id !== p.cast) await this.endCast(id, "The tab is shown on another device.");
+    await this.endCast(p.cast);
+    if (!tab.attached) await this.attach(conn, tab);
+    const id = p.cast;
+    const cast = new Cast(id, tab.name, {
+      send: (method, params) => conn.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} }),
+      frame: (seq, data, width, height) => this.opts.broadcast("targetBrowser/frame", { cast: id, seq, data, width, height }),
+      state: s => this.opts.broadcast("targetBrowser/castState", { cast: id, ...s }),
+    }, p.viewport);
+    this.casts.set(id, { cast, tab });
+    try {
+      await cast.start();
+    } catch (e) {
+      this.casts.delete(id);
+      throw new RpcError("internal_error", `The browser would not cast this tab: ${(e as Error).message}`);
+    }
+    this.opts.broadcast("targetBrowser/castState", { cast: id, url: tab.url, title: tab.title, loading: tab.loading });
+  }
+
+  async uncast(id: string): Promise<void> {
+    await this.endCast(id);
+  }
+
+  private async endCast(id: string, reason?: string): Promise<void> {
+    const x = this.casts.get(id);
+    if (!x) return;
+    this.casts.delete(id);
+    await x.cast.stop(reason);
+  }
+
+  async frameAck(id: string, seq: number): Promise<void> {
+    await this.casts.get(id)?.cast.ack(seq);
+  }
+
+  async input(p: TargetBrowserInputParams): Promise<void> {
+    const x = this.casts.get(p.cast);
+    if (!x) throw new RpcError("invalid_params", "That cast has ended.");
+    await x.cast.input(Array.isArray(p.samples) ? p.samples.slice(0, 500) : [], p.viewport ?? undefined);
   }
 
   private wire(t: AgentTab): BrowserTab {
@@ -271,7 +446,7 @@ export class TargetBrowserService {
   private onEvent(conn: Connection, m: any): void {
     const tab = [...this.tabs.values()].find(t => t.pairing === conn.pairing.id && t.tabId === m.tabId);
     if (m.name === "windows.removed") {
-      for (const [name, t] of this.tabs) if (t.pairing === conn.pairing.id && t.windowId === m.windowId) this.tabs.delete(name);
+      for (const [name, t] of this.tabs) if (t.pairing === conn.pairing.id && t.windowId === m.windowId) this.forgetTab(name);
       return;
     }
     if (!tab) return;
@@ -281,15 +456,21 @@ export class TargetBrowserService {
         tab.title = m.title ?? tab.title;
         if (m.status === "loading") { tab.loading = true; tab.busySeen = true; tab.loadStarted ??= Date.now(); }
         if (m.status === "complete") tab.loading = false;
+        this.tabsChanged(tab.threadId);
+        for (const [id, x] of this.casts) {
+          if (x.tab === tab) this.opts.broadcast("targetBrowser/castState", { cast: id, url: tab.url, title: tab.title, loading: tab.loading });
+        }
         break;
       case "tabs.removed":
-        this.tabs.delete(tab.name);
+        this.forgetTab(tab.name);
         break;
       case "debugger.detach":
         // The user pressed Cancel on the browser's bar, or the tab went away.
         tab.attached = false;
+        for (const [id, x] of this.casts) if (x.tab === tab) void this.endCast(id, "The browser stopped HIRD from showing this tab (Cancel on its bar).");
         break;
       case "debugger.event":
+        for (const x of this.casts.values()) if (x.tab === tab) x.cast.onEvent(m.method, m.params ?? {});
         if (typeof m.method === "string" && (m.method.startsWith("Network.") || m.method === "Runtime.consoleAPICalled" || m.method === "Runtime.exceptionThrown")) {
           tab.events.push([++tab.seq, { method: m.method, params: m.params ?? {} }]);
           if (tab.events.length > DIAGNOSTICS_MAX) tab.events.splice(0, tab.events.length - DIAGNOSTICS_MAX);

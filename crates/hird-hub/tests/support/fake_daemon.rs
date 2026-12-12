@@ -60,6 +60,8 @@ struct Conn {
 
 #[derive(Debug, Default)]
 struct State {
+    /// Notifications the hub sent, by method.
+    notes: Vec<(String, Value)>,
     /// `target/telemetry`'s answer; absent: the method is unknown.
     telemetry: Option<Value>,
     telemetry_reads: u64,
@@ -655,6 +657,11 @@ impl FakeDaemon {
     }
 
     /// Pushes a notification to live connections.
+    /// Notifications the hub sent this daemon.
+    pub fn notes(&self) -> Vec<(String, Value)> {
+        self.lock().notes.clone()
+    }
+
     pub fn originate_notification(&self, method: &str, params: Value) {
         let s = self.lock();
         let bytes = frame(&Message::notification(method, params));
@@ -899,6 +906,9 @@ impl FakeDaemon {
                 result,
             } => {
                 self.lock().peer_answers.insert(n, Ok(result));
+            }
+            Message::Notification { method, params } => {
+                self.lock().notes.push((method, params));
             }
             Message::Error {
                 id: Some(RpcId::Number(n)),
@@ -1375,6 +1385,7 @@ impl FakeDaemon {
                     .unwrap(),
                 )
             }
+            other if other.starts_with("targetBrowser/") => Ok(json!({})),
             other => Err(ErrorObject::new(
                 ErrorCode::MethodNotFound,
                 format!("fake daemon: unknown method {other}"),

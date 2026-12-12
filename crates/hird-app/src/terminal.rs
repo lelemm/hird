@@ -939,7 +939,7 @@ mod tests {
             terminal: true,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false,
+            worktrees: false, target_browser: false,
             worktree_base: false,
             terminal_unavailable_reason: None,
         });

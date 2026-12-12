@@ -6383,12 +6383,206 @@ export interface TargetBrowser {
 }
 
 /**
+ * Start casting a tab to this client. One cast per tab: a new one ends the previous (its client
+ * gets `targetBrowser/castState` with `ended`).
+ */
+export interface TargetBrowserCastParams {
+  /**
+   * The client's own id for this cast, unique on its hub connection; the hub sends this cast's
+   * frames to that client only.
+   */
+  cast: string;
+  /**
+   * The tab, from the thread's tabs.
+   */
+  tab: string;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+  /**
+   * The client's view.
+   */
+  viewport: TargetBrowserViewport;
+}
+
+/**
+ * Identify a cast.
+ */
+export interface TargetBrowserCastRef {
+  /**
+   * The cast.
+   */
+  cast: string;
+}
+
+/**
+ * What changed about a cast, for its client only.
+ */
+export interface TargetBrowserCastState {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * An editable element has focus in the page: the client opens its keyboard.
+   */
+  editable?: boolean | null;
+  /**
+   * The cast ended, and why, in words (the tab closed, another device took it, the profile
+   * disconnected, the user pressed Cancel on the browser's bar).
+   */
+  ended?: string | null;
+  /**
+   * A load is in progress.
+   */
+  loading?: boolean | null;
+  /**
+   * The window on the target is covered or minimized: no frames come until it is shown
+   * (P634). `false` when frames come again.
+   */
+  stalled?: boolean | null;
+  /**
+   * The page's title.
+   */
+  title?: string | null;
+  /**
+   * The page's address.
+   */
+  url?: string | null;
+}
+
+/**
  * Whether HIRD's extension is installed in a profile, as `hirdd` read it from the
  * profile's own preferences.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type TargetBrowserExtension = "installed" | "missing";
+
+/**
+ * One frame of a cast tab (bulk class; never journaled or cached).
+ */
+export interface TargetBrowserFrame {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * Base64 JPEG of the whole visible page.
+   */
+  data: string;
+  /**
+   * The frame's size in pixels.
+   */
+  height: number;
+  /**
+   * Increasing per cast.
+   */
+  seq: number;
+  /**
+   * The frame's size in pixels.
+   */
+  width: number;
+}
+
+/**
+ * The client has drawn a frame: the next may be sent. One frame is in flight at a time.
+ */
+export interface TargetBrowserFrameAckParams {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * The frame's sequence number.
+   */
+  seq: number;
+}
+
+/**
+ * One input sample, as the client captured it: `kind` names the field that holds it.
+ */
+export interface TargetBrowserInput {
+  /**
+   * A key.
+   */
+  key?: TargetBrowserKey | null;
+  /**
+   * Which field holds the sample.
+   */
+  kind: TargetBrowserInputKind;
+  /**
+   * A mouse sample.
+   */
+  mouse?: TargetBrowserMouse | null;
+  /**
+   * Text.
+   */
+  text?: TargetBrowserText | null;
+  /**
+   * A touch sample.
+   */
+  touch?: TargetBrowserTouch | null;
+}
+
+/**
+ * Which kind of input a sample is.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserInputKind = "mouse" | "touch" | "key" | "text";
+
+/**
+ * Input for a cast tab. Samples of one display frame may share a message; `hirdd` replays them at
+ * their captured spacing after a short playout delay and drops pointer movements that went stale
+ * in a stall, so a page never receives a burst (P625).
+ */
+export interface TargetBrowserInputParams {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * Samples, oldest first.
+   */
+  samples: TargetBrowserInput[];
+  /**
+   * The client's view, when it changed: the page lays out for the client that last
+   * interacted.
+   */
+  viewport?: TargetBrowserViewport | null;
+}
+
+/**
+ * A key press or release, in DOM terms.
+ */
+export interface TargetBrowserKey {
+  /**
+   * DOM `code`.
+   */
+  code: string;
+  /**
+   * Pressed (`true`) or released.
+   */
+  down: boolean;
+  /**
+   * DOM `key`.
+   */
+  key: string;
+  /**
+   * Windows virtual-key code.
+   */
+  keyCode: number;
+  /**
+   * Modifier mask.
+   */
+  modifiers?: number;
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+}
 
 /**
  * Result of `targetBrowser/list`, and the body of `targetBrowser/changed`.
@@ -6425,6 +6619,52 @@ export interface TargetBrowserListener {
    * The port, once one was chosen.
    */
   port?: number | null;
+}
+
+/**
+ * A mouse sample.
+ */
+export interface TargetBrowserMouse {
+  /**
+   * `left`, `middle` or `right` for `down` and `up`.
+   */
+  button?: string | null;
+  /**
+   * Buttons held, as a DOM `buttons` mask.
+   */
+  buttons?: number;
+  /**
+   * 1 for a click, 2 for a double click.
+   */
+  clickCount?: number;
+  /**
+   * Wheel deltas in CSS pixels.
+   */
+  deltaX?: number;
+  /**
+   * Wheel deltas in CSS pixels.
+   */
+  deltaY?: number;
+  /**
+   * What happened.
+   */
+  kind: TargetBrowserPointerKind;
+  /**
+   * Modifier mask: 1 Alt, 2 Control, 4 Meta, 8 Shift.
+   */
+  modifiers?: number;
+  /**
+   * When the client captured it, in its own milliseconds; only differences matter.
+   */
+  t: number;
+  /**
+   * X in CSS pixels.
+   */
+  x: number;
+  /**
+   * Y in CSS pixels.
+   */
+  y: number;
 }
 
 /**
@@ -6501,6 +6741,13 @@ export interface TargetBrowserPairing {
 }
 
 /**
+ * What made a pointer sample.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserPointerKind = "down" | "move" | "up" | "wheel" | "cancel";
+
+/**
  * One profile of a browser on the target.
  */
 export interface TargetBrowserProfile {
@@ -6546,6 +6793,117 @@ export interface TargetBrowserSetAgentsParams {
 }
 
 /**
+ * The user's own action on a thread's target tabs: `open`, `close` or `navigate` (the same
+ * shapes as an agent's `browser/call` actions). It does not wait for the page to load.
+ */
+export interface TargetBrowserTabParams {
+  /**
+   * `open`, `close` or `navigate`.
+   */
+  action: BrowserAction;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * Text the client's keyboard or IME produced.
+ */
+export interface TargetBrowserText {
+  /**
+   * An IME composition still being edited (replaced by the next one, or by `text`).
+   */
+  composing?: boolean;
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+  /**
+   * Inserted text.
+   */
+  text: string;
+}
+
+/**
+ * Identify a thread.
+ */
+export interface TargetBrowserThreadParams {
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * A thread's browser on the target: the paired profile it uses and its tabs, which are also its
+ * agents' tabs. Result of `targetBrowser/tabs`, `targetBrowser/use` and `targetBrowser/tab`, and
+ * the body of `targetBrowser/tabsChanged`.
+ */
+export interface TargetBrowserThreadState {
+  /**
+   * The profile's extension is connected now.
+   */
+  connected: boolean;
+  /**
+   * The pairing the thread uses; absent: the thread does not use the browser on the target.
+   */
+  pairing?: string | null;
+  /**
+   * The thread's tabs there, oldest first.
+   */
+  tabs: BrowserTab[];
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * A touch sample: every finger still down.
+ */
+export interface TargetBrowserTouch {
+  /**
+   * `down` (a finger started), `move`, `up` (a finger lifted) or `cancel`.
+   */
+  kind: TargetBrowserPointerKind;
+  /**
+   * Modifier mask.
+   */
+  modifiers?: number;
+  /**
+   * The fingers on the screen after this change (none after the last `up`).
+   */
+  points: TargetBrowserTouchPoint[];
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+}
+
+/**
+ * One touch point, in CSS pixels of the viewport.
+ */
+export interface TargetBrowserTouchPoint {
+  /**
+   * Stable while the finger is down.
+   */
+  id: number;
+  /**
+   * X in CSS pixels.
+   */
+  x: number;
+  /**
+   * Y in CSS pixels.
+   */
+  y: number;
+}
+
+/**
  * Forget a pairing; its extension is disconnected and must be paired again.
  */
 export interface TargetBrowserUnpairParams {
@@ -6557,6 +6915,51 @@ export interface TargetBrowserUnpairParams {
    * The pairing.
    */
   pairing: string;
+}
+
+/**
+ * Make a thread use a paired profile for its browser, or stop (`pairing` absent). Stopping
+ * closes the thread's tabs there, as a host handoff closes a host's tabs (P444).
+ */
+export interface TargetBrowserUseParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing; absent to stop.
+   */
+  pairing?: string | null;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * The client's view of a cast tab, in CSS pixels.
+ */
+export interface TargetBrowserViewport {
+  /**
+   * Height in CSS pixels.
+   */
+  height: number;
+  /**
+   * Lay the page out as on a phone (meta viewport honoured).
+   */
+  mobile: boolean;
+  /**
+   * Device pixels per CSS pixel on the client.
+   */
+  scale: number;
+  /**
+   * The client is touched: the page gets touch emulation (`maxTouchPoints`, `pointer: coarse`).
+   */
+  touch: boolean;
+  /**
+   * Width in CSS pixels.
+   */
+  width: number;
 }
 
 /**

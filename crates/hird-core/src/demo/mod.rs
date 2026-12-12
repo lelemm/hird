@@ -10,6 +10,7 @@
 
 pub(crate) mod build;
 mod terminal;
+mod target_browser;
 pub mod voice;
 mod diffs;
 mod sidepane;
@@ -187,6 +188,7 @@ struct Inner {
     catalog_fixture: Option<Vec<hird_protocol::CatalogSkill>>,
     hello_fixture: Option<attach::HelloResult>,
     always: bool,
+    target_browser: target_browser::DemoTargetBrowser,
     auto_settle_on_pr_merge: bool,
     notifications: hird_protocol::attach::NotificationSettings,
     /// The request feed (`hub/notifications/subscribe`), once a client asked for it, and the
@@ -268,13 +270,18 @@ impl HubLink for DemoHub {
 }
 
 impl DemoHub {
+    /// The browser-on-target requests the window sent (method, params), oldest first.
+    pub fn target_browser_seen(&self) -> Vec<(String, Value)> {
+        self.inner.borrow().target_browser.seen.clone()
+    }
+
     /// A hub for a scenario; `now` is the story's present (seconds since the epoch).
     pub fn new(scenario: Scenario, now: i64) -> Self {
         let fleet = match scenario {
             Scenario::Fleet => Fleet::standard(now),
             Scenario::Fresh => Fleet::fresh(now),
         };
-        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
+        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default(), target_browser: Default::default() })) }
     }
 
     /// Seed the editable catalogue used by Settings review scenes.
@@ -1004,6 +1011,9 @@ impl Inner {
 
     fn routed_request(&mut self, id: RpcId, target: &TargetId, method: &str, p: &Value) {
         let thread = |p: &Value, field: &str| p.get(field).and_then(Value::as_str).map(|t| ThreadKey::new(target.clone(), t));
+        if method.starts_with("targetBrowser/") {
+            return self.target_browser_request(id, target, method, p);
+        }
         match method {
             m::PROVIDER_LIST => {
                 let providers = self.fleet.providers.get(target).cloned().unwrap_or_default();
@@ -2233,7 +2243,7 @@ impl Inner {
         let users = k(USERS);
         for t in &mut self.fleet.targets {
             if t.id == users.target {
-                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, worktree_base: true, project_clone: false, terminal_unavailable_reason: None });
+                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, target_browser: true, worktree_base: true, project_clone: false, terminal_unavailable_reason: None });
             }
         }
         self.targets_changed();
@@ -2305,7 +2315,7 @@ impl Inner {
         t.state = ConnectionState {
             status,
             detail: detail.map(str::to_owned),
-            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, worktree_base: false, project_clone: false, terminal_unavailable_reason: None }),
+            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, target_browser: false, worktree_base: false, project_clone: false, terminal_unavailable_reason: None }),
             update: None,
         };
         if let Some(e) = enabled {
@@ -2463,7 +2473,7 @@ impl Inner {
                 }
                 // This hirdd can change the time limit (Capability::BudgetTimeLimit).
                 if let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == root.target().as_ref()) {
-                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, worktree_base: true, project_clone: false, terminal_unavailable_reason: None });
+                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, target_browser: false, worktree_base: true, project_clone: false, terminal_unavailable_reason: None });
                 }
                 self.targets_changed();
                 // What the root's target says when its budget changes (D164).

@@ -676,6 +676,27 @@ catalogue! {
         /// Open a profile that is not running.
         TargetBrowserOpen = "targetBrowser/open" as TARGET_BROWSER_OPEN:
             t::TargetBrowserOpenParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// A thread's browser on the target: its profile and tabs.
+        TargetBrowserTabs = "targetBrowser/tabs" as TARGET_BROWSER_TABS:
+            t::TargetBrowserThreadParams => t::TargetBrowserThreadState, HostToDaemon, request Control, response Control;
+        /// Make a thread use a paired profile for its browser, or stop.
+        TargetBrowserUse = "targetBrowser/use" as TARGET_BROWSER_USE:
+            t::TargetBrowserUseParams => t::TargetBrowserThreadState, HostToDaemon, request Control, response Control, op;
+        /// The user opens, closes or navigates one of the thread's target tabs.
+        TargetBrowserTab = "targetBrowser/tab" as TARGET_BROWSER_TAB:
+            t::TargetBrowserTabParams => t::TargetBrowserThreadState, HostToDaemon, request Control, response Control, op;
+        /// Start casting a tab to the calling client (the hub routes its frames to that client only).
+        TargetBrowserCast = "targetBrowser/cast" as TARGET_BROWSER_CAST:
+            t::TargetBrowserCastParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// Stop a cast.
+        TargetBrowserUncast = "targetBrowser/uncast" as TARGET_BROWSER_UNCAST:
+            t::TargetBrowserCastRef => t::Empty, HostToDaemon, request Control, response Control;
+        /// The client drew a frame; the next may come.
+        TargetBrowserFrameAck = "targetBrowser/frameAck" as TARGET_BROWSER_FRAME_ACK:
+            t::TargetBrowserFrameAckParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// Timed input for a cast tab.
+        TargetBrowserInput = "targetBrowser/input" as TARGET_BROWSER_INPUT:
+            t::TargetBrowserInputParams => t::Empty, HostToDaemon, request Control, response Control;
 
         // ── Agent mesh ─────────────────────────────────────────────────────────────────
         /// Target → hub: carry a message to another target; answered once durably queued.
@@ -762,6 +783,18 @@ catalogue! {
         /// The target's browsers, profiles or pairings changed (P638); carries the whole list.
         TargetBrowserChanged = "targetBrowser/changed" as TARGET_BROWSER_CHANGED:
             t::TargetBrowserListResult, DaemonToHost, Control;
+        /// A thread's target tabs or profile changed.
+        TargetBrowserTabsChanged = "targetBrowser/tabsChanged" as TARGET_BROWSER_TABS_CHANGED:
+            t::TargetBrowserThreadState, DaemonToHost, Control;
+        /// A cast frame, for the casting client only.
+        TargetBrowserFrameNote = "targetBrowser/frame" as TARGET_BROWSER_FRAME:
+            t::TargetBrowserFrame, DaemonToHost, Bulk;
+        /// Hub → `hirdd`: the window that cast this has gone; stop the cast.
+        TargetBrowserCastClosed = "targetBrowser/castClosed" as TARGET_BROWSER_CAST_CLOSED:
+            t::TargetBrowserCastRef, HostToDaemon, Control;
+        /// A cast's page state, focus, stall or end, for the casting client only.
+        TargetBrowserCastStateNote = "targetBrowser/castState" as TARGET_BROWSER_CAST_STATE:
+            t::TargetBrowserCastState, DaemonToHost, Control;
         /// The discovery caps changed.
         DiscoveryUpdated = "discovery/updated" as DISCOVERY_UPDATED:
             t::DiscoveryCapsResult, DaemonToHost, Control;

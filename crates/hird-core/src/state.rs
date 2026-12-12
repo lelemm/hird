@@ -591,6 +591,8 @@ pub struct AppState {
     /// The checkouts each project's `hirdd` listed (`worktree/list`, P609), by window-unique
     /// project id. Absent: not asked yet.
     pub worktrees: BTreeMap<String, Vec<hird_protocol::WorktreeInfo>>,
+    /// The browser on the target (P638): browsers, pairings, threads' tabs, casts.
+    pub target_browser: crate::target_browser::TargetBrowserModel,
     /// The New worktree dialog (P609).
     pub new_worktree: Option<crate::worktrees::NewWorktree>,
     pub project_icons: Option<hird_protocol::attach::HubProjectIconListResult>,

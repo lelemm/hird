@@ -119,6 +119,8 @@ pub mod hub_names {
 /// What an outstanding request was for.
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
+    /// The browser on the target (P638).
+    TargetBrowser(target_browser::TbCall),
     /// `hub/inbox/list` (P418).
     Inboxes,
     /// An import through the hub (P445, `client/imports.rs`): a theme; a font's blob begun,
@@ -316,6 +318,7 @@ mod limits;
 mod queue;
 mod running_commands;
 mod ssh;
+mod target_browser;
 mod uploads;
 mod wsl;
 
@@ -1680,6 +1683,7 @@ impl Client {
 
     fn on_result(&mut self, call: Call, result: Value) {
         match call {
+            Call::TargetBrowser(c) => self.on_target_browser_result(c, result),
             Call::ProjectIcon(id) => self.project_icon_replies.push((id, Ok(result))),
             Call::ProjectIconStatus(id, op_id) => {
                 // Apply status on intake, not after pump: a progress notification following
@@ -2545,6 +2549,7 @@ impl Client {
             self.state.focus_item = None;
         }
         match call {
+            Call::TargetBrowser(c) => self.on_target_browser_error(c, error),
             Call::Advisory => {}
             Call::IndexGet(key) => self.resync_target(&key.target),
             Call::WakeStop(key) => {
@@ -3277,6 +3282,10 @@ impl Client {
 
     fn on_routed(&mut self, n: RoutedNotification) {
         let target = n.target;
+        if n.method.starts_with("targetBrowser/") {
+            self.on_target_browser_note(&target, &n.method, n.params);
+            return;
+        }
         match n.method.as_str() {
             m::TARGET_TELEMETRY => {
                 if let Ok(snapshot) = serde_json::from_value::<hird_protocol::TargetTelemetry>(n.params)

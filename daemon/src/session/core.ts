@@ -77,6 +77,10 @@ import type {
   WorktreeListResult,
   TargetBrowserListResult,
   TargetBrowserPairResult,
+  TargetBrowserThreadState,
+  TargetBrowserCastParams,
+  TargetBrowserInputParams,
+  BrowserAction,
   ThreadForkOnlyParams,
   ThreadForkOnlyResult,
   ThreadUpdateParams,
@@ -1739,6 +1743,42 @@ export class Core {
       try { await this.targetBrowser.open(String(p.browser), String(p.profileDir)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
       return {};
     });
+  }
+
+  targetBrowserTabs(p: { threadId: string }): TargetBrowserThreadState {
+    return this.targetBrowser.threadState(String(p.threadId));
+  }
+
+  targetBrowserUse(p: { opId: string; threadId: string; pairing?: string | null }): Promise<TargetBrowserThreadState> {
+    return this.ops.run("targetBrowser/use", p.opId, async () => {
+      try { return await this.targetBrowser.use(String(p.threadId), p.pairing ?? undefined); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+    });
+  }
+
+  targetBrowserTab(p: { opId: string; threadId: string; action: BrowserAction }): Promise<TargetBrowserThreadState> {
+    return this.ops.run("targetBrowser/tab", p.opId, async () => {
+      try { return await this.targetBrowser.userTab(String(p.threadId), p.action); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+    });
+  }
+
+  async targetBrowserCast(p: TargetBrowserCastParams): Promise<Record<string, never>> {
+    await this.targetBrowser.cast(p);
+    return {};
+  }
+
+  async targetBrowserUncast(p: { cast: string }): Promise<Record<string, never>> {
+    await this.targetBrowser.uncast(String(p.cast));
+    return {};
+  }
+
+  async targetBrowserFrameAck(p: { cast: string; seq: number }): Promise<Record<string, never>> {
+    await this.targetBrowser.frameAck(String(p.cast), Number(p.seq));
+    return {};
+  }
+
+  async targetBrowserInput(p: TargetBrowserInputParams): Promise<Record<string, never>> {
+    await this.targetBrowser.input(p);
+    return {};
   }
 
   async worktreeList(p: { projectId: string }): Promise<WorktreeListResult> {

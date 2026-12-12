@@ -18,6 +18,7 @@ mod retention_views;
 mod ssh;
 mod telemetry;
 mod stream;
+mod target_browser;
 mod terminal;
 mod transfer;
 mod upload_preview;
@@ -700,6 +701,7 @@ pub(crate) struct Core {
     upload_preview_slots: Arc<tokio::sync::Semaphore>,
     icon_runtime: project_icon_generation::Runtime,
     terminals: terminal::Relays,
+    target_casts: target_browser::Casts,
     voice: voice::Relays,
     voice_calls: voice_call::Calls,
     agent_calls: agent_call::AgentCalls,
@@ -867,6 +869,7 @@ impl Core {
             upload_seq: 0,
             upload_preview_slots: Arc::new(tokio::sync::Semaphore::new(upload_preview::CONCURRENT_PREVIEWS)),
             terminals: Default::default(),
+            target_casts: Default::default(),
             icon_runtime: Default::default(),
             voice: Default::default(),
             voice_calls: Default::default(),
@@ -1301,6 +1304,7 @@ impl Core {
             self.notifications.reconsider(Instant::now());
         }
         self.terminal_window_closed(client);
+        self.target_browser_window_closed(client);
         self.voice_window_closed(client);
         self.voice_call_window_closed(client);
         self.agent_call_window_closed(client);
@@ -2877,6 +2881,7 @@ impl Core {
         let budget_time_limit = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::BudgetTimeLimit));
         let project_clone = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone));
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
+        let target_browser = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
@@ -2896,6 +2901,7 @@ impl Core {
                 budget_time_limit,
                 project_clone,
                 worktrees,
+                target_browser,
                 worktree_base,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
@@ -3416,6 +3422,9 @@ impl Core {
             }
             Inbound::Other { method, params } if matches!(method.as_str(), names::VOICE_CALL_ANSWER | names::VOICE_CALL_STATE | names::VOICE_CALL_TRANSCRIPT) => {
                 self.voice_call_event(id, &method, params);
+            }
+            Inbound::Other { method, params } if matches!(method.as_str(), names::TARGET_BROWSER_FRAME | names::TARGET_BROWSER_CAST_STATE) => {
+                self.target_browser_note(id, &method, params);
             }
             Inbound::Other { method, params } if matches!(method.as_str(), names::TERMINAL_TITLE | names::TERMINAL_EXITED | names::TERMINAL_RENAMED) => {
                 self.terminal_event(id, &method, params);
@@ -4030,6 +4039,10 @@ impl Core {
             return Some(Err(err(ErrorCode::TargetUnknown, format!("no target {target}"))));
         }
         let method = request.method.as_str();
+        if matches!(method, names::TARGET_BROWSER_CAST | names::TARGET_BROWSER_UNCAST) {
+            let params = request.params.clone();
+            self.target_browser_routed(client, &target, method, &params);
+        }
         if self.transfer_quiesced()
             && matches!(method, names::THREAD_SUBSCRIBE | names::THREAD_UNSUBSCRIBE)
         {

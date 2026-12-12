@@ -170,14 +170,21 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   const page = http.createServer((q, r) => {
     if (q.url === "/ping") { r.end("pong"); return; }
     r.writeHead(200, { "content-type": "text/html" });
-    r.end(`<!doctype html><title>Spike page</title><h1>Hello</h1><input id=name placeholder="Your name"><button onclick="document.title='clicked'">Go</button>
+    r.end(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Spike page</title><h1>Hello</h1><input id=name placeholder="Your name"><button onclick="document.title='clicked'">Go</button>
 <script>console.log('page says hi'); fetch('/ping');</script>`);
   });
   await new Promise<void>(r => page.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(page.address() as { port: number }).port}/`;
 
   const log = (l: string) => { if (process.env.HIRD_TEST_VERBOSE) console.error(l); };
-  let service = new TargetBrowserService({ home, env, log, broadcast: () => {} });
+  const notes: { method: string; params: any }[] = [];
+  let acking = false;
+  const broadcast = (method: string, params: any) => {
+    notes.push({ method, params });
+    // A client acknowledges each frame once it has drawn it.
+    if (acking && method === "targetBrowser/frame") setTimeout(() => void service.frameAck(params.cast, params.seq), 10);
+  };
+  let service = new TargetBrowserService({ home, env, log, broadcast });
   t.after(async () => {
     await service.close();
     killProfile(udd);
@@ -241,9 +248,44 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   const reloaded = await call({ kind: "navigate", tab, history: "reload" });
   assert.equal(reloaded.kind, "navigate");
 
+  // The user's side (slice 2): a thread uses this profile, the user opens a tab, it is cast to a
+  // phone-sized client, and taps and text reach the page.
+  const pairingId = placed.pairing!.id;
+  const thread2 = "thread-2";
+  assert.equal((await service.use(thread2, pairingId)).pairing, pairingId);
+  const opened2 = await service.userTab(thread2, { kind: "open", url: url + "?cast" } as any);
+  assert.equal(opened2.tabs.length, 1);
+  const castTab = opened2.tabs[0].tab;
+  await until("the user's tab to load", () => notes.some(n => n.method === "targetBrowser/tabsChanged" && n.params.threadId === thread2
+    && n.params.tabs[0]?.title === "Spike page" && !n.params.tabs[0].loading));
+  await service.cast({ cast: "c1", threadId: thread2, tab: castTab, viewport: { width: 412, height: 700, scale: 2, mobile: true, touch: true } } as any);
+  const frame = (await until("a frame", () => notes.find(n => n.method === "targetBrowser/frame" && n.params.cast === "c1")))!;
+  assert.ok(Buffer.from(frame.params.data, "base64").subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), "a JPEG");
+  assert.equal((await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "innerWidth + 'x' + navigator.maxTouchPoints" } } as any) as any).value, "412x5",
+    "the page lays out at the client's size, with touch");
+  await service.frameAck("c1", frame.params.seq);
+  acking = true;
+  const box = (await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "JSON.stringify(document.getElementById('name').getBoundingClientRect())" } } as any) as any).value;
+  const r = JSON.parse(box);
+  const at = { x: r.x + 5, y: r.y + r.height / 2 };
+  const t0 = 100;
+  await service.input({ cast: "c1", samples: [
+    { kind: "touch", touch: { t: t0, kind: "down", points: [{ id: 0, ...at }], modifiers: 0 } },
+    { kind: "touch", touch: { t: t0 + 60, kind: "up", points: [], modifiers: 0 } },
+  ] } as any);
+  await until("focus in the field", () => notes.some(n => n.method === "targetBrowser/castState" && n.params.cast === "c1" && n.params.editable === true));
+  await service.input({ cast: "c1", samples: [{ kind: "text", text: { t: t0 + 400, text: "oi", composing: false } }] } as any);
+  await until("the text in the page", async () => (await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "document.getElementById('name').value" } } as any) as any).value === "oi");
+  const before = notes.filter(n => n.method === "targetBrowser/frame" && n.params.cast === "c1").length;
+  await until("a new frame after the client's acknowledgement", () => notes.filter(n => n.method === "targetBrowser/frame" && n.params.cast === "c1").length > before);
+  assert.equal((await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "navigator.webdriver" } } as any) as any).value, false);
+  await service.uncast("c1");
+  // Stopping closes the thread's tabs there, as a host handoff does.
+  assert.deepEqual((await service.use(thread2, undefined)).tabs, []);
+
   // hirdd restarts: the extension finds the same port and secret, by itself.
   await service.close();
-  service = new TargetBrowserService({ home, env, log, broadcast: () => {} });
+  service = new TargetBrowserService({ home, env, log, broadcast });
   await service.start();
   await until("the extension to come back", () => service.available(), 90_000);
   const again = await service.call({ threadId: thread, action: { kind: "open", url } } as any) as any;
