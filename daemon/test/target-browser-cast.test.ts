@@ -101,7 +101,17 @@ test("no frames and no animation frame means stalled; a static page that still a
   await b.stop();
 });
 
-test("input keeps its captured order and spacing, and stale movements after a stall are dropped, never burst", async () => {
+test("input keeps its captured order and spacing, and stale movements after a stall are dropped, never burst", async t => {
+  // A busy runner can stall during the live batch too, causing legitimate drops. Control
+  // both the scheduler and the monotonic clock so only the deliberate stall drops moves.
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const advance = async (ms: number) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
   const f = fake();
   const c = new Cast("c1", "tb-1", f.target, viewport);
   await c.start();
@@ -109,15 +119,19 @@ test("input keeps its captured order and spacing, and stale movements after a st
   const now0 = performance.now();
   // Live input: four moves 16 ms apart, sent as one batch.
   await c.input([move(t0, 1), move(t0 + 16, 2), move(t0 + 32, 3), move(t0 + 48, 4)], undefined, now0);
-  await until(() => c.dispatched === 4);
+  await advance(PLAYOUT_MS);
+  for (let i = 1; i < 4; i++) await advance(16);
+  assert.equal(c.dispatched, 4);
   const live = f.sent.filter(s => s.method === "Input.dispatchMouseEvent").map(s => s.at);
   // A stall of 600 ms: the moves made meanwhile arrive at once, with a press among them.
-  await new Promise(r => setTimeout(r, 600));
+  await advance(600);
   const backlog: TargetBrowserInput[] = [];
   for (let i = 1; i <= 40; i++) backlog.push(move(t0 + 48 + i * 16, 4 + i));
   backlog.splice(20, 0, down(t0 + 48 + 20 * 16 + 1));
   await c.input(backlog, undefined);
-  await until(() => c.dispatched + c.dropped === 45);
+  await advance(1);
+  await advance(39);
+  assert.equal(c.dispatched + c.dropped, 45);
   const mouse = f.sent.filter(s => s.method === "Input.dispatchMouseEvent").map(s => s.params);
   assert.ok(c.dropped >= 25, `the stale movements were dropped (${c.dropped} of 40)`);
   assert.ok(mouse.some(m => m.type === "mousePressed"), "a press is never dropped");
