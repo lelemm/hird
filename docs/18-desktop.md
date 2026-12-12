@@ -34,7 +34,7 @@ These are the owner's rules for the desktop's machine (2026-12-10 and 2026-12-12
   it. Turning on Remote Desktop in Windows Settings is the user's own step, and HIRD only says
   where it is.
 - **No program of HIRD's on Windows**, and no `.bat`. The one thing HIRD places on a Windows
-  target is for the Entra sign-in on a Cloud PC, under the user's own `%LOCALAPPDATA%`, run by
+  target is for an Entra sign-in the server requires, under the user's own `%LOCALAPPDATA%`, run by
   Windows' own `powershell.exe` ([below](#signing-in-with-entra-id-p693)).
 - **No second connection** to the target (invariant 1). The RDP stream is one tunnel on the
   target's existing connection, opened by the hub with `tunnel/open`.
@@ -127,10 +127,14 @@ remembers the user's choice per endpoint (target, host, port) in the hub
 
 1. **User name and password** (`nla`). The normal way into a Windows machine, and the default
    whenever the server accepts it (the owner's decision, 2026-12-12). The user name is
-   remembered per endpoint; the password is typed each time, used once for CredSSP and dropped
-   (invariant 12). `DOMAIN\user`, `user@domain` and `AzureAD\user@example.com` are accepted as
+   remembered per endpoint; the password is asked **every time** (the owner, 2026-12-12), used
+   once for CredSSP and dropped (invariant 12): a reconnect asks again. `DOMAIN\user`, `user@domain` and `AzureAD\user@example.com` are accepted as
    typed.
-2. **Microsoft Entra ID** (`entra`), when the server accepts RDSAAD. Where the sign-in page runs
+2. **Microsoft Entra ID** (`entra`), **only when the server requires it** (the owner's decision,
+   2026-12-12: "if the authentication needs to be by Entra"): it accepts RDSAAD and refuses NLA,
+   or an NLA sign-in fails because the server's policy refuses the password path (NTLM). A
+   server that takes a user name and password is never signed in with Entra by default; the
+   user may still pick Entra from the toolbar when it is accepted. Where the sign-in page runs
    is decided [below](#where-the-sign-in-runs).
 3. **Sign in on the remote screen** (`tls`), when the server accepts TLS without NLA (xrdp's
    default, and Windows with NLA turned off). HIRD connects with no credentials and the server's
@@ -168,28 +172,25 @@ the server's nonce with that key.
 Conditional Access may require the sign-in to come from a managed, compliant device. Only the
 device itself can satisfy that. So the page runs in one of two places:
 
-- **On the target, for an Entra-joined Cloud PC only** (the owner's decision, 2026-12-12). HIRD
-  uses this route when all of these hold, and never otherwise: the server accepts RDSAAD; the
-  endpoint is the target's own desktop (`windowsHost` or `thisMachine`); and the target reports
-  `entraSignIn`, which `hirdd` sets only when that Windows is Entra joined (`dsregcmd /status`:
-  `AzureAdJoined : YES`, readable without an administrator) **and** is a Windows 365 Cloud PC.
-  Which signal tells a Cloud PC apart is to be verified on the owner's Cloud PC before this
-  route is offered (candidates: the computer model `Win32_ComputerSystem.Model`, the Windows 365
-  agent's presence); no route is offered on a guess. The device's own single sign-on completes
-  the page without a prompt (proven on a Cloud PC on 2026-12-10, even when started over a
-  non-interactive SSH session).
-- **In the client's own browser** everywhere else that accepts Entra: the browser host's
-  off-screen tab in the egui window ([11](11-preview.md#the-browser-host)), the system WebView on
-  Android, or, without either, the system browser, with the final `…/nativeclient?code=…`
-  address pasted back. The hub builds the PKCE pair and the authorize address; the client shows
-  the page, catches the redirect and hands the code to the hub, which redeems it from its own
-  network with the verifier and `req_cnf`. An ordinary Windows machine is not signed in this way: it asks for a user name
-  and password.
+- **On the target**, in a WebView2 window that Windows' own PowerShell hosts, whenever the
+  target reports `entraSignIn`: it can host the page (Windows, or WSL with interop to its
+  Windows; Windows' own `powershell.exe`; the WebView2 runtime; not Constrained Language Mode).
+  No model or product check decides it (the owner, 2026-12-12): the server's requirement does.
+  On an Entra-joined target the device's own single sign-on completes the page without a prompt
+  (proven on a Cloud PC on 2026-12-10, even when started over a non-interactive SSH session), and
+  the device satisfies Conditional Access; `hirdd` reports the join state (`dsregcmd /status`,
+  no administrator) so the desktop can say why a sign-in asks for more.
+- **In the client's own browser** when the target cannot host it: the browser host's off-screen
+  tab in the egui window ([11](11-preview.md#the-browser-host)), the system WebView on Android,
+  or, without either, the system browser, with the final `…/nativeclient?code=…` address pasted
+  back. The hub builds the PKCE pair and the authorize address; the client shows the page and
+  hands the redirect to the hub; the code is redeemed by the target's `hirdd` on the hub's
+  behalf (the hub has no HTTP client; `hirdd` gets the verifier, the code and `req_cnf`, never
+  the key).
 
 If the client's route ends with a Conditional Access error that demands a managed device
-(`AADSTS53000`, `AADSTS53001`, `AADSTS53003`), the desktop says so. On a Cloud PC that is the
-target's own desktop it moves to the target route; anywhere else it explains that this machine
-can only be reached from a device the organisation manages.
+(`AADSTS53000`, `AADSTS53001`, `AADSTS53003`), the desktop says so, and moves to the target route when the target can host it; otherwise it
+explains that this machine can only be reached from a device the organisation manages.
 
 ### The target route on Windows
 
@@ -212,27 +213,27 @@ can only be reached from a device the organisation manages.
 
 **When the sign-in is not silent** (the owner, 2026-12-12). Single sign-on usually finishes
 the page by itself. When it does not — an account picker, MFA, a consent, a password — the user
-must see and answer it from HIRD, though the page runs on the Cloud PC. HIRD does not build a
+must see and answer it from HIRD, though the page runs on the target. HIRD does not build a
 second way of showing a remote screen for this: it uses the **browser-on-the-target cast**
 ([11](11-preview.md#browser-on-the-target), P622–P625; its frames and input are that design's
 slice 2, not yet built). Two sources can feed it, in this order:
 
 1. **The sign-in window itself.** After a few seconds without reaching the redirect (or at once,
-   if the page asks for input), the script shows its WinForms window on the Cloud PC and starts
+   if the page asks for input), the script shows its WinForms window on the target and starts
    a screencast of its own WebView in process, through `CoreWebView2.CallDevToolsProtocolMethodAsync`
    (`Page.startScreencast`, and `Input.dispatchMouseEvent` / `dispatchKeyEvent` / `insertText`
    for the user's input). Frames go out on its standard output and input comes in on its
    standard input, framed, to `hirdd`, which the hub presents to the client
    in the same way as a cast tab (P624, P625), inside the desktop's sign-in step. Nothing listens on a port and no
    debugging switch is used. Whether a managed WebView2 allows these calls is to be verified
-   on the Cloud PC.
-2. **A paired browser profile on the Cloud PC**, when the user has one (P638): `hirdd` opens the
+   on the owner's Cloud PC.
+2. **A paired browser profile on the target**, when the user has one (P638): `hirdd` opens the
    authorize address in a tab there, the tab is cast as usual, and `hirdd` catches the
    `…/nativeclient` address from the tab's navigation events and closes the tab.
 
 So the interactive step **depends on the cast's slice 2**; the silent path does not and is built
 first. Until the cast exists, a sign-in that does not finish silently is cancelled after 2
-minutes with "The sign-in on the Cloud PC needs you; open the Cloud PC and sign in once, then try
+minutes with "The sign-in on the target needs you; sign in there once, then try
 again", and the client's own browser is offered when the authority does not require the device.
 
 **What HIRD places on Windows, and how it goes away.** The SDK assemblies are not part of
@@ -574,4 +575,6 @@ missing feature, and Desktops lists that target's desktops as unavailable with t
 | Display Control comes up about 2.5 s after connecting; a resize from 1280×800 to 1024×768 shows its first frame at the new size **58 ms** after the request, through a Deactivate All and reactivation, without reconnecting | Same | 2026-12-12 |
 | TLS only: Windows' logon screen appears in the session; signing in there through the session's input reaches the user's desktop and the session continues | Same | 2026-12-12 |
 | Reaching a WSL host's RDP without a firewall rule on an ordinary Windows; the "another user is signed in" prompt (needs a second account); clients sharing a session; Android; MS-RDPEI and the scale factor | Not yet | — |
-| Which signal tells a Windows 365 Cloud PC apart; in-process screencast in a managed WebView2 | Needs the owner's Cloud PC | — |
+| The target route's real sign-in and token on an Entra-joined machine since the rework; in-process screencast in a managed WebView2 | Needs the owner's Cloud PC | — |
+| On the test VM (not joined): `dsregcmd` parsing, the WebView2 SDK download checked against its pin (a wrong pin refused), the WebView2 environment and control created over SSH, a synthetic redirect captured, the profile removed | `hirdd`'s sign-in host against the Windows 11 VM | 2026-12-12 |
+| MS-RDPEI 2.0 is negotiated with Windows 11; a tap opened Start, a swipe scrolled it, touch keeps working after a Display Control resize | `hird-rdp` against the Windows 11 VM | 2026-12-12 |

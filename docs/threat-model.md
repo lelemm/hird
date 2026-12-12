@@ -134,7 +134,7 @@ Review any change that touches one of these with the matching rules below.
     method and a TLS handshake, no credentials). The RDP session runs **in the hub**
     (`hird-rdp`, IronRDP), which parses everything the RDP server sends, over one opaque
     `tunnel/open`; clients get decoded pictures (QOI) and send input and sign-in answers over
-    the attach protocol (`hub/desktop/*`). On a Windows 365 Cloud PC only,
+    the attach protocol (`hub/desktop/*`). When a server requires Entra and the target can host the page,
     `desktop/entraSignIn` runs Windows' own `powershell.exe` with a script on its standard
     input, which loads the WebView2 SDK that `hirdd` downloaded into `%LOCALAPPDATA%\HIRD` at a
     pinned SHA-256, and redeems the sign-in code on the target. Certificate pins, remembered
@@ -409,9 +409,10 @@ confirmed.
   A typed address needs the user's acceptance before any credential or token is sent; a changed
   certificate stops before any credential. A discovered endpoint (loopback, the WSL host) pins
   silently, because its last hop does not leave the target's machine.
-- The target-side Entra route runs only for a Windows 365 Cloud PC that is the target's own
-  desktop. It writes only under `%LOCALAPPDATA%\HIRD\` (the SDK at a pinned hash, and a
-  per-sign-in WebView profile deleted afterwards), runs nothing after the sign-in, and needs no
+- The target-side Entra route runs only when the server requires Entra (the hub decides from the
+  probe and typed failures) and the target can host the page; `desktop/*` daemon methods are
+  refused in generic `hub/request` routing, so no window can obtain a token. It writes only
+  under `%LOCALAPPDATA%\HIRD\` (the SDK at a pinned hash, and a per-sign-in WebView profile deleted afterwards), runs nothing after the sign-in, and needs no
   administrator. Removing the target, or **Remove sign-in files**, deletes it. It opens no
   listener; its frames and input for an interactive sign-in go over the PowerShell process's
   standard streams to `hirdd`.
