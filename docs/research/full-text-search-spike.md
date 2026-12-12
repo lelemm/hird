@@ -13,8 +13,9 @@ synthetic number below (§2–§5, §7) was measured again. A second review foun
 recommended snippet code ignored accent folding, so a match on *acao* in *ação* got a snippet
 with no match in it. It now locates matches with the tokenizer's folding (§4), and the query
 times were measured again. The corrections changed four conclusions. The index is about 30%
-larger. The cold prefix query now misses its budget by a few milliseconds, which leaves a
-choice for the owner (§4). Snippets cost a few milliseconds more. And the indexer moves from
+larger. The cold prefix query missed its budget by a few milliseconds. The owner decided
+(2026-12-12) that a prefix is expanded only after typing pauses (§4). Snippets cost a few
+milliseconds more. And the indexer moves from
 a worker thread to a child process (§5).
 
 **Privacy.** The journals and harness stores were read on this machine only, to measure.
@@ -39,8 +40,10 @@ proposal:**
    were measured and both missed the budget: relevance order (bm25) and grouping all matches
    by thread. Cold p95 reached 0.44 s and 3.7 s. Walking the matches newest-first and
    stopping at 20 distinct threads met it for words and phrases, at a cold p95 ≤ 12 ms. A
-   prefix query reached 156–159 ms, just over its 150 ms budget (§4). For any of this to work,
-   the row id must be time-ordered (P665).
+   prefix query reached 156–159 ms, just over its 150 ms budget. **Owner's decision
+   (2026-12-12): debounce.** While the user types, the query searches whole words. The last
+   word is expanded as a prefix only after a 300 ms pause, and only if it has at least 4
+   letters (§4). For any of this to work, the row id must be time-ordered (P665).
 3. **Index each item as it completes, from the journal; read the harness only once.** Reading
    history from the harness is the only expensive part. On this machine it costs 11.6 s, 6.6 s of
    it Codex daemon CPU, plus 2.8 s in `hirdd` for Claude Code. Once items are indexed as they are journaled,
@@ -65,7 +68,7 @@ said: 295 of 544 journals are incomplete. Most of the text is in the harness sto
 | 2 | Time to fill the index from text, 5,000 threads | ≤ 30 s CPU | Small next to the harness reads that feed it | **11.7 s** + 0.95 s optimize, 11.8 s CPU, peak RSS 94 MB | ✅ |
 | 3 | First backfill on this machine, everything | ≤ 60 s CPU, at idle priority | It runs once, in the background | ≈ **17 s** wall: journal 1.6 s, Codex 11.6 s (6.6 s of it Codex CPU), Claude 2.8 s, index 0.6 s | ✅ |
 | 3′ | First backfill at 5,000 threads (extrapolated ×14 by text) | ≤ 10 min CPU | — | ≈ **4 min** | ✅ extrapolated |
-| 4 | Query on the target, p95, 5,000 threads | warm ≤ 50 ms, cold ≤ 150 ms | Leaves most of a 1 s interactive deadline for the link | words and phrases: warm **≤ 22 ms**, cold **≤ 12 ms**. Prefix: warm 62 ms, cold **156–159 ms** | ✅ words; ❌ prefix by 6–9 ms |
+| 4 | Query on the target, p95, 5,000 threads | warm ≤ 50 ms, cold ≤ 150 ms | Leaves most of a 1 s interactive deadline for the link | Per keystroke (whole words and phrases): warm **≤ 22 ms**, cold **≤ 12 ms**. The prefix query, run at most once per pause after debouncing: warm 53–62 ms, cold 138–159 ms | ✅ keystrokes; prefix at the edge, off the keystroke path |
 | 5 | `hirdd` main loop while the index fills | p99 delay ≤ 3 ms | Invariant 7 and the footprint budgets | child process at nice 19 under load: p99 **1.9–2.5 ms**, max 28–30 ms. On the main thread: p99 37 ms | ✅ child process |
 | 5′ | CPU taken from running turns | none measurable | Turns come first | **Inconclusive.** The busy load's share varied by ±1 core between runs, more than the effect. Nice 19 visibly defers the fill: 1.4 s un-niced, 20–30 s niced | ◻ |
 | 5″ | Extra memory in `hirdd` | ≤ 64 MB RSS | [02](../02-architecture.md) footprint | child process: **+0** in `hirdd` (the child itself not measured). In-process worker: +35–50 MB | ✅ |
@@ -182,7 +185,7 @@ Portuguese). Rejected options:
   budget (cold p95 165 ms). Not in v1.
 - **`prefix='3 4'`.** It cuts cold p95 for prefix queries from 156 ms to 64 ms (warm 62 to
   40 ms). But it costs +83 MB, which puts the index at 303 MB, over the size budget, and 49%
-  more fill time. It is the lever to pull if prefix latency matters more than disk.
+  more fill time. Not chosen: the owner chose debouncing instead (§4).
 - **`detail=column`** saves 9 MB, but loses phrase queries and snippet positions.
 - **Seconds-resolution row ids** (`floor(at/1000) * 64 + n`) shrink the FTS part from 70 MB
   to 53 MB (202 MB in total), because posting lists encode smaller gaps between row ids. The
@@ -242,15 +245,39 @@ earlier versions folded the text character by character in JS: they were correct
 | cold p50 | 7.3 | 7.2 | 7.8 | 8.4 | 7.8 | 12.6 |
 | cold p95 | 10.3 | 10.0 | 10.2 | 10.4 | 11.8 | **156.4** |
 
-A second cold run gave a prefix p95 of 159 ms. **The prefix query misses its cold budget by
-6–9 ms**, and the choice of lever belongs to the owner:
+A second cold run gave a prefix p95 of 159 ms. **The prefix query missed its cold budget by
+6–9 ms.** Three levers were put to the owner: a prefix index (64 ms cold, but 303 MB, over
+the size budget), debouncing, or accepting about 160 ms.
 
-- **The prefix index** (`prefix='3 4'`) brings it to 64 ms cold, but the index grows to
-  303 MB, over the 250 MB size budget.
-- **Expand a prefix only once the user pauses typing**, and search whole words until then.
-  The index and the budget stay as they are, but type-ahead finds a partial word only after
-  the pause.
-- **Accept about 160 ms** for a cold prefix query. Warm prefix queries take 62 ms.
+**Owner's decision (2026-12-12): debounce.** There is no prefix index, and the 150 ms budget
+stays. While the user types, every keystroke searches whole words, the last word included:
+that is the path the budget measures, at a cold p95 ≤ 12 ms. The last word becomes a prefix
+only once typing pauses. The prefix query then runs once per pause rather than once per
+letter, and the hub drops its answer if the text has changed since.
+
+**The interval: 300 ms, and only for a last word of at least 4 letters.** Prefix cost by the
+number of letters before the `*` (`PREFIX_LEN`, 5,000 threads, with snippets):
+
+| Letters | warm p50 / p95 | cold p50 / p95 |
+| ---: | --- | --- |
+| 3 | 8.7 / 80 ms | **58** / 138 ms |
+| 4 | 2.1 / 53 ms | 9.7 / 138 ms |
+| 5 | 1.7 / 55 ms | 9.5 / 142 ms |
+| 6 | 1.6 / 60 ms | 9.7 / 157 ms |
+
+- **At least 4 letters.** A 3-letter prefix costs 6× more at the cold median (58 against
+  10 ms). From 4 letters on, the median stops falling. The p95 barely moves with length: the
+  tail comes from a few very broad prefixes, whatever their length.
+- **300 ms.** Expanding on every keystroke would run one prefix query per letter, each up to
+  138–157 ms cold. That is longer than the gap between keystrokes of someone typing steadily
+  (about 150–250 ms: an assumption, not measured here). The queries would pile up behind
+  each other. A 300 ms pause is longer than that gap, so the prefix query runs only when the
+  user stops. Its answer then shows about 0.45 s after the last key on a cold cache (300 ms
+  plus ≤ 160 ms, before the link), and about 0.36 s warm. A shorter interval would fire
+  mid-word for slower typists. A longer one only delays partial-word results, because the
+  whole-word results do not wait.
+- The prefix query itself stays at the edge of the budget, at a cold p95 of 138–159 ms. It is
+  no longer on the keystroke path, and it runs once per pause.
 
 **The alternatives that missed** (p95 ms, warm / cold):
 
@@ -396,14 +423,17 @@ item is never indexed. Titles are indexed as a `title` item, replaced when the t
 ## Query and paging contract (proposal)
 
 ```text
-search/text { query, cursor?, maxBytes? }              → target, with the hub's deadline
+search/text { query, prefix?, cursor?, maxBytes? }     → target, with the hub's deadline
   → { hits: [{ thread, item, kind, at, snippet, ranges }], cursor?, complete }
 ```
 
 - **`query`** is at most 256 bytes of user text. It is never handed to FTS5 as syntax. The
-  target splits it into words, quotes each one, and joins them with AND. The last word, if it
-  has 3 or more characters, becomes a prefix, so type-ahead works. A malformed query cannot
-  exist, and a user cannot write an expensive FTS5 expression.
+  target splits it into words, quotes each one, and joins them with AND. A malformed query
+  cannot exist, and a user cannot write an expensive FTS5 expression.
+- **`prefix: true`** makes the target expand the last word as a prefix, and only if that
+  word has at least 4 letters. Otherwise the request is answered with whole words. Clients
+  send it only after 300 ms without typing (owner's decision, 2026-12-12). The hub keeps the
+  latest query per search box and drops answers to older ones.
 - **One hit per thread per page:** the newest matching item. A page ends at whichever comes
   first: 20 threads, `maxBytes` of snippet text (default 16 KiB, at most 32 KiB), 5,000
   matches examined, or the deadline. `complete: false` with a `cursor` means more may exist.
@@ -440,7 +470,10 @@ None of them gates CI.
 5. **Protocol.** `search/text` in `hird-protocol`, with generated TS bindings. The method is
    new, so it is additive and needs no dialect step. The hub fans out to connected targets
    with a deadline, merges results newest first, and names the targets it did not search.
-6. **UI.** The **In conversations** section in egui and on Android, with paging.
+6. **UI.** The **In conversations** section in egui and on Android, with paging. Every
+   keystroke searches whole words at once. After 300 ms without typing, the same text is
+   sent again with `prefix: true`, and stale answers are dropped. The 300 ms is one constant,
+   shared by both renderers through the view controller.
 7. **Mesh tool** `search_threads`, bounded, plus its threat-model entry.
 8. **Opt-in commands and paths.** A separate capped table, filled only after the user turns
    it on. Measured at 5.8 MB capped (16.2 MB uncapped) against 4.2 MB of said text in the

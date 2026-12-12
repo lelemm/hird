@@ -831,6 +831,12 @@ section.
   newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
   grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
   p95 of 12 ms, and 156–159 ms for a prefix. The user's words are never read as query syntax.
+- **Type-ahead is debounced** (owner's decision, 2026-12-12). Every keystroke searches whole
+  words, which stays inside the budget at a cold p95 ≤ 12 ms. The last word is expanded as a
+  prefix only after **300 ms** without typing, and only if it has at least 4 letters. There
+  is no prefix index. A 3-letter prefix costs 6× more at the cold median, and the prefix
+  query (cold p95 138–159 ms) runs once per pause instead of once per letter. Answers to an
+  older query are dropped.
 - **Agents** get the same search as a mesh tool, bounded like the other listings
   ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
 - **Measured in the spike** ([research](research/full-text-search-spike.md), 2026-12-12),
@@ -845,9 +851,8 @@ section.
     12 s of CPU.
   - **Query on the target:** p95 ≤ 22 ms warm and ≤ 12 ms cold, with snippets placed by
     the tokenizer's own accent folding. A prefix query is the slowest: 62 ms warm and
-    156–159 ms cold, which misses the 150 ms budget. The owner chooses the lever: a prefix
-    index (64 ms, but the index grows to 303 MB), expanding a prefix only once typing
-    pauses, or accepting the time.
+    156–159 ms cold, which missed the 150 ms budget. The owner chose debouncing (above)
+    over a prefix index (64 ms, but 303 MB) or accepting the time.
   - **CPU and memory:** the index runs in a child process at nice 19 (P666). Under load the
     main loop's p99 delay stayed under 2.5 ms, with a maximum of 30 ms, and `hirdd` itself
     did not grow. Indexing on the main thread raised the p99 to 37 ms, with stalls of

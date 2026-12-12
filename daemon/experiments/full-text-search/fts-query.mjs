@@ -9,7 +9,7 @@ const q = (t) => '"' + t.replace(/"/g, '""') + '"';
 const kinds = {
   rare: () => q(band(5000, 50000)), mid: () => q(band(200, 5000)), common: () => q(band(5, 200)),
   and2: () => q(band(200, 5000)) + " " + q(band(200, 5000)), phrase: () => q(band(5, 200) + " " + band(5, 200)),
-  prefix: () => q(band(200, 5000).slice(0, 4)) + "*",
+  prefix: () => q(band(200, 5000).slice(0, +(process.env.PREFIX_LEN ?? 4))) + "*", // PREFIX_LEN: letters before the *, default 4
 };
 if (tok === "trigram") { for (const k of ["prefix"]) delete kinds[k]; kinds.substr = () => q(band(200, 5000).slice(1, 6)); }
 const orderBy = order === "rank" ? "ORDER BY rank" : "ORDER BY said.rowid DESC";
