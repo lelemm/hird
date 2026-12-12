@@ -208,6 +208,11 @@ No new listener, connection to a target or arbitrary probe destination is expose
   that list in the same change. Secret answers are already redacted before they are echoed back
   in a transcript. Residual risk: text a user types into an ordinary prompt and its echo in the
   transcript are compressed; they are not marked secret anywhere in the protocol.
+- **Opaque data (P697).** Each sender can keep a tunnel's encrypted bytes or a picture's
+  compressed bytes out of the shared history. The choice applies only to data on the selected
+  stream, expires at close and grants no additional access or credit. Plain frames still use
+  the same transport and frame limits. This is a performance hint: a peer can still compress
+  its direction and frame lengths remain visible. Secret methods must stay excluded independently.
 - The context never outlives the connection: nothing compressed is stored, and a reconnect
   starts fresh. The `zstd-d1` dictionary is a constant compiled into every build, so it is
   published: it is trained only on sanitized shapes (keys, protocol words, numbers; every other

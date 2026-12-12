@@ -8706,6 +8706,10 @@ export interface TunnelOpenParams {
    */
   initialCredit: number;
   /**
+   * Keep this tunnel's data outside link compression in both directions (P697).
+   */
+  opaque?: boolean;
+  /**
    * Target TCP port.
    */
   port: number;

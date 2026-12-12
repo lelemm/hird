@@ -410,6 +410,7 @@ fn attach_hello_carries_the_client_id_and_target_state_enabled() {
 #[test]
 fn preview_wire_shapes() {
     exact::<TunnelOpenParams>(json!({"port": 5173, "initialCredit": 123}));
+    exact::<TunnelOpenParams>(json!({"port": 3389, "initialCredit": 123, "opaque": true}));
     exact::<TunnelOpenResult>(json!({"stream": 21, "initialCredit": 456}));
     exact::<TunnelCloseParams>(json!({"stream": 21, "reason": "socket closed"}));
     exact::<PreviewPortsResult>(json!({"ports":[{"port":5173,"host":"::1","pid":4,"cwd":"/dev"}]}));
