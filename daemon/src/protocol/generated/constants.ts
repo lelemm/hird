@@ -136,6 +136,12 @@ import type {
   ProviderUpdatedParams,
   RequestDismissParams,
   RequestRespondParams,
+  ScheduleChangedParams,
+  ScheduleIdParams,
+  ScheduleListResult,
+  ScheduleResult,
+  ScheduleSaveParams,
+  ScheduleSetPausedParams,
   SkillsListParams,
   SkillsListResult,
   StreamCreditParams,
@@ -404,6 +410,11 @@ export const METHODS = {
   WORKTREE_LIST: "worktree/list",
   WORKTREE_CREATE: "worktree/create",
   WORKTREE_BRANCHES: "worktree/branches",
+  SCHEDULE_LIST: "schedule/list",
+  SCHEDULE_SAVE: "schedule/save",
+  SCHEDULE_SET_PAUSED: "schedule/setPaused",
+  SCHEDULE_RUN_NOW: "schedule/runNow",
+  SCHEDULE_DELETE: "schedule/delete",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
   MESH_RECEIPT: "mesh/receipt",
@@ -433,6 +444,7 @@ export const NOTIFICATIONS = {
   DIALOG_RESULT: "dialog/result",
   PROJECT_ICON_PROGRESS: "projectIcon/progress",
   PROJECT_UPDATED: "project/updated",
+  SCHEDULE_CHANGED: "schedule/changed",
   DISCOVERY_UPDATED: "discovery/updated",
   TERMINAL_DETACH: "terminal/detach",
   TERMINAL_EXITED: "terminal/exited",
@@ -773,6 +785,16 @@ export interface RequestMap {
   "worktree/create": { params: WorktreeCreateParams; result: WorktreeCreateResult };
   /** The branches a new worktree can start from (P613, under `worktreeBase`). */
   "worktree/branches": { params: WorktreeBranchesParams; result: WorktreeBranchesResult };
+  /** Every schedule stored on the target. */
+  "schedule/list": { params: Empty; result: ScheduleListResult };
+  /** Save a new schedule or replace one's draft. Only from an attached client. */
+  "schedule/save": { params: ScheduleSaveParams; result: ScheduleResult };
+  /** **Pause** or **Resume** a schedule. */
+  "schedule/setPaused": { params: ScheduleSetPausedParams; result: ScheduleResult };
+  /** **Run now**: a run outside the *when* (still skipped while the previous one runs). */
+  "schedule/runNow": { params: ScheduleIdParams; result: ScheduleResult };
+  /** **Delete** a schedule. Its runs stay as ordinary threads. */
+  "schedule/delete": { params: ScheduleIdParams; result: Empty };
   /** Target → hub: carry a message to another target; answered once durably queued. */
   "mesh/relay": { params: MeshRelayParams; result: MeshReceiptResult };
   /** Hub → target: put a message into a recipient's mailbox; answered once on disk. */
@@ -827,6 +849,8 @@ export interface NotificationMap {
   "projectIcon/progress": ProjectIconOperation;
   /** The project list changed (created, renamed, deleted); carries every project. */
   "project/updated": ProjectListResult;
+  /** A schedule was saved, ran, was paused or deleted (P627). The hub relays it. */
+  "schedule/changed": ScheduleChangedParams;
   /** The discovery caps changed. */
   "discovery/updated": DiscoveryCapsResult;
   /** Release one terminal attachment. */
@@ -1017,6 +1041,11 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "worktree/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "worktree/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "worktree/branches": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "schedule/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "schedule/save": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "schedule/setPaused": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "schedule/runNow": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "schedule/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/receipt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -1052,6 +1081,7 @@ export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: Notific
   "dialog/result": { direction: "daemonToChannel", class: "control" },
   "projectIcon/progress": { direction: "daemonToHost", class: "control" },
   "project/updated": { direction: "daemonToHost", class: "control" },
+  "schedule/changed": { direction: "daemonToHost", class: "control" },
   "discovery/updated": { direction: "daemonToHost", class: "control" },
   "terminal/detach": { direction: "hostToDaemon", class: "control" },
   "terminal/exited": { direction: "daemonToHost", class: "control" },

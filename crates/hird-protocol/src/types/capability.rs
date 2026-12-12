@@ -78,6 +78,8 @@ open_enum! {
         /// `base` (P613).
         WorktreeBase = "worktreeBase",
         ThreadWake = "threadWake",
+        /// As a daemon feature: `hirdd` stores and fires schedules (`schedule/*`, P627).
+        Schedules = "schedules",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.
         ThreadFamilyDelete = "threadFamilyDelete",

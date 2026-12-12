@@ -660,6 +660,23 @@ catalogue! {
         WorktreeBranches = "worktree/branches" as WORKTREE_BRANCHES:
             t::WorktreeBranchesParams => t::WorktreeBranchesResult, HostToDaemon, request Control, response Control;
 
+        // ── Schedules (P627, under the `schedules` feature) ───────────────────────────────
+        /// Every schedule stored on the target.
+        ScheduleList = "schedule/list" as SCHEDULE_LIST:
+            t::ScheduleListParams => t::ScheduleListResult, HostToDaemon, request Control, response Control;
+        /// Save a new schedule or replace one's draft. Only from an attached client.
+        ScheduleSave = "schedule/save" as SCHEDULE_SAVE:
+            t::ScheduleSaveParams => t::ScheduleResult, HostToDaemon, request Control, response Control, op;
+        /// **Pause** or **Resume** a schedule.
+        ScheduleSetPaused = "schedule/setPaused" as SCHEDULE_SET_PAUSED:
+            t::ScheduleSetPausedParams => t::ScheduleResult, HostToDaemon, request Control, response Control, op;
+        /// **Run now**: a run outside the *when* (still skipped while the previous one runs).
+        ScheduleRunNow = "schedule/runNow" as SCHEDULE_RUN_NOW:
+            t::ScheduleIdParams => t::ScheduleResult, HostToDaemon, request Control, response Control, op;
+        /// **Delete** a schedule. Its runs stay as ordinary threads.
+        ScheduleDelete = "schedule/delete" as SCHEDULE_DELETE:
+            t::ScheduleIdParams => t::Empty, HostToDaemon, request Control, response Control, op;
+
         // ── Agent mesh ─────────────────────────────────────────────────────────────────
         /// Target → hub: carry a message to another target; answered once durably queued.
         MeshRelay = "mesh/relay" as MESH_RELAY:
@@ -742,6 +759,9 @@ catalogue! {
         /// The project list changed (created, renamed, deleted); carries every project.
         ProjectUpdated = "project/updated" as PROJECT_UPDATED:
             t::ProjectListResult, DaemonToHost, Control;
+        /// A schedule was saved, ran, was paused or deleted (P627). The hub relays it.
+        ScheduleChanged = "schedule/changed" as SCHEDULE_CHANGED:
+            t::ScheduleChangedParams, DaemonToHost, Control;
         /// The discovery caps changed.
         DiscoveryUpdated = "discovery/updated" as DISCOVERY_UPDATED:
             t::DiscoveryCapsResult, DaemonToHost, Control;
