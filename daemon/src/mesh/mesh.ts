@@ -7,6 +7,7 @@ import { recordTime } from "../util/load.js";
 // with no hub (D73). Only work that involves another target goes through the hub, over the
 // one connection the hub holds to this target.
 
+import { connectionDiagnostics } from "./connection-diagnostics.js";
 import { Catalog, parseCatalogEdit } from "./catalog.js";
 import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsResult } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
@@ -1010,6 +1011,8 @@ export class Mesh implements CoreMeshHooks {
         case "whoami":
           text = this.whoami(rt);
           break;
+        case "connection_diagnostics":
+          return await connectionDiagnostics(a, query => this.hubQuery(this.addressOf(rt.id), this.selfId(), query));
         case "list_targets":
           text = await this.listTargets(rt);
           break;
