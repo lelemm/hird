@@ -1,6 +1,7 @@
 package dev.hird.android.ui.transcript
 
 import dev.hird.android.core.FrameJson
+import dev.hird.android.ui.groupTurnDiffs
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -11,6 +12,23 @@ import org.junit.Test
 import java.nio.file.Files
 
 private fun obj(s: String): JsonObject = FrameJson.parseToJsonElement(s).jsonObject
+
+class TurnDiffTest {
+    @Test
+    fun onlyOpenSummariesCollectTheirOwnFilesInEditOrder() {
+        val first = obj("""{"id":"edit","turnId":"a","activityToggle":{"id":"toggleFile:0"}}""")
+        val second = obj("""{"id":"~file:1:edit","turnId":"a","activityToggle":{"id":"toggleFile:1"}}""")
+        val command = obj("""{"id":"cmd","turnId":"a","activityToggle":{"id":"toggleActivity"}}""")
+        val answer = obj("""{"id":"reply","turnId":"a","kind":"agent"}""")
+        val summary = obj("""{"kind":"changes","turnId":"a","groupOpen":true}""")
+        val other = obj("""{"id":"other","turnId":"b","activityToggle":{"id":"toggleFile:0"}}""")
+        val closed = obj("""{"kind":"changes","turnId":"b","groupOpen":false}""")
+        val rows = listOf(first, command, second, answer, summary, other, closed)
+        assertEquals(listOf(command, answer, summary, first, second, other, closed), groupTurnDiffs(rows))
+        val withoutSummary = rows - summary
+        assertEquals(withoutSummary, groupTurnDiffs(withoutSummary))
+    }
+}
 
 class AnchorTest {
     @Test

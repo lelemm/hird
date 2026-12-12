@@ -68,6 +68,25 @@ import dev.hird.android.ui.transcript.timelineGestures
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
+/** Keep the original row keys and actions. Only an open summary collects its turn's diffs. */
+internal fun groupTurnDiffs(rows: List<JsonObject>): List<JsonObject> {
+    val open = rows.filter { it["kind"].text == "changes" && it["groupOpen"].flag() }
+        .mapNotNullTo(mutableSetOf()) { it["turnId"].text }
+    if (open.isEmpty()) return rows
+    val (files, others) = rows.partition {
+        it["turnId"].text in open && it["activityToggle"]["id"].str.startsWith("toggleFile:")
+    }
+    val byTurn = files.groupBy { it["turnId"].text }
+    return buildList(rows.size) {
+        for (row in others) {
+            add(row)
+            if (row["kind"].text == "changes") addAll(byTurn[row["turnId"].text].orEmpty())
+        }
+    }
+}
+
+private data class PendingChanges(val summary: JsonObject, val turnSize: Int)
+
 /** The thread (A05, A07, A12): header, transcript, request cards, composer, control row, pill. */
 @Composable
 fun ThreadScreen(
@@ -119,7 +138,7 @@ fun ThreadScreen(
     val pinnedWakeId = pinnedWake?.get("id").text
     val transcriptRows = transcript["rows"]
     val rows = remember(transcriptRows, pinnedWakeId) {
-        val projected = transcriptRows.objects
+        val projected = groupTurnDiffs(transcriptRows.objects)
         if (pinnedWakeId == null) projected else projected.filterNot {
             it["kind"].text == "wakeSchedule" && it["id"].text == pinnedWakeId
         }
@@ -182,6 +201,21 @@ fun ThreadScreen(
         // Rows already seen: everything while the end is followed.
         var seenCount by remember(threadId) { mutableStateOf(rows.size) }
         if (follow && seenCount != rows.size) seenCount = rows.size
+        // Show all can also expand earlier work. Position the heading after the
+        // controller updates the rows and exclude the revealed work from new messages.
+        var pendingChanges by remember(threadId) { mutableStateOf<PendingChanges?>(null) }
+        LaunchedEffect(pendingChanges, rows) {
+            val pending = pendingChanges ?: return@LaunchedEffect
+            val tapped = pending.summary
+            val index = rows.indexOfFirst { it["id"] == tapped["id"] }
+            if (index < 0) pendingChanges = null
+            else if (rows[index]["groupOpen"].flag() != tapped["groupOpen"].flag()) {
+                listState.scrollToItem(index)
+                seenCount += rows.count { it["turnId"] == tapped["turnId"] } - pending.turnSize
+                follow = !listState.canScrollForward && !historyAway
+                pendingChanges = null
+            }
+        }
         val page = transcript["page"]
         val showJump = rows.isNotEmpty() && (historyAway || !atEnd && !follow)
         val density = LocalDensity.current
@@ -208,10 +242,13 @@ fun ThreadScreen(
             )) {
                 itemsIndexed(rows, key = { index, row -> row["id"].text ?: "~row:$index" }, contentType = { _, row -> row["kind"].str }) { _, row ->
                     // "Unread from here": drawn inside the row's item, so row indices stay the list's.
-                    if (unread.dividerBefore == row["id"].str) Column {
-                        dev.hird.android.ui.transcript.UnreadDivider(unread.count)
-                        ThreadTranscriptRow(row, threadId, states, send)
-                    } else ThreadTranscriptRow(row, threadId, states, send)
+                    Column {
+                        if (unread.dividerBefore == row["id"].str) dev.hird.android.ui.transcript.UnreadDivider(unread.count)
+                        ThreadTranscriptRow(row, threadId, states, send) {
+                            follow = false
+                            pendingChanges = PendingChanges(row, rows.count { it["turnId"] == row["turnId"] })
+                        }
+                    }
                 }
             } }
             if (showJump) {
@@ -257,6 +294,7 @@ fun ThreadScreen(
             LaunchedEffect(listState) {
                 listState.interactionSource.interactions.collect {
                     if (it is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                        pendingChanges = null
                         dragged = true
                         follow = false
                     }
@@ -325,7 +363,7 @@ fun ThreadScreen(
                 // The focus that the unread marker's own jump causes is the marker's to apply.
                 if (unread.jumping) { appliedFocus = token; return@LaunchedEffect }
                 val id = transcript["focusId"].text ?: return@LaunchedEffect
-                val i = rows.indexOfFirst { it["id"].str == id || it["actionId"].str == id }
+                val i = rows.indexOfFirst { it["id"].str == id || (it["kind"].text != "changes" && it["actionId"].str == id) }
                 if (i >= 0) {
                     appliedFocus = token
                     follow = false
@@ -466,9 +504,13 @@ private fun ThreadTranscriptRow(
     threadId: String,
     states: TranscriptStates,
     send: (String, Any?) -> Unit,
+    onToggleChanges: () -> Unit,
 ) {
     val kind = row["kind"].str
-    val action: (Map<String, Any?>) -> Unit = { send("transcript.action", it) }
+    val action: (Map<String, Any?>) -> Unit = {
+        if (it["action"] == "toggleTurnChanges") onToggleChanges()
+        send("transcript.action", it)
+    }
     when (kind) {
         "wakeDelivery", "wakeOutcome" -> WakeHistoryRow(row, kind == "wakeDelivery", threadId, action)
         else -> TranscriptRow(row, threadId, states.of(threadId, row["id"].str), action)
