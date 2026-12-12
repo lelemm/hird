@@ -456,7 +456,10 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     && app.demo.is_some() && app.ui.platform == hird_core::input::Platform::Android;
                 let recovery = (command == "settings.action" && settings::hub_recovery_command_allowed(&app, payload))
                     || (command == "settings.close" && app.hub_recovery_action(&Action::Settings(false)));
-                if !demo_fixture && !recovery && !hird_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
+                // Call notifications can arrive before the cached thread list is reconciled.
+                // Only a live invitation or an exact running peer can bypass the stale UI gate.
+                let live_call = crate::voice_call::live_command(&app, command, payload);
+                if !demo_fixture && !recovery && !live_call && !hird_core::startup::frame_command_allowed(stale, frame["startupRevision"].as_u64(), app.startup_revision(), command) {
                     continue;
                 }
                 if command == "shell.threadVisible" {
@@ -960,6 +963,29 @@ fn a_refused_older_client_still_reports_the_hubs_build() {
 
 #[cfg(test)]
 #[test]
+fn incoming_actions_require_a_live_invite_and_identical_refusals_have_distinct_attempts() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let mut offer = json!({"key":"thread:box/thread", "sdpOffer":"offer", "incomingCallId":"invite"});
+    let start = "shell.voiceCallStart";
+    app.client.incoming_agent_call = Some(json!({"id":"invite","threadId":"box/thread"}));
+    assert!(crate::voice_call::live_command(&app, start, &offer));
+    assert!(!crate::voice_call::live_command(&app, start, &json!({"key":"thread:box/thread"})));
+    assert!(!crate::voice_call::live_command(&app, "shell.answerAgentCall", &json!({"id":"old"})));
+    app.client.incoming_agent_call = None;
+    assert!(!crate::voice_call::live_command(&app, start, &offer));
+    for id in ["first", "second"] {
+        offer["attemptId"] = json!(id);
+        dispatch(&mut app, &ctx, &mut None, start, &offer).unwrap();
+        let frame = crate::voice_call::shell_view(&app).unwrap();
+        assert_eq!(frame["attemptId"], id);
+        assert_eq!(frame["state"], "error");
+        assert!(frame["error"].as_str().unwrap().contains("expired"));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn shell_descriptor_withdraws_the_recovered_target_notice() {
     use hird_protocol::attach::ConnectionStatus;
     let ctx = egui::Context::default();
@@ -1223,22 +1249,31 @@ fn dispatch(
             if let Some(address) = string(payload, "key").strip_prefix("thread:")
                 && let Some(key) = ThreadKey::from_address(&Address(address.to_owned()))
             {
+                app.voice_call.attempt = optional_string(payload, "attemptId").map(|id| (key.clone(), id.to_owned()));
                 if let Some(invite) = optional_string(payload, "incomingCallId") {
                     crate::voice_call::invited(app, &key, string(payload, "sdpOffer").to_owned(), optional_string(payload, "language"), invite);
-                } else if app.client.state.may_act(&key) {
-                    let _ = crate::voice_call::start(app, &key, string(payload, "sdpOffer").to_owned(), optional_string(payload, "language"));
+                } else if !app.client.state.may_act(&key) {
+                    app.voice_call.refused = Some((key, "This thread is not available for a call right now.".into()));
+                } else if let Err(why) = crate::voice_call::start(app, &key, string(payload, "sdpOffer").to_owned(), optional_string(payload, "language")) {
+                    app.voice_call.refused = Some((key, why));
                 }
             }
             None
         }
         "shell.voiceCallEnd" | "shell.voiceCallPause" | "shell.voiceCallReady" => {
-            if app.client.voice_call().is_some_and(|c| format!("thread:{}", c.key) == string(payload, "key")) {
+            if app.client.voice_call().is_some_and(|c| format!("thread:{}", c.key) == string(payload, "key"))
+                && (payload.get("attemptId").is_none() || crate::voice_call::live_command(app, command, payload))
+            {
                 match command {
                     "shell.voiceCallEnd" => app.client.voice_call_end(),
                     "shell.voiceCallPause" => app.client.voice_call_pause(),
                     _ => app.client.voice_call_media(payload["connected"].as_bool().unwrap_or(true)),
                 }
             }
+            None
+        }
+        "shell.answerAgentCall" => {
+            app.client.answer_agent_call(string(payload, "id"));
             None
         }
         "shell.dismissAgentCall" => {

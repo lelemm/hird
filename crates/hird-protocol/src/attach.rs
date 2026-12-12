@@ -330,6 +330,8 @@ pub mod names {
     pub const USER_ACTIVITY: &str = "hub/userActivity";
     /// Hub → selected Android window: an incoming call, or null to withdraw it.
     pub const AGENT_CALL_INCOMING: &str = "hub/voiceCall/incoming";
+    /// Window → hub: Answer was tapped. Reserve the invitation while preparing the offer.
+    pub const AGENT_CALL_ANSWER: &str = "hub/voiceCall/answerIncoming";
     /// Window → hub: decline or dismiss the matching incoming invitation.
     pub const AGENT_CALL_DISMISS: &str = "hub/voiceCall/dismissIncoming";
 
