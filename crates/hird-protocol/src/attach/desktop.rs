@@ -115,6 +115,13 @@ pub struct DesktopEntry {
     pub height: Option<u16>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resizable: bool,
+    /// Real touch (MS-RDPEI) can be sent now: the touch-mode toggle is offered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub touch: bool,
+    /// Another entry is the same server (same certificate) reached from another target, and has
+    /// the session: opening this one joins it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<DesktopRef>,
     /// For `needsEntra` through the client's browser: the page to open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entra_url: Option<String>,
@@ -232,10 +239,33 @@ pub enum DesktopInput {
     Wheel { vertical: bool, units: i16 },
     /// A set-1 scancode; extended keys carry `0xE0` in the high byte.
     Key { scancode: u16, down: bool },
+    /// One frame of changed fingers (touch mode, MS-RDPEI), each with a stable id; ignored while
+    /// the entry's `touch` is false.
+    Touch { contacts: Vec<DesktopTouchContact> },
     /// Text from a soft keyboard or an input method, sent as Unicode key events.
     Text { text: String },
     /// Release every key and button held (focus left the desktop).
     ReleaseAll,
+}
+
+/// Where a finger is in a touch frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DesktopTouchPhase {
+    Started,
+    Moved,
+    Ended,
+    Canceled,
+}
+
+/// One finger, in desktop pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTouchContact {
+    pub id: u64,
+    pub x: u16,
+    pub y: u16,
+    pub phase: DesktopTouchPhase,
 }
 
 /// `hub/desktop/input` (interactive class): this client's input, in order.

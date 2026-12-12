@@ -43,6 +43,7 @@ Processes ([02 Architecture](02-architecture.md#processes)):
 | Pending approvals and questions | `hirdd` journal | Answering one is the user's decision; a forged or auto answer is code execution. |
 | Agent identity (`from` on mesh messages, `spawnedBy`) | stamped by `hirdd` | A parent's messages act for the user (P442); forging that identity is privilege escalation. |
 | Release artefacts and `manifest.json` | GitHub releases, the updater, stage 0 | What runs on every machine after an update. |
+| Entra sign-in for RDP (P693) | Target and hub memory | The hub holds the PoP private key. The target redeems the authorization code for one key-bound token. The code, verifier, token and nonce must stay out of logs, journals and caches. |
 | The pinned runtime checksums | compiled into HIRD (`hird-transport/src/runtime.rs`) | Decide which Node.js binary runs `hirdd` on a target. |
 
 ## Actors
@@ -160,14 +161,25 @@ A change that breaks one is a finding unless the same change adds a decision tha
   128 KiB from a hub or above 1 MiB from anyone else, and anything past that, corrupt data, or a piece that ends inside an inner frame is a
   fatal framing error. Memory per connection is fixed by these limits (about 1 MiB on the hub's end with zstd);
   a hostile admitted client cannot grow it.
+- **Entra sign-in for RDP (P693).** The hub chooses Entra from the RDP server's
+  negotiation and NTLM policy. The target can host the page for another machine.
+  Its own join state is informational. The resource must name one RDP server.
+  The target accepts only Microsoft Entra HTTPS authorities for the public, US Government
+  and China clouds. Discovery may select paths on the same origin. Token requests never
+  follow redirects. Windows PowerShell receives a fixed script with base64 JSON data on
+  stdin. NuGet is a download source only. The daemon pins the WebView2 SDK archive by
+  SHA-256 before extraction and checks all three DLLs before loading them. A fresh per-use
+  WebView profile is removed after sign-in. A crash can leave files behind, so removal
+  remains available even if the device loses eligibility.
 - **Compression side channel (CRIME/BREACH).** Content an attacker can influence (a web page or
   file an agent reads, a tool's output) shares the compressed context with whatever else flows in
   that direction, and the encrypted transport (SSH, WireGuard) still shows lengths. Messages that
   may carry a secret therefore never enter the context: a message frame naming
-  `request/respond`, `inbox/respond` or `hub/ssh/signIn` is always written plain
+  `request/respond`, `inbox/respond`, `desktop/entraSignIn` or `hub/ssh/signIn` is always written plain
   (`hird_protocol::compress::SECRET_METHODS`, mirrored in `daemon/src/protocol/compression.ts`),
   and so is every fragment of an oversized JSON message (data stream `0`), whose method a
-  fragment cannot show.
+  fragment cannot show. Replies omit the method name, so the daemon marks Entra reply
+  frames before scheduling them. Both compressors also recognize the `aadNonce` result field.
   A new method that carries a secret (a password, a token, a secret form value) must be added to
   that list in the same change. Secret answers are already redacted before they are echoed back
   in a transcript. Residual risk: text a user types into an ordinary prompt and its echo in the

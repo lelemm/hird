@@ -18,12 +18,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use hird_protocol::attach::{
-    DesktopAnswer, DesktopAnswerParams, DesktopButton, DesktopChangedParams, DesktopEntry, DesktopFailure, DesktopFailureKind, DesktopFrame, DesktopInput, DesktopInputParams,
+    DesktopAnswer, DesktopAnswerParams, DesktopButton, DesktopTouchPhase, DesktopChangedParams, DesktopEntry, DesktopFailure, DesktopFailureKind, DesktopFrame, DesktopInput, DesktopInputParams,
     DesktopListResult, DesktopOpenParams, DesktopOpenResult, DesktopRef, DesktopResizeParams, DesktopState, DesktopStreamParams,
 };
-use hird_protocol::methods::{DesktopEndpoints, DesktopProbe, StreamCredit, TunnelClose};
+use hird_protocol::methods::{DesktopEndpoints, DesktopEntraSignIn, DesktopProbe, StreamCredit, TunnelClose};
 use hird_protocol::{
-    DesktopEndpointKind, DesktopEndpointsResult, DesktopMethod, DesktopProbeParams, DesktopProbeResult, DesktopReach, StreamCreditParams, StreamId, TargetId, TunnelCloseParams,
+    DesktopEndpointKind, DesktopEndpointsResult, DesktopEntraSignInParams, DesktopMethod, DesktopProbeParams, DesktopProbeResult, DesktopReach, StreamCreditParams, StreamId, TargetId, TunnelCloseParams,
     TunnelOpenParams, TunnelOpenResult,
 };
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,8 @@ const FRAME_LEVEL: i32 = 1;
 pub(crate) enum Event {
     /// The session has something (bytes, a picture, a status change).
     Wake(DesktopRef),
+    /// A proof-of-possession key for an Entra sign-in is made (off the core's thread).
+    EntraKey(DesktopRef, Result<Box<hird_rdp::entra::PopKey>, String>),
 }
 
 /// What is remembered about a desktop, on disk.
@@ -113,11 +115,15 @@ struct Desk {
     /// The method chosen for the attempt in progress.
     method: Option<DesktopMethod>,
     driver: Option<StreamId>,
+    /// The key an Entra sign-in in progress binds its token to; held in memory only.
+    entra_key: Option<Box<hird_rdp::entra::PopKey>>,
+    /// The machine's identity as its target reported it (hashed).
+    machine_id: Option<String>,
 }
 
 impl Desk {
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
-        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None }
+        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, machine_id: None }
     }
 }
 
@@ -138,6 +144,8 @@ enum Next {
     Certificate,
     Password,
     Connect(DesktopMethod),
+    /// Sign in with Entra: on the target when it can host the page.
+    Entra,
     Fail(DesktopFailure),
 }
 
@@ -177,7 +185,7 @@ fn next_step(kind: &DesktopEndpointKind, probe: Option<&DesktopProbeResult>, rem
     };
     match method {
         DesktopMethod::Nla => (Next::Password, Some(pin)),
-        DesktopMethod::Entra => (Next::Fail(failure(DesktopFailureKind::Entra, "Signing in with Microsoft Entra ID from the hub is not built yet.")), Some(pin)),
+        DesktopMethod::Entra => (Next::Entra, Some(pin)),
         m => (Next::Connect(m), Some(pin)),
     }
 }
@@ -223,6 +231,22 @@ fn rdp_input(input: &DesktopInput) -> Vec<hird_rdp::Input> {
         }
         DesktopInput::Wheel { vertical, units } => vec![Input::Wheel { vertical: *vertical, units: *units }],
         DesktopInput::Key { scancode, down } => vec![Input::Key { scancode: *scancode, down: *down }],
+        DesktopInput::Touch { contacts } => vec![Input::Touch {
+            contacts: contacts
+                .iter()
+                .map(|c| hird_rdp::TouchContact {
+                    id: c.id,
+                    x: c.x,
+                    y: c.y,
+                    phase: match c.phase {
+                        DesktopTouchPhase::Started => hird_rdp::TouchPhase::Started,
+                        DesktopTouchPhase::Moved => hird_rdp::TouchPhase::Moved,
+                        DesktopTouchPhase::Ended => hird_rdp::TouchPhase::Ended,
+                        DesktopTouchPhase::Canceled => hird_rdp::TouchPhase::Canceled,
+                    },
+                })
+                .collect(),
+        }],
         DesktopInput::Text { text } => text.chars().flat_map(|c| [Input::Unicode { character: c, down: true }, Input::Unicode { character: c, down: false }]).collect(),
         DesktopInput::ReleaseAll => vec![Input::ReleaseAll],
     }
@@ -304,11 +328,30 @@ impl Desktops {
         }
     }
 
+    /// Another entry that is the same desktop and has a live session: both discovered, their
+    /// targets report the same machine identity, and they present the same certificate. A
+    /// certificate alone is not enough (two servers can present one).
+    fn alias_with_session(&self, desktop: &DesktopRef) -> Option<DesktopRef> {
+        let d = self.desks.get(desktop)?;
+        let machine = d.machine_id.as_ref().filter(|_| d.discovered)?;
+        let sha = d.probe.as_ref()?.certificate.as_ref()?.sha256.clone();
+        self.desks
+            .iter()
+            .find(|(r, o)| {
+                *r != desktop
+                    && o.live.is_some()
+                    && o.discovered
+                    && o.machine_id.as_ref() == Some(machine)
+                    && o.probe.as_ref().and_then(|p| p.certificate.as_ref()).is_some_and(|c| c.sha256.eq_ignore_ascii_case(&sha))
+            })
+            .map(|(r, _)| r.clone())
+    }
+
     fn entry(&self, desktop: &DesktopRef) -> Option<DesktopEntry> {
         let d = self.desks.get(desktop)?;
-        let (width, height, resizable) = match d.live.as_ref().map(|l| &l.last) {
-            Some(hird_rdp::Status::Connected { width, height, resizable, .. }) => (Some(*width), Some(*height), *resizable),
-            _ => (None, None, false),
+        let (width, height, resizable, touch) = match d.live.as_ref().map(|l| &l.last) {
+            Some(hird_rdp::Status::Connected { width, height, resizable, touch, .. }) => (Some(*width), Some(*height), *resizable, *touch),
+            _ => (None, None, false, false),
         };
         Some(DesktopEntry {
             desktop: desktop.clone(),
@@ -323,6 +366,8 @@ impl Desktops {
             width,
             height,
             resizable,
+            touch,
+            same_as: if d.live.is_none() { self.alias_with_session(desktop) } else { None },
             entra_url: None,
             saved: d.remembered.saved,
             viewers: u32::try_from(self.viewers.values().filter(|v| &v.desktop == desktop).count()).unwrap_or(u32::MAX),
@@ -372,6 +417,7 @@ impl Core {
             let desk = self.desktops.desks.entry(key.clone()).or_insert_with(|| Desk::new(e.kind.clone(), Remembered::default()));
             desk.kind = e.kind;
             desk.discovered = true;
+            desk.machine_id = e.machine_id;
             if desk.live.is_none() {
                 desk.probe = Some(e.probe);
                 desk.state = DesktopState::Idle;
@@ -462,21 +508,24 @@ impl Core {
     /// `hub/desktop/open`: this client shows the desktop; start the session if there is none.
     pub(super) fn desktop_open(&mut self, client: ClientKey, p: &DesktopOpenParams) -> Result<Value, ErrorObject> {
         self.desktops_loaded();
-        if !self.desktops.desks.contains_key(&p.desktop) {
+        let Some(d) = self.desktops.desks.get(&p.desktop) else {
             return Err(err(ErrorCode::InvalidParams, "unknown desktop"));
-        }
+        };
+        // One session per server: the same server reached another way joins the session it has.
+        let desktop = if d.live.is_none() { self.desktops.alias_with_session(&p.desktop).unwrap_or_else(|| p.desktop.clone()) } else { p.desktop.clone() };
         let stream = self.next_attach_stream();
-        self.desktops.viewers.insert(stream, Viewer { client, desktop: p.desktop.clone(), in_flight: false, dirty: None, width: p.width, height: p.height });
+        self.desktops.viewers.insert(stream, Viewer { client, desktop: desktop.clone(), in_flight: false, dirty: None, width: p.width, height: p.height });
+        let p = DesktopOpenParams { desktop, ..p.clone() };
         let desk = self.desktops.desks.get_mut(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         desk.unwatched_since = None;
         desk.driver = Some(stream);
         if let Some(live) = &desk.live {
             live.session.set_visible(true);
             if let Some(v) = self.desktops.viewers.get_mut(&stream) {
-                // The whole picture, to start with.
+                // The whole picture, to start with: after the reply that names the stream.
                 v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
             }
-            self.desktop_pictures(&p.desktop);
+            let _ = self.tx.send(CoreEvent::Desktop(Event::Wake(p.desktop.clone())));
         } else if matches!(desk.state, DesktopState::Idle | DesktopState::Failed | DesktopState::Unavailable) {
             desk.method = None;
             self.desktop_advance(&p.desktop);
@@ -513,7 +562,75 @@ impl Core {
                 };
                 self.desktop_connect(desktop, session);
             }
+            Next::Entra => {
+                self.desktop_pin(desktop, pin);
+                self.desktop_entra_begin(desktop);
+            }
             Next::Fail(f) => self.desktop_set(desktop, DesktopState::Failed, Some(f)),
+        }
+    }
+
+    /// Starts an Entra sign-in: the key first (RSA generation takes a while, off this thread).
+    fn desktop_entra_begin(&mut self, desktop: &DesktopRef) {
+        let can_host = self.targets.get(&desktop.target).and_then(|t| t.conn.as_ref()).and_then(|c| c.session.features()).is_some_and(|f| f.allows(&hird_protocol::Capability::EntraSignIn));
+        if !can_host {
+            self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, "This server requires Microsoft Entra ID, and its target cannot show the sign-in page. Signing in from this device's browser is not built yet.")));
+            return;
+        }
+        self.desktop_set(desktop, DesktopState::NeedsEntra, None);
+        let tx = self.tx.clone();
+        let key = desktop.clone();
+        let spawned = std::thread::Builder::new().name("hird-entra-key".into()).spawn(move || {
+            let made = hird_rdp::entra::PopKey::generate().map(Box::new);
+            let _ = tx.send(CoreEvent::Desktop(Event::EntraKey(key, made)));
+        });
+        if spawned.is_err() {
+            self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, "The sign-in key could not be made.")));
+        }
+    }
+
+    fn desktop_entra_key(&mut self, desktop: &DesktopRef, made: Result<Box<hird_rdp::entra::PopKey>, String>) {
+        let still = self.desktops.desks.get(desktop).is_some_and(|d| d.state == DesktopState::NeedsEntra && d.live.is_none());
+        if !still {
+            return;
+        }
+        let key = match made {
+            Ok(k) => k,
+            Err(e) => {
+                self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, e)));
+                return;
+            }
+        };
+        let Some(name) = self.desktops.desks.get(desktop).and_then(|d| d.probe.as_ref()).and_then(|p| p.certificate.as_ref()).and_then(|c| c.name.clone()) else {
+            self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, "The server's certificate has no name to sign in to.")));
+            return;
+        };
+        let params = DesktopEntraSignInParams { resource: hird_rdp::entra::resource_for_name(&name), req_cnf: key.req_cnf(), authority: None, login_hint: None };
+        if let Some(d) = self.desktops.desks.get_mut(desktop) {
+            d.entra_key = Some(key);
+        }
+        if self.send::<DesktopEntraSignIn>(&desktop.target, &params, Pending::DesktopEntra { desktop: desktop.clone() }) {
+            self.flush(&desktop.target);
+        } else {
+            self.desktop_set(desktop, DesktopState::Unavailable, Some(failure(DesktopFailureKind::Unreachable, "The target is offline.")));
+        }
+    }
+
+    /// The target answered `desktop/entraSignIn`: connect with the token, or say why not.
+    pub(super) fn desktop_entra_answered(&mut self, target: &TargetId, desktop: &DesktopRef, outcome: Result<Value, ErrorObject>) {
+        let key = self.desktops.desks.get_mut(desktop).and_then(|d| d.entra_key.take());
+        match outcome.and_then(|w| self.decode_typed::<DesktopEntraSignIn>(target, w)) {
+            Ok(signed) => {
+                let Some(key) = key else { return };
+                let login = hird_rdp::entra::EntraLogin { access_token: signed.access_token, resource: signed.resource, aad_nonce: signed.aad_nonce, key: *key };
+                self.desktop_connect(desktop, hird_rdp::Method::Entra(Box::new(login)));
+            }
+            Err(e) => {
+                // `entra_needs_user`: the page did not finish by itself; showing it needs the cast.
+                let needs_user = e.code == ErrorCode::EntraNeedsUser;
+                let message = if needs_user { "The sign-in on the target needs you: sign in there once, then try again.".to_owned() } else { e.message };
+                self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, message)));
+            }
         }
     }
 
@@ -646,6 +763,7 @@ impl Core {
                 }
                 self.desktop_pump(&desktop);
             }
+            Event::EntraKey(desktop, made) => self.desktop_entra_key(&desktop, made),
         }
     }
 
@@ -677,7 +795,17 @@ impl Core {
                 hird_rdp::Status::Connecting => {}
                 hird_rdp::Status::Connected { .. } => self.desktop_set(desktop, DesktopState::Connected, None),
                 hird_rdp::Status::Closed(reason) => {
+                    // A policy that refuses the password path (NTLM, SEC_E_UNSUPPORTED_FUNCTION):
+                    // the server requires Entra when it accepts it (P692, the owner's rule).
+                    let ntlm_refused = matches!(reason, Some(hird_rdp::Failure::Credssp { status: 0x8009_0302, .. }));
+                    let entra_accepted = self.desktops.desks.get(desktop).and_then(|d| d.probe.as_ref()).is_some_and(|p| p.methods.iter().any(|m| m.accepted && m.method == DesktopMethod::Entra));
                     self.desktop_end(desktop, reason.as_ref().map(failure_of));
+                    if ntlm_refused && entra_accepted {
+                        if let Some(d) = self.desktops.desks.get_mut(desktop) {
+                            d.method = Some(DesktopMethod::Entra);
+                        }
+                        self.desktop_advance(desktop);
+                    }
                     return;
                 }
             }
@@ -755,9 +883,14 @@ impl Core {
         let Some(v) = self.desktops.viewers.get(&p.stream).filter(|v| v.client == client) else { return Err(err(ErrorCode::InvalidParams, "unknown desktop stream")) };
         let desktop = v.desktop.clone();
         let Some(d) = self.desktops.desks.get_mut(&desktop) else { return Err(err(ErrorCode::InvalidParams, "unknown desktop")) };
+        let size = (v.width, v.height);
         if let Some(l) = &d.live {
             for input in p.inputs.iter().flat_map(rdp_input) {
                 l.session.input(input);
+            }
+            // The client that last interacted drives the size (P698).
+            if d.driver != Some(p.stream) {
+                l.session.resize(size.0, size.1);
             }
         }
         d.driver = Some(p.stream);
@@ -935,6 +1068,34 @@ mod tests {
         let pixels = zstd::bulk::decompress(packed, 64).unwrap();
         assert_eq!(pixels, (20..28).collect::<Vec<u8>>());
         assert!(encode_frame(&screen, hird_rdp::Rect { left: 3, top: 0, right: 3, bottom: 2 }).is_none());
+    }
+
+    #[test]
+    fn only_the_same_machine_with_the_same_certificate_is_the_same_desktop() {
+        let r = |t: &str| DesktopRef { target: TargetId(t.into()), host: "172.21.224.1".into(), port: 3389 };
+        let desk = |machine: Option<&str>, sha: &str| {
+            let mut d = Desk::new(DesktopEndpointKind::WindowsHost, Remembered::default());
+            d.discovered = true;
+            d.machine_id = machine.map(str::to_owned);
+            d.probe = Some(probe(&[DesktopMethod::Nla], sha));
+            d
+        };
+        let mut desktops = Desktops::default();
+        desktops.desks.insert(r("a"), desk(Some("m"), "AA"));
+        desktops.desks.insert(r("b"), desk(Some("m"), "AA"));
+        desktops.desks.insert(r("c"), desk(Some("other"), "AA"));
+        desktops.desks.insert(r("d"), desk(None, "AA"));
+        assert_eq!(desktops.alias_with_session(&r("b")), None, "nobody has a session yet");
+        // Give `a` a session, as far as aliasing is concerned.
+        let live = hird_rdp::Session::start(
+            hird_rdp::Options { server_name: "x".into(), width: 200, height: 200, client_name: "t".into(), certificate: None },
+            hird_rdp::Method::RemoteScreen,
+            Arc::new(|| {}),
+        );
+        desktops.desks.get_mut(&r("a")).unwrap().live = Some(Live { session: live, remote: None, early: Vec::new(), woken: Arc::new(AtomicBool::new(false)), last: hird_rdp::Status::Connecting });
+        assert_eq!(desktops.alias_with_session(&r("b")), Some(r("a")), "same machine, same certificate");
+        assert_eq!(desktops.alias_with_session(&r("c")), None, "the same certificate on another machine is another desktop");
+        assert_eq!(desktops.alias_with_session(&r("d")), None, "no machine identity, no alias");
     }
 
     #[test]

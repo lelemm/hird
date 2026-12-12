@@ -118,6 +118,10 @@ pub struct DesktopEndpoint {
     pub kind: DesktopEndpointKind,
     pub protocol: DesktopProtocol,
     pub probe: DesktopProbeResult,
+    /// SHA-256 of the desktop machine's identity (Windows' `MachineGuid`, or `/etc/machine-id`),
+    /// so the hub can tell two targets reach the same machine (docs/18-desktop.md, P698).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
 }
 
 /// `desktop/endpoints`: every candidate, probed; `reason` when there is none to try.
@@ -125,6 +129,45 @@ pub struct DesktopEndpoint {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopEndpointsResult {
     pub endpoints: Vec<DesktopEndpoint>,
+    /// Entra join of the Windows host running the sign-in page, if known. Informational only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entra_joined: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// P693. The hub decides when the RDP server needs Entra and supplies that
+/// server's resource. The target hosts the page even for a different machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopEntraSignInParams {
+    pub resource: String,
+    /// Public confirmation of the hub's ephemeral PoP key.
+    pub req_cnf: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_hint: Option<String>,
+}
+
+/// One sign-in only. Never persist or forward to the window.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopEntraSignInResult {
+    pub access_token: String,
+    pub aad_nonce: String,
+    pub resource: String,
+}
+
+impl std::fmt::Debug for DesktopEntraSignInResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopEntraSignInResult").finish_non_exhaustive()
+    }
+}
+
+/// Remove the per-user SDK cache and sign-in profiles, even after eligibility changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopEntraSignInRemoveParams {
+    pub op_id: super::OpId,
 }

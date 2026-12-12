@@ -123,6 +123,7 @@ function env(over: Partial<Environment>): Environment {
     wsl: async () => true,
     networkingMode: async () => "nat",
     routes: async () => ROUTE,
+    machineId: async () => "m1",
     ask: fake({}),
     ...over,
   };
@@ -132,7 +133,7 @@ test("WSL with NAT lists the Windows host at the default gateway, probed", async
   const r = await desktopEndpoints(env({ ask: fake({}, { reach: "rdp", confirm: { kind: "accepted", selected: 8 } }) }));
   assert.equal(r.endpoints.length, 1);
   const e = r.endpoints[0]!;
-  assert.deepEqual([e.host, e.port, e.kind, e.protocol, e.probe.reach], ["172.21.224.1", 3389, "windowsHost", "rdp", "rdp"]);
+  assert.deepEqual([e.host, e.port, e.kind, e.protocol, e.probe.reach, e.machineId], ["172.21.224.1", 3389, "windowsHost", "rdp", "rdp", "m1"]);
 });
 
 test("WSL with mirrored networking lists loopback", async () => {
