@@ -5890,6 +5890,9 @@ impl Client {
             _ if r.steps.len() > 1 => S::Steps { action, steps: r.steps },
             O::Done => S::Done { action, output: r.output },
             O::Failed => S::Failed { action, reason: r.reason.unwrap_or_else(|| "the command did not succeed.".to_owned()), output: r.output },
+            // The sign-in may already have ended: its notification can arrive before this answer
+            // (the answer waits for the operation log). Then its end stays shown.
+            O::SignInStarted if !matches!(self.state.maintenance.get(&key), Some(S::Running(_))) => return,
             O::SignInStarted => S::SignIn(SignInWait { url: r.url, user_code: r.user_code, accepts_code: r.accepts_code, code: Default::default() }),
             O::Uncertain | O::NotStarted | O::Other(_) => S::Uncertain { action, reason: r.reason },
         };
@@ -7845,6 +7848,23 @@ mod voice_tests {
         client.on_routed(RoutedNotification { target: target.clone(), method: m::PROVIDER_INSTANCE_MAINTENANCE.to_owned(),
             params: json!({ "instance": "pi_one", "action": "signIn", "outcome": "done" }) });
         assert_eq!(row(&client).outcome.pop().unwrap().text, "Sign-in done.");
+    }
+
+    #[test]
+    fn a_sign_in_that_ended_before_its_answer_stays_ended() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::SignIn, false);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        // The end comes first (the answer waits for the operation log on the target)…
+        client.on_routed(RoutedNotification { target: target.clone(), method: m::PROVIDER_INSTANCE_MAINTENANCE.to_owned(),
+            params: json!({ "instance": "pi_one", "action": "signIn", "outcome": "failed", "reason": "it exited with code 1" }) });
+        // …then the answer that it started: the end stays, and no code field is offered.
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "signInStarted",
+            "url": "https://example.test/device", "acceptsCode": true }) });
+        let r = row(&client);
+        assert!(!r.wants_code);
+        assert!(r.outcome.last().unwrap().text.starts_with("Sign-in failed"), "{:?}", r.outcome);
     }
 
     #[test]
