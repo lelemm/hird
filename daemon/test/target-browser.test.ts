@@ -274,8 +274,14 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   assert.ok(Buffer.from(frame.params.data, "base64").subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), "a JPEG");
   assert.equal((await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "innerWidth + 'x' + navigator.maxTouchPoints" } } as any) as any).value, "412x5",
     "the page lays out at the client's size, with touch");
-  await service.frameAck("c1", frame.params.seq);
+  // Let the page finish resizing while the first frame is still with the client. Edge
+  // may discard the update and leave a static page frozen until the next interaction.
+  await service.input({ cast: "c1", samples: [], viewport: { width: 950, height: 800, scale: 2, mobile: true, touch: true } });
+  await new Promise(resolve => setTimeout(resolve, 520));
   acking = true;
+  await service.frameAck("c1", frame.params.seq);
+  await until("the larger picture without another tap", () => notes.some(n => n.method === "targetBrowser/frame"
+    && n.params.cast === "c1" && n.params.seq > frame.params.seq && n.params.width === 950 && n.params.height === 800));
   const box = (await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "JSON.stringify(document.getElementById('name').getBoundingClientRect())" } } as any) as any).value;
   const r = JSON.parse(box);
   const at = { x: r.x + 5, y: r.y + r.height / 2 };
@@ -501,4 +507,53 @@ test("a tab keeps its handle when hirdd restarts, and a forgotten pairing takes 
   assert.deepEqual(first.tabs, [["tb-abcdef-41", "https://a/"], ["tb-abcdef-7", "https://b/"]]);
   assert.deepEqual(second.tabs, first.tabs, "the same tabs, the same handles, after a restart");
   assert.deepEqual(first.after, [], "a forgotten pairing's tabs are gone");
+});
+
+test("an agent tab can be stopped and cast before profile choice, with one winner across devices", async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const states: any[] = [];
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {},
+    broadcast: (method, p) => { if (method === "targetBrowser/castState") states.push(p); } });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const pairing = { id: "p-test", secret: "s", pairedAt: 0, grants: [{ threadId: "th", grantedAt: 0 }] };
+  (service.bridge as any).stored.pairings.push(pairing);
+  const calls: string[] = [];
+  const fake = Object.assign(new (await import("node:events")).EventEmitter(), {
+    pairing, open: true, close: () => {},
+    call: async (op: string, args: any) => {
+      calls.push(args.method ?? op);
+      if (op === "windows.create") return { windowId: 9, tabs: [{ tabId: 5 }] };
+      if (op === "tabs.update") {
+        for (const status of ["loading", "complete"]) (service as any).onEvent(fake, { name: "tabs.updated", tabId: 5, url: args.url, status });
+      }
+      return {};
+    },
+  });
+  service.bridge.connections.set(pairing.id, fake as any);
+  await service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any);
+  const state = service.threadState("th");
+  const tab = state.tabs[0].tab;
+  assert.equal(state.pairing, undefined);
+  assert.equal(state.connected, true);
+  assert.deepEqual(state.connectedTabs, [tab]);
+  fake.open = false;
+  assert.deepEqual(service.threadState("th").connectedTabs, []);
+  fake.open = true;
+  (service as any).onEvent(fake, { name: "tabs.updated", tabId: 5, status: "loading" });
+  const stopped = await service.userTab("th", { kind: "navigate", tab, history: "stop" });
+  assert.equal(stopped.tabs[0].loading, false);
+  assert.ok(calls.includes("Page.stopLoading"));
+  assert.ok(!calls.includes("tabs.reload"));
+
+  const cast = (id: string) => service.cast({ cast: id, threadId: "th", tab,
+    viewport: { width: 800, height: 600, scale: 1, mobile: false, touch: false } });
+  await Promise.all([cast("first"), cast("second")]);
+  assert.deepEqual(states.filter(s => s.ended), [{ cast: "first", ended: "The tab is shown on another device." }]);
+  await assert.rejects(service.input({ cast: "first", samples: [] }), /ended/);
+  await service.input({ cast: "second", samples: [] });
+  await Promise.all([cast("queued"), service.uncast("queued")]);
+  await service.input({ cast: "second", samples: [] });
+  await service.uncast("second");
+  assert.deepEqual(calls.filter(m => m.endsWith("Screencast")),
+    ["Page.startScreencast", "Page.stopScreencast", "Page.startScreencast", "Page.stopScreencast"]);
 });

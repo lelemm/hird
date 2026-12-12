@@ -567,12 +567,14 @@ Intune-managed Cloud PC**, as is everything about that machine.
   any other (P680). The user's own actions in the cast need no such permission (owner,
   2026-12-12).
 - **The tabs** of the thread there appear in its browser area, the user's and its agents'
-  (an agent's added without changing the user's view). Closing one closes it on the target.
+  (an agent's added without changing the user's view). Each tab follows its own profile's
+  connection, even before the user chooses a profile. Closing one closes it on the target.
 - **One cast per tab, in the client that shows it.** The window casts only the visible
   thread's active target tab; a tab no longer drawn is uncast at the end of that frame. The
   JPEG is decoded off the UI thread, and the frame is acknowledged once it is drawn.
 - The toolbar has back, forward, reload or stop, and the address. A cast that ended, or whose
-  window on the target is covered or minimized, says so over the last picture.
+  window on the target is covered or minimized, says so over the last picture. Losing the
+  connection to the hub ends the cast. Once reconnected, **Show again** starts a new one.
 
 
 ### On Android (slice 3)
@@ -588,7 +590,15 @@ Leaving the tab or backgrounding the client stops the cast.
 
 - Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1`, acknowledged
   only when the client has the frame; only to a client that shows the tab; bulk class; not
-  journaled. The viewport follows the client that last interacted.
+  journaled. The viewport follows the client that last interacted. The picture can grow with
+  the pane or display scale without restarting the cast. The window fits both CSS-pixel
+  and device-pixel images to the pane.
+- Chrome can miss the final change while a frame waits for acknowledgement. After input,
+  viewport changes or a load, if no new frame arrives within 250 ms of the last change or
+  acknowledgement (whichever is later), `hirdd` asks for one JPEG of the visible page.
+  A native frame supersedes a pending screenshot. The client acknowledges either kind
+  once drawn. A screenshot never clears the covered-window notice or restarts the timer
+  on a static page.
 - A covered or minimized window gives no frames on Wayland, and on Windows when the browser was
   not started with the anti-throttling switches (it is the user's browser, so HIRD cannot add
   them; P634). Silence alone is not enough, since a page that does not change sends no frames
@@ -599,7 +609,9 @@ Leaving the tab or backgrounding the client stops the cast.
 - Input (P625, owner): per pointer event, touch from a finger and mouse from a mouse; samples
   carry their capture time and `hirdd` replays them at their spacing after a short playout
   delay, dropping what went stale in a stall, so a page never gets a burst. Text as inserted
-  text and composition. This is for the user's input only; agents' actions stay tool calls.
+  text and composition. While the page has focus it gets Tab, the arrows and Escape. The
+  window uses the input queue's capture time and skips the mouse events emulated for a touch.
+  This is for the user's input only. Agents' actions stay tool calls.
 - Built (*Proposed details*): the window sends each frame's samples once per pass. `hirdd`
   plays a sample at its capture time plus the first sample's delay plus 40 ms. When it is more
   than 1 s behind, it starts again from the newest sample, so a backlog is never replayed. A

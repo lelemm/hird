@@ -368,7 +368,12 @@ inspection executes catalog files, and neither alters a loaded revision.
   hub sends its frames to that client only and ends the cast when that client detaches
   (`targetBrowser/castClosed`); a frame for a cast the hub does not know is not forwarded.
   Frames travel only on the existing connections and are not journaled, cached or written to
-  disk; the window keeps only the newest picture of a tab it shows.
+  disk. The window keeps only the newest picture of a tab it shows. Cast replacement is
+  serialized per tab. On losing the hub connection the client discards pending cast input
+  and waits for the user to show the tab again. The daemon limits the emulated viewport
+  to 4096 CSS pixels per side and the device scale to 4, including on resize. A catch-up
+  screenshot uses the same debugger connection, visible viewport and client routing as
+  streamed frames.
 - **The user's input** (`targetBrowser/input`) reaches only the tab of a cast the client holds,
   as pointer, key and text events the browser dispatches; it is never logged. Choosing a
   profile for a thread (`targetBrowser/use`) does not open it to that thread's agents: they

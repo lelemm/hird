@@ -118,3 +118,27 @@ fn answers_are_kept_not_asked_again_every_pass_and_an_ended_cast_waits_for_the_u
     c.target_uncast(&cast);
     assert_ne!(c.target_cast(&key, &tab, viewport), cast, "Show again starts a new one");
 }
+
+#[test]
+fn a_lost_hub_ends_casts_until_show_again() {
+    let (mut c, hub) = boot();
+    let target = c.state.targets.iter().find(|t| t.connected()).unwrap().entry.id.clone();
+    enable(&mut c, &target);
+    let key = c.state.threads.keys().find(|k| k.target == target).unwrap().clone();
+    let viewport = TargetBrowserViewport { width: 800, height: 600, scale: 1., mobile: false, touch: false };
+    let id = c.target_cast(&key, "tab", viewport.clone());
+    settle(&mut c, &hub);
+    let frame = c.target_take_frame(&id).unwrap();
+    c.target_cast(&key, "tab", TargetBrowserViewport { width: 600, ..viewport.clone() });
+    c.connection_lost();
+    c.rebind(Box::new(hub.clone()));
+    settle(&mut c, &hub);
+    assert_eq!(c.state.target_browser.casts[&id].ended.as_deref(), Some("The connection to the hub was lost."));
+    assert_eq!(c.target_cast(&key, "tab", viewport.clone()), id);
+    c.target_flush_input();
+    c.target_frame_drawn(&id, frame.seq);
+    settle(&mut c, &hub);
+    assert!(!hub.target_browser_seen().iter().any(|(m, _)| matches!(m.as_str(), "targetBrowser/frameAck" | "targetBrowser/input")));
+    c.target_uncast(&id);
+    assert_ne!(c.target_cast(&key, "tab", viewport), id);
+}

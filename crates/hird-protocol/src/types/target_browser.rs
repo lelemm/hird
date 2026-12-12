@@ -182,11 +182,14 @@ pub struct TargetBrowserThreadParams {
 pub struct TargetBrowserThreadState {
     /// The thread.
     pub thread_id: super::ThreadId,
-    /// The pairing the thread uses; absent: the thread does not use the browser on the target.
+    /// The pairing chosen by the user. Agents may have tabs before that choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pairing: Option<String>,
-    /// The profile's extension is connected now.
+    /// The chosen profile is connected, or, without a choice, any tab is connected.
     pub connected: bool,
+    /// Tab names whose own profile is connected. Older daemons only report `connected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_tabs: Option<Vec<String>>,
     /// The thread's tabs there, oldest first.
     pub tabs: Vec<super::BrowserTab>,
 }

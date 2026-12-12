@@ -31,6 +31,8 @@ struct Decoded {
 /// The front end's part of the casts.
 pub(crate) struct TargetUi {
     textures: HashMap<String, egui::TextureHandle>,
+    /// The egui capture clock mapped once onto each cast's clock.
+    clocks: HashMap<String, CaptureClock>,
     /// Fingers down, per cast: id → position in CSS pixels.
     touches: HashMap<String, BTreeMap<u32, (f64, f64)>>,
     /// Casts drawn this pass; the others stop at the end of it.
@@ -49,12 +51,30 @@ pub(crate) struct TargetUi {
 
 impl Default for TargetUi {
     fn default() -> Self {
-        Self { textures: HashMap::new(), touches: HashMap::new(), drawn: HashSet::new(), jobs: None, done: None, decoding: HashMap::new(),
+        Self { clocks: HashMap::new(), textures: HashMap::new(), touches: HashMap::new(), drawn: HashSet::new(), jobs: None, done: None, decoding: HashMap::new(),
             last_press: None, touch: false, edits: HashMap::new() }
     }
 }
 
+struct CaptureClock {
+    origin: f64,
+    start_ms: f64,
+}
+
+impl CaptureClock {
+    fn at(&self, seconds: f64) -> f64 {
+        self.start_ms + (seconds - self.origin) * 1000.
+    }
+}
+
 impl TargetUi {
+    fn forget(&mut self, cast: &str) {
+        self.clocks.remove(cast);
+        self.textures.remove(cast);
+        self.touches.remove(cast);
+        self.decoding.remove(cast);
+    }
+
     fn decoder(&mut self) -> &mpsc::Sender<(String, u64, Vec<u8>, egui::Context)> {
         if self.jobs.is_none() {
             let (tx, rx) = mpsc::channel::<(String, u64, Vec<u8>, egui::Context)>();
@@ -94,16 +114,16 @@ pub(crate) fn upkeep(app: &mut HirdApp, visible: Option<&ThreadKey>) {
     let stale: Vec<String> = app.client.state.target_browser.casts.keys().filter(|c| !drawn.contains(*c)).cloned().collect();
     for cast in stale {
         app.client.target_uncast(&cast);
-        app.preview_ui.target.textures.remove(&cast);
-        app.preview_ui.target.touches.remove(&cast);
-        app.preview_ui.target.decoding.remove(&cast);
+        app.preview_ui.target.forget(&cast);
     }
 }
 
 pub(super) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64, name: &str) {
     let p = app.p;
     let state = app.client.state.target_browser.threads.get(key).cloned();
-    let connected = state.as_ref().is_some_and(|s| s.connected);
+    let connected = state.as_ref().is_some_and(|s| {
+        s.connected_tabs.as_ref().map_or(s.connected, |tabs| tabs.iter().any(|t| t == name))
+    });
     let tab = state.as_ref().and_then(|s| s.tabs.iter().find(|t| t.tab == name).cloned());
     let address_id = ui.scope_id().with(("target-address", id));
     let editing = ui.memory(|m| m.has_focus(address_id));
@@ -117,7 +137,8 @@ pub(super) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64, nam
         ui.input_mut(|i| submit = i.consume_key(egui::Modifiers::NONE, Key::Enter));
     }
     let new_tab = name.is_empty();
-    let field = AddressField { loading: tab.as_ref().is_some_and(|t| t.loading), read_only: false, invalid: false };
+    let loading = tab.as_ref().is_some_and(|t| t.loading);
+    let field = AddressField { loading, read_only: false, invalid: false };
     let (_, rest) = if new_tab {
         let mut rest = ui.max_rect();
         let rect = egui::Rect::from_min_size(rest.min + egui::Vec2::splat(space::L), egui::vec2(rest.width() - space::L * 2., control::HEIGHT));
@@ -136,7 +157,7 @@ pub(super) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64, nam
             let [back_tool, forward_tool, reload_tool] = pane_view::BROWSER_LEADING_TOOLS;
             back = tool_at(ui, &p, hit(row.left()), back_tool, None, connected).clicked();
             forward = tool_at(ui, &p, hit(row.left() + stride), forward_tool, None, connected).clicked();
-            reload = tool_at(ui, &p, hit(row.left() + stride * 2.), if tab.as_ref().is_some_and(|t| t.loading) { Tool::StopPage } else { reload_tool }, None, connected).clicked();
+            reload = tool_at(ui, &p, hit(row.left() + stride * 2.), if loading { Tool::StopPage } else { reload_tool }, None, connected).clicked();
             let left = row.left() + stride * 3.;
             let rect = egui::Rect::from_min_max(egui::pos2(left, row.center().y - control::HEIGHT / 2.), egui::pos2(row.right(), row.center().y + control::HEIGHT / 2.));
             address_field(ui, &p, edit, address_id, rect, field);
@@ -150,7 +171,7 @@ pub(super) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64, nam
     if !new_tab {
         if back { app.client.target_tab_history(key, name, BrowserHistory::Back); }
         if forward { app.client.target_tab_history(key, name, BrowserHistory::Forward); }
-        if reload { app.client.target_tab_history(key, name, BrowserHistory::Reload); }
+        if reload { app.client.target_tab_history(key, name, if loading { BrowserHistory::Stop } else { BrowserHistory::Reload }); }
     }
     if new_tab {
         return;
@@ -185,7 +206,7 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     if let Some(done) = tu.done.as_ref() {
         let ready: Vec<Decoded> = done.try_iter().collect();
         for d in ready {
-            tu.decoding.remove(&d.cast);
+            if tu.decoding.remove(&d.cast).is_none() { continue; }
             match tu.textures.get_mut(&d.cast) {
                 Some(t) => t.set(d.image, egui::TextureOptions::LINEAR),
                 None => {
@@ -203,18 +224,14 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     }
     let Some(c) = app.client.state.target_browser.casts.get(&cast_id) else { return };
     let (stalled, ended) = (c.stalled, c.ended.clone());
-    let clock = c.clock_ms();
+    // During catch-up, two passes drawn together may carry events captured far apart.
+    let now = ui.input(|i| i.time);
+    let clock = tu.clocks.entry(cast_id.clone()).or_insert_with(|| CaptureClock { origin: now, start_ms: c.clock_ms() }).at(now);
     // The picture at the top left, at its CSS size (letterboxed when another client set it).
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0., p.bg);
     let tex = app.preview_ui.target.textures.get(&cast_id);
-    let shown = tex.map(|t| {
-        let [w, h] = t.size();
-        let ppp = ui.ctx().pixels_per_point();
-        let size = egui::vec2(w as f32 / ppp, h as f32 / ppp);
-        let scale = (rect.width() / size.x).min(rect.height() / size.y).min(1.0).max(0.01);
-        egui::Rect::from_min_size(rect.min, size * scale)
-    });
+    let shown = tex.map(|t| picture_rect(rect, t.size()));
     match (tex, shown) {
         (Some(t), Some(r)) => {
             painter.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), egui::Color32::WHITE);
@@ -227,6 +244,7 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
         let button = egui::Rect::from_center_size(rect.center() + egui::vec2(0., 28.), egui::vec2(120., control::HEIGHT));
         if ui.put(button, egui::Button::new("Show again")).clicked() {
             app.client.target_uncast(&cast_id);
+            app.preview_ui.target.forget(&cast_id);
         }
         return;
     }
@@ -247,9 +265,9 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     if response.clicked() || response.drag_started() {
         response.request_focus();
     }
-    let focused = response.has_focus();
+    let focused = cast_focus(&response);
     let hovered = response.hovered() || response.is_pointer_button_down_on();
-    let events = ui.input(|i| i.events.clone());
+    let events = ui.input(|i| page_events(&i.events));
     let modifiers = ui.input(|i| i.modifiers);
     let mods = modifier_mask(modifiers);
     let mut samples = Vec::new();
@@ -264,7 +282,6 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
                     continue;
                 }
                 let (x, y) = css(pos);
-                let now = ui.input(|i| i.time);
                 let count = if pressed {
                     let tu = &mut app.preview_ui.target;
                     let n = match tu.last_press {
@@ -318,6 +335,45 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     for s in samples {
         app.client.target_input(&cast_id, s);
     }
+}
+
+// Edge can send one JPEG pixel per CSS pixel even on a high-DPI display. Fit the
+// viewport in egui points, so a 2x screen does not halve the picture a second time.
+fn picture_rect(rect: egui::Rect, [w, h]: [usize; 2]) -> egui::Rect {
+    let size = egui::vec2(w as f32, h as f32);
+    let scale = (rect.width() / size.x).min(rect.height() / size.y).min(1.);
+    egui::Rect::from_min_size(rect.min, size * scale)
+}
+
+fn cast_focus(response: &egui::Response) -> bool {
+    if !response.has_focus() {
+        return false;
+    }
+    response.ctx.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter {
+        tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true,
+    }));
+    true
+}
+
+// input_queue::segment_len keeps egui-winit's touch and its emulated pointer together.
+// Preserve any real mouse events after the packet, even when a finger is still down.
+fn page_events(events: &[Event]) -> Vec<Event> {
+    let mut out = Vec::new();
+    let mut iter = events.iter().peekable();
+    while let Some(event) = iter.next() {
+        out.push(event.clone());
+        if let Event::Touch { phase, pos, .. } = event {
+            use egui::TouchPhase::{End, Move, Start};
+            if matches!(phase, Start | Move) {
+                iter.next_if(|e| matches!(e, Event::PointerMoved(at) if at == pos));
+            }
+            if matches!(phase, Start | End) {
+                // On release winit uses the last pointer position, not the final touch position.
+                iter.next_if(|e| matches!(e, Event::PointerButton { button: PointerButton::Primary, pressed, .. } if *pressed == (*phase == Start)));
+            }
+        }
+    }
+    out
 }
 
 fn buttons(ui: &Ui) -> u32 {
@@ -381,6 +437,45 @@ pub(crate) fn dom_key(key: Key, m: egui::Modifiers) -> Option<(String, String, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_and_device_pixel_frames_fill_the_same_pane() {
+        let pane = egui::Rect::from_min_size(egui::pos2(12., 15.), egui::vec2(950., 800.));
+        assert_eq!(picture_rect(pane, [950, 800]), pane);
+        assert_eq!(picture_rect(pane, [1900, 1600]), pane);
+    }
+
+    #[test]
+    fn catch_up_passes_keep_capture_spacing() {
+        let clock = CaptureClock { origin: 10., start_ms: 2. };
+        assert_eq!(clock.at(10.125) - clock.at(10.0625), 62.5);
+    }
+
+    #[test]
+    fn touch_packets_leave_only_the_real_mouse() {
+        let pos = egui::pos2(20., 10.);
+        let touch = |phase| Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase, pos, force: None };
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        use egui::TouchPhase::{End, Move, Start};
+        let events = [touch(Start), Event::PointerMoved(pos), button(true), touch(Move), Event::PointerMoved(pos),
+            touch(End), button(false), Event::PointerGone, button(true), button(false)];
+        assert_eq!(page_events(&events), [touch(Start), touch(Move), touch(End), Event::PointerGone, button(true), button(false)]);
+    }
+
+    #[test]
+    fn focused_cast_keeps_navigation_keys() {
+        let ctx = egui::Context::default();
+        for (pass, key) in [None, None, Some(Key::Tab), Some(Key::ArrowLeft), Some(Key::ArrowDown), Some(Key::Escape)].into_iter().enumerate() {
+            let events = key.into_iter().map(|key| Event::Key {
+                key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+            }).collect();
+            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let response = ui.interact(ui.max_rect(), egui::Id::unique("cast"), egui::Sense::click_and_drag());
+                if pass == 0 { response.request_focus(); }
+                assert!(cast_focus(&response), "{key:?}");
+            });
+        }
+    }
 
     #[test]
     fn keys_the_page_needs_as_keys() {

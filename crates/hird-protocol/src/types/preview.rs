@@ -211,6 +211,8 @@ open_enum! {
         Forward = "forward",
         /// Reload the current page.
         Reload = "reload",
+        /// Stop loading the current page (targetBrowser/tab only).
+        Stop = "stop",
     }
 }
 

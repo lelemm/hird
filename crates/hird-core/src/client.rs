@@ -780,6 +780,15 @@ impl Client {
         self.browser_input = None;
         self.browser_revocations.extend(self.browser_hosts.keys().cloned());
         self.browser_hosts.clear();
+        // Detaching makes the hub close these casts. Keep the last picture and the reason
+        // until Show again, but never flush input or an acknowledgement to the old id.
+        for cast in self.state.target_browser.casts.values_mut() {
+            cast.ended.get_or_insert_with(|| "The connection to the hub was lost.".into());
+            cast.input.clear();
+            cast.new_viewport = None;
+            cast.drawing = None;
+            cast.frame = None;
+        }
         self.state.hub.reconnecting = true;
         self.state.project_icons = None;
         self.state.hub.outcome = HelloOutcome::Pending;
