@@ -2056,8 +2056,7 @@ pub(super) fn command(
             let instance = instance_id(app, &target, values)?;
             let url = model::providers_view(&app.client.state, &target)
                 .and_then(|v| v.rows.into_iter().find(|row| row.instance == instance))
-                .and_then(|row| row.outcome)
-                .and_then(|o| o.sign_in)
+                .and_then(|row| row.outcome.into_iter().find_map(|o| o.sign_in))
                 .and_then(|w| w.url)
                 .ok_or("No sign-in is waiting here.")?;
             Action::OpenUrl(url)
@@ -2401,8 +2400,11 @@ fn maintenance_rows(app: &HirdApp, target: &TargetId, row: &model::InstanceRow, 
             rows.push(json!({ "id": format!("maintain:{target}:{}:{key}", row.instance), "label": offer.line, "actions": [control] }));
         }
     }
-    if let Some(outcome) = &row.outcome {
+    // One row per line (an update's steps, P674); the actions go on the last.
+    let count = row.outcome.len();
+    for (index, outcome) in row.outcome.iter().enumerate() {
         let mut acts = Vec::new();
+        if index + 1 == count {
         if let Some(wait) = &outcome.sign_in {
             if wait.url.is_some() {
                 acts.push(primary(args(action("provider.signInOpen", maint::OPEN_PAGE, true), context(json!({})))));
@@ -2414,7 +2416,9 @@ fn maintenance_rows(app: &HirdApp, target: &TargetId, row: &model::InstanceRow, 
         if !row.offers.is_empty() || outcome.sign_in.is_some() {
             acts.push(args(action("provider.maintenanceClear", "Clear", true), context(json!({}))));
         }
-        rows.push(json!({ "id": format!("maintenance:{target}:{}", row.instance), "anchor": format!("{base}.maintenance"),
+        }
+        let suffix = if index == 0 { String::new() } else { format!(".{index}") };
+        rows.push(json!({ "id": format!("maintenance:{target}:{}{suffix}", row.instance), "anchor": format!("{base}.maintenance{suffix}"),
             "status": outcome.text, "detail": outcome.detail, "tone": outcome.tone.as_str(), "providerIndent": native,
             "actions": acts }));
     }
@@ -3467,8 +3471,10 @@ mod tests {
         provider.status = hird_protocol::ProviderStatus::NeedsAuth;
         provider.capabilities.extend([hird_protocol::Capability::HarnessSignIn, hird_protocol::Capability::HarnessUpdate,
             hird_protocol::Capability::HarnessDaemonRestart]);
-        provider.maintenance = Some(hird_protocol::HarnessMaintenance { update_available: Some("9.9".into()),
-            daemon_running: Some("9.8".into()), ..Default::default() });
+        provider.maintenance = Some(hird_protocol::HarnessMaintenance { daemon_running: Some("9.8".into()),
+            update_parts: vec![hird_protocol::MaintenanceStep { part: hird_protocol::HarnessPart::Cli, command: "x update".into(),
+                from: Some("9.0".into()), to: Some("9.9".into()), interrupts_work: false, outcome: None, reason: None, output: None }],
+            ..Default::default() });
         let instance = provider.instance.clone();
 
         let rows = provider_rows(&providers(&app, Some(&local)));
@@ -3476,7 +3482,7 @@ mod tests {
             .map(|r| (r["label"].as_str().unwrap().to_owned(), r["actions"][0]["label"].as_str().unwrap().to_owned())).collect();
         assert_eq!(labels, [
             ("Harness sign-in".to_owned(), "Sign in…".to_owned()),
-            ("Harness update · 9.9 available".to_owned(), "Update to 9.9…".to_owned()),
+            ("CLI 9.0 → 9.9".to_owned(), "Update to 9.9…".to_owned()),
             ("daemon still on 9.8".to_owned(), "Restart".to_owned()),
         ]);
         let restart = rows.iter().find(|r| r["label"] == "daemon still on 9.8").unwrap()["actions"][0].clone();
@@ -3491,7 +3497,7 @@ mod tests {
         // The confirmation (Android: a row; the desktop shows a dialog).
         app.client.state.maintenance.clear();
         app.client.state.maintain_confirm = Some(MaintenanceConfirm { target: local.clone(), instance: instance.clone(),
-            action: hird_protocol::MaintenanceAction::RestartDaemon, command: Some("x restart".into()), interrupts: Vec::new() });
+            action: hird_protocol::MaintenanceAction::RestartDaemon, command: Some("x restart".into()), interrupts: Vec::new(), steps: Vec::new() });
         let rows = provider_rows(&providers(&app, Some(&local)));
         let confirm = rows.iter().find(|r| r["id"].as_str().is_some_and(|id| id.starts_with("maintain-confirm:"))).unwrap();
         assert!(confirm["status"].as_str().unwrap().contains("No turn in HIRD would be interrupted."));
@@ -3504,7 +3510,7 @@ mod tests {
         assert_eq!(sent[0]["confirmed"], true);
 
         // A sign-in that waits for the page's code: a password field, sent once.
-        app.client.state.maintenance.insert((local.clone(), instance.clone()), MaintenanceState::SignIn(SignInWait {
+        app.client.state.maintenance.insert((local.clone(), instance), MaintenanceState::SignIn(SignInWait {
             url: Some("https://example.test/login".into()), user_code: Some("WXYZ".into()), accepts_code: true, code: CodeState::NotSent }));
         let rows = provider_rows(&providers(&app, Some(&local)));
         let line = rows.iter().find(|r| r["id"].as_str().is_some_and(|id| id.starts_with("maintenance:"))).unwrap();

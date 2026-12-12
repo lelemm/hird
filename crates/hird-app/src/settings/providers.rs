@@ -625,27 +625,31 @@ fn maintenance(
             actions.push(Action::Maintain(target.clone(), item.instance.clone(), offer.action.clone()));
         }
     }
-    let Some(outcome) = &item.outcome else {
+    // One line, or one per step of an update (P674); the buttons follow the last.
+    for (index, line) in item.outcome.iter().enumerate() {
+        let ink = match line.tone {
+            OutcomeTone::Muted => p.text2,
+            OutcomeTone::Done => p.done,
+            OutcomeTone::Warning => p.needs,
+            OutcomeTone::Failure => p.failed,
+        };
+        ui.add_space(space::S);
+        let response = ui.add(
+            egui::Label::new(egui::RichText::new(&line.text).font(ux::font(text::UI)).color(ink)).wrap(),
+        );
+        let suffix = if index == 0 { String::new() } else { format!(".{index}") };
+        ux_side::record_visible(
+            ui,
+            format!("settings.row.{id}.maintenance{suffix}"),
+            Anchor { visual: response.rect, hit: None, text: Some(response.rect) },
+        );
+        if let Some(detail) = &line.detail {
+            paragraph(ui, &p, detail, text::CAPTION);
+        }
+    }
+    let Some(outcome) = item.outcome.last() else {
         return;
     };
-    let ink = match outcome.tone {
-        OutcomeTone::Muted => p.text2,
-        OutcomeTone::Done => p.done,
-        OutcomeTone::Warning => p.needs,
-        OutcomeTone::Failure => p.failed,
-    };
-    ui.add_space(space::S);
-    let response = ui.add(
-        egui::Label::new(egui::RichText::new(&outcome.text).font(ux::font(text::UI)).color(ink)).wrap(),
-    );
-    ux_side::record_visible(
-        ui,
-        format!("settings.row.{id}.maintenance"),
-        Anchor { visual: response.rect, hit: None, text: Some(response.rect) },
-    );
-    if let Some(detail) = &outcome.detail {
-        paragraph(ui, &p, detail, text::CAPTION);
-    }
     let mut buttons: Vec<(&str, String)> = Vec::new();
     if let Some(wait) = &outcome.sign_in {
         if wait.url.is_some() {
