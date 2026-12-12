@@ -99,7 +99,7 @@ pub struct ProviderInstanceMaintainResult {
     pub command: Option<String>,
     /// `needsConfirmation` for a restart: the turns it would interrupt, HIRD's own and those
     /// known to be in use elsewhere.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub interrupts: Vec<InterruptedTurn>,
     /// Why it failed, or why the outcome is uncertain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
