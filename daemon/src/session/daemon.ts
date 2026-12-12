@@ -531,7 +531,7 @@ export class Daemon implements FrozenCoreHost {
         fs.unlinkSync(startupError);
         syncDirectory(runDir);
       }
-      daemon.entraAvailable = typeof await entra === "string";
+      daemon.entraAvailable = (await entra) === true;
       daemon.markReady();
       daemon.resourceCoordinator?.start();
       void daemon.dumpLoad(daemon.load.lines());

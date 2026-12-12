@@ -14,7 +14,7 @@ export function powershellPath(platform = process.platform, kernel = release(), 
 
 const unavailable = (reason: string) => new RpcError("entra_not_eligible", reason, { reason });
 const blocked = (reason: string) => new RpcError("entra_policy_blocked", reason, { reason });
-export const cancelled = () => new RpcError("entra_cancelled", "Cloud PC sign-in was cancelled.");
+export const cancelled = () => new RpcError("entra_cancelled", "Entra sign-in was cancelled.");
 
 // -Command - parses one statement at a time. Use one block with a terminating
 // empty line. Nothing from stderr or unexpected stdout goes into RPC errors.
@@ -38,7 +38,7 @@ async function run(script: string, timeout: number, signal?: AbortSignal): Promi
       if (signal?.aborted) reject(cancelled());
       else if (failedToStart) reject(unavailable("Windows PowerShell could not start."));
       else if (code !== 0 || !output.trim()) reject(blocked("Windows PowerShell could not complete the request."));
-      else if (output.trim() === "policy") reject(blocked("PowerShell requires Full Language mode for Cloud PC sign-in."));
+      else if (output.trim() === "policy") reject(blocked("PowerShell requires Full Language mode for Entra sign-in."));
       else resolve(output.trim());
     });
     child.stdin.end(script);
@@ -54,50 +54,42 @@ ${body.trim()}
 }
 
 export const probeScript = block(String.raw`
-$joined = & "$env:SystemRoot\System32\dsregcmd.exe" /status | Select-String '^\s*AzureAdJoined\s*:'
-$pc = Get-CimInstance Win32_ComputerSystem -Property Manufacturer,Model,Name
 $key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
 $runtime = $false
-foreach ($base in 'HKLM:\Software\WOW6432Node','HKCU:\Software') {
+$machine = if ([Environment]::Is64BitProcess) { 'HKLM:\Software\WOW6432Node' } else { 'HKLM:\Software' }
+foreach ($base in $machine,'HKCU:\Software') {
     $pv = Get-ItemPropertyValue -LiteralPath "$base\$key" -Name pv -ErrorAction SilentlyContinue
     if ($pv -and $pv -ne '0.0.0.0') { $runtime = $true }
 }
-@{ status = "$joined"; model = $pc.Model; manufacturer = $pc.Manufacturer; name = $pc.Name; runtime = $runtime; arch = $env:PROCESSOR_ARCHITECTURE } | ConvertTo-Json -Compress
+if ($runtime) { 'ready' } else { 'missing' }
 `);
 
-export interface WindowsFacts {
-  status: string;
-  manufacturer: string;
-  model: string;
-  name: string;
-  runtime: boolean;
-  arch: string;
+export function eligibility(result: string): true | RpcError {
+  return result === "ready" ? true : blocked("The WebView2 runtime is missing.");
 }
 
-export function azureAdJoined(status: string): boolean {
+let cached: Promise<true | RpcError> | undefined;
+export function entraSupport(): Promise<true | RpcError> {
+  return cached ??= run(probeScript, 5000).then(eligibility)
+    .catch(e => e instanceof RpcError ? e : unavailable("Could not check Entra sign-in support."));
+}
+
+// Diagnostic only. A missing or slow dsregcmd must never disable sign-in or
+// hold up the initialize handshake. Capture only the join line from /status.
+export const joinScript = block(String.raw`
+& "$env:SystemRoot\System32\dsregcmd.exe" /status | Select-String '^\s*AzureAdJoined\s*:' | ForEach-Object { $_.Line }
+`);
+
+export function azureAdJoined(status: string): boolean | undefined {
   const lines = status.split(/\r?\n/).filter(line => /^\s*AzureAdJoined\s*:/i.test(line));
-  return lines.length === 1 && /^\s*AzureAdJoined\s*:\s*YES\s*$/i.test(lines[0]);
+  if (lines.length !== 1) return undefined;
+  const answer = /^\s*AzureAdJoined\s*:\s*(YES|NO)\s*$/i.exec(lines[0]);
+  return answer ? answer[1].toUpperCase() === "YES" : undefined;
 }
 
-// Microsoft's Intune dynamic device group rule uses these two deviceModel
-// prefixes. Its mapping to local CIM still needs confirmation on a Cloud PC.
-// A generic Hyper-V model, AVD agent or computer name alone is insufficient.
-export function isCloudPc(pc: WindowsFacts): boolean {
-  return /^Microsoft Corporation$/i.test(pc.manufacturer) && /^(Cloud PC|Windows 365)\b/i.test(pc.model);
-}
-
-export function eligibility(pc: WindowsFacts): string | RpcError {
-  if (!azureAdJoined(pc.status)) return unavailable("Windows is not joined to Microsoft Entra ID.");
-  if (!isCloudPc(pc) || !pc.name) return unavailable("Windows was not identified as a Windows 365 Cloud PC.");
-  if (pc.arch !== "AMD64") return unavailable("The Cloud PC sign-in SDK requires x64 Windows.");
-  if (pc.runtime !== true) return blocked("The WebView2 runtime is missing.");
-  return pc.name;
-}
-
-let cached: Promise<string | RpcError> | undefined;
-export function entraSupport(): Promise<string | RpcError> {
-  return cached ??= run(probeScript, 5000).then(raw => eligibility(JSON.parse(raw)))
-    .catch(e => e instanceof RpcError ? e : unavailable("Could not check Windows 365 eligibility."));
+let joinState: Promise<boolean | undefined> | undefined;
+export function entraJoined(): Promise<boolean | undefined> {
+  return joinState ??= run(joinScript, 5000).then(azureAdJoined).catch(() => undefined);
 }
 
 // NuGet flat container. Pin the archive before reading it, then verify the
@@ -108,7 +100,11 @@ export const SDK = {
   files: {
     "lib/net462/Microsoft.Web.WebView2.Core.dll": "43319abb99f77a74cc7e05c987e8e3dc9029bfd95bb2bbb9eef61c4976998313",
     "lib/net462/Microsoft.Web.WebView2.WinForms.dll": "ad7fa76950f997368c17e8cc83cbaa2e75f8f9b4e66ad793ced7db82cb66caec",
-    "runtimes/win-x64/native/WebView2Loader.dll": "37996d81f0f3a13e93549f74f722fce25d70b00e93e4a470c34b75d7231bfd1d",
+  },
+  loaders: {
+    ARM64: { path: "runtimes/win-arm64/native/WebView2Loader.dll", hash: "048df2f5366a771b8b358be6d0180b7f663f0c5fcc5ab61b5c78888e97408d13" },
+    x86: { path: "runtimes/win-x86/native/WebView2Loader.dll", hash: "1e6a7d2b10b407073e2f8a9d984e1148d31587e6a9e4617c4148e3d4217e9f61" },
+    AMD64: { path: "runtimes/win-x64/native/WebView2Loader.dll", hash: "37996d81f0f3a13e93549f74f722fce25d70b00e93e4a470c34b75d7231bfd1d" },
   },
 };
 
@@ -130,6 +126,9 @@ export async function removeSignInFiles(): Promise<void> {
 }
 
 const loadSdk = String.raw`
+$loader = $config.sdk.loaders.psobject.Properties[$env:PROCESSOR_ARCHITECTURE].Value
+if (!$loader) { throw 'loader' }
+$config.sdk.files | Add-Member -NotePropertyName $loader.path -NotePropertyValue $loader.hash
 function Test-Sdk {
     foreach ($file in $config.sdk.files.psobject.Properties) {
         $path = Join-Path $dir ([IO.Path]::GetFileName($file.Name))
@@ -178,7 +177,7 @@ const webView = String.raw`
 $stage = 'runtime'
 if ($env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER -or $env:WEBVIEW2_USER_DATA_FOLDER -or $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -or $env:WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER) { throw 'runtime' }
 $form = [Windows.Forms.Form]::new()
-$form.Text = 'Sign in to your Cloud PC'
+$form.Text = 'Sign in to Remote Desktop'
 $form.Width = 600
 $form.Height = 740
 $view = [Microsoft.Web.WebView2.WinForms.WebView2]::new()
@@ -271,7 +270,7 @@ export async function openWebView(authorize: string, redirect: string, signal: A
     throw e;
   });
   if (result === "cancelled") throw cancelled();
-  if (result === "needsUser") throw new RpcError("entra_needs_user", "Open the Cloud PC and sign in once, then try again.");
+  if (result === "needsUser") throw new RpcError("entra_needs_user", "Sign in on the target once, then try again.");
   if (result === "download" || result === "hash") throw new RpcError("internal_error", "Could not download and verify the WebView2 SDK.");
   if (result === "cleanup") throw new RpcError("internal_error", "Could not clear the WebView profile. Remove sign-in files in Settings.");
   if (!result.startsWith(redirect + "?")) throw blocked("Windows could not start the WebView2 sign-in window.");

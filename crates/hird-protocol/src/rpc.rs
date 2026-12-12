@@ -45,7 +45,7 @@ open_enum! {
     pub enum ErrorCode fallback Unknown {
         /// The two sides have no protocol version in common. Frozen core.
         ProtocolUnsupported = "protocol_unsupported",
-        /// Target is not an eligible Cloud PC. Data contains `reason`.
+        /// Target cannot host the sign-in page. Data contains `reason`.
         EntraNotEligible = "entra_not_eligible",
         /// PowerShell policy or the WebView runtime prevents sign-in. Data contains `reason`.
         EntraPolicyBlocked = "entra_policy_blocked",
