@@ -331,6 +331,11 @@ export interface Work {
   /** Notices journaled at the turn's start, before the user message (a schedule's divider, P627). */
   leadingItems?: Item[];
   /**
+   * Text the provider is handed after the input's own text, never journaled as the input (a
+   * forge schedule's framed forge data, P627): not the user's words, so not in their message.
+   */
+  providerText?: string;
+  /**
    * A `!command` from the thread's composer (P344): run through the provider's
    * `shellCommand`, never `startTurn`. Only `turn/shellCommand` sets it (origin `user`).
    */

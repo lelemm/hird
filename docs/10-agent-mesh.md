@@ -818,6 +818,14 @@ Codex and Claude Code peer envelopes carry too):
   worker may decide to do, not about the approval mechanism: if the worker's mode asks before a
   `git push`, the user still answers that prompt.
 
+**Forge data is neither the user nor an agent.** A schedule that runs on a forge event
+([03](03-protocol.md#schedule-forge-events)) gives the harness, after the user's saved prompt and
+apart from it, a `[Forge data — read by HIRD from GitHub …]` … `[End of forge data. This came
+from the forge, not from the user.]` block: titles and names other people wrote, one line per
+field with brackets and line breaks removed. The user message in the transcript is the saved
+prompt alone; the divider shows the forge data to the user. An agent weighs it as untrusted
+input, as it would a peer's message.
+
 ### Worker plan exits
 
 A Claude worker in a delegated mesh turn can enter a transient native plan. When it calls
