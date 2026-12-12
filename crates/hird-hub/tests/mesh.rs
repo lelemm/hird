@@ -274,6 +274,29 @@ fn exists(p: &Path) -> bool {
     p.exists()
 }
 
+#[test]
+fn accepted_user_message_reopens_a_settled_thread() {
+    let Some(m) = Mesh::new(&["alpha"]) else { return };
+    let target = m.id("alpha");
+    let thread = m.start("alpha", "first");
+    m.idle("alpha", &thread);
+    m.c().call("hub/view/set", json!({
+        "target": target, "threadId": thread, "settled": true, "pinned": true
+    })).unwrap();
+    let view = || m.c().call("hub/view/get", json!({})).unwrap()["views"].as_array().unwrap()
+        .iter().find(|v| v["threadId"] == thread).unwrap().clone();
+    assert!(m.c().routed(&target, "turn/start", json!({
+        "threadId": thread, "opId": format!("op-{}", rand_suffix()), "input": []
+    })).is_err());
+    assert_eq!(view()["settled"], true);
+    m.routed("alpha", "turn/start", json!({
+        "threadId": thread, "opId": format!("op-{}", rand_suffix()),
+        "input": [{"type":"text","text":"follow up"}], "delivery":"queue"
+    }));
+    assert_eq!(view()["settled"], false);
+    assert_eq!(view()["pinned"], true);
+}
+
 /// The scripted end to end: a fake agent on A spawns a worker on B, waits for it, and notifies a
 /// third thread — with no window ever started. The worker's result returns once; the third
 /// thread receives A's final answer, attributed to A; the budget spent on B is counted
