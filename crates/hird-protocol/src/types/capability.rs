@@ -80,6 +80,8 @@ open_enum! {
         ThreadWake = "threadWake",
         /// As a daemon feature: `hirdd` stores and fires schedules (`schedule/*`, P627).
         Schedules = "schedules",
+        /// As a daemon feature: `hirdd` runs schedules on forge events (`ScheduleWhen::Forge`).
+        ScheduleForgeEvents = "scheduleForgeEvents",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.
         ThreadFamilyDelete = "threadFamilyDelete",

@@ -2879,6 +2879,7 @@ impl Core {
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
+        let schedule_forge_events = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ScheduleForgeEvents));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
         let new = ConnectionState {
@@ -2899,6 +2900,7 @@ impl Core {
                 worktrees,
                 worktree_base,
                 schedules,
+                schedule_forge_events,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
             update: None,

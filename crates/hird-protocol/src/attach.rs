@@ -1290,6 +1290,9 @@ pub struct DaemonSummary {
     /// The daemon stores and fires schedules (`schedule/*`, P627).
     #[serde(default)]
     pub schedules: bool,
+    /// The daemon runs schedules on forge events (P627).
+    #[serde(default)]
+    pub schedule_forge_events: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,
