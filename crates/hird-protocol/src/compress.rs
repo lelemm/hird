@@ -139,7 +139,7 @@ pub const SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Methods whose messages may carry a secret (an answer to a secret question or form field, an
 /// SSH password). A message frame naming one never enters the compressed context.
-pub const SECRET_METHODS: [&str; 3] = ["\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\""];
+pub const SECRET_METHODS: [&str; 4] = ["\"desktop/entraSignIn\"", "\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\""];
 
 /// Whether an encoded frame must travel plain: a JSON message that names a
 /// [`SECRET_METHODS`] method anywhere (a routed `hub/request` names it in its params), or a
@@ -155,7 +155,8 @@ pub fn stays_plain(frame: &[u8]) -> bool {
     }
     let payload = &frame[LENGTH_PREFIX + 1..];
     match std::str::from_utf8(payload) {
-        Ok(text) => SECRET_METHODS.iter().any(|m| text.contains(m)),
+        // Replies have no method name. Match the Entra result even in a routed envelope.
+        Ok(text) => text.contains("\"aadNonce\"") || SECRET_METHODS.iter().any(|m| text.contains(m)),
         // Not text: cannot tell, so keep it out of the context.
         Err(_) => true,
     }
@@ -706,6 +707,8 @@ mod tests {
         let secret = message(r#"{"id":4,"method":"request/respond","params":{"answer":{"text":"hunter2"}}}"#);
         let routed = message(r#"{"id":5,"method":"hub/request","params":{"method":"inbox/respond","params":{}}}"#);
         let password = message(r#"{"id":6,"method":"hub/ssh/signIn","params":{"password":"pw"}}"#);
+        assert!(stays_plain(&message(r#"{"id":7,"method":"desktop/entraSignIn"}"#)));
+        assert!(stays_plain(&message(r#"{"id":7,"result":{"aadNonce":"private"}}"#)));
         assert!(stays_plain(&secret) && stays_plain(&routed) && stays_plain(&password));
         // A fragment of an oversized message (stream 0) cannot be told apart from its method:
         // it stays plain; an ordinary data stream does not.
