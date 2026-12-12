@@ -498,6 +498,9 @@ pub struct Client {
     showing: Option<Vec<ThreadKey>>,
     visible_requests: Option<Vec<attach::RequestLocation>>,
     pub notification_open: std::collections::VecDeque<attach::NotificationOpen>,
+    /// Threads the user asked about that finished (P629, `hub/notifications/finished`), newest
+    /// last. Only a client subscribed to the request feed receives them.
+    pub finished: std::collections::VecDeque<attach::FinishedNotice>,
     /// Subscribe to the request feed on every attach (`subscribe_request_feed`).
     request_feed: bool,
     /// Preview proxy, forward and discovery results for the window.
@@ -653,6 +656,7 @@ impl Client {
             showing: None,
             visible_requests: None,
             notification_open: Default::default(),
+            finished: Default::default(),
             request_feed: false,
             project_icon_replies: Vec::new(),
             btw: HashMap::new(),
@@ -787,6 +791,7 @@ impl Client {
             record.commands_current = false;
         }
         self.state.hub.request_feed = None;
+        self.finished.clear();
         self.state.hub.last_error = Some("connection lost".into());
         self.condition_notice(NoticeCondition::HubLink, None, "Connection to the hub lost. Reconnecting…".into(), NoticeTone::Warning);
         if let Some(u) = self.state.hub.host_update.as_mut() {
@@ -1749,6 +1754,7 @@ impl Client {
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 self.state.hub.thread_wake = hello.thread_wake == Some(true);
+                self.state.hub.finish_notice = hello.finish_notice == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 // Only an unsettled result is reopened on attach. A settled one was shown to the
                 // window that ran it; reopening it on every attach showed it forever (owner, 2026-12-05).
@@ -3244,6 +3250,13 @@ impl Client {
             attach::names::AGENT_CALL_INCOMING => {
                 self.incoming_agent_call = params.is_object().then_some(params);
             }
+            attach::names::NOTIFICATIONS_FINISHED => {
+                if let Ok(notice) = serde_json::from_value::<attach::FinishedNotice>(params) {
+                    // The newest few; a client shows each id once.
+                    if self.finished.len() >= 8 { self.finished.pop_front(); }
+                    self.finished.push_back(notice);
+                }
+            }
             "hub/timeZone" => {
                 self.state.hub.time_zone = params["configured"].as_str().map(str::to_owned);
                 self.state.hub.effective_time_zone = params["effective"].as_str().map(str::to_owned);
@@ -4610,6 +4623,17 @@ impl Client {
             params["unseen"] = json!(u);
         }
         params
+    }
+
+    /// Turn "Tell me when it finishes" on (`Some`) or off (P629): applied at once, kept by the
+    /// hub with the thread's other view preferences.
+    pub fn set_finish_notice(&mut self, key: &ThreadKey, notice: Option<attach::FinishNotice>) {
+        if !self.state.hub.finish_notice {
+            return;
+        }
+        self.view_revision = None;
+        self.state.view.entry(key.clone()).or_default().finish_notice = notice.clone();
+        self.request(hub_names::VIEW_SET, json!({ "target": key.target, "threadId": key.thread, "finishNotice": notice }), Call::Ignore);
     }
 
     /// Settle or unsettle without changing the underlying pin or mute.

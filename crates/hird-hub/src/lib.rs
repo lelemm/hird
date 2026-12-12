@@ -247,6 +247,8 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         in_flight: relay.in_flight()?,
         kept: drafts.views()?.into_iter().filter(|v| known.contains(&v.target) && v.keeps()).map(|v| (v.target, v.thread_id)).collect(),
         unseen: drafts.views()?.into_iter().filter(|v| known.contains(&v.target) && v.unseen).map(|v| (v.target, v.thread_id)).collect(),
+        watched: drafts.views()?.into_iter().filter(|v| known.contains(&v.target))
+            .filter_map(|v| Some((v.target, v.thread_id, v.finish_notice?))).collect(),
         rate_limits: limits::RateLimitBook::from_stored(cache.ui_state(limits::STORE_KEY).ok().flatten()).only(&known),
         interrupted,
         latest_family_retention,

@@ -270,6 +270,11 @@ sent to every window in `hub/view/changed`, read back by `hub/view/get` after a 
 window clears it (`hub/view/set { unseen: false }`) when the thread is opened or is on screen
 when the mark arrives. A thread gone from its target loses it. It is not *Needs you*.
 
+**Tell me when it finishes** (P629, *Proposed*) is another view preference of the same kind
+(`finishNotice`: `notify` or `call`), set from the thread's menu and kept until the user turns
+it off; the hub, not the window, tells the user when the thread and everything it started have
+stopped ([07](07-ui.md#tell-me-when-it-finishes)).
+
 ### Archive and delete follow the family
 
 P498 is **Confirmed (owner, 2026-12-03)**. Archive, Restore and Delete review

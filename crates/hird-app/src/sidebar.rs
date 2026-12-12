@@ -1039,25 +1039,43 @@ fn inbox_rows(ui: &mut egui::Ui, app: &HirdApp, side: Rect, top: f32, actions: &
     y + space::S
 }
 
-/// The thread menu (D109) as flat menu entries: a separator becomes a gap between groups.
+/// The thread menu (D109) as menu entries: a separator becomes a gap between groups, a row
+/// with children a submenu (P629). `acts[i]` is row `i`'s action, `subs[i]` its children's.
 pub(crate) fn thread_menu_entries(entries: &[MenuEntry], scope: &str) -> (Vec<Entry>, Vec<Option<MenuAction>>) {
+    let (out, acts, _) = thread_menu_tree(entries, scope);
+    (out, acts)
+}
+
+fn menu_row(i: &hird_core::thread_menu::MenuItem) -> MenuRow {
+    let row = MenuRow { disabled: !i.enabled, danger: i.danger, reason: i.reason.map(str::to_owned), ..MenuRow::new(i.label).id(menu_action_id(i.action)) };
+    match i.checked { Some(on) => row.checked(on), None => row }
+}
+
+/// [`thread_menu_entries`] with each submenu's actions.
+pub(crate) fn thread_menu_tree(entries: &[MenuEntry], scope: &str) -> (Vec<Entry>, Vec<Option<MenuAction>>, Vec<Vec<MenuAction>>) {
     let mut out = Vec::new();
     let mut acts = Vec::new();
+    let mut subs = Vec::new();
     for e in entries {
         match e {
             MenuEntry::Separator => {
                 out.push(Entry::Gap);
                 acts.push(None);
+                subs.push(Vec::new());
             }
             MenuEntry::Item(i) => {
-                out.push(Entry::Item(MenuRow { disabled: !i.enabled, danger: i.danger, reason: i.reason.map(str::to_owned), ..MenuRow::new(i.label).id(menu_action_id(i.action)) }));
+                let mut row = menu_row(i);
+                row.submenu = i.children.iter().map(|c| Entry::Item(menu_row(c))).collect();
+                out.push(Entry::Item(row));
                 acts.push(Some(i.action));
+                subs.push(i.children.iter().map(|c| c.action).collect());
             }
         }
     }
     out.push(Entry::Scope(scope.to_owned()));
     acts.push(None);
-    (out, acts)
+    subs.push(Vec::new());
+    (out, acts, subs)
 }
 
 /// A thread-menu action's stable id: its name in camelCase (`copyId`, `takeOver`, `createPr`).
@@ -1087,14 +1105,19 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut HirdApp, key: &hird_core::Thread
         return false;
     }
     let p = app.p;
-    let (entries, acts) = thread_menu_entries(&thread_menu(&app.client.state, key, now), scope);
+    let (entries, acts, subs) = thread_menu_tree(&thread_menu(&app.client.state, key, now), scope);
     let mut picked = None;
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show_surface("sidebar", |ui| {
-            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("thread-menu", salt, key.to_string())), &entries, 200.0, resp.id).and_then(|i| acts[i]);
+            picked = ux_side::menu_body_path(ui, &p, egui::Id::unique(("thread-menu", salt, key.to_string())), &entries, 200.0, resp.id)
+                .and_then(|path| match path[..] {
+                    [i] => acts[i],
+                    [i, j] => subs[i].get(j).copied(),
+                    _ => None,
+                });
         });
     if let Some(a) = picked {
         run_menu_action(app, ui.ctx(), key, a, actions);
@@ -1928,6 +1951,10 @@ pub(crate) fn run_menu_action(app: &mut HirdApp, ctx: &egui::Context, key: &hird
         MenuAction::KeepOrphan => actions.push(Action::KeepOrphans(vec![k], true)),
         MenuAction::UndoKeepOrphan => actions.push(Action::KeepOrphans(vec![k], false)),
         MenuAction::CreatePr => actions.push(Action::OpenCreatePr(k)),
+        MenuAction::FinishNotice => {}
+        MenuAction::FinishNotify => app.client.set_finish_notice(&k, Some(hird_protocol::attach::FinishNotice::Notify)),
+        MenuAction::FinishCall => app.client.set_finish_notice(&k, Some(hird_protocol::attach::FinishNotice::Call)),
+        MenuAction::FinishOff => app.client.set_finish_notice(&k, None),
     }
 }
 
