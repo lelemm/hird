@@ -116,6 +116,8 @@ export function askRdp(host: string, port: number, protocols: number, readCertif
     const socket = new Socket();
     let received = Buffer.alloc(0);
     let settled = false;
+    /** An answer already read: a later TLS stall still keeps it. */
+    let confirmed: Confirm | undefined;
     const done = (ask: Ask) => {
       if (settled) return;
       settled = true;
@@ -123,7 +125,7 @@ export function askRdp(host: string, port: number, protocols: number, readCertif
       socket.destroy();
       resolve(ask);
     };
-    const timer = setTimeout(() => done({ reach: "timeout" }), timeoutMs);
+    const timer = setTimeout(() => done(confirmed ? { reach: "rdp", confirm: confirmed } : { reach: "timeout" }), timeoutMs);
     socket.on("error", (e: NodeJS.ErrnoException) => done({ reach: e.code === "ECONNREFUSED" ? "refused" : "unreachable" }));
     socket.on("close", () => done({ reach: received.length ? "notRdp" : "unreachable" }));
     const onData = (bytes: Buffer) => {
@@ -132,6 +134,7 @@ export function askRdp(host: string, port: number, protocols: number, readCertif
       if (confirm.kind === "incomplete") return;
       if (confirm.kind === "notRdp") return done({ reach: "notRdp" });
       if (confirm.kind !== "accepted" || !readCertificate || confirm.selected === 0) return done({ reach: "rdp", confirm });
+      confirmed = confirm;
       socket.off("data", onData);
       const secure = tlsConnect({ socket, rejectUnauthorized: false });
       secure.on("error", () => done({ reach: "rdp", confirm }));

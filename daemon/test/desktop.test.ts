@@ -171,6 +171,17 @@ test("askRdp reads a real Connection Confirm and closes", async () => {
   }
 });
 
+test("an answer is kept when the TLS handshake after it stalls", async () => {
+  const accepted = Buffer.from("030000130ed00000123400020f080001000000", "hex");
+  const { server, port } = await serve((s) => s.once("data", () => s.write(accepted)));
+  try {
+    const a = await askRdp("127.0.0.1", port, METHOD_FLAGS.tls, true, 300);
+    assert.deepEqual(a, { reach: "rdp", confirm: { kind: "accepted", selected: 1 } });
+  } finally {
+    server.close();
+  }
+});
+
 test("askRdp tells refused, not RDP and timeout apart", async () => {
   const { server, port } = await serve((s) => s.once("data", () => s.write("SSH-2.0-OpenSSH_9.9\r\n")));
   const silent = await serve(() => {});
