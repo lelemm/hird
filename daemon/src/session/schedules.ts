@@ -1,7 +1,8 @@
 // Schedules (P627, docs/07-ui.md#schedules-tab): saved prompts that start threads by
 // themselves. A schedule is stored on its target and fires here with or without a hub attached,
 // as a scheduled wake does (mesh/wakes.ts). Only an attached client's request creates, changes,
-// runs, pauses or deletes one; no agent tool reaches this module.
+// runs, pauses or deletes one. An agent can only propose one (`propose_schedule`): the proposal
+// is a `scheduleProposal` request in its thread, and only the user's answer saves it.
 //
 // A run is never retried (invariant 10): a run that is skipped or fails is recorded, and the
 // next run is the next due time. The next due time is written before a run starts, so a crash
@@ -10,12 +11,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { Core } from "./core.js";
-import type { ThreadRuntime } from "./thread.js";
+import type { ClientLink, Core } from "./core.js";
+import type { RequestRecord, ThreadRuntime } from "./thread.js";
 import type { ConnectionView } from "../protocol/connection.js";
 import type {
-  Item, ModeInfo, Schedule, ScheduleDraft, ScheduleRun, ScheduleRunOutcome, WeeklyWhen,
+  Item, ModeInfo, RequestResponse, Schedule, ScheduleDraft, ScheduleProposalAnswer, ScheduleRun, ScheduleRunOutcome, WeeklyWhen,
 } from "../protocol/generated/types.js";
+import { NotActed } from "./ops.js";
+import { exceeds, tierLabel } from "../mesh/modes.js";
 import { METHODS, NOTIFICATIONS } from "../protocol/generated/constants.js";
 import { RpcError } from "../protocol/rpc.js";
 import { neverAsks } from "../mesh/modes.js";
@@ -26,6 +29,12 @@ import type { MethodHandler } from "./client.js";
 export const SCHEDULE_RUNS_KEPT = 20;
 /** A due time noticed later than this (the target slept, hirdd was down) is recorded as missed. */
 export const SCHEDULE_MISSED_AFTER_MS = 10 * 60 * 1000;
+/** The longest prompt an agent can propose, in UTF-8 bytes. */
+export const PROPOSAL_PROMPT_MAX_BYTES = 16 * 1024;
+/** The longest title an agent can propose, in characters. */
+const PROPOSAL_TITLE_MAX = 120;
+/** What `propose_schedule` takes; everything else comes from the proposing thread. */
+const PROPOSAL_ARGS = new Set(["title", "days", "hour", "minute", "prompt", "runMode", "mode"]);
 /** Timers are re-armed at least this often, so a suspended machine notices a due time promptly. */
 const MAX_TIMER_MS = 15 * 60 * 1000;
 
@@ -227,7 +236,10 @@ export class Schedules {
   private schedules: Map<string, StoredSchedule>;
   private readonly timers = new Map<string, () => void>();
   private readonly firing = new Set<string>();
+  private readonly answering = new Set<string>();
   private serving = false;
+  /** Tells a thread something as a passive HIRD notice (the mesh's notice path). */
+  notice: ((threadId: string, text: string) => void) | null = null;
 
   constructor(
     private readonly core: Core,
@@ -306,7 +318,7 @@ export class Schedules {
     return s && this.public(s);
   }
 
-  save(id: string | undefined, raw: unknown): Schedule {
+  save(id: string | undefined, raw: unknown, origin?: { proposal: NonNullable<Schedule["proposal"]>; threadId?: string }): Schedule {
     const draft = parseDraft(raw);
     this.checkDraft(draft);
     const previous = id === undefined ? undefined : this.require(id);
@@ -314,6 +326,10 @@ export class Schedules {
     const next: StoredSchedule = previous
       ? { ...previous, draft }
       : { id: randomUUID(), draft, paused: false, runs: [], createdAt: new Date(now).toISOString() };
+    if (origin && !previous) {
+      next.proposal = { ...origin.proposal };
+      if (origin.threadId && draft.runMode === "sameThread") next.threadId = origin.threadId;
+    }
     // A thread's provider never changes (invariant 2): another instance means another thread.
     if (previous && (previous.draft.instance !== draft.instance || draft.runMode !== "sameThread")) delete next.threadId;
     if (next.paused) delete next.nextRunAt;
@@ -347,6 +363,128 @@ export class Schedules {
     const s = this.schedules.get(id);
     if (!s) throw invalid(`schedule ${id} was deleted`);
     return this.public(s);
+  }
+
+  // ── Proposals (`propose_schedule`) ─────────────────────────────────────────────────────
+
+  /**
+   * An agent's `propose_schedule`: the draft is built from the arguments the agent may give
+   * (title, when, prompt, run mode, a mode no higher than its own) and, for everything else,
+   * from `rt` — the thread its ticket authenticated, never from arguments. Raised as a
+   * `scheduleProposal` request in that thread and returned at once; nothing is saved.
+   */
+  async propose(rt: ThreadRuntime, args: Record<string, unknown>, timeZone: string): Promise<string> {
+    const unknown = Object.keys(args).filter((k) => !PROPOSAL_ARGS.has(k));
+    if (unknown.length) {
+      throw invalid(`propose_schedule does not take ${unknown.join(", ")}. It takes only title, days, hour, minute, prompt, runMode and mode; the provider instance, folder, project, model and effort are your own thread's.`);
+    }
+    if (rt.deleted || rt.record.archived) throw invalid("This thread cannot propose a schedule while archived.");
+    const title = args.title === undefined || args.title === null ? "" : args.title;
+    if (typeof title !== "string" || title.length > PROPOSAL_TITLE_MAX) throw invalid(`title must be a string of at most ${PROPOSAL_TITLE_MAX} characters`);
+    const prompt = args.prompt;
+    if (typeof prompt !== "string" || !prompt.trim()) throw invalid("prompt is required: the message each run sends, as the user's own words once the user saves it");
+    if (Buffer.byteLength(prompt) > PROPOSAL_PROMPT_MAX_BYTES) throw invalid(`prompt is longer than ${PROPOSAL_PROMPT_MAX_BYTES / 1024} KiB`);
+    const runMode = args.runMode ?? "newThread";
+    if (runMode !== "newThread" && runMode !== "sameThread") throw invalid("runMode must be newThread or sameThread");
+    const eff = await this.core.computeEffective(rt);
+    const instance = this.core.registry.get(rt.record.instance);
+    if (!instance) throw new RpcError("instance_not_found", "This thread's provider instance is not on this target any more.");
+    const modes: ModeInfo[] = [...(eff.modes ?? []), ...(instance.descriptor.modes ?? [])];
+    const currentId = this.core.threadModeNow(rt) ?? eff.applied?.mode ?? null;
+    const current = currentId ? modes.find((m) => m.id === currentId) ?? null : modes.find((m) => m.isDefault) ?? null;
+    let mode: string | null = currentId;
+    if (args.mode !== undefined && args.mode !== null) {
+      if (typeof args.mode !== "string" || !args.mode) throw invalid("mode must be a mode id of this thread's provider");
+      const wanted = modes.find((m) => m.id === args.mode);
+      if (!wanted) throw invalid(`${instance.descriptor.displayName} has no mode ${args.mode}. Its modes: ${modes.filter((m, i) => modes.findIndex((x) => x.id === m.id) === i).map((m) => m.id).join(", ") || "none"}.`);
+      if (wanted.id !== currentId) {
+        if (!current) throw new RpcError("policy_denied", `This thread's own mode is not known, so ${tierLabel(wanted)} cannot be checked against it. Leave mode out to propose this thread's mode.`);
+        if (exceeds(wanted, current)) throw new RpcError("policy_denied", `A proposal cannot ask for a tier above this thread's: ${tierLabel(wanted)} is more permissive than ${tierLabel(current)}.`);
+      }
+      mode = wanted.id;
+    } else if (neverAsks(current)) {
+      throw new RpcError("policy_denied", `${NEVER_ASK} This thread is in ${tierLabel(current!)}, which never asks; pass a mode the user can approve (one that asks before acting).`);
+    }
+    const draft = parseDraft({
+      title: title.trim(),
+      when: { type: "weekly", days: args.days, hour: args.hour, minute: args.minute ?? 0, timeZone },
+      instance: rt.record.instance, cwd: rt.record.cwd, project: this.projectOf(rt),
+      model: eff.applied?.model ?? this.core.summaryOf(rt).model ?? null, effort: eff.applied?.effort ?? null, mode,
+      prompt, runMode,
+    });
+    this.checkDraft(draft);
+    const requestId = `sp-${randomUUID()}`;
+    await this.core.raiseMeshRequest(rt.id, requestId, { requestKind: "scheduleProposal", draft });
+    return `Proposed to the user as a schedule: ${this.titleOf(draft)}, ${whenInWords(draft.when as WeeklyWhen)} (${timeZone}). Nothing runs until the user saves it; you will be told what they decide.`;
+  }
+
+  /**
+   * The user's answer to a `scheduleProposal` (`request/respond`, from a client only). Save:
+   * saved exactly as `schedule/save` would, then the answer is recorded with the schedule's id.
+   * Dismiss: nothing is saved. The proposing thread is told the outcome as a HIRD notice.
+   * A crash between the save and the record leaves the request pending; answering again finds
+   * the schedule this request already saved instead of saving a second one.
+   */
+  async answerProposal(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void> {
+    const notActed = (e: unknown) => e instanceof RpcError ? new NotActed(e) : e;
+    if (response.requestKind !== "scheduleProposal") throw new NotActed(invalid("a schedule proposal answer is required"));
+    const proposed = rec.raised?.request.requestKind === "scheduleProposal" ? rec.raised.request.draft : null;
+    if (!proposed) throw new NotActed(new RpcError("pending_work_unknown", "HIRD could not read this proposal."));
+    if (this.answering.has(rec.requestId)) throw new NotActed(new RpcError("request_not_pending", "Another answer to this proposal is being saved."));
+    this.answering.add(rec.requestId);
+    try {
+      const origin = { threadId: rt.id, requestId: rec.requestId };
+      const already = [...this.schedules.values()].find((s) => s.proposal?.threadId === origin.threadId && s.proposal.requestId === origin.requestId);
+      let answer: ScheduleProposalAnswer & { requestKind: "scheduleProposal" };
+      let draft: ScheduleDraft | null = null;
+      let edited = false;
+      if (response.decision === "save") {
+        try {
+          draft = parseDraft(response.draft ?? proposed);
+          this.checkDraft(draft);
+        } catch (e) { throw notActed(e); }
+        edited = JSON.stringify(draft) !== JSON.stringify(parseDraft(proposed));
+        let saved: Schedule;
+        try {
+          saved = already ? this.public(already)
+            : this.save(undefined, draft, { proposal: origin, ...(draft.instance === rt.record.instance ? { threadId: rt.id } : {}) });
+        } catch (e) { throw notActed(e); }
+        answer = { requestKind: "scheduleProposal", decision: "save", ...(response.draft ? { draft } : {}), scheduleId: saved.id };
+      } else if (response.decision === "dismiss") {
+        // Only after a crash between a save and its record: that save was never confirmed.
+        if (already) this.delete(already.id);
+        answer = { requestKind: "scheduleProposal", decision: "dismiss" };
+      } else {
+        throw new NotActed(invalid("decision must be save or dismiss"));
+      }
+      await this.core.resolveOwnRequest(rt, rec, answer, client);
+      const what = `"${this.titleOf(draft ?? proposed)}" (${whenInWords((draft ?? proposed).when as WeeklyWhen)})`;
+      this.notice?.(rt.id, answer.decision === "save"
+        ? `The user saved the schedule you proposed: ${what}${edited ? ", after editing it" : ""}. It runs as the user's own prompt; only the user can change, pause or delete it.`
+        : `The user dismissed the proposed schedule ${what}. Nothing was saved.`);
+    } finally {
+      this.answering.delete(rec.requestId);
+    }
+  }
+
+  /** The project whose folder holds the thread's folder: its own, else the closest containing one. */
+  private projectOf(rt: ThreadRuntime): string | null {
+    const ref = this.core.summaryOf(rt).project;
+    if (ref?.kind === "user" && ref.id && this.core.projects.get(ref.id)) return ref.id;
+    const cwd = path.resolve(rt.record.cwd);
+    let best: { id: string; depth: number } | null = null;
+    for (const p of this.core.projects.list()) {
+      const rel = path.relative(path.resolve(p.folder), cwd);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+      const depth = path.resolve(p.folder).length;
+      if (!best || depth > best.depth) best = { id: p.id, depth };
+    }
+    return best?.id ?? null;
+  }
+
+  private threadTitle(threadId: string): string {
+    const rt = this.core.thread(threadId);
+    return rt && !rt.deleted ? this.core.summaryOf(rt).title || "an untitled thread" : "a deleted thread";
   }
 
   // ── Firing ─────────────────────────────────────────────────────────────────────────────
@@ -430,10 +568,11 @@ export class Schedules {
         return;
       }
       const noticeId = `schedule-run:${id}:${randomUUID()}`;
+      const proposedBy = s.proposal ? { threadId: s.proposal.threadId, title: this.threadTitle(s.proposal.threadId) } : null;
       const notice: Item = {
         id: noticeId, turnId: "", kind: "notice", status: "completed", noticeKind: "info",
-        text: `Started by schedule · ${manual ? "Run now" : whenInWords(draft.when as WeeklyWhen)}`,
-        details: { type: "scheduleRun", scheduleId: id, title: this.titleOf(draft), manual },
+        text: `Started by schedule · ${manual ? "Run now" : whenInWords(draft.when as WeeklyWhen)}${proposedBy ? ` · proposed by ${proposedBy.title}` : ""}`,
+        details: { type: "scheduleRun", scheduleId: id, title: this.titleOf(draft), manual, ...(proposedBy ? { proposedBy } : {}) },
       };
       this.put({ ...this.schedules.get(id)!, inFlight: { at, manual, noticeId } }, false);
       let run: ScheduleRun;

@@ -241,6 +241,24 @@ const MESH_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "propose_schedule",
+    description: "Propose a schedule to the user: a saved prompt HIRD sends by itself on the days and at the hour you give, in the user's time zone. Use it only when the user asks for a schedule (\"create a schedule based on what you just did\"). The user sees a card with the whole prompt and saves, edits or dismisses it; nothing runs until they save it. Returns at once; you are told what they decide. Runs use your own thread's provider, folder, project, model and effort, and your mode unless you pass a less permissive one. A proposal cannot ask for a mode more permissive than yours, nor for a mode that never asks for approval.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: str("A short title for the schedule (at most 120 characters)."),
+        days: { type: "array", items: { type: "integer", minimum: 1, maximum: 7 }, minItems: 1, description: "ISO weekdays it runs on: 1 Monday through 7 Sunday. Weekdays: [1,2,3,4,5]; every day: [1,2,3,4,5,6,7]." },
+        hour: int("Hour of the day in the user's time zone, 0–23.", 0, 23),
+        minute: int("Minute of the hour, 0–59 (default 0).", 0, 59),
+        prompt: str("The message each run sends, complete and self-contained (at most 16 KiB). Once the user saves it, it is the user's own prompt."),
+        runMode: { type: "string", enum: ["newThread", "sameThread"], description: "`newThread` (default): each run starts a new thread. `sameThread`: each run continues this thread." },
+        mode: str("A mode id of your provider instance to run in, no more permissive than yours. Default: your current mode. Required when your mode never asks for approval."),
+      },
+      required: ["title", "days", "hour", "prompt"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "notify_when_done",
     description: "Register: when your current turn ends, HIRD sends your final answer to that thread — even if you forget or are interrupted. Use it when the user says another thread is waiting for you (\"tell aaaa on devbox when you're done\").",
     inputSchema: { type: "object", properties: { to: str("The thread to notify (its address).") }, required: ["to"], additionalProperties: false },

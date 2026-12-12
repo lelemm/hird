@@ -646,7 +646,9 @@ runs at 03:30). The next due time is written before a run starts, and a run is n
   message and no client driving it; or, continuing the same thread, the prompt as a user turn
   in it, with the saved model, effort and mode. Before the prompt the turn carries a notice,
   `Started by schedule · Weekdays 08:00` (`Run now` for a manual run), with
-  `details: { type: "scheduleRun", scheduleId, title, manual }`. The thread's record and
+  `details: { type: "scheduleRun", scheduleId, title, manual }`; for a schedule saved from an
+  agent's proposal the text ends `· proposed by <thread title>` and the details carry
+  `proposedBy: { threadId, title }` (the title as of the run; `a deleted thread` when it is gone). The thread's record and
   `ThreadSummary.schedule` name the schedule. A continued thread that is gone or archived is
   replaced by a new one, which the schedule continues from then on.
 - **Skipped**, with the reason, while the previous run's thread still runs, starts, or has queued
@@ -657,6 +659,43 @@ runs at 03:30). The next due time is written before a run starts, and a run is n
   continued thread's mode, or the default) now skips approvals, and when `hirdd` stopped while a
   run was starting and its divider is not found in any of the schedule's threads ("it may have
   started a thread; it was not started again").
+
+**Schedule proposals** (slice 2, built in `hirdd`). An agent's `propose_schedule`
+([10](10-agent-mesh.md#the-tools)) raises a request in its own thread:
+
+```jsonc
+{ "kind": "request", "requestKind": "scheduleProposal", "requestId": "sp-…", "blocking": true,
+  "draft": { "title": "Morning check",
+             "when": { "type": "weekly", "days": [1,2,3,4,5], "hour": 8, "minute": 0,
+                       "timeZone": "America/Sao_Paulo" },
+             "instance": "…", "cwd": "…", "project": "…", "model": "…", "effort": "…",
+             "mode": "…", "prompt": "…", "runMode": "newThread" } }
+```
+
+The draft's instance, folder, project, model, effort and (by default) mode are the proposing
+thread's, stamped by `hirdd` from the tool call's ticket; the time zone is the hub's user time
+(`mesh/userTimeZone`), or the target's own zone when no hub answers. It is `hirdd`'s own request,
+like `meshPermission`: journaled before the tool returns, listed like any request (it counts in
+**Needs you** and, being pending, holds the thread's dispatch as any request does), never
+answered, expired or timed out by HIRD, not ended by the turn that raised it, and kept across a
+restart. `request/dismiss` does not take it; **Dismiss** is an answer.
+
+The answer, by `request/respond` from a client only (no agent message or tool reaches it):
+`{ requestKind: "scheduleProposal", decision: "save" | "dismiss", draft? }`. `save` saves the
+schedule exactly as `schedule/save` would — the same checks, so a never-ask mode is refused with
+`policy_denied` and the request stays pending — from the user's edited `draft` when given, else
+the proposed one, with `Schedule.proposal: { threadId, requestId }`; with `sameThread` (and the
+proposing thread's instance) the schedule's `threadId` is the proposing thread. `schedule/changed`
+follows. The recorded answer is `{ requestKind: "scheduleProposal", decision: "save", draft?,
+scheduleId }` (`draft` only when the user sent one). `dismiss` saves nothing and records
+`{ requestKind: "scheduleProposal", decision: "dismiss" }`. A repeated `opId` returns the first
+outcome; a later answer is `request_not_pending`. When `hirdd` stopped after saving but before
+recording, answering again finds the schedule that request saved instead of saving another (and
+a dismiss removes it). The proposing thread is then told the outcome as a passive notice from
+HIRD about itself (never from the user or another agent): "The user saved the schedule you
+proposed: "<title>" (Weekdays 08:00)[, after editing it]. It runs as the user's own prompt; only
+the user can change, pause or delete it." or "The user dismissed the proposed schedule
+"<title>" (Weekdays 08:00). Nothing was saved."
 
 ### Skills
 

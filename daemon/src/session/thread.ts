@@ -25,7 +25,7 @@ import type {
   TurnOrigin,
   WorktreeRef,
 } from "../protocol/generated/types.js";
-import type { ExternalControl, MeshInputMessage, NativeDeleteMember, NativeId, RaisedRequest, TurnOverrides } from "../providers/types.js";
+import { hirdOwnedRequest, type ExternalControl, type MeshInputMessage, type NativeDeleteMember, type NativeId, type RaisedRequest, type TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
 import { sha256Hex } from "../util/fsx.js";
@@ -306,7 +306,7 @@ function requestDiskImage(record: RequestRecord): RequestRecord {
 }
 
 function retainPendingRequest(record: RequestRecord): RequestRecord {
-  if (record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission") {
+  if (record.state === "pending" && !record.meshQuestion && !hirdOwnedRequest(record.requestKind)) {
     record.recoveredPending = true;
   }
   return record;

@@ -444,6 +444,10 @@ export class Daemon implements FrozenCoreHost {
     for (const [method, handler] of new Skills(this.core.registry).methods()) this.extraMethods.set(method, handler);
     this.schedules = new Schedules(this.core, config.home, (l) => this.log(l), config.schedules?.clock);
     for (const [method, handler] of this.schedules.methods()) this.extraMethods.set(method, handler);
+    // An agent's schedule proposal (P627): raised by the mesh's tool, answered only by a client.
+    this.mesh.schedules = this.schedules;
+    this.schedules.notice = (threadId, text) => this.mesh.hirdNotice(threadId, text);
+    this.core.scheduleProposalAnswerer = (rt, rec, response, client) => this.schedules.answerProposal(rt, rec, response, client);
     this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
   }
 

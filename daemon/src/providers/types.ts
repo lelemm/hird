@@ -42,6 +42,7 @@ import type {
   FormRequest,
   RequestId,
   MeshPermissionRequest,
+  ScheduleProposalRequest,
 } from "../protocol/generated/types.js";
 import type { EventSource } from "../util/emitter.js";
 import type { RateLimitReport } from "./ratelimits.js";
@@ -366,7 +367,17 @@ export type RaisedRequest =
   | ({ requestKind: "question" } & QuestionRequest)
   | ({ requestKind: "form" } & FormRequest)
   /** Raised by hirdd itself (the agent mesh), never by a harness. */
-  | ({ requestKind: "meshPermission" } & MeshPermissionRequest);
+  | ({ requestKind: "meshPermission" } & MeshPermissionRequest)
+  /** Raised by hirdd itself for an agent's `propose_schedule` (P627), never by a harness. */
+  | ({ requestKind: "scheduleProposal" } & ScheduleProposalRequest);
+
+/**
+ * A request hirdd raises itself (`meshPermission`, `scheduleProposal`): no harness knows it, so
+ * the end of the turn that raised it neither expires nor cancels it, and only a client answers.
+ */
+export function hirdOwnedRequest(kind: string): boolean {
+  return kind === "meshPermission" || kind === "scheduleProposal";
+}
 
 /**
  * Normalised events. Every event names the native conversation it belongs to.
