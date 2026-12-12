@@ -292,3 +292,23 @@ fn commander_catalogue_activates_every_enabled_command_by_keyboard_and_pointer()
     }
     assert!(failures.is_empty(), "failed activations (command, pointer): {failures:?}");
 }
+
+#[test]
+fn go_to_schedules_opens_the_drawer_when_a_narrow_window_forces_the_strip() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    // Wide enough sidebar state says "expanded", but the window forces the strip.
+    app.ui.sidebar.collapsed = false;
+    app.ui.layout_size = Some(vec2(hird_core::design::shell::SIDEBAR_INLINE_FROM - 1.0, 600.0));
+    let mut actions = Vec::new();
+    run(&mut app, &ctx, Cmd::GoToSchedules, None, false, &mut actions);
+    assert_eq!(app.ui.sidebar_tab, hird_core::schedules::SidebarTab::Schedules);
+    assert!(app.ui.sidebar_drawer.is_some(), "the drawer shows the Schedules tab");
+    // A wide window shows the inline sidebar and opens no drawer.
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.sidebar.collapsed = true;
+    app.ui.layout_size = Some(vec2(hird_core::design::shell::SIDEBAR_INLINE_FROM + 200.0, 800.0));
+    run(&mut app, &ctx, Cmd::GoToSchedules, None, false, &mut actions);
+    assert!(!app.ui.sidebar.collapsed);
+    assert!(app.ui.sidebar_drawer.is_none());
+}

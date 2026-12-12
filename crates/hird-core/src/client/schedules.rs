@@ -125,6 +125,13 @@ impl Client {
         // A proposal opened with **Edit…**: Save answers it with the edited schedule; `hirdd`
         // saves it and tells the proposing agent.
         if let Some((key, request)) = form.proposal.clone() {
+            // A proposal is answered on the machine that proposed it: a project chosen on
+            // another machine would be saved there with this one's identifiers.
+            if key.target != target {
+                let machine = self.state.target_name(&key.target);
+                self.schedule_save_failed(draft_id, format!("{} Choose a project on {machine}.", schedules::PROPOSAL_ELSEWHERE));
+                return false;
+            }
             // Saved unchanged, it is the proposal as proposed: no edit is sent.
             let proposed = self.state.transcripts.get(&key).and_then(|t| t.items().iter().find_map(|item| match &item.body {
                 hird_protocol::ItemBody::Request(r) if r.request_id == request => match &r.body {
@@ -230,6 +237,21 @@ impl Client {
                 self.error(None, format!("Could not {}: {}", action.words(), error.message));
             }
             _ => {}
+        }
+    }
+
+    /// `request/respond` for a proposal failed: its editor, waiting in Saving, can be corrected
+    /// and saved again.
+    pub(super) fn proposal_answer_failed(&mut self, key: &crate::key::ThreadKey, request: &hird_protocol::RequestId, error: &ErrorObject) {
+        let text = if error.code == ErrorCode::OutcomeUnknown {
+            format!("Could not confirm whether the schedule was saved: {}", error.message)
+        } else {
+            error.message.clone()
+        };
+        let waiting: Vec<u64> = self.state.new_threads.iter().filter(|d| d.schedule.as_ref().is_some_and(|f|
+            f.status == FormStatus::Saving && f.proposal.as_ref() == Some(&(key.clone(), request.clone())))).map(|d| d.id).collect();
+        for id in waiting {
+            self.schedule_save_failed(id, text.clone());
         }
     }
 

@@ -392,9 +392,8 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
             if app.ui.settings {
                 actions.push(Action::Settings(false));
             }
-            if app.ui.sidebar.collapsed && app.ui.sidebar_drawer.is_none() {
-                crate::sidebar::toggle(app, ctx, None);
-            }
+            // On a narrow window the strip is forced whatever `collapsed` says: open the drawer.
+            crate::sidebar::reveal(app, ctx, "schedules");
         }
         Cmd::NeedsNext => actions.push(Action::NeedsNext),
         Cmd::JumpToBottom => {

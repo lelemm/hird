@@ -2693,6 +2693,7 @@ impl Client {
                 }
             }
             Call::Respond { key, request_id, op } => {
+                self.proposal_answer_failed(&key, &request_id, error);
                 let rev = self.state.next_stamp();
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
                     match &error.code {

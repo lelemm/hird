@@ -370,3 +370,43 @@ fn a_run_shows_its_schedule_on_its_row_and_divider() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Only the prompt's text is saved: a draft with attachments says so and sends nothing.
+#[test]
+fn attachments_cannot_be_saved_in_a_schedule() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap().draft.attachments.push(hird_core::demo::DemoHub::chip(1, "log.txt", Some("text/plain"), true));
+    let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+    assert_eq!(sched::blocked(&c.state, &x), Some(sched::NO_ATTACHMENTS));
+    assert!(!c.save_schedule(d));
+    settle(&mut c, &hub);
+    assert_eq!(sent(&hub, "schedule/save"), 0);
+}
+
+/// An edited proposal is answered on its own machine: a project on another one is refused
+/// before anything is sent, and a refused or lost answer leaves the editor ready to save again.
+#[test]
+fn an_edited_proposal_stays_on_its_machine_and_recovers_from_a_failed_answer() {
+    let (mut c, hub, k, id) = proposed(true);
+    let d = c.edit_proposal(&k, &id.as_str().into()).unwrap();
+    let elsewhere = c.state.projects.iter().find(|p| p.target != k.target).expect("a project on another machine").id.clone();
+    let home = c.state.new_threads.iter().find(|x| x.id == d).unwrap().project.clone().unwrap();
+    c.set_draft_project(d, &elsewhere);
+    if let Some(t) = c.state.new_threads.iter().find(|x| x.id == d).and_then(|x| x.target.clone()) {
+        enable(&mut c, &t, true);
+    }
+    assert!(!c.save_schedule(d));
+    let f = c.state.new_threads.iter().find(|x| x.id == d).unwrap().schedule.clone().unwrap();
+    assert!(matches!(&f.status, FormStatus::Failed(why) if why.starts_with(sched::PROPOSAL_ELSEWHERE)), "{:?}", f.status);
+    assert_eq!(sent_count(&hub, "request/respond"), 0);
+
+    c.set_draft_project(d, &home);
+    hub.lose_next_answer();
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let f = c.state.new_threads.iter().find(|x| x.id == d).unwrap().schedule.clone().unwrap();
+    assert!(matches!(&f.status, FormStatus::Failed(why) if why.contains("Could not confirm")), "{:?}", f.status);
+}

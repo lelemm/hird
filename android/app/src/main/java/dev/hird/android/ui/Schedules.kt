@@ -145,11 +145,12 @@ fun ScheduleWhen(composer: JsonObject, send: (String, Any?) -> Unit) {
     val metrics = LocalMetrics.current
     val words = type.prose
     val context = LocalContext.current
-    var days by remember { mutableStateOf<ActionItem?>(null) }
+    // Whether the day sheet is open; its items come from each new frame, so ticks show at once.
+    var daysOpen by remember { mutableStateOf(false) }
     FlowRow(Modifier.padding(horizontal = metrics.panelInset), horizontalArrangement = Arrangement.spacedBy(metrics.s, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(metrics.xs), itemVerticalAlignment = Alignment.CenterVertically) {
         T(schedule["lead"].str, words, c.muted)
-        ActionItem.of(schedule["days"])?.let { d -> Selector(d.label, words) { days = d } }
+        ActionItem.of(schedule["days"])?.let { d -> Selector(d.label, words) { daysOpen = true } }
         T(schedule["at"].str, words, c.muted)
         Selector(schedule["clock"].str, words) {
             // The system time picker (P627).
@@ -160,7 +161,7 @@ fun ScheduleWhen(composer: JsonObject, send: (String, Any?) -> Unit) {
         schedule["zone"].text?.takeIf { it.isNotBlank() }?.let { T(it, type.small, c.muted) }
         T(",", words, c.muted)
     }
-    days?.let { d -> ActionSheet(d.label, d.children, { days = null }, keepOpenOnCheck = true) { a ->
+    ActionItem.of(schedule["days"])?.takeIf { daysOpen }?.let { d -> ActionSheet(d.label, d.children, { daysOpen = false }, keepOpenOnCheck = true) { a ->
         send("composer.action", mapOf("key" to key, "id" to a.id))
     } }
 }

@@ -37,6 +37,10 @@ pub const CHOOSE_PROJECT: &str = "Choose a project for the schedule.";
 pub const EMPTY_PROMPT: &str = "Write the prompt each run sends.";
 /// No days.
 pub const NO_DAYS: &str = "Choose at least one day.";
+/// A schedule saves its prompt's text only.
+pub const NO_ATTACHMENTS: &str = "A schedule saves only the prompt's text. Remove the attachments and code excerpts first.";
+/// A proposal is saved on the machine of the thread that proposed it.
+pub const PROPOSAL_ELSEWHERE: &str = "A proposed schedule is saved on the machine that proposed it.";
 /// The target's `hirdd` predates schedules.
 pub const UNSUPPORTED: &str = "This machine's hirdd cannot keep schedules yet; update it.";
 /// The empty list.
@@ -269,6 +273,10 @@ pub fn blocked(state: &AppState, draft: &NewThreadDraft) -> Option<&'static str>
     }
     if draft.draft.text.trim().is_empty() {
         return Some(EMPTY_PROMPT);
+    }
+    // Only the prompt's text is saved: attached files and code excerpts would be lost.
+    if !draft.draft.attachments.is_empty() || !draft.draft.excerpts.is_empty() {
+        return Some(NO_ATTACHMENTS);
     }
     if state.hub.effective_time_zone.is_none() {
         return Some(NO_ZONE);
