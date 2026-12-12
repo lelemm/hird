@@ -2,9 +2,16 @@
 
 Measured **2026-12-12** on the owner's Arch Linux machine (AMD Ryzen 7 3700X, 8 cores and 16
 threads, NVMe, 31 GiB), which is also a live HIRD target. Nine other agents were building and
-testing on it at the same time (load average 20–36). That makes every timing here pessimistic
+testing on it at the same time (load average 15–36). That makes every timing here pessimistic
 and noisy. The probes are in
 [`daemon/experiments/full-text-search/`](../../daemon/experiments/full-text-search/README.md).
+
+**Revision (PR review).** The first run had two defects in its probes. Row ids followed
+insertion order, so "newest first" was really "last inserted first". The synthetic generator
+also counted UTF-8 byte budgets as JavaScript string lengths. Both are fixed, and every
+synthetic number below (§2–§5, §7) was measured again. The corrected numbers changed three
+conclusions: the index is about 30% larger, the cold prefix query is now close to its budget,
+and the indexer moves from a worker thread to a child process (§5).
 
 **Privacy.** The journals and harness stores were read on this machine only, to measure.
 This document holds sizes, counts and timings only. The engine and query numbers come from
@@ -26,18 +33,20 @@ proposal:**
    only when FTS5 actually opens (P664).
 2. **Results come newest first, one row per thread, not ranked by relevance.** Two orders
    were measured and both missed the budget: relevance order (bm25) and grouping all matches
-   by thread. Cold p95 reached 0.35 s and 2 s. Walking the matches newest-first and stopping
-   at 20 distinct threads met it: cold p95 ≤ 11 ms, and 88 ms for a prefix query. For that to
-   work, the row id must be time-ordered (P665).
+   by thread. Cold p95 reached 0.44 s and 3.7 s. Walking the matches newest-first and
+   stopping at 20 distinct threads met it: cold p95 ≤ 8 ms, and 146 ms for a prefix query. For
+   that to work, the row id must be time-ordered (P665).
 3. **Index each item as it completes, from the journal; read the harness only once.** Reading
    history from the harness is the only expensive part. On this machine it costs 11.6 s, 6.6 s of
    it Codex daemon CPU, plus 2.8 s in `hirdd` for Claude Code. Once items are indexed as they are journaled,
    that read is a one-time backfill of history from before the feature existed, plus threads
    adopted from outside. It is not a recurring cost (P666).
-4. **All index work runs in a worker thread at nice 19, never on `hirdd`'s main thread.**
-   Filling the index on the main thread pushed event-loop delay to 36 ms at p99 and 191 ms at
-   the maximum. In a worker the delay did not change. On Linux, nice applies per thread, and
-   the niced worker took no measurable CPU from busy normal-priority processes (P666).
+4. **All index work runs in a child process at nice 19, never in `hirdd`'s own process.**
+   Filling the index on the main thread pushed event-loop delay to 37 ms at p99 and 78–191 ms
+   at the maximum. A worker thread at nice 19 kept p99 low, but under load four runs hit a
+   maximum of 28–136 ms, probably because a starved thread held a lock that the main thread
+   then waited for. A niced child process shares no such locks: its maximum was 28–30 ms
+   (P666).
 
 The proposal's numbers stand, with one correction. The journal does not hold most of what was
 said: 295 of 544 journals are incomplete. Most of the text is in the harness stores
@@ -47,16 +56,16 @@ said: 295 of 544 journals are incomplete. Most of the text is in the harness sto
 
 | # | What | Budget (proposed) | Why this budget | Measured | |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Index size at 5,000 threads | ≤ 3× the indexed text, ≤ 250 MB | It sits beside a journal and harness stores that are about 100× larger | **166 MB** (1.9× text); real text 2.2× | ✅ |
-| 2 | Time to fill the index from text, 5,000 threads | ≤ 30 s CPU | Small next to the harness reads that feed it | **6.0 s** + 0.5 s optimize, 6.1 s CPU, peak RSS 81 MB | ✅ |
-| 3 | First backfill on this machine, everything | ≤ 60 s CPU, at idle priority | It runs once, in the background | ≈ **16 s** wall: journal 1.6 s, Codex 11.6 s (6.6 s of it Codex CPU), Claude 2.8 s, index 0.3 s | ✅ |
-| 3′ | First backfill at 5,000 threads (extrapolated ×13 by text) | ≤ 10 min CPU | — | ≈ **3.5 min** | ✅ extrapolated |
-| 4 | Query on the target, p95, 5,000 threads | warm ≤ 50 ms, cold ≤ 150 ms | Leaves most of a 1 s interactive deadline for the link | warm **≤ 20 ms** (prefix 41 ms), cold **≤ 11 ms** (prefix 88 ms) | ✅ |
-| 5 | `hirdd` main loop while the index fills | p99 delay +≤ 2 ms, max ≤ 20 ms | Invariant 7 and the footprint budgets | worker: p99 **1.2 ms** (baseline 1.2), max 5.7 ms | ✅ |
-| 5′ | CPU taken from running turns | none measurable | Turns come first | niced worker: **0.0 cores** (11.73 vs 11.68 baseline); un-niced: 0.55 cores | ✅ niced |
-| 5″ | Extra memory in `hirdd` | ≤ 64 MB RSS | [02](../02-architecture.md) footprint | **+35 MB** (worker and SQLite) | ✅ |
+| 1 | Index size at 5,000 threads | ≤ 3× the indexed text, ≤ 250 MB | It sits beside a journal and harness stores that are about 100× larger | **220 MB** (2.2× text; real text 2.8× at 374 threads, against 2.8× synthetic) | ✅ narrowly |
+| 2 | Time to fill the index from text, 5,000 threads | ≤ 30 s CPU | Small next to the harness reads that feed it | **11.7 s** + 0.95 s optimize, 11.8 s CPU, peak RSS 94 MB | ✅ |
+| 3 | First backfill on this machine, everything | ≤ 60 s CPU, at idle priority | It runs once, in the background | ≈ **17 s** wall: journal 1.6 s, Codex 11.6 s (6.6 s of it Codex CPU), Claude 2.8 s, index 0.6 s | ✅ |
+| 3′ | First backfill at 5,000 threads (extrapolated ×14 by text) | ≤ 10 min CPU | — | ≈ **4 min** | ✅ extrapolated |
+| 4 | Query on the target, p95, 5,000 threads | warm ≤ 50 ms, cold ≤ 150 ms | Leaves most of a 1 s interactive deadline for the link | warm **≤ 2.5 ms** (prefix 52 ms), cold **≤ 7.6 ms** (prefix **146 ms**) | ✅ (prefix narrowly) |
+| 5 | `hirdd` main loop while the index fills | p99 delay ≤ 3 ms | Invariant 7 and the footprint budgets | child process at nice 19 under load: p99 **1.9–2.5 ms**, max 28–30 ms. On the main thread: p99 37 ms | ✅ child process |
+| 5′ | CPU taken from running turns | none measurable | Turns come first | **Inconclusive.** The busy load's share varied by ±1 core between runs, more than the effect. Nice 19 visibly defers the fill: 1.4 s un-niced, 20–30 s niced | ◻ |
+| 5″ | Extra memory in `hirdd` | ≤ 64 MB RSS | [02](../02-architecture.md) footprint | child process: **+0** in `hirdd` (the child itself not measured). In-process worker: +35–50 MB | ✅ |
 | 6 | Reading old history | ≤ 1 s per thread at p95, interruptible per page | Backfill must yield between threads | Codex p95 **191 ms** (max 1.1 s); Claude p95 **82 ms** (max 275 ms) | ✅ |
-| 7 | One completed item | p95 ≤ 1 ms, off the main thread | Items complete at most a few per second | p50 **0.08 ms**, p95 **0.33 ms**, p99 15 ms (segment merge) | ✅ |
+| 7 | One completed item | p95 ≤ 1 ms, off the main thread | Items complete at most a few per second | p50 **0.09 ms**, p95 **0.39 ms**, p99 5 ms (segment merge) | ✅ |
 
 ## 1. What to index — the measured split
 
@@ -100,7 +109,9 @@ so only 277 user messages are left in them. The harness stores hold the rest:
 
 The real shape, across the 366 harness sessions that have text: **6.7 MB in 10,038 items**.
 Per thread: p50 6.4 KB, p95 76 KB, max 631 KB. Per item: p50 199 B, p95 2.7 KB, max 22 KB.
-The synthetic corpora below are sampled from this shape.
+For the corrected rerun the shape was collected again, after the stores had grown: 374
+threads, 7.37 MB, 11,086 items. Per thread: p50 6.7 KB, p95 83 KB. Per item: p50 190 B, p95
+2.8 KB. The synthetic corpora below are sampled from this shape, in UTF-8 bytes.
 
 Things the backfill has to get right, from what the stores contain:
 
@@ -136,20 +147,20 @@ Things the backfill has to get right, from what the stores contain:
 A distribution's Node.js may link its own SQLite. Whether FTS5 is there then depends on how
 the distribution built SQLite, so the only honest test is to open an FTS5 table at startup.
 
-**Three prototypes**, on the same 5,000-thread synthetic corpus (86.9 MB of text, 132,942
-items):
+**Three prototypes**, on the same 5,000-thread synthetic corpus (100.9 MB of UTF-8 text,
+155,065 items including titles):
 
 | | SQLite FTS5 (`node:sqlite`) | MiniSearch 7 (pure JS, in memory) | Linear scan (folded text file) |
 | --- | --- | --- | --- |
 | New dependency | none | one npm package | none |
 | Runs on | Node ≥ 22.16 with FTS5 | any Node 22 | any Node 22 |
-| Fill | 6.0 s, 6.1 s CPU, 81 MB RSS | 18 s, 37 s CPU, **4.0 GB peak RSS** | 2.1 s |
-| On disk | 166 MB (text included) | 86 MB JSON (no text for snippets) | 87 MB |
-| Resident while serving | SQLite page cache (2 MB default) | **494 MB heap**; 2.6 s to load | none, but it reads 87 MB per query |
-| Query p95, warm | ≤ 20 ms (prefix 41 ms) | 70–93 ms | full scan 68 ms |
-| Query, cold | p95 ≤ 11 ms (prefix 88 ms) | load 2.6 s first | 95–107 ms (reads it all) |
+| Fill | 11.7 s, 11.8 s CPU, 94 MB RSS | 17 s, 35 s CPU, **4.45 GB peak RSS** | 2.0 s |
+| On disk | 220 MB (text included) | 97 MB JSON (no text for snippets) | 95 MB |
+| Resident while serving | SQLite page cache (2 MB default) | **541 MB heap**; 2.5 s to load | none, but it reads 95 MB per query |
+| Query p95, warm | ≤ 2.5 ms (prefix 52 ms) | 67–99 ms | full scan 72 ms |
+| Query, cold | p95 ≤ 7.6 ms (prefix 146 ms) | load 2.5 s first | 87–97 ms (reads it all) |
 | Order, phrases, prefix, accents | all | ranking, prefix, fuzzy; no phrases | substring only, no order |
-| Incremental | one row, 0.08 ms | in memory, then reserialise everything | append |
+| Incremental | one row, 0.09 ms | in memory, then reserialise everything | append |
 
 **Recommendation: SQLite FTS5**, with
 `tokenize='unicode61 remove_diacritics 2'`, so that *ação* matches *acao* (the owner writes
@@ -161,17 +172,23 @@ Portuguese). Rejected options:
   costs as much as the whole corpus: 100 ms at 5,000 threads, and about 1 s at 50,000. It has
   no order and no phrases. It could serve a runtime without FTS5 later. It is not worth
   building first.
-- **The trigram tokenizer.** It allows substring search inside identifiers, but it doubles
-  the size (334 MB), takes 2.7× as long to fill (16 s), and makes phrase queries slower (cold
-  p95 105 ms). Not in v1.
-- **`prefix='3 4'`.** It cuts cold p95 for prefix queries from 91 ms to 46 ms, for +42 MB
-  and +55% fill time. Not needed in v1.
+- **The trigram tokenizer.** It allows substring search inside identifiers, but it more than
+  doubles the size (511 MB), takes 2.6× as long to fill (30 s), and puts phrase queries over
+  budget (cold p95 165 ms). Not in v1.
+- **`prefix='3 4'`.** It cuts cold p95 for prefix queries from 146 ms to 57 ms (warm 52 to
+  32 ms). But it costs +83 MB, which puts the index at 303 MB, over the size budget, and 49%
+  more fill time. It is the lever to pull if prefix latency matters more than disk.
 - **`detail=column`** saves 9 MB, but loses phrase queries and snippet positions.
+- **Seconds-resolution row ids** (`floor(at/1000) * 64 + n`) shrink the FTS part from 70 MB
+  to 53 MB (202 MB in total), because posting lists encode smaller gaps between row ids. The
+  price is a 64-items-per-second ceiling that the backfill would have to handle. Kept in
+  reserve (`ROWID=s` in `fts-build.mjs`).
 
-**Calibration.** The synthetic text is slightly pessimistic. On the 366 real threads
-(6.7 MB), the FTS5 index was 14.9 MB and took 0.31 s to fill. The synthetic text of the same
-shape gave 15.3 MB and 0.51 s. The real text has 23.5k distinct terms against the synthetic
-34.5k.
+**Calibration.** The synthetic text matches the real text closely on size. On the 374 real
+threads (7.3 MB, time-ordered ids), the FTS5 index was 20.6 MB, 2.82×, and took 0.61 s to
+fill. The synthetic text of the same shape gave 19.2 MB, 2.78×, and 0.63 s. The real text has
+24.5k distinct terms against the synthetic 34.1k. Both indexes were built locally and the
+real one was deleted straight after.
 
 **Risks.** `node:sqlite` is still flagged experimental in Node 22. It prints an
 `ExperimentalWarning` on first use, which `hirdd` must filter out of its own logs. Its API
@@ -182,12 +199,16 @@ not. Keep every SQLite call in one module so that a change touches one file.
 
 | Corpus | Text | Fill | CPU | Optimize | File | Of which FTS | Of which item text |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| This machine's shape (366 threads) | 6.6 MB | 0.51 s | 0.47 s | 0.04 s | 15.3 MB | 2.9 MB | 9.5 MB |
-| Real text (366 threads, deleted) | 6.7 MB | 0.31 s | 0.36 s | 0.06 s | 14.9 MB | 3.1 MB | 8.6 MB |
-| 5,000 threads, synthetic | 86.9 MB | 6.0 s | 6.1 s | 0.52 s | 166 MB | 34.9 MB | 124 MB |
+| This machine's shape (374 threads) | 6.9 MB | 0.63 s | 0.67 s | 0.11 s | 19.2 MB | 5.3 MB | 9.6 MB |
+| Real text (374 threads, deleted) | 7.3 MB | 0.61 s | 0.67 s | 0.09 s | 20.6 MB | 6.0 MB | 10.1 MB |
+| 5,000 threads, synthetic | 100.9 MB | 11.7 s | 11.8 s | 0.95 s | 220 MB | 70 MB | 141 MB |
+
+Row ids are time-ordered (`at_ms * 1024 + n`), while the threads are inserted one after
+another, so inserts land out of order, as they will during a backfill. Compared with the
+first, insertion-ordered run, this doubled the FTS part and the fill time.
 
 The index stores the text itself (external-content FTS5 over an `item` table), so that
-snippets need no harness read. Snippets are three quarters of the file. If size ever matters,
+snippets need no harness read. The stored text is two thirds of the file. If size ever matters,
 the cheaper option is a contentless index plus compressed text (`fflate` is already a
 dependency), not a smaller index.
 
@@ -204,52 +225,60 @@ Cut the snippets from the stored text in JS.
 
 | ms | rare | mid | common | 2 words | phrase | prefix |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| warm p50 | 2.2 | 0.7 | 0.5 | 1.1 | 1.6 | 1.3 |
-| warm p95 | 19.9 | 1.7 | 0.7 | 3.0 | 3.6 | 40.7 |
-| cold p50 | 4.8 | 4.3 | 4.0 | 5.7 | 5.3 | 8.0 |
-| cold p95 | 8.4 | 6.9 | 6.1 | 9.7 | 10.6 | 88.3 |
+| warm p50 | 0.8 | 0.6 | 0.5 | 0.8 | 1.2 | 1.6 |
+| warm p95 | 1.4 | 0.9 | 1.0 | 1.7 | 2.5 | 52.3 |
+| cold p50 | 5.4 | 4.7 | 5.2 | 5.6 | 5.1 | 11.8 |
+| cold p95 | 7.6 | 7.0 | 7.2 | 7.0 | 7.3 | **145.9** |
+
+The prefix query is the weak spot. At 146 ms cold it is just inside its budget. Two levers
+exist: the prefix index (57 ms, but 303 MB), or expanding a prefix only once the user pauses
+typing and searching whole words until then.
 
 **The alternatives that missed** (p95 ms, warm / cold):
 
 | Order | rare | common | prefix | |
 | --- | --- | --- | --- | --- |
-| bm25 relevance, 20 items | 57 / 87 | 81 / 100 | 167 / 353 | scores every match |
-| Newest 20 items, FTS `snippet()` | 1.4 / 8.2 | 1.1 / 3.8 | 33 / 91 | fast, but one thread fills the page |
-| `GROUP BY thread` over all matches | 47 / 749 | 53 / 557 | 797 / 1,957 | touches every match |
-| Stream, FTS `snippet()` per row | 7.8 / 8.5 | 1.9 / 9.5 | 834 / 1,295 | FTS expands the prefix again for each row |
+| bm25 relevance, 20 items | 66 / 104 | 100 / 127 | 211 / 440 | scores every match |
+| Newest 20 items, FTS `snippet()` | 3.9 / 9.3 | 1.2 / 5.8 | 59 / 135 | fast, but one thread fills the page; two words cold 101 |
+| `GROUP BY thread` over all matches | 54 / 769 | 79 / 1,114 | 1,035 / 3,749 | touches every match; two words cold 3,540 |
+| Stream, FTS `snippet()` per row | 3.7 / 9.2 | 2.9 / 11.8 | 938 / 1,738 | FTS expands the prefix again for each row |
 
 ## 5. CPU and memory on the target while turns run
 
 `prio.mjs` simulates `hirdd`'s main thread: every 5 ms it parses and serialises a 4 KiB
-event, like a streaming turn. Meanwhile the 5,000-thread index fills. "Load" means 16 busy
-processes at normal priority. They got about 11.7 cores, because the machine was already
-running other work.
+event, like a streaming turn. Meanwhile an index fills: the 5,000-thread corpus without extra
+load, and the 374-thread corpus under load. "Load" means 16 busy processes at normal priority.
+They got 11.6–13.8 cores, because the machine was already running other work.
 
 | Index fill | Load | Main loop delay p50 / p99 / max | Fill time | Load cores |
 | --- | --- | --- | --- | --- |
-| none | — | 1.1 / 1.2 / 21 ms | — | — |
-| on the main thread | — | 1.9 / **35.7** / **191** ms | 6.9 s | — |
-| worker | — | 1.1 / 1.2 / 5.7 ms | 6.3 s | — |
-| worker, nice 19 | — | 1.1 / 3.6 / 28 ms | 46 s (yields to the other agents' builds) | — |
-| none | 16 | 1.1 / 3.3 / 6.7 ms | — | 11.68 |
-| worker, 366 threads | 16 | 1.1 / 3.9 / 7.0 ms | 1.3 s | 11.13 (**−0.55**) |
-| worker nice 19, 366 threads | 16 | 1.1 / 2.9 / 76 ms¹ | 20 s | 11.73 (**±0**) |
+| none (first run) | — | 1.1 / 1.2 / 21 ms | — | — |
+| on the main thread, 5,000 | — | 2.8 / **37** / **78** ms (first run: 36 / 191) | 11.2 s | — |
+| worker thread, 5,000 | — | 1.1 / 2.7 / 27 ms | 15.5 s | — |
+| none | 16 | 1.1 / 2.9 / 6.4 ms | — | 11.61 |
+| worker thread | 16 | 1.1 / 2.3 / 4.9 ms | 1.4 s | 12.61 |
+| worker thread, nice 19 (4 runs) | 16 | 1.1 / 1.9–2.9 / **28, 76, 100, 136** ms | 20–30 s | 11.7–13.8 |
+| **child process, nice 19** (2 runs) | 16 | 1.1 / 1.9–2.5 / **28, 30** ms | 26–29 s | 13.4–13.7 |
 
-¹ One sample, from one run. The main thread was not niced, and the baseline under the same
-load had a maximum of 6.7 ms. Treat it as noise until a repeat run confirms or refutes it.
-The 5,000-thread niced run under full load starved, as idle priority should, and was
-stopped.
+**How to keep it at idle priority.** Run the indexer as a child process of `hirdd`, on the
+same Node runtime, and call `os.setPriority(child.pid, 19)` on it. A worker thread can be
+niced too. On Linux `setpriority(PRIO_PROCESS, 0)` sets the nice value of the calling thread
+only, and the thread's `/proc/thread-self/stat` showed nice 19 while the main thread stayed at
+0. But under load, the niced worker gave the main thread stalls of up to 136 ms, in three of
+four runs. That fits priority inversion: a starved idle-priority thread holds a lock inside
+the process (V8, the allocator, or libuv's thread pool) that the main thread then needs. The
+un-niced worker and the child process did not show it. A child process also gets the same
+priority behaviour on macOS, where nice is per process. A child process is a local process,
+not a connection, so invariant 1 does not apply. *Not verified:* I/O priority. Linux's
+`ioprio_set` is not exposed by Node, and the I/O here is small.
 
-**How to keep it at idle priority.** Run the index in a `worker_thread` that calls
-`os.setPriority(19)` once. On Linux `setpriority(PRIO_PROCESS, 0)` sets the nice value of
-the calling thread only. Its `/proc/thread-self/stat` showed nice 19, while the main thread
-stayed at 0. *Not verified:* macOS. There, priority is per process, so the worker may have to
-be a child process with `os.setPriority(child.pid, 19)` instead. Also unverified: I/O
-priority. Linux's `ioprio_set` is per thread, but Node does not expose it, and the I/O here is
-small.
+The p99 stayed under 3 ms in every configuration except the main thread. The maxima are
+single samples on a machine running other builds, so they show a pattern, not a bound.
 
-**Memory.** The worker and SQLite added 35 MB RSS (95 MB against 59 MB). Reading Claude's
-history in the same worker adds the largest session's parse: the probe process reached
+**Memory.** An in-process worker and SQLite added 35–50 MB RSS to `hirdd` (95–109 MB
+against 57–59 MB). A child process adds nothing to `hirdd`, and its own RSS was not
+measured, but it should be about the same. Reading Claude's history in the indexer adds the
+largest session's parse: the probe process reached
 290–312 MB RSS after reading all sessions, and the largest session is 40.6 MB. Reading
 Codex's full history raises the Codex daemon from 99 MB to 214 MB RSS while pages are being
 served.
@@ -280,7 +309,8 @@ is pacing.
 **Claude Code** uses `getSessionMessages` (Agent SDK 0.3.329, as `hirdd` pins it) on each of
 151 sessions: 488 MB in total, 49k messages. It took 2.8 s cold and 2.4 s warm, 154–201 MB/s.
 Per session: p50 9 ms, p95 82 ms, max 275 ms (the 40.6 MB session). The SDK parses inside the
-calling process, so a large session blocks for up to 0.3 s. It must run in the worker.
+calling process, so a large session blocks for up to 0.3 s. It must run in the indexer
+process.
 
 The disk is NVMe, so cold and warm differ little. On a spinning disk or a slow VM disk, the
 1.3 GB Codex read dominates. Pacing makes that acceptable.
@@ -292,12 +322,13 @@ from the real distribution:
 
 | | p50 | p95 | p99 | max |
 | --- | ---: | ---: | ---: | ---: |
-| One item, own transaction | 0.08 ms | 0.33 ms | 15 ms | 37 ms |
-| Replace one item (FTS `delete` + insert) | 0.09 ms | 0.61 ms | — | — |
-| Batches of 50, per item | 0.03 ms | 0.09 ms | — | — |
+| One item, own transaction | 0.09 ms | 0.39 ms | 5 ms | 35 ms |
+| Replace one item (FTS `delete` + insert) | 0.09 ms | 0.58 ms | — | — |
+| Batches of 50, per item | 0.04 ms | 0.18 ms | — | — |
 
-The p99 is FTS5's automatic segment merge and the WAL checkpoint. That is one more reason
-the writes belong in the worker. Batch whatever completes within about 1 s.
+New items get time-ordered ids from the clock, so they append. The p99 is FTS5's automatic
+segment merge and the WAL checkpoint, which is one more reason the writes belong in the
+indexer process. Batch whatever completes within about 1 s.
 
 ## Index schema (proposal)
 
@@ -336,8 +367,10 @@ CREATE VIRTUAL TABLE said USING fts5(
 
 **Why the row id is time-ordered.** FTS5 returns matches cheaply in row-id order, and only in
 row-id order. The backfill inserts old history after new items, so an insertion-order row id
-would put the oldest backfilled text first. `at_ms * 1024 + n` fits in 64 bits until the year
-280,000. It makes "newest first" the cheap path, and an item's position never changes.
+would put the oldest backfilled text first. `at_ms * 1024 + n` stays below 2^53, so it is
+exact in a JavaScript number, until the year 2248. It makes "newest first" the cheap path,
+and an item's position never changes. The measured cost: a 2× larger FTS part than
+insertion order would give (§3).
 
 Not indexed: tool output; reasoning; and the answers to questions marked secret. A request
 item is never indexed. Titles are indexed as a `title` item, replaced when the title changes.
@@ -370,12 +403,12 @@ search/text { query, cursor?, maxBytes? }              → target, with the hub'
 Each slice comes with its probe from `daemon/experiments/full-text-search/`, rerun on demand.
 None of them gates CI.
 
-1. **Capability and empty index.** `hirdd` opens `node:sqlite` in a worker, creates an FTS5
-   table, and announces a search capability only if both succeed. It filters the
+1. **Capability and empty index.** `hirdd` starts the indexer child process at nice 19. The
+   child opens `node:sqlite`, creates an FTS5 table, and announces a search capability only if both succeed. It filters the
    `ExperimentalWarning`. A target without FTS5 is listed as *not searched* and says why. A
    test covers a runtime with FTS5 and one without (the probe takes an injected `require`).
 2. **Live indexing.** When the journal persists `itemCompleted` for a user, agent,
-   agent-to-agent or plan item, or a title change, the text goes to the worker queue, which
+   agent-to-agent or plan item, or a title change, the text goes to the indexer's queue, which
    writes a batch each second. Secret answers are excluded. Deleting a thread deletes its
    rows. A layout mismatch triggers a rebuild. Correctness tests only.
 3. **Journal backfill.** Every thread whose journal is complete gets `backfill = 1` from the
@@ -383,7 +416,7 @@ None of them gates CI.
 4. **Harness backfill, paced.** This runs only while the target has no running turn. Codex
    first gets a `summary` pass over every thread (0.7 s here), so most threads become
    searchable at once. A `full` pass follows, one page at a time, with a pause between pages.
-   Claude uses `getSessionMessages` in the worker. Progress is kept in `thread.backfill` and
+   Claude uses `getSessionMessages` in the indexer process. Progress is kept in `thread.backfill` and
    `cursor`. Agent-to-agent text is labelled from HIRD's records. Threads adopted from outside
    HIRD join the same queue.
 5. **Protocol.** `search/text` in `hird-protocol`, with generated TS bindings. The method is
@@ -397,7 +430,7 @@ None of them gates CI.
 
 ## Not verified
 
-- **macOS.** Neither per-thread nice nor FTS5 in a Homebrew `node` was checked. Windows does
+- **macOS.** Neither a niced child process nor FTS5 in a Homebrew `node` was checked. Windows does
   not apply, because targets are Linux, macOS and WSL.
 - **musl and arm builds** of the pinned runtime. Only linux-x64 was opened. All of them come
   from the same Node.js source tree, so FTS5 should be there, but nobody has checked.
@@ -407,6 +440,8 @@ None of them gates CI.
   the backfill's labelling.
 - Query time on a spinning disk or a network-backed VM disk. Every cold number here is from
   NVMe.
-- The 76 ms main-loop maximum in one loaded, niced run (§5) was not reproduced.
+- What causes the main-loop stalls next to a niced worker thread (§5). Priority inversion
+  fits the evidence, but it is inferred, not traced. The child process avoids the question.
+- The child process's own RSS.
 - The extrapolation to 5,000 threads for the harness reads (×13 by text) assumes those stores
   grow with the text. Tool-heavy threads would make them grow faster.

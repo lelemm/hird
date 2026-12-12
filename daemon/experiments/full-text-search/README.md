@@ -13,11 +13,11 @@ Delete `FTS_DIR` when done.
 
 | Script | Measures |
 | --- | --- |
-| `gen.mjs N out.jsonl` | Writes N synthetic threads. Item lengths are sampled from `$FTS_DIR/shape.json` (a list of per-thread lists of item byte lengths); words are Zipf-distributed pseudo-words, identifiers and paths. |
-| `fts-build.mjs corpus db [unicode61\|unicode61p\|trigram] [full\|column]` | SQLite FTS5 index (node:sqlite): fill time, CPU, size, peak RSS. |
+| `gen.mjs N out.jsonl` | Writes N synthetic threads. Item lengths are sampled from `$FTS_DIR/shape.json` (a list of per-thread lists of item byte lengths), and each item is filled to that many UTF-8 bytes; words are Zipf-distributed pseudo-words, identifiers and paths. |
+| `fts-build.mjs corpus db [unicode61\|unicode61p\|trigram] [full\|column]` | SQLite FTS5 index (node:sqlite): fill time, CPU, size, peak RSS. Row ids are time-ordered, `at_ms * 1024 + n`; with `ROWID=s`, `floor(at_ms / 1000) * 64 + n`. Text sizes are UTF-8 bytes. |
 | `fts-query.mjs db vocab [warm\|cold] [rank\|recent\|thread\|stream\|stream-js] [tok]` | Query latency p50/p95 per query kind. `cold` evicts the file from the page cache (`evict.py`, no root needed) and opens a new connection per query. |
 | `js-engines.mjs [minisearch\|scan] corpus vocab` | The two pure-JS alternatives. Corpus and vocab names are relative to `FTS_DIR`. |
-| `prio.mjs [none\|main\|worker\|worker-nice] corpus [busyProcesses]` | Event-loop delay of a simulated `hirdd` main thread while the index fills, and CPU taken from busy normal-priority processes. |
+| `prio.mjs [none\|main\|worker\|worker-nice\|child-nice] corpus [busyProcesses]` | Event-loop delay of a simulated `hirdd` main thread while the index fills, and CPU taken from busy normal-priority processes. |
 | `incr.mjs db shape.json` | Cost of indexing one completed item (own transaction), replacing one, and batches of 50. Works on a copy of `db`. |
 
 **Local stores, read-only** (print sizes, counts and timings only, never text):

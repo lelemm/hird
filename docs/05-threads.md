@@ -829,8 +829,8 @@ section.
   are paged by bytes. A target that is offline or late is named as not searched.
 - **Order: newest first, one row per thread** (*Proposed,* P665). The row shows the thread's
   newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
-  grouping every match had a cold p95 of 0.35–2 s. Walking matches newest first had a cold
-  p95 of 11 ms (88 ms for a prefix). The user's words are never read as query syntax.
+  grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
+  p95 of 8 ms (146 ms for a prefix). The user's words are never read as query syntax.
 - **Agents** get the same search as a mesh tool, bounded like the other listings
   ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
 - **Measured in the spike** ([research](research/full-text-search-spike.md), 2026-12-12),
@@ -838,20 +838,23 @@ section.
   - **Engine:** SQLite FTS5 through `node:sqlite`, with no new dependency (*Proposed,* P664).
     FTS5 is in Node.js 22.16 and later, including the pinned 22.22.3. HIRD also accepts a
     system Node.js from 22.0, so search is a capability that a target announces only when
-    FTS5 opens. A target without it is named as not searched. Rejected: MiniSearch (494 MB
-    resident, 4 GB peak while filling) and a linear scan (≈100 ms per query and growing
+    FTS5 opens. A target without it is named as not searched. Rejected: MiniSearch (541 MB
+    resident, 4.4 GB peak while filling) and a linear scan (≈100 ms per query and growing
     linearly).
-  - **Index:** 166 MB for 87 MB of text (1.9×). It fills in 6 s of CPU.
-  - **Query on the target:** p95 ≤ 20 ms warm and ≤ 11 ms cold. A prefix query is the
-    slowest, at 41 ms and 88 ms.
-  - **CPU and memory:** the index runs in a worker thread at nice 19 (P666). The main loop's
-    p99 delay stayed at 1.2 ms, the worker took no measurable CPU from normal-priority work,
-    and `hirdd` grew by 35 MB. On the main thread, filling the index caused a 191 ms stall.
-  - **Incremental:** 0.08 ms per completed item at p50 and 0.33 ms at p95.
+  - **Index:** 220 MB for 101 MB of text (2.2×), just inside the 250 MB budget. It fills in
+    12 s of CPU.
+  - **Query on the target:** p95 ≤ 2.5 ms warm and ≤ 7.6 ms cold. A prefix query is the
+    slowest, at 52 ms warm and 146 ms cold, just inside its 150 ms budget.
+  - **CPU and memory:** the index runs in a child process at nice 19 (P666). Under load the
+    main loop's p99 delay stayed under 2.5 ms, with a maximum of 30 ms, and `hirdd` itself
+    did not grow. Indexing on the main thread raised the p99 to 37 ms, with stalls of
+    78–191 ms. A niced worker thread kept the p99 low, but stalled the main loop for up to
+    136 ms, probably through priority inversion.
+  - **Incremental:** 0.09 ms per completed item at p50 and 0.39 ms at p95.
   - **Old history, everything on this machine:** Codex took 11.6 s with `itemsView: full`
     (6.6 s of it in the Codex daemon, which `hirdd` may not nice, so the read is paced) and
     0.7 s with `summary`, which returns only the first and last message of each turn. Claude
-    Code took 2.8 s, and its parse must stay off the main thread.
+    Code took 2.8 s, and its parse must stay out of `hirdd`'s process.
   - **Not verified:** macOS, musl and arm runtimes, and the effect of a full read on a turn
     running in the same Codex daemon.
 

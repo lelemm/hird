@@ -18,7 +18,7 @@ if (engine === "minisearch") {
   t0 = performance.now(); const json = JSON.stringify(ms); fs.writeFileSync(out + ".json", json); const saveMs = performance.now() - t0;
   t0 = performance.now(); const back = MiniSearch.loadJSON(fs.readFileSync(out + ".json", "utf8"), { fields: ["text"], storeFields: ["thread", "at"], processTerm: (t) => fold(t) }); const loadMs = performance.now() - t0;
   const q = lat((terms) => back.search(terms.join(" "), { combineWith: "AND" }).slice(0, 20));
-  console.log(JSON.stringify({ engine, corpus, buildMs: Math.round(buildMs), cpuMs: Math.round((process.cpuUsage(cpu0).user + process.cpuUsage(cpu0).system) / 1e3), heapMB: Math.round(heapMB), rssMB: Math.round(process.memoryUsage().rss / 1e6), fileMB: +(json.length / 1e6).toFixed(1), saveMs: Math.round(saveMs), loadMs: Math.round(loadMs), note: "text for snippets not included", q }));
+  console.log(JSON.stringify({ engine, corpus, buildMs: Math.round(buildMs), cpuMs: Math.round((process.cpuUsage(cpu0).user + process.cpuUsage(cpu0).system) / 1e3), heapMB: Math.round(heapMB), rssMB: Math.round(process.memoryUsage().rss / 1e6), fileMB: +(Buffer.byteLength(json) / 1e6).toFixed(1), saveMs: Math.round(saveMs), loadMs: Math.round(loadMs), note: "text for snippets not included", q }));
   fs.rmSync(out + ".json");
 } else {
   // Linear scan: one folded line per item; a query is indexOf over the whole buffer, newest first not supported without an extra index.

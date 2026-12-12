@@ -20,6 +20,9 @@ if (!isMainThread) {
   const h = monitorEventLoopDelay({ resolution: 1 }); h.enable(); const k0 = kidCpu(); const t0 = performance.now(); const c0 = process.cpuUsage();
   let r = {};
   if (mode === "main") { const { build } = await import(BUILD); r = await build(corpus, DIR + "/prio.db"); }
+  else if (mode === "child-nice") r = await new Promise((res) => { // separate process at nice 19: shares no locks with the main thread
+    const c = spawn(process.execPath, ["--input-type=module", "-e", `const { build } = await import(${JSON.stringify(BUILD)}); const t0 = performance.now(); const r = await build(${JSON.stringify(corpus)}, ${JSON.stringify(DIR + "/prio.db")}); console.log(JSON.stringify({ ...r, ms: Math.round(performance.now() - t0) }));`], { stdio: ["ignore", "pipe", "ignore"] });
+    os.setPriority(c.pid, 19); let out = ""; c.stdout.on("data", (d) => out += d); c.on("exit", () => res({ ...JSON.parse(out || "{}"), niceSeen: 19 })); });
   else if (mode.startsWith("worker")) r = await new Promise((res) => new Worker(new URL(import.meta.url), { workerData: { corpus, db: DIR + "/prio.db", nice: mode === "worker-nice" } }).on("message", res));
   else await new Promise((res) => setTimeout(res, 15000));
   const wall = performance.now() - t0; h.disable(); clearInterval(tick); const c = process.cpuUsage(c0); const kc = kidCpu() - k0;

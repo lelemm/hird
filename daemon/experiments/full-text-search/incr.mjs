@@ -7,7 +7,9 @@ const lens = JSON.parse(fs.readFileSync(shapePath, "utf8")).flat(); const vocab 
 let s = 7; const rnd = () => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return (s >>> 0) / 4294967296; };
 const text = (n) => { let t = ""; while (t.length < n) t += vocab[Math.floor(rnd() * vocab.length)] + (rnd() < 0.3 ? Math.floor(rnd() * 1e6).toString(36) : "") + " "; return t; };
 const db = new DatabaseSync(db0); db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL");
-const ins = db.prepare("INSERT INTO item(thread,key,kind,at,text) VALUES (?,?,?,?,?)"), f = db.prepare("INSERT INTO said(rowid,text) VALUES (?,?)");
+let last = 0, n = 0; const rowId = () => { const at = Date.now(); n = at === last ? n + 1 : 0; last = at; return at * 1024 + n; }; // time-ordered (P665)
+const ins = { run: (thread, key, kind, at, text) => { const id = rowId(); insRow.run(id, thread, key, kind, at, text); return { lastInsertRowid: id }; } };
+const insRow = db.prepare("INSERT INTO item(id,thread,key,kind,at,text) VALUES (?,?,?,?,?,?)"), f = db.prepare("INSERT INTO said(rowid,text) VALUES (?,?)");
 const del = db.prepare("INSERT INTO said(said, rowid, text) VALUES('delete', ?, ?)"), upd = db.prepare("UPDATE item SET text=? WHERE id=?");
 const one = [], repl = [], batch = [];
 for (let i = 0; i < 2000; i++) { const tx = text(lens[Math.floor(rnd() * lens.length)]); const t0 = performance.now();

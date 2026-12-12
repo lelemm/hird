@@ -10,12 +10,16 @@ CREATE INDEX item_at ON item(at);
 CREATE VIRTUAL TABLE said USING fts5(text, content='item', content_rowid='id', tokenize='${tok === "trigram" ? "trigram" : "unicode61 remove_diacritics 2"}'${tok === "unicode61p" ? ", prefix='3 4'" : ""}, detail=${detail});`);
 const KIND = { title: 0, user: 1, agent: 2, mesh: 3 };
 const insT = db.prepare("INSERT OR IGNORE INTO thread(key) VALUES (?)"), getT = db.prepare("SELECT id FROM thread WHERE key=?");
-const insI = db.prepare("INSERT INTO item(thread,key,kind,at,text) VALUES (?,?,?,?,?)"), insF = db.prepare("INSERT INTO said(rowid,text) VALUES (?,?)");
+// Row ids are time-ordered (P665): at_ms * 1024 + n, so FTS5's rowid order is newest-first.
+// ROWID=ms: at_ms * 1024 + n. ROWID=s: floor(at_ms / 1000) * 64 + n (smaller gaps, smaller posting lists).
+const SEC = process.env.ROWID === "s"; const seq = new Map();
+const rowId = (at) => { const k = SEC ? Math.floor(at / 1000) : at; const n = seq.get(k) ?? 0; seq.set(k, n + 1); if (SEC && n >= 64) throw new Error("more than 64 items in one second"); return SEC ? k * 64 + n : k * 1024 + n; };
+const insI = db.prepare("INSERT INTO item(id,thread,key,kind,at,text) VALUES (?,?,?,?,?,?)"), insF = db.prepare("INSERT INTO said(rowid,text) VALUES (?,?)");
 const cpu0 = process.cpuUsage(); const t0 = performance.now(); let n = 0, bytes = 0, peak = 0; db.exec("BEGIN");
 const tids = new Map();
 for await (const line of readline.createInterface({ input: fs.createReadStream(corpus) })) {
   const r = JSON.parse(line); let tid = tids.get(r.thread); if (tid === undefined) { insT.run(r.thread); tid = getT.get(r.thread).id; tids.set(r.thread, tid); }
-  const { lastInsertRowid } = insI.run(tid, r.item, KIND[r.kind], r.at, r.text); insF.run(lastInsertRowid, r.text); n++; bytes += r.text.length;
+  const id = rowId(r.at); insI.run(id, tid, r.item, KIND[r.kind], r.at, r.text); insF.run(id, r.text); n++; bytes += Buffer.byteLength(r.text);
   if (n % 2000 === 0) { db.exec("COMMIT; BEGIN"); peak = Math.max(peak, process.memoryUsage().rss); }
 }
 db.exec("COMMIT"); const buildMs = performance.now() - t0; let optMs = 0;

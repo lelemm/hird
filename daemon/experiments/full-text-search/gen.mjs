@@ -13,13 +13,14 @@ for (let i = 0; i < V; i++) { const r = rnd(); vocab[i] = r < 0.75 ? word() : r 
 // Zipf(1.07) sampler by inverse CDF table.
 const cdf = new Float64Array(V); let acc = 0; for (let i = 0; i < V; i++) { acc += 1 / Math.pow(i + 1, 1.07); cdf[i] = acc; }
 const pick = () => { const x = rnd() * acc; let lo = 0, hi = V - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (cdf[m] < x) lo = m + 1; else hi = m; } return lo; };
-const text = (bytes) => { let t = "", sentence = 0; while (t.length < bytes) { t += vocab[pick()]; sentence++; t += sentence % 14 === 0 ? ". " : sentence % 97 === 0 ? "\n\n" : " "; } return t; };
+// Lengths in shape.json are UTF-8 bytes, so the budget is counted in UTF-8 bytes too.
+const text = (bytes) => { let t = "", n = 0, sentence = 0; while (n < bytes) { sentence++; const w = vocab[pick()] + (sentence % 14 === 0 ? ". " : sentence % 97 === 0 ? "\n\n" : " "); t += w; n += Buffer.byteLength(w); } return t; };
 fs.writeFileSync(out + ".vocab.json", JSON.stringify(vocab.slice(0, 50000)));
 const fd = fs.openSync(out, "w"); let total = 0, items = 0; const t0 = Date.parse("2025-06-01T00:00:00Z");
 for (let t = 0; t < +nThreads; t++) {
   const lens = shape[Math.floor(rnd() * shape.length)]; const thread = "hird-" + t.toString(16).padStart(8, "0"); let at = t0 + Math.floor(rnd() * 540) * 86400e3;
   let buf = JSON.stringify({ thread, item: "title", kind: "title", at, text: text(30 + Math.floor(rnd() * 40)) }) + "\n";
-  lens.forEach((n, i) => { at += Math.floor(rnd() * 600e3); const kind = i % 2 === 0 ? (rnd() < 0.2 ? "mesh" : "user") : "agent"; const tx = text(n); total += tx.length; items++;
+  lens.forEach((n, i) => { at += Math.floor(rnd() * 600e3); const kind = i % 2 === 0 ? (rnd() < 0.2 ? "mesh" : "user") : "agent"; const tx = text(n); total += Buffer.byteLength(tx); items++;
     buf += JSON.stringify({ thread, item: thread + ":" + i, kind, at, text: tx }) + "\n"; });
   fs.writeSync(fd, buf);
 }
