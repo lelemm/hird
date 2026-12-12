@@ -271,6 +271,8 @@ struct Client {
     remote: bool,
     link: diagnostics::Link,
     view_lease: Option<String>,
+    /// A later hello reclaimed this run. Old in-flight bytes can still arrive.
+    dictation_superseded: bool,
     message_device: Option<hird_protocol::MessageDevice>,
     last_user_activity: Option<Instant>,
     viewer_connection: String,
@@ -978,6 +980,7 @@ impl Core {
                         remote: is_remote,
                         link: diagnostics::Link::new(path),
                         view_lease: None,
+                        dictation_superseded: false,
                         message_device: None,
                         last_user_activity: None,
                         viewer_connection: new_id("view"),
@@ -2024,8 +2027,8 @@ impl Core {
             std::cmp::Ordering::Greater => Hello::HubOutdated,
             std::cmp::Ordering::Less => Hello::WindowOutdated,
         };
+        let first = self.clients.get(&client).is_some_and(|c| c.hello == Hello::None);
         if let Some(c) = self.clients.get_mut(&client) {
-            let first = c.hello == Hello::None;
             c.hello = state;
             if first && state == Hello::Attached {
                 c.message_device = hello.message_device.filter(|device| {
@@ -2052,7 +2055,7 @@ impl Core {
         // The same window run attaching again: its old connection is dead even if this hub
         // has not seen it close (a phone's stalled link, P618). Its dictations end now, so the
         // window can start them again on this connection (one per thread on a target).
-        if state == Hello::Attached
+        if first && state == Hello::Attached
             && let Some(lease) = self.clients.get(&client).and_then(|c| c.view_lease.clone())
         {
             let old: Vec<ClientKey> = self.clients.iter()
@@ -2060,6 +2063,7 @@ impl Core {
                 .map(|(k, _)| *k)
                 .collect();
             for k in old {
+                if let Some(c) = self.clients.get_mut(&k) { c.dictation_superseded = true; }
                 self.voice_window_closed(k);
             }
         }
@@ -2758,7 +2762,10 @@ impl Core {
                 Pending::IconGeneration(_) => {}, // status is read on reconnect, never retry the turn
                 Pending::Terminal { client, id, .. } => self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "target disconnected before answering terminal request"))),
                 Pending::Voice { ask: voice::VoiceAsk::Quiet, .. } => {}
-                Pending::Voice { client, id, ask: voice::VoiceAsk::Start(_) } => {
+                Pending::Voice { client, id, ask: voice::VoiceAsk::Start(opening) } => {
+                    if let Some(next) = opening.waiting {
+                        self.reply(next.client, next.id, Err(err(ErrorCode::TargetOffline, "the target disconnected before dictation could resume")));
+                    }
                     self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "the connection dropped before the dictation started; it may have started and ended")));
                 }
                 Pending::Voice { client, id, ask: voice::VoiceAsk::Stream } => self.reply(client, id, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped"))),
@@ -3290,7 +3297,7 @@ impl Core {
             Pending::UploadPreview(read) => self.on_preview_chunk(id, read, outcome),
             Pending::IconGeneration(ask) => self.icon_generation_response(id, ask, outcome),
             Pending::Terminal { client, id: rid, terminal } => self.terminal_response(id, client, rid, method, terminal, outcome),
-            Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, &ask, outcome),
+            Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, ask, outcome),
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
             Pending::PreviewOpen { socket } => self.preview_opened(id, socket, outcome),
             Pending::AttachTunnel { client, id: rid } => self.attach_tunnel_opened(id, client, rid, outcome),
