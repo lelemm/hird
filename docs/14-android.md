@@ -141,6 +141,12 @@ while the activity is resumed, which uses more battery. Turning it off or leavin
 restores the normal screen timeout. The activity uses Android's window flag. One preference is
 stored on the phone and used across all hubs, including when switching between them.
 
+## Reviewing changed files
+
+On Android, **Changed N files**, the line counts and **Show all** sit together.
+Tapping the row brings the summary into view with the turn’s diffs directly below it
+in edit order. **Hide all** restores the usual conversation order and folding.
+
 ## Resource coordination in the thread list
 
 Desktop and Android share the sidebar projection: resource coordinators appear in

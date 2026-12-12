@@ -369,7 +369,7 @@ private fun ActivityRow(row: JsonObject, state: RowState, submit: (ActionItem, B
                 horizontalArrangement = Arrangement.spacedBy(m.xs), verticalAlignment = Alignment.CenterVertically,
             ) {
                 row["icon"].text?.let { ActivityIcon(it, row["tone"].text) }
-                BasicText(title, Modifier.weight(1f), style = type.ui.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(title, Modifier.weight(1f, fill = row["kind"].str != "changes"), style = type.ui.copy(color = c.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 row["added"].text?.let { T(it, type.small, c.gitAdded) }
                 row["removed"].text?.let { T(it, type.small, c.gitDeleted) }
                 (stepLabel ?: row["tail"].text?.takeIf { isGroup }?.let { "· $it" })?.let { label ->
