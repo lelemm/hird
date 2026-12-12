@@ -4465,8 +4465,9 @@ impl Client {
     }
 
     /// Whether the exact harness that will receive the first prompt supports native Plan at start.
+    /// Never for a schedule draft: a schedule does not save Plan Mode (P627).
     pub fn draft_plan_supported(&self, draft_id: u64) -> bool {
-        self.state.new_threads.iter().find(|d| d.id == draft_id)
+        self.state.new_threads.iter().find(|d| d.id == draft_id && d.schedule.is_none())
             .and_then(|d| {
                 let target = self.state.target(d.target.as_ref()?)?;
                 target.providers.iter().find(|p| p.status == hird_protocol::ProviderStatus::Ready
