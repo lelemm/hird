@@ -940,7 +940,7 @@ mod tests {
             budget_time_limit: false,
             project_clone: false,
             worktrees: false,
-            worktree_base: false,
+            worktree_base: false, schedules: false,
             terminal_unavailable_reason: None,
         });
         (client, hub, Browsers::default(), key)

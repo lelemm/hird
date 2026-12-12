@@ -166,6 +166,12 @@ enum Call {
     /// `turn/start` or `turn/steer` of the composer's message; `op` is its echo (D165).
     TurnStart { key: ThreadKey, draft: Draft, op: OpId },
     ThreadStart { draft: NewThreadDraft },
+    /// `schedule/list` of a target (P627).
+    ScheduleList(TargetId),
+    /// `schedule/save` of a schedule draft.
+    ScheduleSave { draft: u64, target: TargetId },
+    /// **Run now**, **Pause** / **Resume**, **Delete**.
+    ScheduleAction { key: crate::schedules::ScheduleKey, action: ScheduleAction },
     Fork { target: TargetId },
     /// `thread/delete`.
     Delete(ThreadKey),
@@ -315,6 +321,8 @@ mod inbox;
 mod limits;
 mod queue;
 mod running_commands;
+mod schedules;
+pub use schedules::ScheduleAction;
 mod ssh;
 mod uploads;
 mod wsl;
@@ -1914,6 +1922,7 @@ impl Client {
                     self.state.hub.tailscale_status = crate::state::tailscale_status_line(status);
                 }
             }
+            call @ (Call::ScheduleList(_) | Call::ScheduleSave { .. } | Call::ScheduleAction { .. }) => self.schedule_result(call, result),
             Call::Projects(t) => {
                 if let Ok(r) = serde_json::from_value::<hird_protocol::ProjectListResult>(result) {
                     self.state.set_projects(&t, r.projects);
@@ -2205,7 +2214,7 @@ impl Client {
                 if !self.state.threads.contains_key(&key) {
                     let title = draft.draft.text.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("New thread").to_owned();
                     let now = Timestamp::new("");
-                    let summary = ThreadSummary {
+                    let summary = ThreadSummary { schedule: None,
                         wake: None,
                         resource_incident: None,
                         id: thread_id,
@@ -2601,6 +2610,7 @@ impl Client {
                 };
                 self.worktree_failed(draft, &project, text);
             }
+            call @ (Call::ScheduleList(_) | Call::ScheduleSave { .. } | Call::ScheduleAction { .. }) => self.schedule_error(call, error),
             Call::KeepOrphans => self.error(None, error.message.clone()),
             Call::FamilyArchiveReview(request_id) => {
                 if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
@@ -3355,6 +3365,7 @@ impl Client {
                 }
             }
             m::FORGE_PRS_CHANGED => self.on_forge_changed(&target, n.params),
+            m::SCHEDULE_CHANGED => self.on_schedule_changed(&target, n.params),
             // Exhausted or freed (D164): what the window shows of a budget is always current.
             m::MESH_BUDGET_CHANGED => {
                 if let Ok(b) = serde_json::from_value::<MeshBudgetResult>(n.params) {
@@ -3385,6 +3396,7 @@ impl Client {
         }
         self.routed(target, m::PROVIDER_LIST, json!({}), Call::Providers(target.clone()));
         self.routed(target, m::PROJECT_LIST, json!({}), Call::Projects(target.clone()));
+        self.load_schedules(target);
         self.sync(target);
     }
 
@@ -4327,6 +4339,7 @@ impl Client {
             fast_note: None,
             plan_mode: false,
             draft: Draft::default(),
+            schedule: None,
         });
         self.state.selection = Selection::NewThread(id);
         id
@@ -4484,6 +4497,11 @@ impl Client {
     pub fn start_thread(&mut self, draft_id: u64) -> bool {
         if self.state.hub.reconnecting || self.draft_start(draft_id) == Some(DraftStart::Starting) { return false; }
         let Some(draft) = self.state.new_threads.iter().find(|d| d.id == draft_id).cloned() else { return false };
+        // A schedule draft's primary action saves the schedule; it starts no thread (P627).
+        if draft.schedule.is_some() {
+            self.save_schedule(draft_id);
+            return false;
+        }
         if crate::compose::is_compact_command(&draft.draft.text) {
             self.error(None, "Start the conversation before compacting context.");
             return false;

@@ -341,11 +341,12 @@ pub struct FeatureSet {
     missing_project_icon_generate: bool,
     missing_project_icon_read: bool,
     missing_request_dismiss: bool,
+    missing_schedules: bool,
 }
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_schedules: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -377,6 +378,7 @@ impl FeatureSet {
         self.missing_project_icon_read = !features.contains(&Capability::ProjectIconRead);
         self.missing_message_source = !features.contains(&Capability::MessageSource);
         self.missing_thread_family_delete = !features.contains(&Capability::ThreadFamilyDelete);
+        self.missing_schedules = !features.contains(&Capability::Schedules);
         self
     }
 
@@ -404,6 +406,7 @@ impl FeatureSet {
             self.missing_hub_host_routes = true;
         }
         if method.starts_with("inbox/") { self.missing_channels = true; }
+        if method.starts_with("schedule/") { self.missing_schedules = true; }
         if method == crate::methods::names::THREAD_FAMILY_FORECAST {
             self.missing_thread_family_retention = true;
         }
@@ -451,6 +454,7 @@ impl FeatureSet {
             || self.missing_project_icon_read && *capability == Capability::ProjectIconRead
             || self.missing_message_source && *capability == Capability::MessageSource
             || self.missing_thread_family_delete && *capability == Capability::ThreadFamilyDelete
+            || self.missing_schedules && *capability == Capability::Schedules
             || (self.missing_voice_call || self.missing_voice_call_language) && *capability == Capability::VoiceCallLanguage)
     }
 }

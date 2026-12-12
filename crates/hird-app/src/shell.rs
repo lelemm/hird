@@ -811,7 +811,7 @@ mod tests {
         assert!(!source(&app), "not offered by a hirdd that cannot clone");
         app.client.state.targets.iter_mut().find(|t| t.entry.id == target).unwrap().entry.state.daemon = Some(hird_protocol::attach::DaemonSummary {
             build: "test".into(), older: false, can_update: false, schema_hash_matches: true, port_forward: false, file_view: false, file_bytes: false,
-            terminal: false, budget_time_limit: false, project_clone: true, worktrees: false, worktree_base: false, terminal_unavailable_reason: None,
+            terminal: false, budget_time_limit: false, project_clone: true, worktrees: false, worktree_base: false, schedules: false, terminal_unavailable_reason: None,
         });
         assert!(source(&app));
 

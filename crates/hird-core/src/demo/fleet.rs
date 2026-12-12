@@ -63,6 +63,8 @@ pub(crate) struct Fleet {
     pub homes: BTreeMap<TargetId, Vec<(String, String)>>,
     /// Linked worktrees created with `worktree/create` (P609), by target and project id.
     pub worktrees: BTreeMap<(TargetId, String), Vec<hird_protocol::WorktreeInfo>>,
+    /// The schedules each target keeps (P627).
+    pub schedules: BTreeMap<TargetId, Vec<hird_protocol::Schedule>>,
 }
 
 /// The demo Codex's default harness home (P300).
@@ -337,7 +339,7 @@ impl Fleet {
     ) {
         let (proj, branch) = project;
         let cwd = format!("/home/dev/{proj}");
-        let summary = ThreadSummary {
+        let summary = ThreadSummary { schedule: None,
             wake: None,
             resource_incident: None,
             id: key.thread.clone(),
@@ -631,6 +633,7 @@ impl Fleet {
             discovery_off: std::collections::BTreeSet::new(),
             homes: BTreeMap::new(),
             worktrees: BTreeMap::new(),
+            schedules: BTreeMap::new(),
         };
         f.providers.insert(TargetId::new("local"), vec![codex("codex", None, ProviderStatus::Ready), claude(ProviderStatus::Ready)]);
         f.providers.insert(
@@ -1043,6 +1046,7 @@ impl Fleet {
             discovery_off: std::collections::BTreeSet::new(),
             homes: BTreeMap::new(),
             worktrees: BTreeMap::new(),
+            schedules: BTreeMap::new(),
         };
         let mut c = claude(ProviderStatus::NeedsAuth);
         c.status_message = Some(SIGN_IN_HINT.into());

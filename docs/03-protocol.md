@@ -616,6 +616,48 @@ Under the target's `worktrees` feature (P609); a hub refuses both with `capabili
 | `worktree/branches` | Under `worktreeBase` (P613). `{ projectId }` → `{ branches: [{ name, remote?, head }], truncated }`: the branches a new worktree can start from (`git for-each-ref refs/heads refs/remotes`), local ones first, then remote-tracking ones (`origin/main`, `remote: "origin"`; a remote's `HEAD` alias left out), each most recently committed first, at most 2000. `head` marks the branch checked out in the project's own checkout. Empty outside git. Read-only. |
 | `worktree/create` | `{ opId, projectId, name, branch?, base? }` → `{ worktree }`: `git worktree add` at `<the project's checkout>/.wt/<name>` on `branch` (default `name`) — checked out when the branch exists, otherwise created from the checkout's `HEAD`, or from `base` (P613, under `worktreeBase`: a full ref — `refs/heads/<name>` or `refs/remotes/<remote>/<name>`, which tells a local branch named `origin/x` from the remote one — or a short `worktree/branches` name, resolved local first; tracked when it is the remote branch of the same name). The window sends the full ref. A `base` naming the branch itself checks it out; any other `base` while the branch exists is refused ("A branch named … already exists"), as is a `base` that is no branch. A hub refuses `base` to a `hirdd` without `worktreeBase`, which would ignore it. `name` is one folder name; `branch` must pass `git check-ref-format --branch`. Before adding, `hirdd` appends `/.wt/` to the repository's `info/exclude` unless `.wt/` is already ignored; it never edits a tracked file. Refusals (`invalid_params`, or `worktree_failed` for git) carry a message in words — "The branch fix-login is already checked out in …", "There is already a folder .wt/fix-login in this project.", "The repository has no commits yet …" — and forget the operation, since nothing changed. A timed-out `git worktree add` (10 minutes) is recorded as a failure, not forgotten. |
 
+<a id="schedules"></a>
+
+### Schedules (Proposed, P627)
+
+Under the target's `schedules` feature ([07](07-ui.md#schedules-tab)); `hirdd` answers
+`capability_missing` to a connection that did not negotiate it. A schedule is kept in the
+target's `schedules.json` and fires there whether or not a hub is attached; while one is not
+paused, `hirdd` does not exit for idleness. Only these methods, from an attached client, create,
+change, run, pause or delete one.
+
+| Method | Purpose |
+| --- | --- |
+| `schedule/list` | `{}` → `{ schedules }`, oldest first. Each has its saved `draft`, `paused`, `nextRunAt` (absent while paused), the `threadId` a **Continue the same thread** schedule continues, and its last 20 `runs`, newest first. Read-only. |
+| `schedule/save` | `{ opId, id?, draft }` → `{ schedule }`. Without `id`, a new schedule; with one, its draft is replaced and its runs kept (a changed instance or a new-thread draft forgets the continued thread). The next run is computed from now. Refused with `invalid_params` for an empty prompt, no days or a day outside 1–7, an hour or minute out of range, an unknown time zone, a folder that does not exist, an unknown project or mode, or a *when* type the target cannot run; `instance_not_found` for an unknown instance; `policy_denied` for a mode the instance marks as never asking (tier `fullAccess`, or `skipsApprovals`), and for no mode when the instance's default mode is one (N37). |
+| `schedule/setPaused` | `{ opId, id, paused }` → `{ schedule }`. Resuming computes the next run from now; nothing missed while paused is caught up. |
+| `schedule/runNow` | `{ opId, id }` → `{ schedule }` once the run is recorded: `runs[0]` (with `manual: true`) says whether it started, was skipped or failed. A skip or a failure is a successful answer, not an error. It does not move `nextRunAt`. |
+| `schedule/delete` | `{ opId, id }` → `{}`. The threads its runs started stay, as ordinary threads. |
+| → `schedule/changed` | `{ schedule }` after every save, pause, resume and recorded run (including a skip or failure, and a run with no hub attached, sent to whoever is connected); `{ deleted }` after a delete. Only to connections that negotiated `schedules`. |
+
+A run comes due at the draft's days, hour and minute in its IANA time zone. A wall time that
+happens twice when clocks go back runs at its first occurrence; one that does not happen when
+clocks go forward runs as far past the change as it was meant to be (02:30 in a 02:00→03:00 gap
+runs at 03:30). The next due time is written before a run starts, and a run is never retried
+(invariant 10):
+
+- **Started.** A new thread, as `thread/start` would start it with the saved instance, folder,
+  model, effort and mode, its first turn of origin `user` with the saved prompt as the user's
+  message and no client driving it; or, continuing the same thread, the prompt as a user turn
+  in it, with the saved model, effort and mode. Before the prompt the turn carries a notice,
+  `Started by schedule · Weekdays 08:00` (`Run now` for a manual run), with
+  `details: { type: "scheduleRun", scheduleId, title, manual }`. The thread's record and
+  `ThreadSummary.schedule` name the schedule. A continued thread that is gone or archived is
+  replaced by a new one, which the schedule continues from then on.
+- **Skipped**, with the reason, while the previous run's thread still runs, starts, or has queued
+  input; while a continued thread is stopped, waiting for an answer, or in use elsewhere; and
+  when a due time was noticed more than 10 minutes late (the target slept, `hirdd` was not
+  running). A missed time is recorded once and not caught up.
+- **Failed**, with the reason, when the harness could not start it, when the saved mode (or a
+  continued thread's mode, or the default) now skips approvals, and when `hirdd` stopped while a
+  run was starting and its divider is not found in any of the schedule's threads ("it may have
+  started a thread; it was not started again").
+
 ### Skills
 
 | Method | Purpose |

@@ -503,7 +503,9 @@ impl Client {
                     if !x.excerpts.is_empty() { atts.push(json!({"kind":"codeExcerpts","entries":x.excerpts})); }
                     json!({ "key": key, "target": k.target, "threadId": k.thread, "text": x.text, "attachments": atts })
                 }),
-                DraftRef::New(id) => self.state.new_threads.iter().find(|x| x.id == *id).map(|x| {
+                // A schedule draft is not stored as a thread draft: restored, it would come back
+                // as a thread. The saved schedule is its record (P627).
+                DraftRef::New(id) => self.state.new_threads.iter().find(|x| x.id == *id).filter(|x| x.schedule.is_none()).map(|x| {
                     let mut atts = vec![new_thread_meta(x)];
                     atts.extend(stored(&x.draft.attachments));
                     if !x.draft.excerpts.is_empty() { atts.push(json!({"kind":"codeExcerpts","entries":x.draft.excerpts})); }
@@ -570,6 +572,7 @@ impl Client {
                     fast_note: None,
                     plan_mode: meta.get("planMode").and_then(Value::as_bool).unwrap_or(false),
                     draft,
+                    schedule: None,
                 });
                 DraftRef::New(new_id)
             } else {

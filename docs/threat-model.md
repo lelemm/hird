@@ -121,7 +121,7 @@ Review any change that touches one of these with the matching rules below.
     sends its frames and takes input on the target's one connection. New with it: a browser
     process with a persistent profile that can hold the user's sign-ins, driven by agents with
     no client attached.
-16. **Schedules** (*Proposed*, P627, not built; [07](07-ui.md#schedules-tab)): a prompt the
+16. **Schedules** (*Proposed*, P627, partly built — time-based schedules only; [07](07-ui.md#schedules-tab)): a prompt the
     user saved starts a turn on a target with nobody present, at a time or on a forge event
     that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
     new MCP tool, `propose_schedule`; the user saves it.
@@ -337,6 +337,12 @@ confirmed.
 Not built. These are the rules the designs are proposed with; they bind once the decisions are
 confirmed.
 
+- **Schedules (P627).** *Slice 1 built:* `schedule/save`, `setPaused`, `runNow` and `delete`
+  are host-to-daemon requests from an attached client, each with an operation id; no MCP tool
+  and no agent message reaches them, and the hub refuses them to a `hirdd` without the
+  `schedules` feature. `hirdd` refuses a never-ask mode on save. A schedule's file lives in
+  the HIRD home on the target, user-only like the journal. Not built yet: forge events and
+  `propose_schedule`, to which the rest of this rule applies.
 - **Schedules (P627).** A schedule exists only by the user's action from an attached client.
   An agent can propose one with the `hird` tool `propose_schedule`, authenticated by its
   ticket like every mesh tool. The proposal is a request to the user, journaled and never

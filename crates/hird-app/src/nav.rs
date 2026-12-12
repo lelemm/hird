@@ -78,7 +78,8 @@ pub(crate) fn label(app: &HirdApp, e: &Entry) -> (String, Option<String>) {
             (title, Some(machine))
         }
         Place::Settings(page) => (format!("Settings · {}", page.label()), None),
-        Place::Draft(_) => ("New thread".to_owned(), None),
+        Place::Draft(id) => (app.client.state.new_threads.iter().find(|d| d.id == *id)
+            .and_then(hird_core::schedules::draft_title).unwrap_or_else(|| "New thread".to_owned()), None),
     }
 }
 

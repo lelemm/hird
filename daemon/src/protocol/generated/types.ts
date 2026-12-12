@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "schedules" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -5966,6 +5966,224 @@ export interface RunningCommand {
 }
 
 /**
+ * A saved schedule.
+ */
+export interface Schedule {
+  /**
+   * When it was created.
+   */
+  createdAt: Timestamp;
+  /**
+   * What the user saved.
+   */
+  draft: ScheduleDraft;
+  /**
+   * The schedule.
+   */
+  id: ScheduleId;
+  /**
+   * When it next comes due; absent while paused.
+   */
+  nextRunAt?: Timestamp | null;
+  /**
+   * Paused: it does not come due until resumed.
+   */
+  paused?: boolean;
+  /**
+   * The most recent runs, newest first (bounded).
+   */
+  runs?: ScheduleRun[];
+  /**
+   * The thread a **Continue the same thread** schedule continues.
+   */
+  threadId?: ThreadId | null;
+}
+
+/**
+ * `schedule/changed` (notification): a schedule was saved, ran, paused, or deleted.
+ */
+export interface ScheduleChangedParams {
+  /**
+   * The deleted schedule.
+   */
+  deleted?: ScheduleId | null;
+  /**
+   * The schedule as now stored; absent when it was deleted.
+   */
+  schedule?: Schedule | null;
+}
+
+/**
+ * What the user saves: the new-thread draft with a *when* in front.
+ */
+export interface ScheduleDraft {
+  /**
+   * The folder its threads start in: the project's checkout or one of its worktrees.
+   */
+  cwd: TargetPath;
+  /**
+   * Effort.
+   */
+  effort?: EffortId | null;
+  /**
+   * The provider instance its threads run in.
+   */
+  instance: InstanceId;
+  /**
+   * Mode. Never a mode the instance marks as skipping approvals (N37): refused on save.
+   */
+  mode?: ModeId | null;
+  /**
+   * Model; the harness default when absent.
+   */
+  model?: ModelId | null;
+  /**
+   * The project, when the folder is a project's.
+   */
+  project?: ProjectId | null;
+  /**
+   * The prompt each run sends, as the user's own text.
+   */
+  prompt: string;
+  /**
+   * A new thread each run, or the same thread.
+   */
+  runMode: ScheduleRunMode;
+  /**
+   * Shown in the list; the first line of the prompt when empty.
+   */
+  title?: string;
+  /**
+   * When it runs.
+   */
+  when: ScheduleWhen;
+}
+
+/**
+ * A schedule on one target. Opaque, generated by `hirdd`.
+ */
+export type ScheduleId = string;
+
+/**
+ * `schedule/runNow` and `schedule/delete`.
+ */
+export interface ScheduleIdParams {
+  /**
+   * The schedule.
+   */
+  id: ScheduleId;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+}
+
+/**
+ * `schedule/list`: every schedule on the target.
+ */
+export interface ScheduleListResult {
+  /**
+   * The schedules.
+   */
+  schedules?: Schedule[];
+}
+
+/**
+ * Result of `schedule/save`, `schedule/setPaused` and `schedule/runNow`.
+ */
+export interface ScheduleResult {
+  /**
+   * The schedule as stored.
+   */
+  schedule: Schedule;
+}
+
+/**
+ * One time a schedule came due, or the user chose **Run now**.
+ */
+export interface ScheduleRun {
+  /**
+   * When.
+   */
+  at: Timestamp;
+  /**
+   * The user chose **Run now**.
+   */
+  manual?: boolean;
+  /**
+   * Why it failed or was skipped, in words.
+   */
+  message?: string | null;
+  /**
+   * What happened.
+   */
+  outcome: ScheduleRunOutcome;
+  /**
+   * The thread it started or continued.
+   */
+  threadId?: ThreadId | null;
+}
+
+/**
+ * Whether each run starts a thread or continues the schedule's thread.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ScheduleRunMode = "newThread" | "sameThread";
+
+/**
+ * What happened when a schedule came due.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ScheduleRunOutcome = "started" | "skipped" | "failed";
+
+/**
+ * `schedule/save`: create a schedule, or replace an existing one's draft.
+ */
+export interface ScheduleSaveParams {
+  /**
+   * What to save.
+   */
+  draft: ScheduleDraft;
+  /**
+   * The schedule to change; absent: a new one.
+   */
+  id?: ScheduleId | null;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+}
+
+/**
+ * `schedule/setPaused`: **Pause** or **Resume**.
+ */
+export interface ScheduleSetPausedParams {
+  /**
+   * The schedule.
+   */
+  id: ScheduleId;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * Paused or not.
+   */
+  paused: boolean;
+}
+
+/**
+ * When a schedule runs. A short fixed list; there is no rule builder.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ScheduleWhen = {
+  type: "weekly";
+} & WeeklyWhen;
+
+/**
  * A sequence number within an epoch. Increases by one per event and is never reused.
  */
 export type Seq = number;
@@ -8043,6 +8261,10 @@ export interface ThreadSummary {
    */
   runningCommands?: RunningCommand[] | null;
   /**
+   * The schedule that started this thread, or that continues it (P627).
+   */
+  schedule?: ScheduleId | null;
+  /**
    * The agent that started this thread, possibly on another target.
    */
   spawnedBy?: Address | null;
@@ -9220,6 +9442,29 @@ export interface WaitTarget {
    * Its live state.
    */
   state: ThreadState;
+}
+
+/**
+ * Days and an hour: "Weekdays 08:00".
+ */
+export interface WeeklyWhen {
+  /**
+   * ISO weekdays it runs on, 1 (Monday) through 7 (Sunday). Not empty.
+   */
+  days: number[];
+  /**
+   * Hour of the day, 0–23.
+   */
+  hour: number;
+  /**
+   * Minute of the hour, 0–59.
+   */
+  minute: number;
+  /**
+   * The IANA time zone the hour is in: the hub's user time when the schedule was saved, so
+   * the target can fire it with the hub away.
+   */
+  timeZone: string;
 }
 
 /**

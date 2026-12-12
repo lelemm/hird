@@ -1,0 +1,220 @@
+//! The client's side of schedules (P627): reading each target's schedules, saving a schedule
+//! draft, **Run now**, **Pause** and **Delete**. Every call runs on the schedule's target; the
+//! hub only relays them and `schedule/changed`.
+
+use hird_protocol::methods::names as m;
+use hird_protocol::rpc::{ErrorCode, ErrorObject};
+use hird_protocol::{ScheduleChangedParams, ScheduleListResult, ScheduleResult, TargetId};
+use serde_json::{Value, json};
+
+use super::{Call, Client};
+use crate::schedules::{self, FormStatus, ScheduleForm, ScheduleKey};
+use crate::state::Selection;
+
+/// A schedule action of the header, for its result and error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleAction {
+    /// **Run now**.
+    RunNow,
+    /// **Pause** or **Resume**.
+    Pause,
+    /// **Delete**.
+    Delete,
+}
+
+impl ScheduleAction {
+    fn words(self) -> &'static str {
+        match self {
+            ScheduleAction::RunNow => "run the schedule",
+            ScheduleAction::Pause => "pause or resume the schedule",
+            ScheduleAction::Delete => "delete the schedule",
+        }
+    }
+}
+
+impl Client {
+    /// Reads a target's schedules when its `hirdd` keeps them.
+    pub(super) fn load_schedules(&mut self, target: &TargetId) {
+        if !schedules::supported(&self.state, target) {
+            return;
+        }
+        if self.pending.values().any(|c| matches!(c, Call::ScheduleList(t) if t == target)) {
+            return;
+        }
+        self.routed(target, m::SCHEDULE_LIST, json!({}), Call::ScheduleList(target.clone()));
+    }
+
+    /// Starts a schedule draft (**New** in the Schedules tab) and selects it.
+    pub fn new_schedule(&mut self) -> u64 {
+        let id = self.blank_thread();
+        if let Some(d) = self.state.new_threads.iter_mut().find(|d| d.id == id) {
+            d.schedule = Some(ScheduleForm::default());
+        }
+        id
+    }
+
+    /// Opens a saved schedule as its draft: the one already open for it, or a new one.
+    pub fn open_schedule(&mut self, key: &ScheduleKey) -> Option<u64> {
+        if let Some(d) = self.state.new_threads.iter().find(|d| schedules::key_of(d).as_ref() == Some(key)) {
+            let id = d.id;
+            self.state.selection = Selection::NewThread(id);
+            return Some(id);
+        }
+        let schedule = schedules::find(&self.state, key)?.clone();
+        let id = self.blank_thread();
+        let state = &self.state;
+        let mut draft = state.new_threads.iter().find(|d| d.id == id)?.clone();
+        schedules::fill_draft(state, &key.target, &schedule, &mut draft);
+        if let Some(d) = self.state.new_threads.iter_mut().find(|d| d.id == id) {
+            *d = draft;
+        }
+        if let Some(p) = self.state.new_threads.iter().find(|d| d.id == id).and_then(|d| d.project.clone()) {
+            self.want_worktrees(&p);
+        }
+        Some(id)
+    }
+
+    /// The schedule draft open in the centre, if any.
+    pub fn open_schedule_key(&self) -> Option<ScheduleKey> {
+        let Selection::NewThread(id) = self.state.selection else { return None };
+        self.state.new_threads.iter().find(|d| d.id == id).and_then(schedules::key_of)
+    }
+
+    /// **Save**: `schedule/save` for a schedule draft. False when it cannot be saved (the
+    /// draft says why) or a save is already in flight.
+    pub fn save_schedule(&mut self, draft_id: u64) -> bool {
+        let Some(d) = self.state.new_threads.iter().find(|d| d.id == draft_id) else { return false };
+        let Some(form) = d.schedule.as_ref() else { return false };
+        if form.status == FormStatus::Saving {
+            return false;
+        }
+        let wire = match schedules::wire_draft(&self.state, d) {
+            Ok(w) => w,
+            Err(why) => {
+                if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft_id).and_then(|d| d.schedule.as_mut()) {
+                    f.status = FormStatus::Failed(why.to_owned());
+                }
+                return false;
+            }
+        };
+        let Some(target) = d.target.clone() else { return false };
+        let existing = form.id.clone();
+        // The same operation id until the target answers (invariant 10).
+        let op = form.op.clone().unwrap_or_else(|| self.op_id());
+        if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft_id).and_then(|d| d.schedule.as_mut()) {
+            f.status = FormStatus::Saving;
+            f.op = Some(op.clone());
+        }
+        let mut params = json!({ "opId": op, "draft": wire });
+        if let Some(id) = existing {
+            params["id"] = json!(id);
+        }
+        self.routed(&target, m::SCHEDULE_SAVE, params, Call::ScheduleSave { draft: draft_id, target: target.clone() });
+        true
+    }
+
+    /// **Run now**.
+    pub fn run_schedule_now(&mut self, key: &ScheduleKey) {
+        let op = self.op_id();
+        self.routed(&key.target, m::SCHEDULE_RUN_NOW, json!({ "opId": op, "id": key.id }),
+            Call::ScheduleAction { key: key.clone(), action: ScheduleAction::RunNow });
+    }
+
+    /// **Pause** (`paused`) or **Resume**.
+    pub fn pause_schedule(&mut self, key: &ScheduleKey, paused: bool) {
+        let op = self.op_id();
+        self.routed(&key.target, m::SCHEDULE_SET_PAUSED, json!({ "opId": op, "id": key.id, "paused": paused }),
+            Call::ScheduleAction { key: key.clone(), action: ScheduleAction::Pause });
+    }
+
+    /// **Delete**. Its runs stay as ordinary threads.
+    pub fn delete_schedule(&mut self, key: &ScheduleKey) {
+        let op = self.op_id();
+        self.routed(&key.target, m::SCHEDULE_DELETE, json!({ "opId": op, "id": key.id }),
+            Call::ScheduleAction { key: key.clone(), action: ScheduleAction::Delete });
+    }
+
+    pub(super) fn schedule_result(&mut self, call: Call, result: Value) {
+        match call {
+            Call::ScheduleList(target) => {
+                if let Ok(r) = serde_json::from_value::<ScheduleListResult>(result) {
+                    self.state.schedules.insert(target, r.schedules);
+                }
+            }
+            Call::ScheduleSave { draft, target } => {
+                let Ok(r) = serde_json::from_value::<ScheduleResult>(result) else {
+                    self.schedule_save_failed(draft, "The machine's answer could not be read.".to_owned());
+                    return;
+                };
+                let id = r.schedule.id.clone();
+                schedules::upsert(&mut self.state.schedules, &target, r.schedule);
+                if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft).and_then(|d| d.schedule.as_mut()) {
+                    f.id = Some(id);
+                    f.status = FormStatus::Editing;
+                    f.op = None;
+                }
+            }
+            Call::ScheduleAction { key, action } => {
+                if action == ScheduleAction::Delete {
+                    self.schedule_deleted(&key);
+                } else if let Ok(r) = serde_json::from_value::<ScheduleResult>(result) {
+                    schedules::upsert(&mut self.state.schedules, &key.target, r.schedule);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn schedule_error(&mut self, call: Call, error: &ErrorObject) {
+        match call {
+            Call::ScheduleList(_) => {}
+            Call::ScheduleSave { draft, .. } => {
+                let text = if error.code == ErrorCode::OutcomeUnknown {
+                    // Not sent again by itself: the list shows whether it was saved.
+                    format!("Could not confirm whether the schedule was saved: {}", error.message)
+                } else {
+                    error.message.clone()
+                };
+                if error.code != ErrorCode::OutcomeUnknown
+                    && let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft).and_then(|d| d.schedule.as_mut())
+                {
+                    f.op = None;
+                }
+                self.schedule_save_failed(draft, text);
+            }
+            Call::ScheduleAction { action, .. } => {
+                self.error(None, format!("Could not {}: {}", action.words(), error.message));
+            }
+            _ => {}
+        }
+    }
+
+    fn schedule_save_failed(&mut self, draft: u64, text: String) {
+        if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft).and_then(|d| d.schedule.as_mut()) {
+            f.status = FormStatus::Failed(text);
+        }
+    }
+
+    /// A schedule is gone: its open draft closes.
+    fn schedule_deleted(&mut self, key: &ScheduleKey) {
+        schedules::remove(&mut self.state.schedules, &key.target, &key.id);
+        let open: Vec<u64> = self.state.new_threads.iter().filter(|d| schedules::key_of(d).as_ref() == Some(key)).map(|d| d.id).collect();
+        for id in open {
+            self.state.new_threads.retain(|d| d.id != id);
+            if self.state.selection == Selection::NewThread(id) {
+                self.state.selection = Selection::None;
+            }
+        }
+    }
+
+    /// `schedule/changed`.
+    pub(super) fn on_schedule_changed(&mut self, target: &TargetId, params: Value) {
+        let Ok(p) = serde_json::from_value::<ScheduleChangedParams>(params) else { return };
+        if let Some(s) = p.schedule {
+            schedules::upsert(&mut self.state.schedules, target, s);
+        }
+        if let Some(id) = p.deleted {
+            self.schedule_deleted(&ScheduleKey { target: target.clone(), id });
+        }
+    }
+}

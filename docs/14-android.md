@@ -426,7 +426,8 @@ where the hub reads it, and the field says so.
 
 - **Schedules (P627).** The thread list has the same **Threads | Schedules** tabs as the
   desktop sidebar. A schedule opens as the draft screen, and its hour uses the system time
-  picker ([07](07-ui.md#schedules-tab)).
+  picker ([07](07-ui.md#schedules-tab)). Not built yet: the shared model
+  (`hird_core::schedules`) and the desktop tab are (slice 1); the Android screens are a later slice.
 - **Project defaults (P628).** **Defaults…** in Settings → Projects opens as a modal dialog
   over Settings, as the icon actions do ([07](07-ui.md#projects)).
 - **Tell me when it finishes (P629).** In a thread's menu. Its notification or ring reaches a

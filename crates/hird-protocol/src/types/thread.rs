@@ -342,6 +342,9 @@ pub struct ThreadSummary {
     /// The target's pending self-wake, when supported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<ThreadWake>,
+    /// The schedule that started this thread, or that continues it (P627).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<super::ScheduleId>,
     /// The target-local hardware pressure incident coordinated by this thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_incident: Option<String>,

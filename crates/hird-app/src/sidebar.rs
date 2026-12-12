@@ -451,6 +451,12 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
     // Attached to a real hub, the search goes to the hub (by id or fuzzy title, across every
     // cached target, paged); the demo filters its own list.
     let mut found = false;
+    // The Schedules tab (P627): its own list, filtered by the same search field.
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules {
+        crate::schedules_ui::list(ui, app, now, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+        footer(ui, app, now, foot, actions);
+        return;
+    }
     if app.uses_hub_search() {
         let q = app.ui.search.clone();
         app.client.find(&q);
@@ -503,7 +509,20 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     new_menu(ui, app, new, actions);
     let needs = app.needs_count(map, now);
     let needs_w = if needs > 0 { ux_side::needs_width(ui, needs) } else { 0.0 };
-    if x + row::ICON_HIT * 2.0 + needs_w + space::S <= new.left() {
+    // **Threads | Schedules** (P627) between the history buttons and New: words when they
+    // fit, else two icons; the history buttons give way to `⋯` first.
+    let words = crate::schedules_ui::switch_width(ui);
+    let icons = row::ICON_HIT * 2.0;
+    let nav = row::ICON_HIT * 2.0 + needs_w;
+    let room = new.left() - space::S - x;
+    let (inline, switch_w) = if room >= nav + space::S + words {
+        (true, words)
+    } else if room >= row::ICON_HIT + space::S + words {
+        (false, words)
+    } else {
+        (room >= nav + space::S + icons, icons)
+    };
+    if inline {
         crate::nav::button(ui, app, ux_side::icon_hit(x, cy), false, actions);
         crate::nav::button(ui, app, ux_side::icon_hit(x + row::ICON_HIT, cy), true, actions);
         if needs > 0 {
@@ -513,6 +532,8 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     } else {
         overflow(ui, app, ux_side::icon_hit(x, cy), needs, actions);
     }
+    let switch = Rect::from_min_size(pos2(new.left() - space::S - switch_w, bar.top()), vec2(switch_w, bar.height()));
+    crate::schedules_ui::switch(ui, app, switch, actions);
 }
 
 /// The bar's **New** (P607): a menu with **Thread** (its key) and **Project ▸**, whose
@@ -525,6 +546,13 @@ fn new_menu(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, actions: &mut Vec<
     let st = ux_side::or(ux_side::state(&resp, "sidebar.bar.new"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::quiet(ui, &p, rect, st, "New");
     crate::anchors::record(ui.ctx(), "sidebar.bar.new", painted);
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules {
+        // In the Schedules tab New starts a schedule draft (P627).
+        if resp.on_hover_text("New schedule").clicked() {
+            actions.push(Action::NewSchedule);
+        }
+        return;
+    }
     let resp = resp.on_hover_text(hird_core::sidebar::NEW_TIP);
     new_menu_popup(app, &resp, actions);
 }

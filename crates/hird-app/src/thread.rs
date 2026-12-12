@@ -1949,7 +1949,7 @@ impl View<'_> {
 
 }
 
-fn wake_clock(painter: &egui::Painter, center: egui::Pos2, ink: egui::Color32) {
+pub(crate) fn wake_clock(painter: &egui::Painter, center: egui::Pos2, ink: egui::Color32) {
     use hird_core::wake::{CLOCK, CLOCK_STROKE};
     let stroke = egui::Stroke::new(CLOCK_STROKE, ink);
     let radius = (CLOCK - CLOCK_STROKE) / 2.0;

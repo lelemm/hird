@@ -2108,6 +2108,7 @@ export class Core {
     if (r.artifacts?.length) s.artifacts = [...r.artifacts];
     if (r.spawnedBy) s.spawnedBy = r.spawnedBy;
     if (r.resourceIncident) s.resourceIncident = r.resourceIncident;
+    if (r.schedule) s.schedule = r.schedule;
     this.mesh?.decorate(rt, s);
     // A harness's own sub-agent (D151) is listed under its parent like a worker; a parent
     // counts its sub-agents among its children.
@@ -3466,7 +3467,67 @@ export class Core {
   // ── Starting work: thread/start and the per-thread dispatcher ─────────────────────────
 
   async threadStart(client: ClientLink, p: ThreadStartParams, source?: MessageSource): Promise<ThreadStartResult> {
-    return this.ops.run("thread/start", p.opId, async () => {
+    return this.ops.run("thread/start", p.opId, () =>
+      this.startUserThread(p, { key: client.key, host: client.host, ...(source ? { source } : {}) }));
+  }
+
+  /**
+   * A schedule's run (P627): a thread started with the user's own saved prompt, with no client
+   * driving it. Its first turn has origin `user`; the schedule's divider is journaled before the
+   * prompt, and the record names the schedule. Shares `thread/start`'s checks and launch.
+   */
+  async startThreadForSchedule(p: {
+    instance: string; cwd: string; project?: string | null; model?: string | null; effort?: string | null;
+    mode?: string | null; prompt: string; schedule: string; notice: Item;
+  }): Promise<ThreadStartResult> {
+    const key = randomId("sched_", 12);
+    try {
+      return await this.startUserThread({
+        opId: key, instance: p.instance, cwd: p.cwd, project: p.project ?? null, model: p.model ?? null,
+        effort: p.effort ?? null, mode: p.mode ?? null, input: [{ type: "text", text: p.prompt }],
+      }, null, { schedule: p.schedule, leading: [p.notice], stampOp: false });
+    } catch (e) {
+      throw e instanceof NotActed ? e.error : e;
+    }
+  }
+
+  /**
+   * A schedule's later run in the thread it continues (P627): the saved prompt as a user turn,
+   * with no client driving it, only while the thread is idle and held here.
+   */
+  async runScheduledTurn(threadId: string, prompt: string, overrides: TurnOverrides, notice: Item): Promise<TurnId> {
+    const rt = await this.findThread(threadId);
+    if (!rt || rt.deleted) throw rpc("thread_not_found", `no thread ${threadId} on this target`);
+    this.checkStore(rt);
+    const inst = this.registry.usable(rt.record.instance).instance;
+    await this.refreshExternal(rt);
+    if (!this.dispatchableNow(rt) || rt.record.hold || rt.compactDriver || rt.record.nativeDeleteInterrupted || this.retentionFencesThread(rt.id)) {
+      throw rpc("thread_in_use", "The thread is busy, stopped, or in use elsewhere.");
+    }
+    if (overrides.model && overrides.model !== this.modelOf(rt)) {
+      this.checkModelEnabled(inst, overrides.model);
+      this.checkModel(inst.descriptor, overrides.model);
+    }
+    const eff = rt.effective ?? (await this.computeEffective(rt));
+    const parts = this.validateParts([{ type: "text", text: prompt }], overrides.model ? this.modelImageSupport(inst.descriptor, overrides.model) : eff.imageInput);
+    await this.mesh?.humanInput?.(rt);
+    try {
+      return await this.submit(rt, { origin: "user", parts, overrides, driver: null, leadingItems: [notice] }, "now");
+    } catch (e) {
+      throw e instanceof NotActed ? e.error : e;
+    }
+  }
+
+  /** The mode the thread's next turn runs in, as far as HIRD knows. */
+  threadModeNow(rt: ThreadRuntime): string | null {
+    return rt.record.selectedMode ?? rt.effective?.applied?.mode ?? null;
+  }
+
+  private async startUserThread(
+    p: ThreadStartParams, driver: Driver | null,
+    extra: { schedule?: string; leading?: Item[]; stampOp?: boolean } = {},
+  ): Promise<ThreadStartResult> {
+    {
       if (typeof p.instance !== "string") throw notActed("invalid_params", "instance is required");
       let usable;
       try {
@@ -3545,20 +3606,20 @@ export class Core {
           ...(fast ? { fast: true } : {}),
           ...(ultrafast ? { ultrafast: true } : {}),
           ...(typeof p.agents === "string" ? { agents: p.agents } : {}),
+          ...(extra.schedule ? { schedule: extra.schedule } : {}),
         },
         true,
         launchStoreKey,
       );
-      const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       await this.finishAcceptedStart(key, rt, async () => {
-        await this.turnBegan(rt, started.turn, "user", parts, driver, undefined, p.opId);
+        await this.turnBegan(rt, started.turn, "user", parts, driver, undefined, extra.stampOp === false ? undefined : p.opId, undefined, extra.leading);
         this.trustNotice(rt, trusted);
       });
 
       const prompt = withoutSkillCatalog(parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n\n")).trim();
       if (prompt) void this.setGeneratedTitle(rt, prompt);
       return { threadId: rt.id, turnId: started.turn };
-    });
+    }
   }
 
   private async setGeneratedTitle(rt: ThreadRuntime, prompt: string): Promise<void> {
@@ -3595,7 +3656,7 @@ export class Core {
   }
 
   /** Journals the start of a turn hirdd asked for: `turnStarted`, then the user's message. */
-  private async turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string, admission?: InputAdmission): Promise<void> {
+  private async turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string, admission?: InputAdmission, leading?: Item[]): Promise<void> {
     const began = this.turnBegins.get(rt);
     if (began?.turnId === turnId) return began.committed;
     if (rt.activeTurn === turnId) return;
@@ -3607,6 +3668,11 @@ export class Core {
     const runtime = rt.saveRuntime();
     const at = nowIso();
     const writes = [this.appendDurable(rt, { type: "turnStarted", turnId, origin, at }, runtime, undefined, undefined, admission)];
+    // What HIRD says about how the turn began (a schedule's divider, P627) comes before its input.
+    for (const raw of leading ?? []) {
+      const item = { ...raw, turnId, startedAt: raw.startedAt ?? at, completedAt: raw.completedAt ?? at } as Item;
+      writes.push(this.appendDurable(rt, { type: "itemCompleted", item }));
+    }
     if (items) {
       // Mesh input is journaled as what it is (`meshReceived`), never as a user message.
       // On disk before anything else (one fsync per turn): a crash of the machine right after
@@ -4727,7 +4793,7 @@ ${plan.markdown}` : p.feedback!;
         }
         beforeHandoff();
       };
-      rt.expectTurn = { origin: work.origin, parts: work.parts, driver: work.driver, ...(work.journalItems ? { items: work.journalItems } : {}), ...(work.opId ? { opId: work.opId } : {}) };
+      rt.expectTurn = { origin: work.origin, parts: work.parts, driver: work.driver, ...(work.journalItems ? { items: work.journalItems } : {}), ...(work.opId ? { opId: work.opId } : {}), ...(work.leadingItems ? { leading: work.leadingItems } : {}) };
       const expected = rt.expectTurn;
       // A queued turn keeps its explicit choice; otherwise use the session's current speed.
       const descriptor = instance.descriptor;
@@ -4787,7 +4853,7 @@ ${plan.markdown}` : p.feedback!;
         await rt.saveRecord();
       }
       // A provider can emit both start and completion before returning the turn id.
-      if (rt.expectTurn === expected) await this.turnBegan(rt, turnId, work.origin, work.parts, work.driver, work.journalItems, work.opId);
+      if (rt.expectTurn === expected) await this.turnBegan(rt, turnId, work.origin, work.parts, work.driver, work.journalItems, work.opId, undefined, work.leadingItems);
       else if (this.turnBegins.get(rt)?.turnId === turnId) await this.turnBegins.get(rt)?.committed;
       else if (speedChanged) this.updateIndex(rt);
       rt.dispatching = false;
@@ -7659,7 +7725,7 @@ ${plan.markdown}` : p.feedback!;
         }
         if (rt.expectTurn && (!ev.origin || ev.origin === rt.expectTurn.origin)) {
           const x = rt.expectTurn;
-          return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId, admission);
+          return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId, admission, x.leading);
         }
         this.threadViews.set(rt, this.committedThreadView(rt));
         rt.activeTurn = ev.turnId;

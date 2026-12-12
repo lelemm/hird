@@ -109,6 +109,8 @@ pub(crate) struct UiState {
     pub settled_open: BTreeSet<String>,
     pub sidebar_discovery: hird_core::sidebar_discovery::Prefs,
     pub search: String,
+    /// **Threads | Schedules** at the top of the sidebar (P627).
+    pub sidebar_tab: hird_core::schedules::SidebarTab,
     pub muted_open: bool,
     /// In-memory disclosure for this UI instance, shared by every chat.
     pub commands_expanded: bool,
@@ -407,6 +409,7 @@ impl UiState {
             settled_open: BTreeSet::new(),
             sidebar_discovery: Default::default(),
             search: String::new(),
+            sidebar_tab: hird_core::schedules::SidebarTab::Threads,
             muted_open: false,
             commands_expanded: false,
             chat_width: Default::default(),
@@ -894,6 +897,20 @@ pub(crate) enum Action {
     StartDraft(u64),
     Compact(ThreadKey),
     NewThread,
+    /// The sidebar's **Threads | Schedules** switch (P627).
+    SidebarTab(hird_core::schedules::SidebarTab),
+    /// **New** in the Schedules tab.
+    NewSchedule,
+    /// A schedule's row.
+    OpenSchedule(hird_core::schedules::ScheduleKey),
+    /// A schedule draft's **Save**.
+    SaveSchedule(u64),
+    /// **Run now**.
+    RunScheduleNow(hird_core::schedules::ScheduleKey),
+    /// **Pause** (true) or **Resume**.
+    PauseSchedule(hird_core::schedules::ScheduleKey, bool),
+    /// **Delete**.
+    DeleteSchedule(hird_core::schedules::ScheduleKey),
     /// New → Project → this target (P607): Create project on it, from its home folder.
     NewProject(TargetId),
     StartFirstThread,
@@ -2644,6 +2661,23 @@ impl HirdApp {
                     }
                 }
                 Action::NewThread => self.new_thread(),
+                Action::SidebarTab(tab) => self.ui.sidebar_tab = tab,
+                Action::NewSchedule => {
+                    self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+                    let id = self.client.new_schedule();
+                    self.show_new_draft(id);
+                }
+                Action::OpenSchedule(key) => {
+                    if let Some(id) = self.client.open_schedule(&key) {
+                        self.show_new_draft(id);
+                    }
+                }
+                Action::SaveSchedule(id) => {
+                    self.client.save_schedule(id);
+                }
+                Action::RunScheduleNow(key) => self.client.run_schedule_now(&key),
+                Action::PauseSchedule(key, paused) => self.client.pause_schedule(&key, paused),
+                Action::DeleteSchedule(key) => self.client.delete_schedule(&key),
                 Action::NewProject(target) => self.new_project_on(&target),
                 Action::StartFirstThread => self.start_first_thread(),
                 Action::NewAt { target, project, worktree, folder } => {
@@ -5900,7 +5934,7 @@ pub(crate) mod tests {
                 budget_time_limit: false,
                 project_clone: false,
                 worktrees: false,
-                worktree_base: false,
+                worktree_base: false, schedules: false,
                 terminal_unavailable_reason: None,
             });
         }

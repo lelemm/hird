@@ -85,6 +85,7 @@ mod mermaid;
 mod messages;
 mod nav;
 mod pr_ui;
+mod schedules_ui;
 mod screenshot;
 mod seltext;
 mod settings;
