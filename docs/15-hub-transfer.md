@@ -110,6 +110,20 @@ whether phones can reach the hub there:
   move to Linux (there is no release binary). Desktop and headless hubs can look up the
   Linux hub binary for their own release.
 
+### Other machines on the tailnet (Proposed, P632)
+
+**Proposed** (owner's idea, 2026-12-11). Not built. Today only a target can take the hub. The
+list in **Transfer hub to…**, and installing a hub on another machine, gain a second group,
+**Other machines on your tailnet**: the machines of this hub's own Tailscale login that are
+online and run Linux or Windows, from `tailscale status`.
+
+- Choosing one opens **Add an SSH connection** ([07](07-ui.md#adding-an-ssh-connection)) with
+  its name filled in: host-key confirmation, sign-in and key setup as for any SSH target.
+- Once it is a target, everything above applies unchanged: the same eligibility, the same
+  warnings, the same transfer. No second way of copying a hub is added (invariant 1).
+- Tailscale lists the machines and still decides nothing about eligibility.
+- **Verify:** whether Tailscale SSH on that machine can stand in for the key setup.
+
 ## How it works (P409)
 
 One connection per target (invariant 1) holds throughout: the old hub uses its existing `hirdd`
