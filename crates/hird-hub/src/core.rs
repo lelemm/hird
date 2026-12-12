@@ -3345,9 +3345,13 @@ impl Core {
         if first_full {
             self.thread_states.retain(|(t, _), _| t != id);
         }
+        // A listing rebuilds states one by one: "Tell me when it finishes" looks once it is
+        // whole, on the next tick, not at each row.
+        self.finish.hold = true;
         for summary in &result.changed {
             self.note_state(id, summary);
         }
+        self.finish.hold = false;
         for removed in &result.removed {
             let key = (id.clone(), removed.clone());
             self.thread_states.remove(&key);
@@ -4834,7 +4838,7 @@ impl Core {
         }
         self.browser_lineage(key.clone(), summary.spawned_by.as_ref());
         let before = self.thread_states.insert(key.clone(), summary.state.clone());
-        self.finish.state_noted();
+        self.finish_noted(&key);
         if before.as_ref().is_some_and(turn_going) && !turn_going(&summary.state) {
             self.turn_ended(key.clone());
         }

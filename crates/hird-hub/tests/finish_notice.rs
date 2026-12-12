@@ -232,3 +232,21 @@ fn the_watch_survives_a_hub_restart_and_goes_with_its_thread() {
     });
     hub.shutdown();
 }
+
+#[test]
+fn an_end_followed_at_once_by_the_next_turn_is_still_told() {
+    let (_home, d, hub, settings, target) = rig(vec![]);
+    let phone = client(&hub, "android");
+    watch(&settings, &target, "t1", json!("notify"));
+    for _ in 0..3 {
+        d.originate_notification_thread_updated(&row("t1", ThreadState::Running, None));
+        d.originate_notification_thread_updated(&row("t1", ThreadState::Done, None));
+    }
+    d.originate_notification_thread_updated(&row("t1", ThreadState::Running, None));
+    let mut got = Vec::new();
+    wait_until("three notices", || { got.extend(phone.drain()); finished(&got).len() >= 3 });
+    settle();
+    got.extend(phone.drain());
+    assert_eq!(finished(&got).len(), 3, "one per end, none while it runs");
+    hub.shutdown();
+}

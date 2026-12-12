@@ -34,6 +34,8 @@ pub(super) struct FinishWatches {
     busy: HashMap<Key, bool>,
     /// A thread's state or a watch changed since the last look.
     dirty: bool,
+    /// Set while a listing rebuilds the states: looks wait for the tick.
+    pub(super) hold: bool,
     /// The last notice id.
     serial: u64,
     /// The native notifications posted, by thread: dropping the sender withdraws one.
@@ -54,12 +56,6 @@ impl FinishWatches {
         self.modes.contains_key(key)
     }
 
-    /// A thread's state changed: worth a look when anything is watched.
-    pub(super) fn state_noted(&mut self) {
-        if !self.modes.is_empty() {
-            self.dirty = true;
-        }
-    }
 }
 
 /// Whether a thread in `state` is still going: running, waiting on others, or needing the user.
@@ -128,26 +124,54 @@ impl Core {
         false
     }
 
-    /// Looks at the watched threads after their states changed (the hub's tick).
-    pub(super) fn finish_tick(&mut self) {
-        if !self.finish.dirty {
+    /// While a connected target is still listing its index, a family can look finished only
+    /// because its running members are not listed yet.
+    fn finish_listing(&self) -> bool {
+        self.finish.hold || self.targets.values().any(|t| t.conn.as_ref().is_some_and(|c| c.ready && (!c.index_synced || c.sync_full)))
+    }
+
+    /// A thread's state changed: its watched ancestors (and itself) are looked at now, so an
+    /// end followed at once by a new turn is not missed. During a listing, on the next tick.
+    pub(super) fn finish_noted(&mut self, key: &Key) {
+        if self.finish.modes.is_empty() {
             return;
         }
-        // While a connected target is still listing its index, a family can look finished
-        // only because its running members are not listed yet.
-        if self.targets.values().any(|t| t.conn.as_ref().is_some_and(|c| c.ready && (!c.index_synced || c.sync_full))) {
+        if self.finish_listing() {
+            self.finish.dirty = true;
+            return;
+        }
+        let mut at = key.clone();
+        for _ in 0..MAX_DEPTH {
+            if self.finish.modes.contains_key(&at) {
+                self.finish_look(&at);
+            }
+            match self.browser.parents.get(&at) {
+                Some(parent) => at = parent.clone(),
+                None => break,
+            }
+        }
+    }
+
+    /// Looks at the watched threads after a listing (the hub's tick).
+    pub(super) fn finish_tick(&mut self) {
+        if !self.finish.dirty || self.finish_listing() {
             return;
         }
         self.finish.dirty = false;
         let keys: Vec<Key> = self.finish.modes.keys().cloned().collect();
         for key in keys {
-            let Some(now) = self.family_state(&key) else { continue };
-            let before = self.finish.busy.insert(key.clone(), now);
-            if now {
-                self.finish_withdraw(&key);
-            } else if before == Some(true) {
-                self.finished(&key);
-            }
+            self.finish_look(&key);
+        }
+    }
+
+    /// Compares a watched family with the last look: from going to stopped, tell the user.
+    fn finish_look(&mut self, key: &Key) {
+        let Some(now) = self.family_state(key) else { return };
+        let before = self.finish.busy.insert(key.clone(), now);
+        if now {
+            self.finish_withdraw(key);
+        } else if before == Some(true) {
+            self.finished(key);
         }
     }
 

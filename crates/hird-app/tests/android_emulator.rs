@@ -240,7 +240,7 @@ fn android_emulator_rig() {
         let out: String = match cmd.as_str() {
             "help" => "keep <key part> | mark [name] | snap [name] [rows] | kept [n] [filter] | full [n] [filter] | log <secs> | target [name] | stall <ms> | drop | offline 0|1 | lossy 0|1 | \
                        threads | new <alias> <text> | turn <thread> <text> | stream <thread> <words> | approve <thread> [title] | call <thread> | \
-                       requests | allow <thread> <request> | count <thread> <needle> | quit\n".into(),
+                       requests | allow <thread> <request> | count <thread> <needle> | hub <method> <json> | quit\n".into(),
             "keep" => {
                 tap.keep.lock().unwrap().push(a.clone());
                 format!("keeping messages whose key contains {a:?}\n")
@@ -334,6 +334,11 @@ fn android_emulator_rig() {
                 rig.routed("thread/read", json!({ "threadId": thread }))
                     .map_or_else(|e| format!("error {e}\n"), |v| format!("{} copies of {b:?}\n", v.to_string().matches(b.as_str()).count()))
             }
+            // A hub call as a settings window makes it (`hub hub/settings/update {"agentCallQuietPeriods":[…]}`).
+            "hub" => serde_json::from_str::<Value>(if b.is_empty() { "{}" } else { &b })
+                .map_err(|e| e.to_string())
+                .and_then(|params| rig.side.request_blocking(&a, params, Duration::from_secs(10)).map_err(|e| e.message))
+                .map_or_else(|e| format!("error {e}\n"), |v| format!("{v}\n")),
             "quit" => {
                 let _ = (&conn).write_all(b"bye\n");
                 break;
