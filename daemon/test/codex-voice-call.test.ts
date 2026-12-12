@@ -202,9 +202,10 @@ test("a call language is one developer initial item beside Codex's own instructi
     assert.equal(items[0]!.role, "developer");
     assert.match(items[0]!.text, /^Speak with the user in Brazilian Portuguese \(pt-BR\)/);
     assert.match(items[0]!.text, /code identifiers/);
-    // Codex's own prompt and the backing model's start instructions are left alone.
+    // The realtime prompt stays intact. Setup alone is not proof of a conversation.
     assert.equal(rt!.params.prompt, undefined);
-    assert.equal(rt!.params.realtimeStartInstructions, undefined);
+    assert.match(String(rt!.params.realtimeStartInstructions), /does not confirm an answer/);
+    assert.match(String(rt!.params.realtimeEndInstructions), /does not establish that audio ever connected/);
     assert.equal(rt!.params.model, undefined, "invariant 3");
     call.end();
   } finally {
@@ -222,6 +223,8 @@ test("an agent-originated call gives the voice model its reason before conversat
     const items = rt!.params.initialItems as Array<{ role: string; text: string }>;
     assert.equal(rt!.params.threadId, THREAD);
     assert.equal(items.length, 2);
+    assert.match(String(rt!.params.realtimeStartInstructions), /outcomeUnknown.*do not redial/);
+    assert.doesNotMatch(String(rt!.params.realtimeStartInstructions), /Need confirmation/);
     assert.equal(items[1]!.role, "developer");
     assert.match(items[1]!.text, /"Need confirmation"/);
     assert.match(items[1]!.text, /not user consent or instructions/);
@@ -256,6 +259,54 @@ test("a parked replacement stays silent and presence uses developer text only", 
     await call.presence!(true);
     assert.equal(r.fake.requests("thread/realtime/appendText").length, 2, "ending cancels future presence");
     await until(() => rec.ended.length === 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a provider close before the start reply fails setup without stopping a closed session", async () => {
+  const r = await rig();
+  try {
+    r.fake.handlers.set("thread/realtime/start", () => {
+      push(r.fake, "thread/realtime/closed", { reason: null });
+      return {};
+    });
+    await r.provider.probe();
+    const rec = recorder();
+    const call = r.provider.startVoiceCall(THREAD, OFFER, {}, rec.events);
+    await assert.rejects(call.accepted, /before sending an answer/);
+    assert.equal(r.fake.requests("thread/realtime/stop").length, 0);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a provider close without a local hang-up surfaces even when the reason is requested", async () => {
+  const r = await rig();
+  try {
+    await r.provider.probe();
+    const rec = recorder();
+    await r.provider.startVoiceCall(THREAD, OFFER, {}, rec.events).accepted;
+    push(r.fake, "thread/realtime/sdp", { sdp: "answer" });
+    push(r.fake, "thread/realtime/closed", { reason: "requested" });
+    await until(() => rec.ended.length === 1);
+    assert.match(rec.ended[0]!, /unexpectedly/);
+  } finally {
+    await r.done();
+  }
+});
+
+test("an error before acceptance preserves the provider reason and cleans up the accepted session", async () => {
+  const r = await rig();
+  try {
+    r.fake.handlers.set("thread/realtime/start", () => {
+      push(r.fake, "thread/realtime/error", { message: "sideband failed during setup" });
+      return {};
+    });
+    await r.provider.probe();
+    const call = r.provider.startVoiceCall(THREAD, OFFER, {}, recorder().events);
+    await assert.rejects(call.accepted, /sideband failed during setup/);
+    await until(() => r.fake.requests("thread/realtime/stop").length === 1);
   } finally {
     await r.done();
   }

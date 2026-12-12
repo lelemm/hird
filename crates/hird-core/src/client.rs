@@ -811,7 +811,7 @@ impl Client {
         for (_, call) in std::mem::take(&mut self.pending) {
             if !matches!(call, Call::Hello) { self.on_error(call, &error); }
         }
-        self.voice_call_finish(Some(error.message));
+        self.voice_call_finish(Some("Lost the connection to HIRD. After reconnecting, open the thread to check whether you can resume the call.".into()));
         self.resumable_calls.clear();
         self.incoming_agent_call = None;
         self.last_user_activity = None;
@@ -1778,7 +1778,7 @@ impl Client {
                 // A new media peer needs an explicit resume; discover the hub's grace-period calls.
                 self.voice_call_finish(Some("The connection to HIRD was interrupted.".into()));
                 self.resumable_calls.clear();
-        self.incoming_agent_call = None;
+                self.incoming_agent_call = None;
                 self.request(attach::names::VOICE_CALL_LIST, json!({}), Call::Ignore);
                 // The hub tells the window its own client id ("answered by you").
                 if let Some(id) = hello.client_id {
@@ -5600,6 +5600,12 @@ impl Client {
 
     pub fn set_agent_call_policy(&mut self, policy: hird_protocol::AgentCallPolicy) {
         self.request(hub_names::SETTINGS_UPDATE, json!({"agentCallPolicy": policy}), Call::AgentCallSettings);
+    }
+
+    pub fn answer_agent_call(&mut self, id: &str) {
+        if self.incoming_agent_call.as_ref().is_some_and(|p| p["id"].as_str() == Some(id)) {
+            self.request(attach::names::AGENT_CALL_ANSWER, json!({"id": id}), Call::Ignore);
+        }
     }
 
     pub fn dismiss_agent_call(&mut self, id: &str, action: attach::AgentCallAction) {

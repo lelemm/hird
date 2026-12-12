@@ -493,3 +493,23 @@ exact Telecom call ID; cancellation before promotion still completes the service
 without starting media. If the OS rejects CallStyle, use a conventional call notification
 with the same controls. Incoming rings without full-screen permission also use conventional
 Answer and Decline actions; a rejected notification must not crash the app.
+
+Answer from Telecom or the notification enters the same call activity, including over
+the lock screen. After the activity resumes with consent and microphone permission,
+the phone accepts the Telecom connection, sends `shell.answerAgentCall` for that
+invitation and starts the foreground service. This reserves setup time before ICE
+gathering. A tap on the notification body only opens the screen. The call stays on
+**Connecting…** until both ICE and the WebRTC event channel are ready. Only then
+does Android send `shell.voiceCallReady` with `connected: true`.
+
+Both directions send a fresh local `attemptId` on `shell.voiceCallStart` and use it
+for readiness, pause and end commands. The
+controller echoes it in `shell.voiceCall`, so the phone can ignore an earlier call’s
+answer or failure while still showing an identical refusal of the new call. A
+disconnect before media connects leaves an explanation visible. After minimizing,
+a failure appears across the app. Tap it for details and **Open chat** to return
+to the calling thread. A short loss of an active ICE path shows **Reconnecting…**
+on the call screen, banner and notification. Recovery uses the same peer. After
+20 seconds of loss or a definitive media failure the phone releases the peer and
+asks the hub to pause the call. When the hub offers a resume marker, tap the
+phone in that thread to resume. HIRD never redials automatically.

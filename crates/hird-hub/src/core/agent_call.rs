@@ -20,12 +20,24 @@ struct Invite {
     reason: String,
     client: ClientKey,
     expires: Instant,
-    claimed: bool,
+    phase: Phase,
+}
+
+#[derive(PartialEq)]
+enum Phase {
+    Ringing,
+    Preparing,
+    Starting,
+    Connecting(String), // daemon call ID; SDP acceptance alone cannot answer the invitation
 }
 
 impl Invite {
     fn status_at_expiry(&self) -> AgentCallStatus {
-        if self.claimed { AgentCallStatus::OutcomeUnknown } else { AgentCallStatus::NoAnswer }
+        match self.phase {
+            Phase::Ringing => AgentCallStatus::NoAnswer,
+            Phase::Starting => AgentCallStatus::OutcomeUnknown,
+            Phase::Preparing | Phase::Connecting(_) => AgentCallStatus::Unavailable,
+        }
     }
 
     fn matches(&self, client: ClientKey, id: &str) -> bool {
@@ -33,10 +45,13 @@ impl Invite {
     }
 
     fn claim(&mut self, client: ClientKey, target: &TargetId, thread: &ThreadId, id: &str) -> bool {
-        if self.claimed || !self.matches(client, id) || &self.key.0 != target || &self.key.2 != thread {
+        if !matches!(self.phase, Phase::Ringing | Phase::Preparing) || !self.matches(client, id) || &self.key.0 != target || &self.key.2 != thread {
             return false;
         }
-        self.claimed = true;
+        if self.phase == Phase::Ringing {
+            self.expires = Instant::now() + INVITE_TTL;
+        }
+        self.phase = Phase::Starting;
         true
     }
 }
@@ -149,7 +164,7 @@ impl Core {
             "target": self.targets.get(source).map(|t| t.def.name.clone()),
         })));
         self.agent_calls.outcomes.insert(key.clone(), AgentCallStatus::Ringing);
-        self.agent_calls.invite = Some(Invite { key, id: invite_id, reason: p.reason, client, expires: now + INVITE_TTL, claimed: false });
+        self.agent_calls.invite = Some(Invite { key, id: invite_id, reason: p.reason, client, expires: now + INVITE_TTL, phase: Phase::Ringing });
         Ok(AgentCallStatus::Ringing)
     }
 
@@ -162,12 +177,19 @@ impl Core {
 
     fn expire_agent_invite(&mut self, now: Instant) {
         if let Some(invite) = self.agent_calls.invite.as_ref().filter(|i| i.expires <= now) {
+            let stop = match &invite.phase {
+                Phase::Connecting(id) => Some((invite.key.0.clone(), id.clone())),
+                _ => None,
+            };
             self.clear_agent_invite(invite.status_at_expiry());
+            if let Some((target, id)) = stop {
+                self.voice_call_connect_timeout(&target, &id);
+            }
         }
     }
 
     fn withdraw_ringing_agent_invite(&mut self) {
-        if self.agent_calls.invite.as_ref().is_some_and(|i| !i.claimed) {
+        if self.agent_calls.invite.as_ref().is_some_and(|i| i.phase == Phase::Ringing) {
             self.clear_agent_invite(AgentCallStatus::Withdrawn);
         }
     }
@@ -188,7 +210,7 @@ impl Core {
     }
     pub(super) fn agent_call_window_closed(&mut self, client: ClientKey) {
         if let Some(invite) = self.agent_calls.invite.as_ref().filter(|i| i.client == client) {
-            let status = if invite.claimed { AgentCallStatus::OutcomeUnknown } else { AgentCallStatus::Withdrawn };
+            let status = if invite.phase != Phase::Ringing { AgentCallStatus::OutcomeUnknown } else { AgentCallStatus::Withdrawn };
             self.clear_agent_invite(status);
         }
     }
@@ -196,7 +218,7 @@ impl Core {
         self.agent_calls.proposals.retain(|k, _| &k.0 != target);
         self.agent_calls.grants.retain(|(t, _)| t != target);
         if let Some(invite) = self.agent_calls.invite.as_ref().filter(|i| &i.key.0 == target) {
-            let status = if invite.claimed { AgentCallStatus::OutcomeUnknown } else { AgentCallStatus::Withdrawn };
+            let status = if invite.phase != Phase::Ringing { AgentCallStatus::OutcomeUnknown } else { AgentCallStatus::Withdrawn };
             self.clear_agent_invite(status);
         }
     }
@@ -218,10 +240,22 @@ impl Core {
         self.agent_call_quiet_changed();
         self.agent_calls.proposals.retain(|_, p| p.expires > now);
     }
+    pub(super) fn agent_call_answer(&mut self, client: ClientKey, p: Value) -> Result<Value, ErrorObject> {
+        let now = Instant::now();
+        self.expire_agent_invite(now);
+        let id = p["id"].as_str().ok_or_else(|| err(ErrorCode::InvalidParams, "Missing invitation ID"))?;
+        if let Some(i) = self.agent_calls.invite.as_mut().filter(|i| i.matches(client, id) && i.phase == Phase::Ringing) {
+            // One bounded extension for ICE gathering, provider setup and media confirmation.
+            i.phase = Phase::Preparing;
+            i.expires = now + INVITE_TTL;
+        }
+        Ok(json!({}))
+    }
+
     pub(super) fn agent_call_dismiss(&mut self, client: ClientKey, p: Value) -> Result<Value, ErrorObject> {
         let action: attach::AgentCallDismissParams = parse(p)?;
         self.expire_agent_invite(Instant::now());
-        if self.agent_calls.invite.as_ref().is_some_and(|i| !i.claimed && i.matches(client, &action.id)) {
+        if self.agent_calls.invite.as_ref().is_some_and(|i| matches!(i.phase, Phase::Ringing | Phase::Preparing) && i.matches(client, &action.id)) {
             self.clear_agent_invite(action_status(action.action));
         }
         Ok(json!({}))
@@ -233,9 +267,26 @@ impl Core {
         })
     }
 
-    pub(super) fn finish_agent_invite(&mut self, id: &str, success: bool) {
+    pub(super) fn agent_call_started(&mut self, id: &str, call: &str) -> bool {
         self.expire_agent_invite(Instant::now());
-        if self.agent_calls.invite.as_ref().is_some_and(|i| i.id == id && i.claimed) {
+        let Some(i) = self.agent_calls.invite.as_mut().filter(|i| i.id == id && i.phase == Phase::Starting) else {
+            return false;
+        };
+        i.phase = Phase::Connecting(call.to_owned());
+        true
+    }
+
+    pub(super) fn fail_agent_invite(&mut self, id: &str) {
+        if self.agent_calls.invite.as_ref().is_some_and(|i| i.id == id && i.phase == Phase::Starting) {
+            self.clear_agent_invite(AgentCallStatus::Unavailable);
+        }
+    }
+
+    pub(super) fn agent_call_media_result(&mut self, target: &TargetId, call: &str, success: bool) {
+        if success {
+            self.expire_agent_invite(Instant::now());
+        }
+        if self.agent_calls.invite.as_ref().is_some_and(|i| &i.key.0 == target && matches!(&i.phase, Phase::Connecting(c) if c == call)) {
             self.clear_agent_invite(if success { AgentCallStatus::Answered } else { AgentCallStatus::Unavailable });
         }
     }
@@ -267,7 +318,7 @@ mod tests {
             reason: "Need confirmation".into(),
             client: 8,
             expires: Instant::now() + INVITE_TTL,
-            claimed: false,
+            phase: Phase::Ringing,
         };
 
         assert!(!invite.claim(8, &target, &thread, "previous-invite"));
