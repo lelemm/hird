@@ -42,7 +42,7 @@ export const MAX_COMPRESS_INPUT = MAX_FRAME_LEN - 16 * 1024;
 /** Frames written together share one `0x03` frame up to this many raw bytes. */
 export const GROUP_LIMIT = 16 * 1024;
 const TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
-const SECRET_METHODS = ['"request/respond"', '"inbox/respond"', '"hub/ssh/signIn"'];
+const SECRET_METHODS = ['"request/respond"', '"inbox/respond"', '"hub/ssh/signIn"', '"providerInstance/signInCode"'];
 
 /** Whether this Node's zstd takes a dictionary (newer than its first zstd release): tried once. */
 function dictionariesWork(): boolean {

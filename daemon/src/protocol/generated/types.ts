@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -2566,6 +2566,32 @@ export type HandoverState = "scheduled" | "exiting";
 export type HandoverWhen = "idle" | "now";
 
 /**
+ * What an instance offers to maintain, with the facts its buttons show. Present only when the
+ * matching capability is (`harnessSignIn`, `harnessUpdate`, `harnessDaemonRestart`); the UI
+ * branches on the capabilities, never on the provider kind.
+ */
+export interface HarnessMaintenance {
+  /**
+   * The daemon version a restart would run.
+   */
+  daemonInstalled?: string | null;
+  /**
+   * The version of the harness's daemon that is running now, when a restart would move it
+   * to a newer installed one (`daemon_installed`). Absent: nothing to restart onto.
+   */
+  daemonRunning?: string | null;
+  /**
+   * For `notInstalled`: how the harness says to install it. HIRD never installs one.
+   */
+  installHint?: string | null;
+  /**
+   * A newer version the harness itself says is available (its own update check). Absent
+   * when it says none or cannot tell; **Update…** is then offered without a version.
+   */
+  updateAvailable?: string | null;
+}
+
+/**
  * A conversation the **harness itself** started for one of its own agents (D151): a Claude
  * Code subagent (the `Agent` tool, a background agent, a workflow's agent) or a Codex
  * sub-agent (`spawn_agent`). Not a HIRD worker: the parent's harness runs it, inside the
@@ -3079,6 +3105,22 @@ export interface InstanceRateLimits {
 }
 
 /**
+ * A turn a restart would interrupt.
+ */
+export interface InterruptedTurn {
+  /**
+   * The thread is known to be in use elsewhere (another program drives it); otherwise the
+   * turn is HIRD's own.
+   */
+  elsewhere?: boolean;
+  threadId: ThreadId;
+  /**
+   * The thread's title, when it has one.
+   */
+  title?: string | null;
+}
+
+/**
  * One item of a turn: common fields plus the kind-specific body (flattened, so `kind` sits
  * next to `id` on the wire).
  *
@@ -3316,6 +3358,20 @@ export interface ListThreadsReply {
    */
   total?: number | null;
 }
+
+/**
+ * One maintenance action, chosen by the user's click.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type MaintenanceAction = "signIn" | "update" | "restartDaemon";
+
+/**
+ * How a maintenance request ended.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type MaintenanceOutcomeKind = "needsConfirmation" | "done" | "failed" | "uncertain" | "signInStarted";
 
 /**
  * What an agent wants to do with other agents.
@@ -5052,6 +5108,11 @@ export interface ProviderDescriptor {
    */
   kind: ProviderKind;
   /**
+   * What the user can do to this instance's harness from Settings (P633, *Proposed*):
+   * sign in, update, restart its daemon. Present only with the matching capabilities.
+   */
+  maintenance?: HarnessMaintenance | null;
+  /**
    * Models, fetched from the harness.
    */
   models?: ModelInfo[];
@@ -5214,6 +5275,70 @@ export interface ProviderInstanceListResult {
 }
 
 /**
+ * `providerInstance/maintain`: run one maintenance action. Never sent by an agent, a schedule
+ * or a timer — only from a client, on the user's click.
+ */
+export interface ProviderInstanceMaintainParams {
+  action: MaintenanceAction;
+  /**
+   * The user saw the confirmation (what would be interrupted) and accepted it. Without it,
+   * an update or a restart answers `needsConfirmation` and runs nothing. A confirmed request
+   * carries a new operation id.
+   */
+  confirmed?: boolean;
+  instance: InstanceId;
+  opId: OpId;
+}
+
+/**
+ * The result of `providerInstance/maintain`.
+ */
+export interface ProviderInstanceMaintainResult {
+  /**
+   * `signInStarted`: the harness waits for a code the page shows, pasted back with
+   * `providerInstance/signInCode`.
+   */
+  acceptsCode?: boolean;
+  /**
+   * The command line that runs (or ran), as shown to the user ("codex update").
+   */
+  command?: string | null;
+  /**
+   * `needsConfirmation` for a restart: the turns it would interrupt, HIRD's own and those
+   * known to be in use elsewhere.
+   */
+  interrupts?: InterruptedTurn[];
+  outcome: MaintenanceOutcomeKind;
+  /**
+   * The last lines the command printed (no secrets: sign-in codes are not echoed back).
+   */
+  output?: string | null;
+  /**
+   * Why it failed, or why the outcome is uncertain.
+   */
+  reason?: string | null;
+  /**
+   * `signInStarted`: the address to open in the client's browser.
+   */
+  url?: string | null;
+  /**
+   * `signInStarted`: a one-time code the user enters on that page (device sign-in).
+   */
+  userCode?: string | null;
+}
+
+/**
+ * `providerInstance/maintenance` (notification): a sign-in started by the user has ended.
+ * The instance is probed again, so its descriptor says whether it is signed in now.
+ */
+export interface ProviderInstanceMaintenanceParams {
+  action: MaintenanceAction;
+  instance: InstanceId;
+  outcome: MaintenanceOutcomeKind;
+  reason?: string | null;
+}
+
+/**
  * `providerInstance/remove`.
  */
 export interface ProviderInstanceRemoveParams {
@@ -5247,6 +5372,16 @@ export interface ProviderInstanceSetModelEnabledParams {
    * The model ID advertised by this instance.
    */
   model: ModelId;
+  opId: OpId;
+}
+
+/**
+ * `providerInstance/signInCode`: the code the sign-in page showed, for a sign-in that asked
+ * for one (`acceptsCode`). Secret: never logged, never in a shared compression dictionary.
+ */
+export interface ProviderInstanceSignInCodeParams {
+  code: string;
+  instance: InstanceId;
   opId: OpId;
 }
 

@@ -299,6 +299,13 @@ catalogue! {
             t::ProviderInstanceListParams => t::ProviderInstanceListResult, HostToDaemon, request Control, response Control;
         ProviderInstanceSetModelEnabled = "providerInstance/setModelEnabled" as PROVIDER_INSTANCE_SET_MODEL_ENABLED:
             t::ProviderInstanceSetModelEnabledParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Run a harness's own sign-in, updater or daemon restart, on the user's click only
+        /// (P633, *Proposed*). Refused when it comes from an agent.
+        ProviderInstanceMaintain = "providerInstance/maintain" as PROVIDER_INSTANCE_MAINTAIN:
+            t::ProviderInstanceMaintainParams => t::ProviderInstanceMaintainResult, HostToDaemon, request Control, response Control, op;
+        /// The code a sign-in page showed, for a sign-in that asked for one.
+        ProviderInstanceSignInCode = "providerInstance/signInCode" as PROVIDER_INSTANCE_SIGN_IN_CODE:
+            t::ProviderInstanceSignInCodeParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Add a provider instance.
         ProviderInstanceAdd = "providerInstance/add" as PROVIDER_INSTANCE_ADD:
             t::ProviderInstanceAddParams => t::ProviderInstanceResult, HostToDaemon, request Control, response Control, op;
@@ -713,6 +720,9 @@ catalogue! {
         /// An instance's descriptor changed.
         ProviderUpdated = "provider/updated" as PROVIDER_UPDATED:
             t::ProviderUpdatedParams, DaemonToHost, Control;
+        /// A sign-in the user started has ended (P633, *Proposed*).
+        ProviderInstanceMaintenance = "providerInstance/maintenance" as PROVIDER_INSTANCE_MAINTENANCE:
+            t::ProviderInstanceMaintenanceParams, DaemonToHost, Control;
         /// A thread summary changed (including threads created outside HIRD).
         ThreadUpdated = "thread/updated" as THREAD_UPDATED:
             t::ThreadUpdatedParams, DaemonToHost, Control;

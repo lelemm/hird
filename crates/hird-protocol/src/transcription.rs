@@ -139,6 +139,7 @@ mod tests {
             backend_origin: None,
             models_read_at: None,
             image_generation_backend: None,
+            maintenance: None,
             transcription: offer,
         }
     }
