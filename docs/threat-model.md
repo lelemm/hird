@@ -121,7 +121,7 @@ Review any change that touches one of these with the matching rules below.
     sends its frames and takes input on the target's one connection. New with it: a browser
     process with a persistent profile that can hold the user's sign-ins, driven by agents with
     no client attached.
-16. **Schedules** (*Proposed*, P627, partly built — time-based schedules and `propose_schedule`; [07](07-ui.md#schedules-tab)): a prompt the
+16. **Schedules** (*Proposed*, P627, built in slices — days and an hour, `propose_schedule`, and forge events on GitHub; [07](07-ui.md#schedules-tab)): a prompt the
     user saved starts a turn on a target with nobody present, at a time or on a forge event
     that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
     new MCP tool, `propose_schedule`; the user saves it.
@@ -350,7 +350,14 @@ confirmed.
   and restart, never answered by HIRD; only `request/respond` from a client resolves it, and
   the outcome reaches the proposing agent as a notice from HIRD. The user's own edit is not
   limited to the proposing thread's tier (it is the user's choice), but never-ask is still
-  refused. Not built yet: forge events, to which the rest of this rule applies.
+  refused. *Slice 5 built:* forge events are read on GitHub only, through the `gh` login the
+  pull-request badges already use, at most every five minutes per schedule, under the badges'
+  limiter and rate-limit pause; nothing listens. The branch is one argv element (a GraphQL
+  variable), never shell text. What an event carries reaches the agent only after the user's
+  saved prompt, inside a block labelled as forge data written by other people; every value is
+  one line with line breaks, control characters and brackets removed and cut at 300 bytes, so
+  it cannot close the block. The transcript shows it on the run's divider, never as the user's
+  message. A harness that replays its own record of the turn may show the block inside it.
 - **Schedules (P627).** A schedule exists only by the user's action from an attached client.
   An agent can propose one with the `hird` tool `propose_schedule`, authenticated by its
   ticket like every mesh tool. The proposal is a request to the user, journaled and never
