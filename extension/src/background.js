@@ -103,6 +103,8 @@ async function dial() {
   }
   ws = socket;
   ready = false;
+  // This socket's own state: nothing from it is believed before its server proved the secret.
+  const state = { verified: false, ready: false };
   socket.onopen = async () => {
     // While pairing, hirdd is told which code is meant by a hash of it, never the code itself.
     const codeId = use.mode === "pairing" ? await sha256(use.key) : undefined;
@@ -111,7 +113,9 @@ async function dial() {
   socket.onmessage = async ev => {
     let m;
     try { m = JSON.parse(ev.data); } catch { return; }
-    if (!ready) return handshake(socket, use, nonce, m);
+    if (!m || typeof m !== "object") return;
+    if (!state.ready) return handshake(socket, use, nonce, m, state);
+    if (ws !== socket) return;
     if (m.t === "call") return call(socket, m);
     if (m.t === "ping") return send({ t: "pong" });
   };
@@ -123,12 +127,13 @@ async function dial() {
   socket.onerror = () => {};
 }
 
-async function handshake(socket, use, nonce, m) {
+async function handshake(socket, use, nonce, m, state) {
   if (m.t === "refused") {
-    // hirdd no longer knows this pairing, or the code was wrong or expired.
+    // Refused before anything was proved: it may not be HIRD at all, so nothing stored is
+    // forgotten because of it (only a waiting code, which the user can paste again). The user
+    // forgets a pairing in the popup.
     if (use.mode === "pairing") await chrome.storage.local.remove("pending");
-    else await chrome.storage.local.remove("pairing");
-    await setStatus("error", m.reason || "HIRD refused this browser");
+    await setStatus("error", (typeof m.reason === "string" && m.reason.slice(0, 200)) || "HIRD refused this browser");
     socket.close();
     return;
   }
@@ -139,6 +144,7 @@ async function handshake(socket, use, nonce, m) {
       socket.close();
       return;
     }
+    state.verified = true;
     const ua = navigator.userAgentData;
     const versions = ua ? (await ua.getHighEntropyValues(["fullVersionList"])).fullVersionList : [];
     socket.send(JSON.stringify({
@@ -151,12 +157,16 @@ async function handshake(socket, use, nonce, m) {
     }));
     return;
   }
+  // Only from a socket whose server proved the secret.
+  if (!state.verified) { socket.close(); return; }
   if (m.t === "paired" && use.mode === "pairing" && typeof m.secret === "string" && typeof m.pairing === "string") {
     await chrome.storage.local.set({ pairing: { id: m.pairing, port: use.port, secret: m.secret } });
     await chrome.storage.local.remove("pending");
     return;
   }
   if (m.t === "ready") {
+    if (ws !== socket) { socket.close(); return; }
+    state.ready = true;
     ready = true;
     attempt = 0;
     await setStatus("connected", `127.0.0.1:${use.port}`);

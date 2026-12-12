@@ -483,8 +483,13 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   extension names the code by a hash of it, never the code. Pairing turns the one-time code into
   a secret for that profile alone, kept in `~/.hird/target-browser.json` (user-only).
 - After that the extension carries out only `hirdd`'s tab, window and debugger operations, and
-  sends their events. Forgetting a pairing (`targetBrowser/unpair`) disconnects the profile and
-  the extension forgets it too.
+  sends their events. It believes nothing from a socket before that socket's server proved the
+  secret: not a `ready`, not new credentials, not a call. Forgetting a pairing
+  (`targetBrowser/unpair`) disconnects the profile and refuses it from then on; the extension
+  keeps its copy until the user chooses **Forget** in its popup, because a refusal comes before
+  any proof and could come from something that is not HIRD.
+- Agents lose a profile as soon as the user turns **Agents** off: calls on tabs they already
+  have there are refused, and their threads go back to a window.
 - **Keeping the connection.** `hirdd` pings every 20 s (WebSocket traffic keeps an MV3 service
   worker alive), and the extension's 30-second alarm re-dials after a worker suspend or a
   `hirdd` restart; it backs off from 1 s to 30 s.

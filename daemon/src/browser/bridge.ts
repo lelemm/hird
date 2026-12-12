@@ -236,8 +236,13 @@ export class Bridge extends EventEmitter {
     const handshakeTimer = setTimeout(() => { if (!conn) ws.terminate(); }, 15_000);
     handshakeTimer.unref?.();
     ws.on("message", raw => {
+      // Whatever arrives, a bad message ends this connection, never the daemon.
+      try { onMessage(raw); } catch (e) { this.opts.log(`target browser: dropped a connection: ${(e as Error).message}`); ws.terminate(); }
+    });
+    const onMessage = (raw: unknown) => {
       let m: any;
       try { m = JSON.parse(String(raw)); } catch { return ws.terminate(); }
+      if (!m || typeof m !== "object" || Array.isArray(m) || typeof m.t !== "string") return ws.terminate();
       if (conn) {
         if (m.t === "result") conn.onResult(m);
         else if (m.t === "event") conn.emit("event", m);
@@ -290,7 +295,7 @@ export class Bridge extends EventEmitter {
         return;
       }
       ws.terminate();
-    });
+    };
     ws.on("close", () => {
       clearTimeout(handshakeTimer);
       if (conn) {

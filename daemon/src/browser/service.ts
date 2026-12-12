@@ -198,10 +198,19 @@ export class TargetBrowserService {
     return undefined;
   }
 
-  /** The thread uses a profile here, or already has tabs here: its calls stay here. */
+  /**
+   * Agents of this thread may use the profile holding this pairing: the user allows agents
+   * there, or chose that profile for this thread's browser. Turning agents off stops the rest.
+   */
+  private agentsAllowed(pairing: string, threadId?: string): boolean {
+    if (threadId !== undefined && this.threadPairing.get(threadId) === pairing) return true;
+    return this.bridge.pairings().some(p => p.id === pairing && p.agents);
+  }
+
+  /** The thread uses a profile here, or has tabs here agents may still use: its calls stay here. */
   servesThread(threadId: string): boolean {
     if (this.threadPairing.has(threadId)) return true;
-    for (const t of this.tabs.values()) if (t.threadId === threadId) return true;
+    for (const t of this.tabs.values()) if (t.threadId === threadId && this.agentsAllowed(t.pairing, threadId)) return true;
     return false;
   }
 
@@ -239,6 +248,9 @@ export class TargetBrowserService {
     const name = (action as { tab: string }).tab;
     const tab = this.tabs.get(name);
     if (!tab || tab.threadId !== p.threadId) throw noTab(name);
+    if (!this.agentsAllowed(tab.pairing, p.threadId)) {
+      throw new RpcError("policy_denied", "The user stopped agents using this browser profile.");
+    }
     const conn = this.bridge.connections.get(tab.pairing);
     if (!conn?.open) throw new RpcError("internal_error", "The browser profile holding this tab is not connected.");
     if (action.kind === "close") {
@@ -261,10 +273,17 @@ export class TargetBrowserService {
     const tab: AgentTab = { name: `tb-${this.nextTab++}`, threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
       url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
     this.tabs.set(tab.name, tab);
-    await this.attach(conn, tab);
     const started = Date.now();
-    tab.loadStarted = started;
-    await conn.call("tabs.update", { tabId: tab.tabId, url });
+    try {
+      await this.attach(conn, tab);
+      tab.loadStarted = started;
+      await conn.call("tabs.update", { tabId: tab.tabId, url });
+    } catch (e) {
+      // Nothing is left behind: not the entry, not the window.
+      this.tabs.delete(tab.name);
+      await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* gone */ });
+      throw e instanceof RpcError ? e : new RpcError("internal_error", (e as Error).message);
+    }
     this.tabsChanged(threadId);
     return { tab, started };
   }
