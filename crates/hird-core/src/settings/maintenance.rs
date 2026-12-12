@@ -18,6 +18,8 @@ pub const SIGN_IN: &str = "Sign in…";
 pub const RESTART: &str = "Restart";
 /// The confirmation's line when a restart interrupts nothing.
 pub const NO_INTERRUPTS: &str = "No turn in HIRD would be interrupted.";
+/// The update confirmation's line: the harness's own updater decides what it installs (P675).
+pub const UPDATE_NOTE: &str = "The harness's own updater installs a newer version if it finds one.";
 /// The confirmation's line about programs outside HIRD.
 pub const OTHER_PROGRAMS: &str = "Other programs using this daemon lose their connection too.";
 /// The sign-in code field's label and placeholder.
@@ -271,6 +273,9 @@ impl MaintenanceConfirm {
         if let Some(c) = &self.command {
             parts.push(format!("Runs: {c}"));
         }
+        if !self.restart() {
+            parts.push(UPDATE_NOTE.to_owned());
+        }
         if self.restart() {
             let lines = self.interrupt_lines();
             if lines.is_empty() {
@@ -287,6 +292,9 @@ impl MaintenanceConfirm {
         let mut dialog = DialogView::new(CONFIRM_DIALOG, self.title(), DialogWidth::Confirm);
         if let Some(c) = &self.command {
             dialog.body.push(Block::fact("Runs", c.clone()));
+        }
+        if !self.restart() {
+            dialog.body.push(Block::prose(UPDATE_NOTE));
         }
         if self.restart() {
             let lines = self.interrupt_lines();
@@ -375,6 +383,9 @@ mod tests {
             interrupts: Vec::new(),
         };
         assert!(c.text().contains(NO_INTERRUPTS));
+        assert!(!c.text().contains(UPDATE_NOTE));
+        let update = MaintenanceConfirm { action: MaintenanceAction::Update, command: Some("x update".into()), ..c.clone() };
+        assert!(update.text().contains(UPDATE_NOTE) && !update.text().contains(OTHER_PROGRAMS));
         assert!(c.text().contains(OTHER_PROGRAMS));
         c.interrupts = vec![
             InterruptedTurn { thread_id: ThreadId::new("th1"), title: Some("Fix tests".into()), elsewhere: false },

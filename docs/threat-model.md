@@ -377,7 +377,8 @@ confirmed.
   by the harness's updater, as when the user runs it in a terminal.
   - *Sign-in.* The address the harness prints is opened in the client's browser: a target that
     is not trusted could print any address, but it can already show the user any text; the
-    address is shown beside the sign-in, and `hirdd` takes only an `https` address. The sign-in code the user
+    address opens only when the user clicks **Open sign-in page**, and `hirdd` takes only an
+    `https` address. The sign-in code the user
     pastes back (`providerInstance/signInCode`) is written to that command's input only, is
     never logged or echoed in a result, and its frames stay out of the shared compression
     context. One sign-in per instance runs at a time and ends after 15 minutes.
