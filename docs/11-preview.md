@@ -493,6 +493,9 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
 - **Keeping the connection.** `hirdd` pings every 20 s (WebSocket traffic keeps an MV3 service
   worker alive), and the extension's 30-second alarm re-dials after a worker suspend or a
   `hirdd` restart; it backs off from 1 s to 30 s.
+  Events that happen while it is away are lost, so on reconnect `hirdd` lists the profile's
+  tabs before serving another call: agent tabs closed meanwhile are forgotten, the rest take
+  their current address, title and loading state.
 - **WSL.** `hirdd` in the distro listens on loopback there. In WSL's default NAT mode WSL's own
   relay listens on Windows' 127.0.0.1 for that port and carries the Windows browser's
   connection; in mirrored mode the loopback is shared (spike). No address beyond loopback is

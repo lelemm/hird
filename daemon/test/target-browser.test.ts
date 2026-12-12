@@ -311,3 +311,44 @@ test("a tab that cannot be driven leaves nothing behind, and agents lose existin
   assert.equal(service.servesThread("th"), false, "the thread goes back to the window");
   await assert.rejects(service.call({ threadId: "th", action: { kind: "eval", tab: opened.tab, expression: "1" } } as any), /stopped agents/);
 });
+
+test("a reconnected profile's tabs are checked again: closed ones are forgotten, the rest refreshed", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const pairing = { id: "p-test", secret: "s", agents: true, pairedAt: 0 };
+  (service.bridge as any).stored.pairings.push(pairing);
+  const { EventEmitter } = await import("node:events");
+  let windowId = 10;
+  const first = Object.assign(new EventEmitter(), {
+    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async (op: string) => {
+      if (op === "windows.create") { windowId += 1; return { windowId, tabs: [{ tabId: windowId * 10, url: "about:blank", title: "" }] }; }
+      if (op === "tabs.update") { const id = windowId * 10; setTimeout(() => (service as any).onEvent(first, { name: "tabs.updated", tabId: id, url: "http://x/", title: "X", status: "complete" }), 5); }
+      return {};
+    },
+  });
+  service.bridge.connections.set("p-test", first as any);
+  const a = await service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any) as any;
+  const b = await service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any) as any;
+
+  // While the extension was away, the user closed tab a and moved tab b elsewhere.
+  first.emit("close");
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const second = Object.assign(new EventEmitter(), {
+    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async (op: string) => {
+      if (op === "tabs.query") { await gate; return [{ tabId: 120, windowId: 12, url: "http://moved/", title: "Moved", status: "complete" }]; }
+      return {};
+    },
+  });
+  service.bridge.connections.set("p-test", second as any);
+  service.bridge.emit("connected", second);
+  const listed = service.call({ threadId: "th", action: { kind: "list" } } as any);
+  release();
+  const tabs = ((await listed) as any).tabs;
+  assert.deepEqual(tabs.map((x: any) => [x.tab, x.url, x.title]), [[b.tab, "http://moved/", "Moved"]]);
+  assert.notEqual(a.tab, b.tab);
+  await assert.rejects(service.call({ threadId: "th", action: { kind: "eval", tab: a.tab, expression: "1" } } as any), /tab/i);
+});

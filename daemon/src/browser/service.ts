@@ -44,6 +44,8 @@ export class TargetBrowserService {
   readonly extensionIds: string[];
   private detected: { at: number; value: Promise<BrowserKind[]> } | null = null;
   private readonly tabs = new Map<string, AgentTab>();
+  /** Profiles whose tabs are being checked again after their extension reconnected. */
+  private readonly reconciling = new Map<string, Promise<void>>();
   private nextTab = 1;
   private changeTimer: NodeJS.Timeout | null = null;
 
@@ -86,10 +88,35 @@ export class TargetBrowserService {
     c.on("close", () => {
       for (const t of this.tabs.values()) if (t.pairing === c.pairing.id) t.attached = false;
     });
+    // Events while it was away are lost: check the tabs it holds before serving them again.
+    const r = this.reconcile(c);
+    this.reconciling.set(c.pairing.id, r);
+    void r.finally(() => { if (this.reconciling.get(c.pairing.id) === r) this.reconciling.delete(c.pairing.id); });
     // Learn which profile folder this is, from the instance id in the extension's storage.
     const browsers = await this.browsers();
     const place = c.info.instance ? findInstance(browsers, this.extensionIds, c.info.instance) : undefined;
     if (place) this.bridge.place(c.pairing.id, place);
+  }
+
+  /** Forget tabs closed while the extension was away, and refresh the rest. */
+  private async reconcile(c: Connection): Promise<void> {
+    if (![...this.tabs.values()].some(t => t.pairing === c.pairing.id)) return;
+    let open: { tabId: number; url: string; title: string; status: string }[];
+    try {
+      open = await c.call("tabs.query", {}) as typeof open;
+    } catch (e) {
+      this.opts.log(`target browser: cannot list the tabs of a reconnected profile: ${(e as Error).message}`);
+      return;
+    }
+    const byId = new Map(open.map(t => [t.tabId, t]));
+    for (const [name, t] of this.tabs) {
+      if (t.pairing !== c.pairing.id) continue;
+      const now = byId.get(t.tabId);
+      if (!now) { this.tabs.delete(name); continue; }
+      t.url = now.url || t.url;
+      t.title = now.title;
+      t.loading = now.status === "loading";
+    }
   }
 
   /** `targetBrowser/list`. */
@@ -189,6 +216,7 @@ export class TargetBrowserService {
   /** `browser/call` carried out by `hirdd` in the target browser. */
   async call(p: BrowserCallParams): Promise<BrowserCallResult> {
     const action = p.action as BrowserAction;
+    if (this.reconciling.size) await Promise.all(this.reconciling.values());
     if (action.kind === "list") {
       return { kind: "list", tabs: [...this.tabs.values()].filter(t => t.threadId === p.threadId).map(t => this.wire(t)) };
     }
