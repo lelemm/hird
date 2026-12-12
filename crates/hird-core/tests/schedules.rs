@@ -181,3 +181,34 @@ fn attachments_cannot_be_saved_in_a_schedule() {
     settle(&mut c, &hub);
     assert_eq!(sent(&hub, "schedule/save"), 0);
 }
+
+/// An uncertain save keeps its operation id only for what it sent: a draft edited since is
+/// not sent under it (the target would answer the old save), but after it settles, as a new
+/// operation on the schedule it saved.
+#[test]
+fn an_edit_after_an_uncertain_save_is_not_sent_under_its_operation_id() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    hub.lose_next_answer();
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let f = c.state.new_threads.iter().find(|x| x.id == d).unwrap().schedule.clone().unwrap();
+    assert!(matches!(&f.status, FormStatus::Failed(why) if why.starts_with("Could not confirm")), "{:?}", f.status);
+    c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap().draft.text = "Triage the failing checks on release".into();
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let saves: Vec<_> = hub.requests().into_iter().filter(|(_, m, _)| m == "schedule/save").map(|(_, _, p)| p).collect();
+    assert_eq!(saves.len(), 3, "{saves:?}");
+    assert_eq!(saves[1]["opId"], saves[0]["opId"], "the uncertain save is settled under its own id");
+    assert_eq!(saves[1]["draft"], saves[0]["draft"], "with exactly what it sent");
+    assert_ne!(saves[2]["opId"], saves[0]["opId"], "the edit is a new operation");
+    assert_eq!(saves[2]["draft"]["prompt"], "Triage the failing checks on release");
+    let key = c.open_schedule_key().unwrap();
+    assert_eq!(saves[2]["id"], serde_json::json!(key.id), "on the schedule the first save made");
+    assert_eq!(sched::find(&c.state, &key).unwrap().draft.prompt, "Triage the failing checks on release");
+    let f = c.state.new_threads.iter().find(|x| x.id == d).unwrap().schedule.clone().unwrap();
+    assert_eq!(f.status, FormStatus::Editing);
+    assert!(f.op.is_none() && f.sent.is_none());
+}
