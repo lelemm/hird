@@ -8285,6 +8285,7 @@ pub(crate) mod tests {
             (false, "close", egui::ViewportCommand::Close),
         ] {
             let ctx = egui::Context::default();
+            crate::titlebar::set_compositor_managed(&ctx, false);
             let mut app = demo_app(&ctx);
             crate::screenshot::setup(&mut app, "narrow-360-update");
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
@@ -8309,6 +8310,7 @@ pub(crate) mod tests {
     fn narrow_caption_actions_keep_their_hits_across_update_states_and_widths() {
         crate::anchors::enable(true);
         let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, false);
         let mut app = demo_app(&ctx);
         for size in [360.0, 540.0, 720.0, 959.0, 960.0, 999.0, 1000.0, 1280.0] {
             let mut slot = None;
@@ -8621,6 +8623,7 @@ pub(crate) mod tests {
             ("feedback-960-dock", egui::vec2(960.0, 600.0), None),
         ] {
             let ctx = egui::Context::default();
+            crate::titlebar::set_compositor_managed(&ctx, false);
             let mut app = demo_app(&ctx);
             crate::screenshot::setup(&mut app, scene);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -9901,8 +9904,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn compositor_managed_caption_keeps_update_without_window_buttons_or_drag() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, true);
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "narrow-1400x900-update");
+        shell_draw_fixture(&mut app, &ctx);
+        let anchors = crate::anchors::snapshot(&ctx);
+        for id in ["titlebar.close", "titlebar.maximize", "titlebar.minimize"] {
+            assert!(!anchors.contains_key(id), "{id}");
+        }
+        assert_eq!(anchors["titlebar.update"].hit.unwrap().right(), 1400.0 - 8.0);
+        assert!(!drag_starts_window_move(&ctx, &mut app, egui::pos2(1000.0, 20.0)));
+    }
+
+    #[test]
     fn the_title_row_drags_the_window_but_not_from_its_controls() {
         let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, false);
         let mut app = demo_app(&ctx);
         app.apply(vec![Action::Open(threads::billing())]);
         for _ in 0..3 {
