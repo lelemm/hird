@@ -21,10 +21,10 @@ use hird_protocol::attach::{
     DesktopAnswer, DesktopAnswerParams, DesktopButton, DesktopChangedParams, DesktopEntry, DesktopFailure, DesktopFailureKind, DesktopFrame, DesktopInput, DesktopInputParams,
     DesktopListResult, DesktopOpenParams, DesktopOpenResult, DesktopRef, DesktopResizeParams, DesktopState, DesktopStreamParams,
 };
-use hird_protocol::methods::{DesktopEndpoints, DesktopProbe, StreamCredit, TunnelClose, TunnelOpen};
+use hird_protocol::methods::{DesktopEndpoints, DesktopProbe, StreamCredit, TunnelClose};
 use hird_protocol::{
     DesktopEndpointKind, DesktopEndpointsResult, DesktopMethod, DesktopProbeParams, DesktopProbeResult, DesktopReach, StreamCreditParams, StreamId, TargetId, TunnelCloseParams,
-    TunnelOpenParams,
+    TunnelOpenParams, TunnelOpenResult,
 };
 use serde::{Deserialize, Serialize};
 
@@ -391,7 +391,7 @@ impl Core {
     }
 
     /// `hub/desktop/add`: save a typed address and probe it.
-    pub(super) fn desktop_add(&mut self, client: ClientKey, id: &RpcId, desktop: DesktopRef) -> Option<Result<Value, ErrorObject>> {
+    pub(super) fn desktop_add(&mut self, client: ClientKey, id: &RpcId, desktop: &DesktopRef) -> Option<Result<Value, ErrorObject>> {
         self.desktops_loaded();
         let desk = self.desktops.desks.entry(desktop.clone()).or_insert_with(|| Desk::new(DesktopEndpointKind::Typed, Remembered::default()));
         if !desk.discovered {
@@ -404,7 +404,7 @@ impl Core {
             self.flush(&desktop.target);
             None
         } else {
-            self.desktop_set(&desktop, DesktopState::Unavailable, Some(failure(DesktopFailureKind::Unreachable, "The target is offline.")));
+            self.desktop_set(desktop, DesktopState::Unavailable, Some(failure(DesktopFailureKind::Unreachable, "The target is offline.")));
             Some(Err(err(ErrorCode::TargetOffline, "target offline")))
         }
     }
@@ -428,11 +428,11 @@ impl Core {
         Ok(Value::Object(serde_json::Map::new()))
     }
 
-    pub(super) fn desktop_probed(&mut self, target: &TargetId, desktop: DesktopRef, reply: Option<(ClientKey, RpcId)>, outcome: Result<Value, ErrorObject>) {
+    pub(super) fn desktop_probed(&mut self, target: &TargetId, desktop: &DesktopRef, reply: Option<(ClientKey, RpcId)>, outcome: Result<Value, ErrorObject>) {
         let probed = outcome.and_then(|w| self.decode_typed::<DesktopProbe>(target, w));
         match probed {
             Ok(probe) => {
-                if let Some(d) = self.desktops.desks.get_mut(&desktop) {
+                if let Some(d) = self.desktops.desks.get_mut(desktop) {
                     if let Some(name) = probe.certificate.as_ref().and_then(|c| c.name.clone()) {
                         d.remembered.name = Some(name);
                     }
@@ -440,27 +440,27 @@ impl Core {
                 }
                 self.desktops.save();
                 if let Some((client, id)) = reply {
-                    let entry = self.desktops.entry(&desktop);
+                    let entry = self.desktops.entry(desktop);
                     self.reply(client, id, Ok(to_value(&entry)));
                 }
-                let starting = self.desktops.desks.get(&desktop).is_some_and(|d| d.state == DesktopState::Connecting && d.live.is_none());
+                let starting = self.desktops.desks.get(desktop).is_some_and(|d| d.state == DesktopState::Connecting && d.live.is_none());
                 if starting {
-                    self.desktop_advance(&desktop);
+                    self.desktop_advance(desktop);
                 } else {
-                    self.desktop_changed(&desktop);
+                    self.desktop_changed(desktop);
                 }
             }
             Err(e) => {
                 if let Some((client, id)) = reply {
                     self.reply(client, id, Err(e.clone()));
                 }
-                self.desktop_set(&desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Unreachable, e.message)));
+                self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Unreachable, e.message)));
             }
         }
     }
 
     /// `hub/desktop/open`: this client shows the desktop; start the session if there is none.
-    pub(super) fn desktop_open(&mut self, client: ClientKey, p: DesktopOpenParams) -> Result<Value, ErrorObject> {
+    pub(super) fn desktop_open(&mut self, client: ClientKey, p: &DesktopOpenParams) -> Result<Value, ErrorObject> {
         self.desktops_loaded();
         if !self.desktops.desks.contains_key(&p.desktop) {
             return Err(err(ErrorCode::InvalidParams, "unknown desktop"));
@@ -597,8 +597,8 @@ impl Core {
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
             d.live = Some(Live { session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting });
         }
-        let params = TunnelOpenParams { host: Some(desktop.host.clone()), port: desktop.port, initial_credit: TUNNEL_CREDIT };
-        if self.send::<TunnelOpen>(&desktop.target, &params, Pending::DesktopTunnel { desktop: desktop.clone() }) {
+        let params = TunnelOpenParams { host: Some(desktop.host.clone()), port: desktop.port, initial_credit: TUNNEL_CREDIT, opaque: true };
+        if self.open_tunnel(&desktop.target, &params, super::tunnel::TunnelOwner::Desktop { desktop: desktop.clone() }) {
             self.flush(&desktop.target);
             self.desktop_set(desktop, DesktopState::Connecting, None);
         } else {
@@ -606,26 +606,26 @@ impl Core {
         }
     }
 
-    pub(super) fn desktop_tunnel_opened(&mut self, target: &TargetId, desktop: DesktopRef, outcome: Result<Value, ErrorObject>) {
-        let opened = outcome.and_then(|w| self.decode_typed::<TunnelOpen>(target, w));
+    /// The target opened a desktop's tunnel (its stream is registered and opaque).
+    pub(super) fn desktop_tunnel_opened(&mut self, target: &TargetId, desktop: &DesktopRef, opened: Result<TunnelOpenResult, ErrorObject>) {
         let opened = match opened {
             Ok(o) => o,
             Err(e) => {
-                self.desktop_end(&desktop, Some(failure(DesktopFailureKind::Unreachable, e.message)));
+                self.desktop_end(desktop, Some(failure(DesktopFailureKind::Unreachable, e.message)));
                 return;
             }
         };
-        let wanted = self.desktops.desks.get(&desktop).is_some_and(|d| d.live.as_ref().is_some_and(|l| l.remote.is_none()));
-        let registered = wanted && self.targets.get_mut(target).and_then(Target::ready_conn).is_some_and(|c| c.session.open_stream(opened.stream, opened.initial_credit).is_ok());
-        if !registered {
+        let wanted = self.desktops.desks.get(desktop).is_some_and(|d| d.live.as_ref().is_some_and(|l| l.remote.is_none()));
+        if !wanted {
             if let Some(c) = self.targets.get_mut(target).and_then(Target::ready_conn) {
+                c.cancel_tunnel(opened.stream);
                 let _ = c.session.notify::<TunnelClose>(&TunnelCloseParams { stream: opened.stream, reason: None });
             }
             self.flush(target);
             return;
         }
         self.desktops.remotes.insert((target.clone(), opened.stream), desktop.clone());
-        let early = self.desktops.desks.get_mut(&desktop).and_then(|d| d.live.as_mut()).map(|l| {
+        let early = self.desktops.desks.get_mut(desktop).and_then(|d| d.live.as_mut()).map(|l| {
             l.remote = Some(opened.stream);
             std::mem::take(&mut l.early)
         });
@@ -635,7 +635,7 @@ impl Core {
             }
         }
         self.flush(target);
-        self.desktop_pump(&desktop);
+        self.desktop_pump(desktop);
     }
 
     pub(super) fn desktop_event(&mut self, event: Event) {
@@ -701,12 +701,11 @@ impl Core {
             let Some(rect) = v.dirty.take() else { continue };
             let client = v.client;
             let frame = live.session.with_screen(|s| encode_frame(s, rect));
-            if let (Some(frame), Some(c)) = (frame, self.clients.get(&client)) {
-                if c.tx.data(stream, frame).is_ok()
-                    && let Some(v) = self.desktops.viewers.get_mut(&stream)
-                {
-                    v.in_flight = true;
-                }
+            if let (Some(frame), Some(c)) = (frame, self.clients.get(&client))
+                && c.tx.opaque_data(stream, frame).is_ok()
+                && let Some(v) = self.desktops.viewers.get_mut(&stream)
+            {
+                v.in_flight = true;
             }
         }
     }
@@ -742,7 +741,7 @@ impl Core {
         if let Some(remote) = live.remote {
             self.desktops.remotes.remove(&(desktop.target.clone(), remote));
             if let Some(c) = self.targets.get_mut(&desktop.target).and_then(|t| t.conn.as_mut()) {
-                c.session.cancel_stream(remote);
+                c.cancel_tunnel(remote);
                 let _ = c.session.notify::<TunnelClose>(&TunnelCloseParams { stream: remote, reason: None });
             }
             self.flush(&desktop.target);
@@ -848,11 +847,11 @@ impl Core {
         Some(match method {
             attach::names::DESKTOP_LIST => self.desktop_list(),
             attach::names::DESKTOP_ADD => match parse::<DesktopRef>(params) {
-                Ok(p) => return self.desktop_add(client, id, p),
+                Ok(p) => return self.desktop_add(client, id, &p),
                 Err(e) => Err(e),
             },
             attach::names::DESKTOP_REMOVE => parse::<DesktopRef>(params).and_then(|p| self.desktop_remove(&p)),
-            attach::names::DESKTOP_OPEN => parse::<DesktopOpenParams>(params).and_then(|p| self.desktop_open(client, p)),
+            attach::names::DESKTOP_OPEN => parse::<DesktopOpenParams>(params).and_then(|p| self.desktop_open(client, &p)),
             attach::names::DESKTOP_ANSWER => parse::<DesktopAnswerParams>(params).and_then(|p| self.desktop_answer(p)),
             attach::names::DESKTOP_INPUT => parse::<DesktopInputParams>(params).and_then(|p| self.desktop_input(client, &p)),
             attach::names::DESKTOP_RESIZE => parse::<DesktopResizeParams>(params).and_then(|p| self.desktop_resize(client, &p)),
@@ -929,10 +928,7 @@ mod tests {
 
     #[test]
     fn a_frame_carries_only_the_changed_rectangle() {
-        let mut screen = hird_rdp::Screen::default();
-        screen.width = 4;
-        screen.height = 2;
-        screen.rgba = (0..32).collect();
+        let screen = hird_rdp::Screen { width: 4, height: 2, rgba: (0..32).collect(), ..Default::default() };
         let frame = encode_frame(&screen, hird_rdp::Rect { left: 1, top: 1, right: 3, bottom: 9 }).unwrap();
         let (header, packed) = DesktopFrame::decode(&frame).unwrap();
         assert_eq!((header.x, header.y, header.width, header.height, header.screen_width), (1, 1, 2, 1, 4));
