@@ -4148,11 +4148,12 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 320.0))),
                 events, ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 crate::anchors::clear(ui.ctx());
                 let map = AttentionMap::compute(&app.client.state);
                 transcript(ui, &mut app, &map, &key, 0, &mut Vec::new());
             });
+            output.textures_delta.clear();
         };
         let summary = "transcript.row.~changes:p-t1";
         let file = "transcript.row.parser-3#0";
