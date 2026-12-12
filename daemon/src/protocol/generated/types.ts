@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -1191,6 +1191,124 @@ export type DeliveryHandling = "steered" | "nextBoundary" | "interruptedAndDeliv
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type DeltaField = "text" | "reasoning" | "output";
+
+/**
+ * The server's TLS certificate, as the probe saw it.
+ */
+export interface DesktopCertificate {
+  /**
+   * The DNS names it lists, if any.
+   */
+  dnsNames?: string[];
+  /**
+   * The subject's common name: for Windows, its computer name.
+   */
+  name?: string | null;
+  /**
+   * When it expires (RFC 3339), if it could be read.
+   */
+  notAfter?: string | null;
+  /**
+   * SHA-256 of the DER certificate, `AB:CD:…`.
+   */
+  sha256: string;
+}
+
+/**
+ * A candidate RDP server `tunnel/open` can reach from this target.
+ */
+export interface DesktopEndpoint {
+  /**
+   * Host name or address for `tunnel/open`.
+   */
+  host: string;
+  /**
+   * Whose desktop it is.
+   */
+  kind: DesktopEndpointKind;
+  /**
+   * TCP port for `tunnel/open`.
+   */
+  port: number;
+  probe: DesktopProbeResult;
+  protocol: DesktopProtocol;
+}
+
+/**
+ * Whose desktop the endpoint shows (P690).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopEndpointKind = "windowsHost" | "thisMachine" | "typed";
+
+/**
+ * `desktop/endpoints`: every candidate, probed; `reason` when there is none to try.
+ */
+export interface DesktopEndpointsResult {
+  endpoints: DesktopEndpoint[];
+  reason?: string | null;
+}
+
+/**
+ * A way to sign in to an RDP server (P691, P692).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopMethod = "nla" | "entra" | "tls";
+
+/**
+ * The server's answer when offered one method alone.
+ */
+export interface DesktopMethodAnswer {
+  /**
+   * The server selected it.
+   */
+  accepted: boolean;
+  /**
+   * The RDP Negotiation Failure code when it refused (MS-RDPBCGR 2.2.1.2.2; 5 is
+   * `HYBRID_REQUIRED_BY_SERVER`).
+   */
+  failureCode?: number | null;
+  method: DesktopMethod;
+}
+
+/**
+ * `desktop/probe` params: the server to ask, as `tunnel/open` reaches it.
+ */
+export interface DesktopProbeParams {
+  host: string;
+  port: number;
+}
+
+/**
+ * What an endpoint is and what it accepts. Nothing was signed in to learn it.
+ */
+export interface DesktopProbeResult {
+  certificate?: DesktopCertificate | null;
+  /**
+   * One answer per method offered alone, when `reach` is `rdp`.
+   */
+  methods?: DesktopMethodAnswer[];
+  reach: DesktopReach;
+  /**
+   * What the user can do about it, when it is not usable.
+   */
+  reason?: string | null;
+}
+
+/**
+ * The remote desktop protocol an endpoint speaks. Only RDP exists; VNC would be a new value.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopProtocol = "rdp";
+
+/**
+ * What answered at an endpoint.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopReach = "rdp" | "notRdp" | "refused" | "timeout" | "unreachable";
 
 /**
  * One section of a diagnostics report.

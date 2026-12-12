@@ -390,7 +390,7 @@ impl FeatureSet {
         if method.starts_with("terminal/") { self.missing_terminal = true; }
         if method == crate::methods::names::PROJECT_ICON_GENERATE { self.missing_project_icon_generate = true; }
         if method == crate::methods::names::PROJECT_CLONE { self.missing_project_clone = true; }
-        if method == crate::methods::names::DESKTOP_ENDPOINT { self.missing_remote_desktop = true; }
+        if method.starts_with("desktop/") { self.missing_remote_desktop = true; }
         if method == crate::methods::names::WORKTREE_BRANCHES {
             self.missing_worktree_base = true;
         } else if method.starts_with("worktree/") {

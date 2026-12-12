@@ -9,7 +9,7 @@ import { recordTime } from "../util/load.js";
 
 import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
 import { discoverPorts } from "./preview-ports.js";
-import { findDesktopEndpoint } from "./desktop-endpoint.js";
+import { desktopEndpoints, probeDesktop, probeParams } from "./desktop.js";
 import { shells } from "./terminal-shells.js";
 import { Tunnels } from "./tunnels.js";
 import { METHODS, METHOD_INFO, NOTIFICATIONS } from "../protocol/generated/constants.js";
@@ -414,8 +414,12 @@ export class ClientSession implements SessionHandler, ClientLink {
         return this.tunnels.open(p);
       case METHODS.PREVIEW_PORTS:
         return { ports: await discoverPorts() };
-      case METHODS.DESKTOP_ENDPOINT:
-        return findDesktopEndpoint();
+      case METHODS.DESKTOP_ENDPOINTS:
+        return desktopEndpoints();
+      case METHODS.DESKTOP_PROBE: {
+        const { host, port } = probeParams(p);
+        return probeDesktop(host, port);
+      }
       case METHODS.UPLOAD_BEGIN:
         if (p.dialog !== undefined) p.dialog = core.channels.validateUploadScope(p.dialog);
         return core.uploads.begin(p as never, this);
