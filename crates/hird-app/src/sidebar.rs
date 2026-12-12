@@ -420,7 +420,7 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut HirdApp, body: Rect, map:
         });
 
     if actions[before..].iter().any(|action| matches!(action,
-        Action::Open(_) | Action::OpenRequest(_) | Action::NewThread | Action::NewProject(_) | Action::NewAt { .. }
+        Action::Desktop(_) | Action::Open(_) | Action::OpenRequest(_) | Action::NewThread | Action::NewProject(_) | Action::NewAt { .. }
         | Action::Nav(_) | Action::NeedsNext | Action::Settings(true) | Action::SettingsPage(_)))
     {
         close_drawer(app, &ctx);
@@ -445,10 +445,10 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
 
 fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
     // A fresh install: just the name, a disabled search field, and the footer (screen 07).
-    let fresh = hird_core::first_run::is_first_run(&app.client.state);
+    let fresh = hird_core::first_run::is_first_run(&app.client.state) && app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && !app.client.state.targets.iter().any(|t| t.entry.state.daemon.as_ref().is_some_and(|d| d.remote_desktop));
     let bar = Rect::from_min_size(side.min, vec2(side.width(), crate::titlebar::HEIGHT));
     top_bar(ui, app, map, now, bar, fresh, actions);
-    // **Threads | Schedules** (P627): a row of its own under the bar, so the bar's history
+    // **Threads | Schedules | Desktops** (P627): a row of its own under the bar, so the bar's history
     // buttons, Needs you and New keep their room at every width.
     let mut below_bar = bar.bottom();
     if !fresh {
@@ -469,6 +469,11 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
     // Attached to a real hub, the search goes to the hub (by id or fuzzy title, across every
     // cached target, paged); the demo filters its own list.
     let mut found = false;
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+        crate::desktop_ui::list(ui, app, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+        footer(ui, app, now, foot, actions);
+        return;
+    }
     // The Schedules tab (P627): its own list, filtered by the same search field.
     if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules {
         crate::schedules_ui::list(ui, app, now, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
@@ -549,6 +554,10 @@ fn new_menu(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, actions: &mut Vec<
     let st = ux_side::or(ux_side::state(&resp, "sidebar.bar.new"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::quiet(ui, &p, rect, st, "New");
     crate::anchors::record(ui.ctx(), "sidebar.bar.new", painted);
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+        if resp.on_hover_text("New desktop").clicked() { actions.push(Action::Desktop(None)); }
+        return;
+    }
     if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules {
         // In the Schedules tab New starts a schedule draft (P627).
         if resp.on_hover_text("New schedule").clicked() {

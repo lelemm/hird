@@ -1,5 +1,5 @@
 //! The Schedules tab (P627, *Proposed*; docs/07-ui.md#schedules-tab): the sidebar's
-//! **Threads | Schedules** switch, the schedule list, and what a schedule draft adds to the
+//! **Threads | Schedules | Desktops** switch, the schedule list, and what a schedule draft adds to the
 //! new-thread page (the *when* in front of the sentence, the header's actions, its runs). The
 //! model is [`hird_core::schedules`]; this file only paints it.
 
@@ -20,22 +20,22 @@ const CLOCK_W: f32 = 64.0;
 pub(crate) fn switch_width(ui: &egui::Ui) -> f32 {
     let f = ux::font(text::UI);
     let w = |t: &str| ui.fonts_mut(|x| x.layout_no_wrap(t.to_owned(), f.clone(), egui::Color32::WHITE).size().x);
-    w(sched::THREADS) + w(sched::SCHEDULES) + w("|") + space::S * 2.0
+    w(sched::THREADS) + w(sched::SCHEDULES) + w(sched::DESKTOPS) + 2.0 * w("|") + space::S * 4.0
 }
 
-/// **Threads | Schedules**: plain text, the active word in the normal colour, the other muted,
-/// no box. In `rect` too narrow for the words it is two icons.
+/// **Threads | Schedules | Desktops**: plain text, the active word in the normal colour, the other muted,
+/// no box. In `rect` too narrow for the words it is three icons.
 pub(crate) fn switch(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let active = app.ui.sidebar_tab;
     let words = rect.width() >= switch_width(ui);
     let f = ux::font(text::UI);
     let mut x = rect.left();
-    for (i, tab) in [SidebarTab::Threads, SidebarTab::Schedules].into_iter().enumerate() {
+    for (i, tab) in [SidebarTab::Threads, SidebarTab::Schedules, SidebarTab::Desktops].into_iter().enumerate() {
         let anchor = format!("sidebar.bar.tab.{}", tab.label().to_lowercase());
         let on = tab == active;
         let (hit, painted) = if words {
-            if i == 1 {
+            if i > 0 {
                 let bar = ui.painter().text(pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, "|", f.clone(), p.text2);
                 x = bar.right() + space::S;
             }
@@ -46,7 +46,7 @@ pub(crate) fn switch(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, actions: &mut
         } else {
             let hit = Rect::from_min_size(pos2(x, rect.center().y - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
             x = hit.right();
-            (hit, Some(if tab == SidebarTab::Threads { icon::COMMENT } else { icon::CLOCK }))
+            (hit, Some(match tab { SidebarTab::Threads => icon::COMMENT, SidebarTab::Schedules => icon::CLOCK, SidebarTab::Desktops => icon::MONITOR }))
         };
         let resp = ux::interact(ui, hit, egui::Id::unique(&anchor), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, tab.label()));

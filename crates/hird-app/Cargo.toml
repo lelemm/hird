@@ -38,6 +38,7 @@ wgpu = ["desktop", "eframe/wgpu", "dep:pollster"]
 
 [dependencies]
 tempfile = "3.10"
+zstd = { version = "0.14", default-features = false }
 hird-code = { path = "../hird-code" }
 hird-term = { path = "../hird-term" }
 hird-preview = { path = "../hird-preview", optional = true }

@@ -386,6 +386,11 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
                 actions.push(Action::Settings(false));
             }
         }
+        Cmd::GoToDesktops => {
+            app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Desktops;
+            if app.ui.settings { actions.push(Action::Settings(false)); }
+            crate::sidebar::reveal(app, ctx, "desktops");
+        }
         Cmd::GoToSchedules => {
             // The Schedules tab (P627), with the sidebar shown.
             app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;

@@ -117,7 +117,7 @@ fn outlined_glyph(painter: &egui::Painter, center: egui::Pos2, size: f32, glyph:
 }
 
 /// A pill member: its provider glyph, the unseen outline, and one state badge.
-fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, unseen: bool, p: &Palette) {
+pub(crate) fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, unseen: bool, p: &Palette) {
     let radius = d * 0.62;
     let stroke = 1.6;
     if row.display.mark == Mark::Running {

@@ -616,7 +616,7 @@ impl HirdApp {
     pub(crate) fn needs_count(&self, map: &AttentionMap, now: i64) -> usize {
         #[cfg(feature = "hub")]
         if self.startup_stale() && let Some(hub) = &self.hub { return hub.startup.needs; }
-        sidebar::needs_you(&self.client.state, map, now).len()
+        sidebar::needs_you(&self.client.state, map, now).len() + self.client.desktops.needs().count()
     }
 
     pub(crate) fn startup_chat(&self) -> bool {

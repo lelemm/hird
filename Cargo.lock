@@ -2522,6 +2522,7 @@ dependencies = [
  "ureq",
  "url",
  "zeno",
+ "zstd",
 ]
 
 [[package]]
