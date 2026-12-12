@@ -522,6 +522,12 @@ impl HubAttach {
         }
     }
 
+    pub(crate) fn phone_link(&self, mobile_vpn: bool, enabled: bool, events: &mut Vec<hird_protocol::attach::DiagnosticEvent>) {
+        if let Ok(g) = self.slot.lock() && let Some(c) = &g.client {
+            c.phone_link(mobile_vpn, enabled, events);
+        }
+    }
+
     /// Probe the link now (P618): back in view if it has been quiet a while, after a network
     /// change whatever it was doing. A dead one closes within seconds instead of when TCP
     /// gives up. Nothing for a local socket.

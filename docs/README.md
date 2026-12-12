@@ -33,6 +33,8 @@ Reference:
 - [Screens](design/screens.md) — every screen, its mockups, and the design review.
 - [Harness surfaces](research/harness-surfaces.md) — what Codex and Claude Code actually expose,
   verified against installed versions.
+- [Browser on the target spike](research/browser-on-target-spike.md) — what Chrome and Edge's
+  DevTools, a phone's link and a Wayland desktop allow, measured for P622–P625.
 - [Project icon research](research/project-icons.md) — native image tools, temporary sessions,
   and the current image pipeline.
 - [Codex design review](research/codex-review-2026-11-20.md) — an independent review of the

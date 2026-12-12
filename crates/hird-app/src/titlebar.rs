@@ -28,8 +28,22 @@ pub(crate) fn compositor_managed() -> bool {
     })
 }
 
+/// Keep each headless window's caption independent of the desktop running the tests.
+#[cfg(test)]
+pub(crate) fn set_compositor_managed(ctx: &egui::Context, managed: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("titlebar.compositor_managed"), managed));
+}
+
+fn window_is_compositor_managed(_ctx: &egui::Context) -> bool {
+    #[cfg(test)]
+    if let Some(managed) = _ctx.data(|data| data.get_temp(egui::Id::unique("titlebar.compositor_managed"))) {
+        return managed;
+    }
+    compositor_managed()
+}
+
 pub(crate) fn layout(full: Rect, app: &crate::app::HirdApp, update: bool) -> CaptionLayout {
-    shell_layout::caption(full.width(), !compositor_managed(), update,
+    shell_layout::caption(full.width(), !window_is_compositor_managed(&app.ctx), update,
         app.client.state.selected_thread().is_some() && !app.ui.settings)
 }
 
@@ -44,7 +58,7 @@ const GRIP: f32 = 5.0;
 /// The row's draggable part. Called before the content, so the content's own widgets in the
 /// strip take precedence; [`buttons`] is called after it, so the buttons are on top.
 pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect, layout: &CaptionLayout) {
-    if compositor_managed() {
+    if window_is_compositor_managed(ui.ctx()) {
         return;
     }
     if !ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
@@ -77,7 +91,7 @@ pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect, layout: &CaptionLayout) {
 /// the resize edges.
 pub(crate) fn buttons(ui: &mut egui::Ui, full: Rect, layout: &CaptionLayout, p: &Palette) {
     crate::anchors::region(ui.ctx(), "titlebar", full.with_max_y((full.top() + layout.height).min(full.bottom())));
-    if compositor_managed() {
+    if window_is_compositor_managed(ui.ctx()) {
         return;
     }
     let ctx = ui.ctx().clone();

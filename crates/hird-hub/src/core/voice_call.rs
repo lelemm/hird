@@ -265,7 +265,7 @@ impl Core {
             if result.is_some()
                 && let Some(invite) = request.incoming_call_id.as_deref()
             {
-                self.finish_agent_invite(invite, false);
+                self.fail_agent_invite(invite);
             }
             return result;
         }
@@ -295,7 +295,7 @@ impl Core {
         let Some(active) = self
             .voice_calls
             .by_id
-            .get_mut(&(request.target.clone(), call))
+            .get_mut(&(request.target.clone(), call.clone()))
         else {
             return Some(Ok(serde_json::json!({})));
         };
@@ -315,6 +315,9 @@ impl Core {
             };
             if !active.ending {
                 active.media_changed(connected, Instant::now());
+                if connected && active.active {
+                    self.agent_call_media_result(&request.target, &call, true);
+                }
             }
             return Some(Ok(serde_json::json!({})));
         }
@@ -323,12 +326,14 @@ impl Core {
                 active.owner = None;
                 active.media_changed(false, Instant::now());
                 active.deadline = Some(Instant::now() + self.cfg.voice_call_grace);
+                self.agent_call_media_result(&request.target, &call, false);
                 self.voice_call_changed();
             }
             return Some(Ok(serde_json::json!({})));
         }
         active.ending = true;
         active.deadline = Some(Instant::now() + self.cfg.voice_call_stop_limit);
+        self.agent_call_media_result(&request.target, &call, false);
         self.voice_call_forward(
             &request.target,
             client,
@@ -403,6 +408,15 @@ impl Core {
                 if let CallAsk::Start { thread, parked, .. } = ask {
                     let started: VoiceCallStartResult = parse(result.clone())?;
                     let owner = self.clients.contains_key(&client).then_some(client);
+                    // A dropped window keeps its explicit resume path. A late start
+                    // after setup expired on a still-attached phone must not outlive it.
+                    if let Some(id) = invite.as_deref()
+                        && owner.is_some()
+                        && !self.agent_call_started(id, &started.call_id)
+                    {
+                        self.voice_call_end_quietly(target, &started.call_id);
+                        return Err(err(ErrorCode::OutcomeUnknown, "The incoming call timed out before the service was ready."));
+                    }
                     self.voice_calls.by_id.insert(
                         (target.clone(), started.call_id),
                         Call {
@@ -433,8 +447,8 @@ impl Core {
                 }
                 Ok(result)
             });
-        if let Some(invite) = invite.as_deref() {
-            self.finish_agent_invite(invite, outcome.is_ok());
+        if outcome.is_err() && let Some(invite) = invite.as_deref() {
+            self.fail_agent_invite(invite);
         }
         if let Some(c) = self.clients.get(&client) {
             let message = match outcome {
@@ -464,8 +478,10 @@ impl Core {
         let owner = active.owner;
         if method == names::VOICE_CALL_STATE && params["state"] == "active" {
             active.active = true;
-        }
-        if method == names::VOICE_CALL_STATE && params["state"] == "ended" {
+            if !active.ending && active.media == Media::Ready {
+                self.agent_call_media_result(target, &key.1, true);
+            }
+        } else if method == names::VOICE_CALL_STATE && params["state"] == "ended" {
             if !active.ending
                 && (active.owner.is_none() || (active.active && params["error"].is_string()))
             {
@@ -503,6 +519,7 @@ impl Core {
                     }
                 }
             }
+            self.agent_call_media_result(target, &key.1, false);
         }
         let Some(client) = owner else { return };
         let name = match method {
@@ -512,6 +529,17 @@ impl Core {
         };
         params["target"] = to_value(target);
         self.send_to(client, Message::notification(name, params));
+    }
+
+    pub(super) fn voice_call_connect_timeout(&mut self, target: &TargetId, id: &str) {
+        let Some(call) = self.voice_calls.by_id.remove(&(target.clone(), id.to_owned())) else { return };
+        if let Some(client) = call.owner {
+            self.send_to(client, Message::notification(attach::names::VOICE_CALL_STATE,
+                serde_json::json!({"target":target, "callId":id, "state":"ended",
+                    "error":"The phone did not confirm a media connection in time."})));
+        }
+        self.voice_call_end_quietly(target, id);
+        self.flush(target);
     }
 
     fn voice_call_end_quietly(&mut self, target: &TargetId, call: &str) {

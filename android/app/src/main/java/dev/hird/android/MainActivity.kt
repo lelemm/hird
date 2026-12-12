@@ -151,9 +151,9 @@ class MainActivity : ComponentActivity() {
             val sel = HirdRuntime.selected
             val failed = sel?.store?.stopped
             val plain = kotlinx.serialization.json.JsonObject(mapOf("theme" to kotlinx.serialization.json.JsonPrimitive("system")))
-            val callLive = dev.hird.android.core.CallManager.phase.live
-            Column(Modifier.fillMaxSize().then(if (callLive) Modifier.statusBarsPadding() else Modifier)) {
-                if (callLive) HirdTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
+            val showCall = dev.hird.android.core.CallManager.run { phase.live || (error != null && !dismissed) }
+            Column(Modifier.fillMaxSize().then(if (showCall) Modifier.statusBarsPadding() else Modifier)) {
+                if (showCall) HirdTheme(sel?.store?.view("shell") ?: plain, sel?.store?.view("designMetrics")) {
                     dev.hird.android.ui.CallBanner()
                 }
                 Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -630,7 +630,7 @@ private fun HirdApp(
                 // say which hub, why, and offer Retry and Hubs….
                 val conn = HirdRuntime.connection
                 // A build mismatch is not "not connected": the card at the bottom explains it.
-                if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag()
+                if (conn?.mode == "hub" && shell != null && shell["hub"]["offerRecovery"].flag() && !shell["hub"]["mismatch"].flag()
                     && !waiting && (!stale || shell["hub"]["unreachable"].flag()))
                     HubDown(HirdRuntime.selected?.let { if (HirdRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["hub"]["error"].text ?: shell["status"]["text"].text, onRetry, onHubs)
                 // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the
