@@ -309,7 +309,8 @@ confirmed.
 - `hirdd` starts only a browser it found at a known install location, with arguments it builds
   itself. No path, switch or profile folder comes from a page, an agent or a message.
 - **No DevTools listener.** DevTools is reached over a pipe that only that `hirdd` holds, never
-  a port on a non-loopback address. If the spike shows a loopback port cannot be avoided for a
+  a port on a non-loopback address. (Spike: on Linux the pipe works for Chrome 158 and Edge 158
+  with no TCP listener; for a WSL target's Windows browser it is untested.) If the spike shows a loopback port cannot be avoided for a
   WSL target's Windows browser, that needs its own decision and an accepted-risk entry before
   it is built.
 - A HIRD profile's folder is user-only. HIRD never copies a browser's own profile and never
@@ -326,8 +327,14 @@ confirmed.
   private profile with no saved sign-ins unless the user chose a profile for that thread's
   browser (*Proposed*; an [open question](11-preview.md#open-questions)).
 - Agents never answer a page dialog or the browser's consent dialog.
+- A page-to-`hirdd` channel (*Proposed*; the [spike](research/browser-on-target-spike.md)
+  found DevTools has no focus event) lives only in an isolated world: the binding and its
+  listener are invisible to the page's own script, and what arrives on it is a hint for the
+  client's keyboard, never a command.
 - HIRD does not alter what the browser reports about itself to a page and does not shape an
   agent's input to look like a person's. Timed replay (P625) applies to the user's own input.
+  (The spike found every DevTools launch reports `navigator.webdriver === true`, with a window
+  too; P637.)
 - The page sees the network as the target user's shell does, no more (P323).
 
 <a id="proposed-p627-p633"></a>

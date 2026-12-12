@@ -486,14 +486,21 @@ mode it will open in.
   [remote debugging of the running browser](https://developer.chrome.com/docs/devtools/agents/use-cases/auto-connect)),
   whose dialog appears on that machine's screen for every session. Such a row says so. It is
   usable when someone can answer the dialog, at the PC or through a remote desktop.
-  **Verify:** whether Edge, Brave and the other Chromium browsers apply the same restriction.
+  **Verified for Edge** ([spike](research/browser-on-target-spike.md#4-profiles-and-the-chrome-136-restriction)):
+  Edge 158 refuses DevTools on its default data folder exactly as Chrome 158 does, including
+  through a symlink or a trailing slash. **Still to verify:** Brave and the other Chromium
+  browsers (none installed where the spike ran), and the Chrome 144 consent path.
 - A profile is open in one browser process at a time. Opening a row whose profile HIRD
-  already runs attaches to that browser.
+  already runs attaches to that browser. A profile someone opened outside HIRD cannot be
+  attached: a second launch is handed to the running browser and its DevTools switch is
+  dropped (spike), so such a row says *open elsewhere; close it first*.
 - HIRD never copies a profile and never reads, exports or moves its cookies or passwords.
 - For a WSL target, HIRD places no executable, service or firewall rule on the Windows side:
   the browser is the installed one. **Verify:** how DevTools crosses interop. A pipe may not;
   the fallback is a bridge in Windows' own PowerShell, with no debugging port that another
-  user or machine could reach.
+  user or machine could reach. *Not yet tested:* the spike had no Windows machine; it lists
+  the experiments ([spike](research/browser-on-target-spike.md#3-wsl-to-a-windows-browser--not-testable-here)). On Linux the
+  pipe works for Chrome and Edge with no TCP listener.
 
 ### With a window, or headless (P624)
 
@@ -513,7 +520,9 @@ works out by itself which of the two can run (owner).
   whether it is active, locked or disconnected.
 - **Confirm.** It opens the browser with a window and asks for one frame. With no frame in a
   few seconds, it closes that browser and opens it headless. The result is kept per target
-  and checked again when the session's state changes.
+  and checked again when the session's state changes. **Contradicted by the spike;
+  *Proposed* P634 replaces it:** a window that is covered gives no frame, so the choice is
+  made from whether a window could open, never from a first frame.
 - The answer reaches the UI as a capability with a reason from the target (invariant 4),
   never as a rule about the operating system.
 - **The mode belongs to a profile's running browser, not to a tab.** Changing it means
@@ -523,17 +532,28 @@ works out by itself which of the two can run (owner).
 - A window on the target's desktop is the same browser: someone at that machine sees the
   tabs and can carry on in them.
 - **Verify:** that a browser with a window keeps producing frames while the session is
-  locked or disconnected, or the window is covered or minimized.
+  locked or disconnected, or the window is covered or minimized. **Answered for Wayland:
+  no** ([spike](research/browser-on-target-spike.md#5-with-a-window-frames-when-covered-minimized-hidden-or-locked)). On
+  Hyprland a covered or minimized window gives 0 frames, whatever the anti-throttling
+  switches, and a covered one still reports `visible` to the page and to DevTools. Only frames
+  going silent shows it (P634). *Still to verify:* a locked or disconnected session, Windows,
+  and X11 under a window manager.
 
 ### Frames
 
 *Proposed details:*
 
 - Frames go only to a client that **shows** the tab; nothing goes to a window out of sight
-  (P619, P620). A tab an agent drives keeps rendering on the target either way.
+  (P619, P620). A tab an agent drives keeps rendering on the target either way: in window
+  mode that needs each such tab to be its own window, because only the tab in front of a
+  window renders (spike; *Proposed* P635).
 - **One frame in flight.** The next is sent after the client acknowledges the last, so a slow
   link lowers the frame rate and never queues stale pictures. Size and quality follow the
-  link.
+  link. DevTools lets 3 frames out unless `maxFramesInFlight: 1` is passed (spike).
+- **On a phone's link the cast is slow** ([spike](research/browser-on-target-spike.md#1-cost-on-a-phones-link)): about 1.5
+  frames/s, 60–70% of a 1 Mbit/s link while anything moves, and about 1 s from a touch to the
+  picture. Frames come at CSS-pixel size. *Proposed* P636 gives frames a share of the link
+  and sends a device-resolution still once the page settles.
 - Frames are bulk class and never delay control or interactive traffic. They are not
   journaled, cached or replayed (as with tunnels, invariants 8 and 10 do not apply); a client
   that returns asks for a fresh frame.
@@ -557,7 +577,9 @@ user for a bot (owner).
   with a touch screen sends touch.
 - **Keyboard.** When an editable element takes focus in the page, the client's keyboard opens
   (the IME on Android). Text is sent as inserted text and composition, not key by key. On a
-  phone the keyboard covers the cast and does not resize the remote page.
+  phone the keyboard covers the cast and does not resize the remote page. DevTools has no
+  focus event: focus is reported by a binding and a listener in an **isolated world**, which
+  the page's own script cannot see or call (spike).
 - **Batch on the wire, never at delivery.** Every sample carries the time it was captured.
   Samples of one display frame may share a message, which spares the phone's radio. `hirdd`
   replays them at their original spacing after a short playout delay (tens of milliseconds,
@@ -606,18 +628,27 @@ terminal's. The window still owns no target connection (invariant 14).
 
 One spike, with numbers, before any product code:
 
+Results: [spike, 2026-12-12](research/browser-on-target-spike.md). Items 3 and part of 5 could not be tested there.
+
 1. **Cost on a phone's link.** Bytes per second while scrolling, and the time from a touch to
    the changed pixel, through the 75 ms each way, 1 Mbit/s proxy the link tests use
    (`crates/hird-app/tests/support/link.rs`), against the same page in the local WebView.
+   *Done, except the WebView side:* 73–85 KB/s at 1.3–1.8 frames/s; touch to picture ≥ 0.47 s,
+   median 0.7–1.1 s.
 2. **DevTools.** Screencast with acknowledgement, touch events (scroll, fling, pinch),
    viewport and touch emulation, and focus reporting, read from the installed Chrome and
-   Edge, not recalled.
+   Edge, not recalled. *Done:* all present in Chrome 158 and Edge 158; focus needs a binding.
 3. **WSL.** A Windows browser driven from `hirdd` in the distro, with nothing of HIRD's on
-   Windows and no debugging port others can reach.
+   Windows and no debugging port others can reach. *Not tested: no Windows machine.*
 4. **Profiles.** The Chrome 136 restriction on Edge and Brave; a profile that is already open.
+   *Done for Edge (same as Chrome); Brave not installed.*
 5. **With a window.** Frames with the session locked, disconnected, covered and minimized, on
-   Windows and on Linux under X11 and Wayland; which signs predict it.
+   Windows and on Linux under X11 and Wayland; which signs predict it. *Wayland covered and
+   minimized: no frames. Locked, disconnected, Windows and X11 with a window manager: not
+   tested.*
 6. **What the page sees.** The intervals between pointer events under stalls of 0.2–2 s,
    against local input, and what the browser reports about itself in each mode. Recorded, not
-   masked.
-7. **Footprint.** Memory of the browser and of each tab on the target.
+   masked. *Done:* the proposed playout removes the bursts; `navigator.webdriver` is true in
+   every DevTools mode, with a window too (P637).
+7. **Footprint.** Memory of the browser and of each tab on the target. *Done:* 290–490 MB
+   idle; five ordinary tabs 470–990 MB.
