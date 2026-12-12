@@ -16,6 +16,21 @@ pub(super) struct TargetPipe {
     frame_cast: Option<String>,
 }
 
+// A thread can have tabs on several profiles. Older daemons only report the
+// connection of the profile selected for new tabs.
+fn tab_connected(client: &Client, key: &ThreadKey, name: &str) -> bool {
+    client
+        .state
+        .target_browser
+        .threads
+        .get(key)
+        .is_some_and(|s| {
+            s.connected_tabs
+                .as_ref()
+                .map_or(s.connected, |tabs| tabs.iter().any(|t| t == name))
+        })
+}
+
 impl TargetPipe {
     pub(super) fn update(
         &mut self,
@@ -91,8 +106,7 @@ impl TargetPipe {
         // While backgrounded Compose can still observe the cleared cast. A ready transition
         // on return prompts a fresh viewport even when the surface has not changed size.
         let tb = &client.state.target_browser;
-        let connected =
-            self.selected.as_ref() == Some(key) && tb.threads.get(key).is_some_and(|s| s.connected);
+        let connected = self.selected.as_ref() == Some(key) && tab_connected(client, key, name);
         let cast = tb.cast_of(key, name);
         let ended = cast.and_then(|(_, c)| c.ended.as_deref());
         let notice = ended.or_else(|| {
@@ -106,6 +120,7 @@ impl TargetPipe {
         });
         json!({"cast":cast.map(|(id,_)|id), "notice":notice, "ready":connected && !name.is_empty() && ended.is_none(),
         "editable":connected && ended.is_none() && cast.is_some_and(|(_,c)|c.editable),
+        "showAgain":connected && ended.is_some(),
         "waiting":crate::preview_ui::target::CONNECTING})
     }
 }
@@ -171,18 +186,14 @@ pub(super) fn command(
                 "back" => BrowserHistory::Back,
                 "forward" => BrowserHistory::Forward,
                 "reload" => BrowserHistory::Reload,
+                "stop" => BrowserHistory::Stop,
                 _ => return Ok(false),
             };
             client.target_tab_history(key, name, history);
         }
         "browser.targetViewport"
             if !name.is_empty()
-                && client
-                    .state
-                    .target_browser
-                    .threads
-                    .get(key)
-                    .is_some_and(|s| s.connected)
+                && tab_connected(client, key, name)
                 && cast.is_none_or(|(_, c)| c.ended.is_none()) =>
         {
             let mut viewport: TargetBrowserViewport = serde_json::from_value(p["viewport"].clone())
@@ -319,6 +330,49 @@ mod tests {
         pipe.command(&mut app, true, "browser.targetViewport", &p)
             .unwrap();
         assert_eq!(seen(&app, m::TARGET_BROWSER_CAST).len(), 1);
+        assert_eq!(
+            pipe.target.describe(&app.client, &key, &name)["showAgain"],
+            true
+        );
+        pipe.command(&mut app, true, "browser.targetHide", &p)
+            .unwrap();
+        assert_eq!(
+            pipe.target.describe(&app.client, &key, &name)["ready"],
+            true
+        );
+        let thread = app
+            .client
+            .state
+            .target_browser
+            .threads
+            .get_mut(&key)
+            .unwrap();
+        thread.connected_tabs = Some(vec!["other".into()]);
+        let state = pipe.target.describe(&app.client, &key, &name);
+        assert_eq!(state["notice"], NOT_CONNECTED);
+        assert_eq!(state["ready"], false);
+        pipe.command(&mut app, true, "browser.targetViewport", &p)
+            .unwrap();
+        assert_eq!(seen(&app, m::TARGET_BROWSER_CAST).len(), 1);
+        let thread = app
+            .client
+            .state
+            .target_browser
+            .threads
+            .get_mut(&key)
+            .unwrap();
+        thread.connected = false;
+        thread.connected_tabs = Some(vec![name.clone()]);
+        pipe.command(&mut app, true, "browser.targetViewport", &p)
+            .unwrap();
+        assert_eq!(seen(&app, m::TARGET_BROWSER_CAST).len(), 2);
+        p["history"] = json!("stop");
+        pipe.command(&mut app, true, "browser.targetHistory", &p)
+            .unwrap();
+        assert_eq!(
+            seen(&app, m::TARGET_BROWSER_TAB).last().unwrap()["action"]["history"],
+            "stop"
+        );
         pipe.target.update(&mut app, None, &mut Vec::new()).unwrap();
         assert!(app.client.state.target_browser.casts.is_empty());
         assert_eq!(

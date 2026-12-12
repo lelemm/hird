@@ -73,7 +73,7 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val url = tab["url"].str
-    val loading = tab["target"] == null && tab["loading"].flag()
+    val loading = tab["loading"].flag()
     val host = browser["host"]
     val placement = BrowserPlacement(host["device"].text, host["here"].flag(), host["phoneAvailable"].flag(), host["pcAvailable"].flag())
     val demo = HirdRuntime.connection?.mode == "demo"
@@ -156,7 +156,7 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         val navigation: @Composable () -> Unit = {
             BrowserButton(PaneGlyph.Back, "Back", target?.get("ready").flag(tab["back"].flag())) { history("back") }
             BrowserButton(PaneGlyph.Forward, "Forward", target?.get("ready").flag(tab["forward"].flag())) { history("forward") }
-            BrowserButton(if (loading) PaneGlyph.Close else PaneGlyph.Reload, if (loading) "Stop loading" else "Reload", url.isNotEmpty()) {
+            BrowserButton(if (loading) PaneGlyph.Close else PaneGlyph.Reload, if (loading) "Stop loading" else "Reload", target?.get("ready").flag(url.isNotEmpty())) {
                 history(if (loading) "stop" else "reload")
             }
         }

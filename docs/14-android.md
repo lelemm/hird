@@ -396,7 +396,9 @@ stays available while the request waits. Answering a copy in a parent conversati
 the decision to the worker that asked.
 
 Pressing **Go** or Enter finishes editing the target address. The field then follows the
-page through redirects.
+page through redirects. The toolbar offers **Stop loading** while the page loads and
+**Reload** once it finishes. Each tab follows its own profile’s connection. After a
+cast ends, **Show again** starts a new one once that profile is connected.
 
 Only the visible target tab casts. The controller sends one JPEG at a time in a separate
 `castFrame` view. Android decodes it off the UI thread and acknowledges it after drawing.

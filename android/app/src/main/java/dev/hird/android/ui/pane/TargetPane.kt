@@ -18,6 +18,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -45,6 +46,7 @@ import dev.hird.android.ui.LocalHird
 import dev.hird.android.ui.LocalMetrics
 import dev.hird.android.ui.LocalType
 import dev.hird.android.ui.T
+import dev.hird.android.ui.TextAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -129,8 +131,14 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
             ready && !drawn -> target["waiting"].text
             else -> null
         }
-        if (message != null) T(message, LocalType.current.ui, colors.text,
-            modifier = Modifier.padding(metrics.m).background(colors.panel).padding(metrics.m))
+        if (message != null) Column(
+            Modifier.padding(metrics.m).background(colors.panel).padding(metrics.m),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            T(message, LocalType.current.ui, colors.text)
+            // Forget the ended cast. The ready transition requests a fresh viewport.
+            if (target["showAgain"].flag()) TextAction("Show again", true) { emit("Hide") }
+        }
     }
 }
 
