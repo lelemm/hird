@@ -1,0 +1,13 @@
+import { spawn, execSync } from 'node:child_process';
+import { BIN, envFor, ROOT, sleep } from './cdp.mjs';
+const browser = process.argv[2];
+const p = spawn(BIN[browser], ['--headless=new', '--remote-debugging-pipe', `--user-data-dir=${ROOT}/ud-pipe-${browser}`, 'about:blank'], { env: envFor(browser), stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], detached: true });
+process.on('exit', () => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} });
+const [w, r] = [p.stdio[3], p.stdio[4]];
+let buf = '';
+const got = new Promise(res => r.on('data', d => { buf += d; const i = buf.indexOf('\0'); if (i >= 0) res(JSON.parse(buf.slice(0, i))); }));
+w.write(JSON.stringify({ id: 1, method: 'Browser.getVersion' }) + '\0');
+console.log(browser, 'pipe reply:', JSON.stringify((await got).result.product));
+await sleep(500);
+console.log('TCP listeners owned by the browser:', execSync(`ss -ltnp | grep -c "pid=${p.pid}," || true`).toString().trim());
+process.exit(0);

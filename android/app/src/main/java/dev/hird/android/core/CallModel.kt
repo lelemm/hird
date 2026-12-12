@@ -2,7 +2,6 @@ package dev.hird.android.core
 
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /*
  * A voice call with a thread (docs/plan/voice-call.md, docs/07-ui.md#voice-calls-on-android): this phone is
@@ -19,6 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 object CallWire {
     /** The composer frame's call object; present iff the thread offers a call. */
     const val VIEW = "call"
+    const val ANSWER = "shell.answerAgentCall"
     const val START = "shell.voiceCallStart"
     const val END = "shell.voiceCallEnd"
     const val READY = "shell.voiceCallReady"
@@ -60,6 +60,7 @@ data class CallFrame(
     val status: String? = null,
     val enabled: Boolean = true,
     val detail: String? = null,
+    val attemptId: String? = null,
 ) {
     companion object {
         const val MAX_LINES = 50
@@ -77,7 +78,8 @@ data class CallFrame(
             val button = o?.get("button").obj
             return CallFrame(
                 o?.get("state").text ?: "idle", o?.get("callId").text, o?.get("answer").text, o?.get("error").text,
-                lines.takeLast(MAX_LINES), o?.get("status").text, button?.get("enabled").flag(true) ?: true, button?.get("detail").text,
+                lines.takeLast(MAX_LINES), o?.get("status").text, button?.get("enabled").flag(true), button?.get("detail").text,
+                o?.get("attemptId").text,
             )
         }
     }
@@ -123,11 +125,19 @@ class CallMachine {
     /** When the current stage gives up, or null. */
     var deadline: Long? = null; private set
 
+    val reconnecting get() = lostAt != null
     private var sent = false
     private var lostAt: Long? = null
     /** The controller's state when this call started: a terminal state equal to it is stale. */
     private var baseline: Pair<String?, String?>? = null
     private var staleCallId: String? = null
+
+    /** Refusal before the phone has opened a peer or sent anything. */
+    fun startFailed(why: String) {
+        if (phase.live) return
+        startedAt = null
+        close(CallPhase.Failed, why)
+    }
 
     /** [lastCallId] is the frame's `call.callId` at the start: its answer, if still shown, is not this call's. */
     fun start(key: String, controllerState: String?, now: Long, controllerError: String? = null, lastCallId: String? = null): List<CallEffect> {
@@ -185,12 +195,22 @@ class CallMachine {
      * connecting and active; a state equal to the one the call started from is the last
      * call's, republished, until the controller has moved.
      */
-    fun controller(state: String?, error: String?): List<CallEffect> {
+    fun controller(state: String?, error: String?, exactAttempt: Boolean = false): List<CallEffect> {
         if (!phase.live || !sent) return emptyList()
         if (state in LIVE_STATES) { baseline = null; return emptyList() }
-        if (baseline == (state to error)) return emptyList()
-        return if (state == "error") close(CallPhase.Failed, error ?: "The call failed.") else close(CallPhase.Ended, null)
+        if (!exactAttempt && baseline == (state to error)) return emptyList()
+        return when {
+            state == "error" || !error.isNullOrBlank() -> close(CallPhase.Failed, error?.takeIf { it.isNotBlank() } ?: "The call failed.")
+            phase != CallPhase.Active -> close(CallPhase.Failed, "The call ended before audio connected.")
+            reconnecting -> close(CallPhase.Failed, "The call lost its connection.")
+            else -> close(CallPhase.Ended, null)
+        }
     }
+
+    /** Telecom can abort setup before the peer is ready. Keep that failure visible. */
+    fun telecomDisconnected(): List<CallEffect> =
+        if (phase.live && phase != CallPhase.Active) fail("Android disconnected the call before audio connected.")
+        else end()
 
     /** The user hung up (the call bar, the notification). */
     fun end(): List<CallEffect> = if (phase.live) hangUp(CallPhase.Ended, null) else emptyList()
@@ -200,7 +220,7 @@ class CallMachine {
         if (!phase.live || now < d) return emptyList()
         return fail(when (phase) {
             CallPhase.Preparing -> "The phone could not prepare the call."
-            CallPhase.Offering -> "The call did not get an answer."
+            CallPhase.Offering -> "No answer arrived. The call may have started. HIRD did not retry."
             CallPhase.Connecting -> "The call could not connect."
             else -> "The call lost its connection."
         })
@@ -240,6 +260,31 @@ class CallMachine {
         const val CONNECT_MS = 15_000L
         /** How long an active call survives a lost network path. */
         const val LOST_MS = 20_000L
+    }
+}
+
+/** Serialize independent native callbacks on the peer thread. Only report a change
+ * when the path and the event channel together become usable or cease to be usable. */
+internal class CallReadiness {
+    private var ice = false
+    private var channel = false
+
+    fun channelOpened(): Boolean {
+        val changed = !channel && ice
+        channel = true
+        return changed
+    }
+
+    fun iceConnected(): Boolean {
+        val changed = !ice && channel
+        ice = true
+        return changed
+    }
+
+    fun iceLost(): Boolean {
+        val changed = ice && channel
+        ice = false
+        return changed
     }
 }
 

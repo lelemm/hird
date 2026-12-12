@@ -867,7 +867,9 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
                 }
                 ui.add_space(space::S);
                 // The hint: the queue's, an edit's, `!` mode's, or why sending waits.
-                let hint = if editing {
+                let hint = if let Some(progress) = app.client.state.hub.connection_hint() {
+                    Some(progress.to_owned())
+                } else if editing {
                     Some("Editing a queued message".to_owned())
                 } else if let Some(h) = dimmed_hint.as_ref().or(question_hint.as_ref()) {
                     Some(h.clone())
