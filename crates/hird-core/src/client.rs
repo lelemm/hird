@@ -1749,6 +1749,7 @@ impl Client {
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 self.state.hub.thread_wake = hello.thread_wake == Some(true);
+                self.state.hub.tailnet_machines = hello.tailnet_machines == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 // Only an unsettled result is reopened on attach. A settled one was shown to the
                 // window that ran it; reopening it on every attach showed it forever (owner, 2026-12-05).
@@ -1988,11 +1989,9 @@ impl Client {
                 }
             }
             Call::TransferCandidates => {
-                self.state.hub.transfer_candidates = Some(
-                    serde_json::from_value::<attach::HubTransferCandidatesResult>(result)
-                        .map(|r| r.candidates)
-                        .map_err(|_| "The hub's answer could not be read.".to_owned()),
-                );
+                let answer = serde_json::from_value::<attach::HubTransferCandidatesResult>(result);
+                self.state.hub.transfer_tailnet = answer.as_ref().ok().and_then(|r| r.tailnet.clone()).filter(|_| self.state.hub.tailnet_machines);
+                self.state.hub.transfer_candidates = Some(answer.map(|r| r.candidates).map_err(|_| "The hub's answer could not be read.".to_owned()));
             }
             Call::TransferStart(op) => {
                 if let Some(t) = self.state.hub.transfer.as_mut().filter(|t| t.op_id.as_ref() == Some(&op) && t.phase == HubTransferPhase::Requesting) {
@@ -2960,7 +2959,10 @@ impl Client {
                 }
                 self.refresh_host_update_notice();
             }
-            Call::TransferCandidates => self.state.hub.transfer_candidates = Some(Err(error.message.clone())),
+            Call::TransferCandidates => {
+                self.state.hub.transfer_tailnet = None;
+                self.state.hub.transfer_candidates = Some(Err(error.message.clone()));
+            }
             Call::TransferStart(op) => {
                 if let Some(t) = self.state.hub.transfer.as_mut().filter(|t| t.op_id.as_ref() == Some(&op) && t.phase == HubTransferPhase::Requesting) {
                     // Never sent again by itself (invariant 10): an unknown outcome is said.

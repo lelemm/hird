@@ -236,7 +236,31 @@ impl HirdApp {
             _ => MoveKind::Server,
         };
         let confirm = picked_choice.map(|c| confirm_text(&c.label, kind(&c.target), c.warning.as_deref()));
-        TransferView { choices, picked, can_start, progress, confirm }
+        let tailnet = hub.transfer_tailnet.as_ref().filter(|_| hub.tailnet_machines && hub.attached)
+            .map(hird_core::settings::hubs::tailnet_view);
+        TransferView { choices, picked, can_start, progress, confirm, tailnet }
+    }
+
+    /// **Other machines on your tailnet** → a machine (P632): opens **Add an SSH connection**
+    /// with its name and host filled in, on Settings → Targets. Nothing is contacted until the
+    /// user presses Setup; the host must be one the hub listed.
+    pub(crate) fn open_tailnet_machine(&mut self, host: &str) -> Result<(), String> {
+        let hub = &self.client.state.hub;
+        let machine = hub.transfer_tailnet.as_ref().filter(|_| hub.tailnet_machines)
+            .and_then(|g| g.machines.iter().find(|m| m.host == host))
+            .ok_or("This machine is no longer listed. Refresh and try again.")?;
+        if self.ui.set.ssh.as_ref().is_some_and(|panel| panel.setup.work().is_some()) {
+            return Err("Finish the SSH setup that is running first.".into());
+        }
+        let mut panel = crate::settings::SshPanel::new(self.now(), None);
+        panel.name = machine.name.clone();
+        panel.host = machine.host.clone();
+        crate::settings::targets::cancel_import(self);
+        self.ui.set.ssh = Some(panel);
+        self.ui.set.revoke = None;
+        self.ui.transfer_confirm = None;
+        self.apply(vec![super::Action::SettingsPage(hird_core::settings::Page::Targets)]);
+        Ok(())
     }
 
     /// While Settings → Advanced is shown, the hub is asked once where it could move.

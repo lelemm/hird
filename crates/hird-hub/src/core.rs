@@ -2060,6 +2060,7 @@ impl Core {
             thread_family_delete: Some(true),
             message_source: Some(true),
             thread_wake: Some(true),
+            tailnet_machines: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
             compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
         }))

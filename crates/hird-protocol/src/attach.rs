@@ -948,6 +948,11 @@ pub struct HelloResult {
     /// Whether this hub relays pending wake schedules and accepts Stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_wake: Option<bool>,
+    /// `hub/transfer/candidates` also lists the other machines of this hub's Tailscale login
+    /// ([`HubTransferCandidatesResult::tailnet`], P632). Absent from an older hub: the client
+    /// shows no such group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_machines: Option<bool>,
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,
@@ -1077,6 +1082,40 @@ pub struct HubTransferCandidate {
 #[serde(rename_all = "camelCase")]
 pub struct HubTransferCandidatesResult {
     pub candidates: Vec<HubTransferCandidate>,
+    /// The other machines of the hub's own Tailscale login, online and running Linux or
+    /// Windows, that are not targets yet (P632). Absent from an older hub. Listing one grants
+    /// nothing: the user adds it through the SSH setup, and only then is it judged like any
+    /// target in [`Self::candidates`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<HubTailnetMachines>,
+}
+
+/// The **Other machines on your tailnet** group of `hub/transfer/candidates` (P632).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMachines {
+    pub machines: Vec<HubTailnetMachine>,
+    /// Why no machine could be listed (Tailscale missing, stopped or logged out on the hub's
+    /// computer), in words for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
+/// One machine of the hub's tailnet that is not a target yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMachine {
+    /// Its name on the tailnet (`HostName`), to show.
+    pub name: String,
+    /// What the SSH form's Host field gets: the MagicDNS name when MagicDNS is on, else its
+    /// first Tailscale address.
+    pub host: String,
+    /// The operating system Tailscale reports (`linux`, `windows`).
+    pub os: String,
+    /// The machine runs Tailscale SSH (it advertises SSH host keys). Information only: the
+    /// SSH setup runs as for any server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tailscale_ssh: bool,
 }
 
 /// `hub/transfer/start` params: the selected destination and this attempt's operation id.
