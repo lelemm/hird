@@ -41,6 +41,8 @@ export interface Pairing {
   pairedAt: number;
   /** Threads whose agents the user allowed to use this profile (P680). */
   grants?: { threadId: string; grantedAt: number }[];
+  /** Which thread drives each of its tabs, by the browser's tab id, so it outlives hirdd. */
+  owners?: Record<string, string>;
   instance?: string;
   extensionVersion?: string;
   browserVersion?: string;
@@ -207,6 +209,31 @@ export class Bridge extends EventEmitter {
     void this.sync();
     this.emit("changed");
     return true;
+  }
+
+  /** The thread that drives a tab, as last recorded. */
+  owner(id: string, tabId: number): string | undefined {
+    return this.stored.pairings.find(x => x.id === id)?.owners?.[String(tabId)];
+  }
+
+  /** Record (or, with no thread, forget) which thread drives a tab. */
+  setOwner(id: string, tabId: number, threadId: string | undefined): void {
+    const p = this.stored.pairings.find(x => x.id === id);
+    if (!p || p.owners?.[String(tabId)] === threadId) return;
+    const owners = { ...(p.owners ?? {}) };
+    if (threadId) owners[String(tabId)] = threadId; else delete owners[String(tabId)];
+    p.owners = owners;
+    this.save();
+  }
+
+  /** Forget the owners of tabs the profile no longer has. */
+  pruneOwners(id: string, live: Set<number>): void {
+    const p = this.stored.pairings.find(x => x.id === id);
+    if (!p?.owners) return;
+    const kept = Object.fromEntries(Object.entries(p.owners).filter(([tab]) => live.has(Number(tab))));
+    if (Object.keys(kept).length === Object.keys(p.owners).length) return;
+    p.owners = kept;
+    this.save();
   }
 
   /** Allow (`grant`) or stop a thread's agents using a profile. False: no such pairing. */
