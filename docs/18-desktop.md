@@ -41,8 +41,8 @@ On an ordinary Windows machine HIRD connects only to what is already enabled, be
 it needs an administrator, and says what is missing in words:
 
 - **Remote Desktop on**: Settings → System → Remote Desktop (Windows Pro, Enterprise or
-  Education; Home has no Remote Desktop server). Turning it on also enables Windows Firewall's
-  *Remote Desktop* rule. HIRD never turns it on and never touches the firewall.
+  Education; Home has no Remote Desktop server). The switch is expected to enable Windows Firewall's
+  *Remote Desktop* rule as well (to verify on the test VM). HIRD never turns it on and never touches the firewall.
 - **The account allowed in**: the account that turned it on is; others must be in *Remote
   Desktop Users* (an administrator adds them).
 - **A password the server can check**: an account that signs in only with Windows Hello (a PIN,
@@ -280,8 +280,8 @@ The server certificate is **pinned on first use**, as HIRD does for SSH host key
   fingerprint and asks the user to accept it before any credential or token is sent, whatever
   the method.
 - A **changed** certificate stops the connection before any credential is sent, shows the old
-  and the new fingerprint and asks. Windows renews its self-signed RDP certificate about once a
-  year, so a change is not always an attack; the user decides.
+  and the new fingerprint and asks. Windows renews its self-signed RDP certificate from time to
+  time, so a change is not always an attack; the user decides.
 - The session checks the pin itself, in its TLS verifier: the probe's answer is a hint, not the
   check.
 
