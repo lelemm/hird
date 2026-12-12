@@ -182,6 +182,21 @@ test("an answer is kept when the TLS handshake after it stalls", async () => {
   }
 });
 
+test("localhost reaches an IPv6-only server, as a tunnel does", async () => {
+  const server = createServer((s) => s.once("data", () => s.write(REFUSED_5)));
+  const listening = await new Promise<boolean>((resolve) => {
+    server.once("error", () => resolve(false));
+    server.listen(0, "::1", () => resolve(true));
+  });
+  if (!listening) return; // No IPv6 loopback here.
+  try {
+    const a = await askRdp("localhost", (server.address() as AddressInfo).port, METHOD_FLAGS.tls, false);
+    assert.equal(a.reach, "rdp");
+  } finally {
+    server.close();
+  }
+});
+
 test("askRdp tells refused, not RDP and timeout apart", async () => {
   const { server, port } = await serve((s) => s.once("data", () => s.write("SSH-2.0-OpenSSH_9.9\r\n")));
   const silent = await serve(() => {});

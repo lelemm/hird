@@ -29,7 +29,7 @@ import type {
   DesktopReach,
 } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
-import { destination } from "./tunnels.js";
+import { connectTarget, destination } from "./tunnels.js";
 
 const run = promisify(execFile);
 export const RDP_PORT = 3389;
@@ -145,7 +145,7 @@ export function askRdp(host: string, port: number, protocols: number, readCertif
       });
     };
     socket.on("data", onData);
-    socket.connect({ host, port, ...(host === "localhost" ? { family: 4 } : {}) }, () => socket.write(connectionRequest(protocols)));
+    socket.connect(connectTarget(host, port), () => socket.write(connectionRequest(protocols)));
   });
 }
 
