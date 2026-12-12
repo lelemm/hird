@@ -63,7 +63,6 @@ export class TargetBrowserService {
   authorize: BrowserAuthorize | null = null;
   /** Profiles whose tabs are being checked again after their extension reconnected. */
   private readonly reconciling = new Map<string, Promise<void>>();
-  private nextTab = 1;
   private changeTimer: NodeJS.Timeout | null = null;
   /** The paired profile each thread's browser uses (`targetBrowser/use`), kept on disk. */
   private readonly threadPairing = new Map<string, string>();
@@ -78,6 +77,8 @@ export class TargetBrowserService {
     this.bridge = new Bridge({ home: opts.home, extensionIds: this.extensionIds, log: opts.log });
     this.bridge.on("changed", () => this.changed());
     this.bridge.on("connected", (c: Connection) => this.onConnected(c));
+    // A forgotten or replaced pairing takes its tabs, and their casts, with it.
+    this.bridge.on("forgotten", (id: string) => { for (const [name, t] of [...this.tabs]) if (t.pairing === id) this.forgetTab(name); });
     this.threadsFile = path.join(opts.home, "target-browser-threads.json");
     try {
       const saved = JSON.parse(fs.readFileSync(this.threadsFile, "utf8")) as Record<string, string>;
@@ -306,7 +307,7 @@ export class TargetBrowserService {
       for (const o of open) {
         let t = [...this.tabs.values()].find(x => x.pairing === conn.pairing.id && x.tabId === o.tabId);
         if (!t) {
-          t = { name: `tb-${this.nextTab++}`, threadId: "", pairing: conn.pairing.id, tabId: o.tabId, windowId: o.windowId,
+          t = { name: tabName(conn.pairing.id, o.tabId), threadId: "", pairing: conn.pairing.id, tabId: o.tabId, windowId: o.windowId,
             url: o.url, title: o.title, loading: o.status === "loading", busySeen: false, attached: false, events: [], seq: 0 };
           this.tabs.set(t.name, t);
         }
@@ -366,7 +367,7 @@ export class TargetBrowserService {
     const w = await conn.call("windows.create", { url: "about:blank", focused: false });
     const t0 = w.tabs?.[0];
     if (!t0) throw new RpcError("internal_error", "The browser did not open a window.");
-    const tab: AgentTab = { name: `tb-${this.nextTab++}`, threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
+    const tab: AgentTab = { name: tabName(conn.pairing.id, t0.tabId), threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
       url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
     this.tabs.set(tab.name, tab);
     const started = Date.now();
@@ -611,4 +612,13 @@ function summarize(action: BrowserAction, tab: AgentTab): string {
     case "close": return `Close ${page}`;
     default: return `Use ${page}`;
   }
+}
+
+/**
+ * A tab's handle: its pairing and the browser's own tab id, so the same tab keeps its handle
+ * when `hirdd` restarts and a handle never moves to another tab (the browser does not reuse a
+ * tab id while it runs).
+ */
+function tabName(pairing: string, tabId: number): string {
+  return `tb-${pairing.replace(/^p-/, "").slice(0, 6).toLowerCase()}-${tabId}`;
 }
