@@ -501,10 +501,8 @@ export class TargetBrowserService {
 
   private onEvent(conn: Connection, m: any): void {
     const tab = [...this.tabs.values()].find(t => t.pairing === conn.pairing.id && t.tabId === m.tabId);
-    if (m.name === "windows.removed") {
-      for (const [name, t] of this.tabs) if (t.pairing === conn.pairing.id && t.windowId === m.windowId) this.forgetTab(name);
-      return;
-    }
+    // A closed window is not read here: Chrome reports each of its tabs as removed, and a tab
+    // the user dragged into another window lives on there.
     if (!tab) return;
     switch (m.name) {
       case "tabs.updated":

@@ -394,3 +394,27 @@ test("a reconnected profile's tabs are checked again: closed ones are forgotten,
   assert.notEqual(a.tab, b.tab);
   await assert.rejects(service.call({ threadId: "th", action: { kind: "eval", tab: a.tab, expression: "1" } } as any), /tab/i);
 });
+
+test("a tab dragged to another window outlives its first window; a removed tab is forgotten", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const pairing = { id: "p-test", secret: "s", agents: true, pairedAt: 0 };
+  (service.bridge as any).stored.pairings.push(pairing);
+  const { EventEmitter } = await import("node:events");
+  const conn = Object.assign(new EventEmitter(), {
+    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async (op: string) => {
+      if (op === "windows.create") return { windowId: 9, tabs: [{ tabId: 5, url: "about:blank", title: "" }] };
+      if (op === "tabs.update") setTimeout(() => (service as any).onEvent(conn, { name: "tabs.updated", tabId: 5, url: "http://x/", title: "X", status: "complete" }), 5);
+      return {};
+    },
+  });
+  service.bridge.connections.set("p-test", conn as any);
+  await service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any);
+  const list = async () => ((await service.call({ threadId: "th", action: { kind: "list" } } as any)) as any).tabs.length;
+  (service as any).onEvent(conn, { name: "windows.removed", windowId: 9 });
+  assert.equal(await list(), 1, "the tab was moved out before its first window closed");
+  (service as any).onEvent(conn, { name: "tabs.removed", tabId: 5, windowId: 12 });
+  assert.equal(await list(), 0);
+});

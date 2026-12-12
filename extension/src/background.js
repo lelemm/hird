@@ -217,7 +217,6 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url !== undefined || change.title !== undefined || change.status !== undefined) send({ t: "event", name: "tabs.updated", ...tabInfo(tab) });
 });
 chrome.tabs.onRemoved.addListener((tabId, info) => send({ t: "event", name: "tabs.removed", tabId, windowId: info.windowId }));
-chrome.windows.onRemoved.addListener(windowId => send({ t: "event", name: "windows.removed", windowId }));
 
 // ── The popup ─────────────────────────────────────────────────────────────────────────────────
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
