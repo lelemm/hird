@@ -92,7 +92,14 @@ export interface Thread {
 
 export interface TurnError {
   message?: string;
+  /** `usageLimitExceeded` when the account's usage limit ended the turn (P630; 0.172.0). Open. */
+  codexErrorInfo?: unknown;
   additionalDetails?: string | null;
+}
+
+/** The turn error says the account's usage limit ended the turn (P630, verified on 0.172.0). */
+export function isUsageLimit(error: { codexErrorInfo?: unknown } | null | undefined): boolean {
+  return error?.codexErrorInfo === "usageLimitExceeded";
 }
 
 export interface Turn {

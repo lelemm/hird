@@ -24,9 +24,12 @@ interface Schedule {
   anchor?: { afterItemId?: string };
   handoff?: true;
   turnId?: string;
+  /** Not the thread's own `wake_me_in`: HIRD resumes it when its usage limit resets (P630). */
+  reason?: "limitReset";
 }
 
-type ScheduleState = "active" | "finished" | "stopped" | "replaced" | "uncertain";
+/** `superseded`: another turn started before a limit-reset wake was due (P630). */
+type ScheduleState = "active" | "finished" | "stopped" | "replaced" | "uncertain" | "superseded";
 
 interface ScheduleUpdate {
   threadId: string;
@@ -59,6 +62,20 @@ const systemClock: WakeClock = {
 function unavailable(rt: ThreadRuntime): boolean {
   return rt.deleted || rt.record.archived === true || !!rt.record.hold
     || rt.record.nativeDeleteInterrupted === "removed" || rt.record.nativeDeleteInterrupted === "reported";
+}
+
+/** What a limit-reset wake hands the harness (P630). No one's words but HIRD's. */
+export const LIMIT_RESET_TEXT = "The usage limit that stopped this thread's last turn has reset. Continue the work from where it stopped.";
+
+function limitText(state: ScheduleState): string {
+  switch (state) {
+    case "active": return "Resumes when the limit resets";
+    case "finished": return "Resumed after the limit reset";
+    case "stopped": return "Resume at the limit reset stopped";
+    case "replaced": return "Resume at the limit reset replaced";
+    case "superseded": return "Resume at the limit reset no longer needed — the thread went on";
+    case "uncertain": return "Resume at the limit reset ended — uncertain handoff";
+  }
 }
 
 function itemId(wake: Schedule): string {
@@ -122,6 +139,35 @@ export class Wakes {
     return this.summary(rt)!;
   }
 
+  /**
+   * A turn of the thread stopped on its account's usage limit and its instance resumes at the
+   * reset (P630): one wake at `resetsAt`. A schedule the thread asked for itself is left as it
+   * is; an earlier limit-reset wake is replaced.
+   */
+  limitReached(rt: ThreadRuntime, root: string, resetsAt: number): ThreadWake | undefined {
+    const previous = this.schedules.get(rt.id);
+    if (previous && previous.reason !== "limitReset") return;
+    this.checkHandoff(rt.id, previous);
+    const now = this.clock.now();
+    const wake: Schedule = { id: randomUUID(), root, intervalMs: 0, due: resetsAt, total: 1, remaining: 1,
+      requestedTurn: rt.activeTurn ?? "", requestedAt: new Date(now).toISOString(),
+      anchor: this.core.wakeScheduleAnchor(rt), reason: "limitReset" };
+    const updates = previous ? [this.update(rt.id, previous, "replaced")] : [];
+    this.save(rt.id, wake, [...updates, this.update(rt.id, wake, "active")]);
+    this.dispatches.get(rt.id)?.cancel();
+    this.arm(rt.id, resetsAt - now);
+    this.publish(rt);
+    return this.summary(rt);
+  }
+
+  /** A turn began. One that is not the limit-reset wake's own makes that wake moot (P630). */
+  turnStarted(rt: ThreadRuntime): void {
+    const wake = this.schedules.get(rt.id);
+    if (wake?.reason !== "limitReset" || wake.handoff) return;
+    try { this.end(rt, "superseded"); }
+    catch (error) { this.log(`limit wake for ${rt.id}: ${(error as Error).message}`); }
+  }
+
   stop(rt: ThreadRuntime, id?: string, publish = true): void {
     this.end(rt, "stopped", id, publish);
   }
@@ -165,6 +211,7 @@ export class Wakes {
       id: wake.id, remaining, total: wake.total,
       queued: !wake.turnId && wake.due <= this.clock.now(),
       ...(!wake.turnId ? { nextFireAt: new Date(wake.due).toISOString() } : {}),
+      ...(wake.reason ? { reason: wake.reason } : {}),
     };
   }
 
@@ -210,13 +257,14 @@ export class Wakes {
   }
 
   private update(threadId: string, wake: Schedule, state: ScheduleState): ScheduleUpdate {
-    const text = state === "active" ? "Wake scheduled" : state === "uncertain"
+    const text = wake.reason === "limitReset" ? limitText(state) : state === "active" ? "Wake scheduled" : state === "uncertain"
       ? "Wake schedule ended — uncertain handoff" : `Wake schedule ${state}`;
     return { threadId, item: {
       id: `wake-schedule:${wake.id}`, turnId: wake.requestedTurn ?? "", kind: "notice",
       status: "completed", noticeKind: "info", text,
       startedAt: wake.requestedAt,
-      details: { type: "wakeSchedule", scheduleId: wake.id, state, total: wake.total, anchor: wake.anchor },
+      details: { type: "wakeSchedule", scheduleId: wake.id, state, total: wake.total, anchor: wake.anchor,
+        ...(wake.reason ? { reason: wake.reason, resetsAt: new Date(wake.due).toISOString() } : {}) },
     } };
   }
 
@@ -338,11 +386,12 @@ export class Wakes {
   private dispatch(rt: ThreadRuntime, wake: Schedule): void {
     const id = rt.id;
     const k = wake.total - wake.remaining + 1;
-    const text = `Scheduled wake ${k} of ${wake.total} requested by this thread.`;
+    // A limit-reset wake carries nothing from anyone (P630): HIRD's own fixed words only.
+    const text = wake.reason === "limitReset" ? LIMIT_RESET_TEXT : `Scheduled wake ${k} of ${wake.total} requested by this thread.`;
     const item: WakeNotice = {
       id: itemId(wake), turnId: "", status: "completed", kind: "notice", noticeKind: "wake",
       text: `HIRD: ${text}`,
-      details: { type: "wakeDelivery", scheduleId: wake.id, ordinal: k, total: wake.total },
+      details: { type: "wakeDelivery", scheduleId: wake.id, ordinal: k, total: wake.total, ...(wake.reason ? { reason: wake.reason } : {}) },
     };
     const source: MeshInputMessage = { id: item.id, from: "hird", fromLabel: "HIRD", kind: "notice", wake: true, text };
     const intent = { ...wake, handoff: true as const };

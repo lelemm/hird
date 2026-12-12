@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -3259,6 +3259,14 @@ export interface JournalPosition {
 }
 
 /**
+ * What `hirdd` does when a turn of the instance stops on its account's usage limit
+ * (P630), under the `limitReached` capability.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type LimitAction = "nothing" | "resumeAtReset";
+
+/**
  * `listModels`: the instances on the destination and their models.
  */
 export type ListModelsQuery = { [key: string]: unknown };
@@ -5196,6 +5204,11 @@ export interface ProviderInstanceConfig {
    */
   name?: string | null;
   /**
+   * "When the limit is reached" (P630), under the `limitReached` capability. Absent:
+   * `nothing`.
+   */
+  onLimit?: LimitAction | null;
+  /**
    * "Trust folders HIRD works in" (D147): under the `folderTrust` capability, mark the
    * folder of a thread HIRD starts in a user's project as trusted in the harness. Absent:
    * on.
@@ -5293,6 +5306,10 @@ export interface ProviderInstanceUpdateParams {
    * New name: absent = unchanged, `null` = remove the name.
    */
   name?: string | null;
+  /**
+   * New "When the limit is reached" choice (P630). `nothing` clears it.
+   */
+  onLimit?: LimitAction | null;
   /**
    * Operation id.
    */
@@ -8240,6 +8257,10 @@ export interface ThreadWake {
    */
   queued?: boolean;
   /**
+   * Why HIRD wakes the thread. Absent: the thread asked for it (`wake_me_in`).
+   */
+  reason?: WakeReason | null;
+  /**
    * Wakes still to run.
    */
   remaining: number;
@@ -9221,6 +9242,13 @@ export interface WaitTarget {
    */
   state: ThreadState;
 }
+
+/**
+ * Why a schedule wakes its thread, when it was not the thread's own `wake_me_in`.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type WakeReason = "limitReset";
 
 /**
  * Resolve the exact delegated plan exit of a direct worker.

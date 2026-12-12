@@ -354,8 +354,13 @@ confirmed.
   no approval itself; the harness asks less.
 - **Tell me when it finishes (P629).** The notification names the thread and its state only,
   and its content is private on the lock screen, as a request's is.
-- **Resume at a limit (P630).** Off by default, per instance. The wake carries no new text
-  from anyone: it continues the user's own turn. It never answers a pending request.
+- **Resume at a limit (P630).** Off by default, per instance, set only through
+  `providerInstance/update` by an attached client, and refused for an instance without
+  `limitReached`. The wake carries no new text from anyone: HIRD hands the harness a fixed
+  notice of its own, attributed to HIRD, never presented as the user's. It is not scheduled
+  while a request waits for the user and never answers one. One wake per limit, at the reset
+  time the harness reported; a missing or past time schedules nothing, so a wrong time cannot
+  loop. It opens no listener and adds no remote command.
 - **Full-text search (P631).** The index is a user-only file on the target and holds text the
   harness and the journal already hold; answers to secret questions are never indexed.
   Results go only to clients attached to the hub and, through the mesh tool, to agents that

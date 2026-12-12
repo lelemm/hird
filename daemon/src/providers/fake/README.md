@@ -16,7 +16,8 @@ Instance `env` options: `FAKE_STORE=<dir>` (conversation store; two instances wi
 store share conversations and allow native fork), `FAKE_SEED=0` (no pre-existing "outside"
 threads), `FAKE_NATIVE_FORK=0` (no `threadFork`), `FAKE_PACE_MS=<n>` (delay between deltas,
 default 5), `FAKE_STATUS=<providerStatus>` (e.g. `needsAuth`, to test status handling),
-`FAKE_STEER=0` (no `steer`: a harness that cannot steer), `FAKE_USER_SHELL=0` (no
+`FAKE_STEER=0` (no `steer`: a harness that cannot steer), `FAKE_LIMIT=0` (no `limitReached`: a
+harness that does not tell a limit from another failure, P630), `FAKE_USER_SHELL=0` (no
 `userShellCommand`; with it, a `!command` (P344) becomes one turn: a `userShell` command item with
 the output `fake ran: <command>` — exit 1 when the command contains `fail`, a second's wait when it
 contains `slow` — then the answer `Answered: <command>`; each is recorded in `shellRuns`), `FAKE_FORCE_STOP=0` (no `forceStop`:
@@ -67,6 +68,7 @@ Steps run in order.
 | `/fake sleep <ms>` | Pause. |
 | `/fake pace <ms>` | Delay between deltas for the rest of the turn. |
 | `/fake fail <message>` | The turn fails with that error. |
+| `/fake limit [seconds]` | The account's usage limit ends the turn (P630): it fails with "You've hit your usage limit." and, unless `FAKE_LIMIT=0`, says so with `limit: { resetsAt }` — now plus `seconds`, or no time without them. |
 | `/fake usage` | A `usageUpdated` event. |
 | `/fake inputs` | An agent message listing what the provider was handed: `image <path> <mediaType>` per image input and `file <path> <name>` per file part (or `Inputs: none`). |
 | `/fake in-use [holder] [ms]` | After the turn, the thread is held by another program (`external`), released after `ms` if given. |

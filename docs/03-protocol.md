@@ -328,7 +328,7 @@ all are additive and older hubs may return method not found. See the
 | --- | --- |
 | `provider/list` | All provider instances on this target, each with a full [descriptor](04-providers.md#the-contract): status, backend in use, capabilities, models. |
 | `provider/refresh` | Force a re-probe of one instance or all (re-detect install, sign-in, models). |
-| `providerInstance/add` · `update` · `remove` | Manage instances: kind, optional name, endpoint settings such as a socket path. |
+| `providerInstance/add` · `update` · `remove` | Manage instances: kind, optional name, endpoint settings such as a socket path. `update` also takes `onLimit` (P630, *Proposed*): `nothing` (stored as absent, the default) or `resumeAtReset`, refused with `capability_missing` unless the instance reports `limitReached`. It changes no connection. |
 | → `provider/updated` | An instance's descriptor changed. Carries a monotonically increasing `revision`. |
 
 ### Threads
@@ -348,7 +348,7 @@ all are additive and older hubs may return method not found. See the
 | `thread/compact` | `{ opId, threadId }` → `{}` once the harness confirms context compaction. Requires `compact`, an idle thread without a pending request, and writer ownership. Queued messages wait. The journal retains prior messages and records the native compaction notice. |
 | `thread/delete` | `{ opId, threadId, alsoInHarness }` (D110). Removes HIRD's record and journal after any requested native delete succeeds. `alsoInHarness: true` (only under `threadDelete`) asks the harness to delete its session first. A failed native request can leave a partially removed native footprint. The planned family operation requires independent read-back. Absent means `false`. Without it, discovery leaves the session out until it is looked up by id. Followed by `thread/removed`. |
 | `thread/move` | `{ opId, threadId, project?, worktree? }` → `{ thread, workingDirectory? }` (D144). Lists the thread under another project of the **same target** (and optionally a checkout of its repository, by root); without `project` the placement is forgotten. `ThreadSummary.placement` carries it. Under the provider's `threadMoveWorkingDirectory` the agent's folder follows from its next turn, and `workingDirectory` names it; otherwise only the placement changes. Refused for an archived thread and one in use elsewhere (`thread_in_use`). Offered under `threadMove`. Followed by `thread/updated`. |
-| `thread/wakeStop` | `{ opId, threadId, wakeId }` → `{}` under `threadWake`. Cancels the named schedule, including a queued wake. If it has ended or been replaced, the request succeeds without affecting any newer schedule. The optional `ThreadSummary.wake` reports the schedule ID, remaining and total counts, its queued state, and the next deadline when known. |
+| `thread/wakeStop` | `{ opId, threadId, wakeId }` → `{}` under `threadWake`. Cancels the named schedule, including a queued wake. If it has ended or been replaced, the request succeeds without affecting any newer schedule. The optional `ThreadSummary.wake` reports the schedule ID, remaining and total counts, its queued state, and the next deadline when known. `reason: "limitReset"` marks the one wake HIRD keeps for a thread its usage limit stopped (P630); absent, the thread asked for it. |
 | → `thread/updated` · `thread/patched` · `thread/removed` | Index changes pushed while connected, including for threads created outside HIRD. `thread/patched` only under the client feature `indexPatches` ([the thread index](#the-thread-index), P619). |
 
 ### Turns

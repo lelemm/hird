@@ -913,6 +913,7 @@ fn providers(app: &HirdApp, target: Option<&TargetId>) -> Value {
         let preferences = [
             ("tools", "provider.outside", model::PROVIDER_TOOLS, model::PROVIDER_TOOLS_CAPTION, Some(row.outside_tools)),
             ("trust", "provider.trust", model::PROVIDER_TRUST, model::PROVIDER_TRUST_CAPTION, row.trust_folders),
+            ("limit", "provider.resumeAtLimit", model::PROVIDER_LIMIT, model::PROVIDER_LIMIT_CAPTION, row.resume_at_limit),
         ];
         let mut compact = Vec::new();
         for (key, command, label, detail, on) in preferences {
@@ -2073,7 +2074,7 @@ pub(super) fn command(
             app.ui.set.edit = Some((target, instance, name, socket));
             return Ok(());
         }
-        "provider.enabled" | "provider.outside" | "provider.trust" | "provider.save"
+        "provider.enabled" | "provider.outside" | "provider.trust" | "provider.resumeAtLimit" | "provider.save"
         | "provider.remove" => provider_command(app, id, values)?,
         "diag.target" => {
             app.ui.set.diag_target = Some(target_id(app, values)?);
@@ -2404,6 +2405,9 @@ fn provider_command(app: &mut HirdApp, id: &str, values: &Value) -> Result<Actio
         "provider.outside" => Ok(Action::OutsideTools(target, instance, checked(values)?)),
         "provider.trust" if row.trust_folders.is_some() => {
             Ok(Action::TrustFolders(target, instance, checked(values)?))
+        }
+        "provider.resumeAtLimit" if row.resume_at_limit.is_some() => {
+            Ok(Action::ResumeAtLimit(target, instance, checked(values)?))
         }
         "provider.remove" if row.editable => Ok(Action::RemoveInstance(target, instance)),
         "provider.save"

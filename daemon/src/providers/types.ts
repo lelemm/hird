@@ -395,6 +395,12 @@ export type ProviderEvent =
       error?: string | null;
       usage?: TokenUsage | null;
       at?: Timestamp;
+      /**
+       * The account's usage limit ended this turn (`limitReached`, P630), as the harness
+       * reported it distinctly from other failures. `resetsAt`: when the limit resets, as the
+       * harness reported it; absent when it did not say.
+       */
+      limit?: { resetsAt?: Timestamp | null };
       persisted?: (error?: unknown) => void;
     }
   | { type: "itemStarted"; thread: NativeId; item: Item }

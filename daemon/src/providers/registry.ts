@@ -538,6 +538,14 @@ export class ProviderRegistry {
     // "Trust folders HIRD works in" (D147): absent in the stored configuration means on.
     if (params.trustFolders === true) delete config.trustFolders;
     else if (params.trustFolders === false) config.trustFolders = false;
+    // "When the limit is reached" (P630): absent means nothing; only under `limitReached`.
+    if (params.onLimit !== undefined && params.onLimit !== null) {
+      if (params.onLimit === "nothing") delete config.onLimit;
+      else if (params.onLimit !== "resumeAtReset") throw new RpcError("invalid_params", `unknown limit action ${String(params.onLimit)}`);
+      else if (!(instance.descriptor.capabilities ?? []).includes("limitReached")) {
+        throw new RpcError("capability_missing", `${instance.descriptor.displayName} does not report when a usage limit ends a turn`);
+      } else config.onLimit = "resumeAtReset";
+    }
     if (params.approvalExplanationModel !== undefined) {
       if (!instance.provider?.explainCommand) {
         throw new RpcError("capability_missing", "this provider cannot explain command approvals");
@@ -557,7 +565,8 @@ export class ProviderRegistry {
     else this.stored.push(config);
     this.save();
     // Only hirdd's own switch changed: the provider and its connection are kept.
-    if (params.trustFolders !== undefined && params.trustFolders !== null && canonical({ ...config, trustFolders: null }) === canonical({ ...instance.config, trustFolders: null })) {
+    const ownOnly = (params.trustFolders !== undefined && params.trustFolders !== null) || (params.onLimit !== undefined && params.onLimit !== null);
+    if (ownOnly && canonical({ ...config, trustFolders: null, onLimit: null }) === canonical({ ...instance.config, trustFolders: null, onLimit: null })) {
       instance.config = config;
       return config;
     }

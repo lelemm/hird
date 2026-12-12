@@ -72,3 +72,24 @@ export function sameReport(a: RateLimitReport | null, b: RateLimitReport | null)
 export function nowIso(now: number = Date.now()): string {
   return new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
+
+/**
+ * When an account whose usage limit stopped a turn can work again (P630): the latest reset of
+ * the windows that are used up and still in the future. Null when no used-up window says when
+ * it resets.
+ */
+export function exhaustedReset(windows: readonly RateLimitWindow[], now: number = Date.now()): string | null {
+  let latest: number | null = null;
+  for (const w of windows) {
+    if (w.usedPercent < 100 || !w.resetsAt) continue;
+    const at = Date.parse(w.resetsAt);
+    if (Number.isFinite(at) && at > now && (latest === null || at > latest)) latest = at;
+  }
+  return latest === null ? null : nowIso(latest);
+}
+
+/** A reported reset time if it is still in the future, else null. */
+export function futureReset(at: string | null | undefined, now: number = Date.now()): string | null {
+  const ms = at ? Date.parse(at) : NaN;
+  return Number.isFinite(ms) && ms > now ? nowIso(ms) : null;
+}

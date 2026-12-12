@@ -844,6 +844,66 @@ Values below are as shaped, not as observed.
 - Where they come from: plan limits only apply to a first-party claude.ai sign-in; the usage
   report says `rate_limits_available: false` for API keys and cloud providers.
 
+## A turn ended by the usage limit (verified 2026-12-12, P630)
+
+Whether each harness says *this turn stopped because the account's usage limit is reached*,
+distinctly from other failures, and when the limit resets. No account was driven into a limit:
+Codex was read from `codex app-server generate-ts` (codex-cli **0.172.0**) and from a **recorded
+rollout** in `~/.codex/sessions/` in which a real turn had ended on the limit (2026-12-04);
+Claude Code from the Agent SDK's `sdk.d.ts` (**0.3.346**, `npm pack`) and the installed CLI's
+bundled code (**2.1.332**, read with `grep -a`), with no recorded stream of a limit available.
+
+**Codex — distinct, with the reset time: yes.**
+
+- A turn the limit ends finishes `status: "failed"` with `Turn.error: TurnError { message,
+  codexErrorInfo, additionalDetails }` where `codexErrorInfo` is **`"usageLimitExceeded"`**.
+  The same value comes in the `error` notification (`ErrorNotification { error, willRetry,
+  threadId, turnId }`). `CodexErrorInfo` keeps it apart from `rateLimitExceeded` (transient),
+  `apiKeySpendLimitExceeded`, `projectSpendLimitExceeded`, `organizationSpendLimitExceeded`,
+  `sessionBudgetExceeded` and `serverOverloaded`.
+- `TurnError` carries **no reset time** of its own except in the human message ("…or try again
+  at Dec 10th, 2026 7:15 AM.", in the user's time zone, not parsed). The time comes from the
+  rate-limit snapshot: in the recording, the `token_count` event just before the ending had
+  `rate_limits.primary = { used_percent: 100.0, window_minutes: 10080, resets_at: 1796897737 }`,
+  which is exactly the time in the message (2026-12-10 10:15:37 UTC = 07:15 in São Paulo). The
+  app-server forwards these as `account/rateLimits/updated` (`RateLimitWindow { usedPercent,
+  windowDurationMins, resetsAt }`, Unix seconds). The recording also had a sparse snapshot
+  for another bucket (`limit_id: "premium"`, all windows null) right after it, so a reader
+  must merge, not replace (as D161 already does).
+- In the rollout the ending is `event_msg` `task_complete` with `error: { message,
+  codex_error_info: "usage_limit_exceeded" }`; the app-server renders it in camel case.
+- `RateLimitSnapshot.rateLimitReachedType` (`rate_limit_reached`, `workspace_*_credits_depleted`,
+  `workspace_*_usage_limit_reached`) exists, but was null in the recording; HIRD does not rely on
+  it.
+
+So `hirdd` reads a turn as limited when the turn fails with `usageLimitExceeded` (or a final
+`error` notification said so for that turn), and takes the reset as the latest future
+`resetsAt` among the windows at 100 %.
+
+**Claude Code — distinct, with the reset time: yes, from the declared types and the CLI's
+code (not yet seen in a recorded stream).**
+
+- When the API refuses a claude.ai sign-in with 429 on its plan limit, the CLI builds a
+  synthetic assistant message (`model: "<synthetic>"`, text "You've hit your … · resets …")
+  with **`error: "rate_limit"`** (`SDKAssistantMessageError`), and sets the limit state to
+  `status: "rejected"`, which reaches the stream as **`rate_limit_event`** with
+  `rate_limit_info: { status: "rejected", resetsAt (Unix seconds), rateLimitType, … }`.
+- `error: "rate_limit"` alone is not enough: the CLI also uses it for a plain 429 on an API key
+  (no plan limit, no `rejected` event, no reset). `SDKAPIRetryMessage` carries the same error
+  value while it is still retrying; that is a `system` message, not the ending.
+- `TerminalReason` on the result has `blocking_limit` and `five_hour_line_reached`, but the SDK
+  declares it optional and HIRD does not rely on it.
+
+So `hirdd` reads a turn as limited when one of its main-thread assistant messages has
+`error: "rate_limit"`, and takes the reset from the last `rejected` `rate_limit_event`, else
+from a window at 100 % (D161's windows). An `allowed` event clears the remembered refusal. With
+neither, the turn is still limited but has no reset, and HIRD does not resume it by itself.
+
+**What HIRD offers from this.** Both providers declare `limitReached` and put
+`limit: { resetsAt }` on the ending (`turnCompleted`). An instance whose harness cannot tell a
+limit from another failure does not declare it, and Settings offers no choice for it. Re-check
+on every harness update: `codexErrorInfo` is an open list and the SDK's error value may move.
+
 ## A subagent's requests (verified 2026-11-22)
 
 Observed for D162 with one throwaway session (a temporary folder, Haiku) against Claude Code

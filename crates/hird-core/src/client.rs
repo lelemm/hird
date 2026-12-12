@@ -5726,6 +5726,18 @@ impl Client {
         self.routed(target, m::PROVIDER_INSTANCE_UPDATE, json!({ "opId": op, "id": id, "trustFolders": on }), Call::InstanceChanged(target.clone()));
     }
 
+    /// "When the limit is reached" (P630): **Resume when it resets** (`true`) or **Do nothing**,
+    /// stored in the instance's configuration on the target.
+    pub fn set_resume_at_limit(&mut self, target: &TargetId, id: &InstanceId, on: bool) {
+        let op = self.op_id();
+        let action = if on { hird_protocol::LimitAction::ResumeAtReset } else { hird_protocol::LimitAction::Nothing };
+        if let Some(c) = self.state.targets.iter_mut().find(|t| &t.entry.id == target).and_then(|t| t.instance_configs.as_mut()).and_then(|cs| cs.iter_mut().find(|c| &c.id == id)) {
+            // Shown at once; the reply replaces it with what the target stored.
+            c.on_limit = on.then_some(hird_protocol::LimitAction::ResumeAtReset);
+        }
+        self.routed(target, m::PROVIDER_INSTANCE_UPDATE, json!({ "opId": op, "id": id, "onLimit": action }), Call::InstanceChanged(target.clone()));
+    }
+
     /// Set a model recommendation on this target, or restore the generated value.
     pub fn set_model_best_use(&mut self, target: &TargetId, instance: InstanceId, model: hird_protocol::ModelId,
         expected_model: hird_protocol::ModelId, summary: Option<String>) {

@@ -1024,6 +1024,7 @@ pub(crate) enum Action {
     RemoveInstance(TargetId, InstanceId),
     OutsideTools(TargetId, InstanceId, bool),
     TrustFolders(TargetId, InstanceId, bool),
+    ResumeAtLimit(TargetId, InstanceId, bool),
     ModelBestUse(TargetId, InstanceId, hird_protocol::ModelId, hird_protocol::ModelId, Option<String>),
     ModelEnabled(TargetId, InstanceId, hird_protocol::ModelId, bool),
     ApprovalExplanationModel(TargetId, InstanceId, Option<hird_protocol::ModelId>),
@@ -2955,6 +2956,7 @@ impl HirdApp {
                 Action::RemoveInstance(t, i) => self.client.remove_instance(&t, &i),
                 Action::OutsideTools(t, i, on) => self.client.set_outside_tools(&t, &i, on),
                 Action::TrustFolders(t, i, on) => self.client.set_trust_folders(&t, &i, on),
+                Action::ResumeAtLimit(t, i, on) => self.client.set_resume_at_limit(&t, &i, on),
                 Action::ModelBestUse(target, instance, model, expected, summary) => {
                     self.client.set_model_best_use(&target, instance, model, expected, summary);
                 }

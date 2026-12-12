@@ -1932,3 +1932,43 @@ test("Codex refuses incomplete side-chat context, retains recent text and verifi
     await session.close();
   } finally { await r.done(); }
 });
+
+test("P630: a turn that Codex ends with usageLimitExceeded reports the limit and the used-up window's reset", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("start fixture"));
+    const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+    // As a recorded rollout showed (2026-12-04, codex 0.172.0): the snapshot with the window
+    // used up comes just before the turn's ending.
+    r.fake.push({ method: "account/rateLimits/updated", params: { rateLimits: {
+      limitId: "codex", limitName: null, primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt }, secondary: null,
+      credits: null, individualLimit: null, spendControlReached: null, planType: "pro", rateLimitReachedType: null } } });
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "failed", items: [],
+      error: { message: "You've hit your usage limit.", codexErrorInfo: "usageLimitExceeded", additionalDetails: null } } } });
+    await until(() => r.events.some((e) => e.type === "turnCompleted"));
+    const done = r.events.find((e) => e.type === "turnCompleted") as Extract<ProviderEvent, { type: "turnCompleted" }>;
+    assert.equal(done.status, "failed");
+    assert.deepEqual(done.limit, { resetsAt: new Date(resetsAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") });
+    assert.ok((await r.provider.probe()).capabilities.includes("limitReached"));
+  } finally {
+    await r.done();
+  }
+});
+
+test("P630: another Codex failure, even a transient rate limit, is not a usage limit", async () => {
+  const r = await rig();
+  try {
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("start fixture"));
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "failed", items: [],
+      error: { message: "Rate limited", codexErrorInfo: "rateLimitExceeded", additionalDetails: null } } } });
+    await until(() => r.events.some((e) => e.type === "turnCompleted"));
+    const done = r.events.find((e) => e.type === "turnCompleted") as Extract<ProviderEvent, { type: "turnCompleted" }>;
+    assert.equal(done.limit, undefined);
+  } finally {
+    await r.done();
+  }
+});
