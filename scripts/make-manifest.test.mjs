@@ -68,6 +68,23 @@ test("the Android app is an artefact of its own", () => {
   assert.equal(a.url, "https://github.com/lelemm/hird/releases/download/v0.1.0/hird-android-0.1.0-build.1005.apk");
 });
 
+test("the browser extension zip has a verifiable release entry", () => {
+  const { dir, list } = files();
+  const name = "hird-browser-extension-0.1.0-1005.zip";
+  const path = join(dir, name);
+  const bytes = Buffer.from("extension zip bytes");
+  writeFileSync(path, bytes);
+  const m = makeManifest({ ...base, files: [...list, { component: "browser-extension", path }] });
+  assert.deepEqual(m.artifacts.find((a) => a.component === "browser-extension"), {
+    name,
+    component: "browser-extension",
+    version: "0.1.0+1005",
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    url: `https://github.com/lelemm/hird/releases/download/v0.1.0/${name}`,
+  });
+});
+
 test("the Linux hub and desktop archive have downloadable and verifiable entries", () => {
   const { dir, list } = files();
   const path = join(dir, "hird-hub-linux-x86_64");

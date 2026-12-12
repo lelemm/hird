@@ -107,7 +107,7 @@ Review any change that touches one of these with the matching rules below.
     operations, without fallback. Paths are arguments to Git, not shell commands. The selected
     context is used throughout the call, including push and PR creation; it does not change
     the calling thread or grant access to other repositories.
-13. **CI and release workflows** (`.github/workflows/`): build and sign what every user installs.
+13. **CI and release workflows** (`.github/workflows/`): build the release artefacts and sign the Android APK.
 14. **Project clone** (`project/clone`, `daemon/src/forge/clone.ts`, P615): clones a URL the
     user typed into a folder on the target, then makes it a project. For a GitHub or Azure
     DevOps HTTPS URL it reads the target's `gh auth token` or an `az` access token and hands it
@@ -317,9 +317,12 @@ inspection executes catalog files, and neither alters a loaded revision.
   `storage` and `alarms`, and can drive any tab of its profile. It acts only for a `hirdd` that
   proved it holds the profile's pairing secret, dials only `ws://127.0.0.1:<the paired port>`,
   never listens, and carries out only its fixed list of tab, window and debugger operations.
-  Its source is `extension/`; the release builds it reproducibly (`scripts/build-extension.mjs`)
-  and lists its SHA-256 like every artefact. Its id comes from a public key in its manifest; no
-  private key exists, and a store listing would bring an id of its own.
+  The GitHub release builds the zip reproducibly from `extension/` with
+  `scripts/build-extension.mjs`. HIRD publishes to no store. On each [manual install or
+  update](install.md#browser-extension), the user verifies the zip's name, size and SHA-256
+  against the same release's `manifest.json`. Neither the zip nor the release manifest is
+  signed. The public key in the extension manifest fixes its id but cannot authenticate the
+  files. Anyone who can write the unpacked folder can change code the browser will load.
 - **Pairing is the user's act.** A profile is paired only by the user pasting a one-time code
   that HIRD showed them into that profile's extension popup; it expires after 10 minutes and
   works once. Each pairing has its own secret (`~/.hird/target-browser.json`, `0600`), so
