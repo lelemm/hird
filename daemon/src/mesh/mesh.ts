@@ -1911,6 +1911,12 @@ export class Mesh implements CoreMeshHooks {
     if (this.stopping.signal.aborted) throw new ToolError("hirdd is stopping");
     let id = this.browserOpen.get(key);
     if (!id || rt.requests.get(id)?.state !== "pending") {
+      // One open request per thread and profile, also across a restart (the index is in memory).
+      id = [...rt.requests.values()].find(r => r.state === "pending" && r.requestKind === "browserPermission"
+        && r.raised?.request.requestKind === "browserPermission" && r.raised.request.pairing === ask.pairing)?.requestId;
+      if (id) this.browserOpen.set(key, id);
+    }
+    if (!id || rt.requests.get(id)?.state !== "pending") {
       let raising = this.browserRaising.get(key);
       if (!raising) {
         const fresh = randomId("bp-", 12);
@@ -1925,11 +1931,15 @@ export class Mesh implements CoreMeshHooks {
     const answer = known?.state === "resolved" && known.resolution?.answer?.requestKind === "browserPermission"
       ? known.resolution.answer.allow
       : await new Promise<boolean | null>((resolve) => {
-        const timer = setTimeout(() => resolve(null), this.permissionWaitMs);
+        const waiter = (allow: boolean) => { clearTimeout(timer); resolve(allow); };
+        // A waiter that gave up is removed, so a later answer is told to the agent as a notice.
+        const timer = setTimeout(() => {
+          const left = (this.browserWaiters.get(id!) ?? []).filter(w => w !== waiter);
+          if (left.length) this.browserWaiters.set(id!, left); else this.browserWaiters.delete(id!);
+          resolve(null);
+        }, this.permissionWaitMs);
         timer.unref();
-        const list = this.browserWaiters.get(id!) ?? [];
-        list.push((allow) => { clearTimeout(timer); resolve(allow); });
-        this.browserWaiters.set(id!, list);
+        this.browserWaiters.set(id!, [...(this.browserWaiters.get(id!) ?? []), waiter]);
       });
     if (answer === null) {
       throw new RpcError("policy_denied", `The user has not yet answered whether this thread's agents may use ${where}. The request stays open in the thread; try again after they answer. Listing the tabs needs no permission.`);

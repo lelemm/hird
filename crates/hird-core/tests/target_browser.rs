@@ -81,3 +81,40 @@ fn a_thread_uses_a_paired_profile_and_shows_its_tab_through_a_cast() {
     assert!(c.state.target_browser.threads[&key].tabs.is_empty());
     assert!(hub.target_browser_seen().iter().any(|(m, p)| m == "targetBrowser/uncast" && p["cast"] == cast));
 }
+
+#[test]
+fn answers_are_kept_not_asked_again_every_pass_and_an_ended_cast_waits_for_the_user() {
+    let (mut c, hub) = boot();
+    let target = c.state.targets.iter().find(|t| t.connected()).unwrap().entry.id.clone();
+    enable(&mut c, &target);
+    let thread = c.state.threads.keys().find(|k| k.target == target).unwrap().thread.clone();
+    let key = ThreadKey::new(target.clone(), thread);
+    let asked = |hub: &hird_core::demo::DemoHub, m: &str| hub.target_browser_seen().iter().filter(|(x, _)| x == m).count();
+
+    // Every pass asks, but only the first one goes out (no request/repaint loop).
+    for _ in 0..5 {
+        c.target_browser_refresh(&target);
+        c.target_browser_thread(&key);
+        settle(&mut c, &hub);
+    }
+    assert_eq!(asked(&hub, "targetBrowser/list"), 1);
+    assert_eq!(asked(&hub, "targetBrowser/tabs"), 1);
+
+    // Choosing a profile is assumed at once, so a pass before the answer keeps the new tab.
+    c.target_browser_use(&key, Some("p-demo-work"));
+    assert_eq!(c.state.target_browser.threads[&key].pairing.as_deref(), Some("p-demo-work"));
+    settle(&mut c, &hub);
+    c.target_tab_open(&key, "http://localhost:5173/");
+    settle(&mut c, &hub);
+    let tab = c.state.target_browser.threads[&key].tabs[0].tab.clone();
+
+    // An ended cast keeps its reason; it is not replaced until the user shows the tab again.
+    let viewport = TargetBrowserViewport { width: 800, height: 600, scale: 1., mobile: false, touch: false };
+    let cast = c.target_cast(&key, &tab, viewport.clone());
+    settle(&mut c, &hub);
+    c.state.target_browser.casts.get_mut(&cast).unwrap().ended = Some("The tab is shown on another device.".into());
+    assert_eq!(c.target_cast(&key, &tab, viewport.clone()), cast, "not restarted by itself");
+    assert_eq!(asked(&hub, "targetBrowser/cast"), 1);
+    c.target_uncast(&cast);
+    assert_ne!(c.target_cast(&key, &tab, viewport), cast, "Show again starts a new one");
+}

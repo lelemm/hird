@@ -37,18 +37,42 @@ impl Client {
         self.state.target(target).is_some_and(|t| t.connected() && t.entry.state.daemon.as_ref().is_some_and(|d| d.target_browser))
     }
 
-    /// Ask for a target's browsers and profiles, once until it answers or changes.
+    /// Whether the target can reach its browsers now. While it cannot, what this window knew of
+    /// them is dropped, so it is asked again once the target is back.
+    fn target_browser_live(&mut self, target: &TargetId) -> bool {
+        if self.target_browser_supported(target) {
+            return true;
+        }
+        let tb = &mut self.state.target_browser;
+        if tb.lists.contains_key(target) || tb.asked_lists.contains(target) || tb.threads.keys().any(|k| &k.target == target) {
+            tb.lists.remove(target);
+            tb.asked_lists.retain(|t| t != target);
+            tb.threads.retain(|k, _| &k.target != target);
+            tb.asked_threads.retain(|k| &k.target != target);
+        }
+        false
+    }
+
+    /// Ask for a target's browsers and profiles once; `targetBrowser/changed` keeps them current.
     pub fn target_browser_refresh(&mut self, target: &TargetId) {
-        if !self.target_browser_supported(target) || self.state.target_browser.asked_lists.contains(target) {
+        if !self.target_browser_live(target) {
+            return;
+        }
+        let tb = &self.state.target_browser;
+        if tb.asked_lists.contains(target) || tb.lists.contains_key(target) {
             return;
         }
         self.state.target_browser.asked_lists.push(target.clone());
         self.routed(target, m::TARGET_BROWSER_LIST, json!({}), Call::TargetBrowser(TbCall::List(target.clone())));
     }
 
-    /// Ask for a thread's profile and tabs on its target, once until it answers or changes.
+    /// Ask for a thread's profile and tabs once; `targetBrowser/tabsChanged` keeps them current.
     pub fn target_browser_thread(&mut self, key: &ThreadKey) {
-        if !self.target_browser_supported(&key.target) || self.state.target_browser.asked_threads.contains(key) {
+        if !self.target_browser_live(&key.target) {
+            return;
+        }
+        let tb = &self.state.target_browser;
+        if tb.asked_threads.contains(key) || tb.threads.contains_key(key) {
             return;
         }
         self.state.target_browser.asked_threads.push(key.clone());
@@ -83,6 +107,10 @@ impl Client {
     /// The thread's browser uses this paired profile, or (`None`) stops using the target, which
     /// closes its tabs there.
     pub fn target_browser_use(&mut self, key: &ThreadKey, pairing: Option<&str>) {
+        // Assumed until the answer, so a pass in between does not undo what the user just chose.
+        if let Some(s) = self.state.target_browser.threads.get_mut(key) {
+            s.pairing = pairing.map(str::to_owned);
+        }
         let op = self.op_id();
         self.routed(&key.target, m::TARGET_BROWSER_USE, json!({ "opId": op, "threadId": key.thread, "pairing": pairing }),
             Call::TargetBrowser(TbCall::ThreadOp(key.clone())));
@@ -113,17 +141,17 @@ impl Client {
     /// Show a thread's tab here: a cast with this window's view. Returns the cast id; an existing
     /// cast of the same tab is kept, with its view updated through the next input.
     pub fn target_cast(&mut self, key: &ThreadKey, tab: &str, viewport: TargetBrowserViewport) -> String {
-        if let Some((id, _)) = self.state.target_browser.cast_of(key, tab).filter(|(_, c)| c.ended.is_none()) {
+        // An ended cast stays, with its reason, until the user shows the tab again (which
+        // forgets it); it is never restarted by itself.
+        if let Some((id, _)) = self.state.target_browser.cast_of(key, tab) {
             let id = id.clone();
             let cast = self.state.target_browser.casts.get_mut(&id).expect("found");
-            if cast.viewport != viewport {
+            if cast.ended.is_none() && cast.viewport != viewport {
                 cast.viewport = viewport.clone();
                 cast.new_viewport = Some(viewport);
             }
             return id;
         }
-        // Ended casts of this tab are forgotten when a new one starts.
-        self.state.target_browser.casts.retain(|_, c| !(&c.key == key && c.tab == tab));
         self.state.target_browser.next_cast += 1;
         let id = format!("{}-{}-{}", self.state.client_id.clone().unwrap_or_default(), self.run, self.state.target_browser.next_cast);
         self.state.target_browser.casts.insert(id.clone(), Cast::new(key.clone(), tab.to_owned(), viewport.clone()));
@@ -243,10 +271,15 @@ impl Client {
 
     pub(super) fn on_target_browser_error(&mut self, call: TbCall, error: &ErrorObject) {
         match call {
-            TbCall::List(target) => self.state.target_browser.asked_lists.retain(|t| t != &target),
-            TbCall::Thread(key) => self.state.target_browser.asked_threads.retain(|k| k != &key),
+            // Not asked again until the target reconnects: a failing answer must not loop.
+            TbCall::List(_) | TbCall::Thread(_) => {}
             TbCall::Pair(_) | TbCall::Act(_) => self.error(None, error.message.clone()),
-            TbCall::ThreadOp(key) => self.error(Some(key), error.message.clone()),
+            TbCall::ThreadOp(key) => {
+                // What this window assumed is dropped; the thread's state is asked again.
+                self.state.target_browser.threads.remove(&key);
+                self.state.target_browser.asked_threads.retain(|k| k != &key);
+                self.error(Some(key), error.message.clone());
+            }
             TbCall::Cast(cast) | TbCall::Quiet(cast) => {
                 if let Some(c) = self.state.target_browser.casts.get_mut(&cast) {
                     c.ended.get_or_insert_with(|| error.message.clone());
