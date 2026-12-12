@@ -113,6 +113,8 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
     val c = LocalHird.current
     val small = LocalType.current.small
     val metrics = LocalMetrics.current
+    val countSize = metrics.number("agentsPill", "count", 14f).sp
+    val denominatorSize = metrics.number("agentsPill", "denominator", 11f).sp
     val context = LocalContext.current
     val telemetry = view["telemetry"]
     val showMetrics = telemetry != null && (!compactMetrics || hasResourceAlert(telemetry))
@@ -150,11 +152,11 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
                         Toast.makeText(context, e.summary, Toast.LENGTH_LONG).show()
                     }).semantics { contentDescription = "${e.label}, ${e.summary}" },
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    if (e.id == "workers") DesignIcon("branch", c.muted, size = 14.dp)
-                    else T(e.glyph, small.copy(fontSize = 11.sp), c.muted)
-                    T(e.alive.toString(), small.copy(fontSize = 14.sp), c.text, weight = FontWeight.Bold, maxLines = 1)
+                    if (e.id == "workers") DesignIcon("branch", c.muted, size = metrics.icon)
+                    else T(e.glyph, small.copy(fontSize = denominatorSize), c.muted)
+                    T(e.alive.toString(), small.copy(fontSize = countSize), c.text, weight = FontWeight.Bold, maxLines = 1)
                 }
-            } else T(e.glyph, small.copy(fontSize = 11.sp), c.muted)
+            } else T(e.glyph, small.copy(fontSize = denominatorSize), c.muted)
             is PillEntry.Agent -> PillAgent(e)
             is PillEntry.More -> Box(Modifier.fillMaxWidth().heightIn(min = metrics.touch)
                 .combinedClickable(onClickLabel = "Show hidden agents", onClick = { onOpen(true) }, onLongClick = {
@@ -175,10 +177,10 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
                 }
                 Row(Modifier.align(Alignment.BottomCenter).background(c.raised), verticalAlignment = Alignment.CenterVertically) {
                     if (e.alive > 0) {
-                        T(e.alive.toString(), small.copy(fontSize = 14.sp), c.text, weight = FontWeight.Bold, maxLines = 1)
+                        T(e.alive.toString(), small.copy(fontSize = countSize), c.text, weight = FontWeight.Bold, maxLines = 1)
                     }
                     T(if (e.alive > 0) "/${e.hidden}" else e.hidden.toString(),
-                        small.copy(fontSize = if (e.alive > 0) 11.sp else 14.sp), c.muted, maxLines = 1)
+                        small.copy(fontSize = if (e.alive > 0) denominatorSize else countSize), c.muted, maxLines = 1)
                 }
             }
         }

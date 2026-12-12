@@ -8,7 +8,7 @@ use crate::anchors::PopupSurface as _;
 use egui::{self, Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use hird_core::agents::{AgentRow, AgentsPanel, BudgetLine, DockEntry, RanOut, Flow, Overflow, PanelInput, PanelMode, Relation, card_groups, clusters, docked_clusters, docked_entries, pill, sibling_rows};
 use hird_core::agents::{
-    BUDGET_H, CARD_MARGIN, CARD_W, GLYPH_H, SEP_H, budget_extra,
+    BUDGET_H, CARD_MARGIN, CARD_W, GLYPH_H, PILL_COUNT, PILL_DENOMINATOR, SEP_H, budget_extra,
     card_offset, pill_offset, pill_travel, PILL_RIGHT,
 };
 use hird_core::attention::Mark;
@@ -256,13 +256,13 @@ fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
     if m.needs_you > 0 {
         outlined_glyph(painter, center, 12.0, icon::NEEDS_YOU, p.failed, p);
     }
-    let total = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(if m.alive > 0 { 11.0 } else { 14.0 }), p.text2);
+    let total = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(if m.alive > 0 { PILL_DENOMINATOR } else { PILL_COUNT }), p.text2);
     let right = r.right() + 2.0;
     let origin = pos2(right - total.size().x, center.y + 7.0 - total.size().y / 2.0);
     outlined_text(painter, origin, total, p);
     if m.alive > 0 {
-        let alive = painter.layout_no_wrap(m.alive.to_string(), theme::bold(14.0), p.text);
-        let slash = painter.layout_no_wrap("/".into(), theme::bold(11.0), p.text2);
+        let alive = painter.layout_no_wrap(m.alive.to_string(), theme::bold(PILL_COUNT), p.text);
+        let slash = painter.layout_no_wrap("/".into(), theme::bold(PILL_DENOMINATOR), p.text2);
         let x = origin.x - slash.size().x - 1.0;
         outlined_text(painter, pos2(x, origin.y), slash, p);
         outlined_text(painter, pos2(x - alive.size().x - 1.0, center.y + 7.0 - alive.size().y / 2.0), alive, p);
@@ -588,7 +588,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                         }
                         let (r, resp) = ui.allocate_exact_size(vec2(32.0, GLYPH_H), Sense::hover());
                         if i == header {
-                            let count = ui.painter().layout_no_wrap(totals.alive.to_string(), theme::bold(14.0), p.text);
+                            let count = ui.painter().layout_no_wrap(totals.alive.to_string(), theme::bold(PILL_COUNT), p.text);
                             relation_glyph(ui.painter(), r.center() - vec2(count.size().x / 2.0 + 1.0, 0.0), c.relation, &p);
                             ui.painter().galley(r.center() + vec2(8.0, 0.0) - count.size() / 2.0, count, p.text);
                             resp.on_hover_text(format!("{}\n{summary}", c.relation.heading()));

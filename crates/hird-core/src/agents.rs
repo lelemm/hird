@@ -83,6 +83,8 @@ impl PanelMode {
 
 /// Width of the floating pill and the glyph it shows for each agent.
 pub const PILL_WIDTH: f32 = 44.0;
+pub const PILL_COUNT: f32 = 14.0;
+pub const PILL_DENOMINATOR: f32 = 11.0;
 pub const PILL_ICON: f32 = 26.0;
 
 pub const BUDGET_PILL_TIP: &str = "Agent budget reached · Continue in this card";
