@@ -347,11 +347,17 @@ The rest of this section is *Proposed*.
 - **One session per desktop.** Opening a desktop that has a session joins it, from any client.
   Nothing on the wire names a thread.
 - **One desktop, several routes.** The same Windows host can be reached from two targets (two
-  WSL distributions of one PC, a typed address and a discovered one). Entries are keyed by target,
-  host and port, but a desktop's identity is its server's **certificate**: an entry whose probed
-  certificate is pinned by another entry that has a session is shown as the same desktop
-  (`sameAs`), and opening it joins that session instead of starting a second one, which would
-  disconnect the first.
+  WSL distributions of one PC, a discovered endpoint and a typed address). Entries are keyed by
+  target, host and port; two entries are **the same desktop** only on independent evidence:
+  - two discovered entries whose targets report the same machine identity for that desktop
+    (`machineId` in `desktop/endpoints`: Windows' `MachineGuid`, read without an administrator
+    through `reg.exe query HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid`, or
+    `/etc/machine-id` for a Linux machine's own server) **and** the same certificate;
+  - or entries the user joined explicitly (**This is the same desktop as…**, kept in the hub).
+
+  A certificate alone is not enough: two servers can present one certificate. An entry that is
+  the same desktop as one with a session is shown with it (`sameAs`), and opening it joins that
+  session instead of starting a second one, which would disconnect the first.
 - **Every client that shows it gets the pictures**; input is taken from any of them. The client
   that last interacted **drives**: the desktop's size follows its area, as the cast's viewport
   follows the client that last interacted (P624). The others scale the picture.
