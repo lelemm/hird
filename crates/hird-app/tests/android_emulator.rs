@@ -138,7 +138,7 @@ echo "$*" >> "{log}"
 case "$1" in
   version) echo '{{"cli":"1.0.0","running":"1.0.0","installed":"1.1.0","latest":"2.0.0"}}' ;;
   update) {update} ;;
-  daemon) echo "Daemon restarted" ;;
+  daemon) echo "Daemon $2 done" ;;
   login)
     echo "Open this address: https://sign-in.example.test/device"
     echo "and enter the code: WXYZ-1234"

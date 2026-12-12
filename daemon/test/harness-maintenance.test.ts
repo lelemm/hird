@@ -109,6 +109,8 @@ test("a restart runs only after a confirmation that lists the turns it would int
     const listed = new Map(asked.interrupts?.map((i) => [i.threadId, i.elsewhere]));
     assert.equal(listed.get(running.threadId), false, "HIRD's own turn is listed");
     assert.equal(listed.get(other.threadId), true, "the thread in use elsewhere is listed");
+    // Titled as the thread list shows it (the harness's own title can start with HIRD's input blocks).
+    assert.equal(asked.interrupts?.find((i) => i.threadId === other.threadId)?.title, t.d.core.summaryOf(t.d.core.thread(other.threadId)!).title);
     assert.deepEqual(notVersion(t.cli.calls()), [], "nothing ran before the confirmation");
 
     const op = opId();

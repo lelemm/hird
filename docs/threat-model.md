@@ -379,10 +379,10 @@ confirmed.
   - *Sign-in.* The address the harness prints is opened in the client's browser: a target that
     is not trusted could print any address, but it can already show the user any text; the
     address opens only when the user clicks **Open sign-in page**, and `hirdd` takes only an
-    `https` address. The sign-in code the user
-    pastes back (`providerInstance/signInCode`) is written to that command's input only, is
-    never logged or echoed in a result, and its frames stay out of the shared compression
-    context. One sign-in per instance runs at a time and ends after 15 minutes.
+    `https` address. The sign-in code the user pastes back (`providerInstance/signInCode`) is
+    written to that command's input only (on Android it is typed on a password keyboard: no
+    suggestions, nothing learned), is never logged or echoed in a result, and its frames stay
+    out of the shared compression context. One sign-in per instance runs at a time and ends after 15 minutes.
   - *Restart, daemon package update.* They may interrupt every client of that Codex daemon,
     HIRD's turns and other programs'; the confirmation lists the threads HIRD knows of and says
     other programs are interrupted too. An update's steps run in order and a step that did not

@@ -466,7 +466,8 @@ export class FakeProvider implements HarnessProvider {
     const name = this.options.harnessCli!;
     switch (action) {
       case "signIn":
-        return [{ part: "cli", file: cli.file, args: ["login"], env: cli.env, display: `${name} login`, timeoutMs, signIn: { userCode: /code:\s*([A-Z0-9-]+)/, acceptsCode: true } }];
+        // A sign-in waits for the user as long as a real one (15 minutes), whatever the update's limit.
+        return [{ part: "cli", file: cli.file, args: ["login"], env: cli.env, display: `${name} login`, timeoutMs: 15 * 60_000, signIn: { userCode: /code:\s*([A-Z0-9-]+)/, acceptsCode: true } }];
       case "update":
         return this.updateSteps(cli, await this.versions(cli), timeoutMs);
       case "restartDaemon":

@@ -361,7 +361,8 @@ impl MaintenanceConfirm {
     /// The body as plain paragraphs, for a frontend that renders rows.
     pub fn text(&self) -> String {
         let mut parts = Vec::new();
-        if !self.steps.is_empty() {
+        // A restart is one command with nothing to change between versions: "Runs …".
+        if !self.steps.is_empty() && !self.restart() {
             parts.push(format!("Steps:\n{}", self.step_lines().join("\n")));
         } else if let Some(c) = &self.command {
             parts.push(format!("Runs: {c}"));
@@ -385,7 +386,8 @@ impl MaintenanceConfirm {
 
     pub fn dialog(&self, unavailable: Option<String>) -> DialogView {
         let mut dialog = DialogView::new(CONFIRM_DIALOG, self.title(), DialogWidth::Confirm);
-        if !self.steps.is_empty() {
+        // A restart is one command with nothing to change between versions: "Runs …".
+        if !self.steps.is_empty() && !self.restart() {
             dialog.body.push(Block::fact("Steps", self.step_lines().join("\n")));
         } else if let Some(c) = &self.command {
             dialog.body.push(Block::fact("Runs", c.clone()));

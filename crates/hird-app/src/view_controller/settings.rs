@@ -2433,9 +2433,12 @@ fn maintenance_rows(app: &HirdApp, target: &TargetId, row: &model::InstanceRow, 
         && let Some(c) = app.client.state.maintain_confirm.as_ref().filter(|c| &c.target == target && c.instance == row.instance)
     {
         let confirm = action("provider.maintainConfirm", c.confirm_label(), !offline);
-        let confirm = if c.restart() { with(confirm, json!({ "kind": "danger" })) } else { primary(confirm) };
+        let confirm = if c.interrupts_work() { with(confirm, json!({ "kind": "danger" })) } else { primary(confirm) };
+        // The text on its own row, the buttons on the next: a long list of interrupted turns
+        // would otherwise squeeze the text beside them (checked on the emulator).
         rows.push(json!({ "id": format!("maintain-confirm:{target}:{}", row.instance), "label": c.title(),
-            "status": c.text(), "tone": "warning",
+            "status": c.text(), "tone": "warning" }));
+        rows.push(json!({ "id": format!("maintain-confirm-actions:{target}:{}", row.instance),
             "actions": [confirm, action("provider.maintainCancel", "Cancel", true)] }));
     }
 }
@@ -3501,9 +3504,11 @@ mod tests {
         let rows = provider_rows(&providers(&app, Some(&local)));
         let confirm = rows.iter().find(|r| r["id"].as_str().is_some_and(|id| id.starts_with("maintain-confirm:"))).unwrap();
         assert!(confirm["status"].as_str().unwrap().contains("No turn in HIRD would be interrupted."));
-        assert_eq!(confirm["actions"][0]["kind"], "danger");
+        assert!(confirm["status"].as_str().unwrap().contains("Runs: x restart"), "a restart names its command, no version change");
+        let buttons = rows.iter().find(|r| r["id"].as_str().is_some_and(|id| id.starts_with("maintain-confirm-actions:"))).unwrap();
+        assert_eq!(buttons["actions"][0]["kind"], "danger");
         let before = app.demo.as_ref().unwrap().requests().len();
-        command(&mut app, &mut Some(local.clone()), "settings.action", &confirm["actions"][0].clone()).unwrap();
+        command(&mut app, &mut Some(local.clone()), "settings.action", &buttons["actions"][0].clone()).unwrap();
         let sent: Vec<_> = app.demo.as_ref().unwrap().requests()[before..].iter()
             .filter(|(_, method, _)| method == m::PROVIDER_INSTANCE_MAINTAIN).map(|(_, _, p)| p.clone()).collect();
         assert_eq!(sent.len(), 1);

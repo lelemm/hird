@@ -2332,7 +2332,8 @@ export class Core {
       if (rt.deleted || !sameDaemon.has(rt.record.instance)) continue;
       const elsewhere = rt.external.external;
       if (!rt.activeTurn && !elsewhere) continue;
-      const title = rt.record.titleOverride ?? rt.record.title ?? rt.record.generatedTitle ?? null;
+      // The title the thread list shows (the harness's own can start with HIRD's input blocks).
+      const title = this.summaryOf(rt).title ?? null;
       out.push({ threadId: rt.id, ...(title ? { title } : {}), elsewhere });
     }
     return out;
