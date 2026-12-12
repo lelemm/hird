@@ -531,7 +531,7 @@ private fun HirdApp(
                     } else Modifier
                     Box(m.then(threadSemantics).then(savedOnly).then(input.threadRegion(threadId.takeUnless { covered || settingsCover || opening != null }, send))) {
                         if (opening != null) {
-                            dev.hird.android.ui.ConversationPlaceholder(shell, opening, openTimedOut, showList.takeIf { compact }) {
+                            dev.hird.android.ui.ConversationPlaceholder(shell, opening, openTimedOut, onList ?: showList.takeIf { compact }, listDrawer = onList != null) {
                                 if (shell["hub"]["unreachable"].flag()) onRetry() else navigate(opening.command, mapOf("id" to opening.id))
                             }
                         } else androidx.compose.runtime.CompositionLocalProvider(dev.hird.android.ui.LocalBrowserInput provides input) {

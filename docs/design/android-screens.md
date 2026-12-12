@@ -62,7 +62,7 @@ height and the phone metrics the controller sends (`mediumWidth`, `expandedWidth
 `shortHeight`). In the short layout:
 
 - The thread takes the whole width. The thread list is a modal drawer at the expanded list
-  width, opened by ≡ where Back would be. A pick, Needs you, a tap outside, Back, or anything
+  width, opened by ≡ where Back would be (also while a thread is still opening). A pick, Needs you, a tap outside, Back, or anything
   else that opens another thread closes it. Back otherwise goes back through HIRD's history,
   as at Medium width. The closed drawer is clipped, so it does not show in the side inset a
   landscape cutout leaves.
@@ -76,7 +76,8 @@ height and the phone metrics the controller sends (`mediumWidth`, `expandedWidth
   and one **Model and controls** button sit on its row. The control row (model, effort, Plan,
   speed, mode, agents, Fork) folds into that button, which opens one sheet with the same
   controls in the same order, named in words, each opening its own choices. Dictation, the
-  call button, Clear, history and the composer's hint come back when the keyboard closes. The
+  call button, Clear, history and the composer's hint come back when the keyboard closes.
+  While dictation runs the composer does not fold, so opening the keyboard never cancels it. The
   header keeps only its own row: the budget, the link rows (Spawned by, related threads) and
   the history status give way, since a 412 dp tall phone has about 120 dp left above the
   keyboard.

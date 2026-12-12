@@ -82,7 +82,7 @@ private fun ComposerContent(composer: JsonObject, send: (String, Any?) -> Unit, 
     val key = composer["key"].str
     val act: (ActionItem) -> Unit = { a -> if (a.enabled) send("composer.action", mapOf("key" to key, "id" to a.id)) }
     // A phone held sideways with the keyboard open (P626): one line of text, the controls behind one button.
-    val folded = foldsComposer(short, androidx.compose.foundation.layout.WindowInsets.isImeVisible)
+    val folded = foldsComposer(short, androidx.compose.foundation.layout.WindowInsets.isImeVisible, dictating(composer))
     var controlsOpen by remember(key) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {

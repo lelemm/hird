@@ -42,6 +42,17 @@ class FormFactorTest {
         assertTrue(foldsComposer(short = true, keyboardOpen = true))
         assertFalse(foldsComposer(short = true, keyboardOpen = false))
         assertFalse(foldsComposer(short = false, keyboardOpen = true))
+        // Folding would take the microphone, and the recording with it.
+        assertFalse(foldsComposer(short = true, keyboardOpen = true, dictating = true))
+    }
+
+    @Test
+    fun dictation_is_under_way_while_starting_listening_or_stopping() {
+        for (state in listOf("starting", "listening", "stopping"))
+            assertTrue(state, dictating(Json.parseToJsonElement("""{"voice":{"state":"$state"}}""")))
+        assertFalse(dictating(Json.parseToJsonElement("""{"voice":{"state":"idle"}}""")))
+        assertFalse(dictating(Json.parseToJsonElement("""{}""")))
+        assertFalse(dictating(null))
     }
 
     private fun composer(json: String): JsonObject = Json.parseToJsonElement(json).jsonObject

@@ -81,7 +81,7 @@ fun ThreadScreen(
     val split = expanded || short
     // Short with the keyboard open: only the header's own row, the editor's row, and what fits between.
     @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-    val tight = foldsComposer(short, androidx.compose.foundation.layout.WindowInsets.isImeVisible)
+    val tight = foldsComposer(short, androidx.compose.foundation.layout.WindowInsets.isImeVisible, dictating(composer))
     var addingSide by remember { mutableStateOf(false) }
     val startup = StartupFrame.from(shell)
     val c = LocalHird.current

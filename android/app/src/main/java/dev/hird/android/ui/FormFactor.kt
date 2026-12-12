@@ -35,5 +35,15 @@ enum class FormFactor {
     }
 }
 
-/** In the short layout, with the keyboard open, the composer keeps one line and folds its controls (P626). */
-fun foldsComposer(short: Boolean, keyboardOpen: Boolean): Boolean = short && keyboardOpen
+/**
+ * In the short layout, with the keyboard open, the composer keeps one line and folds its controls
+ * (P626). Not while dictation runs: folding takes the microphone button away, and with it the
+ * recording, so the composer waits until dictation ends.
+ */
+fun foldsComposer(short: Boolean, keyboardOpen: Boolean, dictating: Boolean = false): Boolean =
+    short && keyboardOpen && !dictating
+
+/** Whether the composer's dictation is under way (the controller's `voice.state`). */
+fun dictating(composer: kotlinx.serialization.json.JsonElement?): Boolean =
+    (((composer as? kotlinx.serialization.json.JsonObject)?.get("voice") as? kotlinx.serialization.json.JsonObject)
+        ?.get("state") as? kotlinx.serialization.json.JsonPrimitive)?.content in setOf("starting", "listening", "stopping")
