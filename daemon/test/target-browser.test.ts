@@ -418,3 +418,32 @@ test("two threads racing for a tab the user opened: one gets it, the other is re
   assert.equal(results.filter(r => r.status === "fulfilled").length, 1, JSON.stringify(results));
   assert.match(String((results.find(r => r.status === "rejected") as PromiseRejectedResult).reason), /There is no tab/);
 });
+
+test("a tab keeps its handle when hirdd restarts, and a forgotten pairing takes its tabs", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { EventEmitter } = await import("node:events");
+  const handles = async () => {
+    const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+    const pairing = { id: "p-abcdef123", secret: "s", pairedAt: 0 };
+    (service.bridge as any).stored.pairings.push(pairing);
+    const conn = Object.assign(new EventEmitter(), {
+      pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+      call: async (op: string) => op === "tabs.query"
+        ? [{ tabId: 41, windowId: 1, url: "https://a/", title: "A", status: "complete" }, { tabId: 7, windowId: 2, url: "https://b/", title: "B", status: "complete" }]
+        : {},
+    });
+    service.bridge.connections.set(pairing.id, conn as any);
+    const tabs = ((await service.call({ threadId: "th", action: { kind: "list" } } as any)) as any).tabs.map((x: any) => [x.tab, x.url]);
+    service.bridge.emit("forgotten", pairing.id);
+    service.bridge.connections.delete(pairing.id);
+    const after = ((await service.call({ threadId: "th", action: { kind: "list" } } as any)) as any).tabs;
+    await service.close();
+    return { tabs, after };
+  };
+  const first = await handles();
+  const second = await handles();
+  assert.deepEqual(first.tabs, [["tb-abcdef-41", "https://a/"], ["tb-abcdef-7", "https://b/"]]);
+  assert.deepEqual(second.tabs, first.tabs, "the same tabs, the same handles, after a restart");
+  assert.deepEqual(first.after, [], "a forgotten pairing's tabs are gone");
+});
