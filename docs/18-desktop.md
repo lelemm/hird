@@ -381,10 +381,8 @@ The rest of this section is *Proposed*.
   pixels; keys map to set-1 scancodes from egui's physical keys, so the remote keyboard layout
   decides characters. While the desktop has focus it takes every key egui receives; losing
   focus sends Release All.
-- **Android**: frames reach Compose through a shared buffer, not JSON view frames. Touch maps
-  to the pointer (P375's touch mapping): tap is a click, touch and hold a right-click,
-  two-finger drag the wheel, pinch zooms the picture; a keyboard button opens the soft
-  keyboard, whose text is sent as Unicode key events.
+- **Android**: frames reach Compose through a shared buffer, not JSON view frames. Input and
+  the two orientations are [below](#touch-keys-and-android-p698).
 
 ## A thread beside the desktop (P698, the owner's request)
 
@@ -437,11 +435,95 @@ thread and talks to it, without leaving the desktop.
   or the toolbar when no chat is open), and **Ctrl+Alt+Break**, which toggles full screen, as
   Windows' Remote Desktop client does. Whenever the desktop loses the keyboard it sends Release
   All, so no key stays pressed on the remote side.
-- **Android.** A desktop opens full screen. The bubble is there; a tap opens the chat as a
-  bottom sheet at half height (dragged up to full), with the thread picker in its header; the
-  picture stays visible above it and refits when the sheet settles. The soft keyboard serves
-  whichever has focus: the composer, or the desktop's keyboard button. Turning the phone refits
-  the desktop. A larger screen (tablet, unfolded) gets the side panel as on the desktop.
+- **Android** has the same panel, dock and bubble, designed per orientation
+  [below](#touch-keys-and-android-p698).
+
+## Touch, keys and Android (P698)
+
+Everything in Desktops is for Android as much as for egui (the owner, 2026-12-12): the switch's
+third tab, the list, every sign-in step, the desktop with touch, the chat docked and over it,
+full screen and the dynamic resize, in **portrait and in landscape**, each designed on purpose.
+One controller model drives both clients.
+
+### Two ways a finger drives the desktop
+
+The owner's decision of 2026-12-12 ("better to cover both"):
+
+- **Pointer mode**, the default when no mouse is in use: HIRD draws a **virtual cursor** over the
+  picture, and the finger moves it like a trackpad, because a direct tap is too imprecise on a
+  desktop shown that small. The cursor is drawn with the server's own pointer shape when IronRDP
+  delivers one (`PointerBitmap`), else an arrow.
+- **Touch mode**, a toggle in the toolbar: real Windows touch through the multitouch input
+  channel (MS-RDPEI; `ironrdp-rdpei` 0.3 has the client), for applications made for touch. It is
+  offered only where the server opens that channel, and otherwise shown disabled with the reason.
+- **A mouse or a hardware keyboard** behaves as on the desktop. The choice is made per pointer
+  event, by the event's own tool type, as the browser cast does (P625), never by asking which
+  devices are attached.
+
+*Proposed details*, the gestures of pointer mode: one finger drags the cursor (relative, with
+acceleration); a tap clicks where the cursor is; a two-finger tap is the right button; a
+two-finger drag scrolls; touch and hold, then drag, is a drag with the left button down; a pinch
+zooms **the view** locally (the remote size does not change), and a zoomed view follows the
+cursor near its edges. A double tap is a double click at the cursor.
+
+### Keys
+
+The soft keyboard's text goes as Unicode key events; a **key row** above it gives what a phone
+lacks: Ctrl, Alt and Win (each latches for the next key, a second tap holds it), Esc, Tab, the
+arrows, and a page with F1–F12, Home, End, PgUp, PgDn, Del and Ctrl+Alt+Del. The row exists in
+both orientations and on egui when it runs on a touch screen without a keyboard.
+
+### The size a phone asks for
+
+A phone's area in its own pixels would make a remote desktop of a few hundred points, too small
+to use. So the client asks Display Control for its area in **physical pixels** together with a
+**scale factor** from the screen's density (for example 1080 × 1280 at 250 %); Windows then lays
+out its interface at a readable size and the picture is sharp. Whether Windows honours the
+scale factor over Display Control is to be verified live; if not, the client asks for a
+size with a minimum width of 1024 and relies on the local zoom.
+
+The **soft keyboard never resizes the remote desktop**: it covers the lower part, the view pans
+so the cursor stays visible above the key row, and the remote size stays as it was. This avoids
+a reactivation each time the keyboard opens, and matches P626 for the cast browser.
+
+### Portrait
+
+- **The list** and the **sign-in steps** are ordinary full-width screens (the password form, the
+  certificate, the Entra progress, the method choice).
+- **The desktop** fills the width at the top of the screen, at the remote aspect, with the
+  toolbar folded into a ⋮ menu beside the key row.
+- **The chat docked** sits **below** the desktop: a divider splits the height (40 % chat by
+  default, dragged and remembered), and the desktop is resized to the part above. A side-by-side
+  dock is not offered in portrait: a desktop narrower than a phone is unusable.
+- **The chat over it**: the bubble, and a tap opens the chat as a bottom sheet at half height,
+  dragged up to full; the desktop keeps its size.
+- **With the keyboard open** a docked chat collapses to the bubble for as long as the desktop has
+  the keyboard; the composer's keyboard is the chat's, and the desktop stays visible above the
+  sheet.
+
+### Landscape
+
+The short-height layout of P626 applies (at least 600 dp wide and under the short-height bound):
+
+- **The desktop** takes the full height, full screen by default with the system bars hidden; a
+  swipe from the edge shows them for a moment.
+- **The chat docked** is a side panel at the right, the desktop resized to the rest, as on egui;
+  the list is in the drawer.
+- **The chat over it**: the bubble opens a panel from the right edge over the desktop, the width
+  of the docked panel.
+- **With the keyboard open** almost no height is left: the desktop shows the strip above the key
+  row, panned to the cursor; the composer keeps to one line as P626 says; a docked chat stays
+  docked.
+
+### Tablet and unfolded
+
+At the expanded width the egui layout applies as it is: the switch, the list beside the desktop,
+the side panel and full screen.
+
+### Verification planned
+
+Both orientations on the `yaac-phone` and `yaac-tablet` emulators once the Android slice exists;
+MS-RDPEI and the scale factor live against the test VM.
 
 ## Kerberos (P699)
 
