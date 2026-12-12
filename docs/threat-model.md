@@ -155,6 +155,27 @@ A change that breaks one is a finding unless the same change adds a decision tha
   directory) or the pipe's security explicitly, never rely on the umask or a default
   descriptor that grants other users read/write.
 
+### Connection diagnostics (P701, P702)
+
+Any mesh agent, including one on a remote target, can use the read-only
+`connection_diagnostics` tool. Its result can enter that agent's transcript and provider.
+Even with **Diagnostic telemetry** off, the hub's in-memory history reveals recent client
+presence, timing, approximate traffic volumes, path type and failure categories. A client
+number is a hub-local selector, never a credential. Observed Tailscale endpoints and peer
+identities stay on the host. The phone sends no addresses, SSIDs, host names, peer keys or
+free-form strings. Events have fixed codes and numbers. No content, audio, paths or titles.
+
+An attached user can enable the shared setting. Phone reports then also reveal app and
+service activity, VPN and transport flags, power state and probe timings. The phone keeps
+the last 128 events per saved hub in app-private storage excluded from backup. It uploads
+only over a verified attach to that hub, on recovery or when asked. Turning the setting
+off clears the hub's phone samples and the phone's copy when it receives the setting.
+Existing tool responses in transcripts are unaffected. Agents cannot toggle the setting
+through the lookup. The hub caps history, pages and outstanding reads, checks the
+reporting session and request, and accepts only the typed event shape. Phone values and
+timestamps are client assertions, never authority for a user action or proof of failure.
+No new listener, connection to a target or arbitrary probe destination is exposed.
+
 ### Compressed frames (P616)
 
 - Compression is used only after the handshake answer that agreed to it; before that, `0x03` is
