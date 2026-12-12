@@ -146,6 +146,9 @@ fun ThreadScreen(
         it["id"].scalar == browser["active"].scalar && it["kind"].text in setOf("plan", "btw", "markdown")
     }
     val sideVisible = browser != null && side != null && !showsChat(browser, side)
+    val castVisible = sideVisible && browser["tabs"].objects.any {
+        it["id"].scalar == browser["active"].scalar && it["kind"].text == "targetBrowser"
+    }
     val leavePlan = {
         side?.chooseChat(browser)
         send("browser.chat", mapOf("thread" to threadId))
@@ -397,7 +400,7 @@ fun ThreadScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().then(if (castVisible) Modifier else Modifier.imePadding())) {
         Header(shell, (if (activePlanTab && sideVisible && !expanded) leavePlan else if (backToAgents != null) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },
             onAddSide = { addingSide = true }.takeIf { canAddSide && expanded },
         ) { threadMenu = true }

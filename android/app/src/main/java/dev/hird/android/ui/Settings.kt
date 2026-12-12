@@ -68,8 +68,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-/** The pages, in the controller's order (`Page::ALL`); Notifications matters most on a phone. */
-private val Pages = listOf("targets", "projects", "providers", "skills", "approvals", "appearance", "window", "android", "keyboard", "terminal", "notifications", "advanced", "about")
 private fun title(id: String) = id.replaceFirstChar { it.uppercase() }
 
 /**
@@ -89,8 +87,10 @@ fun SettingsScreen(
     val type = LocalType.current
     val metrics = LocalMetrics.current
     val mode = view["mode"].str
-    val page = view["page"].str.lowercase().takeIf { it in Pages } ?: "targets"
-    var onPage by rememberSaveable { mutableStateOf(false) }
+    // Hubs has its own native selector below the shared pages.
+    val pages = view["pages"].objects.map { it["id"].str }.filterNot { it == "hubs" }
+    val page = view["page"].str.lowercase().takeIf { it in pages } ?: "targets"
+    var onPage by rememberSaveable { mutableStateOf(page == "browsers") }
     val close = { send("settings.close", null) }
     val settings = mode != "firstRun" && mode != "updateNeeded"
     val showPages = settings && (!metrics.compact || !onPage && projectIconDialog(view) == null)
@@ -118,7 +118,7 @@ fun SettingsScreen(
                 Column(nav.verticalScroll(rememberScrollState()).padding(bottom = metrics.l)) {
                     val inset = metrics.dp("settings", "navContentEdge", 20f)
                     val labels = view["pages"].objects.associate { it["id"].str to it["label"].str }
-                    for (p in Pages) {
+                    for (p in pages) {
                         val selected = !metrics.compact && p == page
                         Row(Modifier.fillMaxWidth().heightIn(min = maxOf(metrics.oneLine, metrics.touch))
                             .background(if (selected) c.selected else androidx.compose.ui.graphics.Color.Transparent)

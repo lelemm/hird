@@ -24,6 +24,7 @@ mod auxiliary;
 mod hubs;
 mod targets;
 pub(super) mod projects;
+mod browsers;
 
 const REPOSITORY: &str = "https://github.com/lelemm/hird";
 
@@ -113,6 +114,11 @@ fn settings_target<'a>(app: &'a HirdApp, target: Option<&'a TargetId>) -> Option
 pub(super) fn upkeep(app: &mut HirdApp, target: Option<&TargetId>) {
     crate::settings::targets::poll_import(app);
     projects::upkeep(app);
+    if app.ui.settings && app.ui.settings_page == Page::Browsers {
+        let missing: Vec<_> = app.client.state.targets.iter().map(|t| &t.entry.id)
+            .filter(|id| !app.client.state.target_browser.lists.contains_key(*id)).cloned().collect();
+        for id in missing { app.client.target_browser_refresh(&id); }
+    }
     let mut actions = Vec::new();
     if let Some(s) = &mut app.ui.set.ssh
         && let Phase::Ready(record) = &s.setup.phase
@@ -222,7 +228,7 @@ pub(super) fn view(app: &HirdApp, target: Option<&TargetId>) -> Value {
     let content = match page {
         Page::Targets if app.ui.platform != hird_core::input::Platform::Android => targets::view(app),
         Page::Targets => targets(app),
-        Page::Browsers => target_browsers(app),
+        Page::Browsers => browsers::view(app),
         Page::Projects => projects::view(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::settings_view(app),
@@ -1809,6 +1815,9 @@ pub(super) fn command(
     }
     let id = string(p, "id");
     let values = &p["values"];
+    if id.starts_with("browsers.") {
+        return browsers::command(app, id, values);
+    }
     if id.starts_with("projects.") {
         return projects::command(app, id, values);
     }
@@ -3356,20 +3365,3 @@ mod tests {
         }));
     }
 }
-
-/// Settings → Browsers for a front end that draws it from data (P638): each capable machine's
-/// browsers and profiles, the listener and the last pairing code.
-fn target_browsers(app: &HirdApp) -> Value {
-    let tb = &app.client.state.target_browser;
-    let machines: Vec<Value> = app.client.state.targets.iter()
-        .filter(|t| t.connected() && app.client.target_browser_supported(&t.entry.id))
-        .map(|t| json!({
-            "target": t.entry.id,
-            "name": t.entry.name.to_string(),
-            "list": tb.lists.get(&t.entry.id),
-            "code": tb.codes.get(&t.entry.id).map(|(code, expires)| json!({ "code": code, "expiresAt": expires })),
-        }))
-        .collect();
-    json!({ "intro": crate::settings::browsers::INTRO, "machines": machines })
-}
-

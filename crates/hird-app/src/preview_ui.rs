@@ -605,8 +605,13 @@ pub(crate) fn target_pane(app: &mut HirdApp, key: &ThreadKey) -> Option<pane_vie
     }
     app.client.target_browser_refresh(&key.target);
     app.client.target_browser_thread(key);
-    let machine = app.client.state.target(&key.target).map(|t| t.entry.name.to_string()).unwrap_or_default();
-    let tb = &app.client.state.target_browser;
+    target_menu(&app.client, key)
+}
+
+pub(crate) fn target_menu(client: &hird_core::client::Client, key: &ThreadKey) -> Option<pane_view::TargetPane> {
+    if !client.target_browser_supported(&key.target) { return None; }
+    let machine = client.state.target_name(&key.target);
+    let tb = &client.state.target_browser;
     Some(pane_view::TargetPane { machine, profiles: tb.paired(&key.target), using: tb.threads.get(key).and_then(|s| s.pairing.clone()) })
 }
 

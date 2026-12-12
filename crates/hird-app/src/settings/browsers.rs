@@ -31,11 +31,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp) {
             continue;
         };
         let listen = &list.listener;
-        let line = match (&listen.error, listen.listening, listen.port) {
-            (Some(e), _, _) => format!("HIRD cannot listen for the extension: {e}"),
-            (None, true, Some(port)) => format!("Listening for the extension on this machine's loopback, port {port}."),
-            _ => "Not listening: nothing is paired yet.".to_owned(),
-        };
+        let line = listener(listen);
         ui.label(egui::RichText::new(line).color(p.text2));
         // Pairing.
         if ui.button("Pair a browser profile").clicked() {
@@ -67,12 +63,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp) {
                 ui.horizontal(|ui| {
                     ui.add_space(12.);
                     ui.label(&prof.name);
-                    let status = match (&prof.pairing, prof.connected, &prof.extension) {
-                        (Some(_), true, _) => "Paired · connected",
-                        (Some(_), false, _) => "Paired · not running",
-                        (None, _, TargetBrowserExtension::Installed) => "Extension installed · not paired",
-                        _ => "Extension not installed",
-                    };
+                    let status = status(prof);
                     ui.label(egui::RichText::new(status).color(p.text2));
                     if let Some(pairing) = &prof.pairing {
                         if !prof.connected && b.can_open && !prof.dir.is_empty() && ui.button("Open").clicked() {
@@ -102,5 +93,22 @@ pub(crate) fn show(ui: &mut Ui, app: &mut HirdApp) {
     }
     if !any {
         ui.label(egui::RichText::new("No connected machine can reach its browsers yet: its hirdd needs updating.").color(p.text2));
+    }
+}
+
+pub(crate) fn listener(listen: &hird_protocol::TargetBrowserListener) -> String {
+    match (&listen.error, listen.listening, listen.port) {
+        (Some(e), _, _) => format!("HIRD cannot listen for the extension: {e}"),
+        (None, true, Some(port)) => format!("Listening for the extension on this machine's loopback, port {port}."),
+        _ => "Not listening: nothing is paired yet.".to_owned(),
+    }
+}
+
+pub(crate) fn status(prof: &hird_protocol::TargetBrowserProfile) -> &'static str {
+    match (&prof.pairing, prof.connected, &prof.extension) {
+        (Some(_), true, _) => "Paired · connected",
+        (Some(_), false, _) => "Paired · not running",
+        (None, _, TargetBrowserExtension::Installed) => "Extension installed · not paired",
+        _ => "Extension not installed",
     }
 }

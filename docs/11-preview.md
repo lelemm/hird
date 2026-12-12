@@ -6,7 +6,7 @@ travel over the target's one connection (invariant 1); nothing new is opened to 
 
 Design status: **Confirmed** (P318–P323). The owner asked for the feature on 2026-11-24 and chose CEF
 in off-screen mode, with DevTools in a separate window. A browser that runs on the target and
-is cast as frames is **Proposed** (P622–P625): see [Browser on the target](#browser-on-the-target).
+is cast as frames is **Decided** (P622–P625): see [Browser on the target](#browser-on-the-target).
 
 ```
 preview (CEF request context, fixed SOCKS proxy) ──SOCKS5──▶ hub 127.0.0.1:<proxy> ──tunnel streams──▶ hirdd ──TCP──▶ target 127.0.0.1:<port>
@@ -423,7 +423,7 @@ in the GitHub release.
 **Built** (slice 1): the extension, `hirdd`'s side (listener, pairing, the browser × profile
 list, opening a profile, agents' tools) and the protocol. **Built** (slice 2): the cast and input
 in the shared controller and egui, the profile choice in the **+** menu and the Commander, and
-**Settings → Browsers**. **Not built yet:** Android (slice 3) and the release artefact
+**Settings → Browsers**. **Built** (slice 3): [Android](14-android.md#browser-on-the-target-p622-p625-p638-p680-p681) uses the same profile choices, settings, permission cards and cast model. **Not built yet:** the release artefact
 (slice 4). Text marked
 *Proposed details* is HIRD's recommendation where the owner did not decide; the measurements
 behind this design <a id="verify-before-building"></a>are in the [spike](research/browser-on-target-spike.md#the-extension-design-p638-2026-12-12).
@@ -573,7 +573,15 @@ Intune-managed Cloud PC**, as is everything about that machine.
   window on the target is covered or minimized, says so over the last picture.
 
 
-### Frames and input (slice 2)
+### On Android (slice 3)
+
+The phone shows the profile rows under **Browsers on ‹machine›** in the side pane’s **+**
+menu. A target tab draws the JPEG in a native view. The phone sends a mobile viewport
+with its density and switches touch emulation with the pointer tool. An editable page
+field or **Keyboard** in the toolbar brings the keyboard over the cast without resizing it.
+Leaving the tab or backgrounding the client stops the cast.
+
+### Frames and input (slices 2 and 3)
 
 - Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1`, acknowledged
   only when the client has the frame; only to a client that shows the tab; bulk class; not

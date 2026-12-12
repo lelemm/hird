@@ -71,11 +71,12 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
     val metrics = LocalMetrics.current
     val keyboard = LocalSoftwareKeyboardController.current
     val url = tab["url"].str
-    val loading = tab["loading"].flag()
+    val loading = tab["target"] == null && tab["loading"].flag()
     val host = browser["host"]
     val placement = BrowserPlacement(host["device"].text, host["here"].flag(), host["phoneAvailable"].flag(), host["pcAvailable"].flag())
     val demo = HirdRuntime.connection?.mode == "demo"
-    val here = placement.here || (demo && host["device"].text == null)
+    val target = tab["target"] as? JsonObject
+    val here = target != null || placement.here || (demo && host["device"].text == null)
     var editing by remember(thread, id) { mutableStateOf(false) }
     var address by remember(thread, id) { mutableStateOf(url) }
     var submitted by remember(thread, id) { mutableStateOf(false) }
@@ -88,11 +89,11 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         if (here && to.isNotBlank()) {
             submitted = true
             keyboard?.hide()
-            send("browser.navigate", mapOf("thread" to thread, "tab" to id, "data" to mapOf("url" to to)))
+            send(if (target != null) "browser.targetNavigate" else "browser.navigate", mapOf("thread" to thread, "tab" to id, "data" to mapOf("url" to to)))
         }
     }
     fun history(action: String) {
-        send("browser.history", mapOf("thread" to thread, "tab" to id, "history" to action))
+        send(if (target != null) "browser.targetHistory" else "browser.history", mapOf("thread" to thread, "tab" to id, "history" to action))
     }
 
     if (tab["localHtml"].flag()) {
@@ -133,7 +134,8 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
+        var keyboardRequest by remember(thread, id) { mutableStateOf(0) }
+        if (target == null) Row(Modifier.fillMaxWidth().padding(horizontal = metrics.s), verticalAlignment = Alignment.CenterVertically) {
             T(if (demo) "Browser on phone" else placement.label, type.small, colors.muted, modifier = Modifier.weight(1f))
             placement.switchTo?.let { device ->
                 TextAction(if (device == "pc") "Use PC" else "Use this phone",
@@ -145,15 +147,16 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         if (!here) return@Column
 
         val servers = browser["serverList"]
-        val showExternal = BrowserRoute.forUrl(url) == BrowserRoute.Direct
+        val showExternal = target == null && BrowserRoute.forUrl(url) == BrowserRoute.Direct
         val navigation: @Composable () -> Unit = {
-            BrowserButton(PaneGlyph.Back, "Back", tab["back"].flag()) { history("back") }
-            BrowserButton(PaneGlyph.Forward, "Forward", tab["forward"].flag()) { history("forward") }
+            BrowserButton(PaneGlyph.Back, "Back", target?.get("ready").flag(tab["back"].flag())) { history("back") }
+            BrowserButton(PaneGlyph.Forward, "Forward", target?.get("ready").flag(tab["forward"].flag())) { history("forward") }
             BrowserButton(if (loading) PaneGlyph.Close else PaneGlyph.Reload, if (loading) "Stop loading" else "Reload", url.isNotEmpty()) {
                 history(if (loading) "stop" else "reload")
             }
         }
         val external: @Composable () -> Unit = {
+            if (target != null) TextAction("Keyboard", target["ready"].flag(), style = type.small) { keyboardRequest++ }
             if (showExternal) BrowserButton(PaneGlyph.External, "Open in browser", true) {
                 send("browser.external", mapOf("thread" to thread, "tab" to id))
             }
@@ -170,14 +173,14 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
                     },
                 decorationBox = { field ->
                     Box(Modifier.padding(horizontal = metrics.s), contentAlignment = Alignment.CenterStart) {
-                        if (address.isEmpty()) T(servers["addressHint"].text ?: "URL or port", type.ui, colors.muted, maxLines = 1)
+                        if (address.isEmpty()) T(if (target != null) "URL" else servers["addressHint"].text ?: "URL or port", type.ui, colors.muted, maxLines = 1)
                         field()
                     }
                 })
         }
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = metrics.xs)) {
             val addressMinimum = metrics.dp("pane", "addressMin", 80f)
-            val buttons = if (showExternal) 4 else 3
+            val buttons = if (target != null) 5 else if (showExternal) 4 else 3
             if (maxWidth >= metrics.touch * buttons + addressMinimum) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     navigation()
@@ -193,7 +196,9 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
             }
         }
         tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(metrics.s)) }
-        if (url.isNotEmpty()) {
+        if (target != null) {
+            androidx.compose.runtime.key(thread, id) { TargetPane(target, thread, id, keyboardRequest, send) }
+        } else if (url.isNotEmpty()) {
             AndroidView(
                 factory = ::FrameLayout,
                 modifier = Modifier.fillMaxSize().padding(top = metrics.xs),

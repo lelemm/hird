@@ -1543,7 +1543,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             app.apply(vec![Action::OpenAt(copy.worker, Some(copy.item))]);
             return Ok(());
         }
-        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
+        if !matches!(act, "browser:allow" | "browser:deny" | "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
             return unavailable(app);
         }
         (copy.worker, copy.item)
@@ -2346,6 +2346,26 @@ mod tests {
         let mut stored = hird_core::prefs::UiPrefs::default();
         stored.load(key, &app.ui.prefs().value(key));
         assert_eq!(stored.dismissed_artifacts, app.ui.dismissed_artifacts);
+    }
+
+    #[test]
+    fn android_answers_browser_permission_on_a_worker_copy() {
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        let root = hird_core::demo::threads::orchestrator();
+        let worker = hird_core::demo::threads::users();
+        app.ui.platform = hird_core::input::Platform::Android;
+        app.apply(vec![Action::Scene(hird_core::demo::Scene::BrowserPermission)]);
+        app.pump_demo();
+        app.apply(vec![Action::Open(root.clone())]);
+        app.client.set_showing(vec![root.clone()]);
+        app.pump_demo();
+        let id = hird_core::copies::copy_id(&worker, &"u-browser".into());
+        command(&mut app, "transcript.action", &json!({
+            "threadId": root.address(), "id": id, "action": "browser:allow"
+        })).unwrap();
+        let request = app.client.state.transcripts[&worker].item(&"u-browser".into()).unwrap();
+        assert!(matches!(&request.body, ItemBody::Request(r) if r.state == RequestState::Submitted || r.state == RequestState::Resolved));
+        assert_eq!(app.client.state.selected_thread(), Some(&root));
     }
 
     #[test]

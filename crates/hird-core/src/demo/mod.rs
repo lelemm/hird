@@ -97,11 +97,13 @@ pub enum Scene {
     /// The side panes on users-service: its worktree with every git mark, files, diffs, a
     /// terminal; in the transcript a screenshot from a tool, a diagram and published files.
     SidePanes,
+    /// The agent asks for access to a paired browser profile.
+    BrowserPermission,
 }
 
 impl Scene {
     /// Every scene, for the demo menu.
-    pub const ALL: [Scene; 17] = [
+    pub const ALL: [Scene; 18] = [
         Scene::RequestStates,
         Scene::Permission,
         Scene::Notices,
@@ -119,6 +121,7 @@ impl Scene {
         Scene::ManyAgents,
         Scene::ModeChange,
         Scene::SidePanes,
+        Scene::BrowserPermission,
     ];
 
     /// Menu label.
@@ -140,6 +143,7 @@ impl Scene {
             Scene::HarnessSubagents => "Claude Code's own subagents under search-service",
             Scene::QueueWhileRunning => "billing-service is working; two messages wait in its queue",
             Scene::ModeChange => "Permission modes across running workers",
+            Scene::BrowserPermission => "Browser permission and a paired profile (users-service)",
             Scene::SidePanes => "Side panes: files, diffs, a terminal, images (users-service)",
             Scene::ManyAgents => "An orchestrator with 30 agents, most of them finished",
         }
@@ -2046,7 +2050,9 @@ impl Inner {
         }
         self.schedule(0, Pending::State(k2.clone(), ThreadState::Running));
         let turn = item_v.turn_id.clone();
-        let text = if denied { "Understood · I will not run it. Tell me how you would like to proceed." } else { "Done. The command finished without errors." };
+        let text = if let RequestResponse::BrowserPermission(answer) = &response {
+            if answer.allow { "Browser permission granted." } else { "Browser permission denied." }
+        } else if denied { "Understood · I will not run it. Tell me how you would like to proceed." } else { "Done. The command finished without errors." };
         self.schedule(6, Pending::Event(k2.clone(), ThreadEvent::ItemCompleted(ItemEvent { item: done(&format!("{}-after", item_v.id), turn.as_str(), agent(text)) })));
         self.schedule(1, Pending::Event(k2.clone(), ThreadEvent::TurnCompleted(TurnCompletedEvent { turn_id: turn, status: TurnStatus::Completed, usage: None, error: None, at: None })));
         self.schedule(0, Pending::State(k2, ThreadState::Idle));
@@ -2329,6 +2335,20 @@ impl Inner {
         let base = self.fleet.base;
         match scene {
             Scene::SidePanes => self.play_side_panes(),
+            Scene::BrowserPermission => {
+                self.play_side_panes();
+                let users = k(USERS);
+                let body = ItemBody::Request(hird_protocol::RequestItem {
+                    dismiss_stops_turn: None, dismissible: None, request_id: "bp-demo".into(),
+                    blocking: true, state: RequestState::Pending, resolution: None,
+                    body: hird_protocol::RequestBody::BrowserPermission(hird_protocol::BrowserPermissionRequest {
+                        pairing: target_browser::PAIRING.into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
+                        summary: "Open https://crm.contoso.example/customers in a new window".into(),
+                    }),
+                });
+                self.emit_now(&users, ThreadEvent::ItemStarted(ItemEvent { item: item("u-browser", "u-t2", ItemStatus::InProgress, body) }));
+                self.set_state_now(&users, ThreadState::NeedsAttention);
+            }
             Scene::ModeChange => {
                 let ci = k(CI);
                 if let Some(t) = self.fleet.threads.get_mut(&ci) {
