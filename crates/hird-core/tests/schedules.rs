@@ -398,3 +398,23 @@ fn an_edit_after_an_uncertain_save_is_not_sent_under_its_operation_id() {
     assert_eq!(f.status, FormStatus::Editing);
     assert!(f.op.is_none() && f.sent.is_none());
 }
+
+/// Plan Mode is not saved in a schedule: a schedule draft does not offer it, and one with it on
+/// says so and sends nothing.
+#[test]
+fn plan_mode_is_not_offered_or_saved_in_a_schedule() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    assert!(!c.draft_plan_supported(d), "a schedule draft does not offer Plan");
+    c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap().plan_mode = true;
+    let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+    assert_eq!(sched::blocked(&c.state, &x), Some(sched::NO_PLAN));
+    assert!(!c.save_schedule(d));
+    settle(&mut c, &hub);
+    assert_eq!(sent(&hub, "schedule/save"), 0);
+    // It can still be turned off.
+    c.toggle_draft_plan(d);
+    assert!(!c.state.new_threads.iter().find(|x| x.id == d).unwrap().plan_mode);
+}
