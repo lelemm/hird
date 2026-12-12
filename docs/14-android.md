@@ -436,6 +436,12 @@ where the hub reads it, and the field says so.
   The notification ("‹title› finished", "Done · on ‹machine›") is on its own channel,
   *Threads that finished*; on the lock screen it reads only "A thread finished". A tap opens
   the thread. Nothing is shown for the thread on screen while the app is in front.
+  Measured with `link_traffic.rs` (`a_phone_in_the_background`, 2026-12-12, the load above):
+  with nothing watched the background link carries the same as before it (21.6 KB both ways
+  on the wire in 127 s, against 21.9 KB on the base; most of it the roots' busy/idle patches
+  of this rig, whose ten "workers" are roots); with `HIRD_LT_WATCH=3` (three workers watched,
+  57 turn ends) 57 notices arrive, 1.8 KB on the wire (about 32 B each), and the wake-ups an
+  hour stay as they were (598 against 593), since a notice rides the burst of the turn's end.
 
 ## Open points
 

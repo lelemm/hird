@@ -145,7 +145,10 @@ fn finish_entry(state: &AppState, key: &ThreadKey) -> Option<MenuEntry> {
     };
     let call_why = if state.hub.agent_call_policy == hird_protocol::AgentCallPolicy::Disabled {
         Some(CALL_ME_OFF)
-    } else if !can(state, key, &Capability::VoiceCall) {
+    } else if state.transcripts.get(key).and_then(|t| t.effective.as_ref())
+        .is_some_and(|e| !has_capability(&e.capabilities, &Capability::VoiceCall)) {
+        // Known only once the thread is open; otherwise the hub checks when it would ring and
+        // notifies when the target cannot hold the call.
         Some(CALL_ME_NO_VOICE)
     } else {
         None
