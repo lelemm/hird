@@ -128,6 +128,12 @@ Rules:
   a non-login `PATH` leaves out; a folder found off `PATH` is added to the end of the `PATH` it
   runs with (P130). `hirdd` **starts** the daemon; it never stops,
   restarts, or updates it — those can interrupt work that is not HIRD's.
+  **Proposed (P633):** on the user's explicit click in Settings → Providers, and only then,
+  `hirdd` runs the harness's own update and its own daemon restart, after showing the turns
+  that would be interrupted. codex-cli 0.172.0 has `codex update` and, under
+  `codex app-server daemon`, `restart`, `stop`, `update` ("may interrupt running work") and
+  `version`; which of them each button runs is to be settled against the installed tool.
+  Invariant 11 changes with this decision, not before it.
 - On Windows, discovery also checks per-user npm and WinGet locations and the Codex and
   Claude desktop applications' bundled CLIs. An existing native Codex daemon is reached
   through `codex app-server proxy` over its control socket. A desktop CLI without the full

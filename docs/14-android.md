@@ -133,6 +133,9 @@ Back returns to the source thread and reopens its Related agents sheet.
 Medium and expanded widths (foldables, tablets) use the desktop's own narrow-window rules, and
 at expanded width the desktop layout as it is.
 
+**Proposed (P626).** A phone held sideways gets a layout of its own, chosen by height as well
+as width; see [form factors](design/android-screens.md#form-factors).
+
 ### Keep the screen on (P431)
 
 **Settings → Keep the screen on while HIRD is open** is below the page list with the other
@@ -380,6 +383,12 @@ Interaction on the other device moves the host back. Loopback previews travel th
 connection. Public pages use Android's network. See [Web preview](11-preview.md#android-p380-and-p444)
 and [host selection](11-preview.md#host-selection-confirmed-p444).
 
+**Proposed (P622–P625).** A third host, **Browser on target**: the browser runs on the
+thread's target and its tabs are cast to the phone as frames, from the same list of browsers
+and profiles as egui. A finger drives the page by touch and a connected mouse drives it as a
+mouse; the keyboard covers the cast. See
+[Browser on the target](11-preview.md#browser-on-the-target).
+
 ## Importing from the phone (Confirmed, P445)
 
 In Appearance, **Export theme…** beside each custom theme opens the Storage Access Framework
@@ -412,6 +421,16 @@ catalog's limits, so a larger one is refused with the desktop's message. The det
 **SSH key files are not taken from the phone.** HIRD never copies the user's own keys
 (invariant 12). In an SSH sign-in on the phone, the key file is a path on the hub's computer,
 where the hub reads it, and the field says so.
+
+## Proposed additions (P627–P629)
+
+- **Schedules (P627).** The thread list has the same **Threads | Schedules** tabs as the
+  desktop sidebar. A schedule opens as the draft screen, and its hour uses the system time
+  picker ([07](07-ui.md#schedules-tab)).
+- **Project defaults (P628).** **Defaults…** in Settings → Projects opens as a modal dialog
+  over Settings, as the icon actions do ([07](07-ui.md#projects)).
+- **Tell me when it finishes (P629).** In a thread's menu. Its notification or ring reaches a
+  phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).
 
 ## Open points
 
