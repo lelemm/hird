@@ -319,6 +319,24 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                 },
             )
         }
+        // A schedule an agent proposes (P627): the whole prompt, with Save schedule, Edit…
+        // and Dismiss.
+        RequestBody::ScheduleProposal(_) => {
+            let view = hird_core::schedules::proposal_view(state, key, &request.body);
+            if pending {
+                actions = vec![
+                    json!({ "id": "proposal:save", "label": hird_core::schedules::SAVE_PROPOSAL, "enabled": true, "primary": true }),
+                    sidebar_view::action("proposal:edit", hird_core::schedules::EDIT_PROPOSAL, true),
+                    json!({ "id": "proposal:dismiss", "label": hird_core::schedules::DISMISS_PROPOSAL, "enabled": true, "key": "Escape" }),
+                ];
+            }
+            let title = view.as_ref().map_or_else(|| hird_core::schedules::PROPOSED.to_owned(), |v| v.title.clone());
+            let text = view.map(|v| {
+                let zone = if v.zone.is_empty() { String::new() } else { format!("\nTimes in {}", v.zone) };
+                format!("{}\n{} · {} · {}{zone}\n\n{}", v.name, v.place, v.mode, v.runs, v.prompt)
+            }).unwrap_or_default();
+            ("scheduleProposal", title, text)
+        }
         RequestBody::Dialog(d) => {
             let draft = app.ui.dialog_drafts.get(&(key.target.clone(), key.thread.clone(), request.request_id.clone()));
             let mut frame = super::inbox::frame(d, &state.target_name(&key.target), draft, pending);
@@ -1352,6 +1370,11 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
             }
             Some(RequestResponse::Question(QuestionAnswers { answers }))
         }
+        RequestBody::ScheduleProposal(_) => match id {
+            "proposal:save" => Some(hird_core::schedules::proposal_response(true, None)),
+            "proposal:dismiss" => Some(hird_core::schedules::proposal_response(false, None)),
+            _ => None,
+        },
         RequestBody::MeshPermission(_) => {
             let decision = match id {
                 "permission:allow" => PermissionDecision::Allow,
@@ -1753,6 +1776,11 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             let Some(ItemBody::Request(r)) = t.item(&item).map(|i| &i.body) else { return unavailable(app) };
             if r.state != RequestState::Pending || t.dismissal(r).is_some() || requests::dismissal_waiting_for_stop(r) {
                 return unavailable(app);
+            }
+            if matches!(r.body, RequestBody::ScheduleProposal(_)) && id == "proposal:edit" {
+                let request = r.request_id.clone();
+                app.apply(vec![Action::EditProposal(k, request)]);
+                return Ok(());
             }
             if let RequestBody::Dialog(d) = &r.body {
                 let (d, request) = (d.clone(), r.request_id.clone());

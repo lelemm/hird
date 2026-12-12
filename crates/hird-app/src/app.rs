@@ -911,6 +911,8 @@ pub(crate) enum Action {
     PauseSchedule(hird_core::schedules::ScheduleKey, bool),
     /// **Delete**.
     DeleteSchedule(hird_core::schedules::ScheduleKey),
+    /// **Edit…** on a schedule proposal: open it as a schedule draft.
+    EditProposal(ThreadKey, hird_protocol::RequestId),
     /// New → Project → this target (P607): Create project on it, from its home folder.
     NewProject(TargetId),
     StartFirstThread,
@@ -2678,6 +2680,11 @@ impl HirdApp {
                 Action::RunScheduleNow(key) => self.client.run_schedule_now(&key),
                 Action::PauseSchedule(key, paused) => self.client.pause_schedule(&key, paused),
                 Action::DeleteSchedule(key) => self.client.delete_schedule(&key),
+                Action::EditProposal(key, request) => {
+                    if let Some(id) = self.client.edit_proposal(&key, &request) {
+                        self.show_new_draft(id);
+                    }
+                }
                 Action::NewProject(target) => self.new_project_on(&target),
                 Action::StartFirstThread => self.start_first_thread(),
                 Action::NewAt { target, project, worktree, folder } => {

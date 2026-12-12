@@ -375,6 +375,22 @@ impl DemoHub {
         inner.set_state_now(key, ThreadState::NeedsAttention);
     }
 
+    /// The agent of `key` proposes a schedule (`propose_schedule`, P627): a pending
+    /// `scheduleProposal` request, as `hirdd` raises it. Returns its request id.
+    pub fn propose_schedule(&self, key: &ThreadKey, draft: hird_protocol::ScheduleDraft) -> String {
+        let mut inner = self.inner.borrow_mut();
+        let turn = inner.fleet.threads.get(key).and_then(|t| t.active_turn.clone()).unwrap_or_else(|| "proposal-turn".into());
+        let id = "sp-demo".to_owned();
+        let body = ItemBody::Request(hird_protocol::RequestItem {
+            dismiss_stops_turn: None, dismissible: None, request_id: id.as_str().into(), blocking: false,
+            state: RequestState::Pending, resolution: None,
+            body: hird_protocol::RequestBody::ScheduleProposal(hird_protocol::ScheduleProposalRequest { draft }),
+        });
+        inner.emit_now(key, ThreadEvent::ItemStarted(ItemEvent { item: item("proposal", turn.as_str(), ItemStatus::InProgress, body) }));
+        inner.set_state_now(key, ThreadState::NeedsAttention);
+        id
+    }
+
     /// A test question whose daemon can dismiss it, with or without an active turn.
     pub fn ask_dismissible_question(&self, key: &ThreadKey, stops_turn: bool) {
         let mut inner = self.inner.borrow_mut();
@@ -2023,6 +2039,26 @@ impl Inner {
             at: Some(crate::time::timestamp(base)),
             automatic: None,
         };
+        // A schedule proposal saved: `hirdd` saves the schedule (the user's edit, or as
+        // proposed) with its origin, and records which in the answer.
+        let mut response = response;
+        if let (RequestResponse::ScheduleProposal(answer), ItemBody::Request(req)) = (&mut response, &item_v.body)
+            && let hird_protocol::RequestBody::ScheduleProposal(proposed) = &req.body
+            && answer.decision == hird_protocol::ScheduleProposalDecision::Save
+        {
+            self.counter += 1;
+            let schedule = hird_protocol::Schedule {
+                id: hird_protocol::ScheduleId::new(format!("sch-{}", self.counter)),
+                draft: answer.draft.clone().unwrap_or_else(|| proposed.draft.clone()),
+                paused: false, next_run_at: Some(crate::time::timestamp(self.fleet.base + 3600)), thread_id: None, runs: vec![],
+                created_at: crate::time::timestamp(self.fleet.base),
+                proposal: Some(hird_protocol::ScheduleProposalOrigin { thread_id: key.thread.clone(), request_id: request_id.as_str().into() }),
+            };
+            answer.schedule_id = Some(schedule.id.clone());
+            self.fleet.schedules.entry(target.clone()).or_default().push(schedule.clone());
+            self.ready.push_back(routed(target, m::SCHEDULE_CHANGED, json!({ "schedule": schedule })));
+        }
+        let resolution = RequestResolution { answer: Some(response.clone()), ..resolution };
         let denied = matches!(&response, RequestResponse::Approval(a) if a.decision.starts_with("deny"));
         let k2 = key.clone();
         self.schedule(3, Pending::Event(k2.clone(), ThreadEvent::RequestChanged(RequestChangedEvent {

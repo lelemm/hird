@@ -216,6 +216,8 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
             (RequestBody::Question(_), _) => requests::QUESTION_TITLE.to_owned(),
             (RequestBody::Form(_), _) => "Form".to_owned(),
             (RequestBody::Dialog(d), _) => d.title.clone(),
+            (RequestBody::ScheduleProposal(_), _) => hird_core::schedules::proposal_view(v.state, key, &r.body)
+                .map_or_else(|| hird_core::schedules::PROPOSED.to_owned(), |x| x.title),
             _ => "Request".to_owned(),
         };
         match &st {
@@ -231,6 +233,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     ui.spacing_mut().interact_size.y = text::ROW_TITLE.line;
                     let glyph = match &r.body {
                         RequestBody::Approval(_) => icon::TERMINAL,
+                        RequestBody::ScheduleProposal(_) => icon::CLOCK,
                         _ => icon::QUESTION,
                     };
                     let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
@@ -314,6 +317,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     }
                     (RequestBody::Question(q), _) => question_body(ui, v, viewing, key, r, q, item, actions),
                     (RequestBody::Dialog(d), _) => dialog_body(ui, v, viewing, key, r, d, actions),
+                    (RequestBody::ScheduleProposal(_), _) => proposal_body(ui, v, viewing, key, r, item, actions),
                     (RequestBody::Form(f), _) => {
                         ui.label(&f.message);
                         ui.label(widgets::secondary("This form must be answered in the harness itself.", &p));
@@ -853,6 +857,60 @@ fn permission_body(
             actions.push(Action::SetAgents(key.clone(), hird_core::state::AgentsPolicy::Allow));
         }
         actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response, summary });
+    }
+}
+
+/// A schedule an agent proposes (P627): the *when*, the project and worktree, the mode, and
+/// the whole prompt, with **Save schedule**, **Edit…** and **Dismiss**. Nothing runs until
+/// the user saves it.
+fn proposal_body(
+    ui: &mut egui::Ui,
+    v: &mut View<'_>,
+    viewing: &ThreadKey,
+    key: &ThreadKey,
+    r: &RequestItem,
+    item: &hird_protocol::Item,
+    actions: &mut Vec<Action>,
+) {
+    use hird_core::schedules as sched;
+    let p = v.p;
+    let Some(view) = sched::proposal_view(v.state, key, &r.body) else { return };
+    ui.label(egui::RichText::new(&view.name).font(theme::bold(size::UI)));
+    ui.label(widgets::secondary(format!("{} · {} · {}", view.place, view.mode, view.runs), &p));
+    if !view.zone.is_empty() {
+        ui.label(widgets::secondary(format!("Times in {}", view.zone), &p));
+    }
+    ui.add_space(4.0);
+    egui::Frame::NONE.fill(p.faint).corner_radius(hird_core::design::radius::CONTROL).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(&view.prompt).font(theme::ui(size::UI)));
+    });
+    ui.label(widgets::secondary("Nothing runs until you save it. Each run sends this prompt as your own message.", &p));
+    ui.add_space(8.0);
+    let buttons = [
+        GroupButton::new(Primary, sched::SAVE_PROPOSAL, None),
+        GroupButton::new(Quiet, sched::EDIT_PROPOSAL, None),
+        GroupButton::new(Quiet, sched::DISMISS_PROPOSAL, None),
+    ];
+    let group = ux::action_group(ui, &p, &buttons, Some((0, 2)), None);
+    if v.ui.focus_card.as_ref() == Some(&item.id) && focus_actions(ui, &group.decisions) {
+        v.ui.focus_card = None;
+    }
+    for (index, button) in group.decisions {
+        let id = ["save", "edit", "dismiss"][index];
+        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.proposal:{id}", r.request_id),
+            crate::anchors::Anchor { visual: button.rect, hit: Some(button.rect), text: None });
+        if !button.clicked() {
+            continue;
+        }
+        match index {
+            1 => actions.push(Action::EditProposal(key.clone(), r.request_id.clone())),
+            _ => {
+                let response = sched::proposal_response(index == 0, None);
+                let summary = sched::proposal_summary(&response).unwrap_or_default().to_owned();
+                actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response, summary });
+            }
+        }
     }
 }
 

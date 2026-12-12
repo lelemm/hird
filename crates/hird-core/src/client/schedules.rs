@@ -74,6 +74,30 @@ impl Client {
         Some(id)
     }
 
+    /// **Edit…** on a proposal card: the proposal as a schedule draft, selected. Its Save
+    /// answers the proposal.
+    pub fn edit_proposal(&mut self, key: &crate::key::ThreadKey, request: &hird_protocol::RequestId) -> Option<u64> {
+        if let Some(d) = self.state.new_threads.iter().find(|d| d.schedule.as_ref().and_then(|f| f.proposal.as_ref()) == Some(&(key.clone(), request.clone()))) {
+            let id = d.id;
+            self.state.selection = Selection::NewThread(id);
+            return Some(id);
+        }
+        let proposal = self.state.transcripts.get(key)?.items().iter().find_map(|item| match &item.body {
+            hird_protocol::ItemBody::Request(r) if &r.request_id == request => match &r.body {
+                hird_protocol::RequestBody::ScheduleProposal(p) => Some(p.draft.clone()),
+                _ => None,
+            },
+            _ => None,
+        })?;
+        let id = self.blank_thread();
+        let mut draft = self.state.new_threads.iter().find(|d| d.id == id)?.clone();
+        schedules::fill_from_proposal(&self.state, key, request, &proposal, &mut draft);
+        if let Some(d) = self.state.new_threads.iter_mut().find(|d| d.id == id) {
+            *d = draft;
+        }
+        Some(id)
+    }
+
     /// The schedule draft open in the centre, if any.
     pub fn open_schedule_key(&self) -> Option<ScheduleKey> {
         let Selection::NewThread(id) = self.state.selection else { return None };
@@ -98,6 +122,16 @@ impl Client {
             }
         };
         let Some(target) = d.target.clone() else { return false };
+        // A proposal opened with **Edit…**: Save answers it with the edited schedule; `hirdd`
+        // saves it and tells the proposing agent.
+        if let Some((key, request)) = form.proposal.clone() {
+            let response = schedules::proposal_response(true, Some(wire));
+            if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft_id).and_then(|d| d.schedule.as_mut()) {
+                f.status = FormStatus::Saving;
+            }
+            self.respond(&key, &request, &response, schedules::SAVED_EDITED.to_owned());
+            return true;
+        }
         let existing = form.id.clone();
         // The same operation id until the target answers (invariant 10).
         let op = form.op.clone().unwrap_or_else(|| self.op_id());
@@ -211,6 +245,18 @@ impl Client {
     pub(super) fn on_schedule_changed(&mut self, target: &TargetId, params: Value) {
         let Ok(p) = serde_json::from_value::<ScheduleChangedParams>(params) else { return };
         if let Some(s) = p.schedule {
+            // A proposal saved from its draft: the draft now edits the saved schedule.
+            if let Some(origin) = &s.proposal {
+                for d in &mut self.state.new_threads {
+                    if let Some(f) = d.schedule.as_mut()
+                        && f.proposal.as_ref().is_some_and(|(k, r)| &k.target == target && k.thread == origin.thread_id && r == &origin.request_id)
+                    {
+                        f.proposal = None;
+                        f.id = Some(s.id.clone());
+                        f.status = FormStatus::Editing;
+                    }
+                }
+            }
             schedules::upsert(&mut self.state.schedules, target, s);
         }
         if let Some(id) = p.deleted {

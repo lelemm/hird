@@ -166,3 +166,125 @@ fn a_saved_schedule_opens_as_its_draft_and_a_notification_updates_the_list() {
     assert_eq!(x.schedule.as_ref().unwrap().days, vec![1, 2, 3, 4, 5]);
     assert_eq!(c.open_schedule(&key), Some(again), "opening it again reuses the draft");
 }
+
+// ── Proposals (`propose_schedule`) ──────────────────────────────────────────────────────────
+
+use hird_core::requests::{CardState, card_state};
+use hird_protocol::{ItemBody, RequestItem, RequestState, ScheduleDraft, ScheduleProposalDecision};
+
+/// The billing thread, open, with a proposal from its agent on devbox's `hird` project.
+fn proposed(on: bool) -> (hird_core::client::Client, hird_core::demo::DemoHub, hird_core::ThreadKey, String) {
+    let (mut c, hub) = boot();
+    let k = hird_core::demo::threads::billing();
+    enable(&mut c, &k.target, on);
+    c.open(&k);
+    settle(&mut c, &hub);
+    let project = c.state.projects.iter().find(|p| p.target == k.target).unwrap().clone();
+    let instance = c.state.target(&k.target).unwrap().providers[0].instance.clone();
+    let draft = ScheduleDraft {
+        title: "Nightly flaky-test sweep".into(),
+        when: ScheduleWhen::Weekly(hird_protocol::WeeklyWhen { days: vec![1, 2, 3, 4, 5], hour: 7, minute: 30, time_zone: "America/Sao_Paulo".into() }),
+        instance, project: Some(hird_protocol::ProjectId::new(project.wire_id.clone())), cwd: hird_protocol::TargetPath::new(&project.folder),
+        model: None, effort: None, mode: None,
+        prompt: "Re-run the flaky tests from last night,\nquarantine the ones that still fail, and open a PR.".into(),
+        run_mode: ScheduleRunMode::NewThread,
+    };
+    let id = hub.propose_schedule(&k, draft);
+    settle(&mut c, &hub);
+    (c, hub, k, id)
+}
+
+fn request(c: &hird_core::client::Client, k: &hird_core::ThreadKey, id: &str) -> RequestItem {
+    c.state.transcripts[k].items().iter().find_map(|i| match &i.body {
+        ItemBody::Request(r) if r.request_id.as_str() == id => Some(r.clone()),
+        _ => None,
+    }).expect("the proposal is in the transcript")
+}
+
+fn state_of(c: &hird_core::client::Client, k: &hird_core::ThreadKey, id: &str) -> CardState {
+    let r = request(c, k, id);
+    card_state(&r, c.state.may_answer(k), c.state.client_id.as_ref(), None, "devbox", common::NOW)
+}
+
+/// The card: pending with the whole prompt, then Save schedule saves it as proposed and the
+/// card says so; the schedule names the proposal it came from.
+#[test]
+fn a_proposal_card_is_pending_then_saved() {
+    let (mut c, hub, k, id) = proposed(true);
+    let r = request(&c, &k, &id);
+    assert_eq!(state_of(&c, &k, &id), CardState::Pending { actionable: true });
+    let view = sched::proposal_view(&c.state, &k, &r.body).unwrap();
+    assert_eq!(view.title, "Schedule proposed · Weekdays 07:30");
+    assert_eq!(view.name, "Nightly flaky-test sweep");
+    assert!(view.prompt.contains("quarantine the ones that still fail"), "the whole prompt");
+    assert_eq!((view.mode.as_str(), view.runs.as_str(), view.zone.as_str()), ("The harness's default mode", "A new thread each run", "America/Sao_Paulo"));
+    assert!(hird_core::attention::AttentionMap::compute(&c.state).of(&k).is_some(), "it counts in Needs you");
+
+    let response = sched::proposal_response(true, None);
+    c.respond(&k, &r.request_id, &response, sched::proposal_summary(&response).unwrap().to_owned());
+    settle(&mut c, &hub);
+    let sent = hub.requests().into_iter().find(|(_, m, _)| m == "request/respond").unwrap().2;
+    assert_eq!(sent["response"], serde_json::json!({ "requestKind": "scheduleProposal", "decision": "save" }), "as proposed: no draft sent");
+    let CardState::Confirmed { summary, .. } = state_of(&c, &k, &id) else { panic!("{:?}", state_of(&c, &k, &id)) };
+    assert_eq!(summary, sched::SAVED);
+    let saved = &c.state.schedules[&k.target];
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].proposal.as_ref().map(|o| (o.thread_id.clone(), o.request_id.as_str().to_owned())), Some((k.thread.clone(), id.clone())));
+    assert_eq!(sent_count(&hub, "schedule/save"), 0, "a proposal is saved by its answer, not by schedule/save");
+}
+
+/// Dismiss leaves nothing behind.
+#[test]
+fn a_dismissed_proposal_saves_nothing() {
+    let (mut c, hub, k, id) = proposed(true);
+    let response = sched::proposal_response(false, None);
+    c.respond(&k, &id.as_str().into(), &response, sched::DISMISSED.to_owned());
+    settle(&mut c, &hub);
+    let CardState::Confirmed { summary, .. } = state_of(&c, &k, &id) else { panic!() };
+    assert_eq!(summary, sched::DISMISSED);
+    assert!(c.state.schedules.get(&k.target).is_none_or(Vec::is_empty));
+}
+
+/// Edit… opens the proposal as a schedule draft; its Save answers the proposal with the edit,
+/// and the draft then edits the saved schedule.
+#[test]
+fn an_edited_proposal_is_saved_by_its_answer() {
+    let (mut c, hub, k, id) = proposed(true);
+    let d = c.edit_proposal(&k, &id.as_str().into()).unwrap();
+    assert_eq!(c.edit_proposal(&k, &id.as_str().into()), Some(d), "one draft per proposal");
+    let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+    assert_eq!(sched::draft_title(&x).as_deref(), Some("Nightly flaky-test sweep"));
+    assert!(x.draft.text.starts_with("Re-run the flaky tests"));
+    {
+        let x = c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap();
+        x.schedule.as_mut().unwrap().hour = 6;
+    }
+    assert!(!c.start_thread(d), "Enter saves; it starts no thread");
+    settle(&mut c, &hub);
+    let sent = hub.requests().into_iter().find(|(_, m, _)| m == "request/respond").unwrap().2;
+    assert_eq!(sent["response"]["decision"], "save");
+    assert_eq!(sent["response"]["draft"]["when"]["hour"], 6, "the user's edit");
+    let CardState::Confirmed { summary, .. } = state_of(&c, &k, &id) else { panic!() };
+    assert_eq!(summary, sched::SAVED_EDITED);
+    let RequestItem { resolution, .. } = request(&c, &k, &id);
+    let Some(hird_protocol::RequestResponse::ScheduleProposal(a)) = resolution.and_then(|r| r.answer) else { panic!() };
+    assert_eq!(a.decision, ScheduleProposalDecision::Save);
+    let saved = a.schedule_id.expect("the target records the schedule it saved");
+    let form = c.state.new_threads.iter().find(|x| x.id == d).unwrap().schedule.clone().unwrap();
+    assert_eq!((form.id.as_ref(), form.proposal.is_none()), (Some(&saved), true), "the draft now edits the saved schedule");
+}
+
+/// The card can be answered only where the thread may be answered; an agent message is no
+/// answer — only `request/respond` from a client resolves it.
+#[test]
+fn a_proposal_is_answered_only_by_the_user() {
+    let (c, _hub, k, id) = proposed(true);
+    let r = request(&c, &k, &id);
+    assert_eq!(r.state, RequestState::Pending);
+    assert!(r.resolution.is_none(), "nothing answers it by itself");
+    assert!(!c.state.schedules.get(&k.target).is_some_and(|l| !l.is_empty()), "and nothing is saved before the user acts");
+}
+
+fn sent_count(hub: &hird_core::demo::DemoHub, method: &str) -> usize {
+    hub.requests().iter().filter(|(_, m, _)| m == method).count()
+}
