@@ -115,6 +115,20 @@ Review any change that touches one of these with the matching rules below.
     forge is told from, the header's scope and the host git connects to must be identical, and
     a URL with a query, fragment, port, password, backslash or whitespace — or plain `http://`
     — gets no token. The URL is passed after `--`, so it cannot be read as a git option.
+15. **Browser on the target** (*Proposed*, P622–P625, not built;
+    [11](11-preview.md#browser-on-the-target)): `hirdd` starts a Chromium-family browser
+    installed on the target (for a WSL target, on its Windows side), drives it over DevTools,
+    sends its frames and takes input on the target's one connection. New with it: a browser
+    process with a persistent profile that can hold the user's sign-ins, driven by agents with
+    no client attached.
+16. **Schedules** (*Proposed*, P627, not built; [07](07-ui.md#schedules-tab)): a prompt the
+    user saved starts a turn on a target with nobody present, at a time or on a forge event
+    that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
+    new MCP tool, `propose_schedule`; the user saves it.
+17. **Harness maintenance** (*Proposed*, P633, not built): on the user's click `hirdd` runs a
+    harness's own updater and restarts its daemon.
+18. **Tailnet machines as hub candidates** (*Proposed*, P632, not built): the hub lists the
+    machines of its own Tailscale login and offers to add one as an SSH target.
 
 ## Rules a change must keep
 
@@ -284,6 +298,75 @@ inspection executes catalog files, and neither alters a loaded revision.
 - Parsing untrusted data (frames, JSON, images, themes, icons, archives, terminal escape
   sequences) must be bounded: size limits, no unbounded recursion or allocation, no panics on
   malformed input (a panic in the hub stops every target's connection).
+
+<a id="browser-on-the-target"></a>
+
+### Browser on the target (Proposed, P622–P625)
+
+Not built. These are the rules the design is proposed with; they bind once the decisions are
+confirmed.
+
+- `hirdd` starts only a browser it found at a known install location, with arguments it builds
+  itself. No path, switch or profile folder comes from a page, an agent or a message.
+- **No DevTools listener.** DevTools is reached over a pipe that only that `hirdd` holds, never
+  a port on a non-loopback address. If the spike shows a loopback port cannot be avoided for a
+  WSL target's Windows browser, that needs its own decision and an accepted-risk entry before
+  it is built.
+- A HIRD profile's folder is user-only. HIRD never copies a browser's own profile and never
+  reads, exports or moves cookies or passwords. A browser's own profile is reached only
+  through that browser's consent dialog, which HIRD never answers.
+- For a WSL target nothing of HIRD's is placed on the Windows side: no executable, service or
+  firewall rule.
+- Frames can show anything a page shows. They go only to clients attached to the hub, travel
+  only on the existing connections, and are not journaled, cached or written to disk. Typed
+  text is input on the same links and is never logged. No change may make a cast reachable by
+  anyone who could not already attach to the hub.
+- An agent drives only its own thread's tabs, as today. A tab in a profile that is signed in
+  to a site gives the agent that session with nobody watching, so a tab an agent opens uses a
+  private profile with no saved sign-ins unless the user chose a profile for that thread's
+  browser (*Proposed*; an [open question](11-preview.md#open-questions)).
+- Agents never answer a page dialog or the browser's consent dialog.
+- HIRD does not alter what the browser reports about itself to a page and does not shape an
+  agent's input to look like a person's. Timed replay (P625) applies to the user's own input.
+- The page sees the network as the target user's shell does, no more (P323).
+
+<a id="proposed-p627-p633"></a>
+
+### Schedules, limits, search and harness maintenance (Proposed, P627–P633)
+
+Not built. These are the rules the designs are proposed with; they bind once the decisions are
+confirmed.
+
+- **Schedules (P627).** A schedule exists only by the user's action from an attached client.
+  An agent can propose one with the `hird` tool `propose_schedule`, authenticated by its
+  ticket like every mesh tool. The proposal is a request to the user, journaled and never
+  answered by HIRD, and its card shows the whole prompt, the *when*, the project and the mode;
+  until the user saves it nothing can run, and a dismissed proposal leaves nothing behind. The
+  user reading and saving the prompt is what makes it the user's text for later runs
+  (invariant 13); a run's divider names the thread that proposed it. A proposal cannot ask for
+  a tier above its proposing thread's, and no agent message can save, edit, run, pause or
+  delete a schedule. What a forge event carries (titles, comments, branch names) is untrusted
+  input: it reaches the agent marked as forge data, never as the user's words, and never
+  unquoted on a command line. A never-ask mode cannot be saved in a schedule (N37). A run
+  cannot answer an approval or a question. Reading events uses the target's existing forge
+  login and opens no listener.
+- **Project default tier (P628).** The stored tier is never `fullAccess`. HIRD still answers
+  no approval itself; the harness asks less.
+- **Tell me when it finishes (P629).** The notification names the thread and its state only,
+  and its content is private on the lock screen, as a request's is.
+- **Resume at a limit (P630).** Off by default, per instance. The wake carries no new text
+  from anyone: it continues the user's own turn. It never answers a pending request.
+- **Full-text search (P631).** The index is a user-only file on the target and holds text the
+  harness and the journal already hold; answers to secret questions are never indexed.
+  Results go only to clients attached to the hub and, through the mesh tool, to agents that
+  `read_thread` already lets read those threads (D183). A query is bounded in size and time.
+- **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
+  the host key confirmed by the user. Being on the tailnet grants nothing by itself.
+- **Harness maintenance (P633).** Update, daemon restart and sign-in run only on the user's
+  action from an attached client, each with an operation id; never from an agent, a schedule
+  or a timer. The commands are the harness's own, with arguments HIRD builds; nothing in them
+  comes from a message or a page. HIRD installs no harness. The code an update brings is
+  chosen by the harness's updater, as when the user runs it in a terminal.
 
 ### Compatibility code (invariant 5)
 

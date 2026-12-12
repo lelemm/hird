@@ -44,6 +44,18 @@ The desktop already has rules for narrow windows: the strip below 1,000 points, 
 folding to the pill, composer buttons on their own row below 500 points. Android applies the
 same rules at these widths.
 
+**Proposed (P626).** The owner asked on 2026-12-11 whether Android should have a better
+landscape mode; this is the recommendation, not yet confirmed. The classes above look at width
+only. A 412 × 915 dp phone held sideways is 915 dp wide, so it gets the Expanded desktop
+layout in 412 dp of height; mockup A04 covers 800 × 412 dp (Medium) alone. Only the agents
+rail and the notices adapt to height. The composer still grows to five lines, the status bar
+stays, and with the keyboard open little is left for the conversation. The proposal is a
+height class beside the width classes:
+
+| Height class | Layout |
+| --- | --- |
+| **Short** (a phone in landscape; the threshold is to be set on real devices) | Wide and short is its own layout, not the tablet's. The thread header and the tab strip share one row. A full-screen side tab hides the system bars. A side tab and the chat sit side by side, with the thread list in a drawer. With the keyboard open the composer stays at one line and its controls fold behind one button. Over a cast browser tab ([P622](../11-preview.md#browser-on-the-target)) the keyboard covers the picture and does not resize the remote page. |
+
 ## How desktop mechanics map to touch
 
 | Desktop | Android |
