@@ -187,10 +187,10 @@ mod tests {
 
     #[test]
     fn the_authorization_asks_for_the_hosts_rdp_scope_with_pkce() {
-        let a = Authorization::begin(&resource_for_name("FF-UDE-LM-0"), "http://localhost:53917/", None).unwrap();
+        let a = Authorization::begin(&resource_for_name("WORKSTATION-7"), "http://localhost:53917/", None).unwrap();
         let url = url::Url::parse(&a.url).unwrap();
         let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-        assert_eq!(q["scope"], "ms-device-service://termsrv.wvd.microsoft.com/name/FF-UDE-LM-0/user_impersonation");
+        assert_eq!(q["scope"], "ms-device-service://termsrv.wvd.microsoft.com/name/WORKSTATION-7/user_impersonation");
         assert_eq!(q["client_id"], CLIENT_ID);
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["state"], a.state);

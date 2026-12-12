@@ -11,6 +11,10 @@
 //! shared RGBA [`Screen`] with the changed rectangle; `wake` is called whenever there is something
 //! for the caller (a frame, bytes to send, a status change).
 //!
+//! The session does not guess how to sign in: the caller has asked the server what it accepts
+//! (`desktop/probe`) and passes one [`Method`]. It reports failures as [`Failure`] values, so the
+//! caller can choose the next accepted method instead of matching words.
+//!
 //! The password is used once, for CredSSP, and dropped with the connector (invariant 12). An Entra
 //! sign-in carries a token bound to a key held in memory only.
 
@@ -51,13 +55,15 @@ impl Credentials {
     }
 }
 
-/// How to sign in.
+/// How to sign in: one method the server accepts (docs/18-desktop.md, P692).
 #[derive(Debug)]
-pub enum Auth {
-    /// NLA (CredSSP) with a user name and password.
+pub enum Method {
+    /// NLA (CredSSP) with a user name and password; offers `PROTOCOL_HYBRID_EX | PROTOCOL_HYBRID`.
     Password(Credentials),
-    /// Microsoft Entra ID (RDS AAD Auth): no password; the host must be Entra joined.
+    /// Microsoft Entra ID (RDS AAD Auth): no password; offers `PROTOCOL_RDSAAD`.
     Entra(Box<entra::EntraLogin>),
+    /// TLS only, no credentials: the server shows its own logon screen in the session.
+    RemoteScreen,
 }
 
 /// How to connect.
@@ -70,6 +76,10 @@ pub struct Options {
     pub height: u16,
     /// This client's name as the server shows it.
     pub client_name: String,
+    /// The SHA-256 the server's certificate must have (`AB:CD:…`), from the hub's pin or the
+    /// user's decision on the probe's certificate. Another certificate ends the session with
+    /// [`Failure::CertificateChanged`] before anything is sent. `None` accepts any (tests only).
+    pub certificate: Option<String>,
 }
 
 /// A mouse button.
@@ -147,15 +157,77 @@ pub enum Status {
     /// Negotiating, signing in, activating.
     Connecting,
     /// Showing the desktop. `certificate` is the SHA-256 of the server's TLS certificate.
-    Connected { width: u16, height: u16, certificate: String },
-    /// Over: `None` when the user closed it, else why.
-    Closed(Option<String>),
+    /// `resizable`: the server's Display Control channel is up, so [`Session::resize`] asks it
+    /// for a new size; otherwise the caller scales. `signed_in`: the server reported a completed
+    /// logon (with [`Method::RemoteScreen`], once the user has signed in on its screen).
+    Connected { width: u16, height: u16, certificate: String, resizable: bool, signed_in: bool },
+    /// Over: `None` when the caller closed it, else why.
+    Closed(Option<Failure>),
+}
+
+/// Why a session ended or could not start (P694). The caller words it and chooses the next step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The server refused the offered method in the X.224 negotiation (MS-RDPBCGR 2.2.1.2.2:
+    /// 1 SSL required, 2 SSL not allowed, 5 NLA required, 6 SSL with user auth required, 7 Entra
+    /// required).
+    Negotiation { code: u32 },
+    /// The server's certificate is not the expected one. Nothing was sent.
+    CertificateChanged { seen: String, name: Option<String> },
+    /// CredSSP: the user name or password is wrong (the server's `STATUS_LOGON_FAILURE`, or
+    /// `SEC_E_LOGON_DENIED`), or the server's early user authorization result refused the account.
+    SignInRefused,
+    /// The password has expired or must be changed (`STATUS_PASSWORD_EXPIRED`,
+    /// `STATUS_PASSWORD_MUST_CHANGE`): it can only be changed on the machine itself.
+    PasswordExpired,
+    /// The account may not sign in this way: restricted, disabled, locked out, or not granted
+    /// remote sign-in (the server's NTSTATUS).
+    AccountRestricted { nstatus: u32 },
+    /// CredSSP failed otherwise: the SSPI status (`SEC_E_UNSUPPORTED_FUNCTION`, 0x80090302, when a
+    /// policy refuses NTLM) and the server's NTSTATUS when it sent one.
+    Credssp { status: u32, nstatus: Option<u32>, message: String },
+    /// Entra: the server refused the assertion (HRESULT).
+    Entra { hresult: u32 },
+    /// The server ended the session (another sign-in took it, logoff, idle timeout…).
+    Ended { reason: String },
+    /// The tunnel closed.
+    ConnectionLost,
+    /// Anything else: a protocol or TLS error, in words.
+    Other(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Negotiation { code } => write!(f, "the server refused this way of signing in (negotiation failure {code})"),
+            Self::CertificateChanged { seen, .. } => write!(f, "the server's certificate is not the one trusted ({seen})"),
+            Self::SignInRefused => write!(f, "the user name or password is wrong"),
+            Self::PasswordExpired => write!(f, "the password has expired; change it on the machine itself"),
+            Self::AccountRestricted { nstatus } => write!(f, "this account may not sign in here this way (0x{nstatus:08x})"),
+            Self::Credssp { status, nstatus: Some(n), message } => write!(f, "sign-in failed (0x{status:08x}, server status 0x{n:08x}): {message}"),
+            Self::Credssp { status, nstatus: None, message } => write!(f, "sign-in failed (0x{status:08x}): {message}"),
+            Self::Entra { hresult } => write!(f, "the server refused the Entra sign-in (0x{hresult:08x})"),
+            Self::Ended { reason } => write!(f, "the server ended the session: {reason}"),
+            Self::ConnectionLost => write!(f, "the connection to the desktop closed"),
+            Self::Other(text) => f.write_str(text),
+        }
+    }
+}
+
+/// What the caller asks of a running session, besides bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Control {
+    Input(Input),
+    /// Ask the server for this desktop size (Display Control).
+    Resize { width: u16, height: u16 },
+    /// Whether anyone is looking: `false` sends Suppress Output, `true` resumes and redraws.
+    Visible(bool),
 }
 
 pub(crate) enum ToWorker {
     Data(Vec<u8>),
     Eof,
-    Input(Input),
+    Control(Control),
     Close,
 }
 
@@ -183,7 +255,7 @@ impl fmt::Debug for Session {
 impl Session {
     /// Starts connecting on a new thread. The stream it talks over must already reach the
     /// server: bytes the server sent go to [`Session::feed`].
-    pub fn start(options: Options, auth: Auth, wake: Wake) -> Self {
+    pub fn start(options: Options, method: Method, wake: Wake) -> Self {
         let shared = Arc::new(Shared {
             screen: Mutex::new(Screen::default()),
             status: Mutex::new(Status::Connecting),
@@ -195,7 +267,7 @@ impl Session {
         let pipe = worker::Pipe::new(from_session, to_session, shared.clone(), wake.clone());
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new().name("hird-rdp".into()).spawn(move || {
-            let outcome = worker::run(&options, auth, pipe, &thread_shared, &wake);
+            let outcome = worker::run(&options, method, pipe, &thread_shared, &wake);
             let reason = match outcome {
                 Ok(reason) => reason,
                 Err(_) if thread_shared.closing.load(Ordering::Acquire) => None,
@@ -205,7 +277,7 @@ impl Session {
             wake();
         });
         if let Err(e) = spawned {
-            *lock(&shared.status) = Status::Closed(Some(format!("The remote desktop could not start: {e}")));
+            *lock(&shared.status) = Status::Closed(Some(Failure::Other(format!("The remote desktop could not start: {e}"))));
         }
         Self { shared, to_worker, outgoing, taken: 0 }
     }
@@ -221,7 +293,19 @@ impl Session {
     }
 
     pub fn input(&self, input: Input) {
-        let _ = self.to_worker.send(ToWorker::Input(input));
+        let _ = self.to_worker.send(ToWorker::Control(Control::Input(input)));
+    }
+
+    /// Asks the server for a new desktop size, when it is [`Status::Connected`] with `resizable`.
+    /// The size is brought into Display Control's range (200–8192, even width). The server
+    /// answers by reactivating at that size; the screen then changes size.
+    pub fn resize(&self, width: u16, height: u16) {
+        let _ = self.to_worker.send(ToWorker::Control(Control::Resize { width, height }));
+    }
+
+    /// Whether anyone shows the desktop. While nobody does the server sends no pictures.
+    pub fn set_visible(&self, visible: bool) {
+        let _ = self.to_worker.send(ToWorker::Control(Control::Visible(visible)));
     }
 
     /// Bytes for the server, in order.
@@ -263,9 +347,8 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Keys left pressed on the remote side are released when input stops: the queue the worker
-/// drains between reads.
-pub(crate) type InputQueue = VecDeque<Input>;
+/// What the caller asked while the worker was reading: drained between reads.
+pub(crate) type ControlQueue = VecDeque<Control>;
 
 #[cfg(test)]
 mod tests {

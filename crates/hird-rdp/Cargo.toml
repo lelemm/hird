@@ -17,6 +17,9 @@ ironrdp-session = "0.13"
 ironrdp-graphics = "0.11"
 ironrdp-input = "0.9"
 ironrdp-pdu = "0.11"
+# Display Control (MS-RDPEDISP) over the dynamic channel: the desktop follows the client's area.
+ironrdp-dvc = "0.10"
+ironrdp-displaycontrol = "0.10"
 ironrdp-core = "0.3"
 # The TLS hop to the RDP server: rustls on ring, as the rest of the app (no OpenSSL, no aws-lc).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
