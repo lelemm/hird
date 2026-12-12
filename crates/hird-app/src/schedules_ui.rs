@@ -15,6 +15,8 @@ const ROW2: f32 = row::TWO;
 const HEAD: f32 = row::ONE;
 /// The hour field: "08:00" at the sentence's size.
 const CLOCK_W: f32 = 64.0;
+/// The branch field of a checks *when*.
+const BRANCH_W: f32 = 140.0;
 
 /// The switch's width in words.
 pub(crate) fn switch_width(ui: &egui::Ui) -> f32 {
@@ -127,18 +129,30 @@ fn schedule_row(ui: &mut egui::Ui, app: &HirdApp, r: &sched::ScheduleRow, rect: 
 }
 
 /// A schedule draft's *when* before the new-thread sentence: "Every ‹weekday ▾› at ‹08:00›,"
-/// and under the sentence the run mode. Returns its height.
+/// or, where the target reads forge events, "‹When checks fail on ▾› ‹main›," (P627). The
+/// first word is then a menu of the *when* kinds.
 pub(crate) fn when_line(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, rect: Rect) {
     let p = app.p;
-    let Some(form) = app.client.state.new_threads.iter().find(|d| d.id == draft_id).and_then(|d| d.schedule.clone()) else { return };
+    let Some(d) = app.client.state.new_threads.iter().find(|d| d.id == draft_id).cloned() else { return };
+    let Some(form) = d.schedule.clone() else { return };
+    let kinds = sched::when_kinds(&app.client.state, d.target.as_ref());
     let font = crate::theme::ui(text::SECTION.size);
     let days = sched::days_selector(&form.days);
     let zone = app.client.state.hub.effective_time_zone.clone().unwrap_or_default();
+    let lead = match &form.forge {
+        None => "Every".to_owned(),
+        Some(event) => sched::FORGE_EVENTS.iter().find(|(e, _)| e == event).map_or_else(|| event.to_string(), |(_, w)| (*w).to_owned()),
+    };
     // Centred like the sentence under it: measured, then placed.
     let measure = |ui: &egui::Ui, t: &str, f: &egui::FontId| ui.fonts_mut(|x| x.layout_no_wrap(t.to_owned(), f.clone(), p.text).size().x);
     let pad = ui.spacing().button_padding.x * 2.0;
-    let width = measure(ui, "Every", &font) + measure(ui, &days, &font) + pad + measure(ui, "at", &font) + CLOCK_W
-        + if zone.is_empty() { 0.0 } else { measure(ui, &zone, &theme_caption()) + space::S } + measure(ui, ",", &font) + space::S * 4.0;
+    let lead_w = measure(ui, &lead, &font) + if kinds.len() > 1 { pad } else { 0.0 };
+    let width = lead_w + match &form.forge {
+        None => measure(ui, &days, &font) + pad + measure(ui, "at", &font) + CLOCK_W
+            + if zone.is_empty() { 0.0 } else { measure(ui, &zone, &theme_caption()) + space::S } + space::S * 3.0,
+        Some(hird_protocol::ForgeEventKind::ChecksFailed) => BRANCH_W + space::S,
+        Some(_) => 0.0,
+    } + measure(ui, ",", &font) + space::S;
     let left = (rect.center().x - width / 2.0).max(rect.left());
     let rect = Rect::from_min_max(pos2(left, rect.top()), rect.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
@@ -146,39 +160,67 @@ pub(crate) fn when_line(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, rec
         let words = |ui: &mut egui::Ui, t: &str| {
             ui.label(egui::RichText::new(t).font(font.clone()).color(p.text2));
         };
-        words(ui, "Every");
-        let r = ui.add(egui::Button::new(egui::RichText::new(&days).font(font.clone()).color(p.text)).fill(p.faint))
-            .on_hover_text("The days it runs");
-        crate::anchors::record(ui.ctx(), "draft.schedule.days", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
-        egui::Popup::menu(&r).show(|ui| {
-            for (label, set) in sched::DAY_SETS {
-                if ui.selectable_label(form.days == set, label).clicked() {
-                    set_form(app, draft_id, |f| f.days = set.to_vec());
+        if kinds.len() > 1 {
+            let r = ui.add(egui::Button::new(egui::RichText::new(&lead).font(font.clone()).color(p.text2)).fill(p.faint))
+                .on_hover_text("When it runs: days and an hour, or an event on the project's repository");
+            crate::anchors::record(ui.ctx(), "draft.schedule.kind", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+            egui::Popup::menu(&r).show(|ui| {
+                for (id, label) in &kinds {
+                    let on = form.forge.as_ref().map_or_else(|| id == "weekly", |e| e.as_str() == id);
+                    if ui.selectable_label(on, *label).clicked() {
+                        let id = id.clone();
+                        set_form(app, draft_id, |f| sched::set_kind(f, &id));
+                    }
+                }
+            });
+        } else {
+            words(ui, &lead);
+        }
+        match &form.forge {
+            None => {
+                let r = ui.add(egui::Button::new(egui::RichText::new(&days).font(font.clone()).color(p.text)).fill(p.faint))
+                    .on_hover_text("The days it runs");
+                crate::anchors::record(ui.ctx(), "draft.schedule.days", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+                egui::Popup::menu(&r).show(|ui| {
+                    for (label, set) in sched::DAY_SETS {
+                        if ui.selectable_label(form.days == set, label).clicked() {
+                            set_form(app, draft_id, |f| f.days = set.to_vec());
+                        }
+                    }
+                    ui.separator();
+                    for day in 1..=7u8 {
+                        let mut on = form.days.contains(&day);
+                        if ui.checkbox(&mut on, sched::day_name(day)).changed() {
+                            set_form(app, draft_id, |f| f.toggle_day(day));
+                        }
+                    }
+                });
+                words(ui, "at");
+                let id = egui::Id::unique(("schedule-clock", draft_id));
+                let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| form.clock());
+                let field = ui.add(egui::TextEdit::singleline(&mut typed).font(font.clone()).desired_width(CLOCK_W).align(egui::Align2::CENTER_CENTER));
+                crate::anchors::record(ui.ctx(), "draft.schedule.clock", crate::anchors::Anchor { visual: field.rect, hit: Some(field.rect), text: None });
+                if field.changed() {
+                    ui.data_mut(|d| d.insert_temp(id, typed.clone()));
+                }
+                // A time that does not parse is dropped: the field shows the saved one again.
+                if field.lost_focus() {
+                    set_form_checked(app, draft_id, &typed);
+                    ui.data_mut(|d| d.remove::<String>(id));
+                }
+                if !zone.is_empty() {
+                    ui.label(egui::RichText::new(zone).font(theme_caption()).color(p.text2));
                 }
             }
-            ui.separator();
-            for day in 1..=7u8 {
-                let mut on = form.days.contains(&day);
-                if ui.checkbox(&mut on, sched::day_name(day)).changed() {
-                    set_form(app, draft_id, |f| f.toggle_day(day));
+            Some(hird_protocol::ForgeEventKind::ChecksFailed) => {
+                let mut branch = form.branch.clone();
+                let field = ui.add(egui::TextEdit::singleline(&mut branch).font(font.clone()).desired_width(BRANCH_W).hint_text("branch"));
+                crate::anchors::record(ui.ctx(), "draft.schedule.branch", crate::anchors::Anchor { visual: field.rect, hit: Some(field.rect), text: None });
+                if field.changed() {
+                    set_form(app, draft_id, |f| f.branch = branch.chars().take(200).collect());
                 }
             }
-        });
-        words(ui, "at");
-        let id = egui::Id::unique(("schedule-clock", draft_id));
-        let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| form.clock());
-        let field = ui.add(egui::TextEdit::singleline(&mut typed).font(font.clone()).desired_width(CLOCK_W).align(egui::Align2::CENTER_CENTER));
-        crate::anchors::record(ui.ctx(), "draft.schedule.clock", crate::anchors::Anchor { visual: field.rect, hit: Some(field.rect), text: None });
-        if field.changed() {
-            ui.data_mut(|d| d.insert_temp(id, typed.clone()));
-        }
-        // A time that does not parse is dropped: the field shows the saved one again.
-        if field.lost_focus() {
-            set_form_checked(app, draft_id, &typed);
-            ui.data_mut(|d| d.remove::<String>(id));
-        }
-        if !zone.is_empty() {
-            ui.label(egui::RichText::new(zone).font(theme_caption()).color(p.text2));
+            Some(_) => {}
         }
         words(ui, ",");
     });

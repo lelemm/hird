@@ -370,3 +370,39 @@ fn a_run_shows_its_schedule_on_its_row_and_divider() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A forge *when* (P627): offered only where the target reads forge events; checks need a
+/// branch; it is sent as `{ type: "forge", event, branch? }` and read back in words.
+#[test]
+fn a_forge_event_when_is_offered_checked_and_sent() {
+    use hird_protocol::{ForgeEventKind, ForgeWhen};
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    let target = Some(devbox.clone());
+    assert_eq!(sched::when_kinds(&c.state, target.as_ref()).len(), 1, "an older hirdd: days and an hour only");
+    {
+        let f = c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap().schedule.as_mut().unwrap();
+        sched::set_kind(f, "checksFailed");
+    }
+    let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+    assert_eq!(sched::blocked(&c.state, &x), Some(sched::NO_FORGE));
+    let t = c.state.targets.iter_mut().find(|t| t.entry.id == devbox).unwrap();
+    t.entry.state.daemon.as_mut().unwrap().schedule_forge_events = true;
+    assert_eq!(sched::when_kinds(&c.state, target.as_ref()).iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["weekly", "checksFailed", "reviewRequested", "issueAssigned"]);
+    let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+    assert_eq!(sched::blocked(&c.state, &x), Some(sched::NO_BRANCH));
+    c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap().schedule.as_mut().unwrap().branch = " main ".into();
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let sent = hub.requests().into_iter().find(|(_, m, _)| m == "schedule/save").unwrap().2;
+    assert_eq!(sent["draft"]["when"], serde_json::json!({ "type": "forge", "event": "checksFailed", "branch": "main" }));
+    let key = c.open_schedule_key().unwrap();
+    let s = sched::find(&c.state, &key).unwrap();
+    assert_eq!(sched::when_words(&s.draft.when), "When checks fail on main");
+    assert_eq!(sched::ScheduleForm::of(s).forge, Some(ForgeEventKind::ChecksFailed));
+    assert_eq!(sched::when_words(&ScheduleWhen::Forge(ForgeWhen { event: ForgeEventKind::ReviewRequested, branch: None })), "When a review is asked of you");
+    assert_eq!(sched::next_words(common::NOW, s), "", "an event has no next run");
+}

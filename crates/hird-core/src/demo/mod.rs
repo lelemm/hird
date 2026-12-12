@@ -2223,10 +2223,12 @@ impl Inner {
                     return;
                 }
                 let list = self.fleet.schedules.entry(target.clone()).or_default();
-                let next = Some(crate::time::timestamp(self.fleet.base + 3600));
+                // An event has no next run (P627).
+                let next = matches!(draft.when, hird_protocol::ScheduleWhen::Weekly(_)).then(|| crate::time::timestamp(self.fleet.base + 3600));
                 let s = match sid.and_then(|sid| list.iter_mut().find(|s| s.id == sid)) {
                     Some(s) => {
                         s.draft = draft;
+                        s.next_run_at = next;
                         s.clone()
                     }
                     None => {
