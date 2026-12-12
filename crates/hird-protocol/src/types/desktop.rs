@@ -125,12 +125,15 @@ pub struct DesktopEndpoint {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopEndpointsResult {
     pub endpoints: Vec<DesktopEndpoint>,
+    /// Entra join of the Windows host running the sign-in page, if known. Informational only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entra_joined: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-/// P693. Only the hub knows the endpoint kind and whether the server accepted RDSAAD.
-/// It must request this only for the target's own Windows desktop.
+/// P693. The hub decides when the RDP server needs Entra and supplies that
+/// server's resource. The target hosts the page even for a different machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopEntraSignInParams {

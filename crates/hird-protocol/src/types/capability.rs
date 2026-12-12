@@ -26,7 +26,7 @@ open_enum! {
         /// `hirdd` answers `desktop/endpoints` and `desktop/probe`: where the graphical desktop of this machine (the
         /// Windows host of a WSL distro, or this machine itself) accepts RDP (docs/18-desktop.md).
         RemoteDesktop = "remoteDesktop",
-        /// The target can sign in to its own Entra-joined Windows 365 desktop.
+        /// The target can host the Microsoft Entra sign-in page for RDP.
         EntraSignIn = "entraSignIn",
         /// Worktree file browser.
         FileView = "fileView",

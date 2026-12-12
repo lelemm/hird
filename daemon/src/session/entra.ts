@@ -1,5 +1,5 @@
-// Target half of P693. The hub checks the endpoint kind and RDSAAD negotiation.
-// The target independently checks the computer name, join and Cloud PC signals.
+// Target half of P693. The hub chooses Entra from the RDP negotiation and NTLM policy.
+// The target hosts the page for the RDP server named by the hub.
 import { createHash, randomBytes } from "node:crypto";
 import type { DesktopEntraSignInParams, DesktopEntraSignInResult } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
@@ -8,20 +8,19 @@ import { cancelled, entraSupport, openWebView, removeSignInFiles } from "./entra
 const CLIENT = "a85cf173-4192-42f8-81fa-777a763e6e2c";
 const DEFAULT = "https://login.microsoftonline.com/common";
 const CLOUDS = ["login.microsoftonline.com", "login.microsoftonline.us", "login.partner.microsoftonline.cn"];
-const invalid = () => new RpcError("invalid_params", "Expected a Cloud PC resource, PoP key confirmation and a Microsoft Entra authority.");
+const invalid = () => new RpcError("invalid_params", "Expected an RDP resource, PoP key confirmation and a Microsoft Entra authority.");
 const failed = () => new RpcError("internal_error", "Could not complete Microsoft Entra sign-in.");
 
-export function request(input: Record<string, unknown>, computer: string): DesktopEntraSignInParams {
+export function request(input: Record<string, unknown>): DesktopEntraSignInParams {
   const { resource, reqCnf, loginHint } = input;
   const authority = input.authority ?? DEFAULT;
   if (typeof resource !== "string" || typeof reqCnf !== "string" || !/^[\w-]{1,512}$/.test(reqCnf)
     || (loginHint != null && (typeof loginHint !== "string" || loginHint.length > 512))
     || typeof authority !== "string" || !/^https:\/\/[a-z0-9.]+\/[a-z0-9][a-z0-9.-]{0,252}\/?$/i.test(authority)
     || !CLOUDS.includes(new URL(authority).hostname)) throw invalid();
-  if (resource.toLowerCase() !== `ms-device-service://termsrv.wvd.microsoft.com/name/${computer}`.toLowerCase()) {
-    const reason = "Target sign-in is available only for this Cloud PC's own desktop.";
-    throw new RpcError("entra_not_eligible", reason, { reason });
-  }
+  // A typed server can be remote. Keep the fixed RDP resource prefix and one
+  // computer name, so the scope cannot be extended with another permission.
+  if (!/^ms-device-service:\/\/termsrv\.wvd\.microsoft\.com\/name\/[\p{L}\p{N}_.-]{1,253}$/iu.test(resource)) throw invalid();
   const base = new URL(authority).href.replace(/\/$/, "");
   return { resource, reqCnf, authority: base, loginHint };
 }
@@ -116,7 +115,7 @@ export async function authorize(
 // All exceptions crossing into the connection logger must be safe RpcErrors.
 let busy = false;
 async function exclusive<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (busy) throw new RpcError("limit_exceeded", "Another Cloud PC sign-in operation is in progress.");
+  if (busy) throw new RpcError("limit_exceeded", "Another Entra sign-in operation is in progress.");
   busy = true;
   try {
     return await run();
@@ -130,9 +129,9 @@ async function exclusive<T>(run: () => Promise<T>, signal?: AbortSignal): Promis
 
 export function signIn(input: Record<string, unknown>, signal: AbortSignal) {
   return exclusive(async () => {
-    const computer = await entraSupport();
-    if (computer instanceof RpcError) throw computer;
-    return authorize(request(input, computer), signal);
+    const support = await entraSupport();
+    if (support instanceof RpcError) throw support;
+    return authorize(request(input), signal);
   }, signal);
 }
 

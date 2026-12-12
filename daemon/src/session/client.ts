@@ -9,6 +9,7 @@ import { recordTime } from "../util/load.js";
 
 import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
 import { discoverPorts } from "./preview-ports.js";
+import { entraJoined } from "./entra-windows.js";
 import { signIn, removeEntra } from "./entra.js";
 import { desktopEndpoints, probeDesktop, probeParams } from "./desktop.js";
 import { shells } from "./terminal-shells.js";
@@ -423,8 +424,10 @@ export class ClientSession implements SessionHandler, ClientLink {
           await removeEntra();
           return {};
         });
-      case METHODS.DESKTOP_ENDPOINTS:
-        return desktopEndpoints();
+      case METHODS.DESKTOP_ENDPOINTS: {
+        const [result, joined] = await Promise.all([desktopEndpoints(), entraJoined()]);
+        return joined === undefined ? result : { ...result, entraJoined: joined };
+      }
       case METHODS.DESKTOP_PROBE: {
         const { host, port } = probeParams(p);
         return probeDesktop(host, port);

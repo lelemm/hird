@@ -1246,12 +1246,16 @@ export type DesktopEndpointKind = "windowsHost" | "thisMachine" | "typed";
  */
 export interface DesktopEndpointsResult {
   endpoints: DesktopEndpoint[];
+  /**
+   * Entra join of the Windows host running the sign-in page, if known. Informational only.
+   */
+  entraJoined?: boolean | null;
   reason?: string | null;
 }
 
 /**
- * P693. Only the hub knows the endpoint kind and whether the server accepted RDSAAD.
- * It must request this only for the target's own Windows desktop.
+ * P693. The hub decides when the RDP server needs Entra and supplies that
+ * server's resource. The target hosts the page even for a different machine.
  */
 export interface DesktopEntraSignInParams {
   authority?: string | null;

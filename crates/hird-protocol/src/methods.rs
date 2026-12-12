@@ -578,7 +578,7 @@ catalogue! {
         /// Ask an RDP server what it accepts, one method at a time, without signing in.
         DesktopProbe = "desktop/probe" as DESKTOP_PROBE:
             t::DesktopProbeParams => t::DesktopProbeResult, HostToDaemon, request Control, response Control;
-        /// Sign in on the target Cloud PC. Secret, never journaled or retried.
+        /// Host the Entra sign-in page on the target. Secret, never journaled or retried.
         DesktopEntraSignIn = "desktop/entraSignIn" as DESKTOP_ENTRA_SIGN_IN:
             t::DesktopEntraSignInParams => t::DesktopEntraSignInResult, HostToDaemon, request Control, response Control;
         /// Idempotently remove the per-user SDK and leftover WebView profiles.

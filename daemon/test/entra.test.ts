@@ -5,7 +5,7 @@ import { rmSync } from "node:fs";
 import { TestClient, startDaemon, tmpHome } from "./helpers.js";
 import { RpcError } from "../src/protocol/rpc.js";
 import { authorize, pkce, redirectCode, request } from "../src/session/entra.js";
-import { azureAdJoined, eligibility, powershellPath, signInScript } from "../src/session/entra-windows.js";
+import { azureAdJoined, eligibility, powershellPath, probeScript, signInScript } from "../src/session/entra-windows.js";
 
 const joined = [
   "+----------------------------------------------------------------------+",
@@ -18,31 +18,26 @@ const joined = [
   "          WorkplaceJoined : YES",
 ].join("\r\n");
 
-const pc = {
-  manufacturer: "Microsoft Corporation", name: "CPC-01", model: "Cloud PC Enterprise 4vCPU/16GB/128GB",
-  status: joined, runtime: true, arch: "AMD64",
-};
 const resource = "ms-device-service://termsrv.wvd.microsoft.com/name/CPC-01";
 const input = { resource, reqCnf: "sample" };
 const authority = "https://login.microsoftonline.com/common";
 const redirect = authority + "/oauth2/nativeclient";
 const signal = new AbortController().signal;
 
-test("dsregcmd requires exactly one affirmative device join", () => {
-  assert.ok(azureAdJoined(joined));
-  assert.ok(!azureAdJoined("             AzureAdJoined : NO\r\n"));
-  assert.ok(!azureAdJoined(" WorkplaceJoined : YES"));
-  assert.ok(!azureAdJoined(joined + "\nAzureAdJoined : NO"));
-  assert.ok(!azureAdJoined("AzureAdJoined : YES?"));
+test("dsregcmd distinguishes joined, unjoined and unknown", () => {
+  assert.equal(azureAdJoined(joined), true);
+  assert.equal(azureAdJoined("             AzureAdJoined : NO\r\n"), false);
+  assert.equal(azureAdJoined(" WorkplaceJoined : YES"), undefined);
+  assert.equal(azureAdJoined(joined + "\nAzureAdJoined : NO"), undefined);
+  assert.equal(azureAdJoined("AzureAdJoined : YES?"), undefined);
 });
 
-test("join, distinct Cloud PC model and WebView runtime are all required", () => {
-  assert.equal(eligibility(pc), "CPC-01");
-  assert.equal(eligibility({ ...pc, model: "Windows 365 Enterprise" }), "CPC-01");
-  for (const change of [{ status: "AzureAdJoined : NO" }, { model: "Virtual Machine" }, { manufacturer: "QEMU" }, { model: "" }]) {
-    assert.equal((eligibility({ ...pc, ...change }) as RpcError).code, "entra_not_eligible");
-  }
-  assert.equal((eligibility({ ...pc, runtime: false }) as RpcError).code, "entra_policy_blocked");
+test("the page requires PowerShell Full Language and WebView2 independently of join or model", () => {
+  assert.doesNotMatch(probeScript, /dsregcmd|AzureAdJoined|Win32_ComputerSystem|Manufacturer|Model/i);
+  assert.match(probeScript, /LanguageMode -ne 'FullLanguage'/);
+  assert.equal(eligibility("ready"), true);
+  assert.equal((eligibility("missing") as RpcError).code, "entra_policy_blocked");
+  assert.equal((eligibility("unknown") as RpcError).code, "entra_policy_blocked");
 });
 
 test("Windows PowerShell uses absolute paths, URL input is inert stdin data", () => {
@@ -61,14 +56,18 @@ test("Windows PowerShell uses absolute paths, URL input is inert stdin data", ()
   assert.ok(script.endsWith("}\n\n"));
 });
 
-test("only this machine's resource and trusted Microsoft authorities are accepted", () => {
-  assert.equal(request(input, "cpc-01").authority, authority);
-  assert.throws(() => request(input, "other"), { code: "entra_not_eligible" });
+test("a different RDP server is allowed, extra scopes and foreign authorities are rejected", () => {
+  assert.equal(request(input).authority, authority);
+  const other = "ms-device-service://termsrv.wvd.microsoft.com/name/rdp-02.example.org";
+  assert.equal(request({ ...input, resource: other }).resource, other);
+  for (const bad of [other + " offline_access", other + "/extra", "https://example.org", other + "?query"]) {
+    assert.throws(() => request({ ...input, resource: bad }), { code: "invalid_params" });
+  }
   for (const bad of ["http://login.microsoftonline.com/common", authority + "/../other", "https://login.microsoftonline.com.invalid/common", authority + "?x", "https://example.org/common"]) {
-    assert.throws(() => request({ ...input, authority: bad }, pc.name), { code: "invalid_params" });
+    assert.throws(() => request({ ...input, authority: bad }), { code: "invalid_params" });
   }
   const us = "https://login.microsoftonline.us/organizations";
-  assert.equal(request({ ...input, authority: us + "/" }, pc.name).authority, us);
+  assert.equal(request({ ...input, authority: us + "/" }).authority, us);
 });
 
 test("fresh independent PKCE verifier and state, S256 without padding", () => {
@@ -154,6 +153,8 @@ test("ineligible daemon withholds only Entra and sends even error replies outsid
       assert.equal(init.compression, "deflate");
       assert.ok(init.features.includes("remoteDesktop"));
       assert.ok(!init.features.includes("entraSignIn"));
+      const endpoints = await client.request("desktop/endpoints");
+      assert.equal(endpoints.entraJoined, undefined);
       await assert.rejects(client.request("desktop/entraSignIn", input), { code: "entra_not_eligible" });
       assert.ok(Buffer.concat(client.rawIn).includes('"entra_not_eligible"'));
     } finally {

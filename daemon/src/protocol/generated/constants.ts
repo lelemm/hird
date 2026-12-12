@@ -736,7 +736,7 @@ export interface RequestMap {
   "desktop/endpoints": { params: Empty; result: DesktopEndpointsResult };
   /** Ask an RDP server what it accepts, one method at a time, without signing in. */
   "desktop/probe": { params: DesktopProbeParams; result: DesktopProbeResult };
-  /** Sign in on the target Cloud PC. Secret, never journaled or retried. */
+  /** Host the Entra sign-in page on the target. Secret, never journaled or retried. */
   "desktop/entraSignIn": { params: DesktopEntraSignInParams; result: DesktopEntraSignInResult };
   /** Idempotently remove the per-user SDK and leftover WebView profiles. */
   "desktop/entraSignInRemove": { params: DesktopEntraSignInRemoveParams; result: Empty };
