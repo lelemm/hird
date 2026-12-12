@@ -1044,6 +1044,84 @@ export interface CommandStopParams {
 }
 
 /**
+ * A bounded page of connection events, answered by the hub.
+ */
+export interface ConnectionDiagnosticsQuery {
+  /**
+   * Hub-local client number. Defaults to the most recent capable phone.
+   */
+  client?: number | null;
+  /**
+   * Continue toward older events.
+   */
+  cursor?: string | null;
+  /**
+   * Ask the connected phone for recent events before reading.
+   */
+  fresh?: boolean | null;
+  /**
+   * Page size (default 20, maximum 50).
+   */
+  limit?: number | null;
+}
+
+/**
+ * The hub's merged timeline, including retained events while offline.
+ */
+export interface ConnectionDiagnosticsReply {
+  /**
+   * Selected client, if any.
+   */
+  client?: number | null;
+  /**
+   * Available client numbers and capabilities.
+   */
+  clients: DiagnosticClient[];
+  /**
+   * Present when older events are available.
+   */
+  cursor?: string | null;
+  /**
+   * Whether collection is enabled.
+   */
+  enabled: boolean;
+  /**
+   * One page of events.
+   */
+  events: ConnectionEvent[];
+  /**
+   * Outcome of the requested read or refresh.
+   */
+  status: string;
+}
+
+/**
+ * A connection measurement with fixed codes and numeric payloads only.
+ */
+export interface ConnectionEvent {
+  /**
+   * Unix time in milliseconds.
+   */
+  atMs: number;
+  /**
+   * Secondary state code.
+   */
+  detail: number;
+  /**
+   * Allowlisted event code.
+   */
+  kind: string;
+  /**
+   * Phone or hub.
+   */
+  source: string;
+  /**
+   * Measurement or state code.
+   */
+  value: number;
+}
+
+/**
  * How full the context window is.
  */
 export interface ContextUsage {
@@ -1348,6 +1426,24 @@ export type DesktopProtocol = "rdp";
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type DesktopReach = "rdp" | "notRdp" | "refused" | "timeout" | "unreachable";
+
+/**
+ * A client selectable without exposing its name or address.
+ */
+export interface DiagnosticClient {
+  /**
+   * Can supply phone events.
+   */
+  capable: boolean;
+  /**
+   * Hub-local number.
+   */
+  client: number;
+  /**
+   * Currently attached.
+   */
+  online: boolean;
+}
 
 /**
  * One section of a diagnostics report.
@@ -3933,7 +4029,9 @@ export type MeshQuery = ({
   tool: "findThreads";
 } & FindThreadsQuery) | ({
   tool: "listTargets";
-} & ListTargetsQuery);
+} & ListTargetsQuery) | ({
+  tool: "connectionDiagnostics";
+} & ConnectionDiagnosticsQuery);
 
 /**
  * `mesh/query`. Sent by the source `hirdd` to the hub with `target` = destination; the hub
@@ -3978,7 +4076,9 @@ export type MeshQueryResult = ({
   tool: "findThreads";
 } & FindThreadsReply) | ({
   tool: "listTargets";
-} & ListTargetsReply);
+} & ListTargetsReply) | ({
+  tool: "connectionDiagnostics";
+} & ConnectionDiagnosticsReply);
 
 /**
  * `mesh/receipt` (hub → source target): a relayed message moved on (for example it reached

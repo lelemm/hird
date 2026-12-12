@@ -1,6 +1,6 @@
 //! A rig for checking the Android app itself on an emulator against a real hub (P616–P620): a
 //! real hub on a temporary socket, the real `hirdd` bundle on its fake provider (which also
-//! transcribes and takes voice calls) as the one target, and the shaped, tapped loopback proxy
+//! transcribes and can ring the phone, then refuses setup) as the one target, and the shaped, tapped loopback proxy
 //! of [`link::Link`] on a fixed port. The emulator reaches it at `10.0.2.2:<port>`:
 //!
 //! ```sh

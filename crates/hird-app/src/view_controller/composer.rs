@@ -423,7 +423,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                         "Save"
                     } else if sending {
                         "Sending…"
-                    } else if running {
+                    } else if running || state.hub.recovering() {
                         "Queue"
                     } else {
                         "Send"
@@ -439,7 +439,9 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                     } else {
                         &placeholder
                     });
-                    v["hint"] = json!(if editing {
+                    v["hint"] = json!(if let Some(progress) = state.hub.connection_hint() {
+                        Some(progress)
+                    } else if editing {
                         Some("Editing a queued message")
                     } else {
                         dimmed_hint.as_deref().or(blocked.as_deref()).or(question_hint.as_deref())

@@ -192,6 +192,7 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `ask_user_questions` | Ask the user 1–4 structured questions and wait for their answers when the current harness mode needs this tool ([below](#asking-the-user)). |
 | `present_artifact` | Present a user-requested generated document or image from this thread's working directory in the thread and its ancestors ([P358](#presenting-generated-files-p358-confirmed)). |
 | `whoami` | The caller's own address, title, provider, model, working directory, who spawned it, and its children. |
+| `connection_diagnostics` | Read a [phone and hub connection timeline](#connection-diagnostics) or request recent events from an attached phone. |
 | `list_targets` | The machines in this mesh: name, whether each is reachable, and how many threads are active there. Names and counts only — never the threads themselves. |
 | `list_models` | For a target: the provider instances, their enabled models and effort levels, and their permission modes. Codex and Claude models show **Best used as** from official guidance or a user edit. The tool omits models turned off in Settings, GPT‑5.x and earlier GPT models, Claude 4.x, and the 5.0 releases of Sonnet, Opus, and Fable. Worker creation resolves the selected ID against the live catalog. |
 | `list_threads` | A **small, scoped** list of threads — by default only the caller's own orchestration. See [listing is scoped and bounded](#listing-is-scoped-and-bounded). |
@@ -209,6 +210,30 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `read_project_icon` | Copy the project's native-aspect original and square PNG sizes to the caller's target. Defaults to the caller's project. For an app icon, feed those files into the app's icon build and let it package ICO, ICNS or other platform resources. See [reading a project icon](#reading-a-project-icon). |
 
 | `pr_list` · `pr_get` · `pr_create` · `pr_checks` · `pr_rerun_checks` · `pr_comments` · `pr_reply` | Pull requests of the caller's branch — see [pull requests](#pull-requests). |
+
+#### Connection diagnostics
+
+`connection_diagnostics` reads one merged page through the existing `mesh/query` link.
+With no arguments it reads retained events for the most recent capable phone,
+falling back to the most recent client. Events are newest first. The `clients` list gives up to 16 hub-local numbers and their `online` and `capable` flags.
+Pass one number as `client` to select that phone. Use `fresh: true` on the first page
+to ask the attached phone for recent measurements. The hub waits up to five seconds.
+An offline phone still returns retained events with `status: "offline"`. Other statuses
+are `cached`, `fresh`, `disabled`, `unsupported`, `timeout`, `busy` and `unknown`.
+An unreachable hub returns a tool error.
+
+Each page contains up to `limit` events (default 20, range 1–50). Pass the returned
+`cursor` unchanged with the same client and omit `fresh` to read older events.
+No cursor means the end of retained history. The tool cannot enable collection,
+change settings or clear history.
+
+Each event has Unix time `atMs`, `source` (`phone` or `hub`), an event code `kind`
+and two integers, `value` and `detail`. For example, a phone `timeout` records the
+probe age in milliseconds and its trigger (0 send, 1 foreground, 2 network change).
+A hub `stall` records milliseconds and queued packets. Compare these with phone
+`network` changes and hub `direct`, `derp` or `unknownPath` observations.
+The daemon accepts only known codes and numeric measurements, strips extra fields
+and withholds raw hub errors. No names, addresses, paths, text, keys or audio are returned.
 
 #### Scheduled wakes
 

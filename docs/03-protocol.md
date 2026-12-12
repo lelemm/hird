@@ -560,6 +560,35 @@ request forwards any terminal receipt still owed when the hub reconnects. The ex
 `mesh/receipt` request can still update a rolled-back sender's transcript, because the
 export keeps its message link with delivery disabled.
 
+### Connection diagnostics (P701)
+
+The hub handles the additive `mesh/query` variant `connectionDiagnostics` after checking
+that the caller belongs to the sending target. It ignores the destination. The query
+accepts optional `client`, `fresh`, `limit` and `cursor`. The reply carries the same
+`tool` tag, `enabled`, `status`, `clients`, `events`, and optionally `client` and `cursor`.
+[The tool](10-agent-mesh.md#connection-diagnostics) describes statuses and bounds.
+Pages run newest first by Unix milliseconds with a hub insertion sequence to break
+ties. Cursors select the same client and continue before the last returned event.
+Phone and hub clocks can differ. Events may age out between pages.
+
+After a successful `hub/hello` with `connectionDiagnostics: true`, the hub sends
+`hub/diagnostics/config {enabled}` and broadcasts it to all attached windows after each saved change to
+`diagnosticTelemetry`. The following attach notifications require this setting.
+
+* A fresh first page sends `hub/diagnostics/request {requestId}` to that client.
+  Only one request per client can be pending. The hub accepts a response for five
+  seconds and returns retained events if the link closes or the request expires.
+* The client sends `hub/diagnostics/events {requestId, events}` over its own attach.
+  A nonzero unsigned 32-bit id must match the pending request on this exact attach.
+  Zero allows one automatic snapshot per attach or re-enable. The hub ignores malformed,
+  stale and oversized reports. It deduplicates identical measurements in retained history.
+* Each snapshot holds at most 128 `DiagnosticEvent` records with `atMs`, a closed
+  `kind` code, `value` and `detail`. The hub adds `source` (`phone` or `hub`) on read.
+  Hub `bytes` gives cumulative received and written wire bytes for the socket.
+  `accepted` marks remote (1) or local (0), and `hello` marks reporting capability
+  (1 or 0). Path events give the last handshake in Unix milliseconds or zero if unknown.
+  [Hub diagnostics](02-architecture.md#connection-diagnostics-p701) explains the observations.
+
 ### Tunnels and ports
 
 `tunnel/open`, `tunnel/close`, and `preview/ports` forward a TCP port on the target over this

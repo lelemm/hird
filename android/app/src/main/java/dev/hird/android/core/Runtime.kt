@@ -57,6 +57,7 @@ data class Connection(val mode: String, val hub: String? = null, val scenario: S
  * [key] is the hub's id ([Hub.id]), or "demo" / "tcp".
  */
 class HubRuntime(val key: String, val hub: Hub?, val connection: Connection, val controller: Controller) {
+    internal var diagnostics: LinkDiagnostics? = null
     val store: ViewStore get() = controller.store
     /** The hub as saved now: a rename (or a move) updates the list, not this runtime. */
     val saved: Hub? get() = hub?.let { HirdRuntime.hubs.byId(key) ?: it }
@@ -145,13 +146,16 @@ object HirdRuntime {
      */
     private fun watchNetwork(context: Context) {
         if (networkWatch != null) return
-        val cm = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val app = context.applicationContext
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             // Read and written on the callback's own thread only.
             private var transports: Set<Int>? = null
 
             override fun onAvailable(network: android.net.Network) {
+                // The first capabilities for this replacement describe the same handover.
+                transports = null
                 main.post { broadcast("shell.network", emptyMap<String, Any?>()) }
             }
 
@@ -164,11 +168,17 @@ object HirdRuntime {
                 val now = UNDERLYING.filterTo(mutableSetOf()) { caps.hasTransport(it) }
                 val before = transports
                 transports = now
-                if (before != null && before != now) main.post { broadcast("shell.network", emptyMap<String, Any?>()) }
+                val event = PhoneState.capabilities(app, caps)
+                main.post {
+                    PhoneState.networkChanged(event, replacement = before == null)
+                    if (before != null && before != now) broadcast("shell.network", emptyMap<String, Any?>())
+                }
             }
 
             override fun onLost(network: android.net.Network) {
                 transports = null
+                val event = LinkEvent(System.currentTimeMillis(), "network", 0)
+                main.post { PhoneState.networkChanged(event) }
             }
         }
         if (runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess) networkWatch = callback
@@ -177,6 +187,7 @@ object HirdRuntime {
     /** Starts every saved hub that is not running yet, and selects the saved selection. */
     fun startHubs(context: Context) {
         watchNetwork(context)
+        PhoneState.watchPower(context.applicationContext)
         if (running.values.any { it.hub == null }) stopAll(context)
         for (h in hubs.hubs) if (h.id !in running) startOne(context, h.id, h, Connection("hub", hub = h.address))
         select(context, hubs.current?.id ?: return)
@@ -225,6 +236,7 @@ object HirdRuntime {
         val hub = hubs.byId(id) ?: return
         stopOne(context, id)
         save(context, hubs.remove(id))
+        LinkDiagnostics.forget(context.applicationContext, hub)
         if (!hub.legacy) runCatching { java.io.File(dataDir(hub)).deleteRecursively() }
         runCatching { startupDir(context, hub).deleteRecursively() }
         hubs.current?.let { select(context, it.id) } ?: run { selectedKey = null }
@@ -246,6 +258,7 @@ object HirdRuntime {
         save(context, result.list)
         for (gone in result.merged) {
             stopOne(context, gone.id)
+            LinkDiagnostics.forget(context.applicationContext, gone)
             if (!gone.legacy) runCatching { java.io.File(dataDir(gone)).deleteRecursively() }
             runCatching { startupDir(context, gone).deleteRecursively() }
         }
@@ -306,6 +319,7 @@ object HirdRuntime {
 
     /** The activity came to the front or left it: only the selected hub is ever shown. */
     fun visible(on: Boolean) {
+        if (shown != on) PhoneState.visible(on)
         shown = on
         selected?.controller?.send("shell.visible", mapOf("shown" to on, "hidden" to !on))
     }
@@ -365,16 +379,23 @@ object HirdRuntime {
         val rt = HubRuntime(key, hub, c, ctl)
         running[key] = rt
         if (hub != null) {
+            if (native) rt.diagnostics = LinkDiagnostics(context.applicationContext, hub, ctl).also { it.start(PhoneState.snapshot()) }
             var previous: kotlinx.serialization.json.JsonElement? = null
+            var wasReadOnly = true
             store.listeners += { update ->
                 val status = update.views.firstOrNull { it.first == "shell" }?.second["hub"]
-                if (running[key] === rt && (update.stopped != null || (status != null && status != previous))) {
+                if (running[key] === rt && (update.stopped != null ||
+                        (status != null && (status != previous || wasReadOnly != store.startupFrame.readOnly)))) {
                     previous = status
+                    wasReadOnly = store.startupFrame.readOnly
+                    // A cached shell is never consent, even if its hub fields match the first live frame.
+                    if (!wasReadOnly && status != null) rt.diagnostics?.status(status, PhoneState.snapshot())
                     scheduleFollow(context.applicationContext)
                 }
             }
         }
         ctl.start()
+        if (hub != null) PhoneState.sendNetworkState(ctl)
         if (native) {
             BrowserHost.enable(ctl)
             runningCommands.sync { name, payload -> ctl.send(name, payload) }
@@ -398,6 +419,7 @@ object HirdRuntime {
 
     private fun stopOne(context: Context, key: String, keepCall: Boolean = false) {
         val rt = running.remove(key) ?: return
+        rt.diagnostics?.close()
         // Retry preserves an active call for the hub grace period; Quit and Remove hang up.
         CallManager.controllerStopping(rt.controller, keepCall)
         dev.hird.android.notify.Notifier.detach(context.applicationContext, rt)
@@ -409,6 +431,7 @@ object HirdRuntime {
     }
 
     private fun stopAll(context: Context) {
+        PhoneState.service(false)
         running.keys.toList().forEach { stopOne(context, it) }
         selectedKey = null
         context.stopService(Intent(context, dev.hird.android.notify.HirdService::class.java))
