@@ -11,6 +11,7 @@
 //! size once the server's Display Control channel is up and reports how long the first frame at
 //! the new size took; `HIRD_RDP_PNG` saves the last screen there. `HIRD_RDP_SCRIPT` runs input
 //! once connected, `;`-separated: `click:<x>,<y>`, `wait:<ms>`, `type:<ascii>` (US layout),
+//! `tap:<x>,<y>`, `swipe:<x1>,<y1>,<x2>,<y2>,<ms>` (real touch only),
 //! `enter`, `type-env:<VAR>` (types that variable's value, so a password stays out of argv).
 //!
 //! `entra` keeps the proof-of-possession key in this process and exchanges the rest through
@@ -113,7 +114,8 @@ fn scancode(c: char) -> Option<(u16, bool)> {
 
 /// The script's input, each batch with the pause before it.
 fn parse_script(script: &str) -> std::collections::VecDeque<(Duration, Vec<hird_rdp::Input>)> {
-    use hird_rdp::Input;
+    use hird_rdp::{Input, TouchContact, TouchPhase};
+    let finger = |x, y, phase| vec![Input::Touch { contacts: vec![TouchContact { id: 0, x, y, phase }] }];
     let key = |code: u16, down: bool| Input::Key { scancode: code, down };
     let mut out = std::collections::VecDeque::new();
     let mut pause = Duration::ZERO;
@@ -139,6 +141,24 @@ fn parse_script(script: &str) -> std::collections::VecDeque<(Duration, Vec<hird_
                 let (x, y) = (x.parse().expect("x"), y.parse().expect("y"));
                 let batch = vec![Input::Move { x, y }, Input::Button { button: hird_rdp::Button::Left, down: true }, Input::Button { button: hird_rdp::Button::Left, down: false }];
                 out.push_back((std::mem::take(&mut pause), batch));
+            }
+            "tap" => {
+                let (x, y) = arg.split_once(',').expect("tap:x,y");
+                let (x, y) = (x.parse().expect("x"), y.parse().expect("y"));
+                out.push_back((std::mem::take(&mut pause), finger(x, y, TouchPhase::Started)));
+                out.push_back((Duration::from_millis(60), finger(x, y, TouchPhase::Ended)));
+            }
+            "swipe" => {
+                let [x1, y1, x2, y2, ms]: [u16; 5] = arg.split(',').map(|n| n.parse().expect("number")).collect::<Vec<_>>().try_into().expect("swipe:x1,y1,x2,y2,ms");
+                let steps = u32::from(ms.div_ceil(16).max(1));
+                let interval = Duration::from_millis(u64::from(ms)) / steps;
+                out.push_back((std::mem::take(&mut pause), finger(x1, y1, TouchPhase::Started)));
+                for i in 1..=steps {
+                    let lerp = |a: u16, b: u16| u16::try_from((u32::from(a) * (steps - i) + u32::from(b) * i) / steps).expect("coordinate");
+                    out.push_back((interval, finger(lerp(x1, x2), lerp(y1, y2), TouchPhase::Moved)));
+                }
+                // RDPEI lifts at the last engaged position, so move all the way first.
+                out.push_back((Duration::ZERO, finger(x2, y2, TouchPhase::Ended)));
             }
             "wait" => pause += Duration::from_millis(arg.parse().expect("ms")),
             "type" => typed(arg, &mut out, &mut pause),
@@ -245,7 +265,8 @@ fn main() {
                     session.input(input);
                 }
                 println!("{:>6} ms  script step", started.elapsed().as_millis());
-                next_at = script.front().map(|(pause, _)| Instant::now() + *pause);
+                // Advance from the scheduled time so polling delay does not accumulate across a swipe.
+                next_at = script.front().map(|(pause, _)| at + *pause);
             }
         }
         if matches!(status, hird_rdp::Status::Closed(_)) {
@@ -261,5 +282,29 @@ fn main() {
             println!("screen {w}x{h}, {:.1}% of pixels lit", lit as f64 * 100.0 / f64::from(u32::from(w) * u32::from(h)));
             save_png(Path::new(&path), w, h, &rgba);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hird_rdp::{Input, TouchContact, TouchPhase};
+
+    #[test]
+    fn tap_and_swipe_only_enqueue_touch_and_arrive_before_lifting() {
+        let script = parse_script("wait:120;tap:11,12;swipe:15,60,5,20,32");
+        let frames: Vec<_> = script.into_iter().map(|(pause, batch)| {
+            let [Input::Touch { contacts }] = batch.as_slice() else { panic!("expected one touch frame") };
+            let [TouchContact { x, y, phase, .. }] = contacts.as_slice() else { panic!("expected one finger") };
+            (pause.as_millis(), *x, *y, *phase)
+        }).collect();
+        assert_eq!(frames, [
+            (120, 11, 12, TouchPhase::Started),
+            (60, 11, 12, TouchPhase::Ended),
+            (0, 15, 60, TouchPhase::Started),
+            (16, 10, 40, TouchPhase::Moved),
+            (16, 5, 20, TouchPhase::Moved),
+            (0, 5, 20, TouchPhase::Ended),
+        ]);
     }
 }
