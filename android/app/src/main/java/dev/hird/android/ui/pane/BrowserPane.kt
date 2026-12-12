@@ -39,6 +39,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -70,6 +71,7 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
     val type = LocalType.current
     val metrics = LocalMetrics.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     val url = tab["url"].str
     val loading = tab["target"] == null && tab["loading"].flag()
     val host = browser["host"]
@@ -89,6 +91,9 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         if (here && to.isNotBlank()) {
             submitted = true
             keyboard?.hide()
+            // A new target tab can report about:blank before the requested page. End
+            // editing on Go so the final URL and subsequent redirects reach the field.
+            if (target != null) focus.clearFocus()
             send(if (target != null) "browser.targetNavigate" else "browser.navigate", mapOf("thread" to thread, "tab" to id, "data" to mapOf("url" to to)))
         }
     }

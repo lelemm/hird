@@ -578,7 +578,8 @@ Intune-managed Cloud PC**, as is everything about that machine.
 ### On Android (slice 3)
 
 The phone shows the profile rows under **Browsers on ‹machine›** in the side pane’s **+**
-menu. A target tab draws the JPEG in a native view. The phone sends a mobile viewport
+menu. After **Go**, the address field follows the target tab’s URL. A target tab draws
+the JPEG in a native view. The phone sends a mobile viewport
 with its density and switches touch emulation with the pointer tool. An editable page
 field or **Keyboard** in the toolbar brings the keyboard over the cast without resizing it.
 Leaving the tab or backgrounding the client stops the cast.

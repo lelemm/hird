@@ -395,6 +395,9 @@ request appears in **Needs you** and in the conversation with Allow and Deny. Th
 stays available while the request waits. Answering a copy in a parent conversation gives
 the decision to the worker that asked.
 
+Pressing **Go** or Enter finishes editing the target address. The field then follows the
+page through redirects.
+
 Only the visible target tab casts. The controller sends one JPEG at a time in a separate
 `castFrame` view. Android decodes it off the UI thread and acknowledges it after drawing.
 A covered window or an ended cast shows a message over the last picture. The page gets the
