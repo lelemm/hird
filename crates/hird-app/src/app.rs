@@ -838,6 +838,16 @@ impl CreateProject {
     }
 }
 
+/// A sign-in code (P633): a secret, never shown in a debug print or a log.
+#[derive(Clone)]
+pub(crate) struct SecretCode(pub String);
+
+impl std::fmt::Debug for SecretCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretCode(‹hidden›)")
+    }
+}
+
 /// What the user did this frame.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -1018,6 +1028,17 @@ pub(crate) enum Action {
     ConfirmInstanceHome,
     /// Keep the current harness home.
     CancelInstanceHome,
+    /// Sign in, update or restart a harness's daemon (P633), on the user's click; an update
+    /// or a restart asks for a confirmation first.
+    Maintain(TargetId, InstanceId, hird_protocol::MaintenanceAction),
+    /// Run the waiting update or restart (P633).
+    ConfirmMaintenance,
+    /// Do not run it.
+    CancelMaintenance,
+    /// Clear the maintenance line under an instance.
+    DismissMaintenance(TargetId, InstanceId),
+    /// The code a sign-in page showed (P633).
+    SignInCode(TargetId, InstanceId, SecretCode),
     UpdateInstance(TargetId, InstanceId, String, String),
     SessionDiscovery(TargetId, bool),
     InstanceEnabled(TargetId, InstanceId, bool),
@@ -2945,6 +2966,11 @@ impl HirdApp {
                 Action::InstanceHome(t, i, home) => self.client.set_instance_home(&t, &i, Some(&home), false),
                 Action::ConfirmInstanceHome => self.client.confirm_instance_home(),
                 Action::CancelInstanceHome => self.client.cancel_instance_home(),
+                Action::Maintain(t, i, a) => self.client.maintain_instance(&t, &i, a, false),
+                Action::ConfirmMaintenance => self.client.confirm_maintenance(),
+                Action::CancelMaintenance => self.client.cancel_maintenance(),
+                Action::DismissMaintenance(t, i) => self.client.dismiss_maintenance(&t, &i),
+                Action::SignInCode(t, i, code) => self.client.send_sign_in_code(&t, &i, &code.0),
                 Action::UpdateInstance(t, i, name, socket) => {
                     let name = name.trim().to_owned();
                     let socket = socket.trim().to_owned();

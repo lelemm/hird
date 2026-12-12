@@ -196,6 +196,21 @@ pub(super) fn show(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         }
     }
 
+    if let Some(confirm) = app.client.state.maintain_confirm.clone() {
+        let reason = providers_view(&app.client.state, &confirm.target).map_or_else(
+            || Some("The target is no longer configured.".into()),
+            |view| view.offline_reason(),
+        );
+        for event in ux_dialog::show(ui.ctx(), &p, &confirm.dialog(reason)) {
+            if let ux_dialog::Event::Action(id) = event {
+                actions.push(if id == "confirm" {
+                    Action::ConfirmMaintenance
+                } else {
+                    Action::CancelMaintenance
+                });
+            }
+        }
+    }
     if let Some(confirm) = app.client.state.home_confirm.clone() {
         let reason = providers_view(&app.client.state, &confirm.target).map_or_else(
             || Some("The target is no longer configured.".into()),
@@ -508,6 +523,7 @@ fn instance(
     let indent = ui.spacing().indent;
     ui.spacing_mut().indent = space::L;
     ui.indent(&id, |ui| {
+        maintenance(ui, app, target, item, &id, disabled, actions);
         if let Some(home) = &item.home {
             harness_home(ui, app, target, item, home, &id, disabled, actions);
         }
@@ -580,6 +596,121 @@ fn instance(
         model_guidance(ui, app, target, item, &id, disabled, actions);
     });
     ui.spacing_mut().indent = indent;
+}
+
+/// Sign in, update, restart the daemon (P633): one row per offer, then the last outcome with
+/// what it needs from the user (the sign-in page, its code).
+fn maintenance(
+    ui: &mut Ui,
+    app: &mut HirdApp,
+    target: &TargetId,
+    item: &InstanceRow,
+    id: &str,
+    disabled: Option<&str>,
+    actions: &mut Vec<Action>,
+) {
+    use hird_core::settings::maintenance::{self as maint, OutcomeTone};
+    let p = app.p;
+    for offer in &item.offers {
+        let key = maint::action_key(&offer.action);
+        let rect = row_rect(ui, row::ONE);
+        let width = button_width(ui, &offer.label);
+        let button = Rect::from_center_size(
+            pos2(rect.right() - width / 2.0, rect.center().y),
+            vec2(width, control::HEIGHT),
+        );
+        label(ui, &p, rect.with_max_x(button.left() - space::L), &format!("{id}.maintain.{key}"), &offer.line, None, false);
+        let anchor = format!("settings.row.{id}.maintain.{key}.action");
+        if slot(ui, &p, button, &anchor, &offer.label, false, disabled) {
+            actions.push(Action::Maintain(target.clone(), item.instance.clone(), offer.action.clone()));
+        }
+    }
+    let Some(outcome) = &item.outcome else {
+        return;
+    };
+    let ink = match outcome.tone {
+        OutcomeTone::Muted => p.text2,
+        OutcomeTone::Done => p.done,
+        OutcomeTone::Warning => p.needs,
+        OutcomeTone::Failure => p.failed,
+    };
+    ui.add_space(space::S);
+    let response = ui.add(
+        egui::Label::new(egui::RichText::new(&outcome.text).font(ux::font(text::UI)).color(ink)).wrap(),
+    );
+    ux_side::record_visible(
+        ui,
+        format!("settings.row.{id}.maintenance"),
+        Anchor { visual: response.rect, hit: None, text: Some(response.rect) },
+    );
+    if let Some(detail) = &outcome.detail {
+        paragraph(ui, &p, detail, text::CAPTION);
+    }
+    let mut buttons: Vec<(&str, String)> = Vec::new();
+    if let Some(wait) = &outcome.sign_in {
+        if wait.url.is_some() {
+            buttons.push(("open", maint::OPEN_PAGE.to_owned()));
+        }
+        if wait.user_code.is_some() {
+            buttons.push(("copy", "Copy code".to_owned()));
+        }
+    }
+    if !item.offers.is_empty() || outcome.sign_in.is_some() {
+        buttons.push(("dismiss", "Clear".to_owned()));
+    }
+    if !buttons.is_empty() {
+        ui.add_space(space::S);
+        let picked = ui
+            .horizontal(|ui| {
+                let mut picked = None;
+                for (key, text) in &buttons {
+                    let (rect, _) = ui.allocate_exact_size(vec2(button_width(ui, text), control::HEIGHT), Sense::hover());
+                    let reason = if *key == "dismiss" { None } else { disabled };
+                    if slot(ui, &p, rect, &format!("settings.row.{id}.maintenance.action.{key}"), text, false, reason) {
+                        picked = Some(*key);
+                    }
+                }
+                picked
+            })
+            .inner;
+        match (picked, &outcome.sign_in) {
+            (Some("open"), Some(wait)) => {
+                if let Some(url) = &wait.url {
+                    actions.push(Action::OpenUrl(url.clone()));
+                }
+            }
+            (Some("copy"), Some(wait)) => {
+                if let Some(code) = &wait.user_code {
+                    ui.ctx().copy_text(code.clone());
+                }
+            }
+            (Some("dismiss"), _) => {
+                actions.push(Action::DismissMaintenance(target.clone(), item.instance.clone()));
+            }
+            _ => {}
+        }
+    }
+    if item.wants_code {
+        let slot_key = (target.clone(), item.instance.clone());
+        let mut code = match app.ui.set.sign_in_code.take() {
+            Some((k, text)) if k == slot_key => text.0,
+            _ => String::new(),
+        };
+        field(ui, &p, "signInCode", &format!("{}.{}", target, item.instance), maint::CODE_LABEL, &mut code, maint::CODE_PLACEHOLDER);
+        ui.add_space(space::S);
+        let width = button_width(ui, maint::SEND_CODE);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, control::HEIGHT), Sense::hover());
+        let reason = disabled.or(code.trim().is_empty().then_some("Paste the code first."));
+        if slot(ui, &p, rect, &format!("settings.row.{id}.signInCode.action.send"), maint::SEND_CODE, false, reason) {
+            actions.push(Action::SignInCode(target.clone(), item.instance.clone(), crate::app::SecretCode(std::mem::take(&mut code))));
+        }
+        // Kept only while the field is open; cleared once sent.
+        if !code.is_empty() {
+            app.ui.set.sign_in_code = Some((slot_key, crate::app::SecretCode(code)));
+        }
+    } else if app.ui.set.sign_in_code.as_ref().is_some_and(|(k, _)| k.0 == *target && k.1 == item.instance) {
+        app.ui.set.sign_in_code = None;
+    }
 }
 
 fn harness_home(
