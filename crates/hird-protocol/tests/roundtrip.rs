@@ -215,7 +215,10 @@ fn normalise(value: &Value) -> Value {
                 .filter(|(key, v)| {
                     let empty_tool_images = key.as_str() == "images" && v.as_array().is_some_and(Vec::is_empty)
                         && map.get("kind").and_then(Value::as_str) == Some("toolCall");
-                    !v.is_null() && key.as_str() != "zzIgnoredField" && !empty_tool_images
+                    // DesktopProbeResult and DesktopCertificate omit their empty lists.
+                    let empty_desktop_list = v.as_array().is_some_and(Vec::is_empty)
+                        && ((key.as_str() == "methods" && map.contains_key("reach")) || (key.as_str() == "dnsNames" && map.contains_key("sha256")));
+                    !v.is_null() && key.as_str() != "zzIgnoredField" && !empty_tool_images && !empty_desktop_list
                 })
                 .map(|(key, v)| (key.clone(), normalise(v)))
                 .collect(),
