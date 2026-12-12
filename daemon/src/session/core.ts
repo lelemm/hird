@@ -5887,7 +5887,8 @@ ${plan.markdown}` : p.feedback!;
   }
 
   private composerBlockedByRequest(rt: ThreadRuntime): boolean {
-    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r));
+    // Questions, forms and a browser permission (P680, P600) leave the composer free.
+    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r) && r.requestKind !== "browserPermission");
   }
 
   /** No negative lookup of an unhydrated provider session proves a lost request. */
