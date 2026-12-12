@@ -26,7 +26,10 @@ use std::sync::{Arc, Mutex};
 
 pub mod entra;
 mod tls;
+mod touch;
 mod worker;
+
+pub use touch::{MAX_TOUCH_CONTACTS, TouchContact, TouchPhase};
 
 /// Called from the session's thread when there is something for the caller.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -93,7 +96,7 @@ pub enum Button {
 }
 
 /// User input, in desktop pixels and PC/AT set-1 scancodes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
     Move { x: u16, y: u16 },
     Button { button: Button, down: bool },
@@ -101,7 +104,10 @@ pub enum Input {
     Wheel { vertical: bool, units: i16 },
     /// A set-1 scancode; extended keys carry `0xE0` in the high byte (`0xE01D` is Right Ctrl).
     Key { scancode: u16, down: bool },
-    /// Release every key and button held (focus left the desktop).
+    /// One frame of changed fingers, one entry per id, up to [`MAX_TOUCH_CONTACTS`].
+    /// Ignored while touch is unavailable. Begin a fresh gesture when it returns.
+    Touch { contacts: Vec<TouchContact> },
+    /// Release every key and button and cancel all fingers (focus left the desktop).
     ReleaseAll,
 }
 
@@ -160,7 +166,8 @@ pub enum Status {
     /// `resizable`: the server's Display Control channel is up, so [`Session::resize`] asks it
     /// for a new size; otherwise the caller scales. `signed_in`: the server reported a completed
     /// logon (with [`Method::RemoteScreen`], once the user has signed in on its screen).
-    Connected { width: u16, height: u16, certificate: String, resizable: bool, signed_in: bool },
+    /// `touch` is true while the MS-RDPEI channel accepts real touch input.
+    Connected { width: u16, height: u16, certificate: String, resizable: bool, touch: bool, signed_in: bool },
     /// Over: `None` when the caller closed it, else why.
     Closed(Option<Failure>),
 }
@@ -215,7 +222,7 @@ impl fmt::Display for Failure {
 }
 
 /// What the caller asks of a running session, besides bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     Input(Input),
     /// Ask the server for this desktop size (Display Control).
@@ -293,6 +300,12 @@ impl Session {
     }
 
     pub fn input(&self, input: Input) {
+        if let Input::Touch { contacts } = &input
+            && (contacts.is_empty() || contacts.len() > usize::from(MAX_TOUCH_CONTACTS)
+                || !matches!(*lock(&self.shared.status), Status::Connected { touch: true, .. }))
+        {
+            return;
+        }
         let _ = self.to_worker.send(ToWorker::Control(Control::Input(input)));
     }
 
