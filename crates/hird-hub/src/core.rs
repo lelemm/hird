@@ -4153,6 +4153,11 @@ impl Core {
         if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
         }
+        if method.starts_with("targetBrowser/")
+            && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot reach its browsers yet; update it.")));
+        }
         if matches!(method, names::WORKTREE_LIST | names::WORKTREE_CREATE)
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees))
         {

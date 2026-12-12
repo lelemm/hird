@@ -408,260 +408,134 @@ and results keep the existing `hub/browser/call` contract.
 
 <a id="browser-on-the-target"></a>
 
-## Browser on the target (Proposed, P622–P625)
+## Browser on the target (P622, P638)
 
-> **Direction changed by the owner on 2026-12-12 (P638).** The browser on the target is the
-> user's own browser and existing profiles, driven by a HIRD extension that dials `hirdd` on
-> loopback, not a browser HIRD starts with a profile of its own. The sections below still
-> describe the earlier proposal. Where they conflict with P638, P638 wins until this section
-> is rewritten. Measurements: [spike](research/browser-on-target-spike.md#the-extension-design-p638-2026-12-12).
+**Decided by the owner (2026-12-11 and 2026-12-12).** The point is *possibility*, not speed:
+reaching what opens only from inside a managed machine, under its own policies, with the
+browser profiles the user **already has** there. HIRD reaches them through its own Chrome/Edge
+**extension**, installed in the profiles the user chooses, and HIRD manages the profiles that
+have it. There is no HIRD-owned profile as the default and no DevTools launch switch: the
+user's managed profiles refuse those (spike, item 4). Agents' `browser_*` tools work through it
+too, with no window or phone attached. egui and Android draw the same thing from the shared
+controller. Nothing may need an administrator or raise a firewall prompt. The extension ships
+in the GitHub release.
 
-**Proposed** (the owner's idea and requirements, 2026-12-11). Nothing here is built. Text
-marked *Proposed details* is the current recommendation where the owner did not specify. Text
-marked **Verify** is an assumption about Chromium or the operating system that the
-[spike](#verify-before-building) must confirm first.
-
-A second form of browser. The browser runs **on the thread's target**, started by `hirdd`, and
-each tab a client shows is **cast to it as frames**; the client draws the frames and sends
-input back. It is a third host beside the PC's CEF and the phone's WebView, and those stay.
+**Built** (slice 1): the extension, `hirdd`'s side (listener, pairing, the browser × profile
+list, opening a profile, agents' tools) and the protocol. **Not built yet:** the cast and input
+in the clients (slice 2, Android in slice 3) and the release artefact (slice 4). Text marked
+*Proposed details* is HIRD's recommendation where the owner did not decide; the measurements
+behind this design <a id="verify-before-building"></a>are in the [spike](research/browser-on-target-spike.md#the-extension-design-p638-2026-12-12).
 
 ```
-Chromium-family browser on the target ◀─ DevTools ─▶ hirdd ══ the target's one connection ══▶ hub ── attach ──▶ egui window · Android
-                                                            frames: bulk · input: interactive
+the user's browser profile ── HIRD extension ── WebSocket, dialled ──▶ hirdd on 127.0.0.1 ══ the target's one connection ══▶ hub ── attach ──▶ egui · Android
+   (chrome.debugger on a tab)                  (pairing secret,         (listens only while
+                                                extension origin)        a profile is paired)
 ```
 
 ### What it changes
 
 | | Local host (CEF, WebView) | Browser on target |
 | --- | --- | --- |
-| An agent's `browser_*` tools with no client attached | "No HIRD window is open; the browser needs one" | Carried out by `hirdd`; no client needed |
-| Moving between the PC and the phone | The tabs close; the new host starts with its own cookies and history | The same tabs and session on every client |
-| Restarting the window | Tabs are not kept | Tabs live as long as the browser on the target |
-| Engine | CEF on the PC, the system WebView on Android | One engine for every client and for agents |
-| Android | One hub and target's tabs live at a time (the WebView proxy is process-wide); public pages use the phone's network | No proxy on the phone; every request leaves from the target |
-| A tap or a scroll | Handled on the device | A round trip on the link |
-| What the client holds | The page | Pixels: no native text selection, no screen reader, no audio |
+| Which browser | HIRD's own engine on the PC or phone | The user's own Chrome, Edge, Chromium or Brave on the target, in a profile they paired, with its sign-ins and its machine's policies |
+| An agent's `browser_*` tools with no client attached | "No HIRD window is open" | Carried out by `hirdd` in a profile the user allowed agents to use |
+| Network | The PC's or the phone's (target-local addresses through HIRD's tunnel) | Everything leaves from the target, as that browser always does |
+| What a page sees | An ordinary browser | An ordinary browser: `navigator.webdriver` is false (spike). The user sees the browser's bar "… started debugging this browser · Cancel" while HIRD drives a tab |
+| A tap or a scroll | Handled on the device | A round trip on the link (about 1 s on a 1 Mbit/s phone link; spike) |
 
-The last two rows are the price. The local host stays the better choice for hands-on use; the
-target host is for agents working alone and for carrying a session between devices.
+<a id="browsers-and-profiles-p623"></a>
 
-### One model, every client (P622)
+### Browsers and profiles (P623, as decided on 2026-12-12)
 
-**egui and Android draw the same remote browser** (owner). Tabs, the browser × profile list,
-the mode, the viewport and the input rules live once in the shared Rust controller, as tabs
-and the browser host do today; a front end draws a tab's frames and sends input back.
+`hirdd` lists the target's Chromium-family browsers and the profiles of each, as browser ×
+profile, like the Terminal's shells (owner). A **WSL target lists the Windows side's
+browsers**, a Windows target Windows', a Linux target its own (owner). Built:
 
-- **egui** already draws a tab from frames (BGRA with dirty rectangles) and already forwards
-  mouse, wheel, keys and IME. A cast tab feeds the same texture.
-- **Android** needs a new surface, because today the WebView draws itself: frames in; touch,
-  mouse and keys out.
-- [Host selection](#host-selection-confirmed-p444) gains a third choice, **Browser on target**,
-  beside **Browser on PC** and **Browser on phone**. *Proposed details:* a tab the user opens
-  uses the local host unless they pick a target row; a thread with no browser-capable client
-  attached uses the target host when the target has the feature, where today the agent gets
-  `no_window`.
-- For a thread hosted on the target, `browser/call` is carried out by `hirdd` over the
-  browser's DevTools, with the same kinds, tab ids and element references. An agent still sees
-  and drives only its own thread's tabs, and the user can watch, take over or close them.
+- Browsers: Microsoft Edge, Google Chrome, Chromium and Brave, found by their data folder or
+  their program (`daemon/src/browser/profiles.ts`). A WSL target asks Windows once, through
+  interop, for the user's `%LOCALAPPDATA%` and program folders; that is a program `hirdd` runs
+  on its own machine, not a channel to the target (invariant 1).
+- Profiles come from the browser's `Local State`, `Default` first, with their names.
+- **Whether the extension is installed** in a profile is read from the profile's preferences.
+  HIRD never reads cookies, passwords or history, and never copies a profile.
+- **Which profile a connected extension is.** An extension cannot name its profile. Each
+  profile's extension keeps a random instance id in its own storage and announces it; `hirdd`
+  finds that id in `<profile>/Local Extension Settings/<extension id>/` to learn the folder.
+  A paired profile it cannot place is listed under **Other paired profiles**.
+- **Opening a profile that is not running** (`targetBrowser/open`): `hirdd` starts the browser
+  with `--profile-directory=<dir>` and no other switch; a running browser opens that profile in
+  its own process. Its extension connects by itself (1–3 s in the spike).
 
-### Browsers and profiles (P623)
+### Pairing and the loopback listener (P638)
 
-`hirdd` detects the Chromium-based browsers and the profiles of each (owner), as
-`terminal/shells` finds the shells ([13](13-terminal.md#the-shell)):
+- The user asks HIRD to **pair a browser profile** (`targetBrowser/pair`), choosing whether
+  agents may use it. HIRD shows a one-time code, `hird:<port>:<secret>`, valid 10 minutes, which
+  the user pastes into the extension's popup in that profile. A browser started with an
+  extension page as its address does not open it, so there is no automatic pairing; the paste is
+  also the user's explicit consent for that profile.
+- `hirdd` listens on **127.0.0.1 and ::1 only**, and only while a profile is paired or a code is
+  waiting. The port is chosen at the first pairing and kept, because the extension stores it.
+  Binding loopback needs no administrator and raises no Windows Firewall prompt (spike).
+- The WebSocket upgrade is refused unless `Origin` is HIRD's extension
+  (`chrome-extension://epdphlcmihhcbdglgplobajpclnfkfjk`; more ids, for a store listing, through
+  `HIRDD_TARGET_BROWSER_EXTENSION_IDS`).
+- Both sides then prove they hold the secret, by HMAC-SHA256 over the other's nonce: `hirdd`
+  first, so something else on the port learns nothing, then the extension. While pairing, the
+  extension names the code by a hash of it, never the code. Pairing turns the one-time code into
+  a secret for that profile alone, kept in `~/.hird/target-browser.json` (user-only).
+- After that the extension carries out only `hirdd`'s tab, window and debugger operations, and
+  sends their events. Forgetting a pairing (`targetBrowser/unpair`) disconnects the profile and
+  the extension forgets it too.
+- **Keeping the connection.** `hirdd` pings every 20 s (WebSocket traffic keeps an MV3 service
+  worker alive), and the extension's 30-second alarm re-dials after a worker suspend or a
+  `hirdd` restart; it backs off from 1 s to 30 s.
+- **WSL.** `hirdd` in the distro listens on loopback there. In WSL's default NAT mode WSL's own
+  relay listens on Windows' 127.0.0.1 for that port and carries the Windows browser's
+  connection; in mirrored mode the loopback is shared (spike). No address beyond loopback is
+  needed anywhere.
 
-| Target | Browsers listed |
-| --- | --- |
-| A WSL distro | The **Windows** side's, started through interop |
-| Windows | Windows' own |
-| Linux | The Linux machine's own |
+### Agents' browser tools through it
 
-The **+** menu's **Browser** and the Commander list them as browser × profile, in egui and on
-Android, like the Terminal's submenu of shells. A row names the browser, the profile and the
-mode it will open in.
+- When no window serves a thread's browser (the hub answers `no_window`) and a connected profile
+  allows agents, `hirdd` carries out `browser/call` there itself. A thread whose tabs are there
+  keeps using it. A window, when one is open, still serves the thread as before; slice 2 adds
+  the host choice.
+- The tools behave as in the window's browser: the same page scripts
+  (`daemon/src/browser/page-scripts.ts`, kept equal to the window's by a test), the same
+  addresses, key names, load wait (20 s bound, 1.5 s grace) and messages. Tab ids start with
+  `tb-`; an agent sees only its own thread's tabs.
+- **Each agent tab is a window of its own** (P635): only the tab in front of a window renders.
+  It opens blank, gets `chrome.debugger`, console and network watching, and then loads the
+  address, so the page's first requests are seen. The user sees the window and the debugging
+  bar; Cancel on the bar detaches, and the next tool call attaches again.
 
-*Proposed details:*
+### What a managed machine may forbid (spike, Edge 158)
 
-- **Each browser has a HIRD profile**: a data folder of its own, user-only, kept between
-  runs, with a name. It is the default row. The user signs in to a site once, through the
-  cast, and the session stays in that profile.
-- **A browser's own profiles are listed, with a reason.** Since Chrome 136 the
-  remote-debugging switches are ignored on the default data folder
-  ([Chrome](https://developer.chrome.com/blog/remote-debugging-port)), so `hirdd` cannot start
-  the user's everyday profile under DevTools. It is reached only through the browser's own
-  consent (Chrome 144 and later,
-  [remote debugging of the running browser](https://developer.chrome.com/docs/devtools/agents/use-cases/auto-connect)),
-  whose dialog appears on that machine's screen for every session. Such a row says so. It is
-  usable when someone can answer the dialog, at the PC or through a remote desktop.
-  **Verified for Edge** ([spike](research/browser-on-target-spike.md#4-profiles-and-the-chrome-136-restriction)):
-  Edge 158 refuses DevTools on its default data folder exactly as Chrome 158 does, including
-  through a symlink or a trailing slash. The same on Windows 11 for Chrome 159 and Edge 159. **Still to verify:** Brave and the other
-  Chromium browsers (none installed where the spike ran), and the Chrome 144 consent path.
-- A profile is open in one browser process at a time. Opening a row whose profile HIRD
-  already runs attaches to that browser. A profile someone opened outside HIRD cannot be
-  attached: a second launch is handed to the running browser and its DevTools switch is
-  dropped (spike), so such a row says *open elsewhere; close it first*.
-- HIRD never copies a profile and never reads, exports or moves its cookies or passwords.
-- For a WSL target, HIRD places no executable, service or firewall rule on the Windows side:
-  the browser is the installed one. **Verified** ([spike](research/browser-on-target-spike.md#3-wsl-to-a-windows-browser)):
-  the pipe does **not** cross interop (the browser exits: "Remote debugging pipe file
-  descriptors are not open"). A bridge in Windows' own PowerShell, over interop's stdin and
-  stdout, works: 3.2–3.4 ms per round trip, 55–60 frames/s, no port, nothing installed. A
-  loopback port is not an option: under mirrored networking it is open to everything in the
-  distro and on Windows. On a Windows target, `hirdd` spawns the browser with the pipe
-  directly, as on Linux.
+`DeveloperToolsAvailability = 2` lets the extension connect but every attach fails ("Cannot
+attach to this target"). `ExtensionInstallBlocklist = *`, `ExtensionInstallTypeBlocklist =
+command_line` and `ExtensionSettings` blocking the `debugger` permission keep it from loading.
+The policy documentation says `DeveloperToolsAvailability`'s default (0) disallows DevTools
+"in the context of extensions installed by enterprise policy", which may refuse
+`chrome.debugger` to a **force-installed** copy. **Unverified until it runs on the owner's
+Intune-managed Cloud PC**, as is everything about that machine.
 
-### With a window, or headless (P624)
+<a id="with-a-window-or-headless-p624"></a><a id="frames"></a><a id="input-p625"></a>
 
-The browser opens **with a window** by default, and **headless** is an option (owner). HIRD
-works out by itself which of the two can run (owner).
+### Frames and input (slice 2; *Proposed details*)
 
-- **Automatic** is the default: with a window when the target can show one, otherwise
-  headless. The row says what was chosen and why, for example *Headless · no graphical
-  session*.
-- **With a window** and **Headless** remain as explicit choices when each is possible. One
-  that is not possible is shown disabled with its reason.
-
-*Proposed details:*
-
-- **Predict.** `hirdd` reads the target's signs. On Linux: a graphical session of the target
-  user (X11 or Wayland). On Windows and for WSL: an interactive session of the user, and
-  whether it is active, locked or disconnected.
-- **Confirm.** It opens the browser with a window and asks for one frame. With no frame in a
-  few seconds, it closes that browser and opens it headless. The result is kept per target
-  and checked again when the session's state changes. **Contradicted by the spike;
-  *Proposed* P634 replaces it:** a window that is covered gives no frame, so the choice is
-  made from whether a window could open, never from a first frame.
-- The answer reaches the UI as a capability with a reason from the target (invariant 4),
-  never as a rule about the operating system.
-- **The mode belongs to a profile's running browser, not to a tab.** Changing it means
-  reopening, which keeps the profile's cookies and loses the pages' state. So it is chosen
-  when the browser starts. If frames stop later (the session was locked, say) HIRD says so
-  and offers **Reopen headless**; it never switches by itself.
-- A window on the target's desktop is the same browser: someone at that machine sees the
-  tabs and can carry on in them.
-- **Verify:** that a browser with a window keeps producing frames while the session is
-  locked or disconnected, or the window is covered or minimized. **Answered for Wayland:
-  no** ([spike](research/browser-on-target-spike.md#5-with-a-window-frames-when-covered-minimized-hidden-or-locked)). On
-  Hyprland a covered or minimized window gives 0 frames, whatever the anti-throttling
-  switches, and a covered one still reports `visible` to the page and to DevTools. Only frames
-  going silent shows it (P634). **Answered for Windows 11:** without the anti-throttling
-  switches, covered, locked and disconnected all give 0 frames; **with them all three keep
-  rendering**, and only minimized stops. *Still to verify:* a locked Wayland session, a real RDP
-  disconnect, and X11 under a window manager.
-
-### Frames
-
-*Proposed details:*
-
-- Frames go only to a client that **shows** the tab; nothing goes to a window out of sight
-  (P619, P620). A tab an agent drives keeps rendering on the target either way: in window
-  mode that needs each such tab to be its own window, because only the tab in front of a
-  window renders (spike; *Proposed* P635).
-- **One frame in flight.** The next is sent after the client acknowledges the last, so a slow
-  link lowers the frame rate and never queues stale pictures. Size and quality follow the
-  link. DevTools lets 3 frames out unless `maxFramesInFlight: 1` is passed (spike).
-- **On a phone's link the cast is slow** ([spike](research/browser-on-target-spike.md#1-cost-on-a-phones-link)): about 1.5
-  frames/s, 60–70% of a 1 Mbit/s link while anything moves, and about 1 s from a touch to the
-  picture. Frames come at CSS-pixel size. *Proposed* P636 gives frames a share of the link
-  and sends a device-resolution still once the page settles.
-- Frames are bulk class and never delay control or interactive traffic. They are not
-  journaled, cached or replayed (as with tunnels, invariants 8 and 10 do not apply); a client
-  that returns asks for a fresh frame.
-- **The viewport follows the client that last interacted**, by the rule that already chooses
-  a host: its size, its density and whether it is touched. Another client showing the same
-  tab draws it letterboxed. Turning the phone is a new viewport. The page lays out again; its
-  state and its session stay.
-
-### Input (P625)
-
-**On Android without a mouse, the remote page is driven by touch, not by a mouse** (owner).
-**Pointer movements never reach the page in bursts**, which could make a site take a real
-user for a bot (owner).
-
-*Proposed details:*
-
-- **By pointer, per event.** Each pointer event already says what made it, so nothing has to
-  detect a connected mouse. A finger sends touch events (several points, so pinch works) to a
-  tab in touch emulation with the client's viewport and density. A mouse sends mouse events:
-  hover, the right button, the wheel. Both work at once. The same rule holds in egui, so a PC
-  with a touch screen sends touch.
-- **Keyboard.** When an editable element takes focus in the page, the client's keyboard opens
-  (the IME on Android). Text is sent as inserted text and composition, not key by key. On a
-  phone the keyboard covers the cast and does not resize the remote page. DevTools has no
-  focus event: focus is reported by a binding and a listener in an **isolated world**, which
-  the page's own script cannot see or call (spike).
-- **Batch on the wire, never at delivery.** Every sample carries the time it was captured.
-  Samples of one display frame may share a message, which spares the phone's radio. `hirdd`
-  replays them at their original spacing after a short playout delay (tens of milliseconds,
-  following the link's jitter), and never faster than they were made.
-- **After a stall, drop what is stale.** Movements that arrive together after the link
-  stopped are not delivered together: `hirdd` discards the old ones and continues from the
-  current position. A pause and then a jump is what a browser under load produces; a burst is
-  not.
-- Input rides the **interactive** lane ([03](03-protocol.md#scheduling-and-flow-control)),
-  ahead of frames, and is exempt from every step that holds or joins messages (P617's
-  coalescing is for streamed text).
-- The same path carries touch movements and the wheel. Its cost is the playout delay added to
-  the link's latency.
-- **This is for the user's input only.** An agent's actions stay the tool calls they are,
-  recorded in the transcript. HIRD does not shape them to look like a person's and does not
-  alter what the browser reports about itself to a page. Some sites challenge or refuse a
-  browser under DevTools whatever the pointer does; that is the site's decision, and HIRD does
-  not work around it.
-
-### Protocol sketch
-
-*Proposed details; names only.* The types will be in `hird-protocol`, additive, under a daemon
-feature `targetBrowser`. Without the feature the UI offers no target rows.
-
-| Method | Purpose |
-| --- | --- |
-| `targetBrowser/list` | → the browsers and, for each, its profiles: name, kind (HIRD's or the browser's own), whether it is running, and for **with a window** and **headless** whether each can run, with the reason when it cannot. |
-| `targetBrowser/call` | `{ threadId, action }`, host → daemon: the action kinds of [`browser/call`](#agents) for what the user does to tabs. `open` also names the browser, the profile and the mode. |
-| `targetBrowser/cast` | `{ tab, viewport }` → `{ stream }`: one tab's frames on a bulk stream, one in flight; the client's acknowledgement asks for the next. `targetBrowser/uncast` ends it. |
-| `targetBrowser/input` | `{ tab }` → `{ stream }`: timed pointer, touch, wheel, key and text samples for the tab, on the interactive lane. |
-| → `targetBrowser/changed` | A tab's URL, title and loading state, focus entering or leaving an editable element, a page dialog, and a browser that stopped producing frames. |
-
-The hub relays these over the attach protocol under `hub/targetBrowser/*`, as it does the
-terminal's. The window still owns no target connection (invariant 14).
+- Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1`, acknowledged
+  only when the client has the frame; only to a client that shows the tab; bulk class; not
+  journaled. The viewport follows the client that last interacted.
+- A covered or minimized window gives no frames on Wayland, and on Windows when the browser was
+  not started with the anti-throttling switches (it is the user's browser, so HIRD cannot add
+  them; P634). HIRD says so in words — "The window on the target is covered or minimized" —
+  and never switches host by itself. **Unverified on Windows through the extension**: it needs
+  an interactive Windows session.
+- Input (P625, owner): per pointer event, touch from a finger and mouse from a mouse; samples
+  carry their capture time and `hirdd` replays them at their spacing after a short playout
+  delay, dropping what went stale in a stall, so a page never gets a burst. Text as inserted
+  text and composition. This is for the user's input only; agents' actions stay tool calls.
 
 ### Open questions
 
 - File choosers, downloads, the clipboard and audio in a cast tab.
-- DevTools for a tab on the target.
-- Whether a HIRD profile belongs to a target or to a project.
-- Which profile a tab opened by an agent uses. *Proposed:* a private one with no saved
-  sign-ins, unless the user chose a profile for that thread's browser
-  ([threat model](threat-model.md#browser-on-the-target)).
-
-### Verify before building
-
-One spike, with numbers, before any product code:
-
-Results: [spike, 2026-12-12](research/browser-on-target-spike.md), with a follow-up on an Android
-emulator and a Windows 11 VM the same day.
-
-1. **Cost on a phone's link.** Bytes per second while scrolling, and the time from a touch to
-   the changed pixel, through the 75 ms each way, 1 Mbit/s proxy the link tests use
-   (`crates/hird-app/tests/support/link.rs`), against the same page in the local WebView.
-   *Done:* the cast 73–85 KB/s at 1.3–1.8 frames/s, touch to picture ≥ 0.47 s, median 0.7–1.1 s;
-   the phone's WebView 4.3 KB once, 0 B/s while scrolling, touch to picture median 93–100 ms.
-2. **DevTools.** Screencast with acknowledgement, touch events (scroll, fling, pinch),
-   viewport and touch emulation, and focus reporting, read from the installed Chrome and
-   Edge, not recalled. *Done:* all present in Chrome 158 and Edge 158; focus needs a binding.
-3. **WSL.** A Windows browser driven from `hirdd` in the distro, with nothing of HIRD's on
-   Windows and no debugging port others can reach. *Done:* the pipe does not cross interop; a
-   PowerShell relay over stdin/stdout does, with no port.
-4. **Profiles.** The Chrome 136 restriction on Edge and Brave; a profile that is already open.
-   *Done for Edge (same as Chrome, on Linux and Windows); Brave not installed.*
-5. **With a window.** Frames with the session locked, disconnected, covered and minimized, on
-   Windows and on Linux under X11 and Wayland; which signs predict it. *Wayland covered and
-   minimized: no frames. Windows: none of covered, locked, disconnected or minimized without
-   the switches; all but minimized with them. A locked Wayland session, a real RDP disconnect and
-   X11 with a window manager: not tested.*
-6. **What the page sees.** The intervals between pointer events under stalls of 0.2–2 s,
-   against local input, and what the browser reports about itself in each mode. Recorded, not
-   masked. *Done:* the proposed playout removes the bursts; `navigator.webdriver` is true in
-   every DevTools mode, with a window too (P637).
-7. **Footprint.** Memory of the browser and of each tab on the target. *Done:* 290–490 MB
-   idle; five ordinary tabs 470–990 MB.
+- Whether a pairing belongs to a target only, or also to projects.

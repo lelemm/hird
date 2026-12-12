@@ -115,12 +115,13 @@ Review any change that touches one of these with the matching rules below.
     forge is told from, the header's scope and the host git connects to must be identical, and
     a URL with a query, fragment, port, password, backslash or whitespace — or plain `http://`
     — gets no token. The URL is passed after `--`, so it cannot be read as a git option.
-15. **Browser on the target** (*Proposed*, P622–P625, not built;
-    [11](11-preview.md#browser-on-the-target)): `hirdd` starts a Chromium-family browser
-    installed on the target (for a WSL target, on its Windows side), drives it over DevTools,
-    sends its frames and takes input on the target's one connection. New with it: a browser
-    process with a persistent profile that can hold the user's sign-ins, driven by agents with
-    no client attached.
+15. **Browser on the target** (P622, P638; `hirdd`'s side built, the cast not yet;
+    [11](11-preview.md#browser-on-the-target)): HIRD's browser extension, in the profiles of the
+    user's own Chromium-family browsers on the target that the user paired, dials `hirdd` on
+    loopback and lets it drive tabs through `chrome.debugger`. New with it: **a loopback
+    listener** in `hirdd`; **an artefact HIRD ships that runs inside the user's browser** with
+    the `debugger` permission; a per-profile pairing secret on disk; agents driving a signed-in
+    browser profile with no client attached.
 16. **Schedules** (*Proposed*, P627, not built; [07](07-ui.md#schedules-tab)): a prompt the
     user saved starts a turn on a target with nobody present, at a time or on a forge event
     that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
@@ -138,11 +139,12 @@ A change that breaks one is a finding unless the same change adds a decision tha
 ### Network exposure
 
 - `hirdd` listens on TCP only for the browser extension (P638, the owner's decision of
-  2026-12-12; details *Proposed*): on **127.0.0.1 and ::1 only, never another address**, only
-  while at least one browser profile is paired, and it accepts a connection only with the
-  pairing secret (mutual HMAC, `hirdd` first) and the extension's `chrome-extension://<id>`
-  origin. A change that binds it anywhere else, or accepts a connection without both, is a
-  finding. Any other `hirdd` listener stays forbidden. The hub listens on TCP only when `tailscaleAttach` is on, only on
+  2026-12-12; built in `daemon/src/browser/bridge.ts`): on **127.0.0.1 and ::1 only, never
+  another address**, only while a browser profile is paired or a pairing code is waiting, and it
+  accepts a connection only from the extension's `chrome-extension://<id>` origin and then only
+  with the pairing secret (mutual HMAC, `hirdd` first). A change that binds it anywhere else, or
+  accepts a connection without both, is a finding. Any other `hirdd` listener stays forbidden.
+  The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
   peer that cannot be named within the deadline is refused. The pending-check limit stays.
@@ -306,43 +308,55 @@ inspection executes catalog files, and neither alters a loaded revision.
 
 <a id="browser-on-the-target"></a>
 
-### Browser on the target (Proposed, P622–P625)
+### Browser on the target (P622, P638)
 
-Not built. These are the rules the design is proposed with; they bind once the decisions are
-confirmed.
+`hirdd`'s side is built (slice 1); the cast to clients is not yet. The listener rule is in
+[Network exposure](#network-exposure).
 
-- `hirdd` starts only a browser it found at a known install location, with arguments it builds
-  itself. No path, switch or profile folder comes from a page, an agent or a message.
-- **No DevTools listener.** DevTools is reached over a pipe that only that `hirdd` holds, never
-  a port on a non-loopback address. (Spike: the pipe works with no TCP listener on Linux and on a
-  Windows target. For a WSL target it does not cross interop, and a PowerShell relay over
-  interop's stdin and stdout does, with no port. A Windows loopback port would be open to
-  every process in the distro and on Windows under mirrored networking.) If the spike shows a loopback port cannot be avoided for a
-  WSL target's Windows browser, that needs its own decision and an accepted-risk entry before
-  it is built.
-- A HIRD profile's folder is user-only. HIRD never copies a browser's own profile and never
-  reads, exports or moves cookies or passwords. A browser's own profile is reached only
-  through that browser's consent dialog, which HIRD never answers.
-- For a WSL target nothing of HIRD's is placed on the Windows side: no executable, service or
-  firewall rule.
-- Frames can show anything a page shows. They go only to clients attached to the hub, travel
-  only on the existing connections, and are not journaled, cached or written to disk. Typed
-  text is input on the same links and is never logged. No change may make a cast reachable by
-  anyone who could not already attach to the hub.
-- An agent drives only its own thread's tabs, as today. A tab in a profile that is signed in
-  to a site gives the agent that session with nobody watching, so a tab an agent opens uses a
-  private profile with no saved sign-ins unless the user chose a profile for that thread's
-  browser (*Proposed*; an [open question](11-preview.md#open-questions)).
-- Agents never answer a page dialog or the browser's consent dialog.
-- A page-to-`hirdd` channel (*Proposed*; the [spike](research/browser-on-target-spike.md)
-  found DevTools has no focus event) lives only in an isolated world: the binding and its
-  listener are invisible to the page's own script, and what arrives on it is a hint for the
-  client's keyboard, never a command.
-- HIRD does not alter what the browser reports about itself to a page and does not shape an
-  agent's input to look like a person's. Timed replay (P625) applies to the user's own input.
-  (The spike found every DevTools launch reports `navigator.webdriver === true`, with a window
-  too; P637.)
-- The page sees the network as the target user's shell does, no more (P323).
+- **The extension is a trust boundary.** It runs in the user's browser with `debugger`, `tabs`,
+  `storage` and `alarms`, and can drive any tab of its profile. It acts only for a `hirdd` that
+  proved it holds the profile's pairing secret, dials only `ws://127.0.0.1:<the paired port>`,
+  never listens, and carries out only its fixed list of tab, window and debugger operations.
+  Its source is `extension/`; the release builds it reproducibly (`scripts/build-extension.mjs`)
+  and lists its SHA-256 like every artefact. Its id comes from a public key in its manifest; no
+  private key exists, and a store listing would bring an id of its own.
+- **Pairing is the user's act.** A profile is paired only by the user pasting a one-time code
+  that HIRD showed them into that profile's extension popup; it expires after 10 minutes and
+  works once. Each pairing has its own secret (`~/.hird/target-browser.json`, `0600`), so
+  forgetting one profile does not touch another. Anything that could make the extension pair
+  with another endpoint without the user would hand that endpoint the browser; the extension
+  therefore never pairs from a page, a URL or a message.
+- **Same-user processes.** A local program running as the user can already read the user's
+  files, including `~/.hird`; the listener does not change that, and it adds nothing for other
+  OS users, who cannot learn the secret. A program that is not the extension is refused at the
+  upgrade (origin) or at the proof.
+- **The user can see and stop it.** While HIRD drives a tab, the browser shows its own bar,
+  "… started debugging this browser", with **Cancel**, in every window of the profile. Agents'
+  tabs open in windows of their own.
+- **Agents use only profiles the user allowed** (`agents` on the pairing, changeable with
+  `targetBrowser/setAgents`), and only their own thread's tabs (`tb-…` ids). A signed-in
+  profile gives an agent that session with nobody watching; that is why it is a separate choice
+  per profile.
+- **What HIRD reads.** The browser's `Local State` (profile names), each profile's preferences
+  (whether the extension is installed) and the extension's own storage folder (to place a
+  profile). Never cookies, passwords, history or another extension's data. It never copies a
+  profile.
+- **Opening a profile** runs the browser program HIRD found at a known location, with
+  `--profile-directory=<dir>` only; the folder name is checked to be one path segment. No path,
+  switch or profile comes from a page, an agent or a message.
+- **A WSL target** asks Windows once, through interop, for the user's folders, and starts the
+  Windows browser through interop when the user opens a profile. These are programs `hirdd` runs
+  on its own machine, not a second channel to the target (invariant 1). Nothing of HIRD's is
+  installed on Windows except the extension the user adds to the browser.
+- Frames (slice 2) can show anything a page shows. They go only to clients attached to the hub,
+  travel only on the existing connections, and are not journaled, cached or written to disk.
+  Typed text is never logged.
+- A page-to-`hirdd` channel for focus (slice 2) lives only in an isolated world, invisible to
+  the page's own script; what arrives on it is a hint for the client's keyboard, never a command.
+- HIRD does not alter what the browser reports about itself and does not shape an agent's input
+  to look like a person's. Through the extension a page sees `navigator.webdriver === false`
+  because it is the user's ordinary browser, not because HIRD hides anything.
+- Agents never answer a page dialog or a browser prompt.
 
 <a id="proposed-p627-p633"></a>
 

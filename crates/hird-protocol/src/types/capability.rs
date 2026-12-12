@@ -77,6 +77,9 @@ open_enum! {
         /// As a daemon feature: `hirdd` implements `worktree/branches` and `worktree/create`'s
         /// `base` (P613).
         WorktreeBase = "worktreeBase",
+        /// As a daemon feature: `hirdd` implements `targetBrowser/*` (P638): the user's own browsers
+        /// on the target, through HIRD's extension, and agents' `browser_*` tools through them.
+        TargetBrowser = "targetBrowser",
         ThreadWake = "threadWake",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.

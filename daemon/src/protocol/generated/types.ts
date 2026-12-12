@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "targetBrowser" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -6354,6 +6354,210 @@ export type Support = "supported" | "unsupported" | "unknown";
  * A position in `hirdd`'s thread-index change counter. Empty means "full listing".
  */
 export type SyncToken = string;
+
+/**
+ * One Chromium-family browser on the target.
+ */
+export interface TargetBrowser {
+  /**
+   * `hirdd` found the browser's program, so it can open a profile that is not running.
+   */
+  canOpen: boolean;
+  /**
+   * Stable id (`edge`, `chrome`, `chromium`, `brave`, …); `other` gathers paired profiles of
+   * a browser `hirdd` does not know.
+   */
+  id: string;
+  /**
+   * Display name.
+   */
+  name: string;
+  /**
+   * Profiles, in the browser's own order.
+   */
+  profiles: TargetBrowserProfile[];
+  /**
+   * `windows` when a WSL target lists the Windows side's browser.
+   */
+  side?: string | null;
+}
+
+/**
+ * Whether HIRD's extension is installed in a profile, as `hirdd` read it from the
+ * profile's own preferences.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserExtension = "installed" | "missing";
+
+/**
+ * Result of `targetBrowser/list`, and the body of `targetBrowser/changed`.
+ */
+export interface TargetBrowserListResult {
+  /**
+   * Browsers found on the target (for a WSL target, on the Windows side).
+   */
+  browsers: TargetBrowser[];
+  /**
+   * The extension ids `hirdd` accepts.
+   */
+  extensionIds: string[];
+  /**
+   * The loopback listener.
+   */
+  listener: TargetBrowserListener;
+}
+
+/**
+ * The loopback listener the extension dials (P638).
+ */
+export interface TargetBrowserListener {
+  /**
+   * Why it could not listen, in words.
+   */
+  error?: string | null;
+  /**
+   * Listening on 127.0.0.1 (and ::1 where the machine has it). Off while nothing is paired
+   * and no pairing code is waiting.
+   */
+  listening: boolean;
+  /**
+   * The port, once one was chosen.
+   */
+  port?: number | null;
+}
+
+/**
+ * Open a profile that is not running: `hirdd` starts the browser with that profile and no
+ * other switch, and its extension connects by itself.
+ */
+export interface TargetBrowserOpenParams {
+  /**
+   * The browser's id from `targetBrowser/list`.
+   */
+  browser: string;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The profile's folder name.
+   */
+  profileDir: string;
+}
+
+/**
+ * Start pairing a profile: `hirdd` issues a one-time code the user enters in the extension.
+ */
+export interface TargetBrowserPairParams {
+  /**
+   * Whether agents may use the profile once paired.
+   */
+  agents: boolean;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+}
+
+/**
+ * A one-time pairing code.
+ */
+export interface TargetBrowserPairResult {
+  /**
+   * The code to enter in the extension; it carries the port and a one-time secret.
+   */
+  code: string;
+  /**
+   * When it stops being accepted, in milliseconds since the epoch.
+   */
+  expiresAt: number;
+}
+
+/**
+ * A profile's pairing with this `hirdd`.
+ */
+export interface TargetBrowserPairing {
+  /**
+   * Agents' `browser_*` tools may use this profile when no window serves the thread.
+   */
+  agents: boolean;
+  /**
+   * The browser's own name and version, as the extension last announced them.
+   */
+  browserVersion?: string | null;
+  /**
+   * The extension's version, as it last announced itself.
+   */
+  extensionVersion?: string | null;
+  /**
+   * The pairing's id, for `targetBrowser/unpair` and `targetBrowser/setAgents`.
+   */
+  id: string;
+  /**
+   * When the profile was paired, in milliseconds since the epoch.
+   */
+  pairedAt: number;
+}
+
+/**
+ * One profile of a browser on the target.
+ */
+export interface TargetBrowserProfile {
+  /**
+   * The profile's extension is connected to `hirdd` now.
+   */
+  connected: boolean;
+  /**
+   * The profile's folder name inside the browser's data folder (`Default`, `Profile 1`);
+   * empty for a paired profile `hirdd` could not place.
+   */
+  dir: string;
+  /**
+   * Whether the extension is installed in it.
+   */
+  extension: TargetBrowserExtension;
+  /**
+   * The profile's name as the browser shows it.
+   */
+  name: string;
+  /**
+   * Its pairing, when it has one.
+   */
+  pairing?: TargetBrowserPairing | null;
+}
+
+/**
+ * Allow or stop agents using a paired profile.
+ */
+export interface TargetBrowserSetAgentsParams {
+  /**
+   * Agents may use it.
+   */
+  agents: boolean;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing.
+   */
+  pairing: string;
+}
+
+/**
+ * Forget a pairing; its extension is disconnected and must be paired again.
+ */
+export interface TargetBrowserUnpairParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing.
+   */
+  pairing: string;
+}
 
 /**
  * One target in a `listTargets` reply.

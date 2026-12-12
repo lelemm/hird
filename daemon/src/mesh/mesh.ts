@@ -9,6 +9,7 @@ import { recordTime } from "../util/load.js";
 
 import { Catalog, parseCatalogEdit } from "./catalog.js";
 import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsResult } from "../protocol/generated/types.js";
+import type { BrowserCallParams } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
 import { PrToolError, type PrTools } from "../forge/pr-tools.js";
 import * as fs from "node:fs";
@@ -1069,8 +1070,24 @@ export class Mesh implements CoreMeshHooks {
           const browser = BROWSER_TOOLS.find(t => t.name === call.tool);
           if (browser) {
             const hub = this.hub;
+            const window = hub && !hub.isClosed ? (params: BrowserCallParams) => hub.requestHost("browser/call", params, 30_000) : null;
+            const target = this.core.targetBrowser;
+            // A window serves the thread's browser as before; with none, a paired profile of the
+            // user's own browser on this target serves it (P638), and keeps serving a thread
+            // whose tabs it holds.
+            const request = async (params: BrowserCallParams): Promise<unknown> => {
+              if (target.servesThread(params.threadId)) return target.call(params);
+              if (window) {
+                try {
+                  return await window(params);
+                } catch (e) {
+                  if (!(e instanceof RpcError && e.code === "no_window" && target.available())) throw e;
+                }
+              }
+              return target.call(params);
+            };
             return await inspectBrowser(browser, a, rt.id,
-              hub && !hub.isClosed ? params => hub.requestHost("browser/call", params, 30_000) : null,
+              window || target.available() || target.servesThread(rt.id) ? request : null,
               async () => (await this.core.computeEffective(rt)).imageInput === "supported");
           }
           // The pull-request tools (D121), served by the forge.

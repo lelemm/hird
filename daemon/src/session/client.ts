@@ -276,6 +276,16 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.projectChangeFolder(p as never);
       case METHODS.PROJECT_SET_DISCOVERY:
         return core.projectSetDiscovery(p as never);
+      case METHODS.TARGET_BROWSER_LIST:
+        return core.targetBrowserList();
+      case METHODS.TARGET_BROWSER_PAIR:
+        return core.targetBrowserPair(p as never);
+      case METHODS.TARGET_BROWSER_UNPAIR:
+        return core.targetBrowserUnpair(p as never);
+      case METHODS.TARGET_BROWSER_SET_AGENTS:
+        return core.targetBrowserSetAgents(p as never);
+      case METHODS.TARGET_BROWSER_OPEN:
+        return core.targetBrowserOpen(p as never);
       case METHODS.WORKTREE_LIST:
         return core.worktreeList(p as never);
       case METHODS.WORKTREE_CREATE:

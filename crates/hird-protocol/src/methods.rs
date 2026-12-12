@@ -660,6 +660,23 @@ catalogue! {
         WorktreeBranches = "worktree/branches" as WORKTREE_BRANCHES:
             t::WorktreeBranchesParams => t::WorktreeBranchesResult, HostToDaemon, request Control, response Control;
 
+        // ── Browser on the target (P638, under the `targetBrowser` feature) ─────────────
+        /// The target's browsers and profiles, with the extension's state in each.
+        TargetBrowserList = "targetBrowser/list" as TARGET_BROWSER_LIST:
+            t::Empty => t::TargetBrowserListResult, HostToDaemon, request Control, response Control;
+        /// Issue a one-time code for pairing a profile's extension.
+        TargetBrowserPair = "targetBrowser/pair" as TARGET_BROWSER_PAIR:
+            t::TargetBrowserPairParams => t::TargetBrowserPairResult, HostToDaemon, request Control, response Control, op;
+        /// Forget a pairing.
+        TargetBrowserUnpair = "targetBrowser/unpair" as TARGET_BROWSER_UNPAIR:
+            t::TargetBrowserUnpairParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Allow or stop agents using a paired profile.
+        TargetBrowserSetAgents = "targetBrowser/setAgents" as TARGET_BROWSER_SET_AGENTS:
+            t::TargetBrowserSetAgentsParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Open a profile that is not running.
+        TargetBrowserOpen = "targetBrowser/open" as TARGET_BROWSER_OPEN:
+            t::TargetBrowserOpenParams => t::Empty, HostToDaemon, request Control, response Control, op;
+
         // ── Agent mesh ─────────────────────────────────────────────────────────────────
         /// Target → hub: carry a message to another target; answered once durably queued.
         MeshRelay = "mesh/relay" as MESH_RELAY:
@@ -742,6 +759,9 @@ catalogue! {
         /// The project list changed (created, renamed, deleted); carries every project.
         ProjectUpdated = "project/updated" as PROJECT_UPDATED:
             t::ProjectListResult, DaemonToHost, Control;
+        /// The target's browsers, profiles or pairings changed (P638); carries the whole list.
+        TargetBrowserChanged = "targetBrowser/changed" as TARGET_BROWSER_CHANGED:
+            t::TargetBrowserListResult, DaemonToHost, Control;
         /// The discovery caps changed.
         DiscoveryUpdated = "discovery/updated" as DISCOVERY_UPDATED:
             t::DiscoveryCapsResult, DaemonToHost, Control;

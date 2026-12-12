@@ -1,6 +1,6 @@
 # Browser on the target — spike, 2026-12-12
 
-The seven checks of [11 — Verify before building](../11-preview.md#verify-before-building) for
+The seven checks that stood in 11 as "Verify before building" ([11](../11-preview.md#browser-on-the-target)) for
 the proposed browser on the target (P622–P625), run as throwaway experiments on one Linux
 machine, then (the same day, as a follow-up) on an Android emulator and a Windows 11 VM on that
 machine. Nothing here is product code. Every decision stays *Proposed*. Where a result

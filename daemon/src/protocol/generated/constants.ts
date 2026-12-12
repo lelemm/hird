@@ -139,6 +139,12 @@ import type {
   SkillsListParams,
   SkillsListResult,
   StreamCreditParams,
+  TargetBrowserListResult,
+  TargetBrowserOpenParams,
+  TargetBrowserPairParams,
+  TargetBrowserPairResult,
+  TargetBrowserSetAgentsParams,
+  TargetBrowserUnpairParams,
   TargetTelemetry,
   TerminalAttachParams,
   TerminalAttachResult,
@@ -404,6 +410,11 @@ export const METHODS = {
   WORKTREE_LIST: "worktree/list",
   WORKTREE_CREATE: "worktree/create",
   WORKTREE_BRANCHES: "worktree/branches",
+  TARGET_BROWSER_LIST: "targetBrowser/list",
+  TARGET_BROWSER_PAIR: "targetBrowser/pair",
+  TARGET_BROWSER_UNPAIR: "targetBrowser/unpair",
+  TARGET_BROWSER_SET_AGENTS: "targetBrowser/setAgents",
+  TARGET_BROWSER_OPEN: "targetBrowser/open",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
   MESH_RECEIPT: "mesh/receipt",
@@ -433,6 +444,7 @@ export const NOTIFICATIONS = {
   DIALOG_RESULT: "dialog/result",
   PROJECT_ICON_PROGRESS: "projectIcon/progress",
   PROJECT_UPDATED: "project/updated",
+  TARGET_BROWSER_CHANGED: "targetBrowser/changed",
   DISCOVERY_UPDATED: "discovery/updated",
   TERMINAL_DETACH: "terminal/detach",
   TERMINAL_EXITED: "terminal/exited",
@@ -773,6 +785,16 @@ export interface RequestMap {
   "worktree/create": { params: WorktreeCreateParams; result: WorktreeCreateResult };
   /** The branches a new worktree can start from (P613, under `worktreeBase`). */
   "worktree/branches": { params: WorktreeBranchesParams; result: WorktreeBranchesResult };
+  /** The target's browsers and profiles, with the extension's state in each. */
+  "targetBrowser/list": { params: Empty; result: TargetBrowserListResult };
+  /** Issue a one-time code for pairing a profile's extension. */
+  "targetBrowser/pair": { params: TargetBrowserPairParams; result: TargetBrowserPairResult };
+  /** Forget a pairing. */
+  "targetBrowser/unpair": { params: TargetBrowserUnpairParams; result: Empty };
+  /** Allow or stop agents using a paired profile. */
+  "targetBrowser/setAgents": { params: TargetBrowserSetAgentsParams; result: Empty };
+  /** Open a profile that is not running. */
+  "targetBrowser/open": { params: TargetBrowserOpenParams; result: Empty };
   /** Target → hub: carry a message to another target; answered once durably queued. */
   "mesh/relay": { params: MeshRelayParams; result: MeshReceiptResult };
   /** Hub → target: put a message into a recipient's mailbox; answered once on disk. */
@@ -827,6 +849,8 @@ export interface NotificationMap {
   "projectIcon/progress": ProjectIconOperation;
   /** The project list changed (created, renamed, deleted); carries every project. */
   "project/updated": ProjectListResult;
+  /** The target's browsers, profiles or pairings changed (P638); carries the whole list. */
+  "targetBrowser/changed": TargetBrowserListResult;
   /** The discovery caps changed. */
   "discovery/updated": DiscoveryCapsResult;
   /** Release one terminal attachment. */
@@ -1017,6 +1041,11 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "worktree/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "worktree/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "worktree/branches": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/pair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/unpair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/setAgents": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/open": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/receipt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -1052,6 +1081,7 @@ export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: Notific
   "dialog/result": { direction: "daemonToChannel", class: "control" },
   "projectIcon/progress": { direction: "daemonToHost", class: "control" },
   "project/updated": { direction: "daemonToHost", class: "control" },
+  "targetBrowser/changed": { direction: "daemonToHost", class: "control" },
   "discovery/updated": { direction: "daemonToHost", class: "control" },
   "terminal/detach": { direction: "hostToDaemon", class: "control" },
   "terminal/exited": { direction: "daemonToHost", class: "control" },

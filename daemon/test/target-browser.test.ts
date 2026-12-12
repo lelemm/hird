@@ -1,0 +1,259 @@
+// The browser on the target (P638) with a real Chromium-family browser and HIRD's extension,
+// loaded into a throwaway profile: pairing, placing the profile, opening a profile that is not
+// running, the agents' tools, refusals, and reconnecting after `hirdd` restarts.
+//
+// Needs a browser that still loads an unpacked extension from the command line (Microsoft Edge
+// or Chromium; branded Chrome stopped in version 137). Without one the browser tests skip.
+// HIRD_TEST_BROWSER names the program explicitly.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { WebSocket } from "ws";
+import { address, consoleEntries, keyEvents, networkEntries } from "../src/browser/actions.js";
+import { base32, codeId } from "../src/browser/bridge.js";
+import { EXTENSION_ID, TargetBrowserService } from "../src/browser/service.js";
+
+// ── Pure parts ─────────────────────────────────────────────────────────────────────────────
+
+test("addresses follow the window's rules", () => {
+  assert.equal(address("5173"), "http://localhost:5173/");
+  assert.equal(address(":8080"), "http://localhost:8080/");
+  assert.equal(address("example.com/a"), "http://example.com/a");
+  assert.throws(() => address("file:///etc/passwd"), /HTTP or HTTPS/);
+  assert.throws(() => address("0"), /Invalid port/);
+});
+
+test("key names become down and up events, as in the window", () => {
+  const [down, up] = keyEvents("Control+Shift+a");
+  assert.deepEqual(down, { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 10 });
+  assert.equal(up.type, "keyUp");
+  assert.equal(keyEvents("Enter")[0].text, "\r");
+  assert.equal(keyEvents("Control++")[0].key, "+");
+  assert.throws(() => keyEvents("Hyper+x"), /Unknown modifier/);
+});
+
+test("console and network read after the cursor", () => {
+  const events: any = [
+    [1, { method: "Runtime.consoleAPICalled", params: { type: "log", args: [{ value: "hi" }, { value: 2 }] } }],
+    [2, { method: "Network.requestWillBeSent", params: { requestId: "r", request: { url: "http://x/", method: "GET" }, timestamp: 1 } }],
+    [3, { method: "Network.responseReceived", params: { requestId: "r", response: { status: 200 } } }],
+    [4, { method: "Network.loadingFinished", params: { requestId: "r", timestamp: 1.25 } }],
+    [5, { method: "Runtime.exceptionThrown", params: { exceptionDetails: { exception: { description: "Error: boom" } } } }],
+  ];
+  assert.deepEqual(consoleEntries(events, 0), { entries: [{ level: "log", text: "hi 2" }, { level: "exception", text: "Error: boom" }], cursor: 5 });
+  assert.deepEqual(consoleEntries(events, 4).entries, [{ level: "exception", text: "Error: boom" }]);
+  assert.deepEqual(networkEntries(events, 0).entries, [{ url: "http://x/", method: "GET", status: 200, durationMs: 250 }]);
+  assert.deepEqual(networkEntries(events, 4).entries, []);
+});
+
+test("the extension's id is the one derived from its manifest key", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot(), "extension", "src", "manifest.json"), "utf8"));
+  const hex = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
+  assert.equal([...hex].map(c => String.fromCharCode(97 + parseInt(c, 16))).join(""), EXTENSION_ID);
+});
+
+// ── The listener ───────────────────────────────────────────────────────────────────────────
+
+function hmac(key: string, message: string): string {
+  return createHmac("sha256", key).update(message).digest("hex");
+}
+
+test("the listener refuses other origins, wrong codes and wrong proofs, and stays on loopback", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  await service.start();
+  assert.equal((await service.list()).listener.listening, false, "nothing paired: not listening");
+  const { code } = await service.pair(true);
+  const [, port, secret] = code.split(":");
+  const list = await service.list();
+  assert.equal(list.listener.listening, true);
+  assert.equal(list.listener.port, Number(port));
+  assert.deepEqual(list.extensionIds, [EXTENSION_ID]);
+
+  // A page or a local program without the extension's origin is refused at the upgrade.
+  const noOrigin = new WebSocket(`ws://127.0.0.1:${port}/hird-browser`);
+  const refused = await new Promise<number>(r => { noOrigin.on("unexpected-response", (_q, res) => r(res.statusCode ?? 0)); noOrigin.on("error", () => r(-1)); });
+  assert.equal(refused, 401);
+
+  const dial = () => new WebSocket(`ws://127.0.0.1:${port}/hird-browser`, { origin: `chrome-extension://${EXTENSION_ID}` });
+  const next = (ws: WebSocket) => new Promise<any>(r => ws.once("message", d => r(JSON.parse(String(d)))));
+
+  // An unknown code is refused before any proof is given.
+  const a = dial();
+  await new Promise(r => a.on("open", r));
+  a.send(JSON.stringify({ t: "hello", v: 1, mode: "pairing", nonce: "n".repeat(32), codeId: codeId(base32(Buffer.alloc(20))) }));
+  assert.equal((await next(a)).t, "refused");
+  a.close();
+
+  // The right code but a wrong proof: hirdd proved itself, the impostor cannot.
+  const b = dial();
+  await new Promise(r => b.on("open", r));
+  b.send(JSON.stringify({ t: "hello", v: 1, mode: "pairing", nonce: "m".repeat(32), codeId: codeId(secret) }));
+  const challenge = await next(b);
+  assert.equal(challenge.t, "challenge");
+  assert.equal(challenge.proof, hmac(secret, `hirdd|${"m".repeat(32)}|${challenge.nonce}`));
+  b.send(JSON.stringify({ t: "auth", proof: "0".repeat(64), instance: "x" }));
+  assert.equal((await next(b)).t, "refused");
+  b.close();
+
+  // The pairing file is user-only.
+  if (process.platform !== "win32") assert.equal(fs.statSync(path.join(home, "target-browser.json")).mode & 0o777, 0o600);
+});
+
+// ── With a real browser ────────────────────────────────────────────────────────────────────
+
+function repoRoot(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 8; i++) {
+    if (fs.existsSync(path.join(dir, "scripts", "build-extension.mjs"))) return dir;
+    dir = path.dirname(dir);
+  }
+  throw new Error("repository root not found");
+}
+
+function findBrowser(): string | undefined {
+  if (process.env.HIRD_TEST_BROWSER) return process.env.HIRD_TEST_BROWSER;
+  if (process.platform !== "linux") return undefined;
+  for (const name of ["microsoft-edge-stable", "microsoft-edge", "chromium", "chromium-browser"]) {
+    for (const dir of (process.env.PATH ?? "").split(":")) {
+      const p = path.join(dir, name);
+      try { fs.accessSync(p, fs.constants.X_OK); return p; } catch { /* next */ }
+    }
+  }
+  return undefined;
+}
+
+/** Ends every process started with this profile folder (the browser starts detached). */
+function killProfile(udd: string): void {
+  for (const pid of fs.readdirSync("/proc").filter(p => /^\d+$/.test(p))) {
+    try {
+      const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      if (cmd.includes(`--user-data-dir=${udd}`)) process.kill(Number(pid), "SIGKILL");
+    } catch { /* gone */ }
+  }
+}
+
+async function until<T>(what: string, f: () => T | Promise<T>, ms = 60_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await f();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise(r => setTimeout(r, 200));
+  }
+}
+
+const browser = findBrowser();
+
+test("a paired profile serves agents' browser tools, and comes back after hirdd restarts", { skip: !browser && "no Edge or Chromium here", timeout: 240_000 }, async (t) => {
+  const root = repoRoot();
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-browser-"));
+  const home = path.join(work, "hird"), udd = path.join(work, "profile"), ext = path.join(work, "extension");
+  fs.mkdirSync(home);
+  // The extension as the release builds it, plus the test pairing file.
+  const build = await import(pathToFileURL(path.join(root, "scripts", "build-extension.mjs")).href);
+  for (const [name, data] of build.extensionFiles().entries as [string, Buffer][]) {
+    fs.mkdirSync(path.dirname(path.join(ext, name)), { recursive: true });
+    fs.writeFileSync(path.join(ext, name), data);
+  }
+  const env = {
+    HIRDD_TARGET_BROWSERS: JSON.stringify([{ id: "edge", name: "Test browser", userDataDir: udd, executable: browser,
+      args: ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${udd}`, `--load-extension=${ext}`] }]),
+  };
+  // A page for the tools.
+  const page = http.createServer((q, r) => {
+    if (q.url === "/ping") { r.end("pong"); return; }
+    r.writeHead(200, { "content-type": "text/html" });
+    r.end(`<!doctype html><title>Spike page</title><h1>Hello</h1><input id=name placeholder="Your name"><button onclick="document.title='clicked'">Go</button>
+<script>console.log('page says hi'); fetch('/ping');</script>`);
+  });
+  await new Promise<void>(r => page.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(page.address() as { port: number }).port}/`;
+
+  const log = (l: string) => { if (process.env.HIRD_TEST_VERBOSE) console.error(l); };
+  let service = new TargetBrowserService({ home, env, log, broadcast: () => {} });
+  t.after(async () => {
+    await service.close();
+    killProfile(udd);
+    page.close();
+    fs.rmSync(work, { recursive: true, force: true });
+  });
+  await service.start();
+  const { code } = await service.pair(true);
+  fs.writeFileSync(path.join(ext, "test-pairing.json"), JSON.stringify({ code }));
+
+  // The profile is not running: HIRD starts it with --profile-directory and its extension pairs.
+  await service.open("edge", "Default");
+  await until("the extension to pair", () => service.available());
+  const placed = await until("the profile to be placed", async () => {
+    const l = await service.list();
+    const row = l.browsers.find(b => b.id === "edge")?.profiles.find(p => p.dir === "Default");
+    return row?.pairing && row.connected ? row : undefined;
+  }, 30_000);
+  assert.ok(placed);
+  assert.equal(placed.extension, "installed");
+  assert.equal(placed.pairing!.agents, true);
+  assert.match(placed.pairing!.browserVersion ?? "", /\d+\./);
+
+  // The agents' tools.
+  const thread = "thread-1";
+  const call = (action: any) => service.call({ threadId: thread, action } as any) as Promise<any>;
+  const opened = await call({ kind: "open", url });
+  assert.equal(opened.kind, "open");
+  assert.equal(opened.title, "Spike page");
+  assert.equal(opened.loading, false);
+  const tab = opened.tab;
+  assert.match(tab, /^tb-/);
+  assert.deepEqual((await call({ kind: "list" })).tabs.map((x: any) => x.tab), [tab]);
+  assert.deepEqual((await service.call({ threadId: "someone-else", action: { kind: "list" } } as any) as any).tabs, [], "a thread sees only its own tabs");
+  await assert.rejects(service.call({ threadId: "someone-else", action: { kind: "snapshot", tab } } as any), /There is no tab/);
+
+  const snap = (await call({ kind: "snapshot", tab })).tree as string;
+  assert.match(snap, /heading "Hello" level=1/);
+  const textbox = /textbox "Your name"[^\n]*\[ref=(e\d+)\]/.exec(snap)?.[1];
+  const button = /button "Go" \[ref=(e\d+)\]/.exec(snap)?.[1];
+  assert.ok(textbox && button, snap);
+  await call({ kind: "type", tab, ref: textbox, text: "olá" });
+  assert.equal((await call({ kind: "eval", tab, expression: "document.getElementById('name').value" })).value, "olá");
+  await call({ kind: "press", tab, key: "Backspace" });
+  assert.equal((await call({ kind: "eval", tab, expression: "document.getElementById('name').value" })).value, "ol");
+  await call({ kind: "click", tab, ref: button });
+  assert.equal((await call({ kind: "eval", tab, expression: "document.title" })).value, "clicked");
+  assert.equal((await call({ kind: "eval", tab, expression: "navigator.webdriver" })).value, false, "the page does not see automation");
+  await assert.rejects(call({ kind: "eval", tab, expression: "(() => { throw new Error('nope') })()" }), /nope/);
+
+  const consoleRead = await call({ kind: "console", tab });
+  assert.equal(consoleRead.kind, "console");
+  const network = await call({ kind: "network", tab });
+  assert.ok(network.entries.some((e: any) => e.url.endsWith("/ping") && e.status === 200), JSON.stringify(network));
+
+  const shot = await call({ kind: "screenshot", tab });
+  assert.ok(Buffer.from(shot.data, "base64").subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")));
+  const navigated = await call({ kind: "navigate", tab, url: url + "?again" });
+  assert.equal(navigated.url, url + "?again");
+  assert.equal(navigated.loading, false);
+  const reloaded = await call({ kind: "navigate", tab, history: "reload" });
+  assert.equal(reloaded.kind, "navigate");
+
+  // hirdd restarts: the extension finds the same port and secret, by itself.
+  await service.close();
+  service = new TargetBrowserService({ home, env, log, broadcast: () => {} });
+  await service.start();
+  await until("the extension to come back", () => service.available(), 90_000);
+  const again = await service.call({ threadId: thread, action: { kind: "open", url } } as any) as any;
+  assert.equal(again.title, "Spike page");
+  await service.call({ threadId: thread, action: { kind: "close", tab: again.tab } } as any);
+  assert.deepEqual(((await service.call({ threadId: thread, action: { kind: "list" } } as any)) as any).tabs, []);
+
+  // Forgetting the pairing disconnects the profile and the extension forgets it too.
+  const pairing = (await service.list()).browsers.flatMap(b => b.profiles).find(p => p.pairing)!.pairing!.id;
+  service.unpair(pairing);
+  await until("the profile to disconnect", () => !service.available());
+  assert.equal((await service.list()).listener.listening, false);
+});

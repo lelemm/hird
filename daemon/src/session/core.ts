@@ -75,6 +75,8 @@ import type {
   WorktreeBranchesResult,
   WorktreeCreateResult,
   WorktreeListResult,
+  TargetBrowserListResult,
+  TargetBrowserPairResult,
   ThreadForkOnlyParams,
   ThreadForkOnlyResult,
   ThreadUpdateParams,
@@ -125,6 +127,7 @@ import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { createWorktree, listBranches, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
 import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
+import { TargetBrowserService } from "../browser/service.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
 import { loadLaunchHook, type LaunchIdentity } from "./worker-launch.js";
@@ -512,6 +515,8 @@ export class Core {
   private readonly deletedQuestions: DeletedQuestions;
   readonly uploads: UploadStore;
   readonly projects: ProjectStore;
+  /** The user's own browsers on this target, through HIRD's extension (P638). */
+  readonly targetBrowser: TargetBrowserService;
   readonly gitStatus: GitStatusStore;
   /** Folder trust in the harnesses (D147). */
   readonly folderTrust: FolderTrust;
@@ -617,6 +622,7 @@ export class Core {
     }, opts.persistence, this.uploads);
     syncDirectory(opts.home);
     this.projects = new ProjectStore(path.join(opts.home, "projects.json"), opts.persistence);
+    this.targetBrowser = new TargetBrowserService({ home: opts.home, env: opts.env, log: opts.log, broadcast: (m, p) => this.broadcast(m, p) });
     this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log, opts.persistence);
     this.git = gitRunner(opts.env);
     this.longGit = gitRunner(opts.env, WORKTREE_ADD_TIMEOUT_MS);
@@ -687,6 +693,7 @@ export class Core {
     await this.reconcileAfterRestart();
     for (const gap of ingress.gaps) this.showProviderGap(gap);
     await this.channels.restore();
+    await this.targetBrowser.start().catch(error => this.opts.log(`target browser: ${(error as Error).message}`));
     await this.scanAll();
     // Recover independently of turn state; the provider's inventory is authoritative.
     await Promise.all(this.registry.all().map(instance => this.recoverInstanceCommands(instance, true)));
@@ -1703,6 +1710,37 @@ export class Core {
   }
 
   /** `worktree/list` (P609): the checkouts of the project's repository. Read-only. */
+  // ── The browser on the target (P638) ─────────────────────────────────────────────────────
+
+  targetBrowserList(): Promise<TargetBrowserListResult> {
+    return this.targetBrowser.list();
+  }
+
+  targetBrowserPair(p: { opId: string; agents: boolean }): Promise<TargetBrowserPairResult> {
+    return this.ops.run("targetBrowser/pair", p.opId, () => this.targetBrowser.pair(p.agents === true));
+  }
+
+  targetBrowserUnpair(p: { opId: string; pairing: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/unpair", p.opId, async () => {
+      try { this.targetBrowser.unpair(String(p.pairing)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
+  targetBrowserSetAgents(p: { opId: string; pairing: string; agents: boolean }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/setAgents", p.opId, async () => {
+      try { this.targetBrowser.setAgents(String(p.pairing), p.agents === true); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
+  targetBrowserOpen(p: { opId: string; browser: string; profileDir: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/open", p.opId, async () => {
+      try { await this.targetBrowser.open(String(p.browser), String(p.profileDir)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
   async worktreeList(p: { projectId: string }): Promise<WorktreeListResult> {
     const project = this.projects.require(p.projectId);
     const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;
@@ -8424,6 +8462,7 @@ ${plan.markdown}` : p.feedback!;
     await this.journalMaintenance;
     await this.spoolSweep;
     this.terminals.shutdown();
+    void this.targetBrowser.close();
     this.voice.shutdown();
     this.calls.shutdown();
     await this.gitStatus.close();
@@ -8504,6 +8543,7 @@ ${plan.markdown}` : p.feedback!;
       this.opts.log(`stop: git status still computing after ${CLOSE_GIT_WAIT_MS} ms; not waiting for it`);
     }
     this.terminals.shutdown();
+    void this.targetBrowser.close();
     this.voice.shutdown();
     this.calls.shutdown();
     await this.gitStatus.close();
