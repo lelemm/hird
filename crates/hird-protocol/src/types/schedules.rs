@@ -31,11 +31,37 @@ pub struct WeeklyWhen {
     pub time_zone: String,
 }
 
+open_enum! {
+    /// The forge events a schedule can run on: a short fixed list (P627).
+    pub enum ForgeEventKind fallback Unknown {
+        /// The checks of the latest commit on `branch` failed.
+        ChecksFailed = "checksFailed",
+        /// A review of a pull request was requested of the user.
+        ReviewRequested = "reviewRequested",
+        /// An issue was assigned to the user.
+        IssueAssigned = "issueAssigned",
+    }
+}
+
+/// An event on the project's repository, read by `hirdd` through the forge login it already
+/// uses for pull-request badges, with no listener (under `scheduleForgeEvents`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeWhen {
+    /// Which event.
+    pub event: ForgeEventKind,
+    /// The branch, for `checksFailed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
 open_union! {
     /// When a schedule runs. A short fixed list; there is no rule builder.
     pub enum ScheduleWhen tag "type" {
         /// Days and an hour in the user's time.
         Weekly(WeeklyWhen) = "weekly",
+        /// An event on the project's repository.
+        Forge(ForgeWhen) = "forge",
     }
 }
 

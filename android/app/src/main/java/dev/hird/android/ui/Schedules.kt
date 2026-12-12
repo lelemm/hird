@@ -146,20 +146,38 @@ fun ScheduleWhen(composer: JsonObject, send: (String, Any?) -> Unit) {
     val words = type.prose
     val context = LocalContext.current
     var days by remember { mutableStateOf<ActionItem?>(null) }
+    var kinds by remember { mutableStateOf<ActionItem?>(null) }
+    val forge = schedule["forge"].text
     FlowRow(Modifier.padding(horizontal = metrics.panelInset), horizontalArrangement = Arrangement.spacedBy(metrics.s, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(metrics.xs), itemVerticalAlignment = Alignment.CenterVertically) {
-        T(schedule["lead"].str, words, c.muted)
-        ActionItem.of(schedule["days"])?.let { d -> Selector(d.label, words) { days = d } }
-        T(schedule["at"].str, words, c.muted)
-        Selector(schedule["clock"].str, words) {
-            // The system time picker (P627).
-            android.app.TimePickerDialog(context, { _, hour, minute ->
-                send("composer.scheduleTime", mapOf("key" to key, "hour" to hour, "minute" to minute))
-            }, schedule["hour"].int ?: 8, schedule["minute"].int ?: 0, android.text.format.DateFormat.is24HourFormat(context)).show()
+        // Days and an hour, or a forge event where the target reads them (P627).
+        val kind = ActionItem.of(schedule["kind"])
+        if (kind != null) Selector(kind.label, words) { kinds = kind } else T(schedule["lead"].str, words, c.muted)
+        if (forge == null) {
+            ActionItem.of(schedule["days"])?.let { d -> Selector(d.label, words) { days = d } }
+            T(schedule["at"].str, words, c.muted)
+            Selector(schedule["clock"].str, words) {
+                // The system time picker (P627).
+                android.app.TimePickerDialog(context, { _, hour, minute ->
+                    send("composer.scheduleTime", mapOf("key" to key, "hour" to hour, "minute" to minute))
+                }, schedule["hour"].int ?: 8, schedule["minute"].int ?: 0, android.text.format.DateFormat.is24HourFormat(context)).show()
+            }
+            schedule["zone"].text?.takeIf { it.isNotBlank() }?.let { T(it, type.small, c.muted) }
+        } else if (schedule["branch"] != null && schedule["branch"] !is kotlinx.serialization.json.JsonNull) {
+            var branch by remember(key) { mutableStateOf(schedule["branch"].str) }
+            LaunchedEffect(branch) { if (branch != schedule["branch"].str) send("composer.scheduleBranch", mapOf("key" to key, "text" to branch)) }
+            Box(Modifier.clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).heightIn(min = metrics.touch)
+                .padding(horizontal = metrics.s), contentAlignment = Alignment.CenterStart) {
+                if (branch.isEmpty()) T(schedule["branchPlaceholder"].str, words, c.muted, maxLines = 1)
+                BasicTextField(branch, { branch = it.take(200) }, singleLine = true, textStyle = words.copy(color = c.text),
+                    cursorBrush = SolidColor(c.text), modifier = Modifier.width(metrics.xxl * 4))
+            }
         }
-        schedule["zone"].text?.takeIf { it.isNotBlank() }?.let { T(it, type.small, c.muted) }
         T(",", words, c.muted)
     }
+    kinds?.let { k -> ActionSheet(k.label, k.children, { kinds = null }) { a ->
+        send("composer.action", mapOf("key" to key, "id" to a.id))
+    } }
     days?.let { d -> ActionSheet(d.label, d.children, { days = null }, keepOpenOnCheck = true) { a ->
         send("composer.action", mapOf("key" to key, "id" to a.id))
     } }

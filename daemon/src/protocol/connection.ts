@@ -450,7 +450,7 @@ export class ServerConnection implements ConnectionView {
     if (this.dialect.messageSourceClient) capabilities.push("messageSource");
     if (this.dialect.threadWake) capabilities.push("threadWake");
     if (this.dialect.requestDismiss) capabilities.push("requestDismiss");
-    capabilities.push("schedules");
+    capabilities.push("schedules", "scheduleForgeEvents");
     const compression = choose(p.compression);
     if (this.indexStream) capabilities.push("indexPatches");
     const result = {

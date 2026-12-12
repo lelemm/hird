@@ -5941,7 +5941,7 @@ pub(crate) mod tests {
                 budget_time_limit: false,
                 project_clone: false,
                 worktrees: false,
-                worktree_base: false, schedules: false,
+                worktree_base: false, schedules: false, schedule_forge_events: false,
                 terminal_unavailable_reason: None,
             });
         }

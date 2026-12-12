@@ -3485,14 +3485,14 @@ export class Core {
    */
   async startThreadForSchedule(p: {
     instance: string; cwd: string; project?: string | null; model?: string | null; effort?: string | null;
-    mode?: string | null; prompt: string; schedule: string; notice: Item;
+    mode?: string | null; prompt: string; schedule: string; notice: Item; providerText?: string;
   }): Promise<ThreadStartResult> {
     const key = randomId("sched_", 12);
     try {
       return await this.startUserThread({
         opId: key, instance: p.instance, cwd: p.cwd, project: p.project ?? null, model: p.model ?? null,
         effort: p.effort ?? null, mode: p.mode ?? null, input: [{ type: "text", text: p.prompt }],
-      }, null, { schedule: p.schedule, leading: [p.notice], stampOp: false });
+      }, null, { schedule: p.schedule, leading: [p.notice], stampOp: false, ...(p.providerText ? { providerText: p.providerText } : {}) });
     } catch (e) {
       throw e instanceof NotActed ? e.error : e;
     }
@@ -3502,7 +3502,7 @@ export class Core {
    * A schedule's later run in the thread it continues (P627): the saved prompt as a user turn,
    * with no client driving it, only while the thread is idle and held here.
    */
-  async runScheduledTurn(threadId: string, prompt: string, overrides: TurnOverrides, notice: Item): Promise<TurnId> {
+  async runScheduledTurn(threadId: string, prompt: string, overrides: TurnOverrides, notice: Item, providerText?: string): Promise<TurnId> {
     const rt = await this.findThread(threadId);
     if (!rt || rt.deleted) throw rpc("thread_not_found", `no thread ${threadId} on this target`);
     this.checkStore(rt);
@@ -3522,7 +3522,7 @@ export class Core {
     if (this.mesh?.scheduledRun) await this.mesh.scheduledRun(rt);
     else await this.mesh?.humanInput?.(rt);
     try {
-      return await this.submit(rt, { origin: "user", parts, overrides, driver: null, leadingItems: [notice] }, "now");
+      return await this.submit(rt, { origin: "user", parts, overrides, driver: null, leadingItems: [notice], ...(providerText ? { providerText } : {}) }, "now");
     } catch (e) {
       throw e instanceof NotActed ? e.error : e;
     }
@@ -3535,7 +3535,7 @@ export class Core {
 
   private async startUserThread(
     p: ThreadStartParams, driver: Driver | null,
-    extra: { schedule?: string; leading?: Item[]; stampOp?: boolean } = {},
+    extra: { schedule?: string; leading?: Item[]; stampOp?: boolean; providerText?: string } = {},
   ): Promise<ThreadStartResult> {
     {
       if (typeof p.instance !== "string") throw notActed("invalid_params", "instance is required");
@@ -3577,6 +3577,7 @@ export class Core {
       // folder is keyed by this operation, for the thread's whole life.
       const uploadsKey = `start:${p.opId}`;
       const input = await this.buildInput(uploadsKey, parts, "user");
+      if (extra.providerText) input.text = withProviderText(input.text, extra.providerText);
       const trusted = await this.trustProjectFolder(instance, cwd);
       model = this.newThreadModel(instance, p.model);
       const advertisedModel = model ?? instance.descriptor.models?.find((m) => m.isDefault)?.id ?? null;
@@ -4788,6 +4789,7 @@ ${plan.markdown}` : p.feedback!;
       const instance = this.registry.require(rt.record.instance);
       if (work.overrides.model !== this.modelOf(rt)) this.checkModelEnabled(instance, work.overrides.model);
       const input = await this.buildInput(rt.uploadsKey, work.parts, work.origin);
+      if (work.providerText) input.text = withProviderText(input.text, work.providerText);
       if (work.origin === "mesh"
         && (rt.pendingRequestCount() || rt.activeTurn || rt.dispatchHeld || rt.claimed || rt.deleted || rt.external.external)) {
         throw notActed("thread_in_use", "the recipient became unavailable before handoff");
@@ -8679,4 +8681,9 @@ export { lastSeqOf, applyDelta };
 /** The user message a `!command` is journaled as (P344): the text `!command`, as a command. */
 function shellParts(command: string): InputPart[] {
   return [{ type: "text", text: `!${command}`, role: "command" } as InputPart];
+}
+
+/** The provider's text with a block that is not part of the input's own words after it. */
+function withProviderText(text: string, extra: string): string {
+  return text ? `${text}\n\n${extra}` : extra;
 }

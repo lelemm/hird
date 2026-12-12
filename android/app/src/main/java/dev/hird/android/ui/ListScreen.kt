@@ -621,7 +621,8 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     val hasMark = selected || tone in setOf("running", "needs", "needsYou", "waiting", "background", "paused", "done", "failed", "offline", "off")
 
     val detail = row["detail"].text
-    val hasMeta = line2 != null || detail != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag()
+    val schedule = row["schedule"].text
+    val hasMeta = line2 != null || detail != null || schedule != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag()
     val rowHeight = if (hasMeta) metrics.twoLine else metrics.oneLine
     Row(
         m.tapAndHold(onOpen, onHold)
@@ -658,16 +659,16 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                             }
                             Spacer(Modifier.width(metrics.xs))
                         }
+                        // A schedule's run (P627): the clock and the schedule's name, git line or not.
+                        schedule?.let {
+                            DesignIcon("clock", c.muted)
+                            Spacer(Modifier.width(metrics.xs))
+                            T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            Spacer(Modifier.width(metrics.s))
+                        }
                         if (line2 != null) {
                             val branch = line2["branch"].text?.takeIf(String::isNotBlank)
                             line2["logo"].text?.let { Logo(it, parseColor(line2["logoColor"].text) ?: c.muted, size = metrics.icon); Spacer(Modifier.width(metrics.xs)) }
-                            // A schedule's run (P627): the clock and the schedule's name.
-                            line2["schedule"].text?.let {
-                                DesignIcon("clock", c.muted)
-                                Spacer(Modifier.width(metrics.xs))
-                                T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-                                Spacer(Modifier.width(metrics.s))
-                            }
                             val location = line2["location"].text
                             if (location != null) {
                                 T(location, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))

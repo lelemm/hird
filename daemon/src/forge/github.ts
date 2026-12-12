@@ -283,9 +283,71 @@ export class GithubAdapter implements ForgeAdapter {
     await this.graphql("mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){comment{id}}}", { thread: threadId, body });
   }
 
+  // ── Forge events for schedules (P627) ─────────────────────────────────────────────
+  // Checked against gh 2.106.0: `gh pr list --search`, `gh issue list --assignee` and
+  // `gh api graphql` with `ref(qualifiedName:)` / `statusCheckRollup.contexts`.
+
+  /** The head commit of `branch` and its checks, or null when the branch is not on the forge. */
+  async branchChecks(branch: string): Promise<BranchChecks | null> {
+    const q =
+      "query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{__typename ... on Commit{oid url messageHeadline statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{databaseId name status conclusion detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl}}}}}}}}}";
+    // The branch travels as a GraphQL variable, one argv element: never through a shell.
+    const data = (await this.graphql(q, { owner: this.r.owner, name: this.r.repo, ref: `refs/heads/${branch}` })) as {
+      repository?: { ref?: { target?: { __typename?: string; oid?: string; url?: string; messageHeadline?: string; statusCheckRollup?: { contexts?: { nodes?: Array<RollupItem & { databaseId?: number; checkSuite?: { workflowRun?: { workflow?: { name?: string } } | null } | null }> } } | null } } | null } | null;
+    };
+    const target = data.repository?.ref?.target;
+    if (!target || target.__typename !== "Commit" || !target.oid) return null;
+    const checks = (target.statusCheckRollup?.contexts?.nodes ?? []).map((c) => {
+      const workflow = c.checkSuite?.workflowRun?.workflow?.name;
+      const name = c.name ?? c.context ?? "check";
+      return {
+        id: c.databaseId !== undefined ? `run:${c.databaseId}` : `status:${name}:${c.state ?? ""}`,
+        name: workflow && c.name ? `${workflow} / ${c.name}` : name,
+        state: checkStateOf(c),
+        ...(c.detailsUrl ?? c.targetUrl ? { url: c.detailsUrl ?? c.targetUrl } : {}),
+      };
+    });
+    return { sha: target.oid, url: target.url ?? `https://${this.r.host}/${this.r.owner}/${this.r.repo}/commit/${target.oid}`, headline: target.messageHeadline ?? "", checks };
+  }
+
+  /** Open pull requests with a review requested of the signed-in account (or one of its teams). */
+  async reviewRequests(limit: number): Promise<ForgeListed[]> {
+    const out = await this.run(["pr", "list", "-R", this.repoArg, "--search", "review-requested:@me", "--state", "open", "--limit", String(limit), "--json", "number,title,url,author"]);
+    return listed(out);
+  }
+
+  /** Open issues assigned to the signed-in account. */
+  async assignedIssues(limit: number): Promise<ForgeListed[]> {
+    const out = await this.run(["issue", "list", "-R", this.repoArg, "--assignee", "@me", "--state", "open", "--limit", String(limit), "--json", "number,title,url,author"]);
+    return listed(out);
+  }
+
   async resolve(_number: number, threadId: string): Promise<void> {
     await this.graphql("mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){thread{id isResolved}}}", { thread: threadId });
   }
+}
+
+export interface BranchChecks {
+  sha: string;
+  url: string;
+  headline: string;
+  checks: Array<{ id: string; name: string; state: CheckState; url?: string }>;
+}
+
+export interface ForgeListed {
+  number: number;
+  title: string;
+  url: string;
+  author?: string;
+}
+
+function listed(out: string): ForgeListed[] {
+  const rows = JSON.parse(out) as Array<{ number?: unknown; title?: unknown; url?: unknown; author?: { login?: unknown } | null }>;
+  if (!Array.isArray(rows)) throw new ForgeError("gh answered with something other than a list");
+  return rows.flatMap((r) => typeof r.number === "number" ? [{
+    number: r.number, title: typeof r.title === "string" ? r.title : "", url: typeof r.url === "string" ? r.url : "",
+    ...(typeof r.author?.login === "string" ? { author: r.author.login } : {}),
+  }] : []);
 }
 
 function firstLine(s: string): string {
