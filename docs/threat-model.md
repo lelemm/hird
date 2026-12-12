@@ -360,6 +360,10 @@ confirmed.
   harness and the journal already hold; answers to secret questions are never indexed.
   Results go only to clients attached to the hub and, through the mesh tool, to agents that
   `read_thread` already lets read those threads (D183). A query is bounded in size and time.
+  The index is `~/.hird/search/said.sqlite`, mode 0600. The query text is never passed to
+  FTS5 as syntax: it is split into quoted words (P665). Backfill reads the harness through
+  the paths `hirdd` already uses (Codex `thread/turns/list`, Claude `getSessionMessages`),
+  so it opens no new connection or listener (P666).
 - **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
   the host key confirmed by the user. Being on the tailnet grants nothing by itself.
 - **Harness maintenance (P633).** Update, daemon restart and sign-in run only on the user's
