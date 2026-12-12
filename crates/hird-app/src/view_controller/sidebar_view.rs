@@ -119,6 +119,7 @@ fn search_rows(app: &HirdApp, map: &AttentionMap, find: &hird_core::state::FindS
             "detail": detail(state, key, &display), "actions": menu(app, key),
             "copyId": hird_core::thread_menu::copy_id(state, key),
             "badge": pull_requests::badge(state, key),
+            "schedule": hird_core::schedules::run_of(state, key),
         }))
     }).collect()
 }
@@ -795,7 +796,6 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                     "provider": l.kind, "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
                     "branch": l.branch, "location": sidebar::history_location(state, &r.key, s), "added": l.added, "modified": l.modified,
                     "deleted": l.deleted, "ahead": l.ahead, "behind": l.behind, "workers": l.workers,
-                    "schedule": hird_core::schedules::run_of(state, &r.key),
                 })
             });
             let display = r.display;
@@ -817,6 +817,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "draggable": !stale && moving::can_drag(grouping) && moving::blocked(state, &r.key).is_none(),
                 "actions": (!stale).then(|| menu(app, &r.key)), "line2": line2, "badge": badge,
                 "providerName": provider.map(|p| &p.display_name),
+                // A schedule's run (P627), with or without a git line.
+                "schedule": hird_core::schedules::run_of(state, &r.key),
                 "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
             })
         }).collect();
