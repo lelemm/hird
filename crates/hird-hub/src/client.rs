@@ -236,9 +236,8 @@ impl HubClient {
         // it says it is checking the connection while one is out a while.
         let waker = Arc::new(Mutex::new(waker));
         let probe_waker = waker.clone();
-        let wake = move || if let Ok(w) = waker.lock() { w() };
         let wake_probe = move || if let Ok(w) = probe_waker.lock() { w() };
-        let mut client = Self::start_watched(reader, stream, wake, Some(liveness.clone()))?;
+        let mut client = Self::start_watched(reader, stream, waker, Some(liveness.clone()))?;
         client.socket = Some(socket);
         client.closer = Some(Box::new(move || {
             let _ = closer.shutdown(std::net::Shutdown::Both);
@@ -290,13 +289,13 @@ impl HubClient {
         writer: impl Write + Send + 'static,
         waker: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_watched(reader, writer, waker, None)
+        Self::start_watched(reader, writer, Arc::new(Mutex::new(waker)), None)
     }
 
     fn start_watched(
         mut reader: impl Read + Send + 'static,
         mut writer: impl Write + Send + 'static,
-        waker: impl Fn() + Send + 'static,
+        waker: Arc<Mutex<impl Fn() + Send + 'static>>,
         liveness: Option<Arc<crate::liveness::Liveness>>,
     ) -> std::io::Result<Self> {
         let connected = Arc::new(AtomicBool::new(true));
@@ -307,6 +306,9 @@ impl HubClient {
         let (reading, writing) = (compression.clone(), compression.clone());
         let alive = connected.clone();
         let writing_activity = liveness.clone();
+        let on_write_failure = waker.clone();
+        let wake_writer = move || if let Ok(w) = on_write_failure.lock() { w() };
+        let waker = move || if let Ok(w) = waker.lock() { w() };
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         std::thread::Builder::new().name("hird-hub-client-write".into()).spawn(move || {
             let mut compressor = crate::attach_writer::BatchWriter::new(compress::CLIENT_TO_HUB);
@@ -314,6 +316,7 @@ impl HubClient {
                 let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else {
                     if let Some(l) = &writing_activity { l.failed(DiagnosticKind::EncodeError); }
                     alive.store(false, Ordering::SeqCst);
+                    wake_writer();
                     break;
                 };
                 if frame.is_empty() {
@@ -322,6 +325,7 @@ impl HubClient {
                 if writer.write_all(&frame).and_then(|()| writer.flush()).is_err() {
                     if let Some(l) = &writing_activity { l.failed(DiagnosticKind::WriteError); }
                     alive.store(false, Ordering::SeqCst);
+                    wake_writer();
                     break;
                 }
             }
@@ -337,8 +341,8 @@ impl HubClient {
                     Err(_) => break DiagnosticKind::ReadError,
                     Ok(n) => n,
                 };
-                if let Some(l) = &activity {
-                    l.received();
+                if activity.as_ref().is_some_and(|l| l.received()) {
+                    waker();
                 }
                 decoder.push(&buf[..n]);
                 if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading, activity.as_deref()) {

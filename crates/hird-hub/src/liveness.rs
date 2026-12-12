@@ -148,8 +148,13 @@ impl Liveness {
         else { a.events.clear(); a.outstanding.clear(); }
     }
 
-    pub(crate) fn received(&self) {
-        self.lock().received(self.now());
+    /// Wake the controller on the first byte after a probe, even when the
+    /// frame containing that byte will take much longer to arrive.
+    pub(crate) fn received(&self) -> bool {
+        let mut a = self.lock();
+        let checking = a.probe.is_some();
+        if !a.closed { a.received(self.now()); }
+        checking && !a.closed
     }
 
     pub(crate) fn reply(&self, message: &Message) {
@@ -164,7 +169,8 @@ impl Liveness {
 
     pub(crate) fn unanswered_for(&self) -> Option<Duration> {
         let a = self.lock();
-        if a.closed { return None; }
+        // A timeout is not progress. Keep the probe pending until the reader
+        // publishes disconnection, including the gap before shutdown wakes it.
         Some(Duration::from_millis(self.now().saturating_sub(a.probe?)))
     }
 
