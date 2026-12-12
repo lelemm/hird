@@ -142,3 +142,27 @@ fn a_lost_hub_ends_casts_until_show_again() {
     c.target_uncast(&id);
     assert_ne!(c.target_cast(&key, "tab", viewport), id);
 }
+
+#[test]
+fn reattaching_refreshes_browser_snapshots_once_even_after_an_unanswered_query() {
+    let (mut c, hub) = boot();
+    let target = c.state.targets.iter().find(|t| t.connected()).unwrap().entry.id.clone();
+    let key = c.state.threads.keys().find(|k| k.target == target).unwrap().clone();
+    for round in 1..=3 {
+        enable(&mut c, &target);
+        for _ in 0..2 {
+            c.target_browser_refresh(&target);
+            c.target_browser_thread(&key);
+            if round != 2 { settle(&mut c, &hub); }
+        }
+        if round == 3 { break; }
+        c.connection_lost();
+        c.target_browser_refresh(&target);
+        c.target_browser_thread(&key);
+        c.rebind(Box::new(hub.clone()));
+        settle(&mut c, &hub);
+    }
+    for method in ["targetBrowser/list", "targetBrowser/tabs"] {
+        assert_eq!(hub.target_browser_seen().iter().filter(|(m, _)| m == method).count(), 3, "{method}");
+    }
+}

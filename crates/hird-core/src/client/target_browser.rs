@@ -40,11 +40,12 @@ impl Client {
     /// Whether the target can reach its browsers now. While it cannot, what this window knew of
     /// them is dropped, so it is asked again once the target is back.
     fn target_browser_live(&mut self, target: &TargetId) -> bool {
+        if !self.state.hub.attached { return false; }
         if self.target_browser_supported(target) {
             return true;
         }
         let tb = &mut self.state.target_browser;
-        if tb.lists.contains_key(target) || tb.asked_lists.contains(target) || tb.threads.keys().any(|k| &k.target == target) {
+        if tb.lists.contains_key(target) || tb.asked_lists.contains(target) || tb.threads.keys().any(|k| &k.target == target) || tb.asked_threads.iter().any(|k| &k.target == target) {
             tb.lists.remove(target);
             tb.asked_lists.retain(|t| t != target);
             tb.threads.retain(|k, _| &k.target != target);
@@ -72,7 +73,8 @@ impl Client {
             return;
         }
         let tb = &self.state.target_browser;
-        if tb.asked_threads.contains(key) || tb.threads.contains_key(key) {
+        // A snapshot may be from a previous attachment. Query once per attachment.
+        if tb.asked_threads.contains(key) {
             return;
         }
         self.state.target_browser.asked_threads.push(key.clone());
@@ -255,7 +257,6 @@ impl Client {
                 }
             }
             TbCall::Thread(key) | TbCall::ThreadOp(key) => {
-                tb.asked_threads.retain(|k| k != &key);
                 if let Ok(s) = serde_json::from_value::<TargetBrowserThreadState>(result) {
                     tb.threads.insert(key, s);
                 }

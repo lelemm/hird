@@ -1747,8 +1747,8 @@ export class Core {
     });
   }
 
-  targetBrowserTabs(p: { threadId: string }): TargetBrowserThreadState {
-    return this.targetBrowser.threadState(String(p.threadId));
+  targetBrowserTabs(p: { threadId: string }): Promise<TargetBrowserThreadState> {
+    return this.targetBrowser.threadTabs(String(p.threadId));
   }
 
   targetBrowserUse(p: { opId: string; threadId: string; pairing?: string | null }): Promise<TargetBrowserThreadState> {

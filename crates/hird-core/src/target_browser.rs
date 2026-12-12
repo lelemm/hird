@@ -21,8 +21,9 @@ pub struct TargetBrowserModel {
     pub codes: HashMap<TargetId, (String, u64)>,
     /// The casts this window shows, by cast id.
     pub casts: HashMap<String, Cast>,
-    /// Asked once per target and thread until an answer comes.
+    /// Outstanding profile queries.
     pub(crate) asked_lists: Vec<TargetId>,
+    /// Thread snapshots requested on this hub attachment, including completed queries.
     pub(crate) asked_threads: Vec<ThreadKey>,
     pub(crate) next_cast: u64,
 }

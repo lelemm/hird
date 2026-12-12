@@ -821,6 +821,9 @@ pub(crate) const SCROLL_ID: &str = "commander.scroll";
 /// The overlay, drawn after everything else.
 pub(crate) fn show(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let Some(mut c) = app.ui.commander.take() else { return };
+    if !app.ui.settings && let Some(key) = app.client.state.selected_thread().cloned() {
+        app.client.target_browser_refresh(&key.target);
+    }
     let Keys { nav, esc, back } = std::mem::take(&mut c.keys);
     if esc || back {
         if c.step.is_some() {

@@ -770,6 +770,9 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         Cmd::RefreshProviders => when(st.targets.iter().any(|t| t.connected()), "No target is connected"),
         Cmd::BrowserOnMachine => match thread {
             None => Avail::Hidden,
+            Some(k) if !st.target_browser.lists.contains_key(&k.target)
+                && st.target(&k.target).is_some_and(|t| t.connected() && t.entry.state.daemon.as_ref().is_some_and(|d| d.target_browser)) =>
+                off("Loading browser profiles…"),
             Some(k) => when(!st.target_browser.paired(&k.target).is_empty(), "Pair a browser profile on this machine in Settings → Browsers"),
         },
         Cmd::HideToTray => when(ctx.has_tray, "There is no tray icon on this system"),

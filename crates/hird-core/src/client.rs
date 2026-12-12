@@ -780,6 +780,12 @@ impl Client {
         self.browser_input = None;
         self.browser_revocations.extend(self.browser_hosts.keys().cloned());
         self.browser_hosts.clear();
+        // Browser notifications are live only. Refresh once after reattaching, even if
+        // a query had no reply. Keep thread snapshots for the ended cast until refreshed.
+        let tb = &mut self.state.target_browser;
+        tb.lists.clear();
+        tb.asked_lists.clear();
+        tb.asked_threads.clear();
         // Detaching makes the hub close these casts. Keep the last picture and the reason
         // until Show again, but never flush input or an acknowledgement to the old id.
         for cast in self.state.target_browser.casts.values_mut() {

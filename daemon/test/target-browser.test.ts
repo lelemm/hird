@@ -586,7 +586,12 @@ test("after hirdd restarts, a tab stays the thread's that drove it; another gran
   await first.close();
   const second = start();
   t.after(() => second.close());
-  await second.call({ threadId: "b", action: { kind: "list" } } as any);
+  second.bridge.emit("connected", second.bridge.connections.get("p-abcdef1"));
+  const restored = await second.threadTabs("a");
+  assert.deepEqual(restored.tabs.map(t => t.tab), [tab], "the window needs no agent list to recover its tabs");
+  assert.deepEqual((await second.threadTabs("b")).tabs, []);
+  await second.cast({ cast: "restored", threadId: "a", tab, viewport: { width: 800, height: 600, scale: 1, touch: false, mobile: false } });
+  await second.uncast("restored");
   await assert.rejects(evalAs(second, "b", tab), /There is no tab/, "thread b cannot take a's tab");
   await evalAs(second, "a", tab);
 });
