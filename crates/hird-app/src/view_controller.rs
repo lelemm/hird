@@ -731,7 +731,7 @@ fn view(
         "hub": {
             "reachable": footer.reachable, "up": footer.up, "down": footer.down,
             "attached": state.hub.attached, "unreachable": app.hub_unreachable(),
-            "offerRecovery": state.hub.offer_recovery || matches!(state.hub.outcome, HelloOutcome::Rejected(_)),
+            "offerRecovery": state.hub.offer_recovery || matches!(state.hub.outcome, hird_core::state::HelloOutcome::Rejected(_)),
             "diagnosticTelemetry": state.hub.diagnostic_telemetry,
             "diagnosticRequest": state.hub.diagnostic_request,
             "diagnosticEvents": app.diagnostic_events(),
