@@ -296,6 +296,14 @@ fn mode_choice(modes: &[ModeInfo], current: Option<&ModeId>) -> Choice<ModeId> {
 /// The control row of a draft: every instance on the target is selectable (unavailable ones
 /// are listed with their reason); no Fork, no context meter.
 pub fn draft_row(providers: &[ProviderDescriptor], target_name: &str, draft: &NewThreadDraft) -> ControlRow {
+    draft_row_in(providers, target_name, draft, None)
+}
+
+/// The control row of a draft in a project with a default permission tier (P628): while the
+/// user has not chosen a mode, the mode control shows the tier's mode on the selected instance;
+/// an instance with none starts in its harness default and the row's note says so.
+pub fn draft_row_in(providers: &[ProviderDescriptor], target_name: &str, draft: &NewThreadDraft,
+    project_tier: Option<&hird_protocol::ProjectDefaultTier>) -> ControlRow {
     let instance = draft
         .instance
         .clone()
@@ -330,9 +338,12 @@ pub fn draft_row(providers: &[ProviderDescriptor], target_name: &str, draft: &Ne
     let effort = model_info
         .filter(|m| !m.efforts.is_empty())
         .map(|m| effort_choice(&m.efforts, draft.effort.as_ref(), m.default_effort.as_ref()));
+    let start = draft.mode.is_none().then(|| selected_p.zip(project_tier)
+        .and_then(|(p, tier)| crate::project_defaults::draft_start(p, tier))).flatten();
+    let shown_mode = draft.mode.clone().or_else(|| start.as_ref().and_then(|s| s.mode.clone()));
     let mode = selected_p
         .filter(|p| has_capability(&p.capabilities, &Capability::Modes) && !p.modes.is_empty())
-        .map(|p| mode_choice(&p.modes, draft.mode.as_ref()));
+        .map(|p| mode_choice(&p.modes, shown_mode.as_ref()));
     let fast = model_info.and_then(|m| speed_control(m, draft.fast, draft.ultrafast));
     ControlRow {
         model: Some(ModelControl {
@@ -345,7 +356,7 @@ pub fn draft_row(providers: &[ProviderDescriptor], target_name: &str, draft: &Ne
         mode,
         agents: None,
         fast,
-        note: draft.fast_note.clone(),
+        note: draft.fast_note.clone().or_else(|| start.and_then(|s| s.note)),
         context_percent: None,
         fork: false,
         target_and_folder: true,
@@ -554,7 +565,7 @@ pub fn draft_row_of(state: &crate::state::AppState, id: u64) -> Option<ControlRo
     let d = state.new_threads.iter().find(|d| d.id == id)?;
     let target = d.target.as_ref()?;
     let providers = state.target(target).map(|t| t.providers.as_slice()).unwrap_or_default();
-    Some(draft_row(providers, &state.target_name(target), d))
+    Some(draft_row_in(providers, &state.target_name(target), d, crate::project_defaults::draft_tier(state, d)))
 }
 
 #[cfg(test)]

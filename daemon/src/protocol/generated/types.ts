@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "projectDefaultTier" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -4587,6 +4587,12 @@ export interface Project {
    */
   crossTargetKey?: string | null;
   /**
+   * The permission tier the project's new threads start in (P628, proposed). Always sent by
+   * a `hirdd` that has the `projectDefaultTier` feature (`harnessDefault` when none is set);
+   * absent from an older one, which then offers no way to set it.
+   */
+  defaultTier?: ProjectDefaultTier | null;
+  /**
    * Whether `hirdd` discovers conversations HIRD did not start in this project (P428).
    * Always sent by a `hirdd` that has `project/setDiscovery`; absent from an older one,
    * which then offers no way to change it.
@@ -4672,6 +4678,15 @@ export interface ProjectCreateParams {
    */
   opId: OpId;
 }
+
+/**
+ * The permission tier a project's new threads start in (P628), by tier (P437) so that it
+ * reads the same for every provider. Never `fullAccess`: a mode that never asks is
+ * confirmed on one thread each time (D71, N37), so it cannot be a project's default.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ProjectDefaultTier = "harnessDefault" | "ask" | "auto";
 
 /**
  * `project/delete`. The folder and the threads are untouched; the threads fall back to an
@@ -4956,13 +4971,34 @@ export interface ProjectResolveResult {
 }
 
 /**
- * Result of `project/create`, `project/rename` and `project/setDiscovery`.
+ * Result of `project/create`, `project/rename`, `project/setDiscovery` and
+ * `project/setDefaultTier`.
  */
 export interface ProjectResult {
   /**
    * The project after the change.
    */
   project: Project;
+}
+
+/**
+ * `project/setDefaultTier` (P628, proposed; under the `projectDefaultTier` feature): the
+ * permission tier the project's new threads start in. HIRD answers no approval itself: the
+ * tier only picks the mode a new thread's harness runs in.
+ */
+export interface ProjectSetDefaultTierParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+  /**
+   * The tier; `harnessDefault` clears it. Anything else is refused.
+   */
+  tier: ProjectDefaultTier;
 }
 
 /**

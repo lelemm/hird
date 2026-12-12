@@ -2071,7 +2071,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
             actions.push(Action::StartDraft(id));
         }
         if let Some(target) = &target_name {
-            let row = draft_row(&providers, target, &d);
+            let row = hird_core::controls::draft_row_in(&providers, target, &d, hird_core::project_defaults::draft_tier(&app.client.state, &d));
             control_row(ui, app, &row, &Target::Draft(id), actions);
         } else {
             terminal_control(ui, app, &Target::Draft(id));

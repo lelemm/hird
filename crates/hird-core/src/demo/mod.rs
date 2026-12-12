@@ -1501,6 +1501,21 @@ impl Inner {
                 self.ready.push_back(result(id, json!({ "project": project })));
                 self.projects_changed(target);
             }
+            m::PROJECT_SET_DEFAULT_TIER => {
+                let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
+                // As hirdd: only the harness default, Ask or Auto (P628).
+                let Some(tier) = p.get("tier").cloned().and_then(|t| serde_json::from_value::<hird_protocol::ProjectDefaultTier>(t).ok())
+                    .filter(|t| !matches!(t, hird_protocol::ProjectDefaultTier::Other(_))) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "tier must be harnessDefault, ask or auto"));
+                    return;
+                };
+                if let Some(list) = self.fleet.projects.get_mut(target) {
+                    list.iter_mut().filter(|x| x.id.as_str() == pid).for_each(|x| x.default_tier = Some(tier.clone()));
+                }
+                let project = self.fleet.projects.get(target).and_then(|l| l.iter().find(|x| x.id.as_str() == pid)).cloned();
+                self.ready.push_back(result(id, json!({ "project": project })));
+                self.projects_changed(target);
+            }
             m::FORGE_PRS | m::FORGE_PREPARE | m::FORGE_PR_CREATE => self.forge(id, target, method, p),
             _ => self.ready.push_back(error(id, ErrorCode::MethodNotFound, method)),
         }

@@ -43,6 +43,10 @@ pub struct Project {
     pub change_folder_supported: bool,
     #[serde(default)]
     pub folder_missing: Option<bool>,
+    /// The permission tier its new threads start in (P628); `None` from a `hirdd` that cannot
+    /// keep one, which then has no **Defaults…** item.
+    #[serde(default)]
+    pub default_tier: Option<hird_protocol::ProjectDefaultTier>,
 }
 
 /// The project header's item that turns thread discovery off (P428).
@@ -84,6 +88,7 @@ impl Project {
                 // An older hirdd, or a state this build does not know: nothing to offer.
                 Some(hird_protocol::ProjectDiscovery::Other(_)) | None => None,
             },
+            default_tier: p.default_tier,
         }
     }
 }
@@ -308,6 +313,7 @@ mod tests {
             repo: repo.map(|(r, rel)| RepoLocation { repo: r.to_owned(), relative: rel.to_owned(), checkout: None, root: String::new() }),
             discovery: Some(true),
             change_folder_supported: true,
+            default_tier: None,
             folder_missing: None,
         }
     }

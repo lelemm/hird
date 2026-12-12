@@ -124,7 +124,7 @@ import { iconRepoIdentity } from "./project-icon-identity.js";
 import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { createWorktree, listBranches, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
-import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
+import { ProjectStore, isProjectDefaultTier, matchProject, projectRefFor, userProjectRef } from "./projects.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
 import { loadLaunchHook, type LaunchIdentity } from "./worker-launch.js";
@@ -1766,6 +1766,23 @@ export class Core {
         this.projectsChanged();
         this.refreshDiscovery();
       }
+      return { project };
+    });
+  }
+
+  /**
+   * `project/setDefaultTier` (P628, proposed): the permission tier the project's new threads
+   * start in. Only `harnessDefault`, `ask` and `auto`; a never-ask tier cannot be a project's
+   * default. It changes nothing about running threads and answers no approval: the window picks
+   * a new thread's mode from it, and the harness asks as that mode asks.
+   */
+  async projectSetDefaultTier(p: { opId: string; projectId: string; tier: unknown }): Promise<{ project: Project }> {
+    return this.ops.run("project/setDefaultTier", p.opId, async () => {
+      if (!isProjectDefaultTier(p.tier)) throw notActed("invalid_params", "tier must be harnessDefault, ask or auto");
+      if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
+      const changed = await this.projects.setDefaultTier(p.projectId, p.tier);
+      const project = this.projects.list().find((x) => x.id === p.projectId)!;
+      if (changed) this.projectsChanged();
       return { project };
     });
   }

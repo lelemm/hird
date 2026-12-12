@@ -122,6 +122,7 @@ import type {
   ProjectResolveParams,
   ProjectResolveResult,
   ProjectResult,
+  ProjectSetDefaultTierParams,
   ProjectSetDiscoveryParams,
   ProviderInstanceAddParams,
   ProviderInstanceListResult,
@@ -400,6 +401,7 @@ export const METHODS = {
   PROJECT_RENAME: "project/rename",
   PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
+  PROJECT_SET_DEFAULT_TIER: "project/setDefaultTier",
   PROJECT_DELETE: "project/delete",
   WORKTREE_LIST: "worktree/list",
   WORKTREE_CREATE: "worktree/create",
@@ -765,6 +767,8 @@ export interface RequestMap {
   "project/changeFolder": { params: ProjectChangeFolderParams; result: ProjectResult };
   /**  */
   "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
+  /** Set the permission tier a project's new threads start in (P628, `projectDefaultTier`). */
+  "project/setDefaultTier": { params: ProjectSetDefaultTierParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
   /** The checkouts of a project's repository on the target. */
@@ -1013,6 +1017,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/setDefaultTier": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "worktree/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "worktree/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
