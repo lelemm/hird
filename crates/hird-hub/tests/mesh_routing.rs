@@ -117,3 +117,143 @@ fn mesh_reads_keep_partial_results_when_a_connected_target_does_not_answer() {
     assert_eq!(answer(&alpha, list).unwrap()["threads"], json!([]));
     assert_eq!(beta.connects(), 1);
 }
+
+#[test]
+fn connection_diagnostics_refresh_is_opt_in_paged_and_survives_reattach() {
+    use hird_hub::protocol::names::*;
+    use hird_protocol::rpc::Message;
+    let home = Home::new();
+    let alpha = FakeDaemon::new("alpha");
+    home.fakes.add(&alpha);
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    let caller = Address::new(&target, &ThreadId::new("t_caller"));
+    let ask = |mut q: Value| {
+        q["tool"] = json!("connectionDiagnostics");
+        alpha
+            .originate("mesh/query", json!({"caller":caller,"target":target,"query":q}))
+            .unwrap()
+    };
+    let read = |q| answer(&alpha, ask(q)).unwrap();
+    let notification = |client: &support::Client, name: &str| {
+        let mut params = None;
+        wait_until(name, || {
+            while let Some(message) = client.link.try_recv() {
+                if let Message::Notification { method, params: p } = message
+                    && method == name
+                {
+                    params = Some(p);
+                    return true;
+                }
+            }
+            false
+        });
+        params.unwrap()
+    };
+    let hello = json!({"connectionDiagnostics":true,"viewLease":"private-lease"});
+    let phone = hub.client_with(hello.clone());
+    assert_eq!(notification(&phone, DIAGNOSTICS_CONFIG)["enabled"], false);
+    let report = |client: &support::Client, request: Value, events: Value| {
+        client
+            .link
+            .send(Message::notification(
+                DIAGNOSTICS_EVENTS,
+                json!({"requestId":request,"events":events}),
+            ))
+            .unwrap();
+    };
+    let event = json!({"atMs":1,"kind":"timeout","value":8400,"detail":1});
+    report(&phone, json!(0), json!([event]));
+    phone.call(SETTINGS_GET, json!({})).unwrap();
+    let disabled = read(json!({"fresh":true}));
+    assert_eq!(disabled["status"], "disabled");
+    assert!(!disabled.to_string().contains("timeout"));
+    let id = disabled["client"].clone();
+    c.call(SETTINGS_UPDATE, json!({"diagnosticTelemetry":true})).unwrap();
+    assert_eq!(notification(&phone, DIAGNOSTICS_CONFIG)["enabled"], true);
+    assert_eq!(notification(&c, DIAGNOSTICS_CONFIG)["enabled"], true);
+    let request = ask(json!({"fresh":true}));
+    let rid = notification(&phone, DIAGNOSTICS_REQUEST)["requestId"].clone();
+    assert_ne!(rid, 0);
+    assert_eq!(read(json!({"fresh":true}))["status"], "busy");
+    report(&phone, json!(999), json!([{"atMs":9,"kind":"retry","value":44,"detail":0}]));
+    report(
+        &phone,
+        rid.clone(),
+        json!([{"atMs":9,"kind":"private-text","value":0,"detail":0}]),
+    );
+    report(
+        &phone,
+        rid.clone(),
+        json!([{"atMs":9,"kind":"retry","value":0,"detail":0,"extra":"private-data"}]),
+    );
+    report(&phone, rid.clone(), json!(vec![event.clone(); 129]));
+    report(&phone, rid, json!([event, event]));
+    let fresh = answer(&alpha, request).unwrap();
+    assert_eq!(fresh["status"], "fresh");
+    assert_eq!(fresh["tool"], "connectionDiagnostics");
+    assert!(!fresh.to_string().contains("private"));
+    let events = fresh["events"].as_array().unwrap();
+    assert_eq!(events.iter().filter(|e| e["source"] == "phone").count(), 1);
+    assert_eq!(events.last().unwrap()["kind"], "timeout");
+    let page = read(json!({"limit":1}));
+    assert_eq!(page["events"].as_array().unwrap().len(), 1);
+    let older = read(json!({"cursor":page["cursor"]}));
+    assert_eq!(older["events"].as_array().unwrap(), &events[1..]);
+    assert_eq!(
+        answer(&alpha, ask(json!({"cursor":"oops"}))).unwrap_err().code,
+        ErrorCode::InvalidParams
+    );
+
+    // The reader gets a deadline even if the attached phone stops answering.
+    let silent = read(json!({"client":id,"fresh":true}));
+    assert_eq!(silent["status"], "timeout");
+    let expired = notification(&phone, DIAGNOSTICS_REQUEST)["requestId"].clone();
+    let pending = ask(json!({"fresh":true}));
+    notification(&phone, DIAGNOSTICS_REQUEST);
+    report(&phone, expired, json!([{"atMs":9,"kind":"retry","value":44,"detail":0}]));
+    phone.call(SETTINGS_GET, json!({})).unwrap();
+    drop(phone);
+    assert_eq!(answer(&alpha, pending).unwrap()["status"], "offline");
+    let offline = read(json!({"fresh":true}));
+    assert_eq!(offline["status"], "offline");
+    assert!(offline.to_string().contains("peerClosed"));
+    assert!(offline.to_string().contains("bytes"));
+    assert!(!offline.to_string().contains("retry"));
+    assert!(offline.to_string().contains("timeout"));
+
+    let previous = hub.client_with(hello.clone());
+    let phone = hub.client_with(hello);
+    // A stale socket cannot report on behalf of the reattached phone.
+    report(&previous, json!(0), json!([{"atMs":5,"kind":"retry","value":55,"detail":0}]));
+    previous.call(SETTINGS_GET, json!({})).unwrap();
+    drop(previous);
+    assert_eq!(notification(&phone, DIAGNOSTICS_CONFIG)["enabled"], true);
+    report(
+        &phone,
+        json!(0),
+        json!([event,{"atMs":2,"kind":"retry","value":50,"detail":0}]),
+    );
+    phone.call(SETTINGS_GET, json!({})).unwrap();
+    let cached = read(json!({}));
+    assert_eq!(cached["client"], id);
+    assert_eq!(
+        cached["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["source"] == "phone")
+            .count(),
+        2
+    );
+    let request = ask(json!({"fresh":true}));
+    notification(&phone, DIAGNOSTICS_REQUEST);
+    c.call(SETTINGS_UPDATE, json!({"diagnosticTelemetry":false})).unwrap();
+    let cancelled = answer(&alpha, request).unwrap();
+    assert_eq!(cancelled["status"], "disabled");
+    assert!(!cancelled.to_string().contains("phone"));
+    assert_eq!(notification(&phone, DIAGNOSTICS_CONFIG)["enabled"], false);
+    hub.shutdown();
+}
