@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "HIRD browser bridge (spike)",
+  "version": "0.0.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApMbsbFNN/ZMILBGEZ1vAWeHlp7LMbdnXAg+7suQm1W8TDIHnrk7ozkCtPidAGHhOBgfMilcKAFwEb6I9GFPabgc1LzJ9V7wQjPfqOdNopFlCC4ykTDOdDb5q1g6ddnzUyR+O794hOEZ2h1b71NHZLCRN18tByrAsUZALFEHIKij7WNxuER/l1UIFzPksmPcZRRIVeyirfQiW1h9ed9M9ATEEWDWh5270SeH3BAci7VgrR2fIxDA9+o+4SmgAQiYEKh2iJeeA5NWEbFGo8/afBCdkVXW6LL8Cj9ZAXgBDa4CaI5dXFJ7DTkplhonoQfXsB6TTAwmBUTyQ0pR3P4nHkwIDAQAB",
+  "permissions": ["debugger", "nativeMessaging", "tabs", "storage", "tabCapture", "offscreen", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" }
+}

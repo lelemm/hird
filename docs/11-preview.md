@@ -410,6 +410,12 @@ and results keep the existing `hub/browser/call` contract.
 
 ## Browser on the target (Proposed, P622–P625)
 
+> **Direction changed by the owner on 2026-12-12 (P638).** The browser on the target is the
+> user's own browser and existing profiles, driven by a HIRD extension that dials `hirdd` on
+> loopback, not a browser HIRD starts with a profile of its own. The sections below still
+> describe the earlier proposal. Where they conflict with P638, P638 wins until this section
+> is rewritten. Measurements: [spike](research/browser-on-target-spike.md#the-extension-design-p638-2026-12-12).
+
 **Proposed** (the owner's idea and requirements, 2026-12-11). Nothing here is built. Text
 marked *Proposed details* is the current recommendation where the owner did not specify. Text
 marked **Verify** is an assumption about Chromium or the operating system that the

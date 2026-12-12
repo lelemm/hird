@@ -53,6 +53,10 @@ parameters and semantics:
 
 It is a port, not the Rust proxy itself.
 
+> **Follow-up: the extension design (P638).** After these checks the owner moved the design
+> to an extension in the user's existing profiles that dials `hirdd` on loopback; see
+> [The extension design](#the-extension-design-p638-2026-12-12) at the end of this file.
+
 ## Summary
 
 | # | Check | Answer |
@@ -527,3 +531,247 @@ between devices, and pages reachable only from the target.
   guest stalled. It hit two `CLOCK_WATCHDOG_TIMEOUT` (0x101) bugchecks and one servicing
   restart after the WSL features were enabled. Frame rates on Windows are therefore noisy;
   the zero / non-zero distinction they are used for is not affected.
+
+## The extension design (P638), 2026-12-12
+
+**The owner's change of direction.** The point is possibility, not speed: reaching what opens
+only from inside a managed machine, under its own policies. So the browser on the target must
+use the profiles that **already exist**; a HIRD-owned profile is not acceptable. Item 4 above
+showed that DevTools launch switches are refused on those profiles. The owner's decision:
+
+- a Chrome/Edge **extension** does the work, through `chrome.debugger`;
+- HIRD manages the profiles that have the extension installed;
+- the extension reaches `hirdd` over a **loopback WebSocket that the extension dials**;
+- `hirdd` may listen for it (owner: "`hirdd` can listen; that restriction can fall").
+
+A `.bat` native-messaging host is not acceptable, and nothing may need an administrator.
+
+**Set-up.**
+
+- The throwaway MV3 extension is [`extension-ws/`](browser-on-target-spike/extension/extension-ws/).
+  It uses `chrome.debugger` and dials `ws://127.0.0.1:<port>`.
+- The stand-in `hirdd` is [`wsd.mjs`](browser-on-target-spike/extension/wsd.mjs): a WebSocket
+  server on loopback with no dependencies.
+- Linux: Chrome 158 and Edge 158, with scratch `HOME` folders. Windows: the VM, Edge 158,
+  driven over SSH, under its own snapshot, which was reverted and deleted afterwards. **No
+  account was created this time.**
+- The owner's real profiles on this machine were never touched.
+- Nothing was shown on the owner's visible workspace. The windowed Linux runs used the virtual
+  output and a guard that would kill any test window appearing elsewhere; it never fired.
+
+### Summary
+
+| # | Question | Answer |
+| --- | --- | --- |
+| 1 | `chrome.debugger` from an extension, ordinary profile, no debugging switches | **Yes.** Everything the cast needs works the same in Chrome and Edge, on Linux and Windows: 47–60 frames/s with acknowledgement, touch, pinch, mouse, emulation, text and IME, focus through an isolated world, eval, console, network. **The page sees `navigator.webdriver === false`**, unlike every DevTools launch. The user sees a bar in every window of the profile: *"HIRD browser bridge" started debugging this browser · Cancel*. No other prompt appeared. |
+| 2 | Channel with nothing that needs an administrator | **Yes: a loopback WebSocket the extension dials.** Binding 127.0.0.1 or ::1 raises no Windows Firewall event, even as a non-admin user; 0.0.0.0 does. The extension proves itself with the pairing secret and its `chrome-extension://<id>` origin. A Windows browser reaches `hirdd` inside WSL in NAT mode (WSL's own relay listens on Windows' 127.0.0.1) and in mirrored mode. **Recommended.** Native messaging: rejected. |
+| 3 | Profiles | **Yes.** Each profile's extension announces a random instance id; `hirdd` maps it to the profile folder by finding that id in the folder's extension storage, and takes the profile's name from `Local State`. Several profiles and both browsers connect at once. A profile opened with `--profile-directory` in a running browser connects in 1–3 s. The connection outlived 75 s with no traffic, and re-dialled within 11 s after `hirdd` restarted. |
+| 4 | Managed machines | **This can be blocked**, in several ways; see the table. The worst one: `DeveloperToolsAvailability=2` lets the extension load but makes every attach fail. Delivery on a managed machine is a store listing, force-installed by policy. Unverified until it runs on the owner's Intune-managed Cloud PC. |
+| 5 | Covered, minimized, locked | **Linux/Wayland: no frames when minimized or covered**, through the extension as with DevTools. Windows through the extension: **not verified**; it needs an interactive session. |
+
+### 1. What `chrome.debugger` gives the cast
+
+[`f1.mjs`](browser-on-target-spike/extension/f1.mjs) and
+[`windows/wext.mjs`](browser-on-target-spike/extension/windows/wext.mjs).
+
+| Need | Result through the extension |
+| --- | --- |
+| Screencast with acknowledgement (`maxFramesInFlight: 1`) | Works. **47.6 frames/s** on Linux headless; **59–60** on Windows (Edge started from Node in the SSH session); about 7 KB per frame for a simple page. The frames ride the extension's WebSocket as JSON with base64 inside. |
+| Touch scroll, fling, two-finger pinch, touch emulation, viewport and density | Work: a 500 px drag scrolls about 560 px; pinch reaches scale 5. |
+| Mouse, `Input.insertText`, `imeSetComposition` | Work: "olá ção" typed into a field focused by a click. |
+| Focus reporting | Works through a binding in an **isolated world**. The page sees `typeof window.__hirdFocus === "undefined"`. |
+| Eval, console, network | `Runtime.evaluate`, `Runtime.consoleAPICalled` and `Network.requestWillBeSent` all arrive. |
+| `Page.captureScreenshot` | Works (19 KB for the test page). |
+| `chrome.tabs.captureVisibleTab` | **Fails without a user gesture**: "The 'activeTab' permission is not in effect". It is no substitute for the screencast. `tabCapture` also needs a gesture, so it was not pursued. |
+| Browser-level domains | **Refused.** `Browser.*` and `Extensions.*` "wasn't found"; `Target.getTargets` "Not allowed". Window state goes through `chrome.windows` instead, which worked (minimize and restore). |
+| **What the page sees** | `navigator.webdriver` **false**, before and during attach, in Chrome and Edge, on Linux and Windows. It is true in Chrome only when the browser itself was started with DevTools (the Chrome row below). |
+| What the user sees | A bar under the toolbar in every window of the profile, which shrinks the page: **"HIRD browser bridge (spike)" started debugging this browser**, with **Cancel**. Cancel ends the session (the `chrome.debugger` documentation; not clicked here). No permission prompt or local-network prompt appeared when the extension dialled 127.0.0.1 (Edge 158, Linux, windowed). |
+
+**Differences from the DevTools pipe.**
+
+- No `Target` or `Browser` domain: the extension attaches per tab, and creates and arranges tabs
+  and windows with `chrome.tabs` and `chrome.windows`.
+- There is the bar.
+- The extension's API cannot pass the anti-throttling launch switches. The user's browser is
+  started however the user starts it.
+- Each frame takes one more hop, extension → `hirdd`, but on loopback (0.3–0.9 ms per round
+  trip).
+
+**Getting an extension into a profile with no flags.**
+
+- **Branded Chrome ignores `--load-extension`** since Chrome 137. The
+  `DisableLoadExtensionCommandLineSwitch` escape hatch is gone in 158.
+- DevTools' `Extensions.loadUnpacked` does not persist: the extension was gone after a relaunch
+  without flags, even with Developer mode on in the profile.
+- A packed CRX in the per-user `External Extensions` folder was not loaded.
+- That leaves two ways into a user's Chrome: the user's own **Load unpacked** in Developer mode,
+  or a **store listing**, installed by the user or forced by policy.
+- Edge 158 still honors `--load-extension`, and a command-line extension then applies to every
+  profile that browser process opens. That is what the tests used. The Chrome rows ran in a
+  browser started with DevTools only to load the extension, so their `navigator.webdriver`
+  reads true; the API results are identical to Edge's.
+
+### 2. The channel: a loopback WebSocket the extension dials
+
+**Admin and firewall, on Windows 11** ([`fw2.ps1`](browser-on-target-spike/extension/windows/fw2.ps1)).
+The profile is on, with block inbound and user notification enabled. Auditing of "Filtering
+Platform Connection" failures was turned on; event 5031, "Windows Firewall blocked an
+application from accepting incoming connections", is what Windows logs where it would prompt.
+
+| Listener | Token | Listening | 5031 events |
+| --- | --- | --- | --- |
+| 127.0.0.1 | elevated | yes | **0** |
+| ::1 | elevated | yes | **0** |
+| 127.0.0.1 | **basic user** (`runas /trustlevel:0x20000`) | yes | **0** |
+| 0.0.0.0 | elevated | yes | **2** (would prompt) |
+
+The rest of the flow needs no administrator either:
+
+- the extension installs per user;
+- the WebSocket goes out from the browser;
+- nothing is written to `HKLM`, and in this design nothing to `HKCU` either.
+
+**Who is on the other end.**
+
+- *Any local process can reach a loopback port.* So `hirdd` accepts nothing until a profile is
+  paired.
+- At pairing, HIRD shows a code once (port and secret), and the user enters it in the
+  extension. Here, a `pairing.json` packaged with the extension stood in for that step.
+- After that, each side proves itself with an HMAC over the other's nonce.
+  **`hirdd` proves itself first**, so an impostor listening on the port learns nothing.
+- `hirdd` also checks the WebSocket `Origin`, which the browser sets to
+  `chrome-extension://<id>`. That proves nothing alone, since a local process can forge it, but
+  it turns away ordinary pages and clients.
+- Measured ([`f3.mjs`](browser-on-target-spike/extension/f3.mjs)): a client without the
+  extension's origin is refused at the upgrade. A client that forges the origin but answers
+  with the wrong secret is rejected at the proof.
+
+**Windows browser to `hirdd` in WSL** ([`e2e.ps1`](browser-on-target-spike/extension/windows/e2e.ps1)).
+`hirdd`'s stand-in listened on **127.0.0.1 inside the distro**. Edge on Windows dialled
+`127.0.0.1:47321`. Nothing needed a non-loopback address anywhere.
+
+| Path | Hello | Round trip median (max) |
+| --- | --- | --- |
+| Windows-native `hirdd` (Node on Windows) | yes | 0.84–0.87 ms (2.6) |
+| WSL, NAT mode (the default) | yes | **2.0–2.2 ms** (3.6). WSL's `wslrelay.exe` listens on Windows' **127.0.0.1** for the distro's loopback port, within 3 s of the bind. |
+| WSL, mirrored mode | yes (26.7 s after a cold WSL start; the extension re-dials every 30 s) | 1.64 ms (3.2) |
+
+The frame rate in this harness was 0.5 frames/s on all three paths, including the native one.
+That came from how the script started Edge from the SSH session, not from the channel: Edge
+started from Node reached 59–60 frames/s on the same machine.
+
+**Native messaging, the rejected alternative.** It was tested and works: Edge on Linux connected
+through it, and the host was a Node script.
+- **What it requires:**
+  - a host manifest per browser: `~/.config/<browser>/NativeMessagingHosts/<name>.json` on
+    Linux, and a registry key `HKCU\Software\<Vendor>\<Browser>\NativeMessagingHosts\<name>`
+    pointing at it on Windows;
+  - a host executable that the browser starts.
+- **Why it was set aside:**
+  - for a WSL target, that host would have to be a Windows program or a `.bat` calling
+    `wsl.exe`, which the owner rejected;
+  - policies can switch it off independently of the extension: `NativeMessagingBlocklist`,
+    and `NativeMessagingUserLevelHosts` set to false makes Chrome ignore per-user hosts.
+- Its files are kept in
+  [`native-messaging/`](browser-on-target-spike/extension/native-messaging/).
+
+**Recommendation: the loopback WebSocket.** `hirdd` listens on 127.0.0.1 and ::1 only, only
+while at least one profile is paired, and authenticates every connection by the pairing secret
+and the extension's origin.
+
+### 3. Profiles
+
+| Case | Result |
+| --- | --- |
+| Identify a profile | The extension keeps a random instance id in `chrome.storage.local` and announces it, with the browser and its version (`navigator.userAgentData`). An extension cannot read its profile's name or folder. `hirdd` finds the id in `<profile>/Local Extension Settings/<extension id>/` to learn the folder, and reads the name from `Local State` → `profile.info_cache`. That worked on Linux and on Windows (three Edge profiles). HIRD reads only that folder and `Local State`, never cookies or passwords. |
+| Several profiles, both browsers | Edge `Default` and Chrome connected at once, each announcing itself (Linux). On Windows, `Default`, `Profile 2` and `Profile 3` of one Edge connected together. |
+| A profile that is not running | Starting the browser with `--profile-directory=<dir>` and no other switch **opens that profile in the running browser**, and its extension connects in about 1–3 s. A **headless** second launch on a profile folder in use fails instead (exit code 21). |
+| Service-worker lifetime | The extension's 30 s `chrome.alarms` alarm both keeps the worker alive and re-dials. 75 s with no traffic: the socket stayed open. After `hirdd` restarted on the same port, the extension came back within 11 s. Chrome's documentation: WebSocket traffic resets the idle timer (Chrome 116+), and an attached debugger session keeps the worker alive (Chrome 118+). |
+
+### 4. What a managed machine can do to it
+
+Measured on Windows 11 with Edge 158; the policies were set in `HKLM\SOFTWARE\Policies\Microsoft\Edge`
+and Edge was restarted for each.
+
+| Policy | Effect on the extension |
+| --- | --- |
+| none | connects; attach works; `webdriver` false; 59 frames/s |
+| **`DeveloperToolsAvailability` = 2** | connects, but **every attach fails**: "Cannot attach to this target." |
+| `DeveloperToolsAvailability` = 0 (the default) | works, for an extension that is **not** force-installed |
+| **`ExtensionInstallBlocklist` = `*`** | **the extension never loads** |
+| `ExtensionInstallBlocklist` = `*` + `ExtensionInstallAllowlist` = its id | still not loaded, for a command-line extension; a store-installed one was not testable here |
+| **`ExtensionInstallTypeBlocklist` = `command_line`** | never loads (this blocks `--load-extension`) |
+| `ExtensionDeveloperModeSettings` = 1 | no effect on `--load-extension` |
+| **`ExtensionSettings` `{"*": {"blocked_permissions": ["debugger"]}}`** | never loads |
+| `ExtensionSettings` `runtime_blocked_hosts` `*://127.0.0.1` for its id | no effect on the WebSocket or on attaching to an ordinary page (Edge 158) |
+| `URLBlocklist` = 127.0.0.1 | no effect on the extension's WebSocket |
+| `LocalNetworkAccessBlockedForUrls` = `*` | no effect on the extension's WebSocket |
+
+**From the documentation; not testable here.**
+
+- **`DeveloperToolsAvailability` = 0 is the default, and it "disallows" DevTools "in the
+  context of extensions installed by enterprise policy".** Edge's page says the policy also
+  governs "CDP connections through the chrome.debugger extension API". So an extension that IT
+  **force-installs** may be refused `chrome.debugger` unless IT also sets the value to 1. This
+  is the first thing to check on the Cloud PC.
+- Edge 154+: `runtime_blocked_hosts` on an extension with the `debugger` permission "will
+  completely disable `chrome.debugger.attach()` on all targets". On Edge 158 the setting above
+  did not; the documented case may need a broader pattern.
+- **Forced install of a non-store extension** works on Windows only on a machine joined to an
+  Active Directory domain (Chrome and Edge documentation). Elsewhere, force-install is limited
+  to the Chrome Web Store or Edge Add-ons. So on an Intune-managed Cloud PC the realistic
+  delivery is **a store listing, force-installed by policy, with the extension's own update
+  URL**.
+- Local Network Access: Chrome announced a permission prompt for local-network requests from
+  pages and workers (Chrome 142). Its documentation does not say whether extension origins are
+  covered. None appeared here.
+
+**Unverified until it runs on the owner's managed Cloud PC:**
+
+- the effective policy set;
+- whether a force-installed copy may use `chrome.debugger`;
+- whether WSL is allowed and in which networking mode;
+- whether Defender or another agent flags a loopback listener or the debugger bar.
+
+### 5. Frames when covered, minimized or locked, through the extension
+
+**Linux, Wayland (Hyprland), Edge 158, windowed** ([`w1.mjs`](browser-on-target-spike/extension/w1.mjs)):
+
+| State | Frames/s | Page |
+| --- | --- | --- |
+| Visible | 58–60 | visible |
+| Minimized (`chrome.windows.update`) | **0** | hidden |
+| Covered by a fullscreen window | **0** | **visible** |
+
+The same as with a DevTools launch: the compositor withholds the frames.
+
+**Windows through the extension: not verified.** It needs an interactive console session. No
+VM account has a password available, and creating one was not allowed this time. To verify it,
+one of these is needed:
+
+- the password of `leandro-menezes` in the VM, to set autologon inside a throwaway snapshot;
+- permission to create a throwaway account again;
+- a run on the owner's Cloud PC.
+
+The earlier DevTools measurements show what to expect, because the extension cannot add
+switches to the user's own browser. Without the anti-throttling switches, Chrome and Edge on
+Windows produced **0 frames when covered, locked, disconnected or minimized**. Unless that
+differs through `chrome.debugger`, a cast of the user's own browser stops whenever the window
+is covered or the session is locked or disconnected. It resumes when the window is shown again.
+
+Also not verified on Windows: the debugger bar. It is the same browser UI as on Linux, but no
+screenshot was possible without an interactive session.
+
+### What this changes in the proposal
+
+- **P623** (a HIRD profile per browser by default) and **P624** (HIRD starts the browser, with a
+  window or headless) do not fit the owner's use case. HIRD now attaches to profiles the user
+  already has, through the extension. The browser runs as the user runs it, so there is no
+  headless mode and no launch switches. HIRD can still open a profile that is not running,
+  with `--profile-directory`.
+- **P634's switches cannot be applied**, so on Windows a covered or locked window stops the cast.
+  Frame silence is the signal, as P634 says.
+- **P637's concern falls away**: through the extension, the page sees `webdriver` false. The
+  user sees the debugging bar instead.
+- **P622's "No DevTools listener" rule in the threat model** is replaced by the loopback
+  listener of P638.

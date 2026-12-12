@@ -137,7 +137,12 @@ A change that breaks one is a finding unless the same change adds a decision tha
 
 ### Network exposure
 
-- `hirdd` never listens on TCP. The hub listens on TCP only when `tailscaleAttach` is on, only on
+- `hirdd` listens on TCP only for the browser extension (P638, the owner's decision of
+  2026-12-12; details *Proposed*): on **127.0.0.1 and ::1 only, never another address**, only
+  while at least one browser profile is paired, and it accepts a connection only with the
+  pairing secret (mutual HMAC, `hirdd` first) and the extension's `chrome-extension://<id>`
+  origin. A change that binds it anywhere else, or accepts a connection without both, is a
+  finding. Any other `hirdd` listener stays forbidden. The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
   peer that cannot be named within the deadline is refused. The pending-check limit stays.
