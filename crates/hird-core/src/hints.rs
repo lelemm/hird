@@ -47,6 +47,12 @@ impl RequestKindWord {
         matches!(self, Self::Question | Self::Form)
     }
 
+    /// A pending request of this kind leaves the composer free (P600): questions and forms,
+    /// and a schedule proposal (P627), which nothing waits on.
+    pub fn leaves_composer_free(self) -> bool {
+        matches!(self, Self::Question | Self::Form | Self::Schedule)
+    }
+
     /// "approval", "question", …
     pub fn word(self) -> &'static str {
         match self {

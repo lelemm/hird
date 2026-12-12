@@ -1830,7 +1830,7 @@ impl Inner {
     /// Whether a non-question request prevents sending into this turn.
     fn awaiting_user(&self, key: &ThreadKey) -> bool {
         self.fleet.threads.get(key).is_some_and(|t| t.items.iter().any(|i| matches!(&i.body, ItemBody::Request(r) if crate::hints::request_is_open(&r.state)
-            && !crate::hints::RequestKindWord::of(&r.body).is_question_or_form())))
+            && !crate::hints::RequestKindWord::of(&r.body).leaves_composer_free())))
     }
 
     /// `turn/start` while a turn runs, as `hirdd` answers it (D166): refused without

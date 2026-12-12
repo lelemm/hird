@@ -288,3 +288,29 @@ fn a_proposal_is_answered_only_by_the_user() {
 fn sent_count(hub: &hird_core::demo::DemoHub, method: &str) -> usize {
     hub.requests().iter().filter(|(_, m, _)| m == method).count()
 }
+
+/// A proposal holds nothing (P600, P627): the composer stays free, a message goes as an
+/// ordinary send, and the card can still be answered afterwards.
+#[test]
+fn a_pending_proposal_leaves_the_composer_free() {
+    use hird_core::header::{ComposerView, composer};
+    let (mut c, hub, k, id) = proposed(true);
+    let map = hird_core::attention::AttentionMap::compute(&c.state);
+    assert!(map.of(&k).is_some(), "it needs the user");
+    assert!(!hird_core::queue::awaiting_user(&c.state, &k));
+    assert!(!hird_core::queue::blocks_immediate_send(&c.state, &k));
+    let ComposerView::Shown { dimmed_hint, .. } = composer(&c.state, &map, &k) else { panic!("the composer is shown") };
+    assert_eq!(dimmed_hint, None, "nothing dims Send");
+    c.state.drafts.entry(k.clone()).or_default().text = "Also bump the version".into();
+    assert!(c.send_now(&k), "Send now");
+    settle(&mut c, &hub);
+    let starts: Vec<_> = hub.requests().into_iter().filter(|(_, m, _)| m == "turn/start").collect();
+    assert_eq!(starts.len(), 1, "sent");
+    assert_eq!(starts[0].2["delivery"], "now", "not diverted into the queue behind the card");
+    assert_eq!(state_of(&c, &k, &id), CardState::Pending { actionable: true }, "still answerable");
+    let response = sched::proposal_response(true, None);
+    c.respond(&k, &id.as_str().into(), &response, sched::SAVED.to_owned());
+    settle(&mut c, &hub);
+    let CardState::Confirmed { summary, .. } = state_of(&c, &k, &id) else { panic!() };
+    assert_eq!(summary, sched::SAVED);
+}

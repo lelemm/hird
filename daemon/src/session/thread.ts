@@ -558,9 +558,21 @@ export class ThreadRuntime {
     if (wasUnknown && !this.queueLedger.isUnknown) this.persistence.published(path.join(this.dir, "queue.json"));
   }
 
+  /**
+   * Pending requests that hold the thread: everything but a schedule proposal (P627), which
+   * nothing waits on — messages, wakes and the user's own sends go ahead while it is open, as
+   * with a question (P600). It still needs the user ([`pendingProposalCount`]).
+   */
   pendingRequestCount(): number {
     let n = 0;
-    for (const r of this.requests.values()) if (r.state === "pending") n++;
+    for (const r of this.requests.values()) if (r.state === "pending" && r.requestKind !== "scheduleProposal") n++;
+    return n;
+  }
+
+  /** Open schedule proposals: they count in Needs you and hold nothing. */
+  pendingProposalCount(): number {
+    let n = 0;
+    for (const r of this.requests.values()) if (r.state === "pending" && r.requestKind === "scheduleProposal") n++;
     return n;
   }
 

@@ -2005,7 +2005,7 @@ export class Core {
    * and the harness resumes it.
    */
   hasPendingUserWork(rt: ThreadRuntime): boolean {
-    return rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
+    return rt.pendingRequestCount() > 0 || rt.pendingProposalCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)
       || this.journalHasUnverifiedRequest(rt);
   }
 
@@ -5086,7 +5086,9 @@ ${plan.markdown}` : p.feedback!;
   /** Raises hirdd's own request (`meshPermission`): journaled durably, listed like any request. */
   async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
     const rt = await this.requireThread(threadId);
-    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking: true });
+    // A schedule proposal holds nothing: the agent's call has returned and no turn waits on it.
+    const blocking = request.requestKind !== "scheduleProposal";
+    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking });
   }
 
   /** Opens a question, or reattaches the original call after its transport reconnects. */
@@ -5916,7 +5918,8 @@ ${plan.markdown}` : p.feedback!;
   }
 
   private composerBlockedByRequest(rt: ThreadRuntime): boolean {
-    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r));
+    // A schedule proposal leaves the composer free, as a question does (P600, P627).
+    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r) && r.requestKind !== "scheduleProposal");
   }
 
   /** No negative lookup of an unhydrated provider session proves a lost request. */

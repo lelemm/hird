@@ -2173,7 +2173,7 @@ impl HirdApp {
         let t = self.client.state.transcripts.get(key)?;
         t.items().iter().rev().find_map(|i| match &i.body {
             hird_protocol::ItemBody::Request(r) if r.state == hird_protocol::RequestState::Pending
-                && (include_questions || !hird_core::hints::RequestKindWord::of(&r.body).is_question_or_form()) => Some(i.id.clone()),
+                && (include_questions || !hird_core::hints::RequestKindWord::of(&r.body).leaves_composer_free()) => Some(i.id.clone()),
             hird_protocol::ItemBody::Notice(n)
                 if n.notice_kind == hird_protocol::NoticeKind::BudgetExhausted
                     && hird_core::agents::root_of(&self.client.state, key)

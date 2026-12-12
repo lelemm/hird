@@ -125,6 +125,29 @@ test("a proposal is a pending request stamped from the proposing thread, and the
   assert.deepEqual(await s.list(), [], "nothing is saved by a proposal");
 });
 
+test("a pending proposal holds nothing: the user's message starts a turn, and the proposal can still be answered", async (t) => {
+  const s = await setup(t);
+  const threadId = await s.thread();
+  await s.propose(threadId);
+  const [rec] = s.pending(threadId);
+  assert.ok(rec);
+  assert.equal(rec.raised!.blocking, false, "raised as non-blocking");
+  const rt = s.d.core.thread(threadId)!;
+  assert.equal(rt.pendingRequestCount(), 0, "it does not hold the thread");
+  assert.equal(s.d.core.summaryOf(rt).state, "needsAttention", "but it still needs the user");
+  // A message sent now starts a turn at once (P600): it is not queued behind the card.
+  const sent = await s.c.request("turn/start", { opId: opId(), threadId, input: text("/fake say Carrying on") });
+  assert.ok(sent.turnId, "a turn started");
+  await untilIdle(s.d, threadId);
+  const said = (await itemsOf(s.c, threadId)).filter((i) => i.kind === "agentMessage").map((i) => (i as { text?: string }).text);
+  assert.ok(said.includes("Carrying on"), "the turn ran");
+  // The turn's end did not take the proposal with it; the user can still save it.
+  assert.equal(s.pending(threadId).length, 1);
+  await s.respond(threadId, rec.requestId, { decision: "save" });
+  assert.equal((await s.list()).length, 1);
+  assert.equal(s.d.core.thread(threadId)!.requests.get(rec.requestId)!.state, "resolved");
+});
+
 test("the proposing thread comes from the ticket: arguments cannot name another sender", async (t) => {
   const s = await setup(t);
   const a = await s.thread();

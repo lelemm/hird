@@ -664,7 +664,7 @@ runs at 03:30). The next due time is written before a run starts, and a run is n
 ([10](10-agent-mesh.md#the-tools)) raises a request in its own thread:
 
 ```jsonc
-{ "kind": "request", "requestKind": "scheduleProposal", "requestId": "sp-…", "blocking": true,
+{ "kind": "request", "requestKind": "scheduleProposal", "requestId": "sp-…", "blocking": false,
   "draft": { "title": "Morning check",
              "when": { "type": "weekly", "days": [1,2,3,4,5], "hour": 8, "minute": 0,
                        "timeZone": "America/Sao_Paulo" },
@@ -676,7 +676,8 @@ The draft's instance, folder, project, model, effort and (by default) mode are t
 thread's, stamped by `hirdd` from the tool call's ticket; the time zone is the hub's user time
 (`mesh/userTimeZone`), or the target's own zone when no hub answers. It is `hirdd`'s own request,
 like `meshPermission`: journaled before the tool returns, listed like any request (it counts in
-**Needs you** and, being pending, holds the thread's dispatch as any request does), never
+**Needs you**, but it is raised with `blocking: false` and holds nothing — messages, wakes
+and the user's sends reach the thread while it is open, as with a question, P600), never
 answered, expired or timed out by HIRD, not ended by the turn that raised it, and kept across a
 restart. `request/dismiss` does not take it; **Dismiss** is an answer.
 
