@@ -104,6 +104,52 @@ pub trait Tailnet: Send + Sync {
     fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>>;
     /// The Tailscale login of the node at `peer` (`tailscale whois --json`).
     fn login_of(&self, peer: IpAddr) -> BoxFuture<'static, Result<String, String>>;
+    /// The other machines of this host's login that could become targets (P632): online,
+    /// untagged, not shared in, running Linux or Windows ([`parse_machines`]). An error is a
+    /// sentence for the user. A tailnet that cannot tell lists none.
+    fn machines(&self) -> BoxFuture<'static, Result<Vec<TailnetPeer>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// Another machine of this host's Tailscale login (P632). Tailscale only lists it: being on
+/// the tailnet grants nothing, and eligibility is judged once it is a target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetPeer {
+    /// `HostName`.
+    pub name: String,
+    /// The MagicDNS name, without the final dot, when MagicDNS is on.
+    pub dns_name: Option<String>,
+    /// Its Tailscale addresses.
+    pub addresses: Vec<IpAddr>,
+    /// `OS` as Tailscale says it, lower case (`linux`, `windows`).
+    pub os: String,
+    /// It advertises SSH host keys: Tailscale SSH runs there.
+    pub tailscale_ssh: bool,
+}
+
+impl TailnetPeer {
+    /// What to put in the SSH form's Host field: the MagicDNS name, else the first IPv4
+    /// address, else the first address.
+    pub fn host(&self) -> String {
+        self.dns_name.clone().unwrap_or_else(|| {
+            self.addresses.iter().find(|a| a.is_ipv4()).or_else(|| self.addresses.first()).map_or_else(|| self.name.clone(), IpAddr::to_string)
+        })
+    }
+
+    /// Whether an SSH target's host names this machine: its name, its MagicDNS name or the
+    /// first label of it, or one of its addresses (without regard to case).
+    pub fn is_named_by(&self, host: &str) -> bool {
+        let host = host.trim().trim_end_matches('.');
+        if host.is_empty() {
+            return false;
+        }
+        if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+            return self.addresses.contains(&ip);
+        }
+        let short = self.dns_name.as_deref().and_then(|d| d.split('.').next());
+        [Some(self.name.as_str()), self.dns_name.as_deref(), short].into_iter().flatten().any(|n| n.eq_ignore_ascii_case(host))
+    }
 }
 
 /// The real [`Tailnet`]: the `tailscale` command line.
@@ -167,6 +213,65 @@ impl Tailnet for TailscaleCli {
         let run = self.run(vec!["whois".into(), "--json".into(), peer.to_string()]);
         Box::pin(async move { parse_whois(&run.await?) })
     }
+
+    fn machines(&self) -> BoxFuture<'static, Result<Vec<TailnetPeer>, String>> {
+        let run = self.run(vec!["status".into(), "--json".into()]);
+        Box::pin(async move { parse_machines(&run.await?) })
+    }
+}
+
+/// `tailscale status --json` → the peers that belong to this host's own login (by `UserID`,
+/// then by `LoginName` without case), are online, carry no ACL tags, are not shared in from
+/// another tailnet, and run Linux or Windows. Sorted by name. Tailscale decides nothing else.
+pub fn parse_machines(status: &Value) -> Result<Vec<TailnetPeer>, String> {
+    let me = parse_status(status)?;
+    let my_id = status.pointer("/Self/UserID").cloned();
+    let login_of = |id: &Value| -> Option<String> {
+        let key = match id {
+            Value::Number(n) => n.to_string(),
+            Value::String(s) => s.clone(),
+            _ => return None,
+        };
+        status.get("User")?.get(&key)?.get("LoginName")?.as_str().map(str::to_owned)
+    };
+    let magic_dns = status.pointer("/CurrentTailnet/MagicDNSEnabled").and_then(Value::as_bool).unwrap_or(false);
+    let mut out: Vec<TailnetPeer> = status
+        .get("Peer")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|peers| peers.values())
+        .filter(|p| p.get("Online").and_then(Value::as_bool) == Some(true))
+        .filter(|p| !tagged(Some(p)))
+        .filter(|p| p.get("ShareeNode").and_then(Value::as_bool) != Some(true))
+        .filter(|p| {
+            let Some(id) = p.get("UserID") else { return false };
+            my_id.as_ref() == Some(id) || login_of(id).is_some_and(|l| same_login(&l, &me.login))
+        })
+        .filter_map(|p| {
+            let os = p.get("OS").and_then(Value::as_str)?.to_ascii_lowercase();
+            if os != "linux" && os != "windows" {
+                return None;
+            }
+            let name = p.get("HostName").and_then(Value::as_str).filter(|n| !n.is_empty())?.to_owned();
+            let addresses: Vec<IpAddr> = p
+                .get("TailscaleIPs")
+                .and_then(Value::as_array)
+                .map(|ips| ips.iter().filter_map(Value::as_str).filter_map(|ip| ip.parse().ok()).collect())
+                .unwrap_or_default();
+            if addresses.is_empty() {
+                return None;
+            }
+            let dns_name = p
+                .get("DNSName")
+                .and_then(Value::as_str)
+                .map(|d| d.trim_end_matches('.').to_owned())
+                .filter(|d| magic_dns && !d.is_empty());
+            let tailscale_ssh = p.get("sshHostKeys").and_then(Value::as_array).is_some_and(|k| !k.is_empty());
+            Some(TailnetPeer { name, dns_name, addresses, os, tailscale_ssh })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.host().cmp(&b.host())));
+    Ok(out)
 }
 
 /// `tailscale status --json` → this node: `Self.TailscaleIPs`, and the login of
@@ -501,5 +606,91 @@ mod tests {
         assert_eq!(parse_whois(&json!({ "Node": {}, "UserProfile": { "ID": 1, "LoginName": "me@example.com" } })).unwrap(), "me@example.com");
         assert!(parse_whois(&json!({ "Node": {} })).is_err());
         assert!(parse_whois(&json!({ "UserProfile": { "LoginName": "" } })).is_err());
+    }
+
+    /// A `tailscale status --json` in the shape 1.104 prints: this host (user 1, me@example.com),
+    /// and peers of every kind the list must keep or drop.
+    fn tailnet_status() -> Value {
+        let peer = |name: &str, os: &str, user: u64, online: bool, ip: &str| json!({
+            "HostName": name, "DNSName": format!("{}.tail0.ts.net.", name.to_lowercase()), "OS": os,
+            "UserID": user, "Online": online, "TailscaleIPs": [ip, "fd7a:115c:a1e0::1"],
+        });
+        let mut ssh = peer("box", "linux", 1, true, "100.64.0.2");
+        ssh["sshHostKeys"] = json!(["ssh-ed25519 AAAAC3Nza fixture"]);
+        let mut tagged = peer("ci", "linux", 1, true, "100.64.0.6");
+        tagged["Tags"] = json!(["tag:server"]);
+        let mut shared = peer("guest", "linux", 1, true, "100.64.0.7");
+        shared["ShareeNode"] = json!(true);
+        json!({
+            "BackendState": "Running",
+            "CurrentTailnet": { "Name": "me@example.com", "MagicDNSSuffix": "tail0.ts.net", "MagicDNSEnabled": true },
+            "Self": { "UserID": 1, "HostName": "pc", "OS": "linux", "TailscaleIPs": ["100.64.0.1"] },
+            "User": { "1": { "LoginName": "me@example.com" }, "2": { "LoginName": "other@example.com" }, "3": { "LoginName": "ME@Example.com" } },
+            "Peer": {
+                "a": ssh,
+                "b": peer("Laptop", "windows", 1, true, "100.64.0.3"),
+                "c": peer("asleep", "linux", 1, false, "100.64.0.4"),
+                "d": peer("phone", "android", 1, true, "100.64.0.5"),
+                "e": tagged,
+                "f": shared,
+                "g": peer("theirs", "linux", 2, true, "100.64.0.8"),
+                "h": peer("mac", "macOS", 1, true, "100.64.0.9"),
+                "i": peer("alias", "linux", 3, true, "100.64.0.10"),
+            }
+        })
+    }
+
+    #[test]
+    fn machines_are_this_logins_online_linux_and_windows_peers() {
+        let machines = parse_machines(&tailnet_status()).unwrap();
+        let names: Vec<&str> = machines.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["alias", "box", "Laptop"], "offline, Android, macOS, tagged, shared-in and other logins are left out");
+        let boxed = &machines[1];
+        assert_eq!(boxed.host(), "box.tail0.ts.net");
+        assert!(boxed.tailscale_ssh);
+        assert_eq!(machines[2].os, "windows");
+        assert!(!machines[2].tailscale_ssh);
+    }
+
+    #[test]
+    fn without_magic_dns_the_host_is_an_address() {
+        let mut status = tailnet_status();
+        status["CurrentTailnet"]["MagicDNSEnabled"] = json!(false);
+        let machines = parse_machines(&status).unwrap();
+        assert_eq!(machines.iter().find(|m| m.name == "box").unwrap().host(), "100.64.0.2");
+    }
+
+    #[test]
+    fn machines_need_tailscale_running_here() {
+        let mut status = tailnet_status();
+        status["BackendState"] = json!("NeedsLogin");
+        assert!(parse_machines(&status).unwrap_err().contains("NeedsLogin"));
+    }
+
+    #[test]
+    fn a_target_host_names_a_machine_by_name_dns_or_address() {
+        let m = parse_machines(&tailnet_status()).unwrap().into_iter().find(|m| m.name == "box").unwrap();
+        for host in ["box", "BOX", "box.tail0.ts.net", "box.tail0.ts.net.", "100.64.0.2", "fd7a:115c:a1e0::1", "[fd7a:115c:a1e0::1]"] {
+            assert!(m.is_named_by(host), "{host}");
+        }
+        for host in ["", "boxer", "box.example.com", "100.64.0.3"] {
+            assert!(!m.is_named_by(host), "{host}");
+        }
+    }
+
+    /// The real command line, against a fake `tailscale` that prints a status.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_cli_lists_machines_from_a_fake_tailscale() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("status.json");
+        std::fs::write(&json, tailnet_status().to_string()).unwrap();
+        let exe = dir.path().join("tailscale");
+        std::fs::write(&exe, format!("#!/bin/sh\n[ \"$1 $2\" = \"status --json\" ] || exit 2\ncat '{}'\n", json.display())).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = TailscaleCli { exe: Some(exe.into_os_string()) };
+        let names: Vec<String> = cli.machines().await.unwrap().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["alias", "box", "Laptop"]);
     }
 }

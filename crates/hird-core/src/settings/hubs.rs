@@ -120,6 +120,56 @@ pub struct TransferView {
     pub progress: Option<TransferProgress>,
     /// The confirmation: title, text, button.
     pub confirm: Option<(String, String)>,
+    /// **Other machines on your tailnet** (P632), when the hub lists them.
+    pub tailnet: Option<TailnetView>,
+}
+
+/// **Other machines on your tailnet** (P632): machines of the hub's Tailscale login that are
+/// not targets yet. Choosing one only opens **Add an SSH connection** with its name filled in.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TailnetView {
+    pub machines: Vec<TailnetMachineRow>,
+    /// The line in place of the machines: none online, or why Tailscale could not list them.
+    pub line: Option<String>,
+}
+
+/// One machine in [`TailnetView`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TailnetMachineRow {
+    pub name: String,
+    /// What the SSH form's Host field gets.
+    pub host: String,
+    /// The system, the host, and whether Tailscale SSH runs there.
+    pub caption: String,
+}
+
+pub const TAILNET_TITLE: &str = "Other machines on your tailnet";
+pub const TAILNET_DESCRIPTION: &str = "Machines of this hub's Tailscale login that are not targets yet. Add one as an SSH connection; once it is connected, it is judged above like any target.";
+pub const TAILNET_ADD: &str = "Add as SSH connection…";
+pub const TAILNET_NONE: &str = "No other Linux or Windows machine of your Tailscale login is online.";
+/// The caption's note on a machine that runs Tailscale SSH (P632 verification): its policy, not
+/// a key, may let the hub in, and then Setup finds access already in place.
+pub const TAILNET_SSH_NOTE: &str = "Tailscale SSH";
+
+/// The rows of the tailnet group, from the hub's answer.
+pub fn tailnet_view(group: &hird_protocol::attach::HubTailnetMachines) -> TailnetView {
+    let machines: Vec<TailnetMachineRow> = group.machines.iter().map(|m| {
+        let os = match m.os.as_str() {
+            "linux" => "Linux".to_owned(),
+            "windows" => "Windows".to_owned(),
+            other => other.to_owned(),
+        };
+        let mut caption = format!("{os} · {}", m.host);
+        if m.tailscale_ssh {
+            caption.push_str(" · ");
+            caption.push_str(TAILNET_SSH_NOTE);
+        }
+        TailnetMachineRow { name: m.name.clone(), host: m.host.clone(), caption }
+    }).collect();
+    let line = group.unavailable.clone().or_else(|| machines.is_empty().then(|| TAILNET_NONE.to_owned()));
+    TailnetView { machines, line }
 }
 
 pub const TRANSFER_TITLE: &str = "Transfer hub";

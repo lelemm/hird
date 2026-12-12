@@ -705,6 +705,34 @@ fn transfer_section(ui: &mut egui::Ui, app: &mut HirdApp, actions: &mut Vec<Acti
             hubs::status(ui, &p, message, progress.failed);
         }
     }
+    if let Some(tailnet) = &view.tailnet {
+        tailnet_group(ui, app, tailnet);
+    }
+}
+
+/// **Other machines on your tailnet** (P632): each machine's action opens **Add an SSH
+/// connection** with it filled in; nothing is contacted until Setup.
+#[cfg(feature = "hub")]
+fn tailnet_group(ui: &mut egui::Ui, app: &mut HirdApp, view: &hird_core::settings::hubs::TailnetView) {
+    use hird_core::settings::hubs as model;
+
+    let p = app.p;
+    ui.add_space(space::L);
+    hubs::action_row(ui, &p, "tailnetMachines", model::TAILNET_TITLE, Some(model::TAILNET_DESCRIPTION), None);
+    if let Some(line) = &view.line {
+        hubs::status(ui, &p, line, false);
+    }
+    let busy = app.ui.set.ssh.as_ref().is_some_and(|panel| panel.setup.work().is_some())
+        .then_some("Finish the SSH setup that is running first.");
+    for (index, machine) in view.machines.iter().enumerate() {
+        let (clicked, _) = hubs::action_row(ui, &p, &format!("tailnetMachine.{index}"), &machine.name, Some(&machine.caption),
+            Some((model::TAILNET_ADD, busy, false)));
+        // The machine comes from the same answer and the button is off while a setup runs, so
+        // opening the form cannot fail here.
+        if clicked && app.open_tailnet_machine(&machine.host).is_ok() {
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 /// Settings → Hubs: the saved hubs, switch, retry, remove, add.

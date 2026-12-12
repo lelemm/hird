@@ -2282,6 +2282,8 @@ pub(super) fn command(
         "hubs.runHere" | "first.here" => Action::UseThisComputer,
         "first.connect" => Action::TryHub(string(values, "address").to_owned(), string(values, "label").to_owned()),
         "hub.transferRefresh" => Action::TransferCandidates,
+        #[cfg(feature = "hub")]
+        "hub.tailnetAdd" => return app.open_tailnet_machine(string(values, "host")),
         "hub.transferTarget" => Action::TransferTarget(TargetId::new(string(values, "transferTarget"))),
         #[cfg(feature = "hub")]
         "hub.reviewTransfer" if app.ui.settings && app.ui.settings_page == Page::Advanced
@@ -3161,6 +3163,53 @@ mod tests {
         assert_eq!(progress["fields"][0]["value"], 25.0);
         assert!(progress["label"].as_str().unwrap().contains("box"));
         assert_eq!(rows.iter().find(|r| r["id"] == "transferStart").unwrap()["actions"][0]["enabled"], false, "not while one runs");
+    }
+
+    /// P632: **Other machines on your tailnet** shows only when the hub announced it, and a
+    /// machine's action opens **Add an SSH connection** with its name and host filled in.
+    #[cfg(feature = "hub")]
+    #[test]
+    fn a_tailnet_machine_opens_the_ssh_form_filled_in() {
+        use hird_protocol::attach::{HubTailnetMachine, HubTailnetMachines};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Advanced;
+        app.client.state.hub.attached = true;
+        app.client.state.hub.transfer_candidates = Some(Ok(Vec::new()));
+        app.client.state.hub.transfer_tailnet = Some(HubTailnetMachines {
+            machines: vec![HubTailnetMachine { name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true }],
+            unavailable: None,
+        });
+        let rows = |app: &HirdApp| {
+            let v = view(app, None);
+            let section = v["sections"].as_array().unwrap().iter().find(|s| s["id"] == "transfer").unwrap().clone();
+            section["rows"].as_array().unwrap().clone()
+        };
+        assert!(rows(&app).iter().all(|r| r["id"] != "tailnetMachines"), "an older hub did not announce the group");
+        app.client.state.hub.tailnet_machines = true;
+        let listed = rows(&app);
+        assert!(listed.iter().any(|r| r["id"] == "tailnetMachines"));
+        let machine = listed.iter().find(|r| r["id"] == "tailnetMachine.0").unwrap();
+        assert_eq!(machine["label"], "spare");
+        assert_eq!(machine["detail"], "Linux · spare.tail0.ts.net · Tailscale SSH");
+        let open = &machine["actions"][0];
+        assert_eq!(open["id"], "hub.tailnetAdd");
+
+        assert!(command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.tailnetAdd", "values": { "host": "elsewhere" } })).is_err(),
+            "only a listed machine fills the form");
+        assert!(app.ui.set.ssh.is_none());
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.tailnetAdd", "values": open["values"] })).unwrap();
+        let panel = app.ui.set.ssh.as_ref().expect("Add an SSH connection is open");
+        assert_eq!((panel.name.as_str(), panel.host.as_str(), panel.port.as_str()), ("spare", "spare.tail0.ts.net", "22"));
+        assert_eq!(app.ui.settings_page, Page::Targets);
+        assert!(app.client.state.hub.transfer.is_none(), "nothing was started");
+
+        // Tailscale stopped on the hub's computer: the group says why.
+        app.ui.settings_page = Page::Advanced;
+        app.client.state.hub.transfer_tailnet = Some(HubTailnetMachines { machines: Vec::new(), unavailable: Some("Tailscale is not running on this host (state: Stopped).".into()) });
+        let status = rows(&app).into_iter().find(|r| r["id"] == "tailnetStatus").unwrap();
+        assert!(status["detail"].as_str().unwrap().contains("Stopped"));
     }
 
     #[test]

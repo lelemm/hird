@@ -127,8 +127,11 @@ Review any change that touches one of these with the matching rules below.
     new MCP tool, `propose_schedule`; the user saves it.
 17. **Harness maintenance** (*Proposed*, P633, not built): on the user's click `hirdd` runs a
     harness's own updater and restarts its daemon.
-18. **Tailnet machines as hub candidates** (*Proposed*, P632, not built): the hub lists the
-    machines of its own Tailscale login and offers to add one as an SSH target.
+18. **Tailnet machines as hub candidates** (*Proposed*, P632, built): the hub reads
+    `tailscale status --json` on its own computer and lists the other machines of its own
+    Tailscale login (online, untagged, not shared in, Linux or Windows) in
+    `hub/transfer/candidates`; choosing one only fills **Add an SSH connection**. No new
+    listener, session or command reaches the machine until the user runs the SSH setup.
 
 ## Rules a change must keep
 
@@ -361,7 +364,11 @@ confirmed.
   Results go only to clients attached to the hub and, through the mesh tool, to agents that
   `read_thread` already lets read those threads (D183). A query is bounded in size and time.
 - **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
-  the host key confirmed by the user. Being on the tailnet grants nothing by itself.
+  the host key confirmed by the user. Being on the tailnet grants nothing by itself: a listed
+  machine is not a candidate, `hub/transfer/start` cannot name it, and the window fills the
+  form only with a host the hub listed. Tagged, shared-in and other logins' machines are never
+  listed. Where Tailscale SSH lets the hub in by tailnet policy, the setup records *access
+  already in place* and HIRD installs and stores nothing (invariant 12).
 - **Harness maintenance (P633).** Update, daemon restart and sign-in run only on the user's
   action from an attached client, each with an operation id; never from an agent, a schedule
   or a timer. The commands are the harness's own, with arguments HIRD builds; nothing in them

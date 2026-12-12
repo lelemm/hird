@@ -369,7 +369,7 @@ starts on demand ([15](15-hub-transfer.md#into-this-pcs-wsl-p416)). Client metho
 
 | Attach message | Purpose |
 | --- | --- |
-| `hub/transfer/candidates {}` | Lists every target with its ID, label, eligibility and a reason when it cannot host the hub. |
+| `hub/transfer/candidates {}` | Lists every target with its ID, label, eligibility and a reason when it cannot host the hub; from a hub that announces `tailnetMachines`, also the other machines of its Tailscale login that are not targets yet (P632, [15](15-hub-transfer.md#other-machines-on-the-tailnet-proposed-p632)). |
 | `hub/transfer/start { opId, targetId }` | Starts one confirmed attempt and returns `{}` upon acceptance. |
 | `hub/transfer/progress { opId, targetId, phase, done?, total?, message? }` | Reports checking, installing, copying, handing over, moved or failed. Byte counts are optional. |
 | `hub/moved { hubId, address, hostName }` | Tells clients where to reattach and which saved hub to update. |
