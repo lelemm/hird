@@ -70,6 +70,8 @@ pub(crate) struct TextSel {
     pub(crate) worktree_links: Option<crate::file_pane::FileLinkContext>,
     /// The parts of every unit as last drawn.
     texts: Texts,
+    /// Original and displayed positions of files moved under an open summary.
+    grouped_files: Vec<(Unit, Unit)>,
     /// Units drawn as one tinted block when they lie inside a selection (cards).
     pub whole: BTreeMap<Unit, Rect>,
     /// Double and triple clicks, counted at the press.
@@ -92,6 +94,26 @@ impl TextSel {
         self.whole.clear();
     }
 
+    /// A cached file must never contribute at both its activity and review positions.
+    /// Reconcile the displayed layout so this also handles Collapse all and turn folding.
+    pub(crate) fn group_files(&mut self, files: Vec<(Unit, Unit)>) {
+        if self.grouped_files == files {
+            return;
+        }
+        let previous: std::collections::BTreeSet<_> = self.grouped_files.iter().copied().collect();
+        let current = files.iter().copied().collect();
+        for &(source, review) in previous.symmetric_difference(&current) {
+            self.texts.remove(&source);
+            self.texts.remove(&review);
+            if self.drag.selection.is_some_and(|s| [s.anchor.unit, s.focus.unit].iter()
+                .any(|&unit| unit == source || unit == review))
+            {
+                self.drag.clear();
+            }
+        }
+        self.grouped_files = files;
+    }
+
     pub(crate) fn selection(&self) -> Option<Selection> {
         self.drag.selection.filter(|s| !s.is_empty())
     }
@@ -102,11 +124,22 @@ impl TextSel {
 
     /// The transcript items (positions) the selection and the texts kept for it refer to.
     pub(crate) fn item_indices(&self) -> std::collections::BTreeSet<usize> {
-        self.drag.items().chain(self.texts.keys().map(|unit| unit.item)).collect()
+        self.drag.items().chain(self.texts.keys().map(|unit| unit.item))
+            .chain(self.grouped_files.iter().flat_map(|(source, review)| [source.item, review.item])).collect()
     }
 
     pub(crate) fn remap_items(&mut self, index: impl Fn(usize) -> Option<usize>) {
         self.drag.remap_items(&index);
+        // Prepending history shifts both positions without changing their layout.
+        self.grouped_files.retain_mut(|(source, review)| {
+            let (Some(from), Some(to)) = (index(source.item), index(review.item)) else {
+                self.texts.remove(review);
+                return false;
+            };
+            source.item = from;
+            review.item = to;
+            true
+        });
         self.texts = std::mem::take(&mut self.texts).into_iter().filter_map(|(mut unit, text)| {
             unit.item = index(unit.item)?;
             Some((unit, text))
