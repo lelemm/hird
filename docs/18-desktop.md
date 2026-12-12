@@ -302,11 +302,12 @@ the screen.
 async runtime: tunnel bytes in, bytes for the tunnel out, decoded regions into a shared RGBA
 screen with its dirty rectangle, and a wake when there is something new.
 
-- **Asks, does not guess.** The session starts with the probe's answer and the chosen method,
-  and states what it needs as a status rather than requiring everything up front:
+- **Asks, does not guess.** The hub's desktop goes through states that say what it needs —
   `NeedsCertificateDecision`, `NeedsPassword { user? }`, `NeedsEntraToken { resource, reqCnf }`,
-  `Connecting`, `Connected`, `Closed(reason)`. An Entra session can therefore read the
-  certificate name, make its key, and only then ask for the token.
+  `Connecting`, `Connected`, `Closed(failure)` — built from the probe's answer (which already
+  carries the certificate's name and fingerprint), so an Entra desktop makes its key and gets its
+  token before contacting the server again. The `hird-rdp` session itself then takes one method
+  the server accepts and the certificate it must present, and offers only that protocol.
 - **Kerberos-free NTLM, for now.** NLA uses NTLM; Kerberos waits for P699.
 - **Deactivation–reactivation.** A Server Deactivate All PDU (sent when the server goes from the
   logon screen to the user's desktop, after "sign in anyway", and on a resolution change) runs
@@ -568,5 +569,9 @@ missing feature, and Desktops lists that target's desktops as unavailable with t
 | IronRDP 0.12 keeps typed negotiation, CredSSP and Entra errors; requests RDSAAD alone in Entra mode; leaves `DeactivateAll` to the client | Its source, `ironrdp-connector` 0.12.0 and `ironrdp-session` 0.13.0 | 2026-12-12 |
 | FreeRDP 3 uses the same client id, `nativeclient` redirect and `/name/<host>` resource, with configurable authority host and tenant | `xfreerdp3 /help` and the strings of `libfreerdp3` 3.33.1 | 2026-12-12 |
 | On a Cloud PC, the server prefers RDSAAD and refuses NTLM; the PowerShell + WebView2 host signs in silently through SSO; the token redeemed on the target let the client reach the logon screen in about 4 s | Proof of concept on the owner's Cloud PC | 2026-12-10 |
-| TLS-only servers, Windows with NLA off, reactivation after the logon screen, a typed address, clients sharing a session, Android; reaching a WSL host's RDP without a firewall rule on an ordinary Windows | Not yet (the last was seen on one Cloud PC only) | — |
+| On a Windows 11 VM with NLA off, TLS alone is accepted beside NLA; RDSAAD offered alone is answered with standard RDP security (selected 0), counted as not accepted | Live probe | 2026-12-12 |
+| NLA sign-in to the desktop; a wrong password is `SignInRefused` (the server's `STATUS_LOGON_FAILURE` inside `SEC_E_INVALID_TOKEN`); a wrong pin is refused before anything is sent, with the seen fingerprint and name | `hird-rdp` against the Windows 11 VM | 2026-12-12 |
+| Display Control comes up about 2.5 s after connecting; a resize from 1280×800 to 1024×768 shows its first frame at the new size **58 ms** after the request, through a Deactivate All and reactivation, without reconnecting | Same | 2026-12-12 |
+| TLS only: Windows' logon screen appears in the session; signing in there through the session's input reaches the user's desktop and the session continues | Same | 2026-12-12 |
+| Reaching a WSL host's RDP without a firewall rule on an ordinary Windows; the "another user is signed in" prompt (needs a second account); clients sharing a session; Android; MS-RDPEI and the scale factor | Not yet | — |
 | Which signal tells a Windows 365 Cloud PC apart; in-process screencast in a managed WebView2 | Needs the owner's Cloud PC | — |
