@@ -2181,7 +2181,7 @@ impl Inner {
                     None => {
                         self.counter += 1;
                         let s = Schedule { id: ScheduleId::new(format!("sch-{}", self.counter)), draft, paused: false, next_run_at: next,
-                            thread_id: None, runs: vec![], created_at: now };
+                            thread_id: None, runs: vec![], created_at: now, proposal: None };
                         list.push(s.clone());
                         s
                     }

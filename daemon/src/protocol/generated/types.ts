@@ -5795,7 +5795,9 @@ export type RequestItem = ({
   requestKind: "dialog";
 } & DialogRequest) | ({
   requestKind: "meshPermission";
-} & MeshPermissionRequest));
+} & MeshPermissionRequest) | ({
+  requestKind: "scheduleProposal";
+} & ScheduleProposalRequest));
 
 /**
  * How a request was resolved.
@@ -5868,7 +5870,9 @@ export type RequestResponse = ({
   requestKind: "dialog";
 } & DialogAnswer) | ({
   requestKind: "meshPermission";
-} & MeshPermissionAnswer);
+} & MeshPermissionAnswer) | ({
+  requestKind: "scheduleProposal";
+} & ScheduleProposalAnswer);
 
 /**
  * The state of a request item. Always exactly one.
@@ -5990,6 +5994,10 @@ export interface Schedule {
    */
   paused?: boolean;
   /**
+   * The agent's proposal it was saved from, if any.
+   */
+  proposal?: ScheduleProposalOrigin | null;
+  /**
    * The most recent runs, newest first (bounded).
    */
   runs?: ScheduleRun[];
@@ -6086,6 +6094,60 @@ export interface ScheduleListResult {
    * The schedules.
    */
   schedules?: Schedule[];
+}
+
+/**
+ * Answer to a schedule proposal.
+ */
+export interface ScheduleProposalAnswer {
+  /**
+   * Save or dismiss.
+   */
+  decision: ScheduleProposalDecision;
+  /**
+   * The schedule as the user edited it (**Edit…**); the proposed one when absent. Ignored
+   * with `dismiss`.
+   */
+  draft?: ScheduleDraft | null;
+  /**
+   * The schedule saved, filled by `hirdd` when it records the answer.
+   */
+  scheduleId?: ScheduleId | null;
+}
+
+/**
+ * The user's answer to a schedule proposal.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ScheduleProposalDecision = "save" | "dismiss";
+
+/**
+ * Where a schedule came from when an agent proposed it (`propose_schedule`): the proposing
+ * thread, stamped by `hirdd` from the tool call's ticket, and the request the user answered.
+ */
+export interface ScheduleProposalOrigin {
+  /**
+   * The proposal request in that thread.
+   */
+  requestId: RequestId;
+  /**
+   * The thread that proposed it.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * A schedule an agent proposes to the user (`propose_schedule`, a `scheduleProposal` request).
+ * Nothing runs until the user saves it.
+ */
+export interface ScheduleProposalRequest {
+  /**
+   * The schedule as proposed: the *when* (in the hub's user time), the prompt, and the
+   * proposing thread's instance, folder, model, effort and mode. With `sameThread` the
+   * schedule continues the proposing thread.
+   */
+  draft: ScheduleDraft;
 }
 
 /**

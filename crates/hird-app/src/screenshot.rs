@@ -3858,6 +3858,7 @@ fn schedules_fixture(app: &mut HirdApp, open: bool) {
         thread_id: None,
         runs,
         created_at: at(-86_400 * 7),
+        proposal: None,
     };
     let skipped = ScheduleRun { at: at(-3600), outcome: ScheduleRunOutcome::Skipped, thread_id: None,
         message: Some("The previous run was still running.".into()), manual: false };
