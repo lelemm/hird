@@ -578,6 +578,12 @@ catalogue! {
         /// Ask an RDP server what it accepts, one method at a time, without signing in.
         DesktopProbe = "desktop/probe" as DESKTOP_PROBE:
             t::DesktopProbeParams => t::DesktopProbeResult, HostToDaemon, request Control, response Control;
+        /// Sign in on the target Cloud PC. Secret, never journaled or retried.
+        DesktopEntraSignIn = "desktop/entraSignIn" as DESKTOP_ENTRA_SIGN_IN:
+            t::DesktopEntraSignInParams => t::DesktopEntraSignInResult, HostToDaemon, request Control, response Control;
+        /// Idempotently remove the per-user SDK and leftover WebView profiles.
+        DesktopEntraSignInRemove = "desktop/entraSignInRemove" as DESKTOP_ENTRA_SIGN_IN_REMOVE:
+            t::DesktopEntraSignInRemoveParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Declare an upload; returns its id and data stream, or that the content exists.
         UploadBegin = "upload/begin" as UPLOAD_BEGIN:
             t::UploadBeginParams => t::UploadBeginResult, HostToDaemon, request Control, response Control;

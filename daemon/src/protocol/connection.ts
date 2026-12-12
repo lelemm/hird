@@ -18,7 +18,7 @@ import type {
 import { FROZEN_CORE_METHODS, METHODS, METHOD_INFO, NOTIFICATIONS, NOTIFICATION_INFO } from "./generated/constants.js";
 import type { MethodInfo } from "./generated/constants.js";
 import { FrameError, MAX_FRAME_LEN, encodeMessageFrame, type Frame } from "./frame.js";
-import { choose, CompressedFrameDecoder, FrameCompressor, type Algorithm } from "./compression.js";
+import { choose, markSecret, CompressedFrameDecoder, FrameCompressor, type Algorithm } from "./compression.js";
 import { encodeMessageFrames, MessageChunks } from "./message-chunks.js";
 import { decodeMessage, encodeMessage, MessageDecodeError, RpcError, type Message } from "./rpc.js";
 import { Scheduler, type TrafficClass } from "./scheduler.js";
@@ -30,6 +30,7 @@ import { IndexStream } from "./index-stream.js";
 export interface FrozenCoreHost {
   /** Native PTY probe result, absent on hosts without a terminal backend. */
   terminalSupport?(): { unavailableReason?: string };
+  entraSignInSupported?(): boolean;
   hubHostSupported?(): boolean;
   channelsSupported?(): boolean;
   daemonInfo(): DaemonInfo;
@@ -441,6 +442,7 @@ export class ServerConnection implements ConnectionView {
     this.clientInfo = client;
     const terminal = this.host.terminalSupport?.();
     const capabilities: Capability[] = ["portForward", "fileView", "fileBytes", "projectChangeFolder", "projectClone", "projectIconGenerate", "projectIconRead", "worktrees", "worktreeBase", "remoteDesktop"];
+    if (this.host.entraSignInSupported?.()) capabilities.push("entraSignIn");
     if (terminal && !terminal.unavailableReason) capabilities.push("terminal");
     capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage", "voiceCallPresence");
     if (this.host.hubHostSupported?.()) capabilities.push("hubHost", "hubHostRoutes");
@@ -498,6 +500,7 @@ export class ServerConnection implements ConnectionView {
     let bytes = 0;
     for (const frame of frames) {
       bytes += frame.length;
+      if (replyTo === METHODS.DESKTOP_ENTRA_SIGN_IN) markSecret(frame);
       this.scheduler.pushFrame(cls, frame);
     }
     recordBytes(`outbound ${metricMethod(method)}`, bytes);

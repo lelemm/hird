@@ -128,3 +128,39 @@ pub struct DesktopEndpointsResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
+
+/// P693. Only the hub knows the endpoint kind and whether the server accepted RDSAAD.
+/// It must request this only for the target's own Windows desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopEntraSignInParams {
+    pub resource: String,
+    /// Public confirmation of the hub's ephemeral PoP key.
+    pub req_cnf: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_hint: Option<String>,
+}
+
+/// One sign-in only. Never persist or forward to the window.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopEntraSignInResult {
+    pub access_token: String,
+    pub aad_nonce: String,
+    pub resource: String,
+}
+
+impl std::fmt::Debug for DesktopEntraSignInResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopEntraSignInResult").finish_non_exhaustive()
+    }
+}
+
+/// Remove the per-user SDK cache and sign-in profiles, even after eligibility changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopEntraSignInRemoveParams {
+    pub op_id: super::OpId,
+}
