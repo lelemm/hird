@@ -1,0 +1,573 @@
+// Schedules (P627, docs/07-ui.md#schedules-tab): saved prompts that start threads by
+// themselves. A schedule is stored on its target and fires here with or without a hub attached,
+// as a scheduled wake does (mesh/wakes.ts). Only an attached client's request creates, changes,
+// runs, pauses or deletes one; no agent tool reaches this module.
+//
+// A run is never retried (invariant 10): a run that is skipped or fails is recorded, and the
+// next run is the next due time. The next due time is written before a run starts, so a crash
+// in the middle of one cannot fire it twice.
+
+import fs from "node:fs";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import type { Core } from "./core.js";
+import type { ThreadRuntime } from "./thread.js";
+import type { ConnectionView } from "../protocol/connection.js";
+import type {
+  Item, ModeInfo, Schedule, ScheduleDraft, ScheduleRun, ScheduleRunOutcome, WeeklyWhen,
+} from "../protocol/generated/types.js";
+import { METHODS, NOTIFICATIONS } from "../protocol/generated/constants.js";
+import { RpcError } from "../protocol/rpc.js";
+import { neverAsks } from "../mesh/modes.js";
+import { readJson, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
+import type { MethodHandler } from "./client.js";
+
+/** How many runs a schedule remembers, newest first. */
+export const SCHEDULE_RUNS_KEPT = 20;
+/** A due time noticed later than this (the target slept, hirdd was down) is recorded as missed. */
+export const SCHEDULE_MISSED_AFTER_MS = 10 * 60 * 1000;
+/** Timers are re-armed at least this often, so a suspended machine notices a due time promptly. */
+const MAX_TIMER_MS = 15 * 60 * 1000;
+
+export interface ScheduleClock {
+  now(): number;
+  after(delay: number, fn: () => void): () => void;
+}
+
+const systemClock: ScheduleClock = {
+  now: Date.now,
+  after(delay, fn) {
+    const timer = setTimeout(fn, delay);
+    timer.unref();
+    return () => clearTimeout(timer);
+  },
+};
+
+/** What is on disk: the protocol's schedule and what this module needs to fire it. */
+interface StoredSchedule extends Schedule {
+  /** The thread of the last run that started (a new-thread schedule's skip rule). */
+  lastThreadId?: string;
+  /** A run between "about to start" and "recorded": found on restart, it is never re-sent. */
+  inFlight?: { at: string; manual: boolean; noticeId: string };
+}
+
+interface StoreFile {
+  schedules: StoredSchedule[];
+}
+
+// ── When ─────────────────────────────────────────────────────────────────────────────────
+
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** "Weekdays 08:00", "Every day 07:30", "Mon, Thu 18:00". */
+export function whenInWords(when: WeeklyWhen): string {
+  const days = [...new Set(when.days)].sort((a, b) => a - b);
+  const key = days.join(",");
+  const label = key === "1,2,3,4,5,6,7" ? "Every day" : key === "1,2,3,4,5" ? "Weekdays"
+    : key === "6,7" ? "Weekends" : days.map((d) => DAY_NAMES[d - 1]).join(", ");
+  return `${label} ${pad(when.hour)}:${pad(when.minute)}`;
+}
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatter(timeZone: string): Intl.DateTimeFormat {
+  let f = formatters.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", {
+      timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric",
+      hour: "numeric", minute: "numeric", second: "numeric",
+    });
+    formatters.set(timeZone, f);
+  }
+  return f;
+}
+
+export function validTimeZone(timeZone: unknown): timeZone is string {
+  if (typeof timeZone !== "string" || !timeZone) return false;
+  try {
+    formatter(timeZone);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface Wall { year: number; month: number; day: number; hour: number; minute: number }
+
+function wallAt(ms: number, timeZone: string): Wall & { second: number } {
+  const parts: Record<string, number> = {};
+  for (const p of formatter(timeZone).formatToParts(new Date(ms))) if (p.type !== "literal") parts[p.type] = Number(p.value);
+  return { year: parts.year!, month: parts.month!, day: parts.day!, hour: parts.hour! % 24, minute: parts.minute!, second: parts.second! };
+}
+
+/** The zone's offset from UTC at `ms`, in milliseconds (whole seconds). */
+function offsetAt(ms: number, timeZone: string): number {
+  const w = wallAt(ms, timeZone);
+  const asUtc = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second);
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+/**
+ * The instant a wall-clock time occurs in `timeZone`. A time that occurs twice (clocks go back)
+ * is its first occurrence; a time that does not occur (clocks go forward) is the same distance
+ * past the gap, as the wall clock reads after the change (02:30 in a 02:00→03:00 gap is 03:30).
+ */
+export function wallToInstant(w: Wall, timeZone: string): number {
+  const guess = Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute);
+  const before = offsetAt(guess - 36 * 3600_000, timeZone);
+  const after = offsetAt(guess + 36 * 3600_000, timeZone);
+  const matches = [...new Set([before, after, offsetAt(guess, timeZone)])]
+    .map((o) => guess - o)
+    .filter((t) => {
+      const back = wallAt(t, timeZone);
+      return back.year === w.year && back.month === w.month && back.day === w.day && back.hour === w.hour && back.minute === w.minute;
+    })
+    .sort((a, b) => a - b);
+  return matches[0] ?? guess - before;
+}
+
+/** The first time strictly after `after` that `when` comes due. */
+export function nextWeekly(when: WeeklyWhen, after: number): number {
+  const today = wallAt(after, when.timeZone);
+  for (let k = 0; k <= 8; k++) {
+    const date = new Date(Date.UTC(today.year, today.month - 1, today.day + k));
+    const iso = date.getUTCDay() === 0 ? 7 : date.getUTCDay();
+    if (!when.days.includes(iso)) continue;
+    const t = wallToInstant({
+      year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), hour: when.hour, minute: when.minute,
+    }, when.timeZone);
+    if (t > after) return t;
+  }
+  throw new Error("a weekly schedule with days always comes due within eight days");
+}
+
+// ── Validation ───────────────────────────────────────────────────────────────────────────
+
+function invalid(message: string): RpcError {
+  return new RpcError("invalid_params", message);
+}
+
+function optionalString(v: unknown, key: string): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || !v) throw invalid(`${key} must be a non-empty string when present`);
+  return v;
+}
+
+function int(v: unknown, lo: number, hi: number): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi;
+}
+
+/** The draft's shape. The instance, folder and mode are checked against the target separately. */
+export function parseDraft(raw: unknown): ScheduleDraft {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalid("draft is required");
+  const d = raw as Record<string, unknown>;
+  const when = d.when as Record<string, unknown> | undefined;
+  if (!when || typeof when !== "object") throw invalid("when is required");
+  if (when.type !== "weekly") throw invalid(`this target cannot run a schedule of type ${JSON.stringify(when.type)}`);
+  const days = when.days;
+  if (!Array.isArray(days) || days.length === 0 || !days.every((x) => int(x, 1, 7))) {
+    throw invalid("days must list at least one ISO weekday, 1 (Monday) through 7 (Sunday)");
+  }
+  if (!int(when.hour, 0, 23)) throw invalid("hour must be 0–23");
+  if (!int(when.minute, 0, 59)) throw invalid("minute must be 0–59");
+  if (!validTimeZone(when.timeZone)) throw invalid(`unknown time zone ${JSON.stringify(when.timeZone)}`);
+  if (typeof d.instance !== "string" || !d.instance) throw invalid("instance is required");
+  if (typeof d.cwd !== "string" || !d.cwd) throw invalid("cwd is required");
+  if (typeof d.prompt !== "string" || !d.prompt.trim()) throw invalid("the prompt is empty");
+  if (d.runMode !== "newThread" && d.runMode !== "sameThread") throw invalid("runMode must be newThread or sameThread");
+  if (d.title !== undefined && d.title !== null && typeof d.title !== "string") throw invalid("title must be a string");
+  const draft: ScheduleDraft = {
+    title: typeof d.title === "string" ? d.title.trim() : "",
+    when: { type: "weekly", days: [...new Set(days as number[])].sort((a, b) => a - b), hour: when.hour, minute: when.minute, timeZone: when.timeZone },
+    instance: d.instance,
+    cwd: d.cwd,
+    prompt: d.prompt,
+    runMode: d.runMode,
+  };
+  const project = optionalString(d.project, "project");
+  const model = optionalString(d.model, "model");
+  const effort = optionalString(d.effort, "effort");
+  const mode = optionalString(d.mode, "mode");
+  if (project) draft.project = project;
+  if (model) draft.model = model;
+  if (effort) draft.effort = effort;
+  if (mode) draft.mode = mode;
+  return draft;
+}
+
+const NEVER_ASK = "A never-ask mode cannot be saved in a schedule (N37).";
+
+function unavailable(rt: ThreadRuntime | undefined): boolean {
+  return !rt || rt.deleted || rt.record.archived === true
+    || rt.record.nativeDeleteInterrupted === "removed" || rt.record.nativeDeleteInterrupted === "reported";
+}
+
+/** Whether a run's thread is still at work: a turn running, starting, or queued. */
+function stillRunning(rt: ThreadRuntime): boolean {
+  return !!rt.activeTurn || !!rt.expectTurn || rt.dispatching || rt.claimed || rt.opening
+    || rt.queue.length > 0 || rt.userQueue.length > 0;
+}
+
+function message(error: unknown): string {
+  return (error as Error)?.message ?? String(error);
+}
+
+function code(error: unknown): string | undefined {
+  return error instanceof RpcError ? error.code : (error as { error?: RpcError })?.error?.code;
+}
+
+// ── The store and timer ──────────────────────────────────────────────────────────────────
+
+export class Schedules {
+  private readonly file: string;
+  private schedules: Map<string, StoredSchedule>;
+  private readonly timers = new Map<string, () => void>();
+  private readonly firing = new Set<string>();
+  private serving = false;
+
+  constructor(
+    private readonly core: Core,
+    home: string,
+    private readonly log: (message: string) => void,
+    private readonly clock: ScheduleClock = systemClock,
+  ) {
+    this.file = path.join(home, "schedules.json");
+    const stored = readJson<StoreFile>(this.file);
+    this.schedules = new Map((stored?.schedules ?? []).map((s) => [s.id, s]));
+  }
+
+  /** A schedule that can still come due keeps hirdd running with no hub attached. */
+  get active(): boolean {
+    for (const s of this.schedules.values()) if (!s.paused) return true;
+    return this.firing.size > 0;
+  }
+
+  async start(): Promise<void> {
+    this.serving = true;
+    for (const s of [...this.schedules.values()]) {
+      if (s.inFlight) await this.recoverInFlight(s);
+    }
+    for (const id of this.schedules.keys()) this.check(id);
+  }
+
+  close(): void {
+    this.serving = false;
+    for (const cancel of this.timers.values()) cancel();
+    this.timers.clear();
+  }
+
+  methods(): Map<string, MethodHandler> {
+    const gate = (client: { view: ConnectionView }) => {
+      if (!client.view.features.allows("schedules")) throw new RpcError("capability_missing", "Schedules were not negotiated.");
+    };
+    const id = (p: Record<string, unknown>) => {
+      if (typeof p.id !== "string" || !p.id) throw invalid("id is required");
+      return p.id;
+    };
+    return new Map<string, MethodHandler>([
+      [METHODS.SCHEDULE_LIST, (c) => { gate(c); return { schedules: this.list() }; }],
+      [METHODS.SCHEDULE_SAVE, (c, p) => {
+        gate(c);
+        return this.core.ops.run(METHODS.SCHEDULE_SAVE, p.opId, async () => ({
+          schedule: this.save(p.id === undefined || p.id === null ? undefined : id(p), p.draft),
+        }));
+      }],
+      [METHODS.SCHEDULE_SET_PAUSED, (c, p) => {
+        gate(c);
+        return this.core.ops.run(METHODS.SCHEDULE_SET_PAUSED, p.opId, async () => {
+          if (typeof p.paused !== "boolean") throw invalid("paused must be a boolean");
+          return { schedule: this.setPaused(id(p), p.paused) };
+        });
+      }],
+      [METHODS.SCHEDULE_RUN_NOW, (c, p) => {
+        gate(c);
+        return this.core.ops.run(METHODS.SCHEDULE_RUN_NOW, p.opId, async () => ({ schedule: await this.runNow(id(p)) }));
+      }],
+      [METHODS.SCHEDULE_DELETE, (c, p) => {
+        gate(c);
+        return this.core.ops.run(METHODS.SCHEDULE_DELETE, p.opId, async () => {
+          this.delete(id(p));
+          return {};
+        });
+      }],
+    ]);
+  }
+
+  list(): Schedule[] {
+    return [...this.schedules.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((s) => this.public(s));
+  }
+
+  get(id: string): Schedule | undefined {
+    const s = this.schedules.get(id);
+    return s && this.public(s);
+  }
+
+  save(id: string | undefined, raw: unknown): Schedule {
+    const draft = parseDraft(raw);
+    this.checkDraft(draft);
+    const previous = id === undefined ? undefined : this.require(id);
+    const now = this.clock.now();
+    const next: StoredSchedule = previous
+      ? { ...previous, draft }
+      : { id: randomUUID(), draft, paused: false, runs: [], createdAt: new Date(now).toISOString() };
+    // A thread's provider never changes (invariant 2): another instance means another thread.
+    if (previous && (previous.draft.instance !== draft.instance || draft.runMode !== "sameThread")) delete next.threadId;
+    if (next.paused) delete next.nextRunAt;
+    else next.nextRunAt = new Date(nextWeekly(draft.when as WeeklyWhen, now)).toISOString();
+    this.put(next);
+    return this.public(next);
+  }
+
+  setPaused(id: string, paused: boolean): Schedule {
+    const s = this.require(id);
+    const next: StoredSchedule = { ...s, paused };
+    if (paused) delete next.nextRunAt;
+    else if (s.paused || !s.nextRunAt) next.nextRunAt = new Date(nextWeekly(s.draft.when as WeeklyWhen, this.clock.now())).toISOString();
+    this.put(next);
+    return this.public(next);
+  }
+
+  delete(id: string): void {
+    this.require(id);
+    const next = new Map(this.schedules);
+    next.delete(id);
+    this.write(next);
+    this.disarm(id);
+    this.changed({ deleted: id });
+  }
+
+  /** **Run now**: one run outside the *when*; its outcome is the newest run. */
+  async runNow(id: string): Promise<Schedule> {
+    this.require(id);
+    await this.fire(id, true);
+    const s = this.schedules.get(id);
+    if (!s) throw invalid(`schedule ${id} was deleted`);
+    return this.public(s);
+  }
+
+  // ── Firing ─────────────────────────────────────────────────────────────────────────────
+
+  private check(id: string): void {
+    const s = this.schedules.get(id);
+    if (!this.serving || !s || s.paused || !s.nextRunAt) {
+      this.disarm(id);
+      return;
+    }
+    const due = Date.parse(s.nextRunAt);
+    const delay = due - this.clock.now();
+    if (delay > 0) {
+      this.arm(id, Math.min(delay, MAX_TIMER_MS));
+      return;
+    }
+    void this.due(id, due).catch((error) => this.log(`schedule ${id}: ${message(error)}`));
+  }
+
+  private arm(id: string, delay: number): void {
+    this.disarm(id);
+    this.timers.set(id, this.clock.after(Math.max(0, delay), () => {
+      this.timers.delete(id);
+      this.check(id);
+    }));
+  }
+
+  private disarm(id: string): void {
+    this.timers.get(id)?.();
+    this.timers.delete(id);
+  }
+
+  /** The schedule came due at `due`. Its next due time is on disk before anything starts. */
+  private async due(id: string, due: number): Promise<void> {
+    const s = this.schedules.get(id);
+    if (!s || s.paused) return;
+    const now = this.clock.now();
+    const next = new Date(nextWeekly(s.draft.when as WeeklyWhen, Math.max(now, due))).toISOString();
+    if (now - due > SCHEDULE_MISSED_AFTER_MS) {
+      this.record(id, { nextRunAt: next }, {
+        at: new Date(due).toISOString(), outcome: "skipped", manual: false,
+        message: "Missed: this target was asleep or HIRD was not running when it came due.",
+      });
+      this.check(id);
+      return;
+    }
+    this.put({ ...s, nextRunAt: next });
+    this.check(id);
+    await this.fire(id, false);
+  }
+
+  private async fire(id: string, manual: boolean): Promise<void> {
+    const at = new Date(this.clock.now()).toISOString();
+    if (this.firing.has(id)) {
+      this.record(id, {}, { at, outcome: "skipped", manual, message: "The previous run is still starting." });
+      return;
+    }
+    this.firing.add(id);
+    try {
+      const s = this.schedules.get(id);
+      if (!s) return;
+      const draft = s.draft;
+      const same = draft.runMode === "sameThread";
+      const previous = same ? s.threadId : s.lastThreadId;
+      const rt = previous ? this.core.thread(previous) : undefined;
+      const continuing = same && rt && !unavailable(rt) ? rt : undefined;
+      if (rt && !unavailable(rt) && stillRunning(rt)) {
+        this.record(id, {}, { at, outcome: "skipped", manual, threadId: rt.id, message: "The previous run is still running." });
+        return;
+      }
+      if (continuing && (continuing.record.hold || !this.core.dispatchableNow(continuing))) {
+        this.record(id, {}, {
+          at, outcome: "skipped", manual, threadId: continuing.id,
+          message: continuing.record.hold ? "The thread is stopped." : "The thread is busy, waiting for an answer, or in use elsewhere.",
+        });
+        return;
+      }
+      const refusal = this.modeRefusal(draft, continuing);
+      if (refusal) {
+        this.record(id, {}, { at, outcome: "failed", manual, ...(continuing ? { threadId: continuing.id } : {}), message: refusal });
+        return;
+      }
+      const noticeId = `schedule-run:${id}:${randomUUID()}`;
+      const notice: Item = {
+        id: noticeId, turnId: "", kind: "notice", status: "completed", noticeKind: "info",
+        text: `Started by schedule · ${manual ? "Run now" : whenInWords(draft.when as WeeklyWhen)}`,
+        details: { type: "scheduleRun", scheduleId: id, title: this.titleOf(draft), manual },
+      };
+      this.put({ ...this.schedules.get(id)!, inFlight: { at, manual, noticeId } }, false);
+      let run: ScheduleRun;
+      const changes: Partial<StoredSchedule> = {};
+      try {
+        if (continuing) {
+          await this.core.runScheduledTurn(continuing.id, draft.prompt,
+            { model: draft.model ?? null, effort: draft.effort ?? null, mode: draft.mode ?? null }, notice);
+          run = { at, outcome: "started", manual, threadId: continuing.id };
+        } else {
+          const started = await this.core.startThreadForSchedule({
+            instance: draft.instance, cwd: draft.cwd, project: this.projectFor(draft), model: draft.model ?? null,
+            effort: draft.effort ?? null, mode: draft.mode ?? null, prompt: draft.prompt, schedule: id, notice,
+          });
+          run = { at, outcome: "started", manual, threadId: started.threadId };
+          changes.lastThreadId = started.threadId;
+          if (same) changes.threadId = started.threadId;
+        }
+      } catch (error) {
+        const why = code(error) === "outcome_unknown"
+          ? `HIRD could not confirm whether the run started: ${message(error)}`
+          : message(error);
+        run = { at, outcome: "failed", manual, ...(continuing ? { threadId: continuing.id } : {}), message: why };
+      }
+      this.record(id, changes, run);
+    } finally {
+      this.firing.delete(id);
+      this.core.activity.emit();
+    }
+  }
+
+  /** A run cut off by a stop or crash. It is found by its divider, or recorded as uncertain. */
+  private async recoverInFlight(s: StoredSchedule): Promise<void> {
+    const flight = s.inFlight!;
+    let found: ThreadRuntime | undefined;
+    for (const rt of this.core.allThreads()) {
+      if (rt.deleted || rt.record.schedule !== s.id) continue;
+      try {
+        const hit = rt.journal?.entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === flight.noticeId);
+        if (hit) found = rt;
+      } catch { /* an unreadable journal says nothing */ }
+      if (found) break;
+    }
+    const changes: Partial<StoredSchedule> = {};
+    if (found) {
+      changes.lastThreadId = found.id;
+      if (s.draft.runMode === "sameThread") changes.threadId = found.id;
+    }
+    this.record(s.id, changes, found
+      ? { at: flight.at, outcome: "started", manual: flight.manual, threadId: found.id }
+      : { at: flight.at, outcome: "failed", manual: flight.manual,
+        message: "HIRD stopped while this run was starting. It may have started a thread; it was not started again." });
+  }
+
+  // ── Checks ─────────────────────────────────────────────────────────────────────────────
+
+  private checkDraft(draft: ScheduleDraft): void {
+    const instance = this.core.registry.get(draft.instance);
+    if (!instance) throw new RpcError("instance_not_found", `no provider instance ${draft.instance} on this target`);
+    if (!path.isAbsolute(draft.cwd) || !fs.statSync(draft.cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      throw invalid(`the working directory ${draft.cwd} does not exist on this target`);
+    }
+    if (draft.project && !this.core.projects.get(draft.project)) throw invalid(`no project ${draft.project} on this target`);
+    const modes = instance.descriptor.modes ?? [];
+    if (draft.mode) {
+      const mode = modes.find((m) => m.id === draft.mode);
+      if (!mode) throw invalid(`${instance.descriptor.displayName} has no mode ${draft.mode}`);
+      if (neverAsks(mode)) throw new RpcError("policy_denied", NEVER_ASK);
+    } else if (neverAsks(modes.find((m) => m.isDefault))) {
+      throw new RpcError("policy_denied", `${NEVER_ASK} Choose a mode: this harness starts in one by default.`);
+    }
+  }
+
+  /** The saved mode, as the instance describes it now; for a continued thread, the mode it is in. */
+  private modeRefusal(draft: ScheduleDraft, continuing: ThreadRuntime | undefined): string | undefined {
+    const modes: ModeInfo[] = [...(continuing?.effective?.modes ?? []), ...(this.core.registry.get(draft.instance)?.descriptor.modes ?? [])];
+    const id = draft.mode ?? (continuing ? this.core.threadModeNow(continuing) : undefined);
+    const mode = id ? modes.find((m) => m.id === id) : modes.find((m) => m.isDefault);
+    return neverAsks(mode) ? `${NEVER_ASK} The ${draft.mode ? "saved" : continuing ? "thread's" : "default"} mode now skips approvals.` : undefined;
+  }
+
+  /** `thread/start` takes a project only for its own folder; a worktree is started by its path. */
+  private projectFor(draft: ScheduleDraft): string | null {
+    if (!draft.project) return null;
+    const project = this.core.projects.get(draft.project);
+    return project && path.resolve(draft.cwd) === project.folder ? draft.project : null;
+  }
+
+  private titleOf(draft: ScheduleDraft): string {
+    return draft.title || draft.prompt.trim().split("\n")[0]!.slice(0, 80);
+  }
+
+  private require(id: string): StoredSchedule {
+    const s = this.schedules.get(id);
+    if (!s) throw invalid(`no schedule ${id} on this target`);
+    return s;
+  }
+
+  // ── Storage and notifications ──────────────────────────────────────────────────────────
+
+  private public(s: StoredSchedule): Schedule {
+    const { lastThreadId: _l, inFlight: _f, ...shown } = s;
+    return structuredClone(shown);
+  }
+
+  private record(id: string, changes: Partial<StoredSchedule>, run: ScheduleRun & { outcome: ScheduleRunOutcome }): void {
+    const s = this.schedules.get(id);
+    if (!s) return;
+    const next: StoredSchedule = { ...s, ...changes, runs: [run, ...(s.runs ?? [])].slice(0, SCHEDULE_RUNS_KEPT) };
+    delete next.inFlight;
+    if (run.outcome !== "started") this.log(`schedule ${id}: run ${run.outcome}: ${run.message ?? ""}`);
+    this.put(next);
+  }
+
+  private put(s: StoredSchedule, notify = true): void {
+    const next = new Map(this.schedules);
+    next.set(s.id, s);
+    this.write(next);
+    if (notify) this.changed({ schedule: this.public(s) });
+    this.check(s.id);
+  }
+
+  private write(schedules: Map<string, StoredSchedule>): void {
+    this.core.opts.persistence.assertWritable("schedule");
+    writeJsonAtomic(this.file, { schedules: [...schedules.values()] } satisfies StoreFile);
+    syncDirectory(path.dirname(this.file));
+    this.schedules = schedules;
+    this.core.activity.emit();
+  }
+
+  private changed(params: { schedule?: Schedule; deleted?: string }): void {
+    for (const c of this.core.clients) {
+      const view = (c as { view?: ConnectionView }).view;
+      if (view?.features.allows("schedules")) c.notify(NOTIFICATIONS.SCHEDULE_CHANGED, params);
+    }
+  }
+}

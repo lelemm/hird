@@ -991,7 +991,8 @@ The start-up step runs in `hird_app::run` before the window is created.
 
 - An idle runtime process on the target (target: under 60 MB resident). `hirdd` exits by itself
   after a configurable idle period once no client is attached, no turn or shell command is
-  running, and no request is pending. The journal is on disk, so exiting loses nothing.
+  running, no request is pending, and no scheduled wake or unpaused schedule (P627) is waiting
+  to fire. The journal is on disk, so exiting loses nothing.
   - *Attached* means a connection that has finished `initialize`. A connection that has not (a
     liveness probe, a client still in its handshake) neither holds the daemon nor restarts the
     idle period; it gets a short grace to finish its handshake (10 s from when it was

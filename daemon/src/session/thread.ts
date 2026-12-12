@@ -93,6 +93,8 @@ export interface ThreadRecord {
   spawnedBy?: string | null;
   /** Target-local pressure incident for which hirdd started this coordinator. */
   resourceIncident?: string;
+  /** The schedule that started this thread, or that continues it (P627). */
+  schedule?: string;
   /** Existing children linked by a fork. Their original ownership stays with their parent. */
   linkedChildren?: string[];
   /**
@@ -326,6 +328,8 @@ export interface Work {
   mesh?: MeshInputMessage[];
   /** The client's operation that sent it, stamped on the user message (D165). */
   opId?: string;
+  /** Notices journaled at the turn's start, before the user message (a schedule's divider, P627). */
+  leadingItems?: Item[];
   /**
    * A `!command` from the thread's composer (P344): run through the provider's
    * `shellCommand`, never `startTurn`. Only `turn/shellCommand` sets it (origin `user`).
@@ -390,7 +394,7 @@ export class ThreadRuntime {
   /** Owns the thread from the manual compaction request through native completion. */
   compactDriver: Driver | null = null;
   /** Set while hirdd waits for the harness to start a turn it asked for. */
-  expectTurn: { origin: TurnOrigin; parts: InputPart[]; driver: Driver | null; items?: Item[]; opId?: string } | null = null;
+  expectTurn: { origin: TurnOrigin; parts: InputPart[]; driver: Driver | null; items?: Item[]; opId?: string; leading?: Item[] } | null = null;
   pendingDeltas = new Map<string, { itemId: string; field: "text" | "reasoning" | "output"; delta: string; inputBytes: number }>();
   pendingDeltaBytes = 0;
   flushTimer: NodeJS.Timeout | null = null;
