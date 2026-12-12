@@ -5,6 +5,7 @@
 mod attach_tunnel;
 mod browser;
 mod catalog_changes;
+mod desktop;
 mod host_update;
 mod index_feed;
 mod inbox;
@@ -20,12 +21,14 @@ mod telemetry;
 mod stream;
 mod terminal;
 mod transfer;
+mod tunnel;
 mod upload_preview;
 mod uploads;
 mod voice;
 mod voice_call;
 mod agent_call;
 
+use tunnel::TunnelOwner;
 pub use uploads::UploadLimits;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -149,6 +152,8 @@ pub(crate) enum CoreEvent {
     /// A self-settlement committed to the view store; acknowledge only after persistence.
     MeshSettled { source: TargetId, generation: u64, id: RpcId, outcome: Result<Option<ext::ThreadView>, ErrorObject> },
     IconGeneration(project_icon_generation::Event),
+    /// A desktop session woke (docs/18-desktop.md).
+    Desktop(desktop::Event),
     /// Send to every attached window.
     Broadcast(Message),
     /// A `mesh/relay` is stored (or recognised as a duplicate).
@@ -329,7 +334,7 @@ enum Pending {
     PatchLookup { thread: ThreadId, token: SyncToken },
     SettlePrs { thread: ThreadId, epoch: String, deadline: Instant },
     Mode { op: OpId, thread: ThreadId },
-    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming>, read: Option<ThreadId> },
+    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming>, read: Option<ThreadId>, user_message: Option<ThreadId> },
     Open { thread: ThreadId, serial: u64, flow: Box<OpenThreadFlow> },
     Page { thread: ThreadId, serial: u64 },
     RequiredRequests { thread: ThreadId, serial: u64 },
@@ -358,9 +363,11 @@ enum Pending {
     Voice { client: ClientKey, id: RpcId, ask: voice::VoiceAsk },
     /// A `voiceCall/*` request from a window (or the hub's own hang-up).
     VoiceCall { client: ClientKey, id: RpcId, ask: voice_call::CallAsk },
-    PreviewOpen { socket: u64 },
-    /// `tunnel/open` for a window's tunnel over its attach connection (P380).
-    AttachTunnel { client: ClientKey, id: RpcId },
+    TunnelOpen { owner: TunnelOwner, opaque: bool },
+    /// `desktop/endpoints` after the target connected.
+    DesktopEndpoints,
+    /// `desktop/probe`; `reply`: the window that added it.
+    DesktopProbe { desktop: hird_protocol::attach::DesktopRef, reply: Option<(ClientKey, RpcId)> },
     /// `daemon/handover`; **Update now** answers the window that asked.
     Handover { reply: Option<(ClientKey, RpcId)> },
     /// `provider/rateLimits` (D161).
@@ -430,6 +437,7 @@ struct Conn {
     /// This connection's instances as the transcriber choice needs them (capabilities folded,
     /// models dropped): docs/plan/voice.md, P392.
     transcribers: Vec<hird_protocol::ProviderDescriptor>,
+    opaque: hird_protocol::compress::OpaqueStreams,
     preview_streams: HashMap<StreamId, u64>,
     /// Target stream → attach stream, for windows' tunnels (P380).
     attach_tunnels: HashMap<StreamId, StreamId>,
@@ -704,6 +712,7 @@ pub(crate) struct Core {
     voice_calls: voice_call::Calls,
     agent_calls: agent_call::AgentCalls,
     attach_tunnels: attach_tunnel::AttachTunnels,
+    desktops: desktop::Desktops,
     previews: preview::Previews,
     browser: browser::BrowserCalls,
     /// File reads and hashing.
@@ -872,6 +881,7 @@ impl Core {
             voice_calls: Default::default(),
             agent_calls: Default::default(),
             attach_tunnels: Default::default(),
+            desktops: Default::default(),
             previews: preview::Previews::default(),
             browser: browser::BrowserCalls::with_parents(parents),
             pool,
@@ -1211,6 +1221,7 @@ impl Core {
                 Err(error) => self.reply(client, id, Err(error)),
             },
             CoreEvent::Preview(event) => self.preview_event(event),
+            CoreEvent::Desktop(event) => self.desktop_event(event),
             CoreEvent::Ssh(event) => self.on_ssh(event),
         }
         self.flush_batches();
@@ -1305,6 +1316,7 @@ impl Core {
         self.voice_call_window_closed(client);
         self.agent_call_window_closed(client);
         self.attach_tunnels_client_gone(client);
+        self.desktops_client_gone(client);
         self.browser_window_closed(client);
         self.cancel_preview_reads(client);
         self.detach_views(client, &c);
@@ -1863,6 +1875,7 @@ impl Core {
             },
             name if name.starts_with("hub/terminal/") => self.terminal_request(client, id, name, params),
             name if name.starts_with("hub/voice/") => self.voice_request(client, id, name, params),
+            name if name.starts_with("hub/desktop/") => self.desktop_request(client, id, name, params),
             attach::names::USER_ACTIVITY => { self.agent_call_user_activity(client); Some(Ok(json!({}))) },
             attach::names::AGENT_CALL_DISMISS => Some(self.agent_call_dismiss(client, params)),
             name if name.starts_with("hub/voiceCall/") => self.voice_call_request(client, id, name, params),
@@ -2623,6 +2636,7 @@ impl Core {
                     terminal_streams: HashMap::new(),
                     voice_streams: HashMap::new(),
                     transcribers: Vec::new(),
+                    opaque: Default::default(),
                     preview_streams: HashMap::new(),
                     attach_tunnels: HashMap::new(),
                     subs: HashMap::new(),
@@ -2704,6 +2718,7 @@ impl Core {
         self.preview_disconnected(id);
         self.icon_disconnected(id);
         self.attach_tunnels_target_gone(id);
+        self.desktops_target_gone(id);
         self.voice_target_closed(id);
         self.voice_call_target_closed(id);
         self.agent_call_target_closed(id);
@@ -2812,7 +2827,8 @@ impl Core {
             conn.writer_load.queue.push();
             let len = bytes.len();
             conn.writer_load.queued_bytes.fetch_add(len, Ordering::Relaxed);
-            let compress = conn.session.compression();
+            // Capture the decision before a close can release the id while this frame waits.
+            let compress = conn.session.compression().filter(|_| !conn.opaque.contains_frame(&bytes));
             if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at, control, compress }).is_err() {
                 conn.writer_load.queue.cancel();
                 conn.writer_load.queued_bytes.fetch_sub(len, Ordering::Relaxed);
@@ -2879,6 +2895,7 @@ impl Core {
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
+        let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
         let new = ConnectionState {
@@ -2899,6 +2916,7 @@ impl Core {
                 worktrees,
                 worktree_base,
                 schedules,
+                remote_desktop,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
             update: None,
@@ -3061,6 +3079,7 @@ impl Core {
         self.send::<ProviderList>(id, &hird_protocol::Empty {}, Pending::ProviderList);
         self.send::<ProjectList>(id, &hird_protocol::ProjectListParams {}, Pending::ProjectList);
         self.send::<DiscoveryCapsMethod>(id, &hird_protocol::DiscoveryCapsParams::default(), Pending::Discovery);
+        self.desktops_target_ready(id);
         let needs_fresh_legacy_index = self.targets.get(id).and_then(|target| target.conn.as_ref())
             .and_then(|conn| conn.legacy_retention.as_ref()).is_some_and(|index| !index.current);
         let token = if needs_fresh_legacy_index { SyncToken::default() } else { self.tokens.get(id).cloned().unwrap_or_default() };
@@ -3141,7 +3160,7 @@ impl Core {
                 self.family_forecast_answered(serial, root, parent, outcome);
             }
             Pending::RetentionCall { reply } => { let _ = reply.send(outcome); }
-            Pending::Routed { client, id: rid, method: m, op, control, read } => {
+            Pending::Routed { client, id: rid, method: m, op, control, read, user_message } => {
                 if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
                     // Deltas are joined again, but never across the page's position.
                     let position = outcome.as_ref().ok().and_then(|r| serde_json::from_value::<JournalPosition>(r["position"].clone()).ok());
@@ -3154,6 +3173,13 @@ impl Core {
                     }
                 }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
+                if outcome.is_ok() && let Some(thread) = user_message {
+                    let target = id.clone();
+                    self.worker.submit(move |s| match s.drafts.unsettle_on_send(&target, &thread) {
+                        Ok(view) => view.map(|v| CoreEvent::ViewsChanged { reply: None, views: vec![v] }),
+                        Err(e) => Some(CoreEvent::StoreError(e.to_string())),
+                    });
+                }
                 if let Some(op) = op {
                     self.worker.submit(move |s| s.drafts.op_done(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
                 }
@@ -3265,8 +3291,9 @@ impl Core {
             Pending::Terminal { client, id: rid, terminal } => self.terminal_response(id, client, rid, method, terminal, outcome),
             Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, &ask, outcome),
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
-            Pending::PreviewOpen { socket } => self.preview_opened(id, socket, outcome),
-            Pending::AttachTunnel { client, id: rid } => self.attach_tunnel_opened(id, client, rid, outcome),
+            Pending::TunnelOpen { owner, opaque } => self.tunnel_opened(id, owner, opaque, outcome),
+            Pending::DesktopEndpoints => self.desktop_endpoints_answered(id, outcome),
+            Pending::DesktopProbe { desktop, reply } => self.desktop_probed(id, &desktop, reply, outcome),
             Pending::Receipt { message_id, receipt } => {
                 if outcome.is_ok() {
                     self.worker.submit(move |s| {
@@ -3423,7 +3450,7 @@ impl Core {
                 self.terminal_event(id, &method, params);
             }
             Inbound::TunnelClose(p) => {
-                if !self.attach_tunnel_remote_closed(id, p.stream) {
+                if !self.attach_tunnel_remote_closed(id, p.stream) && !self.desktop_tunnel_closed(id, p.stream) {
                     self.preview_remote_close(id, p.stream);
                 }
             }
@@ -4077,6 +4104,8 @@ impl Core {
             }
             name if name.starts_with("terminal/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub terminal methods"))),
             name if name.starts_with("voice/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice methods"))),
+            // Desktops belong to the hub (P698); an Entra token never reaches a window.
+            name if name.starts_with("desktop/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub desktop methods"))),
             name if name.starts_with("voiceCall/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice call methods"))),
             names::INITIALIZE | names::MESH_RELAY | names::MESH_DELIVER | names::MESH_RECEIPT | names::MESH_DELIVERY_RECEIPT | names::MESH_ROSTER | names::TUNNEL_OPEN => {
                 return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, format!("{method} is handled by the hub itself"))));
@@ -4214,7 +4243,10 @@ impl Core {
                 if let Some(thread) = &read && let Some(c) = self.clients.get_mut(&client) {
                     c.outbox.read_started(&(target.clone(), thread.clone()));
                 }
-                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control, read });
+                // Agent messages and wake-ups can also start turns. Only window sends reopen a thread.
+                let user_message = matches!(info.name, names::TURN_START | names::TURN_STEER | names::TURN_SHELL_COMMAND)
+                    .then(|| thread.clone()).flatten();
+                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control, read, user_message });
                 if let Some(op) = op {
                     let (t, m) = (target.clone(), info.name);
                     self.worker.submit(move |s| s.drafts.op_sent(&op, &t, m, thread.as_ref()).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -4983,6 +5015,7 @@ impl Core {
         }
         self.index_tick(now);
         self.voice_call_tick(now);
+        self.desktops_tick(now);
         self.agent_call_tick(now);
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);

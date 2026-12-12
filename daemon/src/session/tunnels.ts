@@ -34,7 +34,8 @@ export class Tunnels {
   constructor(private readonly view: ConnectionView, private readonly allocate: () => number) {}
 
   async open(params: Record<string, unknown>): Promise<TunnelOpenResult> {
-    const { port, initialCredit } = params;
+    const { port, initialCredit, opaque = false } = params;
+    if (typeof opaque !== "boolean") throw new RpcError("invalid_params", "expected a boolean opaque flag");
     const host = destination(params.host);
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535 ||
         typeof initialCredit !== "number" || !Number.isSafeInteger(initialCredit) || initialCredit < 0 || host === null) {
@@ -67,7 +68,7 @@ export class Tunnels {
         },
       } : {}) }, resolve);
     });
-    this.view.openStream(stream, initialCredit);
+    this.view.openStream(stream, initialCredit, false, opaque);
     t.connected = true;
     // Let the control response announce the stream before a server banner can be sent.
     setImmediate(() => {
