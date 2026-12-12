@@ -830,7 +830,7 @@ section.
 - **Order: newest first, one row per thread** (*Proposed,* P665). The row shows the thread's
   newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
   grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
-  p95 of 8 ms (146 ms for a prefix). The user's words are never read as query syntax.
+  p95 of 12 ms, and 156–159 ms for a prefix. The user's words are never read as query syntax.
 - **Agents** get the same search as a mesh tool, bounded like the other listings
   ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
 - **Measured in the spike** ([research](research/full-text-search-spike.md), 2026-12-12),
@@ -843,8 +843,11 @@ section.
     linearly).
   - **Index:** 220 MB for 101 MB of text (2.2×), just inside the 250 MB budget. It fills in
     12 s of CPU.
-  - **Query on the target:** p95 ≤ 2.5 ms warm and ≤ 7.6 ms cold. A prefix query is the
-    slowest, at 52 ms warm and 146 ms cold, just inside its 150 ms budget.
+  - **Query on the target:** p95 ≤ 22 ms warm and ≤ 12 ms cold, with snippets placed by
+    the tokenizer's own accent folding. A prefix query is the slowest: 62 ms warm and
+    156–159 ms cold, which misses the 150 ms budget. The owner chooses the lever: a prefix
+    index (64 ms, but the index grows to 303 MB), expanding a prefix only once typing
+    pauses, or accepting the time.
   - **CPU and memory:** the index runs in a child process at nice 19 (P666). Under load the
     main loop's p99 delay stayed under 2.5 ms, with a maximum of 30 ms, and `hirdd` itself
     did not grow. Indexing on the main thread raised the p99 to 37 ms, with stalls of

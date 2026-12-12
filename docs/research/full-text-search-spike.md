@@ -9,9 +9,13 @@ and noisy. The probes are in
 **Revision (PR review).** The first run had two defects in its probes. Row ids followed
 insertion order, so "newest first" was really "last inserted first". The synthetic generator
 also counted UTF-8 byte budgets as JavaScript string lengths. Both are fixed, and every
-synthetic number below (§2–§5, §7) was measured again. The corrected numbers changed three
-conclusions: the index is about 30% larger, the cold prefix query is now close to its budget,
-and the indexer moves from a worker thread to a child process (§5).
+synthetic number below (§2–§5, §7) was measured again. A second review found that the
+recommended snippet code ignored accent folding, so a match on *acao* in *ação* got a snippet
+with no match in it. It now locates matches with the tokenizer's folding (§4), and the query
+times were measured again. The corrections changed four conclusions. The index is about 30%
+larger. The cold prefix query now misses its budget by a few milliseconds, which leaves a
+choice for the owner (§4). Snippets cost a few milliseconds more. And the indexer moves from
+a worker thread to a child process (§5).
 
 **Privacy.** The journals and harness stores were read on this machine only, to measure.
 This document holds sizes, counts and timings only. The engine and query numbers come from
@@ -34,8 +38,9 @@ proposal:**
 2. **Results come newest first, one row per thread, not ranked by relevance.** Two orders
    were measured and both missed the budget: relevance order (bm25) and grouping all matches
    by thread. Cold p95 reached 0.44 s and 3.7 s. Walking the matches newest-first and
-   stopping at 20 distinct threads met it: cold p95 ≤ 8 ms, and 146 ms for a prefix query. For
-   that to work, the row id must be time-ordered (P665).
+   stopping at 20 distinct threads met it for words and phrases, at a cold p95 ≤ 12 ms. A
+   prefix query reached 156–159 ms, just over its 150 ms budget (§4). For any of this to work,
+   the row id must be time-ordered (P665).
 3. **Index each item as it completes, from the journal; read the harness only once.** Reading
    history from the harness is the only expensive part. On this machine it costs 11.6 s, 6.6 s of
    it Codex daemon CPU, plus 2.8 s in `hirdd` for Claude Code. Once items are indexed as they are journaled,
@@ -60,7 +65,7 @@ said: 295 of 544 journals are incomplete. Most of the text is in the harness sto
 | 2 | Time to fill the index from text, 5,000 threads | ≤ 30 s CPU | Small next to the harness reads that feed it | **11.7 s** + 0.95 s optimize, 11.8 s CPU, peak RSS 94 MB | ✅ |
 | 3 | First backfill on this machine, everything | ≤ 60 s CPU, at idle priority | It runs once, in the background | ≈ **17 s** wall: journal 1.6 s, Codex 11.6 s (6.6 s of it Codex CPU), Claude 2.8 s, index 0.6 s | ✅ |
 | 3′ | First backfill at 5,000 threads (extrapolated ×14 by text) | ≤ 10 min CPU | — | ≈ **4 min** | ✅ extrapolated |
-| 4 | Query on the target, p95, 5,000 threads | warm ≤ 50 ms, cold ≤ 150 ms | Leaves most of a 1 s interactive deadline for the link | warm **≤ 2.5 ms** (prefix 52 ms), cold **≤ 7.6 ms** (prefix **146 ms**) | ✅ (prefix narrowly) |
+| 4 | Query on the target, p95, 5,000 threads | warm ≤ 50 ms, cold ≤ 150 ms | Leaves most of a 1 s interactive deadline for the link | words and phrases: warm **≤ 22 ms**, cold **≤ 12 ms**. Prefix: warm 62 ms, cold **156–159 ms** | ✅ words; ❌ prefix by 6–9 ms |
 | 5 | `hirdd` main loop while the index fills | p99 delay ≤ 3 ms | Invariant 7 and the footprint budgets | child process at nice 19 under load: p99 **1.9–2.5 ms**, max 28–30 ms. On the main thread: p99 37 ms | ✅ child process |
 | 5′ | CPU taken from running turns | none measurable | Turns come first | **Inconclusive.** The busy load's share varied by ±1 core between runs, more than the effect. Nice 19 visibly defers the fill: 1.4 s un-niced, 20–30 s niced | ◻ |
 | 5″ | Extra memory in `hirdd` | ≤ 64 MB RSS | [02](../02-architecture.md) footprint | child process: **+0** in `hirdd` (the child itself not measured). In-process worker: +35–50 MB | ✅ |
@@ -157,8 +162,8 @@ the distribution built SQLite, so the only honest test is to open an FTS5 table 
 | Fill | 11.7 s, 11.8 s CPU, 94 MB RSS | 17 s, 35 s CPU, **4.45 GB peak RSS** | 2.0 s |
 | On disk | 220 MB (text included) | 97 MB JSON (no text for snippets) | 95 MB |
 | Resident while serving | SQLite page cache (2 MB default) | **541 MB heap**; 2.5 s to load | none, but it reads 95 MB per query |
-| Query p95, warm | ≤ 2.5 ms (prefix 52 ms) | 67–99 ms | full scan 72 ms |
-| Query, cold | p95 ≤ 7.6 ms (prefix 146 ms) | load 2.5 s first | 87–97 ms (reads it all) |
+| Query p95, warm | ≤ 22 ms (prefix 62 ms) | 67–99 ms | full scan 72 ms |
+| Query, cold | p95 ≤ 12 ms (prefix 156 ms) | load 2.5 s first | 87–97 ms (reads it all) |
 | Order, phrases, prefix, accents | all | ranking, prefix, fuzzy; no phrases | substring only, no order |
 | Incremental | one row, 0.09 ms | in memory, then reserialise everything | append |
 
@@ -175,8 +180,8 @@ Portuguese). Rejected options:
 - **The trigram tokenizer.** It allows substring search inside identifiers, but it more than
   doubles the size (511 MB), takes 2.6× as long to fill (30 s), and puts phrase queries over
   budget (cold p95 165 ms). Not in v1.
-- **`prefix='3 4'`.** It cuts cold p95 for prefix queries from 146 ms to 57 ms (warm 52 to
-  32 ms). But it costs +83 MB, which puts the index at 303 MB, over the size budget, and 49%
+- **`prefix='3 4'`.** It cuts cold p95 for prefix queries from 156 ms to 64 ms (warm 62 to
+  40 ms). But it costs +83 MB, which puts the index at 303 MB, over the size budget, and 49%
   more fill time. It is the lever to pull if prefix latency matters more than disk.
 - **`detail=column`** saves 9 MB, but loses phrase queries and snippet positions.
 - **Seconds-resolution row ids** (`floor(at/1000) * 64 + n`) shrink the FTS part from 70 MB
@@ -221,18 +226,31 @@ single words; two words (AND); a two-word phrase; a four-letter prefix.
 
 **Recommended contract** (`stream-js`): walk the matches in time order, newest first, and
 keep the first match of each thread. Stop at 20 threads, or after examining 5,000 matches.
-Cut the snippets from the stored text in JS.
+Cut the snippets from the stored text in JS. The snippet has to sit around a real match,
+under the same folding as the tokenizer (case and diacritics), and on the original text. Each
+query letter becomes a regular-expression class of the letters that fold to it, each followed
+by optional combining marks, so the search runs natively over the original text and needs no
+map of offsets. In every measured run, every snippet was placed on a match
+(`snippetMisses: 0`). Two
+earlier versions folded the text character by character in JS: they were correct, but added
+5–10 ms per query.
 
 | ms | rare | mid | common | 2 words | phrase | prefix |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| warm p50 | 0.8 | 0.6 | 0.5 | 0.8 | 1.2 | 1.6 |
-| warm p95 | 1.4 | 0.9 | 1.0 | 1.7 | 2.5 | 52.3 |
-| cold p50 | 5.4 | 4.7 | 5.2 | 5.6 | 5.1 | 11.8 |
-| cold p95 | 7.6 | 7.0 | 7.2 | 7.0 | 7.3 | **145.9** |
+| warm p50 | 2.6 | 5.1 | 1.0 | 2.3 | 3.4 | 2.5 |
+| warm p95 | 4.1 | 22.4 | 2.5 | 4.5 | 6.0 | 62.2 |
+| cold p50 | 7.3 | 7.2 | 7.8 | 8.4 | 7.8 | 12.6 |
+| cold p95 | 10.3 | 10.0 | 10.2 | 10.4 | 11.8 | **156.4** |
 
-The prefix query is the weak spot. At 146 ms cold it is just inside its budget. Two levers
-exist: the prefix index (57 ms, but 303 MB), or expanding a prefix only once the user pauses
-typing and searching whole words until then.
+A second cold run gave a prefix p95 of 159 ms. **The prefix query misses its cold budget by
+6–9 ms**, and the choice of lever belongs to the owner:
+
+- **The prefix index** (`prefix='3 4'`) brings it to 64 ms cold, but the index grows to
+  303 MB, over the 250 MB size budget.
+- **Expand a prefix only once the user pauses typing**, and search whole words until then.
+  The index and the budget stay as they are, but type-ahead finds a partial word only after
+  the pause.
+- **Accept about 160 ms** for a cold prefix query. Warm prefix queries take 62 ms.
 
 **The alternatives that missed** (p95 ms, warm / cold):
 

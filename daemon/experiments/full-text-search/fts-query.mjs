@@ -18,7 +18,23 @@ const grp = order === "thread"; const strm = order === "stream" || order === "st
 const ssql = `SELECT said.rowid id, snippet(said, 0, '[', ']', '…', 12) snip FROM said WHERE said MATCH ? AND said.rowid IN (SELECT value FROM json_each(?))`;
 let gst, sst, ist, one; const msql = `SELECT said.rowid id, item.thread t FROM said JOIN item ON item.id = said.rowid WHERE said MATCH ? ORDER BY said.rowid DESC`;
 const osql = `SELECT snippet(said, 0, '[', ']', '…', 12) snip FROM said WHERE said MATCH ? AND said.rowid = ?`;
-const stream = (query) => { const seen = new Set(), ids = []; let scanned = 0; for (const r of ist.iterate(query)) { scanned++; if (!seen.has(r.t)) { seen.add(r.t); ids.push(r.id); if (ids.length >= 20) break; } if (scanned >= 5000) break; } if (jsSnip) return ids.map((id) => { const t = txt.get(id).text; const term = query.replace(/["*]/g, "").split(" ")[0].toLowerCase(); const i = Math.max(0, t.toLowerCase().indexOf(term)); return { snip: t.slice(Math.max(0, i - 80), i + 120) }; }); return ids.map((id) => one.get(query, id)); };
+// Snippet position with the tokenizer's folding (unicode61 remove_diacritics 2: case and
+// diacritics), as an offset into the original text. Each query letter becomes a class of the
+// letters that fold to it, optionally followed by combining marks, so the search runs natively
+// over the original text and needs no offset map. -1 if no query word is found.
+const fold = (x) => x.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const variants = new Map();
+for (let cp = 0x41; cp <= 0x24f; cp++) { const ch = String.fromCodePoint(cp); const f = fold(ch); if (f.length === 1 && /[a-z]/.test(f)) variants.set(f, (variants.get(f) ?? "") + ch); }
+const esc = (c) => c.replace(/[\\^$.*+?()[\]{}|\/-]/g, "\\$&");
+const pattern = (w) => [...fold(w)].map((c) => (variants.has(c) ? "[" + esc(variants.get(c)) + "]" : esc(c)) + "\\p{M}*").join("");
+const locate = (text, query) => {
+  const words = query.replace(/["*]/g, " ").split(/\s+/).filter(Boolean);
+  if (!words.length) return -1;
+  const m = new RegExp(words.map(pattern).join("|"), "u").exec(text);
+  return m ? m.index : -1;
+};
+let misses = 0;
+const stream = (query) => { const seen = new Set(), ids = []; let scanned = 0; for (const r of ist.iterate(query)) { scanned++; if (!seen.has(r.t)) { seen.add(r.t); ids.push(r.id); if (ids.length >= 20) break; } if (scanned >= 5000) break; } if (jsSnip) return ids.map((id) => { const t = txt.get(id).text; const i = locate(t, query); if (i < 0) misses++; const at = Math.max(0, i); return { snip: t.slice(Math.max(0, at - 80), at + 120) }; }); return ids.map((id) => one.get(query, id)); };
 let txt; const run = (query) => strm ? stream(query) : grp ? (() => { const g = gst.all(query); return sst.all(query, JSON.stringify(g.map((r) => r.id))); })() : st.all(query);
 const N = mode === "cold" ? 30 : 200; const res = {};
 let db = mode === "warm" ? new DatabaseSync(dbPath, { readOnly: true }) : null; let st = db?.prepare(sql); if (db && strm) { txt = db.prepare("SELECT text FROM item WHERE id = ?"); ist = db.prepare(msql); one = db.prepare(osql); } if (db && grp) { gst = db.prepare(gsql); sst = db.prepare(ssql); }
@@ -35,4 +51,4 @@ for (const [k, gen] of Object.entries(kinds)) {
   t.sort((a, b) => a - b); res[k] = { p50: +t[t.length >> 1].toFixed(2), p95: +t[Math.floor(t.length * .95)].toFixed(2), max: +t.at(-1).toFixed(1), avgRows: +(hits / N).toFixed(1) };
 }
 const all = Object.values(res);
-console.log(JSON.stringify({ db: dbPath, mode, order, res }));
+console.log(JSON.stringify({ db: dbPath, mode, order, res, ...(jsSnip ? { snippetMisses: misses } : {}) }));
