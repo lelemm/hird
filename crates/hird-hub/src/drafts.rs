@@ -463,6 +463,17 @@ impl DraftStore {
         Ok(changed)
     }
 
+    /// An accepted user message reopens the thread, including when queued.
+    pub(crate) fn unsettle_on_send(&mut self, target: &TargetId, thread: &ThreadId) -> Result<Option<ThreadView>, DraftsError> {
+        let mut view = self.view(target, thread)?;
+        if !view.settled {
+            return Ok(None);
+        }
+        view.settled = false;
+        self.write_view(&view)?;
+        Ok(Some(view))
+    }
+
     /// A thread is gone from its target: its pin, mute, unseen mark and "Tell me when it
     /// finishes" go. A dismissal stays
     /// — a thread trimmed by the target's discovery caps may come back and must stay hidden.

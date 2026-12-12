@@ -1445,7 +1445,9 @@ cache" does not touch them, and a cache schema change does not drop them.
 
 A settled thread is retained in the discovery index and carries a hub-owned persistent
 view flag. Settlement neither archives nor changes the native conversation. It may be
-reversed with Unsettle and does not change the thread’s activity or ownership. An agent can
+reversed with Unsettle and does not change the thread’s activity or ownership. The hub also
+clears the flag when the target accepts a user message, including a queued message, a steer
+or a shell command. Rejected sends, agent messages and scheduled wakes leave it alone. An agent can
 request settlement of its own thread via `settle_thread` only after the entire conversation's
 outstanding objective has been delivered and verified, or explicitly closed by the user
 (or the direct parent for a delegated task). Intermediate results, failures, blockers and
