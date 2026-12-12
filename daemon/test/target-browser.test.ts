@@ -164,7 +164,9 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   }
   const env = {
     HIRDD_TARGET_BROWSERS: JSON.stringify([{ id: "edge", name: "Test browser", userDataDir: udd, executable: browser,
-      args: ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${udd}`, `--load-extension=${ext}`] }]),
+      args: ["--headless=new", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${udd}`, `--load-extension=${ext}`,
+        // CI runners (Ubuntu 24.04) forbid the unprivileged user namespaces Chromium's sandbox needs.
+        ...(process.env.CI ? ["--no-sandbox", `--enable-logging=stderr`, `--log-file=${path.join(work, "browser.log")}`] : [])] }]),
   };
   // A page for the tools.
   const page = http.createServer((q, r) => {
@@ -251,9 +253,61 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   await service.call({ threadId: thread, action: { kind: "close", tab: again.tab } } as any);
   assert.deepEqual(((await service.call({ threadId: thread, action: { kind: "list" } } as any)) as any).tabs, []);
 
-  // Forgetting the pairing disconnects the profile and the extension forgets it too.
+  // Forgetting the pairing disconnects the profile; the listener stops.
+  const port = (await service.list()).listener.port!;
   const pairing = (await service.list()).browsers.flatMap(b => b.profiles).find(p => p.pairing)!.pairing!.id;
   service.unpair(pairing);
   await until("the profile to disconnect", () => !service.available());
   assert.equal((await service.list()).listener.listening, false);
+
+  // Something else takes the port and claims to be ready without proving anything: the
+  // extension carries out nothing for it.
+  await service.close();
+  const { WebSocketServer } = await import("ws");
+  const impostor = new WebSocketServer({ host: "127.0.0.1", port, path: "/hird-browser" });
+  const heard: any[] = [];
+  impostor.on("connection", sock => {
+    sock.on("message", d => heard.push(JSON.parse(String(d))));
+    sock.send(JSON.stringify({ t: "ready" }));
+    sock.send(JSON.stringify({ t: "call", id: 1, op: "tabs.query", args: {} }));
+    sock.send(JSON.stringify({ t: "paired", pairing: "p-evil", secret: "evil" }));
+  });
+  try {
+    await until("the extension to dial the impostor", () => heard.some(m => m.t === "hello"), 60_000);
+    await new Promise(r => setTimeout(r, 2000));
+    assert.ok(!heard.some(m => m.t === "result"), "no operation was carried out for an unproven server");
+  } finally {
+    impostor.close();
+  }
+});
+
+test("a tab that cannot be driven leaves nothing behind, and agents lose existing tabs when the user says so", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const calls: string[] = [];
+  let refuseAttach = true;
+  const pairing = { id: "p-test", secret: "s", agents: true, pairedAt: 0 };
+  (service.bridge as any).stored.pairings.push(pairing);
+  const fake = Object.assign(new (await import("node:events")).EventEmitter(), {
+    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async (op: string) => {
+      calls.push(op);
+      if (op === "windows.create") return { windowId: 9, tabs: [{ tabId: 5, url: "about:blank", title: "" }] };
+      if (op === "debugger.attach" && refuseAttach) throw new Error("Cannot attach to this target.");
+      if (op === "tabs.update") setTimeout(() => (service as any).onEvent(fake, { name: "tabs.updated", tabId: 5, url: "http://x/", title: "X", status: "complete" }), 5);
+      return {};
+    },
+  });
+  service.bridge.connections.set("p-test", fake as any);
+  await assert.rejects(service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any), /would not let HIRD drive/);
+  assert.ok(calls.includes("tabs.remove"), "the window is closed again");
+  assert.equal(service.servesThread("th"), false, "and the thread is not held there");
+
+  refuseAttach = false;
+  const opened = await service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any) as any;
+  assert.equal(service.servesThread("th"), true);
+  service.setAgents("p-test", false);
+  assert.equal(service.servesThread("th"), false, "the thread goes back to the window");
+  await assert.rejects(service.call({ threadId: "th", action: { kind: "eval", tab: opened.tab, expression: "1" } } as any), /stopped agents/);
 });

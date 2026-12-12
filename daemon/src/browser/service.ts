@@ -171,9 +171,14 @@ export class TargetBrowserService {
     return undefined;
   }
 
-  /** The thread already has tabs here, so its calls stay here. */
+  /** Agents may still use the profile holding this pairing (the user can turn it off). */
+  private agentsAllowed(pairing: string): boolean {
+    return this.bridge.pairings().some(p => p.id === pairing && p.agents);
+  }
+
+  /** The thread already has tabs here in a profile agents may still use, so its calls stay here. */
   servesThread(threadId: string): boolean {
-    for (const t of this.tabs.values()) if (t.threadId === threadId) return true;
+    for (const t of this.tabs.values()) if (t.threadId === threadId && this.agentsAllowed(t.pairing)) return true;
     return false;
   }
 
@@ -199,16 +204,26 @@ export class TargetBrowserService {
       const tab: AgentTab = { name: `tb-${this.nextTab++}`, threadId: p.threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
         url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
       this.tabs.set(tab.name, tab);
-      await this.attach(conn, tab);
       const started = Date.now();
-      tab.loadStarted = started;
-      await conn.call("tabs.update", { tabId: tab.tabId, url });
+      try {
+        await this.attach(conn, tab);
+        tab.loadStarted = started;
+        await conn.call("tabs.update", { tabId: tab.tabId, url });
+      } catch (e) {
+        // Nothing is left behind: not the entry, not the window.
+        this.tabs.delete(tab.name);
+        await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* gone */ });
+        throw e instanceof RpcError ? e : new RpcError("internal_error", (e as Error).message);
+      }
       const state = await this.waitLoad(tab, started);
       return { kind: "open", ...state };
     }
     const name = (action as { tab: string }).tab;
     const tab = this.tabs.get(name);
     if (!tab || tab.threadId !== p.threadId) throw noTab(name);
+    if (!this.agentsAllowed(tab.pairing)) {
+      throw new RpcError("policy_denied", "The user stopped agents using this browser profile.");
+    }
     const conn = this.bridge.connections.get(tab.pairing);
     if (!conn?.open) throw new RpcError("internal_error", "The browser profile holding this tab is not connected.");
     if (action.kind === "close") {
