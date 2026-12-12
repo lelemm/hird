@@ -132,7 +132,8 @@ Rules:
 - **Proposed (P633), built — harness maintenance on the user's click.** An instance whose
   adapter names the harness's own commands reports the capabilities `harnessSignIn`,
   `harnessUpdate` and `harnessDaemonRestart`, with `ProviderDescriptor.maintenance`
-  (`updateAvailable`, `daemonRunning`, `daemonInstalled`, `installHint`). A client runs one with
+  (`updateAvailable`, `cliVersion`, `daemonPackage`, `updateParts`, `daemonRunning`,
+  `daemonInstalled`, `installHint`). A client runs one with
   `providerInstance/maintain` (`opId`, `instance`, `action`, `confirmed`), inside the operation
   log: a repeated id answers the first outcome and runs nothing. The commands, verified on
   codex-cli 0.172.0 and Claude Code 2.1.332
