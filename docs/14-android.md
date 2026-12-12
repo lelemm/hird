@@ -282,6 +282,16 @@ closed each socket. With a surviving socket buffered dictation and stream bytes
 continue in order. A new socket restarts dictation from the retained recording
 and catches up the transcript from its journal position (P617–P618).
 
+**Emulator check (P700).** With 250–300 ms each way and the debug cellular VPN
+hint, a deterministic 16 s pause during dictation previously caused a second
+hello at 8.85 s and two starts competing for the same recording. The updated
+phone kept its connection and sent audio at 16.39 s. A 26 s pause instead
+produced a hello at 24.83 s and a successful replacement start at 26.33 s.
+The hub rejected the delayed start on the old socket. After a forced TCP close
+the first post-hello request took 0.82 s (previously 0.89 s). These are single
+observations on the shaped proxy, with random stalls disabled for the timed
+pauses. They do not measure a real radio switch.
+
 ### Connection history (P702)
 
 In **Settings → Advanced → Hub**, enable **Diagnostic telemetry** to collect phone

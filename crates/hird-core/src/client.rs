@@ -3881,7 +3881,13 @@ impl Client {
         let t = state.transcripts.get(key);
         let loading = || if t.is_some_and(|t| !t.items().is_empty()) { Syncing } else { Opening };
         if state.hub.reconnecting || state.hub.last_error.is_some() && !state.hub.attached {
-            return Offline("The hub is disconnected.");
+            // The composer or hub card already owns reconnection. A history
+            // retry cannot reconnect the hub and obscures the cached transcript.
+            return if t.is_some_and(|t| !t.items().is_empty() || t.position.is_some()) {
+                Ready
+            } else {
+                Opening
+            };
         }
         if self.history_opening(key) { return loading(); }
         if let Some(target) = state.target(&key.target) {
@@ -6571,7 +6577,10 @@ mod history_tests {
         assert_eq!(client.history_status(&key), Syncing);
         assert_eq!(client.state.transcripts[&key].items().len(), 1);
         client.state.hub.reconnecting = true;
-        assert_eq!(client.history_status(&key), Offline("The hub is disconnected."));
+        assert_eq!(client.history_status(&key), Ready, "no second retry above cached messages");
+        client.state.hub.offer_recovery = true;
+        assert_eq!(client.history_status(&key), Ready, "the hub card owns Retry");
+        assert_eq!(client.history_status(&ThreadKey::new(key.target.clone(), ThreadId::new("uncached"))), Opening);
         assert_eq!(client.state.transcripts[&key].items().len(), 1);
     }
 
