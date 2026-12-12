@@ -369,6 +369,10 @@ pub struct ProviderDescriptor {
     /// Default effective image-generation backend verified by the live adapter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_generation_backend: Option<String>,
+    /// What the user can do to this instance's harness from Settings (P633, *Proposed*):
+    /// sign in, update, restart its daemon. Present only with the matching capabilities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<super::HarnessMaintenance>,
 }
 
 impl ProviderDescriptor {

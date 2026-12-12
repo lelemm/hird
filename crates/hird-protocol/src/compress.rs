@@ -139,7 +139,7 @@ pub const SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Methods whose messages may carry a secret (an answer to a secret question or form field, an
 /// SSH password). A message frame naming one never enters the compressed context.
-pub const SECRET_METHODS: [&str; 3] = ["\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\""];
+pub const SECRET_METHODS: [&str; 4] = ["\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\"", "\"providerInstance/signInCode\""];
 
 /// Whether an encoded frame must travel plain: a JSON message that names a
 /// [`SECRET_METHODS`] method anywhere (a routed `hub/request` names it in its params), or a

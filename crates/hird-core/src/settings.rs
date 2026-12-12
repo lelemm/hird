@@ -15,6 +15,7 @@ pub mod auxiliary;
 pub mod agent_calls;
 pub mod hubs;
 pub mod keyboard;
+pub mod maintenance;
 pub mod preferences;
 pub mod skills;
 pub mod targets_page;
@@ -509,6 +510,14 @@ pub struct InstanceRow {
     pub home: Option<HomeField>,
     /// Available model guidance editors on this instance.
     pub model_guidance: Vec<ModelGuidanceRow>,
+    /// Sign in, update, restart its daemon (P633): from capabilities, `maintenance` and status.
+    pub offers: Vec<maintenance::MaintenanceOffer>,
+    /// The last maintenance the user started here, under the row: one line, or one per step
+    /// (an update of the CLI then the daemon's package, P674). The last line carries a waiting
+    /// sign-in.
+    pub outcome: Vec<maintenance::OutcomeLine>,
+    /// A sign-in waits for the code its page shows: the field is shown.
+    pub wants_code: bool,
 }
 
 impl InstanceRow {
@@ -797,10 +806,13 @@ pub fn providers_view(state: &AppState, target: &TargetId) -> Option<ProvidersVi
             if let Some(a) = &p.store.account {
                 facts.push(format!("account: {a}"));
             }
-            let status = match (&p.status, &p.status_message) {
+            // Not installed: how the harness says to install it; HIRD never installs one (P633).
+            let detail = maintenance::install_hint(p).or(p.status_message.as_deref());
+            let status = match (&p.status, detail) {
                 (ProviderStatus::Ready, _) | (_, None) => status_word(&p.status).to_owned(),
                 (_, Some(m)) => format!("{} · {m}", status_word(&p.status)),
             };
+            let last = state.maintenance.get(&(target.clone(), p.instance.clone()));
             let guidance_editable = p.capabilities.contains(&Capability::ModelBestUse);
             let availability = p.capabilities.contains(&Capability::ModelAvailability);
             let explanations = p.capabilities.contains(&Capability::CommandExplanations);
@@ -838,6 +850,9 @@ pub fn providers_view(state: &AppState, target: &TargetId) -> Option<ProvidersVi
                     effective: p.store.home.as_ref().map(ToString::to_string),
                 }),
                 model_guidance,
+                offers: maintenance::offers(p, last.is_some_and(maintenance::MaintenanceState::running), !t.connected()),
+                outcome: last.map(maintenance::MaintenanceState::lines).unwrap_or_default(),
+                wants_code: t.connected() && last.is_some_and(maintenance::MaintenanceState::wants_code),
             }
         })
         .collect();

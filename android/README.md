@@ -262,6 +262,11 @@ Its commands start turns, streams, approvals and an agent's call in its threads 
 `lossy`), and report what crossed it per method since a `mark` (`snap`), with chosen messages
 kept whole (`kept`, `full`: the hello, compression, dictation, `op/settle`, visibility,
 requests). `quit` ends it; remove its directory before the next run.
+With `HIRD_EMU_HARNESS=1` the fake instance also gets a fake harness CLI on its `PATH` (P633):
+**Update to 2.0.0…** (CLI and daemon package), **daemon still on 1.0.0 · Restart**, and a second,
+signed-out instance with **Sign in…** and an update that never finishes (uncertain after 3 s);
+every command it is given is appended to `$HIRD_EMU_DIR/harness*/cli.log`. Never the user's real
+Codex or Claude Code.
 
 For an ICE smoke test with the actual Android WebRTC library (no hub or provider needed), build
 and install the debug and instrumentation APKs, grant the debug app microphone permission, and

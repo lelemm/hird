@@ -46,6 +46,14 @@ open_enum! {
         /// instance or in a thread's effective capabilities: the harness can be told which
         /// language the call speaks (docs/plan/voice-call.md § Language).
         VoiceCallLanguage = "voiceCallLanguage",
+        /// On an instance (P633, *Proposed*): `providerInstance/maintain` can run the
+        /// harness's own sign-in on the user's click.
+        HarnessSignIn = "harnessSignIn",
+        /// On an instance: `providerInstance/maintain` can run the harness's own updater.
+        HarnessUpdate = "harnessUpdate",
+        /// On an instance: `providerInstance/maintain` can restart the harness's daemon, after
+        /// a confirmation listing the turns it would interrupt.
+        HarnessDaemonRestart = "harnessDaemonRestart",
         VoiceCallPresence = "voiceCallPresence",
         /// Permission mode can change during a running turn.
         ModeChangeLive = "modeChangeLive",

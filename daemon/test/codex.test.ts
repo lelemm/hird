@@ -1245,9 +1245,12 @@ test("codex backend: an explicit socket is connect-only; distinct failure reason
     const start = log.find((l) => l.args.join(" ") === "app-server daemon start")!;
     assert.equal(start.env.CODEX_HOME, path.join(dir, "ch"));
     // Running now: a second probe does not start anything.
-    const before = log.length;
+    // (Each probe reads the versions with the read-only `app-server daemon version`, P633.)
+    const starts = () => log.filter((l) => l.args.join(" ") !== "app-server daemon version").length;
+    const before = starts();
     await p.probe();
-    assert.equal(log.length, before);
+    assert.equal(starts(), before);
+    assert.ok(log.some((l) => l.args.join(" ") === "app-server daemon version"));
     await p.dispose();
     await (fake as FakeCodex | null)?.close();
 
@@ -1931,4 +1934,77 @@ test("Codex refuses incomplete side-chat context, retains recent text and verifi
     const session = await open();
     await session.close();
   } finally { await r.done(); }
+});
+
+test("codex maintenance (P633, P674): versions from Codex itself; the steps each button runs; nothing for a connect-only instance", async () => {
+  const dir = tmp();
+  const fake = await FakeCodex.start(path.join(dir, "ch", "app-server-control", "app-server-control.sock"));
+  fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
+  fake.handlers.set("model/list", () => ({ data: [], nextCursor: null }));
+  try {
+    const bin = fakeCodexBin(path.join(dir, ".local", "bin"));
+    // Codex's own update check, as codex-cli 0.172.0 keeps it.
+    const latest = (v: string) => fs.writeFileSync(path.join(dir, "ch", "version.json"), JSON.stringify({ latest_version: v, last_checked_at: "2026-12-09T15:39:14Z", dismissed_version: null }));
+    latest("0.175.0");
+    const versions = (managed: string, running: string) => ({ code: 0, stderr: "", stdout: JSON.stringify({
+      status: "running", backend: "pid", managedCodexVersion: managed, cliVersion: "0.172.0", appServerVersion: running }) });
+    const home = path.join(dir, "ch");
+    const steps = async (p: CodexProvider, action: "signIn" | "update" | "restartDaemon") =>
+      ((await p.maintenanceCommand(action)) ?? []).map((c) => ({ part: c.part, file: c.file, args: c.args, home: c.env.CODEX_HOME, interrupts: c.interruptsWork === true }));
+
+    // The owner's machine on 2026-12-12: CLI 0.172.0, daemon package and server 0.177.3, Codex's
+    // check says 0.175.0. The package is current, so Update runs only `codex update`, and a
+    // restart (which runs the same package) is not offered.
+    const log: ExecLog = [];
+    const p = homeProvider(dir, scriptedExec({ "app-server daemon version": versions("0.177.3", "0.177.3") }, log));
+    const r = await p.probe();
+    assert.equal(r.status, "ready", JSON.stringify(r.statusMessage));
+    for (const cap of ["harnessSignIn", "harnessUpdate", "harnessDaemonRestart"] as const) assert.ok(r.capabilities.includes(cap), cap);
+    assert.deepEqual(r.maintenance, { updateAvailable: "0.175.0", cliVersion: "0.172.0", daemonPackage: "0.177.3",
+      updateParts: [{ part: "cli", command: "codex update", from: "0.172.0", to: "0.175.0", interruptsWork: false }] });
+    assert.deepEqual(log.map((l) => l.args.join(" ")), ["app-server daemon version"], "the probe only reads versions");
+    assert.equal(log[0]!.env.CODEX_HOME, home);
+    assert.deepEqual(await steps(p, "signIn"), [{ part: "cli", file: bin, args: ["login", "--device-auth"], home, interrupts: false }]);
+    assert.deepEqual(await steps(p, "update"), [{ part: "cli", file: bin, args: ["update"], home, interrupts: false }]);
+    assert.deepEqual(await steps(p, "restartDaemon"), [{ part: "daemon", file: bin, args: ["app-server", "daemon", "restart"], home, interrupts: true }]);
+    await p.dispose();
+
+    // Both behind: the CLI first, then the daemon package (it may interrupt work), never `--from-cli`.
+    latest("0.180.0");
+    const p1 = homeProvider(dir, scriptedExec({ "app-server daemon version": versions("0.177.3", "0.177.3") }, []));
+    assert.deepEqual((await p1.probe()).maintenance?.updateParts?.map((s) => [s.part, s.command, s.from, s.to, s.interruptsWork]), [
+      ["cli", "codex update", "0.172.0", "0.180.0", false],
+      ["daemon", "codex app-server daemon update --yes", "0.177.3", "0.180.0", true],
+    ]);
+    assert.deepEqual(await steps(p1, "update"), [
+      { part: "cli", file: bin, args: ["update"], home, interrupts: false },
+      { part: "daemon", file: bin, args: ["app-server", "daemon", "update", "--yes"], home, interrupts: true },
+    ]);
+    await p1.dispose();
+
+    // Both current: nothing to update.
+    latest("0.172.0");
+    const p0 = homeProvider(dir, scriptedExec({ "app-server daemon version": versions("0.177.3", "0.177.3") }, []));
+    assert.deepEqual((await p0.probe()).maintenance?.updateParts, []);
+    assert.deepEqual(await steps(p0, "update"), []);
+    await p0.dispose();
+
+    // A newer package installed while the old server still runs: restart offered onto it.
+    latest("0.175.0");
+    const p2 = homeProvider(dir, scriptedExec({ "app-server daemon version": versions("0.178.0", "0.177.3") }, []));
+    const m2 = (await p2.probe()).maintenance;
+    assert.equal(m2?.daemonRunning, "0.177.3");
+    assert.equal(m2?.daemonInstalled, "0.178.0");
+    await p2.dispose();
+
+    // An explicit socket is connect-only (P13): no maintenance, nothing run.
+    const p3 = homeProvider(dir, failExec, path.join(dir, "ch", "app-server-control", "app-server-control.sock"));
+    const r3 = await p3.probe();
+    assert.ok(!r3.capabilities.some((c) => c.startsWith("harness")));
+    assert.equal(await p3.maintenanceCommand("update"), null);
+    await p3.dispose();
+  } finally {
+    await fake.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -611,6 +611,12 @@ pub struct AppState {
     /// A harness-home change that leads to another store, waiting for the user's
     /// confirmation (P300). Never sent again on its own.
     pub home_confirm: Option<crate::settings::HomeConfirm>,
+    /// A harness update or daemon restart waiting for the user's confirmation (P633). Never
+    /// sent again on its own.
+    pub maintain_confirm: Option<crate::settings::maintenance::MaintenanceConfirm>,
+    /// Per (target, instance): the last harness maintenance the user started there (P633),
+    /// shown under the instance's row.
+    pub maintenance: std::collections::HashMap<(TargetId, InstanceId), crate::settings::maintenance::MaintenanceState>,
     /// SEAM (wire field missing): the WSL master switch (off by default). The hub settings
     /// carry no such field; window-local.
     pub wsl_on: bool,

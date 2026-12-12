@@ -126,14 +126,41 @@ Rules:
   when the instance or process sets it, else the first found on `PATH`, in `~/.local/bin`, or
   in `$CODEX_HOME/packages/standalone/current/bin` — where Codex's installer puts it, and which
   a non-login `PATH` leaves out; a folder found off `PATH` is added to the end of the `PATH` it
-  runs with (P130). `hirdd` **starts** the daemon; it never stops,
-  restarts, or updates it — those can interrupt work that is not HIRD's.
-  **Proposed (P633):** on the user's explicit click in Settings → Providers, and only then,
-  `hirdd` runs the harness's own update and its own daemon restart, after showing the turns
-  that would be interrupted. codex-cli 0.172.0 has `codex update` and, under
-  `codex app-server daemon`, `restart`, `stop`, `update` ("may interrupt running work") and
-  `version`; which of them each button runs is to be settled against the installed tool.
-  Invariant 11 changes with this decision, not before it.
+  runs with (P130). `hirdd` **starts** the daemon by itself; it stops, restarts or updates
+  one only on the user's explicit action, after showing what would be interrupted (invariant
+  11, P13 as amended by P633) — those can interrupt work that is not HIRD's.
+- **Proposed (P633), built — harness maintenance on the user's click.** An instance whose
+  adapter names the harness's own commands reports the capabilities `harnessSignIn`,
+  `harnessUpdate` and `harnessDaemonRestart`, with `ProviderDescriptor.maintenance`
+  (`updateAvailable`, `daemonRunning`, `daemonInstalled`, `installHint`). A client runs one with
+  `providerInstance/maintain` (`opId`, `instance`, `action`, `confirmed`), inside the operation
+  log: a repeated id answers the first outcome and runs nothing. The commands, verified on
+  codex-cli 0.172.0 and Claude Code 2.1.332
+  ([research](research/harness-surfaces.md#harness-maintenance-sign-in-update-daemon-restart-verified-2026-12-12-p633)):
+
+  | Action | Codex | Claude Code |
+  | --- | --- | --- |
+  | `signIn` | `codex login --device-auth` (address and one-time code) | `claude auth login` (address; the code the page shows comes back through `providerInstance/signInCode`) |
+  | `update` | Two recorded steps (P674): `codex update` (the CLI), then `codex app-server daemon update --yes` (the daemon's package; it may interrupt running work), each only when `latest_version` in `$CODEX_HOME/version.json` is newer than that part (both when it is unknown); never `--from-cli` | `claude update`, one step; no version is known beforehand (P675) |
+  | `restartDaemon` | `codex app-server daemon restart`, offered when `codex app-server daemon version` says the managed package is newer than the running server (P674) | — (no daemon) |
+
+  They run under the instance's environment (its `CODEX_HOME` / `CLAUDE_CONFIG_DIR`), with the
+  executable the instance already uses and arguments HIRD builds. An instance with an explicit
+  socket is connect-only and offers none. The descriptor's `maintenance.updateParts` says what
+  an update would change (part, command, from → to); empty, nothing is offered. `update` and
+  `restartDaemon` answer `needsConfirmation` — the steps, and when one may interrupt work (a
+  restart, a daemon package update) every turn it would interrupt (threads of the same store
+  with a running turn in HIRD or known to be in use elsewhere) — until the request carries
+  `confirmed`, sent with a new operation id; a confirmed request whose plan has a step that was
+  not shown asks again. The steps run in order, each recorded in `steps`; one that does not
+  finish well leaves the rest `notStarted`. A command that exits 0 is `done`,
+  one that exits otherwise `failed` (with its last lines); one cut off by its time limit (10
+  minutes for an update, 2 for a restart) is `uncertain` and is never re-sent. A sign-in answers
+  `signInStarted` once its address is printed and goes on until the user finishes it in the
+  browser (15 minutes at most); its end is announced with `providerInstance/maintenance`. After
+  every command the instance is probed again. Nothing here runs by itself, from a schedule, a
+  timer or an agent's call; the `hird` MCP tools have none of it. **HIRD never installs a
+  harness:** *not installed* stays a status with `installHint`.
 - On Windows, discovery also checks per-user npm and WinGet locations and the Codex and
   Claude desktop applications' bundled CLIs. An existing native Codex daemon is reached
   through `codex app-server proxy` over its control socket. A desktop CLI without the full
@@ -899,7 +926,7 @@ codex-cli 0.172.0 (the `--experimental` schema; `rust-v0.172.0`
   tail into the thread as user messages when the session ends; those arrive as ordinary items.
 - **End.** `voiceCall/end` → `thread/realtime/stop`; `thread/realtime/closed` (or 4 s) ends the
   call. `thread/realtime/error`, a close for another reason, the Codex connection dropping, or
-  the host connection dropping end it too. The Codex daemon is never stopped (invariant 11).
+  the host connection dropping end it too. The call never stops the Codex daemon (invariant 11).
 - **Caveats.** EXPERIMENTAL and changing between releases. The realtime model's audio is billed
   to the user's Codex plan or key. A target whose Codex config sets `realtime.type =
   "transcription"` refuses the call with Codex's words.

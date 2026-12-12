@@ -78,6 +78,8 @@ import type {
   TurnOverrides,
 } from "../types.js";
 import { CompactionUnconfirmed, InputOutcomeUnknown, PeerInputDenied, SideChatRefused, NativeHistoryMissing } from "../types.js";
+import type { MaintenanceStepCommand } from "../maintenance.js";
+import type { MaintenanceAction } from "../../protocol/generated/index.js";
 import { peerXml, supportsPeerInput as harnessVersionAtLeast } from "../../mesh/format.js";
 import { ASK_TOOL, answeredInput, approvalRequest, approvalResult, delegablePlanExit, normaliseQuestions, proposedPlan, type ToolPermissionContext } from "./questions.js";
 import { EXECUTABLE_VAR, findExecutable, loadRealSdk, realCli, subagentFiles, type AgentEntry, type ClaudeCli, type ClaudeSdk, type SdkQuery, type SubagentFile } from "./sdk.js";
@@ -844,6 +846,45 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   async probe(): Promise<ProbeResult> {
+    const result = await this.probeHarness();
+    // Maintenance on the user's click (P633, *Proposed*): Claude Code's own sign-in and updater.
+    // It reports no newer version without installing it, so Update is offered without one.
+    if (result.status === "notInstalled") {
+      return { ...result, maintenance: { installHint: "Install Claude Code on this target the way its documentation says, then Refresh. HIRD does not install it." } };
+    }
+    if (!this.options.executable || result.status === "unreachable") return result;
+    const extra = (["harnessSignIn", "harnessUpdate"] as const).filter((c) => !result.capabilities.includes(c));
+    const version = result.harnessVersion ?? null;
+    return { ...result, capabilities: [...result.capabilities, ...extra], maintenance: {
+      ...(version ? { cliVersion: version } : {}),
+      // One part, no known target version: `claude update` checks and installs (P675).
+      updateParts: [{ part: "cli", command: "claude update", ...(version ? { from: version } : {}), interruptsWork: false }],
+    } };
+  }
+
+  /**
+   * The command for each button (verified on Claude Code 2.1.332, docs/research/harness-surfaces.md):
+   * sign-in is `claude auth login`, which prints the address and then reads the code the page
+   * shows ("Paste code here if prompted"); update is `claude update`, which checks and installs
+   * a newer version if there is one (through the package manager for a package-manager install).
+   * Claude Code has no daemon.
+   */
+  async maintenanceCommand(action: MaintenanceAction): Promise<MaintenanceStepCommand[] | null> {
+    const exe = this.options.executable;
+    if (!exe) return null;
+    const env = { ...this.options.env };
+    const from = this.harnessVersion ?? null;
+    switch (action) {
+      case "signIn":
+        return [{ part: "cli", file: exe, args: ["auth", "login"], env, display: "claude auth login", timeoutMs: 15 * 60_000, signIn: { acceptsCode: true } }];
+      case "update":
+        return [{ part: "cli", file: exe, args: ["update"], env, display: "claude update", timeoutMs: 10 * 60_000, from }];
+      default:
+        return null;
+    }
+  }
+
+  private async probeHarness(): Promise<ProbeResult> {
     const exe = this.options.executable;
     if (!exe || !this.cli) return this.result("notInstalled", "Claude Code (`claude`) was not found on this target");
     const version = await this.cli.version();

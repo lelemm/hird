@@ -864,6 +864,7 @@ fn providers(app: &HirdApp, target: Option<&TargetId>) -> Value {
             }));
         }
         rows.push(instance);
+        maintenance_rows(app, target, row, native, v.offline, offline.as_deref(), &base, &mut rows);
         // The harness home (P300): the folder in use, Change, the inline field, and the
         // confirmation when the new folder is another store.
         if let Some(home) = &row.home {
@@ -2031,6 +2032,44 @@ pub(super) fn command(
             app.ui.set.home_edit = None;
             return Ok(());
         }
+        "provider.maintain" => {
+            let target = connected_target(app, values)?;
+            let instance = instance_id(app, &target, values)?;
+            let wanted = hird_core::settings::maintenance::action_from_key(string(values, "action"))
+                .ok_or("This maintenance action is unavailable.")?;
+            // Only what the row offers now (capabilities, status, nothing in flight).
+            model::providers_view(&app.client.state, &target)
+                .and_then(|v| v.rows.into_iter().find(|row| row.instance == instance))
+                .filter(|row| row.offers.iter().any(|o| o.action == wanted))
+                .ok_or("This instance does not offer that now.")?;
+            Action::Maintain(target, instance, wanted)
+        }
+        "provider.maintainConfirm" => Action::ConfirmMaintenance,
+        "provider.maintainCancel" => Action::CancelMaintenance,
+        "provider.maintenanceClear" => {
+            let target = target_id(app, values)?;
+            let instance = instance_id(app, &target, values)?;
+            Action::DismissMaintenance(target, instance)
+        }
+        "provider.signInOpen" => {
+            let target = target_id(app, values)?;
+            let instance = instance_id(app, &target, values)?;
+            let url = model::providers_view(&app.client.state, &target)
+                .and_then(|v| v.rows.into_iter().find(|row| row.instance == instance))
+                .and_then(|row| row.outcome.into_iter().find_map(|o| o.sign_in))
+                .and_then(|w| w.url)
+                .ok_or("No sign-in is waiting here.")?;
+            Action::OpenUrl(url)
+        }
+        "provider.signInCode" => {
+            let target = connected_target(app, values)?;
+            let instance = instance_id(app, &target, values)?;
+            let code = string(values, "code").trim();
+            if code.is_empty() {
+                return Err("Paste the code the sign-in page shows.".into());
+            }
+            Action::SignInCode(target, instance, crate::app::SecretCode(code.to_owned()))
+        }
         "provider.homeConfirm" => Action::ConfirmInstanceHome,
         "provider.homeKeep" => Action::CancelInstanceHome,
         "provider.homeEdit" => {
@@ -2340,6 +2379,68 @@ fn checked(values: &Value) -> Result<bool, String> {
     values["checked"]
         .as_bool()
         .ok_or_else(|| "The switch value is missing.".into())
+}
+
+/// Sign in, update, restart the daemon (P633): the offers, the last outcome with what it needs
+/// from the user, and on Android the confirmation (the desktop shows it as a dialog).
+#[allow(clippy::too_many_arguments)]
+fn maintenance_rows(app: &HirdApp, target: &TargetId, row: &model::InstanceRow, native: bool, offline: bool,
+    offline_reason: Option<&str>, base: &str, rows: &mut Vec<Value>) {
+    use hird_core::settings::maintenance as maint;
+    let context = |extra: Value| with(json!({ "target": target, "instance": row.instance }), extra);
+    for offer in &row.offers {
+        let key = maint::action_key(&offer.action);
+        let mut control = args(action("provider.maintain", &offer.label, !offline), context(json!({ "action": key })));
+        let anchor = format!("{base}.maintain.{key}");
+        if native {
+            control = with(control, json!({ "anchor": format!("{anchor}.action"), "kind": "quiet", "detail": offline_reason }));
+            rows.push(json!({ "id": format!("maintain:{target}:{}:{key}", row.instance), "anchor": anchor, "label": offer.line,
+                "layout": "setting", "providerIndent": true, "labelColumn": true, "actions": [control] }));
+        } else {
+            rows.push(json!({ "id": format!("maintain:{target}:{}:{key}", row.instance), "label": offer.line, "actions": [control] }));
+        }
+    }
+    // One row per line (an update's steps, P674); the actions go on the last.
+    let count = row.outcome.len();
+    for (index, outcome) in row.outcome.iter().enumerate() {
+        let mut acts = Vec::new();
+        if index + 1 == count {
+        if let Some(wait) = &outcome.sign_in {
+            if wait.url.is_some() {
+                acts.push(primary(args(action("provider.signInOpen", maint::OPEN_PAGE, true), context(json!({})))));
+            }
+            if let Some(code) = &wait.user_code {
+                acts.push(with(action("provider.signInCopy", "Copy code", true), json!({ "kind": "copy", "text": code })));
+            }
+        }
+        if !row.offers.is_empty() || outcome.sign_in.is_some() {
+            acts.push(args(action("provider.maintenanceClear", "Clear", true), context(json!({}))));
+        }
+        }
+        let suffix = if index == 0 { String::new() } else { format!(".{index}") };
+        rows.push(json!({ "id": format!("maintenance:{target}:{}{suffix}", row.instance), "anchor": format!("{base}.maintenance{suffix}"),
+            "status": outcome.text, "detail": outcome.detail, "tone": outcome.tone.as_str(), "providerIndent": native,
+            "actions": acts }));
+    }
+    if row.wants_code {
+        // The code is a secret: the field starts empty, is a password field, and clears once sent.
+        let code = with(field("code", maint::CODE_LABEL, "", maint::CODE_PLACEHOLDER), json!({ "type": "password" }));
+        rows.push(json!({ "id": format!("sign-in-code:{target}:{}", row.instance), "layout": "inline", "providerIndent": native,
+            "fields": [code],
+            "actions": [submit(args(action("provider.signInCode", maint::SEND_CODE, !offline), context(json!({}))), true)] }));
+    }
+    if !native
+        && let Some(c) = app.client.state.maintain_confirm.as_ref().filter(|c| &c.target == target && c.instance == row.instance)
+    {
+        let confirm = action("provider.maintainConfirm", c.confirm_label(), !offline);
+        let confirm = if c.interrupts_work() { with(confirm, json!({ "kind": "danger" })) } else { primary(confirm) };
+        // The text on its own row, the buttons on the next: a long list of interrupted turns
+        // would otherwise squeeze the text beside them (checked on the emulator).
+        rows.push(json!({ "id": format!("maintain-confirm:{target}:{}", row.instance), "label": c.title(),
+            "status": c.text(), "tone": "warning" }));
+        rows.push(json!({ "id": format!("maintain-confirm-actions:{target}:{}", row.instance),
+            "actions": [confirm, action("provider.maintainCancel", "Cancel", true)] }));
+    }
 }
 
 fn target_id(app: &HirdApp, values: &Value) -> Result<TargetId, String> {
@@ -3353,5 +3454,84 @@ mod tests {
             target.as_ref() == Some(&local) && method == hird_protocol::methods::names::PROVIDER_REFRESH
                 && params.get("instance").is_none()
         }));
+    }
+
+    /// Every row of the Providers page, in order.
+    fn provider_rows(view: &Value) -> Vec<Value> {
+        view["sections"].as_array().into_iter().flatten()
+            .flat_map(|section| section["rows"].as_array().cloned().unwrap_or_default()).collect()
+    }
+
+    #[test]
+    fn harness_maintenance_rows_and_actions_reach_the_target() {
+        use hird_core::settings::maintenance::{CodeState, MaintenanceConfirm, MaintenanceState, SignInWait};
+        use hird_protocol::methods::names as m;
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        app.ui.platform = hird_core::input::Platform::Android;
+        let local = TargetId::new("local");
+        let record = app.client.state.targets.iter_mut().find(|t| t.entry.id == local).unwrap();
+        let provider = &mut record.providers[0];
+        provider.status = hird_protocol::ProviderStatus::NeedsAuth;
+        provider.capabilities.extend([hird_protocol::Capability::HarnessSignIn, hird_protocol::Capability::HarnessUpdate,
+            hird_protocol::Capability::HarnessDaemonRestart]);
+        provider.maintenance = Some(hird_protocol::HarnessMaintenance { daemon_running: Some("9.8".into()),
+            update_parts: vec![hird_protocol::MaintenanceStep { part: hird_protocol::HarnessPart::Cli, command: "x update".into(),
+                from: Some("9.0".into()), to: Some("9.9".into()), interrupts_work: false, outcome: None, reason: None, output: None }],
+            ..Default::default() });
+        let instance = provider.instance.clone();
+
+        let rows = provider_rows(&providers(&app, Some(&local)));
+        let labels: Vec<_> = rows.iter().filter(|r| r["id"].as_str().is_some_and(|id| id.starts_with("maintain:")))
+            .map(|r| (r["label"].as_str().unwrap().to_owned(), r["actions"][0]["label"].as_str().unwrap().to_owned())).collect();
+        assert_eq!(labels, [
+            ("Harness sign-in".to_owned(), "Sign in…".to_owned()),
+            ("CLI 9.0 → 9.9".to_owned(), "Update to 9.9…".to_owned()),
+            ("daemon still on 9.8".to_owned(), "Restart".to_owned()),
+        ]);
+        let restart = rows.iter().find(|r| r["label"] == "daemon still on 9.8").unwrap()["actions"][0].clone();
+        assert_eq!(restart["id"], "provider.maintain");
+        let before = app.demo.as_ref().unwrap().requests().len();
+        command(&mut app, &mut Some(local.clone()), "settings.action", &restart).unwrap();
+        let sent: Vec<_> = app.demo.as_ref().unwrap().requests()[before..].iter()
+            .filter(|(_, method, _)| method == m::PROVIDER_INSTANCE_MAINTAIN).map(|(_, _, p)| p.clone()).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0]["action"].as_str(), sent[0]["confirmed"].as_bool()), (Some("restartDaemon"), Some(false)));
+
+        // The confirmation (Android: a row; the desktop shows a dialog).
+        app.client.state.maintenance.clear();
+        app.client.state.maintain_confirm = Some(MaintenanceConfirm { target: local.clone(), instance: instance.clone(),
+            action: hird_protocol::MaintenanceAction::RestartDaemon, command: Some("x restart".into()), interrupts: Vec::new(), steps: Vec::new() });
+        let rows = provider_rows(&providers(&app, Some(&local)));
+        let confirm = rows.iter().find(|r| r["id"].as_str().is_some_and(|id| id.starts_with("maintain-confirm:"))).unwrap();
+        assert!(confirm["status"].as_str().unwrap().contains("No turn in HIRD would be interrupted."));
+        assert!(confirm["status"].as_str().unwrap().contains("Runs: x restart"), "a restart names its command, no version change");
+        let buttons = rows.iter().find(|r| r["id"].as_str().is_some_and(|id| id.starts_with("maintain-confirm-actions:"))).unwrap();
+        assert_eq!(buttons["actions"][0]["kind"], "danger");
+        let before = app.demo.as_ref().unwrap().requests().len();
+        command(&mut app, &mut Some(local.clone()), "settings.action", &buttons["actions"][0].clone()).unwrap();
+        let sent: Vec<_> = app.demo.as_ref().unwrap().requests()[before..].iter()
+            .filter(|(_, method, _)| method == m::PROVIDER_INSTANCE_MAINTAIN).map(|(_, _, p)| p.clone()).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["confirmed"], true);
+
+        // A sign-in that waits for the page's code: a password field, sent once.
+        app.client.state.maintenance.insert((local.clone(), instance), MaintenanceState::SignIn(SignInWait {
+            url: Some("https://example.test/login".into()), user_code: Some("WXYZ".into()), accepts_code: true, code: CodeState::NotSent }));
+        let rows = provider_rows(&providers(&app, Some(&local)));
+        let line = rows.iter().find(|r| r["id"].as_str().is_some_and(|id| id.starts_with("maintenance:"))).unwrap();
+        assert!(line["actions"].as_array().unwrap().iter().any(|a| a["kind"] == "copy" && a["text"] == "WXYZ"));
+        let open = line["actions"][0].clone();
+        assert_eq!(open["id"], "provider.signInOpen");
+        let field = rows.iter().find(|r| r["id"].as_str().is_some_and(|id| id.starts_with("sign-in-code:"))).unwrap();
+        assert_eq!((field["fields"][0]["type"].as_str(), field["fields"][0]["value"].as_str()), (Some("password"), Some("")));
+        let mut send = field["actions"][0].clone();
+        assert_eq!(send["clear"], true);
+        send["values"]["code"] = json!("pasted-secret");
+        let before = app.demo.as_ref().unwrap().requests().len();
+        command(&mut app, &mut Some(local.clone()), "settings.action", &send).unwrap();
+        let sent: Vec<_> = app.demo.as_ref().unwrap().requests()[before..].iter()
+            .filter(|(_, method, _)| method == m::PROVIDER_INSTANCE_SIGN_IN_CODE).map(|(_, _, p)| p.clone()).collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["code"], "pasted-secret");
     }
 }

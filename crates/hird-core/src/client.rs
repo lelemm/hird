@@ -192,6 +192,10 @@ enum Call {
     InstanceChanged(TargetId),
     /// A harness-home change (P300); a `store_change` refusal asks the user.
     InstanceHome { target: TargetId, instance: InstanceId, home: Option<String> },
+    /// `providerInstance/maintain` (P633): an update or a restart unconfirmed asks the user.
+    Maintain { target: TargetId, instance: InstanceId, action: hird_protocol::MaintenanceAction },
+    /// `providerInstance/signInCode` (P633).
+    SignInCode { target: TargetId, instance: InstanceId },
     FsList { target: TargetId, path: String },
     /// `skills/list` for a composer's scope.
     Skills(crate::skills::SkillScopeKey),
@@ -1856,6 +1860,10 @@ impl Client {
                 self.list_instances(&t);
                 self.routed(&t, m::PROVIDER_LIST, json!({}), Call::Providers(t.clone()));
             }
+            Call::Maintain { target, instance, action } => self.on_maintained(target, instance, action, result),
+            Call::SignInCode { target, instance } => {
+                self.set_code_state(&target, &instance, crate::settings::maintenance::CodeState::Sent);
+            }
             Call::ForkPreview { key, instance } => {
                 let state = match serde_json::from_value::<hird_protocol::ThreadForkPreviewResult>(result) {
                     Ok(r) => ForkPreviewState::Ready(r),
@@ -3010,6 +3018,21 @@ impl Client {
                     self.error(None, error.message.clone());
                 }
             }
+            // Shown under the row; never sent again by itself (invariant 10).
+            Call::Maintain { target, instance, action } => {
+                use crate::settings::maintenance::MaintenanceState as S;
+                let next = match error.code {
+                    ErrorCode::OutcomeUnknown => S::Uncertain { action, reason: Some(error.message.clone()) },
+                    ErrorCode::MethodNotFound => S::Failed { action, reason: "this target's hirdd cannot do that yet.".to_owned(), output: None },
+                    _ => S::Failed { action, reason: error.message.clone(), output: None },
+                };
+                self.state.maintenance.insert((target, instance), next);
+            }
+            Call::SignInCode { target, instance } => {
+                use crate::settings::maintenance::CodeState;
+                let next = if error.code == ErrorCode::OutcomeUnknown { CodeState::Uncertain } else { CodeState::Failed(error.message.clone()) };
+                self.set_code_state(&target, &instance, next);
+            }
             Call::InstanceHome { target, instance, home } => {
                 if error.code == ErrorCode::StoreChange {
                     // Another store: nothing changed; the user decides (P300).
@@ -3364,6 +3387,11 @@ impl Client {
             m::PROVIDER_UPDATED => {
                 if let Ok(p) = serde_json::from_value::<ProviderUpdatedParams>(n.params) {
                     self.state.apply_providers(&target, vec![p.provider], false);
+                }
+            }
+            m::PROVIDER_INSTANCE_MAINTENANCE => {
+                if let Ok(p) = serde_json::from_value::<hird_protocol::ProviderInstanceMaintenanceParams>(n.params) {
+                    self.on_maintenance_ended(target, p);
                 }
             }
             _ => {}
@@ -5777,6 +5805,121 @@ impl Client {
         self.state.home_confirm = None;
     }
 
+    /// Run a harness's own sign-in, updater or daemon restart on the user's click (P633).
+    /// An update or a restart unconfirmed runs nothing on the target: it answers with what it
+    /// would run and interrupt ([`AppState::maintain_confirm`]); `confirmed` is the user's
+    /// acceptance, sent with a new operation id. A lost answer is shown as uncertain and is
+    /// never sent again (invariant 10).
+    pub fn maintain_instance(&mut self, target: &TargetId, instance: &InstanceId, action: hird_protocol::MaintenanceAction, confirmed: bool) {
+        use crate::settings::maintenance::MaintenanceState as S;
+        let key = (target.clone(), instance.clone());
+        if self.state.maintenance.get(&key).is_some_and(S::running) {
+            return;
+        }
+        self.state.maintain_confirm = None;
+        let op_id = self.op_id();
+        let params = hird_protocol::ProviderInstanceMaintainParams { op_id, instance: instance.clone(), action: action.clone(), confirmed };
+        self.state.maintenance.insert(key, S::Running(action.clone()));
+        self.routed(target, m::PROVIDER_INSTANCE_MAINTAIN, json!(params),
+            Call::Maintain { target: target.clone(), instance: instance.clone(), action });
+    }
+
+    /// The user confirmed the waiting update or restart (P633).
+    pub fn confirm_maintenance(&mut self) {
+        if let Some(c) = self.state.maintain_confirm.take() {
+            self.maintain_instance(&c.target, &c.instance, c.action, true);
+        }
+    }
+
+    /// The user cancelled it: nothing ran.
+    pub fn cancel_maintenance(&mut self) {
+        self.state.maintain_confirm = None;
+    }
+
+    /// Clear the line under an instance's row.
+    pub fn dismiss_maintenance(&mut self, target: &TargetId, instance: &InstanceId) {
+        let key = (target.clone(), instance.clone());
+        if !self.state.maintenance.get(&key).is_some_and(crate::settings::maintenance::MaintenanceState::running) {
+            self.state.maintenance.remove(&key);
+        }
+    }
+
+    /// Send the code a sign-in page showed (P633). A secret: it goes into the request and
+    /// nowhere else — never logged, never kept.
+    pub fn send_sign_in_code(&mut self, target: &TargetId, instance: &InstanceId, code: &str) {
+        use crate::settings::maintenance::CodeState;
+        let code = code.trim();
+        let waiting = self.state.maintenance.get(&(target.clone(), instance.clone()))
+            .is_some_and(crate::settings::maintenance::MaintenanceState::wants_code);
+        if code.is_empty() || !waiting {
+            return;
+        }
+        let op_id = self.op_id();
+        let params = hird_protocol::ProviderInstanceSignInCodeParams { op_id, instance: instance.clone(), code: code.to_owned() };
+        self.set_code_state(target, instance, CodeState::Sending);
+        self.routed(target, m::PROVIDER_INSTANCE_SIGN_IN_CODE, json!(params),
+            Call::SignInCode { target: target.clone(), instance: instance.clone() });
+    }
+
+    fn set_code_state(&mut self, target: &TargetId, instance: &InstanceId, next: crate::settings::maintenance::CodeState) {
+        if let Some(crate::settings::maintenance::MaintenanceState::SignIn(w)) = self.state.maintenance.get_mut(&(target.clone(), instance.clone())) {
+            w.code = next;
+        }
+    }
+
+    fn on_maintained(&mut self, target: TargetId, instance: InstanceId, action: hird_protocol::MaintenanceAction, result: Value) {
+        use crate::settings::maintenance::{MaintenanceConfirm, MaintenanceState as S, SignInWait};
+        use hird_protocol::MaintenanceOutcomeKind as O;
+        let key = (target.clone(), instance.clone());
+        let r = match serde_json::from_value::<hird_protocol::ProviderInstanceMaintainResult>(result) {
+            Ok(r) => r,
+            Err(e) => {
+                // It answered, but not in words this window reads: what happened is not known.
+                self.state.maintenance.insert(key, S::Uncertain { action, reason: Some(format!("the answer could not be read: {e}")) });
+                return;
+            }
+        };
+        let next = match r.outcome {
+            O::NeedsConfirmation => {
+                self.state.maintenance.remove(&key);
+                self.state.maintain_confirm = Some(MaintenanceConfirm {
+                    target, instance, action, command: r.command, interrupts: r.interrupts, steps: r.steps });
+                return;
+            }
+            // Several recorded steps (P674): one line each. One step reads as before.
+            _ if r.steps.len() > 1 => S::Steps { action, steps: r.steps },
+            O::Done => S::Done { action, output: r.output },
+            O::Failed => S::Failed { action, reason: r.reason.unwrap_or_else(|| "the command did not succeed.".to_owned()), output: r.output },
+            O::SignInStarted => S::SignIn(SignInWait { url: r.url, user_code: r.user_code, accepts_code: r.accepts_code, code: Default::default() }),
+            O::Uncertain | O::NotStarted | O::Other(_) => S::Uncertain { action, reason: r.reason },
+        };
+        // Something ran to the end: the descriptor changed.
+        let done = match &next {
+            S::Done { .. } => true,
+            S::Steps { steps, .. } => steps.iter().any(|s| s.outcome == Some(O::Done)),
+            _ => false,
+        };
+        self.state.maintenance.insert(key, next);
+        if done {
+            // The descriptor follows in `provider/updated`; read it now as well.
+            self.routed(&target, m::PROVIDER_LIST, json!({}), Call::Providers(target.clone()));
+        }
+    }
+
+    /// A sign-in the user started has ended (`providerInstance/maintenance`).
+    fn on_maintenance_ended(&mut self, target: TargetId, p: hird_protocol::ProviderInstanceMaintenanceParams) {
+        use crate::settings::maintenance::MaintenanceState as S;
+        use hird_protocol::MaintenanceOutcomeKind as O;
+        let action = p.action;
+        let next = match p.outcome {
+            O::Done => S::Done { action, output: None },
+            O::Failed => S::Failed { action, reason: p.reason.unwrap_or_else(|| "the harness did not finish it.".to_owned()), output: None },
+            O::Uncertain | O::NotStarted | O::Other(_) => S::Uncertain { action, reason: p.reason },
+            O::NeedsConfirmation | O::SignInStarted => return,
+        };
+        self.state.maintenance.insert((target, p.instance), next);
+    }
+
     /// Remove an instance.
     pub fn remove_instance(&mut self, target: &TargetId, id: &InstanceId) {
         let op = self.op_id();
@@ -7551,6 +7694,170 @@ mod voice_tests {
         let starts = wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { method, .. } if method == attach::names::VOICE_START)).count();
         assert_eq!(starts, 1);
     }
+
+    /// A target whose instance offers every harness maintenance (P633).
+    fn maintainable() -> (Client, Rc<RefCell<Wire>>, TargetId, InstanceId) {
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let mut client = Client::new(Box::new(Recording(wire.clone())), "test", ClientId::new("window"));
+        let p = serde_json::from_value(json!({ "instance": "pi_one", "kind": "fake", "displayName": "Alpha", "backend": "daemon",
+            "store": { "key": null }, "status": "needsAuth", "revision": 1,
+            "capabilities": ["harnessSignIn", "harnessUpdate", "harnessDaemonRestart"],
+            "maintenance": { "updateAvailable": "2.0", "daemonRunning": "1.0", "daemonInstalled": "2.0",
+                "updateParts": [{ "part": "cli", "command": "fake update", "from": "1.0", "to": "2.0" }] } })).unwrap();
+        add_target(&mut client, "box", "Box", vec![p]);
+        wire.borrow_mut().sent.clear();
+        (client, wire, TargetId::new("box"), InstanceId::new("pi_one"))
+    }
+
+    fn maintains(wire: &Rc<RefCell<Wire>>, method: &str) -> Vec<(RpcId, Value)> {
+        wire.borrow().sent.iter().filter_map(|m| match m {
+            Message::Request { id, params, .. } if params["method"] == method => Some((id.clone(), params["params"].clone())),
+            _ => None,
+        }).collect()
+    }
+
+    fn row(client: &Client) -> crate::settings::InstanceRow {
+        crate::settings::providers_view(&client.state, &TargetId::new("box")).unwrap().rows.remove(0)
+    }
+
+    #[test]
+    fn a_restart_is_confirmed_and_sent_again_with_a_new_op_id() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        assert_eq!(row(&client).offers.len(), 3);
+        client.maintain_instance(&target, &instance, A::RestartDaemon, false);
+        assert!(row(&client).offers.is_empty(), "no offer while a request is in flight");
+        client.maintain_instance(&target, &instance, A::RestartDaemon, false);
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN);
+        assert_eq!(sent.len(), 1, "a second click while in flight sends nothing");
+        let (id, first) = sent[0].clone();
+        assert_eq!(first["confirmed"], false);
+        assert_eq!(first["action"], "restartDaemon");
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "needsConfirmation",
+            "command": "fake daemon restart", "interrupts": [{ "threadId": "t9", "title": "Fix tests" }, { "threadId": "t8", "elsewhere": true }] }) });
+        let confirm = client.state.maintain_confirm.clone().expect("the user is asked");
+        assert_eq!(confirm.interrupt_lines(), ["Fix tests", "t8 · in use elsewhere"]);
+        assert_eq!(confirm.command.as_deref(), Some("fake daemon restart"));
+        assert_eq!(row(&client).offers.len(), 3, "nothing runs until the user confirms");
+        client.confirm_maintenance();
+        assert!(client.state.maintain_confirm.is_none());
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN);
+        assert_eq!(sent.len(), 2);
+        let (id, second) = sent[1].clone();
+        assert_eq!(second["confirmed"], true);
+        assert_eq!(second["action"], "restartDaemon");
+        assert_ne!(first["opId"], second["opId"], "a confirmed request is a new operation");
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "done", "command": "fake daemon restart" }) });
+        let line = row(&client).outcome.pop().unwrap();
+        assert_eq!(line.text, "Daemon restart done.");
+    }
+
+    #[test]
+    fn an_update_in_two_steps_is_confirmed_once_and_reports_each_step() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, false);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        let steps = json!([
+            { "part": "cli", "command": "fake update", "from": "1.0", "to": "2.0" },
+            { "part": "daemon", "command": "fake daemon update", "from": "1.0", "to": "2.0", "interruptsWork": true },
+        ]);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "needsConfirmation",
+            "interrupts": [{ "threadId": "t9", "title": "Fix tests" }], "steps": steps }) });
+        let confirm = client.state.maintain_confirm.clone().expect("one confirmation for both steps");
+        assert_eq!(confirm.step_lines(), ["1. CLI 1.0 → 2.0 · fake update", "2. daemon 1.0 → 2.0 · fake daemon update"]);
+        assert!(confirm.interrupts_work());
+        client.confirm_maintenance();
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN);
+        assert_eq!(sent.len(), 2);
+        let (id, params) = sent[1].clone();
+        assert_eq!(params["confirmed"], true);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "failed", "steps": [
+            { "part": "cli", "command": "fake update", "outcome": "failed", "reason": "exit 1", "output": "no network" },
+            { "part": "daemon", "command": "fake daemon update", "outcome": "notStarted" },
+        ] }) });
+        let lines: Vec<_> = row(&client).outcome.into_iter().map(|l| l.text).collect();
+        assert_eq!(lines, ["CLI update failed: exit 1", "Daemon update not started: the step before it did not finish."]);
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 2, "nothing is sent again");
+    }
+
+    #[test]
+    fn cancel_sends_nothing() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, false);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "needsConfirmation", "command": "fake update" }) });
+        client.cancel_maintenance();
+        assert!(client.state.maintain_confirm.is_none());
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
+        assert!(row(&client).outcome.is_empty());
+    }
+
+    #[test]
+    fn a_lost_answer_is_uncertain_and_never_sent_again() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, true);
+        client.connection_lost();
+        let r = row(&client);
+        let line = r.outcome.last().cloned().unwrap();
+        assert!(line.text.contains("not known whether it ran — nothing was sent again"), "{}", line.text);
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
+        // An `uncertain` answer from the target reads the same way.
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, true);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "uncertain", "reason": "timed out" }) });
+        let line = row(&client).outcome.pop().unwrap();
+        assert!(line.text.starts_with("Update: not known"));
+        assert_eq!(line.detail.as_deref(), Some("timed out"));
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
+        assert_eq!(row(&client).offers.len(), 3, "the user may try again by clicking");
+    }
+
+    #[test]
+    fn a_sign_in_waits_for_its_code_and_the_notification_ends_it() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::SignIn, false);
+        let (id, params) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        assert_eq!(params["action"], "signIn");
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "signInStarted",
+            "url": "https://example.test/device", "userCode": "ABCD-1234", "acceptsCode": true }) });
+        let r = row(&client);
+        assert!(r.wants_code);
+        let wait = r.outcome.last().cloned().unwrap().sign_in.unwrap();
+        assert_eq!(wait.url.as_deref(), Some("https://example.test/device"));
+        assert_eq!(wait.user_code.as_deref(), Some("ABCD-1234"));
+        client.send_sign_in_code(&target, &instance, "  secret-code ");
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_SIGN_IN_CODE);
+        assert_eq!(sent.len(), 1);
+        let (id, params) = sent[0].clone();
+        assert_eq!(params["code"], "secret-code");
+        assert_eq!(params["instance"], "pi_one");
+        assert!(params["opId"].is_string());
+        assert!(!row(&client).wants_code, "no second code while one is on its way");
+        client.send_sign_in_code(&target, &instance, "again");
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_SIGN_IN_CODE).len(), 1);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({}) });
+        assert!(!format!("{:?}", client.state.maintenance).contains("secret-code"), "the code is not kept");
+        client.on_routed(RoutedNotification { target: target.clone(), method: m::PROVIDER_INSTANCE_MAINTENANCE.to_owned(),
+            params: json!({ "instance": "pi_one", "action": "signIn", "outcome": "done" }) });
+        assert_eq!(row(&client).outcome.pop().unwrap().text, "Sign-in done.");
+    }
+
+    #[test]
+    fn an_offline_target_offers_nothing() {
+        use hird_protocol::attach::ConnectionStatus;
+        let (mut client, _, target, _) = maintainable();
+        let mut entries: Vec<_> = client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        entries[0].state.status = ConnectionStatus::Offline;
+        client.state.set_targets(entries);
+        let v = crate::settings::providers_view(&client.state, &target).unwrap();
+        assert!(v.rows[0].offers.is_empty());
+    }
+
 }
 
 /// A family operation whose outcome the user still has to see: accepted but not settled, or

@@ -120,6 +120,9 @@ pub(crate) struct SettingsUi {
     pub edit: Option<(TargetId, InstanceId, String, String)>,
     /// An instance's harness home being edited (P300).
     pub home_edit: Option<(TargetId, InstanceId, String)>,
+    /// The code a sign-in page showed, being pasted (P633). A secret: dropped once sent or
+    /// when the sign-in no longer waits for it.
+    pub sign_in_code: Option<((TargetId, InstanceId), crate::app::SecretCode)>,
     pub model_guidance_panel: Option<(TargetId, InstanceId)>,
     pub model_guidance_edit: Option<ModelGuidanceEdit>,
     pub wsl_add_open: bool,
@@ -172,6 +175,9 @@ pub(crate) fn requested_dialogs(app: &HirdApp) -> impl Iterator<Item = String> {
     }
     if page == Some(Page::Providers) && app.client.state.home_confirm.is_some() {
         dialogs.push("providerHome");
+    }
+    if page == Some(Page::Providers) && app.client.state.maintain_confirm.is_some() {
+        dialogs.push(hird_core::settings::maintenance::CONFIRM_DIALOG);
     }
     if page == Some(Page::Skills) && app.catalog_settings.confirming_removal() {
         dialogs.push("removeSkill");

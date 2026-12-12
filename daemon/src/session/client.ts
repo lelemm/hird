@@ -7,7 +7,7 @@ import { recordTime } from "../util/load.js";
 // run of deltas for one item is collapsed into one `itemUpdated` snapshot whose `throughSeq`
 // names the last event it replaces (docs/03-protocol.md#backpressure).
 
-import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
+import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition, ProviderInstanceMaintainParams } from "../protocol/generated/types.js";
 import { discoverPorts } from "./preview-ports.js";
 import { shells } from "./terminal-shells.js";
 import { Tunnels } from "./tunnels.js";
@@ -188,6 +188,15 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.PROVIDER_INSTANCE_SET_MODEL_ENABLED:
         return core.ops.run(method, p.opId, async () => {
           core.setModelEnabled(str(p, "instance"), str(p, "model"), p.enabled);
+          return {};
+        });
+      case METHODS.PROVIDER_INSTANCE_MAINTAIN:
+        // The user's click in Settings (P633). One operation: a repeated id returns the first
+        // outcome and never runs the command again; an uncertain outcome is never re-sent.
+        return core.ops.run(method, p.opId, () => core.maintenance.maintain(p as unknown as ProviderInstanceMaintainParams));
+      case METHODS.PROVIDER_INSTANCE_SIGN_IN_CODE:
+        return core.ops.run(method, p.opId, async () => {
+          core.maintenance.signInCode(str(p, "instance"), p.code);
           return {};
         });
       case METHODS.PROVIDER_INSTANCE_ADD:

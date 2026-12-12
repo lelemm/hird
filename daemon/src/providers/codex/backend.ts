@@ -215,7 +215,7 @@ export async function connectBackend(plan: EndpointPlan, opts: ConnectOptions): 
  * The environment for running `bin`, with its folder on `PATH` when it was found off `PATH`: the
  * daemon it starts, and the commands it runs for agents, then find `codex` as a login shell would.
  */
-function withBinOnPath(env: NodeJS.ProcessEnv, bin: string): NodeJS.ProcessEnv {
+export function withBinOnPath(env: NodeJS.ProcessEnv, bin: string): NodeJS.ProcessEnv {
   if (!path.isAbsolute(bin)) return env;
   const dir = path.dirname(bin);
   const key = env.PATH === undefined && env.Path !== undefined ? "Path" : "PATH";
