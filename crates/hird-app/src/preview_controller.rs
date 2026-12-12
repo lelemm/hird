@@ -443,7 +443,8 @@ impl Browsers {
     /// other new tabs (an agent's) are added without changing the user's view. Tabs gone there
     /// go here too; when the thread stops using the target, its placeholders go as well.
     pub(crate) fn sync_target(&mut self, key: &ThreadKey, state: Option<&hird_protocol::TargetBrowserThreadState>) {
-        let using = state.is_some_and(|s| s.pairing.is_some());
+        // Not known yet (the answer to `use` is on its way): placeholders stay.
+        let using = state.is_none_or(|s| s.pairing.is_some());
         let remote: Vec<hird_protocol::BrowserTab> = state.map(|s| s.tabs.clone()).unwrap_or_default();
         let known = |area: &BrowserArea| area.tabs.iter().any(|t| matches!(t.kind, TabKind::TargetBrowser(_)));
         if remote.is_empty() && !self.areas.get(key).is_some_and(known) {
@@ -1112,6 +1113,27 @@ impl Browsers {
 mod tests {
     use super::*;
     use hird_core::demo::{Scenario, threads};
+
+    #[test]
+    fn target_placeholder_waits_for_the_thread_state_and_becomes_its_first_tab() {
+        use hird_protocol::{BrowserTab as Remote, TargetBrowserThreadState as State};
+        let mut browsers = Browsers::default();
+        let key = ThreadKey::new("devbox", "th");
+        let id = browsers.target_new_tab(&key);
+        // The answer to `use` has not come yet: the placeholder stays.
+        browsers.sync_target(&key, None);
+        assert_eq!(browsers.areas[&key].tabs.len(), 1);
+        let state = |pairing: Option<&str>, tabs: Vec<Remote>| State {
+            thread_id: "th".into(), pairing: pairing.map(Into::into), connected: true, tabs };
+        let tab = Remote { tab: "tb-1".into(), url: "http://x/".into(), title: "X".into(), loading: false };
+        browsers.sync_target(&key, Some(&state(Some("p"), vec![tab])));
+        let t = &browsers.areas[&key].tabs[0];
+        assert_eq!((t.id, t.kind.clone(), t.title.as_str()), (id, TabKind::TargetBrowser("tb-1".into()), "X"));
+        // The thread stops using the target: its tabs there go.
+        browsers.target_new_tab(&key);
+        browsers.sync_target(&key, Some(&state(None, vec![])));
+        assert!(!browsers.areas.contains_key(&key));
+    }
 
     #[test]
     fn area_lifetime_and_ids_are_thread_scoped() {

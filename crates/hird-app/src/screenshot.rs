@@ -3844,5 +3844,13 @@ fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
     }
     app.client.target_browser_use(&key, Some("p-demo-work"));
     app.client.target_tab_open(&key, "http://localhost:3000/customers");
+    app.browsers.target_new_tab(&key);
+    // The offscreen renderer does not run `logic()`, where the window mirrors the thread's tabs.
+    for _ in 0..3 {
+        if let Some(h) = &app.demo { h.drain(); }
+        app.pump_demo();
+    }
+    let state = app.client.state.target_browser.threads.get(&key).cloned();
+    app.browsers.sync_target(&key, state.as_ref());
 }
 
