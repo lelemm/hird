@@ -622,6 +622,59 @@ fn opening_run_rows_id() -> egui::Id {
     egui::Id::unique("transcript-opening-run-rows")
 }
 
+/// Collect only the files of open summaries. A run can also contain commands,
+/// thoughts and other tools that belong in their original place.
+fn group_turn_diffs(blocks: Vec<Block>) -> Vec<Block> {
+    let open: std::collections::HashSet<_> = blocks.iter().filter_map(|block| match block {
+        Block::TurnChanges { items, expanded: true, .. } => Some(items),
+        _ => None,
+    }).flatten().cloned().collect();
+    if open.is_empty() {
+        return blocks;
+    }
+    let mut result = Vec::with_capacity(blocks.len());
+    let mut files = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Run { mut lines } => {
+                files.extend(lines.extract_if(.., |l| l.diff.is_some() && open.contains(&l.id)));
+                if !lines.is_empty() {
+                    result.push(Block::Run { lines });
+                }
+            }
+            Block::TurnChanges { expanded: true, .. } => {
+                result.push(block);
+                result.push(Block::Run { lines: std::mem::take(&mut files) });
+            }
+            _ => result.push(block),
+        }
+    }
+    result
+}
+
+/// The review occupies the last selection slots of the turn, in display order.
+fn review_start(blocks: &[Block], i: usize, t: &Transcript) -> Option<Unit> {
+    let summary = blocks.get(i.checked_sub(1)?)?;
+    let Block::TurnChanges { expanded: true, .. } = summary else { return None };
+    let mut unit = block_unit(summary, t);
+    unit.sub += 1;
+    Some(unit)
+}
+
+fn line_unit(first: Unit, n: usize, line: &ActivityLine) -> Unit {
+    // Normal runs start at their first item's sub-index zero. Grouped diffs
+    // follow the summary in consecutive slots on the last item of the turn.
+    if first.sub == 0 {
+        Unit::new(line.index, line.diff.map_or(0, |d| d.file))
+    } else {
+        Unit::new(first.item, first.sub + n)
+    }
+}
+
+fn file_summary_id(key: &ThreadKey) -> egui::Id {
+    egui::Id::unique(("transcript-file-summary", key.to_string()))
+}
+
 /// Which block this is, whatever it says now: its kind and the item it starts at. A block
 /// keeps this while its item streams, so its last measured height places it until it is
 /// measured again (D152).
@@ -678,7 +731,7 @@ fn block_unit(b: &Block, t: &Transcript) -> Unit {
         Block::Run { lines } => lines.first().map_or(Unit::new(0, 0), |l| Unit::new(l.index, l.diff.map_or(0, |d| d.file))),
         Block::Copy { .. } => Unit::new(t.items().len(), 0),
         Block::Folded { first, .. } => Unit::new(t.index_of(first).unwrap_or(0), 0),
-        Block::TurnChanges { turn, .. } => Unit::new(t.items().iter().rposition(|i| &i.turn_id == turn).unwrap_or(0), Unit::END_OF_TURN),
+        Block::TurnChanges { turn, totals, .. } => Unit::new(t.items().iter().rposition(|i| &i.turn_id == turn).unwrap_or(0), Unit::END_OF_TURN - totals.files),
         // Right after the turn's prompt; the line itself is not selectable text.
         Block::Worked { turn, .. } => Unit::new(t.items().iter().position(|i| &i.turn_id == turn).unwrap_or(0), Unit::END_OF_TURN - 1),
     }
@@ -705,7 +758,7 @@ fn item_units(blocks: &[Block], t: &Transcript, index: usize) -> Vec<(Unit, Vec<
         markdown::plain_parts(&refs)
     };
     let mut out = Vec::new();
-    for b in blocks {
+    for (i, b) in blocks.iter().enumerate() {
         match b {
             // What the user typed keeps its line breaks (D157), as it is drawn.
             Block::User { index: i } if *i == index && let Some(cb) = hird_core::shell_block::block(t, index) => {
@@ -750,7 +803,10 @@ fn item_units(blocks: &[Block], t: &Transcript, index: usize) -> Vec<(Unit, Vec<
                 }
             }
             Block::Run { lines } => {
-                for l in lines.iter().filter(|l| l.index == index) {
+                let first = review_start(blocks, i, t).unwrap_or_else(|| block_unit(b, t));
+                for (n, l) in lines.iter().enumerate() {
+                    let unit = line_unit(first, n, l);
+                    if unit.item != index { continue; }
                     let mut text = l.text.clone();
                     if let Some(d) = l.diff {
                         let (a, r) = hird_core::diff::counts(d.added, d.removed);
@@ -760,13 +816,13 @@ fn item_units(blocks: &[Block], t: &Transcript, index: usize) -> Vec<(Unit, Vec<
                     if l.expanded && let Some(thought) = thought_text(item) {
                         parts.extend(md(thought));
                     }
-                    out.push((Unit::new(index, l.diff.map_or(0, |d| d.file)), parts));
+                    out.push((unit, parts));
                 }
             }
             Block::Folded { first, text, .. } if t.index_of(first) == Some(index) => out.push((Unit::new(index, 0), vec![text.clone()])),
             Block::TurnChanges { turn, totals, .. } if t.items().iter().rposition(|i| &i.turn_id == turn) == Some(index) => {
                 let (a, r) = hird_core::diff::counts(totals.added, totals.removed);
-                out.push((Unit::new(index, Unit::END_OF_TURN), vec![format!("{}  {a} {r}", totals.text())]));
+                out.push((block_unit(b, t), vec![format!("{}  {a} {r}", totals.text())]));
             }
             _ => {}
         }
@@ -961,6 +1017,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     let (bl, step_counts) = hird_core::turns::collapse_with_step_counts(t, key, &bl, &app.ui.worked, &app.ui.expansion, focus);
     let bl = hird_core::copies::with_copies(state, key, bl);
     let bl = hird_core::activity::with_open_run_headers(state, map, key, &app.ui.expansion, bl);
+    let bl = group_turn_diffs(bl);
     if *DEBUG_LAYOUT {
         eprintln!("transcript rect {:?} avail {}", ui.max_rect(), ui.available_width());
     }
@@ -1053,7 +1110,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     {
         app.ui.scroll_to = Some(item.clone());
     }
-    let jumping = app.ui.scroll_to.is_some() || app.ui.timeline.go_to.is_some()
+    let summary = ui.ctx().data_mut(|d| d.remove_temp::<hird_protocol::TurnId>(file_summary_id(key)));
+    let summary_index = summary.as_ref().and_then(|id| bl.iter().position(|b|
+        matches!(b, Block::TurnChanges { turn, .. } if turn == id)));
+    let jumping = summary_index.is_some() || app.ui.scroll_to.is_some() || app.ui.timeline.go_to.is_some()
         || app.ui.timeline.force_inset.is_some() || app.ui.restore.is_some();
     let following_end = app.ui.scroll_end || app.ui.at_end.as_ref() == Some(key);
     let was_away = app.ui.away_from_end.as_ref().is_some_and(|(thread, _)| thread == key);
@@ -1108,12 +1168,16 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
         sa = sa.vertical_scroll_offset(offset).stick_to_bottom(false);
     } else if preview {
         sa = sa.vertical_scroll_offset((total - ui.available_height()).max(0.0));
+    } else if let Some(i) = summary_index {
+        app.ui.scroll_end = false;
+        sa = sa.vertical_scroll_offset(tops[i].min((total - available).max(0.0))).stick_to_bottom(false);
     } else if let Some(a) = app.ui.restore.take() {
         // Back or forward: the same lines the user was reading, even if items arrived since.
         app.ui.scroll_end = false;
         app.ui.scroll_to = None;
         if let Some(i) = t.index_of(&a.item)
-            && let Some(bi) = bl.iter().position(|b| block_unit(b, t).item >= i)
+            && let Some(bi) = bl.iter().position(|b| block_items(b).contains(&i))
+                .or_else(|| bl.iter().position(|b| block_unit(b, t).item >= i))
         {
             sa = sa.vertical_scroll_offset((tops[bi] + a.offset).max(0.0));
         }
@@ -1321,7 +1385,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
                 }
                 bg
             });
-            let unit = block_unit(b, t);
+            let unit = review_start(&bl, i, t).unwrap_or_else(|| block_unit(b, t));
             // Ids by identity, so a streaming block's widgets (an open menu, a hovered link)
             // live on through its updates.
             let r = ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(("block", idents[i])), |ui| {
@@ -1439,6 +1503,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     }
     // Re-measure changed blocks before showing the frame.
     if changed {
+        if let Some(turn) = summary {
+            ui.ctx().data_mut(|d| d.insert_temp(file_summary_id(key), turn));
+        }
         if jumped_to_end {
             app.ui.scroll_end = true;
         }
@@ -2258,7 +2325,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             });
             if let Some(summary) = summary {
                 let gap = ui.spacing().item_spacing.y;
-                activity_line(ui, &mut v, key, t, summary, now, gap, actions);
+                activity_line(ui, &mut v, key, t, summary, unit, now, gap, actions);
             }
         }
         Block::Run { lines } => {
@@ -2266,8 +2333,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             ui.spacing_mut().item_spacing.y = 0.0;
             let measure = ui.ctx().data(|d| d.get_temp::<Vec<OpeningRunRow>>(opening_run_rows_id()).is_some());
             let mut rows = Vec::new();
-            for l in lines {
-                let rect = activity_line(ui, &mut v, key, t, l, now, prose_gap, actions);
+            for (n, l) in lines.iter().enumerate() {
+                let rect = activity_line(ui, &mut v, key, t, l, line_unit(unit, n, l), now, prose_gap, actions);
                 if measure {
                     rows.push(OpeningRunRow { item: l.id.clone(), part: l.diff.map_or(0, |diff| diff.file), rect });
                 }
@@ -2309,6 +2376,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~changes:{turn}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_turn(key, turn, items);
+                ui.ctx().data_mut(|d| d.insert_temp(file_summary_id(key), turn.clone()));
+                ui.ctx().request_repaint();
             }
         }
         Block::Worked { turn, text, failed, error, expanded } => {
@@ -2767,10 +2836,9 @@ fn draw_pill(
 const BODY_MARGIN: Margin = Margin { left: 24, right: 0, top: 4, bottom: 8 };
 
 #[allow(clippy::too_many_arguments)]
-fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, now: i64, prose_gap: f32, actions: &mut Vec<Action>) -> Rect {
+fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, unit: Unit, now: i64, prose_gap: f32, actions: &mut Vec<Action>) -> Rect {
     let p = v.p;
     let item = &t.items()[l.index];
-    let unit = Unit::new(l.index, l.diff.map_or(0, |d| d.file));
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
     let holds = hird_core::activity::holds(item, l);
     let raw_tool = match &item.body {
@@ -3619,7 +3687,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 2000.0))), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
                 let mut view = View { p: Palette::DARK, state: &app.client.state, attention: &AttentionMap::compute(&app.client.state), ui: &mut app.ui, md: &mut app.md, images: &mut app.images };
-                activity_line(ui, &mut view, &key, &t, line, 0, 0.0, &mut Vec::new());
+                activity_line(ui, &mut view, &key, &t, line, Unit::new(line.index, 0), 0, 0.0, &mut Vec::new());
             });
             output.textures_delta.clear();
             output.shapes.into_iter().filter_map(|shape| {
@@ -4035,6 +4103,79 @@ mod tests {
         let pressed = frame(&mut app, vec![button(at, egui::PointerButton::Primary, true)]);
         let released = frame(&mut app, vec![button(at, egui::PointerButton::Primary, false)]);
         assert_eq!(pressed.or(released).as_deref(), Some(want.as_str()), "Copy copies the selection");
+    }
+
+    #[test]
+    fn turn_changes_click_keeps_summary_and_first_diff_together_across_a_long_reply() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = threads::parser();
+        app.open(&key, None);
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        let mut items = t.items().to_vec();
+        let edit = items.iter_mut().find(|item| item.id.as_str() == "parser-3").unwrap();
+        let ItemBody::ToolCall(tool) = &mut edit.body else { unreachable!() };
+        tool.tool = hird_protocol::ToolKind::FileChange;
+        tool.exit_code = None;
+        tool.output = ["first", "second"].map(|path| {
+            format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1,30 @@\n-before\n{}", "+after\n".repeat(30))
+        }).concat();
+        let answer = items.iter_mut().find(|item| item.id.as_str() == "parser-12").unwrap();
+        let ItemBody::AgentMessage(message) = &mut answer.body else { unreachable!() };
+        message.text = "A long answer.\n\n".repeat(60);
+        t.replace_all(items, 99);
+
+        // The command next to the edit stays before the reply. Selection and
+        // offscreen copy follow the new visual order, including both files.
+        let mut expansion = hird_core::activity::Expansion::default();
+        expansion.turns.insert((key.clone(), "p-t1".into()));
+        let state = &app.client.state;
+        let t = &state.transcripts[&key];
+        let review = group_turn_diffs(blocks(state, &AttentionMap::compute(state), &key, &expansion));
+        let units = item_units(&review, t, t.items().len() - 1);
+        assert_eq!(units.len(), 4);
+        assert!(units.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(units[1].1[0].starts_with("Changed 2 files"));
+        assert!(units[2].1[0].contains("first"));
+        assert!(units[3].1[0].contains("second"));
+        assert!(item_units(&review, t, 2).is_empty());
+        assert_eq!(item_units(&review, t, 3).len(), 1);
+
+        app.ui.scroll_end = true;
+        crate::anchors::enable(true);
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 320.0))),
+                events, ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                crate::anchors::clear(ui.ctx());
+                let map = AttentionMap::compute(&app.client.state);
+                transcript(ui, &mut app, &map, &key, 0, &mut Vec::new());
+            });
+        };
+        let summary = "transcript.row.~changes:p-t1";
+        let file = "transcript.row.parser-3#0";
+        for expanded in [true, false] {
+            for _ in 0..8 { frame(vec![]); }
+            let at = crate::anchors::snapshot(&ctx)[summary].visual.center();
+            frame(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton {
+                    pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            for _ in 0..8 { frame(vec![]); }
+            let found = crate::anchors::snapshot(&ctx);
+            let heading = found[summary].visual;
+            assert!(found["thread.transcript"].visual.contains_rect(heading));
+            assert_eq!(found.contains_key(file), expanded);
+            if expanded {
+                let gap = found[file].visual.top() - heading.bottom();
+                assert!((0.0..=hird_core::design::space::L).contains(&gap), "gap {gap}");
+            }
+        }
+        assert!(app.ui.expansion.turns.is_empty());
     }
 
     /// Going to an item puts its top `timeline::ITEM_MARGIN` below the view's top, and keeps it
