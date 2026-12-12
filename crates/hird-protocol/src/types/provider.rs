@@ -9,6 +9,18 @@ use super::{Capability, EffortId, InstanceId, ModeId, ModelCapability, ModelId, 
 use crate::macros::open_enum;
 
 open_enum! {
+    /// What `hirdd` does when a turn of the instance stops on its account's usage limit
+    /// (P630), under the `limitReached` capability.
+    pub enum LimitAction fallback Unknown {
+        /// Nothing: the thread waits for the user. The default.
+        Nothing = "nothing",
+        /// Wake the thread once at the reset time the harness reported, unless it is waiting
+        /// for an answer from the user.
+        ResumeAtReset = "resumeAtReset",
+    }
+}
+
+open_enum! {
     /// The backend an instance actually runs on.
     pub enum BackendKind fallback Unknown {
         /// The harness's own daemon (Codex app-server daemon).
@@ -426,6 +438,10 @@ pub struct ProviderInstanceConfig {
     /// on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_folders: Option<bool>,
+    /// "When the limit is reached" (P630), under the `limitReached` capability. Absent:
+    /// `nothing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_limit: Option<LimitAction>,
     /// Model IDs turned off for this instance. New IDs are on by default.
     #[serde(default)]
     pub disabled_model_ids: Vec<ModelId>,
@@ -536,6 +552,9 @@ pub struct ProviderInstanceUpdateParams {
     /// New "Trust folders HIRD works in" switch (D147).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_folders: Option<bool>,
+    /// New "When the limit is reached" choice (P630). `nothing` clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_limit: Option<LimitAction>,
     /// New harness home (P300): absent = unchanged, `null` = back to the harness default.
     /// Under the `configurableHome` capability.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::types::double_option")]

@@ -504,6 +504,9 @@ pub struct InstanceRow {
     /// The "Trust folders HIRD works in" switch (D147): shown only when the instance reports
     /// `folderTrust`; on unless its stored configuration turns it off.
     pub trust_folders: Option<bool>,
+    /// "When the limit is reached" (P630): shown only when the instance reports
+    /// `limitReached`; `true` is **Resume when it resets**, `false` **Do nothing** (the default).
+    pub resume_at_limit: Option<bool>,
     /// The "Harness home" setting (P300): shown only when the instance reports
     /// `configurableHome`.
     pub home: Option<HomeField>,
@@ -659,6 +662,9 @@ pub const PROVIDER_TOOLS: &str = "Offer HIRD tools outside HIRD";
 pub const PROVIDER_TOOLS_CAPTION: &str = "Edits this harness’s own configuration.";
 pub const PROVIDER_TRUST: &str = "Trust folders HIRD works in";
 pub const PROVIDER_TRUST_CAPTION: &str = "Trust project folders when HIRD starts a thread there.";
+/// "When the limit is reached" (P630), drawn as a switch: off is **Do nothing**.
+pub const PROVIDER_LIMIT: &str = "Resume when the limit resets";
+pub const PROVIDER_LIMIT_CAPTION: &str = "When this account reaches its usage limit, a thread it stopped resumes once at the reset. Off: do nothing.";
 pub const PROVIDER_HOME: &str = "Harness home";
 pub const PROVIDER_ADD_LABEL: &str = "Add";
 pub const PROVIDER_CANCEL_LABEL: &str = "Cancel";
@@ -833,6 +839,8 @@ pub fn providers_view(state: &AppState, target: &TargetId) -> Option<ProvidersVi
                 enabled: config.is_none_or(|c| c.enabled),
                 outside_tools: state.outside_tools.contains(&(target.clone(), p.instance.clone())),
                 trust_folders: p.capabilities.contains(&Capability::FolderTrust).then(|| config.is_none_or(|c| c.trust_folders != Some(false))),
+                resume_at_limit: p.capabilities.contains(&Capability::LimitReached)
+                    .then(|| config.is_some_and(|c| c.on_limit == Some(hird_protocol::LimitAction::ResumeAtReset))),
                 home: p.capabilities.contains(&Capability::ConfigurableHome).then(|| HomeField {
                     set: config.and_then(|c| c.home.as_ref()).map(ToString::to_string),
                     effective: p.store.home.as_ref().map(ToString::to_string),

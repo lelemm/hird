@@ -1270,6 +1270,9 @@ impl Inner {
                                 if self.fleet.trust_off.get(target).is_some_and(|off| off.iter().any(|i| i == x.instance.as_str())) {
                                     v["trustFolders"] = json!(false);
                                 }
+                                if self.fleet.resume_at_limit.get(target).is_some_and(|on| on.iter().any(|i| i == x.instance.as_str())) {
+                                    v["onLimit"] = json!("resumeAtReset");
+                                }
                                 if let Some((_, h)) = self.fleet.homes.get(target).and_then(|hs| hs.iter().find(|(i, _)| i == x.instance.as_str())) {
                                     v["home"] = json!(h);
                                 }
@@ -1311,6 +1314,13 @@ impl Inner {
                 let iid = p.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
                 if let (Some(e), Some(x)) = (p.get("enabled").and_then(Value::as_bool), self.fleet.providers.get_mut(target).and_then(|ps| ps.iter_mut().find(|x| x.instance.as_str() == iid))) {
                     x.status = if e { hird_protocol::ProviderStatus::Ready } else { hird_protocol::ProviderStatus::Disabled };
+                }
+                if let Some(action) = p.get("onLimit").and_then(Value::as_str) {
+                    let on = self.fleet.resume_at_limit.entry(target.clone()).or_default();
+                    on.retain(|i| i != &iid);
+                    if action == "resumeAtReset" {
+                        on.push(iid.clone());
+                    }
                 }
                 if let Some(on) = p.get("trustFolders").and_then(Value::as_bool) {
                     let off = self.fleet.trust_off.entry(target.clone()).or_default();

@@ -242,6 +242,26 @@ Archiving, deleting or placing the thread on hold cancels its schedule. The user
 **Stop** in the [chat card](07-ui.md#scheduled-wake-card) cancels the outstanding
 schedule and leaves any already-started turn running.
 
+##### Resuming at the limit reset (P630)
+
+***Proposed**; built.* When a turn ends on its account's usage limit
+([04](04-providers.md#a-turn-ended-by-the-limit)) and the thread's instance is set to
+**Resume when it resets**, `hirdd` keeps one wake for the thread, due at the reset the harness
+reported, with `reason: "limitReset"`. It is the same durable schedule as above (saved on the
+target, fires with no hub, counts toward the orchestration's budget, cancelled by Archive,
+Delete, Hold, the user's Stop and the card's **Stop**), with these differences:
+
+- It is scheduled before the turn's ending is acknowledged, and only when no request in the
+  thread waits for the user. The wake never answers a request; a request raised later holds it
+  as any wake is held.
+- It carries no one's words: the harness receives HIRD's fixed notice, "The usage limit that
+  stopped this thread's last turn has reset. Continue the work from where it stopped.",
+  attributed to HIRD. No user message is added.
+- Any other turn that starts first (the user's, an agent's message) ends it as *no longer
+  needed*. A second limit replaces it. A `wake_me_in` schedule the thread already has is left as
+  it is, and no limit wake is added beside it.
+- With no reset time, or one already past, nothing is scheduled and the thread shows a warning.
+
 ##### P589 follow-up 1
 
 Preserve call order when replaying two schedule outcomes at the same transcript

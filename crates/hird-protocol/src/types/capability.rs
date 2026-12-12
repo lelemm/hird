@@ -188,6 +188,12 @@ open_enum! {
         ContextUsage = "contextUsage",
         /// Reports rate limits.
         RateLimits = "rateLimits",
+        /// The harness reports a turn that its account's usage limit ended, distinctly from
+        /// other failures, and when that limit resets (Codex: `usageLimitExceeded` with the
+        /// exhausted window's `resetsAt`; Claude Code: an assistant `error: "rate_limit"` with a
+        /// `rejected` `rate_limit_event`). Settings then offers the instance's **When the limit
+        /// is reached** (`ProviderInstanceConfig.onLimit`, P630).
+        LimitReached = "limitReached",
         /// Can enumerate models.
         ModelList = "modelList",
         // Working with other agents

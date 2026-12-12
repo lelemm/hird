@@ -6,7 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { accountKey, windowLabel, wholePercent } from "../src/providers/ratelimits.js";
+import { accountKey, exhaustedReset, windowLabel, wholePercent } from "../src/providers/ratelimits.js";
+import { isUsageLimit } from "../src/providers/codex/wire.js";
 import { CodexRateLimits, type CodexRateLimitsResponse } from "../src/providers/codex/ratelimits.js";
 import { ClaudeRateLimits, eventWindow, usageWindows } from "../src/providers/claude/ratelimits.js";
 import type { RateLimitReport } from "../src/providers/ratelimits.js";
@@ -230,4 +231,36 @@ test("rate limits: provider/rateLimits answers, notifies on an update, and holds
     await fake.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+// ── P630: a turn the usage limit ended, and when the limit resets ──
+
+test("exhaustedReset: the latest future reset among used-up windows", () => {
+  const w = (id: string, usedPercent: number, resetsAt?: string) => ({ id, label: id, usedPercent, ...(resetsAt ? { resetsAt } : {}) });
+  assert.equal(exhaustedReset([w("a", 99, "2026-11-22T15:00:00Z")], T0), null, "a window not used up says nothing");
+  assert.equal(exhaustedReset([w("a", 100)], T0), null, "a used-up window without a reset says nothing");
+  assert.equal(exhaustedReset([w("a", 100, "2026-11-22T12:00:00Z")], T0), null, "a reset in the past is ignored");
+  assert.equal(exhaustedReset([w("a", 100, "2026-11-22T15:00:00Z"), w("b", 100, "2026-11-29T15:00:00Z"), w("c", 50, "2026-12-29T15:00:00Z")], T0),
+    "2026-11-29T15:00:00Z", "work resumes when every used-up window has reset");
+});
+
+test("Codex: usageLimitExceeded marks the limit, and the used-up window gives the reset (shape of a recorded rollout)", () => {
+  assert.equal(isUsageLimit({ codexErrorInfo: "usageLimitExceeded" }), true);
+  assert.equal(isUsageLimit({ codexErrorInfo: "rateLimitExceeded" }), false, "a transient rate limit is not the account's usage limit");
+  assert.equal(isUsageLimit({ codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } } }), false);
+  assert.equal(isUsageLimit(null), false);
+  const l = new CodexRateLimits(() => {}, () => T0);
+  l.applyUpdate({ rateLimits: { limitId: "codex", primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: Date.parse("2026-11-29T10:15:37Z") / 1000 }, secondary: null } as any });
+  assert.equal(l.exhaustedReset(), "2026-11-29T10:15:37Z");
+});
+
+test("Claude: a rejected rate_limit_event gives the reset; an allowed one clears it", () => {
+  const l = new ClaudeRateLimits(() => {}, () => T0);
+  assert.equal(l.limitReset(), null);
+  l.applyEvent({ status: "rejected", rateLimitType: "five_hour", resetsAt: Date.parse("2026-11-22T16:42:00Z") / 1000 } as any);
+  assert.equal(l.limitReset(), "2026-11-22T16:42:00Z");
+  l.applyEvent({ status: "allowed", rateLimitType: "five_hour", utilization: 0.1, resetsAt: Date.parse("2026-11-22T18:00:00Z") / 1000 } as any);
+  assert.equal(l.limitReset(), null);
+  l.applyEvent({ status: "rejected", rateLimitType: "seven_day", utilization: 1, resetsAt: Date.parse("2026-11-25T09:00:00Z") / 1000 } as any);
+  assert.equal(l.limitReset(), "2026-11-25T09:00:00Z");
 });

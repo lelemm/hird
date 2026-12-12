@@ -262,6 +262,8 @@ export interface CoreMeshHooks {
   turnCompleted(rt: ThreadRuntime, turnId: TurnId, at: string): void | Promise<void>;
   cancelWake?(rt: ThreadRuntime, wakeId?: string): void;
   checkWakeEligibility?(rt: ThreadRuntime): void;
+  /** The thread's turn stopped on its usage limit; wake it at `resetsAt` (ms, P630). */
+  limitReached?(rt: ThreadRuntime, resetsAt: number): void;
   /** Recovers durable mesh items missing from the retained journal. */
   transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[];
   /** An item reached its final state. */
@@ -8010,6 +8012,8 @@ ${plan.markdown}` : p.feedback!;
     if (ev.error) done.error = ev.error;
     if (ev.usage) done.usage = ev.usage;
     await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
+    // Scheduled with the ending, before it is acknowledged to the provider (P630).
+    if (ev.limit) await this.resumeAtLimit(rt, ev.turnId, ev.limit.resetsAt ?? null);
     ev.persisted?.();
     await this.settleStoppedQuestionDismissals(rt, ev.turnId);
     for (const rec of rt.requests.values()) {
@@ -8043,6 +8047,27 @@ ${plan.markdown}` : p.feedback!;
     if (rt.canDispatch()) this.afterIdle(rt);
     // A turn ended in this checkout: its git status may have changed.
     if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);
+  }
+
+  /**
+   * The account's usage limit ended this turn (P630). Only an instance set to **Resume when it
+   * resets**, and only a thread not waiting for an answer from the user, gets one wake at the
+   * reset the harness reported. HIRD never answers a pending request for it.
+   */
+  private async resumeAtLimit(rt: ThreadRuntime, turnId: TurnId, resetsAt: string | null): Promise<void> {
+    const inst = this.registry.get(rt.record.instance);
+    if (inst?.config.onLimit !== "resumeAtReset" || !(inst.descriptor.capabilities ?? []).includes("limitReached")) return;
+    if (rt.pendingRequestCount() > 0 || rt.deleted || rt.record.archived || rt.record.hold) return;
+    const at = resetsAt ? Date.parse(resetsAt) : NaN;
+    if (!Number.isFinite(at) || at <= Date.now()) {
+      await this.journalMeshNotice(rt, {
+        id: `notice:limit:${turnId}`, turnId, status: "completed", kind: "notice", noticeKind: "warning",
+        text: "HIRD will not resume this thread by itself: the harness did not say when the limit resets.",
+      });
+      return;
+    }
+    try { this.mesh?.limitReached?.(rt, at); }
+    catch (error) { this.opts.log(`limit wake for ${rt.id}: ${(error as Error).message}`); }
   }
 
   /** Item timestamps: when it appeared, and when it reached a final state ("Thought for 4s"). */
