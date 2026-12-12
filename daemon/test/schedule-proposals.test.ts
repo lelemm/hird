@@ -3,7 +3,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Item, Schedule, ScheduleDraft } from "../src/protocol/generated/types.js";
@@ -75,9 +75,10 @@ async function setup(t: TestContext) {
     home, cwd, thread, tool, propose, proposals, pending, respond, list, notices,
     get d() { return d; },
     get c() { return c; },
-    async restart() {
+    async restart(whileDown?: () => void) {
       for (const client of clients.splice(0)) await client.close();
       await d.stop("restart");
+      whileDown?.();
       d = await startDaemon(home, options);
       c = await connect();
     },
@@ -346,4 +347,56 @@ test("an agent's message cannot answer a proposal", async (t) => {
   // Nor can a tool: no hird tool answers a request.
   refusedWith(await s.tool(other, "propose_schedule", { title: "x", days: [1], hour: 1, prompt: "x", requestId: rec!.requestId }), /does not take/);
   assert.equal(s.pending(proposer).length, 1);
+});
+
+test("an edited folder does not continue the proposing thread", async (t) => {
+  const s = await setup(t);
+  const other = mkdtempSync(path.join(os.tmpdir(), "sp-other-"));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  const threadId = await s.thread();
+  await s.propose(threadId, { runMode: "sameThread", prompt: "/fake say Again" });
+  const [rec] = s.pending(threadId);
+  const proposed = (rec!.raised!.request as { draft: ScheduleDraft }).draft;
+  await s.respond(threadId, rec!.requestId, { decision: "save", draft: { ...proposed, cwd: other, project: undefined } });
+  const [saved] = await s.list();
+  assert.equal(saved!.draft.cwd, other);
+  assert.equal(saved!.threadId, undefined, "another folder: a new thread continues from its first run");
+});
+
+test("after a crash between saving and recording, an edited answer is applied to the saved schedule", async (t) => {
+  const s = await setup(t);
+  const threadId = await s.thread();
+  await s.propose(threadId);
+  const [rec] = s.pending(threadId);
+  const proposed = (rec!.raised!.request as { draft: ScheduleDraft }).draft;
+  s.d.schedules.save(undefined, proposed, { proposal: { threadId, requestId: rec!.requestId } });
+  await s.restart();
+  await s.respond(threadId, rec!.requestId, { decision: "save", draft: { ...proposed, title: "Edited after the crash" } });
+  const listed = await s.list();
+  assert.equal(listed.length, 1, "no second schedule");
+  assert.equal(listed[0]!.draft.title, "Edited after the crash", "the confirmed edit is the one saved");
+});
+
+test("a run cut off in the proposing thread is recovered from its divider", async (t) => {
+  const s = await setup(t);
+  const threadId = await s.thread();
+  await s.propose(threadId, { runMode: "sameThread", prompt: "/fake say Again" });
+  const [rec] = s.pending(threadId);
+  await s.respond(threadId, rec!.requestId, { decision: "save" });
+  const [saved] = await s.list();
+  const ran = (await s.c.request("schedule/runNow", { opId: opId(), id: saved!.id })).schedule as Schedule;
+  assert.equal(ran.runs![0]!.threadId, threadId);
+  await untilIdle(s.d, threadId);
+  const divider = (await itemsOf(s.c, threadId)).find(isDivider)!;
+  // As if hirdd had stopped after the divider was journaled but before the run was recorded.
+  await s.restart(() => {
+    const file = path.join(s.home, "schedules.json");
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    stored.schedules[0].runs = [];
+    stored.schedules[0].inFlight = { at: "2026-12-14T07:00:00.000Z", manual: true, noticeId: divider.id };
+    writeFileSync(file, JSON.stringify(stored));
+  });
+  const [after] = await s.list();
+  assert.equal(after!.runs![0]!.outcome, "started");
+  assert.equal(after!.runs![0]!.threadId, threadId);
 });
