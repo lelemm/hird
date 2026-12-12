@@ -713,6 +713,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn automatic_recovery_keeps_the_retry_surface_hidden_until_the_grace_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let mut app = window(AttachConfig { remote: Some(address), ..local(dir.path()) });
+        wait(&mut app, "the attempt did not fail", |a| a.hub.as_ref().unwrap().next_reattach.is_some());
+        assert!(app.client.state.hub.offer_recovery, "first connection failed");
+        let h = app.hub.as_mut().unwrap();
+        h.established = true;
+        h.mobile_vpn = true;
+        h.lost_since = Some(Instant::now());
+        h.next_reattach = Some(Instant::now() + Duration::from_secs(60));
+        app.hub_upkeep();
+        assert!(!app.client.state.hub.offer_recovery);
+        assert!(app.client.state.hub.connection_hint().is_some());
+        app.hub.as_mut().unwrap().lost_since = Some(Instant::now() - super::super::QUIET_RECONNECT);
+        app.hub_upkeep();
+        assert!(app.client.state.hub.offer_recovery);
+        assert!(app.client.state.hub.connection_hint().is_none());
+    }
+
+    #[test]
     fn failed_attempts_right_after_a_network_change_do_not_stretch_the_wait() {
         use super::super::{NETWORK_SETTLE, REATTACH_SETTLING_MAX};
         let dir = tempfile::tempdir().unwrap();

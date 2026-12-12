@@ -331,6 +331,24 @@ pub struct FindThreadsQuery {
     pub cursor: Option<String>,
 }
 
+/// A bounded page of connection events, answered by the hub.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDiagnosticsQuery {
+    /// Hub-local client number. Defaults to the most recent capable phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<u32>,
+    /// Ask the connected phone for recent events before reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<bool>,
+    /// Page size (default 20, maximum 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Continue toward older events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
 /// `listTargets`: the targets of the mesh with counts. Answered by the hub; the query's
 /// `target` is ignored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -391,6 +409,8 @@ open_union! {
         FindThreads(FindThreadsQuery) = "findThreads",
         /// `list_targets` (answered by the hub).
         ListTargets(ListTargetsQuery) = "listTargets",
+        /// `connection_diagnostics` (answered by the hub).
+        ConnectionDiagnostics(ConnectionDiagnosticsQuery) = "connectionDiagnostics",
     }
 }
 
@@ -517,6 +537,54 @@ pub struct FindThreadsReply {
     pub unanswered_targets: Option<Vec<TargetName>>,
 }
 
+/// A client selectable without exposing its name or address.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticClient {
+    /// Hub-local number.
+    pub client: u32,
+    /// Currently attached.
+    pub online: bool,
+    /// Can supply phone events.
+    pub capable: bool,
+}
+
+/// A connection measurement with fixed codes and numeric payloads only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionEvent {
+    /// Unix time in milliseconds.
+    pub at_ms: i64,
+    /// Phone or hub.
+    pub source: String,
+    /// Allowlisted event code.
+    pub kind: String,
+    /// Measurement or state code.
+    pub value: i64,
+    /// Secondary state code.
+    pub detail: i64,
+}
+
+/// The hub's merged timeline, including retained events while offline.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDiagnosticsReply {
+    /// Selected client, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<u32>,
+    /// Outcome of the requested read or refresh.
+    pub status: String,
+    /// Whether collection is enabled.
+    pub enabled: bool,
+    /// Available client numbers and capabilities.
+    pub clients: Vec<DiagnosticClient>,
+    /// One page of events.
+    pub events: Vec<ConnectionEvent>,
+    /// Present when older events are available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
 /// One target in a `listTargets` reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -633,6 +701,8 @@ open_union! {
         FindThreads(FindThreadsReply) = "findThreads",
         /// `listTargets`.
         ListTargets(ListTargetsReply) = "listTargets",
+        /// `connection_diagnostics` (answered by the hub).
+        ConnectionDiagnostics(ConnectionDiagnosticsReply) = "connectionDiagnostics",
     }
 }
 

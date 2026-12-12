@@ -375,7 +375,8 @@ pub(crate) fn view(app: &HirdApp, key: &DraftRef) -> Value {
     let suspended = app.client.dictation().is_some_and(|d| &d.key == key && d.suspended);
     let status = match state {
         // P618: the recording is kept and sent again once HIRD is back.
-        _ if suspended => "Connection lost; still recording. The words follow once HIRD is back.".to_owned(),
+        State::Stopping if suspended => "Recording saved in memory. Waiting for transcription…".to_owned(),
+        _ if suspended => "Still recording…".to_owned(),
         _ if partial.is_some() => partial.unwrap_or_default().to_owned(),
         State::Starting => format!("Starting dictation with {label}…"),
         State::Listening => format!("Dictating with {label}… {}", time.as_deref().unwrap_or_default()).trim_end().to_owned(),
