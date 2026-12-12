@@ -49,6 +49,8 @@ export class TargetBrowserService {
   readonly extensionIds: string[];
   private detected: { at: number; value: Promise<BrowserKind[]> } | null = null;
   private readonly tabs = new Map<string, AgentTab>();
+  /** Profiles whose tabs are being checked again after their extension reconnected. */
+  private readonly reconciling = new Map<string, Promise<void>>();
   private nextTab = 1;
   private changeTimer: NodeJS.Timeout | null = null;
   /** The paired profile each thread's browser uses (`targetBrowser/use`), kept on disk. */
@@ -107,11 +109,43 @@ export class TargetBrowserService {
       for (const [id, x] of this.casts) if (x.tab.pairing === c.pairing.id) void this.endCast(id, "The browser profile disconnected.");
       for (const [thread, pairing] of this.threadPairing) if (pairing === c.pairing.id) this.tabsChanged(thread);
     });
-    for (const [thread, pairing] of this.threadPairing) if (pairing === c.pairing.id) this.tabsChanged(thread);
+    // Events while it was away are lost: check the tabs it holds before serving them again.
+    const r = this.reconcile(c).finally(() => {
+      for (const [thread, pairing] of this.threadPairing) if (pairing === c.pairing.id) this.tabsChanged(thread);
+    });
+    this.reconciling.set(c.pairing.id, r);
+    void r.finally(() => { if (this.reconciling.get(c.pairing.id) === r) this.reconciling.delete(c.pairing.id); });
     // Learn which profile folder this is, from the instance id in the extension's storage.
     const browsers = await this.browsers();
     const place = c.info.instance ? findInstance(browsers, this.extensionIds, c.info.instance) : undefined;
     if (place) this.bridge.place(c.pairing.id, place);
+  }
+
+  /** Forget tabs closed while the extension was away, and refresh the rest. */
+  private async reconcile(c: Connection): Promise<void> {
+    if (![...this.tabs.values()].some(t => t.pairing === c.pairing.id)) return;
+    let open: { tabId: number; url: string; title: string; status: string }[];
+    try {
+      open = await c.call("tabs.query", {}) as typeof open;
+    } catch (e) {
+      this.opts.log(`target browser: cannot list the tabs of a reconnected profile: ${(e as Error).message}`);
+      return;
+    }
+    const byId = new Map(open.map(t => [t.tabId, t]));
+    for (const [name, t] of this.tabs) {
+      if (t.pairing !== c.pairing.id) continue;
+      const now = byId.get(t.tabId);
+      if (!now) { this.forgetTab(name); continue; }
+      t.url = now.url || t.url;
+      t.title = now.title;
+      t.loading = now.status === "loading";
+      this.tabsChanged(t.threadId);
+    }
+  }
+
+  /** Calls wait until reconnected profiles' tabs are checked again. */
+  private async settled(): Promise<void> {
+    if (this.reconciling.size) await Promise.all(this.reconciling.values());
   }
 
   /** `targetBrowser/list`. */
@@ -231,6 +265,7 @@ export class TargetBrowserService {
   /** `browser/call` carried out by `hirdd` in the target browser. */
   async call(p: BrowserCallParams): Promise<BrowserCallResult> {
     const action = p.action as BrowserAction;
+    await this.settled();
     if (action.kind === "list") {
       return { kind: "list", tabs: [...this.tabs.values()].filter(t => t.threadId === p.threadId).map(t => this.wire(t)) };
     }
@@ -341,6 +376,7 @@ export class TargetBrowserService {
 
   /** `targetBrowser/tab`: the user opens, closes or navigates a tab; it does not wait for the load. */
   async userTab(threadId: string, action: BrowserAction): Promise<TargetBrowserThreadState> {
+    await this.settled();
     if (action.kind === "open") {
       const pairing = this.threadPairing.get(threadId);
       if (!pairing) throw new RpcError("invalid_params", "This thread does not use a browser on its machine; choose a profile first.");
@@ -369,6 +405,7 @@ export class TargetBrowserService {
 
   /** `targetBrowser/cast`: one cast per tab; a new one ends the previous. */
   async cast(p: TargetBrowserCastParams): Promise<void> {
+    await this.settled();
     const tab = this.tabs.get(p.tab);
     if (!tab || tab.threadId !== p.threadId) throw noTab(p.tab);
     const conn = this.bridge.connections.get(tab.pairing);
