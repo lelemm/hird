@@ -517,6 +517,8 @@ pub struct Client {
     compact_audio: bool,
     /// Sends whose `op/settle` was asked on this connection (P618).
     settling: std::collections::HashSet<OpId>,
+    /// Fresh Queue clicks during a reattach. No request has left this window.
+    unsent: HashMap<ThreadKey, (Value, Call)>,
     /// The running voice call (docs/plan/voice-call.md), and the last one's end until taken.
     voice_call: Option<crate::voice_call::VoiceCall>,
     resumable_calls: HashMap<ThreadKey, (String, bool)>,
@@ -670,6 +672,7 @@ impl Client {
             dictation_outcome: None,
             compact_audio: false,
             settling: Default::default(),
+            unsent: HashMap::new(),
             voice_call: None,
             resumable_calls: HashMap::new(),
             incoming_agent_call: None,
@@ -735,6 +738,8 @@ impl Client {
             packed_index: Some(true),
             background: self.background.then_some(true),
             request_feed_patches: Some(true),
+            connection_diagnostics: (cfg!(target_os = "android") || self.message_device.as_ref()
+                .is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android)).then_some(true),
             // The transport (`HubClient`) adds the compression it can speak.
             compression: None,
             stream_coalesce_ms: self.stream_coalesce_ms,
@@ -753,19 +758,30 @@ impl Client {
     /// is, an attached window says it is checking the connection. The link is given up within
     /// seconds if nothing arrives ([`Client::connection_lost`] then says so instead).
     pub fn set_link_checking(&mut self, checking: bool) {
-        let checking = checking && self.state.hub.attached;
-        if checking == self.state.hub.link_checking { return; }
-        self.state.hub.link_checking = checking;
-        if checking {
-            self.condition_notice(NoticeCondition::HubLinkCheck, None, "Checking the connection to the hub…".into(), NoticeTone::Info);
-        } else {
-            self.clear_condition(&NoticeCondition::HubLinkCheck);
+        let was_checking = self.state.hub.link_checking;
+        self.state.hub.link_checking = checking && self.state.hub.attached;
+        if was_checking && !checking && self.state.hub.attached {
+            self.dispatch_unsent();
+        }
+    }
+
+    fn dispatch_unsent(&mut self) {
+        // Drain before handing off. A later loss makes the outcome
+        // uncertain and follows op/settle, never this path again.
+        for (key, (params, call)) in std::mem::take(&mut self.unsent) {
+            if self.state.target(&key.target).is_some_and(|t| t.connected()) && self.state.may_act(&key) {
+                self.routed(&key.target, m::TURN_START, params, call);
+            } else {
+                self.on_error(call, &ErrorObject::new(ErrorCode::TargetOffline, "The thread is unavailable after reconnecting."));
+            }
         }
     }
 
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
     pub fn connection_lost(&mut self) {
-        self.set_link_checking(false);
+        self.state.hub.diagnostic_request = None;
+        self.state.hub.diagnostic_telemetry = None;
+        self.state.hub.link_checking = false;
         self.load.stop.pending = None;
         self.load.approval.pending = None;
         for target in &mut self.state.targets {
@@ -788,7 +804,6 @@ impl Client {
         }
         self.state.hub.request_feed = None;
         self.state.hub.last_error = Some("connection lost".into());
-        self.condition_notice(NoticeCondition::HubLink, None, "Connection to the hub lost. Reconnecting…".into(), NoticeTone::Warning);
         if let Some(u) = self.state.hub.host_update.as_mut() {
             match u.phase {
                 // The installer stops the hub: the PC is updating, attach again.
@@ -1734,7 +1749,6 @@ impl Client {
                     return;
                 }
                 self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
-                self.clear_condition(&NoticeCondition::HubLink);
                 self.state.hub.hub_kind = hello.hub_kind;
                 self.host_update_after_hello(&hello.build);
                 if hello.build != self.build {
@@ -1744,6 +1758,7 @@ impl Client {
                     self.state.hub.build = Some(hello.build);
                     return;
                 }
+                self.state.hub.offer_recovery = false;
                 let resumed = std::mem::take(&mut self.state.hub.reconnecting);
                 self.state.hub.attached = true;
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
@@ -1816,6 +1831,7 @@ impl Client {
                     self.load_target(&id);
                 }
                 if resumed {
+                    self.dispatch_unsent();
                     self.check_running_uploads();
                     let gone: Vec<_> = self.state.threads.keys().filter(|key| self.state.target(&key.target).is_none()).cloned().collect();
                     for key in gone {
@@ -1907,6 +1923,7 @@ impl Client {
                 self.state.hub.effective_time_zone = result["effectiveTimeZone"].as_str().map(str::to_owned);
                 self.state.hub.agent_call_quiet_periods = result.pointer("/settings/agentCallQuietPeriods").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
                 self.state.hub.agent_call_policy = result.pointer("/settings/agentCallPolicy").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                self.state.hub.diagnostic_telemetry = result.pointer("/settings/diagnosticTelemetry").and_then(Value::as_bool);
                 self.state.hub.auto_settle_on_pr_merge = result.pointer("/settings/autoSettleOnPrMerge").and_then(Value::as_bool).unwrap_or(false);
                 self.state.hub.always = result.get("settings").and_then(|s| s.get("always")).and_then(Value::as_bool);
                 self.state.hub.tailscale_attach = result.pointer("/settings/tailscaleAttach").and_then(Value::as_bool);
@@ -2930,7 +2947,6 @@ impl Client {
                     hub_names::WINDOW_OUTDATED => {
                         // The refusal names the hub's build; a phone uses it to offer the
                         // matching app (docs/14-android.md, Updates).
-                        self.clear_condition(&NoticeCondition::HubLink);
                         self.state.hub.build = crate::update::refused_by_build(&error.message);
                         HelloOutcome::WindowOutdated { message: error.message.clone() }
                     }
@@ -3097,6 +3113,18 @@ impl Client {
     }
 
     fn on_notification(&mut self, method: &str, params: Value) {
+        if method == "hub/diagnostics/config" {
+            self.state.hub.diagnostic_telemetry = params["enabled"].as_bool();
+            self.state.hub.diagnostic_request = None;
+            return;
+        }
+        if method == "hub/diagnostics/request" {
+            if self.state.hub.diagnostic_telemetry == Some(true) && self.state.hub.attached {
+                self.state.hub.diagnostic_request = params["requestId"].as_u64()
+                    .and_then(|id| u32::try_from(id).ok()).filter(|id| *id != 0);
+            }
+            return;
+        }
         if method == "hub/projectIcon/progress" {
             if let (Some(snapshot), Ok(op)) = (&mut self.state.project_icons,serde_json::from_value::<attach::ProjectIconOperation>(params)) {
                 snapshot.operations.retain(|o|o.op_id!=op.op_id);
@@ -4447,7 +4475,7 @@ impl Client {
     /// composer takes no other Send until `hirdd` answers.
     pub fn sending(&self, key: &ThreadKey) -> bool {
         let sending = |call: &Call| matches!(call, Call::TurnStart { key: k, .. } if k == key);
-        self.pending.values().any(sending) || self.unavailable.iter().any(sending)
+        self.unsent.contains_key(key) || self.pending.values().any(sending) || self.unavailable.iter().any(sending)
     }
 
     /// Whether the exact harness that will receive the first prompt supports native Plan at start.
@@ -5612,6 +5640,23 @@ impl Client {
     pub fn set_auto_settle_on_pr_merge(&mut self, enabled: bool) {
         self.state.hub.auto_settle_on_pr_merge = enabled;
         self.request(hub_names::SETTINGS_UPDATE, json!({ "autoSettleOnPrMerge": enabled }), Call::HubSettings);
+    }
+
+    pub fn set_diagnostic_telemetry(&mut self, enabled: bool) {
+        self.request(hub_names::SETTINGS_UPDATE, json!({ "diagnosticTelemetry": enabled }), Call::HubSettings);
+    }
+
+    /// Only a current, opted-in attach may receive a report. Re-encode a closed schema.
+    pub fn report_diagnostics(&mut self, payload: &Value) {
+        let hub = &mut self.state.hub;
+        if hub.diagnostic_telemetry != Some(true) || !hub.attached { return; }
+        let Some(id) = payload["requestId"].as_u64().and_then(|id| u32::try_from(id).ok()) else { return };
+        if id != 0 && hub.diagnostic_request != Some(id) { return; }
+        let Some(events) = payload["events"].as_array().filter(|events| events.len() <= 128) else { return };
+        let Ok(events) = events.iter().map(|v| serde_json::from_value::<attach::DiagnosticEvent>(v.clone()))
+            .collect::<Result<Vec<_>, _>>() else { return };
+        if id != 0 { hub.diagnostic_request = None; }
+        self.notify("hub/diagnostics/events", json!({"requestId":id, "events":events}));
     }
 
     /// "Allow the Android client over Tailscale": the hub also accepts attaches on this host's
@@ -7364,6 +7409,68 @@ mod voice_tests {
         client.voice_start(&thread(&key), None).unwrap();
         let (_, params) = last_request(&wire, attach::names::VOICE_START);
         assert!(params.get("encodings").is_none(), "{params}");
+    }
+
+    #[test]
+    fn queue_during_reconnect_is_dispatched_once_after_a_verified_hello() {
+        let (mut c, wire, key) = setup(false);
+        c.state.transcripts.get_mut(&key).unwrap().control = Some(hird_protocol::Control::Free);
+        c.expect_hub(Some("same".into()));
+        c.state.hub.hub_id = Some("same".into());
+        c.state.hub.attached = true;
+        c.set_link_checking(true);
+        c.state.drafts.insert(key.clone(), crate::state::Draft { text: "first".into(), ..Default::default() });
+        assert!(!c.send_now(&key));
+        assert!(c.send(&key));
+        c.connection_lost();
+        c.state.drafts.insert(key.clone(), crate::state::Draft { text: "next".into(), ..Default::default() });
+        assert!(!c.send(&key));
+        let count = || wire.borrow().sent.iter().filter(|m| matches!(m, Message::Request { params, .. }
+            if params["method"] == "turn/start")).count();
+        assert_eq!(count(), 0);
+        let targets: Vec<_> = c.state.targets.iter().map(|t| t.entry.clone()).collect();
+        for _ in 0..2 {
+            c.rebind(Box::new(Recording(wire.clone())));
+            let (id, _) = last_request(&wire, attach::names::HELLO);
+            deliver(&mut c, &wire, Message::Response { id, result: json!({ "build":"test", "hubId":"same", "targets":targets }) });
+            assert_eq!(count(), 1);
+            assert_eq!(c.state.drafts[&key].text, "next");
+        }
+        settle_request(&wire);
+    }
+
+    #[test]
+    fn queue_during_a_probe_waits_for_progress_then_sends_once() {
+        let (mut c, wire, key) = setup(false);
+        c.state.hub.attached = true;
+        c.state.hub.hub_id = Some("same".into());
+        c.state.transcripts.get_mut(&key).unwrap().control = Some(hird_protocol::Control::Free);
+        c.set_link_checking(true);
+        c.state.drafts.insert(key.clone(), crate::state::Draft { text: "held".into(), ..Default::default() });
+        assert!(c.send(&key));
+        assert!(wire.borrow().sent.is_empty());
+        c.set_link_checking(false);
+        c.set_link_checking(false);
+        assert_eq!(wire.borrow().sent.len(), 1);
+        assert_eq!(last_request(&wire, attach::names::REQUEST).1["method"], "turn/start");
+    }
+
+    #[test]
+    fn diagnostic_reports_require_consent_and_a_closed_event_vocabulary() {
+        let (mut c, wire, _) = setup(false);
+        c.state.hub.attached = true;
+        let report = json!({"requestId":1,"events":[{"atMs":1,"kind":"probe","value":2,"detail":0}]});
+        c.report_diagnostics(&report);
+        c.on_notification("hub/diagnostics/config", json!({"enabled":true}));
+        c.report_diagnostics(&report);
+        c.on_notification("hub/diagnostics/request", json!({"requestId":1}));
+        let mut invalid = report.clone();
+        invalid["events"][0]["text"] = json!("forbidden");
+        c.report_diagnostics(&invalid);
+        assert!(wire.borrow().sent.is_empty());
+        c.report_diagnostics(&report);
+        c.report_diagnostics(&report);
+        assert_eq!(wire.borrow().sent, [Message::notification("hub/diagnostics/events", report)]);
     }
 
     /// A Send whose answer was lost: after the reattach the window asks `op/settle` (P618).

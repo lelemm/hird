@@ -630,7 +630,7 @@ private fun HirdApp(
                 // say which hub, why, and offer Retry and Hubs….
                 val conn = HirdRuntime.connection
                 // A build mismatch is not "not connected": the card at the bottom explains it.
-                if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag()
+                if (conn?.mode == "hub" && shell != null && shell["hub"]["offerRecovery"].flag() && !shell["hub"]["mismatch"].flag()
                     && !waiting && (!stale || shell["hub"]["unreachable"].flag()))
                     HubDown(HirdRuntime.selected?.let { if (HirdRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["hub"]["error"].text ?: shell["status"]["text"].text, onRetry, onHubs)
                 // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the

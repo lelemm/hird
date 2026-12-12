@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use hird_protocol::StreamId;
+use hird_protocol::attach::{DiagnosticEvent, DiagnosticKind};
 use hird_protocol::compress::{self, Algorithm};
 use hird_protocol::frame::Frame;
 use hird_protocol::message_chunks;
@@ -172,7 +173,7 @@ impl HubClient {
                             Ok(n) => n,
                         };
                         decoder.push(&buf[..n]);
-                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
+                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading, None) {
                             break;
                         }
                     }
@@ -305,11 +306,13 @@ impl HubClient {
         let compression = Compression::default();
         let (reading, writing) = (compression.clone(), compression.clone());
         let alive = connected.clone();
+        let writing_activity = liveness.clone();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         std::thread::Builder::new().name("hird-hub-client-write".into()).spawn(move || {
             let mut compressor = crate::attach_writer::BatchWriter::new(compress::CLIENT_TO_HUB);
             while let Some(first) = runtime.block_on(out_rx.recv()) {
                 let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else {
+                    if let Some(l) = &writing_activity { l.failed(DiagnosticKind::EncodeError); }
                     alive.store(false, Ordering::SeqCst);
                     break;
                 };
@@ -317,6 +320,7 @@ impl HubClient {
                     continue;
                 }
                 if writer.write_all(&frame).and_then(|()| writer.flush()).is_err() {
+                    if let Some(l) = &writing_activity { l.failed(DiagnosticKind::WriteError); }
                     alive.store(false, Ordering::SeqCst);
                     break;
                 }
@@ -327,23 +331,22 @@ impl HubClient {
         std::thread::Builder::new().name("hird-hub-client-read".into()).spawn(move || {
             let mut decoder = message_chunks::Decoder::new(true);
             let mut buf = vec![0u8; 64 * 1024];
-            loop {
+            let cause = loop {
                 let n = match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break DiagnosticKind::Eof,
+                    Err(_) => break DiagnosticKind::ReadError,
                     Ok(n) => n,
                 };
                 if let Some(l) = &activity {
                     l.received();
                 }
                 decoder.push(&buf[..n]);
-                if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
-                    break;
+                if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading, activity.as_deref()) {
+                    break DiagnosticKind::DecodeError;
                 }
-            }
+            };
+            if let Some(l) = &activity { l.failed(cause); }
             alive.store(false, Ordering::SeqCst);
-            if let Some(l) = &activity {
-                l.shut();
-            }
             waker();
         })?;
         Ok(Self {
@@ -460,6 +463,11 @@ impl HubClient {
         self.liveness.as_ref().and_then(|l| l.unanswered_for())
     }
 
+    /// Adapt an established phone link to its path, and drain opt-in diagnostics.
+    pub fn phone_link(&self, mobile_vpn: bool, enabled: bool, events: &mut Vec<DiagnosticEvent>) {
+        if let Some(l) = &self.liveness { l.update(mobile_vpn, enabled, events); }
+    }
+
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
     }
@@ -511,7 +519,7 @@ fn next_write(rx: &mut crate::attach_writer::Receiver, first: crate::attach_writ
 
 /// Hands every complete message in `decoder` to the reader side. False when the connection
 /// should end (garbage from the hub, or nobody listening any more).
-fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn(), compression: &Compression) -> bool {
+fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn(), compression: &Compression, activity: Option<&crate::liveness::Liveness>) -> bool {
     loop {
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
@@ -520,6 +528,7 @@ fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>,
                     continue;
                 }
                 if crate::liveness::is_probe_reply(&message) {
+                    if let Some(l) = activity { l.reply(&message); }
                     waker();
                     continue;
                 }

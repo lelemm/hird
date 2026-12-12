@@ -231,7 +231,7 @@ hands the transcriber the PCM it asked for. The answer to a Send is written ahea
 events already queued for the phone, and a Send left as "may or may not have arrived" is
 settled after the reattach (`op/settle`): sent, or failed with Retry. A
 recorded chunk no longer rebuilds the controller's views. A link that stops carrying bytes
-while the phone waits for an answer is given up after about 8.5 s and attached again, and a
+while the phone waits for an answer is normally given up after about 8.5 s and attached again, and a
 network change (Android's default-network callback, `shell.network`: a new default network,
 or, under a VPN such as Tailscale, whose default network stays the same, a change of the
 transports it reports, Wi-Fi to mobile data or back) probes the link — even
@@ -239,8 +239,23 @@ one that was receiving a reply a moment ago, since the old path may be gone — 
 waiting reattach at once; so does coming back to the foreground. After a network change the
 link gets 12 s rather than 6 to answer (the tunnel is moving), an attach attempt in flight is
 restarted on the new network, and failed attempts in the next 30 s are retried within 1 s.
-While the link is being checked the phone says **Checking the connection to the hub…**
-instead of looking connected. A dictation keeps recording through a drop and is
+An **established cellular VPN** session gets 22 s from its probe (P700), including
+when the underlying radio switches without a callback. Any incoming byte cancels the
+probe, even part of a compressed frame. A delayed watchdog still queues a real probe
+before starting that budget. EOF and I/O failures end the connection immediately.
+For 30 s after a cellular VPN loss, retry delays are also capped at 1 s even without a callback.
+A truly silent path can thus take 24.5 s to give up after a send. Initial attempts keep
+their ordinary timeouts. Signal-strength changes alone do not trigger probes.
+
+While automatic recovery runs, only the composer hint says **Checking the connection
+to the hub…** or **Reconnecting to the hub…**. An established connection gets 30 s
+from loss to complete another hello before the Retry surface replaces the hint.
+A rejected hello or failed initial attach still offers recovery immediately. A fresh
+ordinary message queued while checking or reattaching waits in this controller
+(one per thread) for first dispatch on progress from the verified link or a new hello
+from the same hub. Send now, shell commands, compaction
+and edits of the target's queue wait for connectivity. An already dispatched message
+is never resent. A dictation keeps recording through a drop and is
 transcribed whole after the reattach. Measured with `crates/hird-app/tests/remote_latency.rs`
 (`--ignored`; same 75 ms / 1 Mbit/s proxy, a 120-turn thread open, the fake transcriber):
 
@@ -255,6 +270,32 @@ transcribed whole after the reattach. Measured with `crates/hird-app/tests/remot
 | Reattached after a clean drop | 1.16 s | 0.41 s |
 | Drop in the middle of a dictation | dictation lost | all words, 0.17 s after Stop |
 | A Send whose answer was lost | "may or may not have arrived", for good | settled after the reattach |
+
+**Field evidence (P700, 2026-12-12, São Paulo).** Sampling the POCO’s TCP socket
+once per second from 19:17:40 through 19:27:40 showed four replacements. Each
+followed data queued without acknowledgements for 9–13 s. Tailscale repeatedly
+reported relay then direct contact at the same carrier endpoint. A 22 s stall also
+recovered. The last TCP connection survived the move to the LAN at 19:22:45.
+The owner saw a fall from 5G to 3G+ during the trouble. These observations support
+a radio interruption but cannot establish why the tunnel lost traffic or which end
+closed each socket. With a surviving socket buffered dictation and stream bytes
+continue in order. A new socket restarts dictation from the retained recording
+and catches up the transcript from its journal position (P617–P618).
+
+### Connection history (P702)
+
+In **Settings → Advanced → Hub**, enable **Diagnostic telemetry** to collect phone
+events for this hub. The setting is shared across its clients and defaults to off.
+Advanced shows the local history. The newest 128 events survive a restart, separately
+for each saved hub. The phone records probes and their first byte and ping round trip,
+transport failures, reconnect attempts, Android network capabilities and VPN owner
+when visible, power state and app/service lifecycle. A VPN flag says what Android saw.
+It cannot establish that the peer was reachable, and Android can hide VPN ownership.
+No periodic ping is added. After recovery the phone sends the ring to the same hub.
+A [fresh agent lookup](10-agent-mesh.md#connection-diagnostics) also requests it.
+The hub merges both clocks, so compare event order cautiously if device clocks differ.
+See [what agents can learn](threat-model.md#connection-diagnostics-p701-p702).
+
 
 ## In the background (P619, P620)
 

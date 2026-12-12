@@ -637,7 +637,8 @@ fn notification_digest(app: &HirdApp) -> Option<Value> {
     Some(json!([
         call, feed.revision, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
         state.hub.attached, state.hub.build, state.hub.hub_id, state.hub.host_name, state.hub.last_error,
-        app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
+        state.hub.diagnostic_telemetry, state.hub.diagnostic_request, app.diagnostic_events().last(),
+        state.hub.offer_recovery, app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
     ]))
 }
 
@@ -730,6 +731,10 @@ fn view(
         "hub": {
             "reachable": footer.reachable, "up": footer.up, "down": footer.down,
             "attached": state.hub.attached, "unreachable": app.hub_unreachable(),
+            "offerRecovery": state.hub.offer_recovery || matches!(state.hub.outcome, HelloOutcome::Rejected(_)),
+            "diagnosticTelemetry": state.hub.diagnostic_telemetry,
+            "diagnosticRequest": state.hub.diagnostic_request,
+            "diagnosticEvents": app.diagnostic_events(),
             "error": state.hub.last_error,
             "movedFrom": state.hub.moved_from,
             "hubKind": state.hub.hub_kind,
@@ -1170,6 +1175,15 @@ fn dispatch(
             None
         }
         // The device's network came up or changed (Android's network callback, P618).
+        "shell.networkState" => {
+            #[cfg(feature = "hub")]
+            if let Some(h) = &mut app.hub { h.mobile_vpn = payload["mobileVpn"] == true; }
+            None
+        }
+        "shell.diagnostics" => {
+            app.client.report_diagnostics(payload);
+            None
+        }
         "shell.network" => {
             app.check_hub_link(true);
             None
