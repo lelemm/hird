@@ -2572,9 +2572,17 @@ export type HandoverWhen = "idle" | "now";
  */
 export interface HarnessMaintenance {
   /**
+   * The version of the harness's command-line program, as the harness reports it.
+   */
+  cliVersion?: string | null;
+  /**
    * The daemon version a restart would run.
    */
   daemonInstalled?: string | null;
+  /**
+   * The version of the daemon package the harness manages (what a daemon start runs).
+   */
+  daemonPackage?: string | null;
   /**
    * The version of the harness's daemon that is running now, when a restart would move it
    * to a newer installed one (`daemon_installed`). Absent: nothing to restart onto.
@@ -2589,7 +2597,20 @@ export interface HarnessMaintenance {
    * when it says none or cannot tell; **Update…** is then offered without a version.
    */
   updateAvailable?: string | null;
+  /**
+   * What **Update…** would change, one step per part, in the order they run (owner,
+   * 2026-12-12: the CLI and the daemon's package on one click). A part that is already
+   * current is left out; empty: nothing to update, no button.
+   */
+  updateParts?: MaintenanceStep[];
 }
+
+/**
+ * The part of a harness a maintenance step acts on.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type HarnessPart = "cli" | "daemon";
 
 /**
  * A conversation the **harness itself** started for one of its own agents (D151): a Claude
@@ -3371,7 +3392,39 @@ export type MaintenanceAction = "signIn" | "update" | "restartDaemon";
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type MaintenanceOutcomeKind = "needsConfirmation" | "done" | "failed" | "uncertain" | "signInStarted";
+export type MaintenanceOutcomeKind = "needsConfirmation" | "done" | "failed" | "uncertain" | "signInStarted" | "notStarted";
+
+/**
+ * One recorded step of a maintenance action: one of the harness's own commands. An update may
+ * have two (the CLI, then the daemon's package); a step that fails or is uncertain stops the
+ * ones after it, which stay `notStarted`.
+ */
+export interface MaintenanceStep {
+  /**
+   * The command line, as shown to the user ("codex update").
+   */
+  command: string;
+  /**
+   * The version now, when known.
+   */
+  from?: string | null;
+  /**
+   * It may interrupt running work (a daemon package update): the confirmation lists the
+   * turns, as for a restart.
+   */
+  interruptsWork?: boolean;
+  /**
+   * In a result: how this step ended. Absent in a plan.
+   */
+  outcome?: MaintenanceOutcomeKind | null;
+  output?: string | null;
+  part: HarnessPart;
+  reason?: string | null;
+  /**
+   * The version it would bring, when the harness says.
+   */
+  to?: string | null;
+}
 
 /**
  * What an agent wants to do with other agents.
@@ -5304,8 +5357,8 @@ export interface ProviderInstanceMaintainResult {
    */
   command?: string | null;
   /**
-   * `needsConfirmation` for a restart: the turns it would interrupt, HIRD's own and those
-   * known to be in use elsewhere.
+   * `needsConfirmation` for a restart, or an update with a step that `interruptsWork`: the
+   * turns it would interrupt, HIRD's own and those known to be in use elsewhere.
    */
   interrupts?: InterruptedTurn[];
   outcome: MaintenanceOutcomeKind;
@@ -5317,6 +5370,11 @@ export interface ProviderInstanceMaintainResult {
    * Why it failed, or why the outcome is uncertain.
    */
   reason?: string | null;
+  /**
+   * The steps, in order: in `needsConfirmation` what will run, in a result how each ended.
+   * The overall `outcome` is that of the last step that ran.
+   */
+  steps?: MaintenanceStep[];
   /**
    * `signInStarted`: the address to open in the client's browser.
    */

@@ -30,7 +30,7 @@ echo "$*" >> "${log}"
 case "$1" in
   version) cat "${dir}/version.json" ;;
   update)
-    if [ -f "${dir}/update-hangs" ]; then sleep 30; fi
+    if [ -f "${dir}/update-hangs" ]; then exec sleep 30; fi
     echo "Updated to 2.0.0" ;;
   daemon) echo "Daemon restarted" ;;
   login)

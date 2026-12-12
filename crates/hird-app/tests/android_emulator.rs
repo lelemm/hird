@@ -14,6 +14,12 @@
 //! (stalls, drops, no network) and report what crossed it, per method, with the messages that
 //! matter kept whole (the hello, compression, dictation, `op/settle`, visibility, requests).
 //!
+//! With `HIRD_EMU_HARNESS=1` (P633) the fake instance gets a fake harness CLI on its `PATH`
+//! (`$HIRD_EMU_DIR/harness/bin/fake-harness`, which appends every command it is given to
+//! `harness/cli.log`): it offers **Update to 2.0.0…** and **daemon still on 1.0.0 · Restart**,
+//! and a second fake instance, `pi_signin`, is not signed in and offers **Sign in…** and an
+//! update that never finishes (`uncertain` after 3 s). Never the user's real Codex or Claude Code.
+//!
 //! Nothing here touches the user's own HIRD: the hub's files, the target's `HIRD_HOME`, its
 //! socket and `HOME` are all under the rig's directory, and the Tailscale listener is not used.
 //! `#[ignore]`: it never ends by itself.
@@ -118,6 +124,37 @@ fn kept_line(at: Instant, t0: Instant, dir: Dir, key: &str, v: &Value, width: us
     format!("{:>9.3}s {} {key} {s}\n", at.duration_since(t0).as_secs_f64(), if dir == Dir::Up { "↑" } else { "↓" })
 }
 
+/// A fake harness program (P633) under `dir`: records its arguments in `dir/cli.log`, prints a
+/// version JSON with an update and a newer daemon package, and a device sign-in. With `hangs`,
+/// its update never finishes and it signs in nobody. Returns its `bin` folder.
+fn fake_harness(dir: &std::path::Path, hangs: bool) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("cli.log");
+    let update = if hangs { "exec sleep 600" } else { "echo 'Updated to 2.0.0'" };
+    let script = format!(r#"#!/bin/sh
+echo "$*" >> "{log}"
+case "$1" in
+  version) echo '{{"cli":"1.0.0","running":"1.0.0","installed":"1.1.0","latest":"2.0.0"}}' ;;
+  update) {update} ;;
+  daemon) echo "Daemon restarted" ;;
+  login)
+    echo "Open this address: https://sign-in.example.test/device"
+    echo "and enter the code: WXYZ-1234"
+    echo "Paste code here if prompted >"
+    read code
+    echo "got a code of ${{#code}} characters" >> "{log}"
+    exit 1 ;;
+  *) exit 2 ;;
+esac
+"#, log = log.display());
+    let file = bin.join("fake-harness");
+    std::fs::write(&file, script).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
 #[test]
 #[ignore = "a rig for driving the Android app on an emulator; runs until told to quit"]
 fn android_emulator_rig() {
@@ -132,9 +169,17 @@ fn android_emulator_rig() {
 
     let daemon_home = dir.join("target-home");
     std::fs::create_dir_all(daemon_home.join(".hird")).unwrap();
-    std::fs::write(daemon_home.join(".hird/instances.json"), json!({ "instances": [
-        { "id": "pi_voice", "kind": "fake", "name": "fake", "enabled": true, "backend": "auto", "env": { "FAKE_TRANSCRIBE": "ready" } },
-    ] }).to_string()).unwrap();
+    let mut instances = vec![json!({ "id": "pi_voice", "kind": "fake", "name": "fake", "enabled": true, "backend": "auto", "env": { "FAKE_TRANSCRIBE": "ready" } })];
+    if std::env::var("HIRD_EMU_HARNESS").is_ok_and(|v| v == "1") {
+        let bin = fake_harness(&dir.join("harness"), false);
+        let hangs = fake_harness(&dir.join("harness-signin"), true);
+        let path = |b: &std::path::Path| format!("{}:/usr/bin:/bin", b.display());
+        instances[0]["env"]["FAKE_HARNESS_CLI"] = json!("fake-harness");
+        instances[0]["env"]["PATH"] = json!(path(&bin));
+        instances.push(json!({ "id": "pi_signin", "kind": "fake", "name": "signed out", "enabled": true, "backend": "auto",
+            "env": { "FAKE_STATUS": "needsAuth", "FAKE_HARNESS_CLI": "fake-harness", "PATH": path(&hangs), "FAKE_HARNESS_TIMEOUT_MS": "3000" } }));
+    }
+    std::fs::write(daemon_home.join(".hird/instances.json"), json!({ "instances": instances }).to_string()).unwrap();
     let local = LocalConfig { runtime, bundle, env: vec![], inherit_stderr: false, build: None, install_files: vec![] }
         .with_env("HIRD_FAKE_PROVIDER", "1")
         .with_env("HIRD_CODEX_PROVIDER", "0")

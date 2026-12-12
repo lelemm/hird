@@ -29,6 +29,55 @@ pub struct HarnessMaintenance {
     /// For `notInstalled`: how the harness says to install it. HIRD never installs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_hint: Option<String>,
+    /// The version of the harness's command-line program, as the harness reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    /// The version of the daemon package the harness manages (what a daemon start runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_package: Option<String>,
+    /// What **Update…** would change, one step per part, in the order they run (owner,
+    /// 2026-12-12: the CLI and the daemon's package on one click). A part that is already
+    /// current is left out; empty: nothing to update, no button.
+    #[serde(default)]
+    pub update_parts: Vec<MaintenanceStep>,
+}
+
+open_enum! {
+    /// The part of a harness a maintenance step acts on.
+    pub enum HarnessPart fallback Other {
+        /// The harness's command-line program.
+        Cli = "cli",
+        /// The package its daemon runs.
+        Daemon = "daemon",
+    }
+}
+
+/// One recorded step of a maintenance action: one of the harness's own commands. An update may
+/// have two (the CLI, then the daemon's package); a step that fails or is uncertain stops the
+/// ones after it, which stay `notStarted`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MaintenanceStep {
+    pub part: HarnessPart,
+    /// The command line, as shown to the user ("codex update").
+    pub command: String,
+    /// The version now, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The version it would bring, when the harness says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// It may interrupt running work (a daemon package update): the confirmation lists the
+    /// turns, as for a restart.
+    #[serde(default)]
+    pub interrupts_work: bool,
+    /// In a result: how this step ended. Absent in a plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<MaintenanceOutcomeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 open_enum! {
@@ -72,6 +121,8 @@ open_enum! {
         Uncertain = "uncertain",
         /// A sign-in is waiting for the user in a browser (`url`, `user_code`).
         SignInStarted = "signInStarted",
+        /// A step that did not run because one before it failed or is uncertain.
+        NotStarted = "notStarted",
     }
 }
 
@@ -97,10 +148,14 @@ pub struct ProviderInstanceMaintainResult {
     /// The command line that runs (or ran), as shown to the user ("codex update").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// `needsConfirmation` for a restart: the turns it would interrupt, HIRD's own and those
-    /// known to be in use elsewhere.
+    /// `needsConfirmation` for a restart, or an update with a step that `interruptsWork`: the
+    /// turns it would interrupt, HIRD's own and those known to be in use elsewhere.
     #[serde(default)]
     pub interrupts: Vec<InterruptedTurn>,
+    /// The steps, in order: in `needsConfirmation` what will run, in a result how each ended.
+    /// The overall `outcome` is that of the last step that ran.
+    #[serde(default)]
+    pub steps: Vec<MaintenanceStep>,
     /// Why it failed, or why the outcome is uncertain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
