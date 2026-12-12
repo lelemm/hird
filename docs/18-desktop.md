@@ -346,6 +346,12 @@ The rest of this section is *Proposed*.
 
 - **One session per desktop.** Opening a desktop that has a session joins it, from any client.
   Nothing on the wire names a thread.
+- **One desktop, several routes.** The same Windows host can be reached from two targets (two
+  WSL distributions of one PC, a typed address and a discovered one). Entries are keyed by target,
+  host and port, but a desktop's identity is its server's **certificate**: an entry whose probed
+  certificate is pinned by another entry that has a session is shown as the same desktop
+  (`sameAs`), and opening it joins that session instead of starting a second one, which would
+  disconnect the first.
 - **Every client that shows it gets the pictures**; input is taken from any of them. The client
   that last interacted **drives**: the desktop's size follows its area, as the cast's viewport
   follows the client that last interacted (P624). The others scale the picture.
