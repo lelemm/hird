@@ -470,8 +470,13 @@ the expanded target resource list in its footer, including every measured volume
 The compact rail identifies each platform by icon and shows CPU, memory and disk icons beside numeric percentages; disk shows I/O pressure (Windows busy-time estimate), with capacity separately in the detailed volume list.
 Segmented meters remain in the expanded resource footer.
 CPU pressure, Memory and Disk pressure readings are centered within their columns. A short chat folds hardware into the sheet and retains a small square
-for warnings. The overflow harness carries the hidden count at bottom right, an unread
-ring, and the attention mark centered on the glyph. Tapping it opens the first hidden agent.
+for warnings. The workers branch shows the total alive across the rail. The overflow harness
+turns an arc while any hidden agent runs and keeps its unread ring and centered attention
+mark. Its count shows the hidden agents alive (running, waiting or needing you) over all
+hidden agents, including read completions, as **8**/30. With none alive only the muted
+total remains. Touch and hold the branch or overflow for the controller's activity summary.
+When a short viewport folds the entire group into the harness, every live agent counts
+as hidden. Tapping it opens the first hidden agent.
 The bounded resource footer uses the full width for one target. For WSL with a related
 Windows host, tabs switch between readings. The project volume and a distinct Git worktree volume remain visible with right-aligned Project location and Worktree location labels. Extra volumes expand below these using text-only Show more / Show fewer volumes actions, without chevrons. Short sheets use Show / Hide target resources.
 The footer respects the navigation inset and scrolls independently of the agent list.

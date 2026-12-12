@@ -390,10 +390,11 @@ fun ThreadScreen(
                     val visible = adaptiveEntries.filterIsInstance<PillEntry.Agent>()
                     val more = adaptiveEntries.filterIsInstance<PillEntry.More>().firstOrNull()
                     val hidden = visible.size + (more?.hidden ?: 0)
-                    if (hidden == 0) emptyList() else listOf(PillEntry.More(hidden, more?.alive ?: 0,
+                    if (hidden == 0) emptyList() else listOf(PillEntry.More(agents["railTotal"].int ?: hidden, agents["aliveTotal"].int ?: 0,
                         visible.any { it.marks.needsYou } || more?.needsYou == true,
                         visible.firstOrNull()?.id ?: more?.firstHiddenId,
-                        visible.any { it.marks.unseen } || more?.unseen == true))
+                        visible.any { it.marks.unseen } || more?.unseen == true,
+                        (agents["runningTotal"].int ?: 0) > 0, agents["condensedSummary"].text))
                 }
                 AgentsPill(agents, entries, agentPillWidth,
                     { hidden -> agentsAtHidden = hidden; agentsHiddenId = entries.filterIsInstance<PillEntry.More>().firstOrNull()?.firstHiddenId.takeIf { hidden }; agentsOpen = true },

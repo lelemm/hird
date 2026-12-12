@@ -252,6 +252,47 @@ pub struct Overflow {
     pub unseen: usize,
 }
 
+/// Totals before the platform selects individual shortcuts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RailTotals {
+    pub total: usize,
+    pub alive: usize,
+    pub running: usize,
+    pub finished: usize,
+}
+
+impl RailTotals {
+    pub fn new(panel: &AgentsPanel) -> Self {
+        let mut totals = Self::default();
+        for row in panel.all() {
+            let state = Liveness::of(row);
+            totals.total += 1;
+            totals.alive += usize::from(state.alive());
+            totals.running += usize::from(row.display.mark == Mark::Running);
+            totals.finished += usize::from(state == Liveness::Finished);
+        }
+        totals
+    }
+
+    pub fn description(&self, hidden_alive: usize) -> String {
+        let mut parts = Vec::new();
+        if self.running == self.alive {
+            parts.push(format!("{} running", self.running));
+            parts.push(format!("{hidden_alive} not shown"));
+        } else {
+            parts.push(format!("{} alive", self.alive));
+            parts.push(format!("{hidden_alive} not shown"));
+            parts.push(format!("{} running", self.running));
+        }
+        parts.push(format!("{} finished", self.finished));
+        let inactive = self.total - self.alive - self.finished;
+        if inactive > 0 {
+            parts.push(format!("{inactive} inactive"));
+        }
+        parts.join(" · ")
+    }
+}
+
 /// What the pill draws: its clusters (D118), each in D168's order, and the "more" item.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PillLayout<'a> {
@@ -317,7 +358,7 @@ fn pill_with(
         more.unseen += usize::from(r.display.unseen);
         let l = Liveness::of(r);
         more.alive += usize::from(l.alive());
-        more.running += usize::from(l == Liveness::Running);
+        more.running += usize::from(r.display.mark == Mark::Running);
         more.needs_you += usize::from(l == Liveness::NeedsYou);
     }
     let clusters = all
