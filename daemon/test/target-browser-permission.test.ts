@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { EventEmitter } from "node:events";
-import { FAKE, client, fakeOf, opId, sleep, startDaemon, startThread, tmpHome, until, type TestClient } from "./helpers.js";
+import { FAKE, client, fakeOf, opId, sleep, text, startDaemon, startThread, tmpHome, until, type TestClient } from "./helpers.js";
 import { addressOf, itemsOf, stateOf } from "./mesh-helpers.js";
 import type { Daemon } from "../src/session/daemon.js";
 
@@ -93,6 +93,8 @@ test("listing needs no permission and gives titles and addresses only; anything 
     assert.equal(item.profile, "Work");
     assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new window$/);
     assert.ok(!fake.calls.includes("windows.create"), "nothing opened before the user answers");
+    // The composer stays free (P600): a message sent now redirects the running agent.
+    await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say redirected"), delivery: "now" });
 
     await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: true } });
     const opened = await opening;
@@ -103,7 +105,7 @@ test("listing needs no permission and gives titles and addresses only; anything 
     assert.deepEqual(grants.map((g: any) => g.threadId), [threadId], "Settings sees the thread that holds the grant");
 
     // The grant covers the rest: driving the user's own tab needs no second request.
-    const user = /(tb-\d+)[^\n]*Intranet/.exec(listed.text)?.[1];
+    const user = /(tb-[a-z0-9]+-\d+)[^\n]*Intranet/.exec(listed.text)?.[1];
     assert.ok(user, listed.text);
     const evaluated = await call(d, threadId, "browser_eval", { tab: user, expression: "1 + 1" });
     assert.equal(evaluated.isError, false, evaluated.text);
@@ -141,7 +143,7 @@ test("a denial is remembered for the turn; revoking and forgetting the profile t
     await c.request("request/respond", { opId: opId(), threadId: t2, requestId: r2.requestId, response: { requestKind: "browserPermission", allow: true } });
     const opened = await opening;
     assert.equal(opened.isError, false, opened.text);
-    const tab = /tb-\d+/.exec(opened.text)![0];
+    const tab = /tb-[a-z0-9]+-\d+/.exec(opened.text)![0];
     await c.request("targetBrowser/revoke", { opId: opId(), pairing: "p-work", threadId: t2 });
     const afterRevoke = call(d, t2, "browser_eval", { tab, expression: "1" });
     await until(() => pending(d, t2), "asked again after the revoke");

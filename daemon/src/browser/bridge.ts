@@ -202,6 +202,7 @@ export class Bridge extends EventEmitter {
     this.stored.pairings = this.stored.pairings.filter(p => p.id !== id);
     if (this.stored.pairings.length === before) return false;
     this.save();
+    this.emit("forgotten", id);
     this.connections.get(id)?.close();
     void this.sync();
     this.emit("changed");
@@ -275,8 +276,13 @@ export class Bridge extends EventEmitter {
           const c = this.codes.get(code!);
           if (!c) return refuse("That pairing code was already used.");
           this.codes.delete(code!);
-          // A profile paired again replaces its old pairing.
-          this.stored.pairings = this.stored.pairings.filter(p => !(info.instance && p.instance === info.instance));
+          // A profile paired again replaces its old pairing, with that pairing's grants and tabs.
+          const replaced = this.stored.pairings.filter(p => info.instance && p.instance === info.instance).map(p => p.id);
+          this.stored.pairings = this.stored.pairings.filter(p => !replaced.includes(p.id));
+          for (const id of replaced) {
+            this.connections.get(id)?.close();
+            this.emit("forgotten", id);
+          }
           pairing = { id: "p-" + base32(randomBytes(10)), secret: base32(randomBytes(32)), pairedAt: Date.now() };
           this.stored.pairings.push(pairing);
           ws.send(JSON.stringify({ t: "paired", pairing: pairing.id, secret: pairing.secret }));
