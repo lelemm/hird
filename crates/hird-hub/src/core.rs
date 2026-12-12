@@ -5,6 +5,7 @@
 mod attach_tunnel;
 mod browser;
 mod catalog_changes;
+mod desktop;
 mod host_update;
 mod index_feed;
 mod inbox;
@@ -149,6 +150,8 @@ pub(crate) enum CoreEvent {
     /// A self-settlement committed to the view store; acknowledge only after persistence.
     MeshSettled { source: TargetId, generation: u64, id: RpcId, outcome: Result<Option<ext::ThreadView>, ErrorObject> },
     IconGeneration(project_icon_generation::Event),
+    /// A desktop session woke (docs/18-desktop.md).
+    Desktop(desktop::Event),
     /// Send to every attached window.
     Broadcast(Message),
     /// A `mesh/relay` is stored (or recognised as a duplicate).
@@ -361,6 +364,12 @@ enum Pending {
     PreviewOpen { socket: u64 },
     /// `tunnel/open` for a window's tunnel over its attach connection (P380).
     AttachTunnel { client: ClientKey, id: RpcId },
+    /// `desktop/endpoints` after the target connected.
+    DesktopEndpoints,
+    /// `desktop/probe`; `reply`: the window that added it.
+    DesktopProbe { desktop: hird_protocol::attach::DesktopRef, reply: Option<(ClientKey, RpcId)> },
+    /// `tunnel/open` for a desktop's session.
+    DesktopTunnel { desktop: hird_protocol::attach::DesktopRef },
     /// `daemon/handover`; **Update now** answers the window that asked.
     Handover { reply: Option<(ClientKey, RpcId)> },
     /// `provider/rateLimits` (D161).
@@ -704,6 +713,7 @@ pub(crate) struct Core {
     voice_calls: voice_call::Calls,
     agent_calls: agent_call::AgentCalls,
     attach_tunnels: attach_tunnel::AttachTunnels,
+    desktops: desktop::Desktops,
     previews: preview::Previews,
     browser: browser::BrowserCalls,
     /// File reads and hashing.
@@ -872,6 +882,7 @@ impl Core {
             voice_calls: Default::default(),
             agent_calls: Default::default(),
             attach_tunnels: Default::default(),
+            desktops: Default::default(),
             previews: preview::Previews::default(),
             browser: browser::BrowserCalls::with_parents(parents),
             pool,
@@ -1211,6 +1222,7 @@ impl Core {
                 Err(error) => self.reply(client, id, Err(error)),
             },
             CoreEvent::Preview(event) => self.preview_event(event),
+            CoreEvent::Desktop(event) => self.desktop_event(event),
             CoreEvent::Ssh(event) => self.on_ssh(event),
         }
         self.flush_batches();
@@ -1305,6 +1317,7 @@ impl Core {
         self.voice_call_window_closed(client);
         self.agent_call_window_closed(client);
         self.attach_tunnels_client_gone(client);
+        self.desktops_client_gone(client);
         self.browser_window_closed(client);
         self.cancel_preview_reads(client);
         self.detach_views(client, &c);
@@ -1863,6 +1876,7 @@ impl Core {
             },
             name if name.starts_with("hub/terminal/") => self.terminal_request(client, id, name, params),
             name if name.starts_with("hub/voice/") => self.voice_request(client, id, name, params),
+            name if name.starts_with("hub/desktop/") => self.desktop_request(client, id, name, params),
             attach::names::USER_ACTIVITY => { self.agent_call_user_activity(client); Some(Ok(json!({}))) },
             attach::names::AGENT_CALL_DISMISS => Some(self.agent_call_dismiss(client, params)),
             name if name.starts_with("hub/voiceCall/") => self.voice_call_request(client, id, name, params),
@@ -2704,6 +2718,7 @@ impl Core {
         self.preview_disconnected(id);
         self.icon_disconnected(id);
         self.attach_tunnels_target_gone(id);
+        self.desktops_target_gone(id);
         self.voice_target_closed(id);
         self.voice_call_target_closed(id);
         self.agent_call_target_closed(id);
@@ -3061,6 +3076,7 @@ impl Core {
         self.send::<ProviderList>(id, &hird_protocol::Empty {}, Pending::ProviderList);
         self.send::<ProjectList>(id, &hird_protocol::ProjectListParams {}, Pending::ProjectList);
         self.send::<DiscoveryCapsMethod>(id, &hird_protocol::DiscoveryCapsParams::default(), Pending::Discovery);
+        self.desktops_target_ready(id);
         let needs_fresh_legacy_index = self.targets.get(id).and_then(|target| target.conn.as_ref())
             .and_then(|conn| conn.legacy_retention.as_ref()).is_some_and(|index| !index.current);
         let token = if needs_fresh_legacy_index { SyncToken::default() } else { self.tokens.get(id).cloned().unwrap_or_default() };
@@ -3274,6 +3290,9 @@ impl Core {
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
             Pending::PreviewOpen { socket } => self.preview_opened(id, socket, outcome),
             Pending::AttachTunnel { client, id: rid } => self.attach_tunnel_opened(id, client, rid, outcome),
+            Pending::DesktopEndpoints => self.desktop_endpoints_answered(id, outcome),
+            Pending::DesktopProbe { desktop, reply } => self.desktop_probed(id, desktop, reply, outcome),
+            Pending::DesktopTunnel { desktop } => self.desktop_tunnel_opened(id, desktop, outcome),
             Pending::Receipt { message_id, receipt } => {
                 if outcome.is_ok() {
                     self.worker.submit(move |s| {
@@ -3430,7 +3449,7 @@ impl Core {
                 self.terminal_event(id, &method, params);
             }
             Inbound::TunnelClose(p) => {
-                if !self.attach_tunnel_remote_closed(id, p.stream) {
+                if !self.attach_tunnel_remote_closed(id, p.stream) && !self.desktop_tunnel_closed(id, p.stream) {
                     self.preview_remote_close(id, p.stream);
                 }
             }
@@ -4084,6 +4103,8 @@ impl Core {
             }
             name if name.starts_with("terminal/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub terminal methods"))),
             name if name.starts_with("voice/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice methods"))),
+            // Desktops belong to the hub (P698); an Entra token never reaches a window.
+            name if name.starts_with("desktop/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub desktop methods"))),
             name if name.starts_with("voiceCall/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice call methods"))),
             names::INITIALIZE | names::MESH_RELAY | names::MESH_DELIVER | names::MESH_RECEIPT | names::MESH_DELIVERY_RECEIPT | names::MESH_ROSTER | names::TUNNEL_OPEN => {
                 return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, format!("{method} is handled by the hub itself"))));
@@ -4988,6 +5009,7 @@ impl Core {
         }
         self.index_tick(now);
         self.voice_call_tick(now);
+        self.desktops_tick(now);
         self.agent_call_tick(now);
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);

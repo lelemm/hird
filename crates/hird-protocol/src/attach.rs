@@ -14,6 +14,8 @@
 
 pub mod project_icons;
 pub use project_icons::*;
+pub mod desktop;
+pub use desktop::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -373,6 +375,28 @@ pub mod names {
     pub const PREVIEW_CLOSE: &str = "hub/preview/close";
     /// Preview listener management.
     pub const PREVIEW_LIST: &str = "hub/preview/list";
+    /// Desktops (docs/18-desktop.md, P698). Window → hub: the hub's desktops.
+    pub const DESKTOP_LIST: &str = "hub/desktop/list";
+    /// Hub → every window: one desktop changed or was removed.
+    pub const DESKTOP_CHANGED: &str = "hub/desktop/changed";
+    /// Window → hub: probe and save a typed address (`DesktopRef`), or refresh one.
+    pub const DESKTOP_ADD: &str = "hub/desktop/add";
+    /// Window → hub: forget a saved desktop and its pin (`DesktopRef`).
+    pub const DESKTOP_REMOVE: &str = "hub/desktop/remove";
+    /// Window → hub: show a desktop here, starting its session if needed.
+    pub const DESKTOP_OPEN: &str = "hub/desktop/open";
+    /// Window → hub: a sign-in step's answer. A secret method (it may carry a password).
+    pub const DESKTOP_ANSWER: &str = "hub/desktop/answer";
+    /// Window → hub (interactive): input on an open desktop.
+    pub const DESKTOP_INPUT: &str = "hub/desktop/input";
+    /// Window → hub: this client's area changed.
+    pub const DESKTOP_RESIZE: &str = "hub/desktop/resize";
+    /// Window → hub: the last picture is drawn; send the next.
+    pub const DESKTOP_FRAME_ACK: &str = "hub/desktop/frameAck";
+    /// Window → hub: this client no longer shows it (its stream closes).
+    pub const DESKTOP_HIDE: &str = "hub/desktop/hide";
+    /// Window → hub: end the desktop's session now (`DesktopRef`).
+    pub const DESKTOP_DISCONNECT: &str = "hub/desktop/disconnect";
     /// Window → hub, first message: exchange builds.
     pub const HELLO: &str = "hub/hello";
     /// Hub → a window that offered compression in its hello, sent plain right before the hello
