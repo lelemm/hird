@@ -257,7 +257,7 @@ adb shell am start -n dev.hird.android/.MainActivity --es hubAddress 10.0.2.2:47
 echo help | socat - UNIX-CONNECT:/tmp/hird-emu/ctl   # one command per connection
 ```
 
-Its commands start turns, streams, approvals and an agent's call in its threads (`viewed`, a
+Its commands create a project at its folder (`project <name>`, for schedules), start turns, streams, approvals and an agent's call in its threads (`viewed`, a
 120-turn transcript; `w0`…`w5`), stall, drop or cut the link (`stall`, `drop`, `offline`,
 `lossy`), and report what crossed it per method since a `mark` (`snap`), with chosen messages
 kept whole (`kept`, `full`: the hello, compression, dictation, `op/settle`, visibility,

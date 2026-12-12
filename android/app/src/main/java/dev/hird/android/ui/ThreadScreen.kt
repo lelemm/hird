@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -193,7 +195,15 @@ fun ThreadScreen(
             if (rows.isEmpty()) {
                 // A new thread: "Create a thread for ‹project› in the worktree ‹worktree›" (P608).
                 val draft = composer as? JsonObject
-                if (draft?.get("sentence") is JsonObject && draft["showEditor"].flag(true)) {
+                if (draft?.get("sentence") is JsonObject && draft["showEditor"].flag(true) && draft["schedule"] is JsonObject) {
+                    // A schedule draft (P627): the *when* in front of the sentence, its details under it.
+                    Column(Modifier.align(Alignment.Center).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(metrics.m)) {
+                        ScheduleWhen(draft, sendInChat)
+                        DraftSentence(draft, sendInChat)
+                        ScheduleDetails(draft, sendInChat)
+                    }
+                } else if (draft?.get("sentence") is JsonObject && draft["showEditor"].flag(true)) {
                     DraftSentence(draft, sendInChat, Modifier.align(Alignment.Center))
                 } else {
                     ConversationStatus(historyStatus, historyDetail, transcript["emptyText"].str, retryHistory,

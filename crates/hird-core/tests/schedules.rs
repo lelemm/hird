@@ -274,6 +274,19 @@ fn an_edited_proposal_is_saved_by_its_answer() {
     assert_eq!((form.id.as_ref(), form.proposal.is_none()), (Some(&saved), true), "the draft now edits the saved schedule");
 }
 
+/// Edit… then Save with nothing changed is the proposal as proposed: no edit is sent.
+#[test]
+fn an_unchanged_edit_saves_the_proposal_as_proposed() {
+    let (mut c, hub, k, id) = proposed(true);
+    let d = c.edit_proposal(&k, &id.as_str().into()).unwrap();
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let sent = hub.requests().into_iter().find(|(_, m, _)| m == "request/respond").unwrap().2;
+    assert_eq!(sent["response"], serde_json::json!({ "requestKind": "scheduleProposal", "decision": "save" }));
+    let CardState::Confirmed { summary, .. } = state_of(&c, &k, &id) else { panic!() };
+    assert_eq!(summary, sched::SAVED);
+}
+
 /// The card can be answered only where the thread may be answered; an agent message is no
 /// answer — only `request/respond` from a client resolves it.
 #[test]

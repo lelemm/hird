@@ -611,6 +611,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, insert: Option<&Value>) ->
                 }
                 v["note"] = json!(row.note);
             }
+            // A schedule draft (P627): its *when*, run mode, actions and runs; Save.
+            super::schedules::draft(app, id, &mut v);
         }
     }
     if btw.is_some() && let DraftRef::Thread(k)=&draft {
@@ -738,6 +740,9 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
         DraftRef::New(id) => Some(*id),
         _ => None,
     };
+    if let Some(id) = new && let Some(outcome) = super::schedules::command(app, id, name, p) {
+        return outcome;
+    }
     let can_write = thread.as_ref().is_none_or(|k| app.client.state.may_act(k));
     #[cfg(feature = "desktop")]
     if let Some(key) = &thread {

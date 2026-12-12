@@ -426,8 +426,18 @@ where the hub reads it, and the field says so.
 
 - **Schedules (P627).** The thread list has the same **Threads | Schedules** tabs as the
   desktop sidebar. A schedule opens as the draft screen, and its hour uses the system time
-  picker ([07](07-ui.md#schedules-tab)). Not built yet: the shared model
-  (`hird_core::schedules`) and the desktop tab are (slice 1); the Android screens are a later slice.
+  picker ([07](07-ui.md#schedules-tab)). **Built (slice 3).** **Threads | Schedules** sit as text
+  tabs under the top bar (the chosen one bold, the other muted); in the Schedules tab the list
+  is the schedules grouped by project (the clock mark, the title, the next run; the *when* on
+  the second line), **+** starts a schedule, and a tap opens its draft screen: "Every
+  ‹weekday› at ‹08:00› ‹zone›," above the new-thread sentence, the hour through the system
+  time picker (`android.app.TimePickerDialog`, 12- or 24-hour as the phone is set), the days
+  from a sheet of the three sets and the seven days, then the run mode, the title, **Run now**
+  · **Pause** · **Delete** and **Runs**; **Save** is the composer's primary button. An agent's
+  proposal is a card like the desktop's (the whole prompt; **Save schedule**, **Edit…**,
+  **Dismiss**), and it leaves the composer free. The frames are `scheduleTabs`,
+  `schedulesTab` and `schedules` in the sidebar frame and `schedule` in a draft's composer
+  frame (`view_controller/schedules.rs`).
 - **Project defaults (P628).** **Defaults…** in Settings → Projects opens as a modal dialog
   over Settings, as the icon actions do ([07](07-ui.md#projects)).
 - **Tell me when it finishes (P629).** In a thread's menu. Its notification or ring reaches a

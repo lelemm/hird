@@ -36,6 +36,7 @@ mod inbox;
 mod markdown_view;
 mod navigation;
 mod pull_requests;
+mod schedules;
 mod settings;
 mod sidebar_view;
 mod transcript;
@@ -1102,6 +1103,8 @@ fn dispatch(
             header::command(app, payload);
             None
         }
+        // In the Schedules tab New starts a schedule (P627).
+        "sidebar.new" if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules => Some(Action::NewSchedule),
         "sidebar.new" | "shell.new" => Some(Action::NewThread),
         "settings.start" => Some(Action::StartFirstThread),
         "shell.settings" => Some(Action::Settings(true)),
