@@ -167,6 +167,13 @@ impl Core {
         if !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::VoiceCall)) {
             return Err("the target cannot hold a voice call");
         }
+        // The connection offers calls for every thread; the thread's own instance decides
+        // (`voiceCall/start` refuses a thread whose harness has none). Unknown: no ring.
+        let instance = self.index_feed.sent.get(key).map(|(s, _)| &s.instance);
+        if !instance.and_then(|i| conn.transcribers.iter().find(|p| &p.instance == i))
+            .is_some_and(|p| hird_protocol::has_capability(&p.capabilities, &hird_protocol::Capability::VoiceCall)) {
+            return Err("this thread's harness cannot hold a voice call");
+        }
         let generation = conn.generation;
         let client = self.clients.iter().filter(|(_, c)| c.hello == Hello::Attached
             && c.message_device.as_ref().is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android))

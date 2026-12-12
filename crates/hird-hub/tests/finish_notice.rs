@@ -26,10 +26,26 @@ fn client(hub: &RunningHub, kind: &str) -> Client {
     client
 }
 
+/// The threads' instance (`fake`) as `provider/list` describes it; `call`: it holds voice calls.
+fn provider(call: bool) -> Value {
+    let mut caps = vec!["threadList"];
+    if call {
+        caps.push("voiceCall");
+    }
+    json!({ "instance": "fake", "kind": "fake", "displayName": "Fake", "backend": "sdk", "store": { "key": null },
+            "status": "ready", "capabilities": caps, "revision": 1 })
+}
+
 fn rig(features: Vec<Capability>) -> (Home, FakeDaemon, RunningHub, Client, TargetId) {
+    let call = features.contains(&Capability::VoiceCall);
+    rig_with(features, provider(call))
+}
+
+fn rig_with(features: Vec<Capability>, instance: Value) -> (Home, FakeDaemon, RunningHub, Client, TargetId) {
     let home = Home::new();
     let daemon = FakeDaemon::new("box");
     daemon.set_features(features);
+    daemon.set_providers(vec![instance]);
     daemon.add_thread("t1");
     home.fakes.add(&daemon);
     let hub = home.start();
@@ -248,5 +264,41 @@ fn an_end_followed_at_once_by_the_next_turn_is_still_told() {
     settle();
     got.extend(phone.drain());
     assert_eq!(finished(&got).len(), 3, "one per end, none while it runs");
+    hub.shutdown();
+}
+
+#[test]
+fn call_me_notifies_when_the_threads_harness_cannot_hold_a_call() {
+    // The connection offers calls, but the thread's own instance does not: `voiceCall/start`
+    // would refuse it after the user answered, so the hub does not ring.
+    let (_home, d, hub, settings, target) = rig_with(vec![Capability::VoiceCall], provider(false));
+    settings.call("hub/settings/update", json!({"agentCallPolicy": "always"})).unwrap();
+    let phone = client(&hub, "android");
+    watch(&settings, &target, "t1", json!("call"));
+    d.originate_notification_thread_updated(&row("t1", ThreadState::Running, None));
+    settle();
+    d.originate_notification_thread_updated(&row("t1", ThreadState::Done, None));
+    let mut got = Vec::new();
+    wait_until("the notice instead of a ring", || { got.extend(phone.drain()); !finished(&got).is_empty() });
+    assert!(rings(&got).is_empty(), "no ring for a thread that cannot hold the call");
+    hub.shutdown();
+}
+
+#[test]
+fn a_family_whose_last_running_worker_is_removed_has_finished() {
+    let (_home, d, hub, settings, target) = rig(vec![]);
+    d.add_thread("w1");
+    let phone = client(&hub, "android");
+    watch(&settings, &target, "t1", json!("notify"));
+    d.originate_notification_thread_updated(&row("t1", ThreadState::Running, None));
+    d.originate_notification_thread_updated(&row("w1", ThreadState::Running, Some(format!("{target}/t1"))));
+    settle();
+    d.originate_notification_thread_updated(&row("t1", ThreadState::Idle, None));
+    settle();
+    assert!(finished(&phone.drain()).is_empty(), "its worker still runs");
+    d.remove_thread("w1");
+    let mut got = Vec::new();
+    wait_until("the notice once the worker is gone", || { got.extend(phone.drain()); !finished(&got).is_empty() });
+    assert_eq!(finished(&got)[0].thread_id.as_str(), "t1");
     hub.shutdown();
 }

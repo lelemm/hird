@@ -277,6 +277,9 @@ impl Core {
         self.finish.modes.remove(key);
         self.finish.busy.remove(key);
         self.finish_withdraw(key);
+        // A removed worker may have been the last one still going in a watched family: look
+        // again on the next tick (its lineage is gone already, so not through its parents).
+        self.finish.dirty |= !self.finish.modes.is_empty();
     }
 
     /// A target was removed: its watches go.
@@ -284,6 +287,8 @@ impl Core {
         self.finish.modes.retain(|(t, _), _| t != target);
         self.finish.busy.retain(|(t, _), _| t != target);
         self.finish.desktop.retain(|((t, _), _)| t != target);
+        // Its threads may have been workers of watched threads elsewhere.
+        self.finish.dirty |= !self.finish.modes.is_empty();
     }
 }
 
