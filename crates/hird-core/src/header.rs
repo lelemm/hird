@@ -545,7 +545,7 @@ pub fn composer(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Compos
         stop: running && has_capability(caps, &Capability::Interrupt),
         steer: running && has_capability(caps, &Capability::Steer),
         running,
-        send_now: if state.hub.recovering { None } else { crate::queue::send_now(state, key) },
+        send_now: if state.hub.recovering() { None } else { crate::queue::send_now(state, key) },
         editing: state.queue_edits.contains_key(key),
         chips,
         ready,
