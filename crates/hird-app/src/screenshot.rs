@@ -35,6 +35,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
     ("schedules-list", "schedules-list"),
     ("schedules-draft", "schedules-draft"),
+    ("schedule-proposal", "schedule-proposal"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1218,6 +1219,11 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         crate::project_icons::demo_fixture(app);
         if matches!(scene,"settings-browser"|"settings-dialog"){crate::settings::projects::demo_icon_dialog(app,scene=="settings-browser");}
+        return;
+    }
+    if id == "schedule-proposal" {
+        setup(app, "03");
+        proposal_fixture(app);
         return;
     }
     if matches!(id, "schedules-list" | "schedules-draft") {
@@ -3874,4 +3880,27 @@ fn schedules_fixture(app: &mut HirdApp, open: bool) {
             app.ui.history.visit(hird_core::history::Place::Draft(id), None);
         }
     }
+}
+
+/// An agent's schedule proposal (P627) in the billing thread, pending.
+fn proposal_fixture(app: &mut HirdApp) {
+    use hird_protocol::{ScheduleDraft, ScheduleRunMode, ScheduleWhen, WeeklyWhen};
+    let k = threads::billing();
+    let Some(project) = app.client.state.projects.iter().find(|p| p.target == k.target).cloned() else { return };
+    let Some(instance) = app.client.state.target(&k.target).and_then(|t| t.providers.first()).map(|p| p.instance.clone()) else { return };
+    let draft = ScheduleDraft {
+        title: "Nightly flaky-test sweep".into(),
+        when: ScheduleWhen::Weekly(WeeklyWhen { days: vec![1, 2, 3, 4, 5], hour: 7, minute: 30, time_zone: "America/Sao_Paulo".into() }),
+        instance, project: Some(hird_protocol::ProjectId::new(project.wire_id.clone())), cwd: hird_protocol::TargetPath::new(&project.folder),
+        model: None, effort: None, mode: None,
+        prompt: "Re-run the tests that failed last night.\nQuarantine the ones that still fail, open one pull request with the changes, and list them in its description.".into(),
+        run_mode: ScheduleRunMode::NewThread,
+    };
+    if let Some(h) = app.demo.clone() {
+        h.propose_schedule(&k, draft);
+        h.drain();
+    }
+    app.pump_demo();
+    app.open(&k, None);
+    app.ui.scroll_end = true;
 }

@@ -121,7 +121,7 @@ Review any change that touches one of these with the matching rules below.
     sends its frames and takes input on the target's one connection. New with it: a browser
     process with a persistent profile that can hold the user's sign-ins, driven by agents with
     no client attached.
-16. **Schedules** (*Proposed*, P627, partly built — time-based schedules only; [07](07-ui.md#schedules-tab)): a prompt the
+16. **Schedules** (*Proposed*, P627, partly built — time-based schedules and `propose_schedule`; [07](07-ui.md#schedules-tab)): a prompt the
     user saved starts a turn on a target with nobody present, at a time or on a forge event
     that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
     new MCP tool, `propose_schedule`; the user saves it.
@@ -341,8 +341,16 @@ confirmed.
   are host-to-daemon requests from an attached client, each with an operation id; no MCP tool
   and no agent message reaches them, and the hub refuses them to a `hirdd` without the
   `schedules` feature. `hirdd` refuses a never-ask mode on save. A schedule's file lives in
-  the HIRD home on the target, user-only like the journal. Not built yet: forge events and
-  `propose_schedule`, to which the rest of this rule applies.
+  the HIRD home on the target, user-only like the journal. *Slice 2 built:* `propose_schedule`
+  takes only `title`, `days`, `hour`, `minute`, `prompt`, `runMode` and `mode`; any other
+  argument (`from`, `threadId`, `instance`, `cwd`, `proposedBy`, …) is refused, and the
+  instance, folder, project, model and effort are stamped by `hirdd` from the calling thread
+  its ticket authenticates. A `mode` above the thread's tier is refused, and so is a never-ask
+  mode (N37). The proposal is a `scheduleProposal` request: journaled, kept across turn end
+  and restart, never answered by HIRD; only `request/respond` from a client resolves it, and
+  the outcome reaches the proposing agent as a notice from HIRD. The user's own edit is not
+  limited to the proposing thread's tier (it is the user's choice), but never-ask is still
+  refused. Not built yet: forge events, to which the rest of this rule applies.
 - **Schedules (P627).** A schedule exists only by the user's action from an attached client.
   An agent can propose one with the `hird` tool `propose_schedule`, authenticated by its
   ticket like every mesh tool. The proposal is a request to the user, journaled and never
