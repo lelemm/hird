@@ -329,7 +329,7 @@ enum Pending {
     PatchLookup { thread: ThreadId, token: SyncToken },
     SettlePrs { thread: ThreadId, epoch: String, deadline: Instant },
     Mode { op: OpId, thread: ThreadId },
-    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming>, read: Option<ThreadId> },
+    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming>, read: Option<ThreadId>, user_message: Option<ThreadId> },
     Open { thread: ThreadId, serial: u64, flow: Box<OpenThreadFlow> },
     Page { thread: ThreadId, serial: u64 },
     RequiredRequests { thread: ThreadId, serial: u64 },
@@ -3143,7 +3143,7 @@ impl Core {
                 self.family_forecast_answered(serial, root, parent, outcome);
             }
             Pending::RetentionCall { reply } => { let _ = reply.send(outcome); }
-            Pending::Routed { client, id: rid, method: m, op, control, read } => {
+            Pending::Routed { client, id: rid, method: m, op, control, read, user_message } => {
                 if let Some(thread) = read && let Some(c) = self.clients.get_mut(&client) {
                     // Deltas are joined again, but never across the page's position.
                     let position = outcome.as_ref().ok().and_then(|r| serde_json::from_value::<JournalPosition>(r["position"].clone()).ok());
@@ -3156,6 +3156,13 @@ impl Core {
                     }
                 }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
+                if outcome.is_ok() && let Some(thread) = user_message {
+                    let target = id.clone();
+                    self.worker.submit(move |s| match s.drafts.unsettle_on_send(&target, &thread) {
+                        Ok(view) => view.map(|v| CoreEvent::ViewsChanged { reply: None, views: vec![v] }),
+                        Err(e) => Some(CoreEvent::StoreError(e.to_string())),
+                    });
+                }
                 if let Some(op) = op {
                     self.worker.submit(move |s| s.drafts.op_done(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
                 }
@@ -4216,7 +4223,10 @@ impl Core {
                 if let Some(thread) = &read && let Some(c) = self.clients.get_mut(&client) {
                     c.outbox.read_started(&(target.clone(), thread.clone()));
                 }
-                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control, read });
+                // Agent messages and wake-ups can also start turns. Only window sends reopen a thread.
+                let user_message = matches!(info.name, names::TURN_START | names::TURN_STEER | names::TURN_SHELL_COMMAND)
+                    .then(|| thread.clone()).flatten();
+                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control, read, user_message });
                 if let Some(op) = op {
                     let (t, m) = (target.clone(), info.name);
                     self.worker.submit(move |s| s.drafts.op_sent(&op, &t, m, thread.as_ref()).err().map(|e| CoreEvent::StoreError(e.to_string())));
