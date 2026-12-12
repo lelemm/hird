@@ -24,6 +24,7 @@ use ironrdp_pdu::rdp::suppress_output::SuppressOutputPdu;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 
+use crate::touch::Touch;
 use crate::{Button, Control, ControlQueue, Failure, Input, Method, Options, Rect, Shared, Status, ToWorker, Wake, lock};
 
 /// The stream under TLS: tunnel bytes in through a channel, bytes out through another.
@@ -184,7 +185,9 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
     // The connector only reports this address to the server; the stream is the tunnel's.
     let mut connector = ClientConnector::new(config(options, &mut method), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
         // Display Control lets the desktop follow the client's area without reconnecting.
-        .with_static_channel(DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new()))));
+        .with_static_channel(DrdynvcClient::new()
+            .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
+            .with_dynamic_channel(Touch::client()));
     if matches!(method, Method::Entra(_)) {
         connector = connector.with_entra_auth();
     }
@@ -224,17 +227,19 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
     }
     .build();
     let mut signed_in = false;
-    let publish = |stage: &mut ActiveStage, a: &Activation, signed_in: bool| {
-        let resizable = stage.display_control_ready().unwrap_or(false);
-        *lock(&shared.status) = Status::Connected { width: a.width, height: a.height, certificate: certificate.clone(), resizable, signed_in };
+    let mut fingers = Touch::new();
+    let mut resizable = stage.display_control_ready().unwrap_or(false);
+    let mut touch = fingers.available();
+    let publish = |a: &Activation, signed_in, resizable, touch| {
+        *lock(&shared.status) = Status::Connected { width: a.width, height: a.height, certificate: certificate.clone(), resizable, touch, signed_in };
         wake();
     };
-    publish(&mut stage, &activation, signed_in);
-    let mut resizable = false;
+    publish(&activation, signed_in, resizable, touch);
     let mut keys = Database::new();
     framed.get_inner_mut().0.sock.interruptible = true;
 
     loop {
+        let mut changed = false;
         match framed.read_pdu() {
             Ok((action, payload)) => {
                 let outputs = stage.process(&mut image, action, &payload, framed.last_read_at()).map_err(|e| Failure::Other(format!("The remote desktop sent something unreadable: {e}")))?;
@@ -242,7 +247,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                     Step::Continue { logon } => {
                         if logon && !signed_in {
                             signed_in = true;
-                            publish(&mut stage, &activation, signed_in);
+                            changed = true;
                         }
                     }
                     Step::End(reason) => return Ok(Some(reason)),
@@ -252,7 +257,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                             image = DecodedImage::new(PixelFormat::RgbA32, activation.width, activation.height);
                             lock(&shared.screen).reset(activation.width, activation.height);
                         }
-                        publish(&mut stage, &activation, signed_in);
+                        changed = true;
                     }
                 }
             }
@@ -260,31 +265,46 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(Some(Failure::ConnectionLost)),
             Err(e) => return Err(Failure::Other(format!("The connection to the remote desktop failed: {e}"))),
         }
-        // The Display Control channel comes up after the first frames.
-        if !resizable && stage.display_control_ready().unwrap_or(false) {
-            resizable = true;
-            publish(&mut stage, &activation, signed_in);
+        // Both dynamic channels can open after the first frames, or go away again.
+        let can_resize = stage.display_control_ready().unwrap_or(false);
+        let pending = fingers.channel(stage.rdpei_input_state());
+        let can_touch = fingers.available();
+        if changed || resizable != can_resize || touch != can_touch {
+            resizable = can_resize;
+            touch = can_touch;
+            publish(&activation, signed_in, resizable, touch);
         }
-        let controls: Vec<Control> = framed.get_inner_mut().0.sock.controls.drain(..).collect();
-        if controls.is_empty() {
-            continue;
+        if let Some(event) = pending {
+            send_touch(&mut framed, &mut stage, event)?;
         }
-        let inputs: Vec<Input> = controls.iter().filter_map(|c| if let Control::Input(i) = c { Some(*i) } else { None }).collect();
-        if !inputs.is_empty() {
-            let events = encode(&mut keys, &inputs);
-            let outputs = stage.process_fastpath_input(&mut image, &events).map_err(|e| Failure::Other(format!("Input could not be sent: {e}")))?;
-            if let Step::End(reason) = apply(&mut framed, &image, shared, wake, outputs)? {
-                return Ok(Some(reason));
-            }
-        }
-        for control in controls {
+        // Keep frames in order with keys, mouse events and Release All.
+        while let Some(control) = framed.get_inner_mut().0.sock.controls.pop_front() {
             match control {
-                Control::Input(_) => {}
+                Control::Input(input) => {
+                    if let Some(event) = fingers.input(&input) {
+                        send_touch(&mut framed, &mut stage, event)?;
+                    }
+                    let events = encode(&mut keys, &[input]);
+                    if !events.is_empty() {
+                        let outputs = stage.process_fastpath_input(&mut image, &events).map_err(|e| Failure::Other(format!("Input could not be sent: {e}")))?;
+                        if let Step::End(reason) = apply(&mut framed, &image, shared, wake, outputs)? {
+                            return Ok(Some(reason));
+                        }
+                    }
+                }
                 Control::Resize { width, height } => resize(&mut framed, &mut stage, width, height)?,
                 Control::Visible(visible) => show(&mut framed, &stage, &activation, visible)?,
             }
         }
     }
+}
+
+fn send_touch(framed: &mut TlsFramed, stage: &mut ActiveStage, event: ironrdp_rdpei::pdu::TouchEventPdu) -> Result<(), Failure> {
+    if let Some(frame) = stage.encode_rdpei_touch(event) {
+        let frame = frame.map_err(|e| Failure::Other(format!("Touch could not be sent: {e}")))?;
+        framed.write_all(&frame).map_err(|e| Failure::Other(format!("The connection to the remote desktop failed: {e}")))?;
+    }
+    Ok(())
 }
 
 /// Asks for a new size over Display Control; ignored until the channel is ready.
@@ -465,6 +485,7 @@ fn encode(keys: &mut Database, inputs: &[Input]) -> Vec<ironrdp_pdu::input::fast
                 let code = Scancode::from_u16(scancode);
                 if down { Operation::KeyPressed(code) } else { Operation::KeyReleased(code) }
             }
+            Input::Touch { .. } => continue,
             Input::ReleaseAll => {
                 events.extend(keys.release_all());
                 continue;
