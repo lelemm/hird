@@ -54,7 +54,44 @@ height class beside the width classes:
 
 | Height class | Layout |
 | --- | --- |
-| **Short** (a phone in landscape; the threshold is to be set on real devices) | Wide and short is its own layout, not the tablet's. The thread header and the tab strip share one row. A full-screen side tab hides the system bars. A side tab and the chat sit side by side, with the thread list in a drawer. With the keyboard open the composer stays at one line and its controls fold behind one button. Over a cast browser tab ([P622](../11-preview.md#browser-on-the-target)) the keyboard covers the picture and does not resize the remote page. |
+| **Short** (at least 600 dp wide and under `phone.shortHeight` tall: a phone in landscape. The bound is in the shared design metrics, 480 dp for now, Android's own compact-height bound; it is to be confirmed on real devices) | Wide and short is its own layout, not the tablet's. The thread header and the tab strip share one row. A full-screen side tab hides the system bars. A side tab and the chat sit side by side, with the thread list in a drawer. With the keyboard open the composer stays at one line and its controls fold behind one button. Over a cast browser tab ([P622](../11-preview.md#browser-on-the-target)) the keyboard covers the picture and does not resize the remote page. |
+
+**Built (still Proposed).** The Android client chooses the layout with `FormFactor`
+(`android/app/src/main/java/dev/hird/android/ui/FormFactor.kt`) from the window's width and
+height and the phone metrics the controller sends (`mediumWidth`, `expandedWidth`,
+`shortHeight`). In the short layout:
+
+- The thread takes the whole width. The thread list is a modal drawer at the expanded list
+  width, opened by ≡ where Back would be. A pick, Needs you, a tap outside, Back, or anything
+  else that opens another thread closes it. Back otherwise goes back through HIRD's history,
+  as at Medium width. The closed drawer is clipped, so it does not show in the side inset a
+  landscape cutout leaves.
+- When the thread has side tabs, the tab strip sits on the header row after the title, which
+  keeps to one line (its state mark and tag on a second line inside the same row). The
+  location line moves out of the way; the thread details sheet still shows it.
+- A side tab opens beside the chat with the expanded layout's split and divider. Full screen
+  hides the chat and, in this layout only, the status and navigation bars too; a swipe from
+  the edge shows them for a moment. Restore or leaving the tab brings them back.
+- With the keyboard open the editor keeps to one line, and +, Send (or Queue, Send now, Stop)
+  and one **Model and controls** button sit on its row. The control row (model, effort, Plan,
+  speed, mode, agents, Fork) folds into that button, which opens one sheet with the same
+  controls in the same order, named in words, each opening its own choices. Dictation, the
+  call button, Clear, history and the composer's hint come back when the keyboard closes. The
+  header keeps only its own row: the budget, the link rows (Spawned by, related threads) and
+  the history status give way, since a 412 dp tall phone has about 120 dp left above the
+  keyboard.
+- The cast browser tab part waits on P622, which is not built.
+
+**Checked on an emulator (2026-12-12).** On the API 36 `yaac-phone` AVD (1080 × 2400 px at
+420 dpi: 411 × 914 dp) in the demo, landscape is Short: the drawer and each way of closing
+it, the tabs on the header row, Files and the phone's Browser beside the chat, full screen
+hiding both system bars (the window manager reports them not visible) and Restore bringing them back,
+the folded editor row with the keyboard open, and the controls sheet down to a choice (the
+mode changed). Portrait stays Compact and its composer does not fold. On `yaac-tablet`
+(2560 × 1600 px at 320 dpi: 1280 × 800 dp) landscape stays Expanded and portrait Medium. Not
+checked: a real phone, other heights near the 480 dp bound, a hardware keyboard, and a
+Terminal tab (the demo offers Files and Browser).
+
 
 ## How desktop mechanics map to touch
 
