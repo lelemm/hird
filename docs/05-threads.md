@@ -830,12 +830,12 @@ section.
 - **Order: newest first, one row per thread** (*Proposed,* P665). The row shows the thread's
   newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
   grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
-  p95 of 12 ms, and 156–159 ms for a prefix. The user's words are never read as query syntax.
+  p95 of 18 ms, and 137–159 ms for a prefix. The user's words are never read as query syntax.
 - **Type-ahead is debounced** (owner's decision, 2026-12-12). Every keystroke searches whole
-  words, which stays inside the budget at a cold p95 ≤ 12 ms. The last word is expanded as a
+  words, which stays inside the budget at a cold p95 ≤ 18 ms. The last word is expanded as a
   prefix only after **300 ms** without typing, and only if it has at least 4 letters. There
   is no prefix index. A 3-letter prefix costs 6× more at the cold median, and the prefix
-  query (cold p95 138–159 ms) runs once per pause instead of once per letter. Answers to an
+  query (cold p95 137–159 ms) runs once per pause instead of once per letter. Answers to an
   older query are dropped.
 - **Agents** get the same search as a mesh tool, bounded like the other listings
   ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
@@ -849,16 +849,19 @@ section.
     linearly).
   - **Index:** 220 MB for 101 MB of text (2.2×), just inside the 250 MB budget. It fills in
     12 s of CPU.
-  - **Query on the target:** p95 ≤ 22 ms warm and ≤ 12 ms cold, with snippets placed by
-    the tokenizer's own accent folding. A prefix query is the slowest: 62 ms warm and
-    156–159 ms cold, which missed the 150 ms budget. The owner chose debouncing (above)
+  - **Query on the target:** p95 ≤ 5 ms warm and ≤ 18 ms cold. Each snippet sits on a real
+    match, by the tokenizer's rules, and agreed with FTS5's `highlight()` in every one of
+    25,357 checks. A prefix query is the slowest: 45–62 ms warm and 137–159 ms cold, at or
+    over the 150 ms budget. The owner chose debouncing (above)
     over a prefix index (64 ms, but 303 MB) or accepting the time.
   - **CPU and memory:** the index runs in a child process at nice 19 (P666). Under load the
     main loop's p99 delay stayed under 2.5 ms, with a maximum of 30 ms, and `hirdd` itself
     did not grow. Indexing on the main thread raised the p99 to 37 ms, with stalls of
     78–191 ms. A niced worker thread kept the p99 low, but stalled the main loop for up to
     136 ms, probably through priority inversion.
-  - **Incremental:** 0.09 ms per completed item at p50 and 0.39 ms at p95.
+  - **Incremental:** 0.06 ms per completed item at p50 and 0.26 ms at p95. Row ids must be
+    bound as BigInt: node:sqlite binds a Number as REAL, and FTS5 then ignores a
+    `rowid = ?` constraint.
   - **Old history, everything on this machine:** Codex took 11.6 s with `itemsView: full`
     (6.6 s of it in the Codex daemon, which `hirdd` may not nice, so the read is paced) and
     0.7 s with `summary`, which returns only the first and last message of each turn. Claude

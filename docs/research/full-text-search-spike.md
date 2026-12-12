@@ -11,8 +11,12 @@ insertion order, so "newest first" was really "last inserted first". The synthet
 also counted UTF-8 byte budgets as JavaScript string lengths. Both are fixed, and every
 synthetic number below (§2–§5, §7) was measured again. A second review found that the
 recommended snippet code ignored accent folding, so a match on *acao* in *ação* got a snippet
-with no match in it. It now locates matches with the tokenizer's folding (§4), and the query
-times were measured again. The corrections changed four conclusions. The index is about 30%
+with no match in it. A third found that the fix still ignored token boundaries and split
+phrases into separate words. The snippet now sits on a real FTS5 match. All 25,357 snippets
+checked against FTS5's own `highlight()` agree (§4). Checking them turned up a trap for the
+product as well. node:sqlite binds a JavaScript Number as REAL. With a REAL value, FTS5
+ignores a `rowid = ?` constraint and returns some other row, so every row id must be bound as
+a BigInt. Query times were measured again after each fix. The corrections changed four conclusions. The index is about 30%
 larger. The cold prefix query missed its budget by a few milliseconds. The owner decided
 (2026-12-12) that a prefix is expanded only after typing pauses (§4). Snippets cost a few
 milliseconds more. And the indexer moves from
@@ -39,8 +43,8 @@ proposal:**
 2. **Results come newest first, one row per thread, not ranked by relevance.** Two orders
    were measured and both missed the budget: relevance order (bm25) and grouping all matches
    by thread. Cold p95 reached 0.44 s and 3.7 s. Walking the matches newest-first and
-   stopping at 20 distinct threads met it for words and phrases, at a cold p95 ≤ 12 ms. A
-   prefix query reached 156–159 ms, just over its 150 ms budget. **Owner's decision
+   stopping at 20 distinct threads met it for words and phrases, at a cold p95 ≤ 18 ms. A
+   prefix query reached 137–159 ms across runs, at or just over its 150 ms budget. **Owner's decision
    (2026-12-12): debounce.** While the user types, the query searches whole words. The last
    word is expanded as a prefix only after a 300 ms pause, and only if it has at least 4
    letters (§4). For any of this to work, the row id must be time-ordered (P665).
@@ -68,12 +72,12 @@ said: 295 of 544 journals are incomplete. Most of the text is in the harness sto
 | 2 | Time to fill the index from text, 5,000 threads | ≤ 30 s CPU | Small next to the harness reads that feed it | **11.7 s** + 0.95 s optimize, 11.8 s CPU, peak RSS 94 MB | ✅ |
 | 3 | First backfill on this machine, everything | ≤ 60 s CPU, at idle priority | It runs once, in the background | ≈ **17 s** wall: journal 1.6 s, Codex 11.6 s (6.6 s of it Codex CPU), Claude 2.8 s, index 0.6 s | ✅ |
 | 3′ | First backfill at 5,000 threads (extrapolated ×14 by text) | ≤ 10 min CPU | — | ≈ **4 min** | ✅ extrapolated |
-| 4 | Query on the target, p95, 5,000 threads | warm ≤ 50 ms, cold ≤ 150 ms | Leaves most of a 1 s interactive deadline for the link | Per keystroke (whole words and phrases): warm **≤ 22 ms**, cold **≤ 12 ms**. The prefix query, run at most once per pause after debouncing: warm 53–62 ms, cold 138–159 ms | ✅ keystrokes; prefix at the edge, off the keystroke path |
+| 4 | Query on the target, p95, 5,000 threads | warm ≤ 50 ms, cold ≤ 150 ms | Leaves most of a 1 s interactive deadline for the link | Per keystroke (whole words and phrases): warm **≤ 5 ms**, cold **≤ 18 ms**. The prefix query, run at most once per pause after debouncing: warm 45–62 ms, cold 137–159 ms across runs | ✅ keystrokes; prefix at the edge, off the keystroke path |
 | 5 | `hirdd` main loop while the index fills | p99 delay ≤ 3 ms | Invariant 7 and the footprint budgets | child process at nice 19 under load: p99 **1.9–2.5 ms**, max 28–30 ms. On the main thread: p99 37 ms | ✅ child process |
 | 5′ | CPU taken from running turns | none measurable | Turns come first | **Inconclusive.** The busy load's share varied by ±1 core between runs, more than the effect. Nice 19 visibly defers the fill: 1.4 s un-niced, 20–30 s niced | ◻ |
 | 5″ | Extra memory in `hirdd` | ≤ 64 MB RSS | [02](../02-architecture.md) footprint | child process: **+0** in `hirdd` (the child itself not measured). In-process worker: +35–50 MB | ✅ |
 | 6 | Reading old history | ≤ 1 s per thread at p95, interruptible per page | Backfill must yield between threads | Codex p95 **191 ms** (max 1.1 s); Claude p95 **82 ms** (max 275 ms) | ✅ |
-| 7 | One completed item | p95 ≤ 1 ms, off the main thread | Items complete at most a few per second | p50 **0.09 ms**, p95 **0.39 ms**, p99 5 ms (segment merge) | ✅ |
+| 7 | One completed item | p95 ≤ 1 ms, off the main thread | Items complete at most a few per second | p50 **0.06 ms**, p95 **0.26 ms**, p99 4 ms (segment merge) | ✅ |
 
 ## 1. What to index — the measured split
 
@@ -165,10 +169,10 @@ the distribution built SQLite, so the only honest test is to open an FTS5 table 
 | Fill | 11.7 s, 11.8 s CPU, 94 MB RSS | 17 s, 35 s CPU, **4.45 GB peak RSS** | 2.0 s |
 | On disk | 220 MB (text included) | 97 MB JSON (no text for snippets) | 95 MB |
 | Resident while serving | SQLite page cache (2 MB default) | **541 MB heap**; 2.5 s to load | none, but it reads 95 MB per query |
-| Query p95, warm | ≤ 22 ms (prefix 62 ms) | 67–99 ms | full scan 72 ms |
-| Query, cold | p95 ≤ 12 ms (prefix 156 ms) | load 2.5 s first | 87–97 ms (reads it all) |
+| Query p95, warm | ≤ 5 ms (prefix 45–62 ms) | 67–99 ms | full scan 72 ms |
+| Query, cold | p95 ≤ 18 ms (prefix 137–159 ms) | load 2.5 s first | 87–97 ms (reads it all) |
 | Order, phrases, prefix, accents | all | ranking, prefix, fuzzy; no phrases | substring only, no order |
-| Incremental | one row, 0.09 ms | in memory, then reserialise everything | append |
+| Incremental | one row, 0.06 ms | in memory, then reserialise everything | append |
 
 **Recommendation: SQLite FTS5**, with
 `tokenize='unicode61 remove_diacritics 2'`, so that *ação* matches *acao* (the owner writes
@@ -201,7 +205,9 @@ real one was deleted straight after.
 **Risks.** `node:sqlite` is still flagged experimental in Node 22. It prints an
 `ExperimentalWarning` on first use, which `hirdd` must filter out of its own logs. Its API
 could still change in a minor release. The pinned runtime freezes it, but a system Node does
-not. Keep every SQLite call in one module so that a change touches one file.
+not. **Bind row ids as BigInt.** node:sqlite binds a JavaScript Number as REAL. With a REAL
+value, FTS5 ignores a `rowid = ?` constraint and quietly returns another row. Time-ordered
+ids are far above 2^31, so this always bites. Keep every SQLite call in one module so that a change touches one file.
 
 ## 3. Index size and time to fill
 
@@ -229,29 +235,38 @@ single words; two words (AND); a two-word phrase; a four-letter prefix.
 
 **Recommended contract** (`stream-js`): walk the matches in time order, newest first, and
 keep the first match of each thread. Stop at 20 threads, or after examining 5,000 matches.
-Cut the snippets from the stored text in JS. The snippet has to sit around a real match,
-under the same folding as the tokenizer (case and diacritics), and on the original text. Each
-query letter becomes a regular-expression class of the letters that fold to it, each followed
-by optional combining marks, so the search runs natively over the original text and needs no
-map of offsets. In every measured run, every snippet was placed on a match
-(`snippetMisses: 0`). Two
-earlier versions folded the text character by character in JS: they were correct, but added
-5–10 ms per query.
+Cut the snippets from the stored text in JS. The snippet has to sit on a real match, by the
+tokenizer's rules, and on the original text:
+
+- **Tokens.** A token is a run of letters and digits. A word in the query matches only a
+  whole token, so *cat* does not match inside *concatenate*. A prefix leaves the end of the
+  token open.
+- **Phrases.** A quoted phrase must appear as consecutive tokens, with only separators
+  between them.
+- **Folding.** Case and diacritics fold. Each letter becomes a regular-expression class of
+  the letters that fold to it, each followed by optional combining marks. The search then
+  runs natively over the original text and needs no map of offsets.
+
+Every offset was checked against FTS5's own `highlight()` (`VALIDATE=1`): 22,183 snippets warm
+and 3,174 cold with 3-letter prefixes, with **0 mismatches**. Folding the text character by
+character in JS, as two earlier versions did, gave the same positions but added 5–10 ms per
+query.
 
 | ms | rare | mid | common | 2 words | phrase | prefix |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| warm p50 | 2.6 | 5.1 | 1.0 | 2.3 | 3.4 | 2.5 |
-| warm p95 | 4.1 | 22.4 | 2.5 | 4.5 | 6.0 | 62.2 |
-| cold p50 | 7.3 | 7.2 | 7.8 | 8.4 | 7.8 | 12.6 |
-| cold p95 | 10.3 | 10.0 | 10.2 | 10.4 | 11.8 | **156.4** |
+| warm p50 | 2.1 | 2.0 | 1.1 | 3.5 | 3.5 | 2.2 |
+| warm p95 | 3.1 | 2.9 | 3.1 | 4.5 | 5.0 | 45.4 |
+| cold p50 | 8.5 | 7.9 | 8.2 | 9.6 | 8.7 | 10.5 |
+| cold p95 | 18.0 | 9.8 | 10.9 | 12.3 | 12.8 | **141.0** |
 
-A second cold run gave a prefix p95 of 159 ms. **The prefix query missed its cold budget by
-6–9 ms.** Three levers were put to the owner: a prefix index (64 ms cold, but 303 MB, over
+The cold p95 for a prefix varies between runs: it was 141 ms here, and 137–159 ms in the
+other runs on this index. **The prefix query sits at its 150 ms cold budget, and some runs
+missed it by up to 9 ms.** Three levers were put to the owner: a prefix index (64 ms cold, but 303 MB, over
 the size budget), debouncing, or accepting about 160 ms.
 
 **Owner's decision (2026-12-12): debounce.** There is no prefix index, and the 150 ms budget
 stays. While the user types, every keystroke searches whole words, the last word included:
-that is the path the budget measures, at a cold p95 ≤ 12 ms. The last word becomes a prefix
+that is the path the budget measures, at a cold p95 ≤ 18 ms. The last word becomes a prefix
 only once typing pauses. The prefix query then runs once per pause rather than once per
 letter, and the hub drops its answer if the text has changed since.
 
@@ -260,23 +275,23 @@ number of letters before the `*` (`PREFIX_LEN`, 5,000 threads, with snippets):
 
 | Letters | warm p50 / p95 | cold p50 / p95 |
 | ---: | --- | --- |
-| 3 | 8.7 / 80 ms | **58** / 138 ms |
-| 4 | 2.1 / 53 ms | 9.7 / 138 ms |
-| 5 | 1.7 / 55 ms | 9.5 / 142 ms |
-| 6 | 1.6 / 60 ms | 9.7 / 157 ms |
+| 3 | 9.0 / 86 ms | **60** / 142 ms |
+| 4 | 2.2 / 45 ms | 10.5 / 141 ms |
+| 5 | 2.4 / 57 ms | 10.0 / 137 ms |
+| 6 | 2.2 / 53 ms | 10.1 / 138 ms |
 
-- **At least 4 letters.** A 3-letter prefix costs 6× more at the cold median (58 against
+- **At least 4 letters.** A 3-letter prefix costs 6× more at the cold median (60 against
   10 ms). From 4 letters on, the median stops falling. The p95 barely moves with length: the
   tail comes from a few very broad prefixes, whatever their length.
 - **300 ms.** Expanding on every keystroke would run one prefix query per letter, each up to
-  138–157 ms cold. That is longer than the gap between keystrokes of someone typing steadily
+  137–142 ms cold. That is longer than the gap between keystrokes of someone typing steadily
   (about 150–250 ms: an assumption, not measured here). The queries would pile up behind
   each other. A 300 ms pause is longer than that gap, so the prefix query runs only when the
   user stops. Its answer then shows about 0.45 s after the last key on a cold cache (300 ms
   plus ≤ 160 ms, before the link), and about 0.36 s warm. A shorter interval would fire
   mid-word for slower typists. A longer one only delays partial-word results, because the
   whole-word results do not wait.
-- The prefix query itself stays at the edge of the budget, at a cold p95 of 138–159 ms. It is
+- The prefix query itself stays at the edge of the budget, at a cold p95 of 137–159 ms across runs. It is
   no longer on the keystroke path, and it runs once per pause.
 
 **The alternatives that missed** (p95 ms, warm / cold):
@@ -286,7 +301,7 @@ number of letters before the `*` (`PREFIX_LEN`, 5,000 threads, with snippets):
 | bm25 relevance, 20 items | 66 / 104 | 100 / 127 | 211 / 440 | scores every match |
 | Newest 20 items, FTS `snippet()` | 3.9 / 9.3 | 1.2 / 5.8 | 59 / 135 | fast, but one thread fills the page; two words cold 101 |
 | `GROUP BY thread` over all matches | 54 / 769 | 79 / 1,114 | 1,035 / 3,749 | touches every match; two words cold 3,540 |
-| Stream, FTS `snippet()` per row | 3.7 / 9.2 | 2.9 / 11.8 | 938 / 1,738 | FTS expands the prefix again for each row |
+| Stream, FTS `snippet()` per row | 4.5 / 26 | 1.5 / 9.8 | 942 / 1,833 | FTS expands the prefix again for each row |
 
 ## 5. CPU and memory on the target while turns run
 
@@ -367,9 +382,9 @@ from the real distribution:
 
 | | p50 | p95 | p99 | max |
 | --- | ---: | ---: | ---: | ---: |
-| One item, own transaction | 0.09 ms | 0.39 ms | 5 ms | 35 ms |
-| Replace one item (FTS `delete` + insert) | 0.09 ms | 0.58 ms | — | — |
-| Batches of 50, per item | 0.04 ms | 0.18 ms | — | — |
+| One item, own transaction | 0.06 ms | 0.26 ms | 4 ms | 9 ms |
+| Replace one item (FTS `delete` + insert) | 0.06 ms | 0.51 ms | — | — |
+| Batches of 50, per item | 0.03 ms | 0.19 ms | — | — |
 
 New items get time-ordered ids from the clock, so they append. The p99 is FTS5's automatic
 segment merge and the WAL checkpoint, which is one more reason the writes belong in the

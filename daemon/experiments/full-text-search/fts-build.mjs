@@ -19,7 +19,7 @@ const cpu0 = process.cpuUsage(); const t0 = performance.now(); let n = 0, bytes 
 const tids = new Map();
 for await (const line of readline.createInterface({ input: fs.createReadStream(corpus) })) {
   const r = JSON.parse(line); let tid = tids.get(r.thread); if (tid === undefined) { insT.run(r.thread); tid = getT.get(r.thread).id; tids.set(r.thread, tid); }
-  const id = rowId(r.at); insI.run(id, tid, r.item, KIND[r.kind], r.at, r.text); insF.run(id, r.text); n++; bytes += Buffer.byteLength(r.text);
+  const id = BigInt(rowId(r.at)); // node:sqlite binds a Number as REAL; FTS5 rowid constraints need an integer insI.run(id, tid, r.item, KIND[r.kind], r.at, r.text); insF.run(id, r.text); n++; bytes += Buffer.byteLength(r.text);
   if (n % 2000 === 0) { db.exec("COMMIT; BEGIN"); peak = Math.max(peak, process.memoryUsage().rss); }
 }
 db.exec("COMMIT"); const buildMs = performance.now() - t0; let optMs = 0;
