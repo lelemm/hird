@@ -74,7 +74,7 @@ pub struct DesktopCertificate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The DNS names it lists, if any.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub dns_names: Vec<String>,
     /// SHA-256 of the DER certificate, `AB:CD:…`.
     pub sha256: String,
@@ -97,7 +97,7 @@ pub struct DesktopProbeParams {
 pub struct DesktopProbeResult {
     pub reach: DesktopReach,
     /// One answer per method offered alone, when `reach` is `rdp`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub methods: Vec<DesktopMethodAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<DesktopCertificate>,
