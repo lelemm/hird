@@ -446,7 +446,8 @@ mod tests {
         assert_eq!(answer_summary(&body, &allow), "Allowed");
         assert_eq!(answer_summary(&body, &deny), "Denied");
         assert_eq!(verb(&body, Some(&deny)), "Denied");
-        assert_eq!(crate::hints::RequestKindWord::of(&body), crate::hints::RequestKindWord::Permission);
+        assert_eq!(crate::hints::RequestKindWord::of(&body), crate::hints::RequestKindWord::BrowserPermission);
+        assert!(crate::hints::RequestKindWord::BrowserPermission.leaves_composer_free(), "P600: it does not hold the composer");
     }
 
     fn approval() -> RequestItem {
