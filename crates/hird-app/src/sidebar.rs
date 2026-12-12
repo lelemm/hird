@@ -438,7 +438,15 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
     let fresh = hird_core::first_run::is_first_run(&app.client.state);
     let bar = Rect::from_min_size(side.min, vec2(side.width(), crate::titlebar::HEIGHT));
     top_bar(ui, app, map, now, bar, fresh, actions);
-    let search = Rect::from_min_size(pos2(side.left() + INSET, bar.bottom()), vec2(side.width() - INSET * 2.0, control::HEIGHT));
+    // **Threads | Schedules** (P627): a row of its own under the bar, so the bar's history
+    // buttons, Needs you and New keep their room at every width.
+    let mut below_bar = bar.bottom();
+    if !fresh {
+        let tabs = Rect::from_min_size(pos2(side.left() + INSET + row::PAD_X, below_bar), vec2(side.width() - (INSET + row::PAD_X) * 2.0, control::HEIGHT));
+        crate::schedules_ui::switch(ui, app, tabs, actions);
+        below_bar = tabs.bottom();
+    }
+    let search = Rect::from_min_size(pos2(side.left() + INSET, below_bar), vec2(side.width() - INSET * 2.0, control::HEIGHT));
     search_field(ui, app, search, !fresh);
     let foot = Rect::from_min_max(pos2(side.left() + INSET, side.bottom() - INSET - row::ONE), pos2(side.right() - INSET, side.bottom() - INSET));
     let mut bottom = foot.top() - space::S;
@@ -509,20 +517,7 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     new_menu(ui, app, new, actions);
     let needs = app.needs_count(map, now);
     let needs_w = if needs > 0 { ux_side::needs_width(ui, needs) } else { 0.0 };
-    // **Threads | Schedules** (P627) between the history buttons and New: words when they
-    // fit, else two icons; the history buttons give way to `⋯` first.
-    let words = crate::schedules_ui::switch_width(ui);
-    let icons = row::ICON_HIT * 2.0;
-    let nav = row::ICON_HIT * 2.0 + needs_w;
-    let room = new.left() - space::S - x;
-    let (inline, switch_w) = if room >= nav + space::S + words {
-        (true, words)
-    } else if room >= row::ICON_HIT + space::S + words {
-        (false, words)
-    } else {
-        (room >= nav + space::S + icons, icons)
-    };
-    if inline {
+    if x + row::ICON_HIT * 2.0 + needs_w + space::S <= new.left() {
         crate::nav::button(ui, app, ux_side::icon_hit(x, cy), false, actions);
         crate::nav::button(ui, app, ux_side::icon_hit(x + row::ICON_HIT, cy), true, actions);
         if needs > 0 {
@@ -532,8 +527,6 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     } else {
         overflow(ui, app, ux_side::icon_hit(x, cy), needs, actions);
     }
-    let switch = Rect::from_min_size(pos2(new.left() - space::S - switch_w, bar.top()), vec2(switch_w, bar.height()));
-    crate::schedules_ui::switch(ui, app, switch, actions);
 }
 
 /// The bar's **New** (P607): a menu with **Thread** (its key) and **Project ▸**, whose
