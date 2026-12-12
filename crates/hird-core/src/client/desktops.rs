@@ -1,0 +1,236 @@
+//! One picture stream per visible desktop. Late opens must be hidden too.
+use super::{Call, Client};
+use crate::desktops::Size;
+use hird_protocol::{
+    StreamId,
+    attach::{names as n, *},
+};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Request {
+    List,
+    Open,
+    Command,
+}
+impl Client {
+    fn desktop_request(&mut self, method: &str, value: Value, request: Request) {
+        self.request(
+            method,
+            value,
+            Call::Desktop(request, self.desktops.generation),
+        );
+    }
+    pub fn desktop_list(&mut self) {
+        self.desktop_request(n::DESKTOP_LIST, json!({}), Request::List)
+    }
+    pub fn desktop_add(&mut self, key: &DesktopRef) {
+        self.desktop_request(n::DESKTOP_ADD, json!(key), Request::Command)
+    }
+    pub fn desktop_remove(&mut self, key: &DesktopRef) {
+        self.desktop_request(n::DESKTOP_REMOVE, json!(key), Request::Command)
+    }
+    pub fn desktop_select(&mut self, key: DesktopRef) {
+        self.desktop_hide();
+        self.desktops.selected = Some(key);
+    }
+    pub fn desktop_open(&mut self, size: Size) {
+        let Some(desktop) = self.desktops.selected.clone() else {
+            return;
+        };
+        if self.desktops.opening || self.desktops.stream.is_some() || self.desktops.error.is_some()
+        {
+            return;
+        }
+        self.desktops.opening = true;
+        self.desktop_request(
+            n::DESKTOP_OPEN,
+            json!(DesktopOpenParams {
+                desktop,
+                width: size.width,
+                height: size.height,
+                scale: size.scale
+            }),
+            Request::Open,
+        )
+    }
+    pub fn desktop_answer(&mut self, answer: DesktopAnswer) {
+        if let Some(desktop) = self.desktops.selected.clone() {
+            self.desktop_request(
+                n::DESKTOP_ANSWER,
+                json!(DesktopAnswerParams { desktop, answer }),
+                Request::Command,
+            )
+        }
+    }
+    pub fn desktop_disconnect(&mut self) {
+        if let Some(key) = self.desktops.selected.clone() {
+            self.desktop_hide();
+            self.desktop_request(n::DESKTOP_DISCONNECT, json!(key), Request::Command);
+        }
+    }
+    pub fn desktop_input(&mut self, inputs: Vec<DesktopInput>) {
+        if let Some(stream) = self.desktops.stream
+            && !inputs.is_empty()
+        {
+            self.desktop_request(
+                n::DESKTOP_INPUT,
+                json!(DesktopInputParams { stream, inputs }),
+                Request::Command,
+            )
+        }
+    }
+    pub fn desktop_release(&mut self) {
+        if std::mem::take(&mut self.desktops.keyboard) {
+            self.desktop_input(vec![DesktopInput::ReleaseAll])
+        }
+    }
+    pub fn desktop_resize(&mut self, size: Size) {
+        if let Some(stream) = self.desktops.stream {
+            self.desktop_request(
+                n::DESKTOP_RESIZE,
+                json!(DesktopResizeParams {
+                    stream,
+                    width: size.width,
+                    height: size.height,
+                    scale: size.scale
+                }),
+                Request::Command,
+            )
+        }
+    }
+    pub fn desktop_ack(&mut self, stream: StreamId) {
+        if self.desktops.stream == Some(stream) {
+            self.desktop_request(
+                n::DESKTOP_FRAME_ACK,
+                json!(DesktopStreamParams { stream }),
+                Request::Command,
+            )
+        }
+    }
+    fn hide_stream(&mut self, stream: StreamId) {
+        self.desktop_request(
+            n::DESKTOP_HIDE,
+            json!(DesktopStreamParams { stream }),
+            Request::Command,
+        )
+    }
+    pub fn desktop_hide(&mut self) {
+        self.desktop_release();
+        self.desktops.generation += 1;
+        self.desktops.selected = None;
+        self.desktops.opening = false;
+        self.desktops.frames.clear();
+        self.desktops.error = None;
+        self.desktops.resize = Default::default();
+        if let Some(stream) = self.desktops.stream.take() {
+            self.hide_stream(stream)
+        }
+    }
+    pub(super) fn desktop_reply(
+        &mut self,
+        request: Request,
+        generation: u64,
+        result: Result<Value, String>,
+    ) {
+        let current = self.desktops.generation == generation;
+        if current && request == Request::Open {
+            self.desktops.opening = false
+        }
+        let value = match result {
+            Ok(value) => value,
+            Err(message) => {
+                if current {
+                    self.desktops.error = Some(message)
+                }
+                return;
+            }
+        };
+        match request {
+            Request::List => {
+                if let Ok(list) = serde_json::from_value::<DesktopListResult>(value) {
+                    self.desktops.entries = list
+                        .desktops
+                        .into_iter()
+                        .map(|e| (e.desktop.clone(), e))
+                        .collect();
+                }
+            }
+            Request::Open => match serde_json::from_value::<DesktopOpenResult>(value) {
+                Ok(p) if current && Some(&p.desktop.desktop) == self.desktops.selected.as_ref() => {
+                    self.desktops.stream = Some(p.stream);
+                    self.desktops.frames.retain(|s, _| *s == p.stream);
+                    self.desktops
+                        .entries
+                        .insert(p.desktop.desktop.clone(), p.desktop);
+                }
+                Ok(p) => self.hide_stream(p.stream),
+                Err(_) if current => {
+                    self.desktops.error = Some("Could not read the desktop response.".into())
+                }
+                Err(_) => {}
+            },
+            Request::Command => {}
+        }
+    }
+    /// Attach data can beat the JSON reply when joining a running session.
+    /// Keep just the first pending rectangle per unclaimed stream until open resolves.
+    pub fn desktop_early_data(&mut self, stream: StreamId, bytes: Vec<u8>) {
+        if self.desktops.opening
+            && self.desktops.frames.len() < 4
+            && DesktopFrame::decode(&bytes).is_some()
+        {
+            self.desktops.frames.entry(stream).or_insert(bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::HubLink;
+    use hird_protocol::{ClientId, rpc::Message};
+    use std::{cell::RefCell, rc::Rc};
+    struct Capture(Rc<RefCell<Vec<String>>>);
+    impl HubLink for Capture {
+        fn send(&mut self, m: Message) {
+            if let Message::Request { method, .. } = m {
+                self.0.borrow_mut().push(method.to_string());
+            }
+        }
+        fn poll(&mut self) -> Option<Message> {
+            None
+        }
+    }
+    #[test]
+    fn late_open_is_hidden_and_focus_released_once() {
+        let sent = Rc::new(RefCell::new(vec![]));
+        let mut client = Client::new(
+            Box::new(Capture(sent.clone())),
+            "test",
+            ClientId::new("desktop-test"),
+        );
+        let key = crate::desktops::address("lab".into(), "host").unwrap();
+        client.desktop_select(key.clone());
+        client.desktop_open(Size {
+            width: 1024,
+            height: 768,
+            scale: None,
+        });
+        let old = client.desktops.generation;
+        client.desktop_select(key);
+        let answer = json!({"stream":2,"desktop":{"target":"lab","host":"host","port":3389,"kind":"typed","state":"connected"}});
+        sent.borrow_mut().clear();
+        client.desktop_reply(Request::Open, old, Ok(answer.clone()));
+        assert_eq!(client.desktops.stream, None);
+        client.desktop_reply(Request::Open, old + 1, Ok(answer));
+        assert_eq!(client.desktops.stream, Some(StreamId(2)));
+        client.desktops.keyboard = true;
+        client.desktop_release();
+        client.desktop_hide();
+        assert_eq!(
+            *sent.borrow(),
+            [n::DESKTOP_HIDE, n::DESKTOP_INPUT, n::DESKTOP_HIDE]
+        );
+    }
+}

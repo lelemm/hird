@@ -119,6 +119,7 @@ pub mod hub_names {
 /// What an outstanding request was for.
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
+    Desktop(desktops::Request, u64),
     /// `hub/inbox/list` (P418).
     Inboxes,
     /// An import through the hub (P445, `client/imports.rs`): a theme; a font's blob begun,
@@ -323,6 +324,7 @@ mod limits;
 mod queue;
 mod running_commands;
 mod schedules;
+mod desktops;
 pub use schedules::ScheduleAction;
 mod ssh;
 mod uploads;
@@ -433,6 +435,7 @@ fn control_timing_waits_for_matching_event_and_frame() {
 
 /// The window's attach-protocol client.
 pub struct Client {
+    pub desktops: crate::desktops::Desktops,
     load: WindowLoad,
     message_device: Option<hird_protocol::MessageDevice>,
     /// Asked of the hub in `hub/hello`: how long it may hold streamed text (P617).
@@ -684,6 +687,7 @@ impl Client {
             incoming_agent_call: None,
             voice_call_outcome: None,
             tunnel_streams: Default::default(),
+            desktops: Default::default(),
             tunnel_data: Vec::new(),
             terminal_data: Vec::new(),
             tunnel_notes: Vec::new(),
@@ -832,6 +836,7 @@ impl Client {
         self.browser_calls.clear();
         self.theme_calls.clear();
         self.tunnel_streams.clear();
+        self.desktops = Default::default();
         self.tunnel_data.clear();
         self.tunnel_notes.clear();
         self.terminal_data.clear();
@@ -1084,7 +1089,9 @@ impl Client {
 
     fn sort_data(&mut self) {
         while let Some((stream, bytes)) = self.link.poll_data() {
-            if self.tunnel_streams.contains(&stream) {
+            if self.desktops.stream == Some(stream) {
+                self.desktops.frames.insert(stream, bytes);
+            } else if self.tunnel_streams.contains(&stream) {
                 self.tunnel_data.push((stream, bytes));
             } else {
                 self.terminal_data.push((stream, bytes));
@@ -2165,6 +2172,7 @@ impl Client {
                 }
             }
             Call::CatalogEdit(id) => self.catalog_reply = Some((id, Ok(result))),
+            Call::Desktop(r, generation) => self.desktop_reply(r, generation, Ok(result)),
             Call::Preview(id) => self.preview_replies.push((id, Ok(result))),
             Call::VoiceStart(key) => self.voice_started(&key, result),
             Call::VoiceStream => {}
@@ -3045,6 +3053,7 @@ impl Client {
                 format!("Outcome unknown: {}",error.message)
             } else {error.message.clone()}))),
             Call::ProjectIconList => self.state.project_icons = None,
+            Call::Desktop(r, generation) => self.desktop_reply(r, generation, Err(error.message.clone())),
             Call::Preview(id) => self.preview_replies.push((id, Err(error.message.clone()))),
             Call::VoiceStart(key) => {
                 if self.dictation.as_ref().is_some_and(|d| d.key == key && d.stream.is_none() && !d.suspended) {
@@ -3246,6 +3255,7 @@ impl Client {
                 self.on_routed(n);
             }
             crate::attachments::names::UPLOAD_PROGRESS | crate::attachments::names::UPLOAD_DONE => self.on_upload_note(method, &params),
+            attach::names::DESKTOP_CHANGED => if let Ok(p) = serde_json::from_value(params) { self.desktops.changed(p); },
             attach::names::PREVIEW_TUNNEL_CLOSE => self.tunnel_notes.push((method.to_owned(), params)),
             m::STREAM_CREDIT
                 if params.get("stream").and_then(|s| serde_json::from_value(s.clone()).ok()).is_some_and(|s| self.tunnel_streams.contains(&s)) =>

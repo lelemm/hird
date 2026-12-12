@@ -63,6 +63,7 @@ icons! {
     SIDEBAR = '\u{EBF3}', "sidebar", "codicon";
     SIDEBAR_OFF = '\u{EC02}', "sidebar-off", "codicon";
     SPLIT = '\u{EB56}', "split", "codicon";
+    MONITOR = '\u{F108}', "monitor", "font awesome";
     SCREEN_FULL = '\u{EB4C}', "screen-full", "codicon";
     SCREEN_NORMAL = '\u{EB4D}', "screen-normal", "codicon";
     MINIMIZE = '\u{EABA}', "minimize", "codicon";

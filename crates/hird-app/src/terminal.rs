@@ -604,7 +604,7 @@ impl Terminals {
             self.close(client, id);
         }
         for (stream, bytes) in client.take_terminal_data() {
-            let Some(s) = self.streams.get(&stream).and_then(|id| self.sessions.get_mut(id)) else { continue };
+            let Some(s) = self.streams.get(&stream).and_then(|id| self.sessions.get_mut(id)) else { client.desktop_early_data(stream, bytes); continue };
             s.owed += bytes.len() as u64;
             s.term.feed(&bytes);
             if !self.shown_last.contains(&s.id) {

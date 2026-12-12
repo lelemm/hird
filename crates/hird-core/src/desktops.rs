@@ -1,0 +1,395 @@
+//! Hub desktops (P698). Both renderers consume this model. A thread is a local
+//! viewing preference and never enters a desktop request.
+use crate::{
+    ThreadKey,
+    attention::Mark,
+    row_view::{LeadMark, MetaItem, MetaKind, RowView},
+    state::AppState,
+};
+use hird_protocol::{DesktopMethod, StreamId, TargetId, attach::*};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Default)]
+pub struct Desktops {
+    pub entries: BTreeMap<DesktopRef, DesktopEntry>,
+    pub selected: Option<DesktopRef>,
+    pub stream: Option<StreamId>,
+    pub error: Option<String>,
+    pub keyboard: bool,
+    pub resize: Resize,
+    pub threads: BTreeMap<DesktopRef, ThreadKey>,
+    pub(crate) generation: u64,
+    pub(crate) opening: bool,
+    pub(crate) frames: BTreeMap<StreamId, Vec<u8>>,
+}
+
+impl Desktops {
+    pub fn current(&self) -> Option<&DesktopEntry> {
+        self.entries.get(self.selected.as_ref()?)
+    }
+    pub fn thread(&self) -> Option<&ThreadKey> {
+        self.threads.get(self.selected.as_ref()?)
+    }
+    pub fn needs(&self) -> impl Iterator<Item = &DesktopRef> {
+        self.entries
+            .values()
+            .filter(|e| mark(&e.state) == Mark::NeedsYou)
+            .map(|e| &e.desktop)
+    }
+    pub fn rows(&self, state: &AppState, query: &str) -> Vec<(DesktopRef, RowView)> {
+        let mut rows = vec![];
+        let query = query.trim().to_lowercase();
+        for entry in self.entries.values() {
+            let key = &entry.desktop;
+            let title = name(entry);
+            let machine = state.target_name(&key.target);
+            let address = format!("{}:{}", key.host, key.port);
+            let method = method_label(preferred(entry));
+            if !format!("{title} {machine} {address} {method}")
+                .to_lowercase()
+                .contains(&query)
+            {
+                continue;
+            }
+            let status = mark(&entry.state);
+            let label = match status {
+                Mark::Done => "Connected",
+                Mark::Waiting => "Signing in",
+                Mark::NeedsYou => "Needs you",
+                Mark::Failed => "Failed",
+                Mark::Offline => "Unavailable",
+                _ => "",
+            };
+            let location = if entry.saved {
+                format!("{machine} · {address} · {method}")
+            } else {
+                format!("{machine} · {method}")
+            };
+            rows.push((
+                key.clone(),
+                RowView {
+                    title,
+                    quiet: status == Mark::Offline,
+                    unread: false,
+                    lead: LeadMark {
+                        word: label,
+                        mark: status,
+                        fast: false,
+                        ultrafast: false,
+                    },
+                    locked: false,
+                    forked: false,
+                    flow: None,
+                    state: None,
+                    trailing: label.into(),
+                    doing: None,
+                    meta: vec![MetaItem {
+                        kind: MetaKind::Location { name: location },
+                        drop: None,
+                    }],
+                    meta_trailing: None,
+                    menu: false,
+                    is_self: false,
+                },
+            ));
+        }
+        rows.sort_by_key(|(k, _)| (state.target_name(&k.target), self.entries[k].saved));
+        rows
+    }
+
+    pub fn take_frame(&mut self) -> Option<(StreamId, Vec<u8>)> {
+        let stream = self.stream?;
+        Some((stream, self.frames.remove(&stream)?))
+    }
+
+    pub(crate) fn changed(&mut self, p: DesktopChangedParams) {
+        if let Some(key) = p.removed {
+            self.entries.remove(&key);
+            self.threads.remove(&key);
+        }
+        if let Some(entry) = p.desktop {
+            self.entries.insert(entry.desktop.clone(), entry);
+        }
+    }
+}
+
+pub fn name(entry: &DesktopEntry) -> String {
+    entry
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("{}:{}", entry.desktop.host, entry.desktop.port))
+}
+
+pub fn address(target: TargetId, s: &str) -> Option<DesktopRef> {
+    let s = s.trim();
+    let (host, port) = if let Some(rest) = s.strip_prefix('[') {
+        let (ip, tail) = rest.split_once(']')?;
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
+        (
+            ip,
+            if tail.is_empty() {
+                3389
+            } else {
+                tail.strip_prefix(':')?.parse().ok()?
+            },
+        )
+    } else if s.parse::<std::net::Ipv6Addr>().is_ok() {
+        (s, 3389)
+    } else if let Some((host, port)) = s.split_once(':') {
+        (host, port.parse().ok()?)
+    } else {
+        (s, 3389)
+    };
+    if host.is_empty()
+        || host.contains(['/', '\\', '@', '[', ']'])
+        || host.contains(char::is_whitespace)
+        || port == 0
+    {
+        return None;
+    }
+    Some(DesktopRef {
+        target,
+        host: host.into(),
+        port,
+    })
+}
+
+pub fn mark(state: &DesktopState) -> Mark {
+    use DesktopState::*;
+    match state {
+        Connected => Mark::Done,
+        Connecting => Mark::Waiting,
+        NeedsMethod | NeedsPassword | NeedsCertificate | NeedsEntra => Mark::NeedsYou,
+        Failed => Mark::Failed,
+        Idle => Mark::Idle,
+        _ => Mark::Offline,
+    }
+}
+
+pub fn methods(entry: &DesktopEntry) -> impl Iterator<Item = DesktopMethod> + '_ {
+    [DesktopMethod::Nla, DesktopMethod::Entra, DesktopMethod::Tls]
+        .into_iter()
+        .filter(|m| {
+            entry
+                .probe
+                .as_ref()
+                .is_some_and(|p| p.methods.iter().any(|a| a.accepted && a.method == *m))
+        })
+}
+pub fn preferred(entry: &DesktopEntry) -> Option<DesktopMethod> {
+    methods(entry)
+        .find(|m| Some(m) == entry.method.as_ref())
+        .or_else(|| methods(entry).next())
+}
+pub fn method_label(method: Option<DesktopMethod>) -> &'static str {
+    match method {
+        Some(DesktopMethod::Nla) => "User name and password",
+        Some(DesktopMethod::Entra) => "Microsoft Entra ID",
+        Some(DesktopMethod::Tls) => "Remote screen",
+        _ => "RDP",
+    }
+}
+pub fn failure(f: &DesktopFailure) -> String {
+    use DesktopFailureKind::*;
+    match f.kind {
+        SignInRefused => "The user name or password is wrong.".into(),
+        PasswordExpired => "Change your password on the machine itself.".into(),
+        AccountRestricted => format!("This account cannot sign in remotely. {}", f.message),
+        CertificateChanged => {
+            "The certificate was not trusted or has changed. Verify it before signing in.".into()
+        }
+        _ => f.message.clone(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Size {
+    pub width: u16,
+    pub height: u16,
+    pub scale: Option<u32>,
+}
+#[derive(Debug, Default)]
+pub struct Resize {
+    pending: Option<(Size, Instant)>,
+    sent: Option<Size>,
+}
+impl Resize {
+    /// Return a request once, or the delay until the next necessary wakeup.
+    pub fn update(
+        &mut self,
+        size: Size,
+        now: Instant,
+        enabled: bool,
+    ) -> (Option<Size>, Option<Duration>) {
+        if !enabled || self.sent == Some(size) {
+            self.pending = None;
+            return (None, None);
+        }
+        let (last, since) = self.pending.get_or_insert((size, now));
+        if *last != size {
+            *last = size;
+            *since = now
+        }
+        let wait = Duration::from_millis(300).saturating_sub(now.saturating_duration_since(*since));
+        if !wait.is_zero() {
+            return (None, Some(wait));
+        }
+        self.pending = None;
+        self.sent = Some(size);
+        (Some(size), None)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    Return,
+    FullScreen,
+    Remote,
+}
+pub fn route(ctrl: bool, alt: bool, scancode: u16) -> Shortcut {
+    match (ctrl && alt, scancode) {
+        (true, 0xe047) => Shortcut::Return,
+        (true, 0xe046) => Shortcut::FullScreen,
+        _ => Shortcut::Remote,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn accepted_methods_marks_and_search_are_shared() {
+        let mut d = Desktops::default();
+        let e:DesktopEntry=serde_json::from_value(serde_json::json!({
+            "target":"lab","host":"address","port":3389,"kind":"typed","saved":true,
+            "state":"needsPassword","name":"Workstation","probe":{"reach":"rdp","methods":[
+                {"method":"entra","accepted":false},{"method":"tls","accepted":true},{"method":"nla","accepted":true}]}
+        })).unwrap();
+        assert_eq!(preferred(&e), Some(DesktopMethod::Nla));
+        assert_eq!(
+            methods(&e).collect::<Vec<_>>(),
+            [DesktopMethod::Nla, DesktopMethod::Tls]
+        );
+        d.changed(DesktopChangedParams {
+            desktop: Some(e.clone()),
+            removed: None,
+        });
+        let state = AppState::new();
+        let rows = d.rows(&state, "ADDRESS");
+        assert_eq!(rows[0].1.title, "Workstation");
+        assert_eq!(rows[0].1.lead.mark, Mark::NeedsYou);
+        assert!(d.rows(&state, "missing").is_empty());
+        assert_eq!(d.needs().next(), Some(&e.desktop));
+        d.changed(DesktopChangedParams {
+            desktop: None,
+            removed: Some(e.desktop),
+        });
+        assert!(d.needs().next().is_none());
+    }
+    #[test]
+    fn address_defaults_and_ports() {
+        let parse = |s| address("lab".into(), s);
+        assert_eq!(parse("test").unwrap().port, 3389);
+        assert_eq!(parse("[::1]:3390").unwrap().port, 3390);
+        for s in [
+            "",
+            "host:0",
+            "host:-1",
+            "host:65536",
+            "user@host",
+            "bad address",
+        ] {
+            assert!(parse(s).is_none());
+        }
+    }
+    #[test]
+    fn only_the_last_size_after_stillness() {
+        let mut d = Resize::default();
+        let t = Instant::now();
+        let a = Size {
+            width: 1200,
+            height: 700,
+            scale: None,
+        };
+        let b = Size { width: 800, ..a };
+        let ms = Duration::from_millis;
+        assert_eq!(d.update(a, t, true), (None, Some(ms(300))));
+        assert_eq!(d.update(b, t + ms(290), true), (None, Some(ms(300))));
+        assert_eq!(d.update(b, t + ms(589), true), (None, Some(ms(1))));
+        assert_eq!(d.update(b, t + ms(590), true), (Some(b), None));
+        assert_eq!(d.update(b, t + ms(950), true), (None, None));
+        assert_eq!(d.update(a, t + ms(999), false), (None, None));
+    }
+    #[test]
+    fn local_chords_only() {
+        assert_eq!(route(true, true, 0xe047), Shortcut::Return);
+        assert_eq!(route(true, true, 0xe046), Shortcut::FullScreen);
+        assert_eq!(route(false, true, 0xe046), Shortcut::Remote);
+        assert_eq!(route(true, true, 0xe053), Shortcut::Remote);
+    }
+}
+
+/// Local presentation of the chosen thread. Only a dock takes space from
+/// the desktop. The renderer supplies the orientation-specific dock constraint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chat {
+    Hidden,
+    Dock,
+    Bubble,
+    Floating,
+}
+#[derive(Debug, Default)]
+pub struct Layout {
+    pub full: bool,
+    pub panel: bool,
+    pub overlay: bool,
+    pub expanded: bool,
+    pub width: Option<f32>,
+    pub bubble: Option<[f32; 2]>,
+    pub actual: bool,
+}
+impl Layout {
+    pub fn chat(&mut self, can_dock: bool, connected: bool) -> Chat {
+        if !connected {
+            self.expanded = false;
+        }
+        if !self.panel {
+            Chat::Hidden
+        } else if can_dock && !(self.full && self.overlay) {
+            Chat::Dock
+        } else if self.expanded {
+            Chat::Floating
+        } else {
+            Chat::Bubble
+        }
+    }
+    /// A normalised point on the nearest edge, so resizing preserves the anchor.
+    pub fn place_bubble(&mut self, mut x: f32, mut y: f32) {
+        if (x - 0.5).abs() > (y - 0.5).abs() {
+            x = x.round()
+        } else {
+            y = y.round()
+        }
+        self.bubble = Some([x.clamp(0., 1.), y.clamp(0., 1.)]);
+    }
+}
+#[test]
+fn overlay_never_takes_space_and_yields_to_sign_in() {
+    let mut v = Layout {
+        panel: true,
+        full: true,
+        ..Default::default()
+    };
+    assert_eq!(v.chat(true, true), Chat::Dock);
+    v.overlay = true;
+    assert_eq!(v.chat(true, true), Chat::Bubble);
+    v.expanded = true;
+    assert_eq!(v.chat(true, true), Chat::Floating);
+    assert_eq!(v.chat(true, false), Chat::Bubble);
+    assert_eq!(v.chat(true, true), Chat::Bubble);
+    v.place_bubble(0.03, 0.88);
+    assert_eq!(v.bubble, Some([0., 0.88]));
+}

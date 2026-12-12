@@ -1,6 +1,6 @@
 //! Schedules (P627, *Proposed*; docs/07-ui.md#schedules-tab): saved prompts that start
 //! threads by themselves, in a tab of their own. The shared model the desktop sidebar and the
-//! Android client draw: the **Threads | Schedules** switch, the list, and a schedule's draft.
+//! Android client draw: the **Threads | Schedules | Desktops** switch, the list, and a schedule's draft.
 //!
 //! A schedule opens as a new-thread draft ([`crate::state::NewThreadDraft`]) carrying a
 //! [`ScheduleForm`]: the same sentence, prompt and control row, with a *when* in front and
@@ -22,6 +22,7 @@ use crate::time;
 pub const THREADS: &str = "Threads";
 /// The switch's words.
 pub const SCHEDULES: &str = "Schedules";
+pub const DESKTOPS: &str = "Desktops";
 /// What a schedule's sentence says after the *when* ("Every weekday at 08:00, create a thread
 /// for ‹project› in the worktree ‹worktree›").
 pub const LEAD: &str = "create a thread for";
@@ -57,6 +58,7 @@ pub enum SidebarTab {
     Threads,
     /// The schedules.
     Schedules,
+    Desktops,
 }
 
 impl SidebarTab {
@@ -65,6 +67,7 @@ impl SidebarTab {
         match self {
             SidebarTab::Threads => THREADS,
             SidebarTab::Schedules => SCHEDULES,
+            SidebarTab::Desktops => DESKTOPS,
         }
     }
 }
