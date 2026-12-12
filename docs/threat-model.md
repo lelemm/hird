@@ -309,8 +309,10 @@ confirmed.
 - `hirdd` starts only a browser it found at a known install location, with arguments it builds
   itself. No path, switch or profile folder comes from a page, an agent or a message.
 - **No DevTools listener.** DevTools is reached over a pipe that only that `hirdd` holds, never
-  a port on a non-loopback address. (Spike: on Linux the pipe works for Chrome 158 and Edge 158
-  with no TCP listener; for a WSL target's Windows browser it is untested.) If the spike shows a loopback port cannot be avoided for a
+  a port on a non-loopback address. (Spike: the pipe works with no TCP listener on Linux and on a
+  Windows target. For a WSL target it does not cross interop, and a PowerShell relay over
+  interop's stdin and stdout does, with no port. A Windows loopback port would be open to
+  every process in the distro and on Windows under mirrored networking.) If the spike shows a loopback port cannot be avoided for a
   WSL target's Windows browser, that needs its own decision and an accepted-risk entry before
   it is built.
 - A HIRD profile's folder is user-only. HIRD never copies a browser's own profile and never

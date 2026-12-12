@@ -2,6 +2,7 @@
 
 The seven checks of [11 — Verify before building](../11-preview.md#verify-before-building) for
 the proposed browser on the target (P622–P625), run as throwaway experiments on one Linux
+machine, then (the same day, as a follow-up) on an Android emulator and a Windows 11 VM on that
 machine. Nothing here is product code. Every decision stays *Proposed*. Where a result
 contradicts the proposal, it says so and proposes a change (P634–P637 in
 [decisions](../decisions.md)).
@@ -9,8 +10,11 @@ contradicts the proposal, it says so and proposes a change (P634–P637 in
 **Where and with what.** Arch Linux, kernel 7.3.6, 16 cores, 31 GiB, NVIDIA RTX 2060. Desktop:
 Hyprland 0.57.2 (Wayland) with Xwayland. Browsers installed: **Google Chrome 158.0.8127.88**
 and **Microsoft Edge 158.0.4370.45**. Brave, Chromium, Vivaldi and Opera are not installed.
-There is no Windows machine, phone or Android emulator here. DevTools was driven from Node
-22.23 using the browsers' own WebSocket or pipe. The scripts are in
+DevTools was driven from Node 22.23 using the browsers' own WebSocket or pipe. The follow-up
+used the `yaac-phone` emulator (Android 16, API 36 Google APIs x86_64, 1080×2400 at density
+420, system WebView, run read-only and without a window) and the libvirt VM `windows11-pro`
+(Windows 11 build 26300.9974, 8 vCPUs, 12 GB, no GPU; **Chrome 159.0.8154.59** installed for
+the test, **Edge 159.0.4402.55**); see [Follow-up conditions](#follow-up-conditions). The scripts are in
 [`browser-on-target-spike/`](browser-on-target-spike/). They are throwaway, with hardcoded
 `/tmp/bspike` paths.
 
@@ -53,12 +57,12 @@ It is a port, not the Rust proxy itself.
 
 | # | Check | Answer |
 | --- | --- | --- |
-| 1 | Cost on a phone's link | **Works, but slowly.** 1.3–1.8 frames/s, using 73–85 KB/s of the 125 KB/s link while anything moves. A touch shows its first change after ≥ 0.47 s; the median until the gesture shows is 0.7–1.1 s. Frames come at CSS-pixel size, about 2.6× blurrier than a phone's screen. |
+| 1 | Cost on a phone's link | **Works, but slowly.** 1.3–1.8 frames/s, using 73–85 KB/s of the 125 KB/s link while anything moves. A touch shows its first change after ≥ 0.47 s; the median until the gesture shows is 0.7–1.1 s. Frames come at CSS-pixel size, about 2.6× blurrier than a phone's screen. **The same page in the phone's own WebView, through the same link:** 4.3 KB once for the load, **0 bytes while scrolling**, and a median of 93–100 ms from touch to the scrolled frame (on an emulator without a GPU). |
 | 2 | DevTools surface | **Yes**, in both Chrome 158 and Edge 158: screencast with acknowledgement and `maxFramesInFlight`, multi-touch, fling, viewport and touch emulation, `insertText` and IME. Focus needs a binding; one in an isolated world works and the page cannot see it. |
-| 3 | WSL → Windows browser | **Not testable here**: there is no Windows machine. The experiments are listed below. |
-| 4 | Chrome 136 restriction, open profile | **Edge applies it exactly as Chrome does.** A second launch on an open profile hands off to the running browser and drops the DevTools switch. Brave was not tested (not installed). |
-| 5 | Frames with a window | **On Wayland (Hyprland), a minimized or covered window gives 0 frames**, and the anti-throttling flags do not change that. When covered, the page still says `visible`. A tab not in front of its window gives 0 frames. Locked, disconnected, Windows and X11 with a window manager were not tested. |
-| 6 | What the page sees | Delivering on arrival gives bursts after a stall (13–22 per 8 s run, up to 64 samples coalesced in one event). The proposed playout with stale-drop gives 0–1 bursts. **Every DevTools launch reports `navigator.webdriver === true`, with a window or without.** |
+| 3 | WSL → Windows browser | **The pipe does not cross WSL interop** (the browser exits: "Remote debugging pipe file descriptors are not open"). **A PowerShell relay over interop's stdin and stdout works**: 3.2–3.4 ms per round trip, 55–60 frames/s, nothing installed and no port. A Windows loopback port is unreachable from the distro under NAT and **reachable under mirrored networking**. On a Windows target, Node spawning the browser with the pipe works, with no port. |
+| 4 | Chrome 136 restriction, open profile | **Edge applies it exactly as Chrome does, on Linux and on Windows.** A second launch on an open profile hands off to the running browser and drops the DevTools switch; a headless launch on it exits. Brave was not tested (not installed). |
+| 5 | Frames with a window | **On Wayland (Hyprland), a minimized or covered window gives 0 frames**, and the anti-throttling flags do not change that. When covered, the page still says `visible`. **On Windows, without the flags, minimized, covered, locked and disconnected all give 0 frames (`hidden`); with the flags, covered, locked and disconnected keep 30–65 frames/s, and only minimized stops.** A tab not in front of its window gives 0 frames everywhere. X11 with a window manager was not tested. |
+| 6 | What the page sees | Delivering on arrival gives bursts after a stall (13–22 per 8 s run, up to 64 samples coalesced in one event). The proposed playout with stale-drop gives 0–1 bursts. **Every DevTools launch reports `navigator.webdriver === true`, with a window or without, on Linux and on Windows.** |
 | 7 | Footprint | Idle with one blank tab: 290–380 MB headless, 440–490 MB windowed (PSS of the process tree). A tab adds 2–380 MB; five ordinary tabs total 470–990 MB. |
 
 ## 1. Cost on a phone's link
@@ -104,14 +108,42 @@ size, even with `maxWidth` 1080 or 2000. `Page.captureScreenshot` of the same ta
 1082×2402 and 183 KB at q60, about 1.5 s per frame on this link. So a sharp picture on a phone
 costs about 4× the bytes. The windowed browser was not checked for this.
 
-**Against the local WebView.** No phone or emulator was used, so the WebView side was not
-measured. What can be said:
+**Against the local WebView** (follow-up, [`wv.mjs`](browser-on-target-spike/wv.mjs)).
 
-- The page itself is fetched once. The Wikipedia article is 694 KB uncached by DevTools'
-  `encodedDataLength`, and the test page is 3 KB.
-- Ten seconds of cast scrolling is about 800 KB, more than the whole article.
-- With the local WebView, scrolling costs no link traffic, and a touch shows on the next frame
-  or two of the device.
+*Set-up.* The same test page was loaded in the **system WebView** of the `yaac-phone`
+emulator, through a listening port shaped exactly like the link above (75 ms + 0–30 ms each
+way, 125 000 B/s, 64 KiB window). The emulator reaches it at `10.0.2.2`. The host was a
+throwaway app, built with the SDK tools and installed only on that read-only emulator instance:
+a single `WebView` with `setWebContentsDebuggingEnabled(true)`
+([source](browser-on-target-spike/webview-app/)).
+
+- The page was read through the WebView's DevTools over `adb`, not over the shaped link.
+- Touches were injected with `adb shell input swipe`. The probe was a 160 px (60 CSS px) drag
+  in 120 ms.
+- *Touch-to-pixel* is measured inside the page: from the `touchstart` event's own timestamp
+  (the OS input time) to the `requestAnimationFrame` of the first frame scrolled ≥ 30 CSS px.
+  That is the same 30 px rule as the cast. It excludes the display's last frame, which the cast
+  figure also excludes.
+- Scrolling: two 1 700 px swipes of 3 s each. Two runs.
+
+| | Local WebView, same link | Cast (above) |
+| --- | --- | --- |
+| Bytes to load the page | 3 272 down + 993 up, **once** (1.7 KB HTML, `no-store`) | the page loads on the target; only frames cross |
+| Load time | TTFB 0.85–1.03 s, load event 1.1–1.8 s | — |
+| **Bytes while scrolling** | **0 B/s** both ways | **73–85 KB/s** down, 3.5–3.7 KB/s up |
+| Frames while scrolling | 10–20 frames/s drawn by the app (`gfxinfo`: 63–126 frames in 6.3–6.5 s, p50 frame time 101–200 ms), rAF 11–22/s | 1.3–1.8 frames/s received |
+| **Touch to pixel** | **median 93–100 ms** (85–136; one outlier of 1.5 s in 16) | median 0.7–1.1 s, minimum 0.47–0.70 s |
+
+*Read with care.*
+
+- The emulator has no GPU and shared the host's CPU with other workers at the time. Every frame
+  it drew was "janky" by `gfxinfo`. So its 10–20 frames/s and 0.1 s are an upper bound for
+  the WebView; a real phone draws at its display rate.
+- The page is tiny. A real page costs its own weight once: the Wikipedia article is 694 KB
+  uncached, about 5.6 s at 1 Mbit/s if it comes through HIRD's link. A public page in the
+  phone's WebView uses the phone's own network instead.
+- After that one load, a local WebView costs nothing to scroll. Ten seconds of cast scrolling
+  is about 800 KB, more than the whole article.
 
 **Verdict.** On a 1 Mbit/s link the cast works but is slow: about 1.5 frames/s and about 1 s
 from touch to picture. It also takes most of the link while anything moves. This confirms the
@@ -134,10 +166,42 @@ results are identical in both. `*` means the protocol marks the method experimen
 | Window state | `Browser.getWindowForTarget`\*, `Browser.setWindowBounds`\* | Works. See item 5 for what it does to frames. |
 | Transport | `--remote-debugging-pipe` (fd 3 in, fd 4 out, NUL-separated) | Works in both, with **no TCP listener** (checked with `ss`). |
 
-## 3. WSL to a Windows browser — not testable here
+## 3. WSL to a Windows browser
 
-There is no Windows machine or WSL distro on this host, so none of this was run. What
-`hirdd` in a distro would need to learn, and the experiment for each:
+The first pass had no Windows machine and only listed the experiments, kept below as the
+plan. The follow-up ran them in the `windows11-pro` VM. WSL 3.0.5 was installed for the test,
+and an Alpine 3.25 minirootfs imported as a WSL2 distro: the kernel is
+`6.18.58.1-microsoft-standard-WSL2`, despite WSL's own warning "Nested virtualization is not
+supported on this machine". Node 26 in the distro stood in for `hirdd`
+([`wsltest.mjs`](browser-on-target-spike/windows/wsltest.mjs)).
+
+| Way across | Chrome 159 | Edge 159 |
+| --- | --- | --- |
+| **A.** `chrome.exe` spawned through interop with the pipe on fds 3/4 | **Fails.** The browser exits with code 13: "Remote debugging pipe file descriptors are not open." Interop does not pass fds 3 and 4. | Same, exit 13 |
+| **B.** `powershell.exe` through interop, relaying stdin/stdout to the browser's anonymous pipes ([`bridge.ps1`](browser-on-target-spike/windows/bridge.ps1): `--remote-debugging-io-pipes`, relay compiled in memory with `Add-Type`) | **Works.** First reply 1.8 s; round trip median **3.43 ms** (max 19); screencast **60 frames/s** | **Works.** First reply 3.5 s; 3.17 ms (max 54); 55 frames/s |
+| **C.** `--remote-debugging-port=0` on Windows; connect from the distro (NAT, the default) | 127.0.0.1 and the host address: **refused** | Same |
+| **C.** The same with `networkingMode=mirrored` | **127.0.0.1 reachable (HTTP 200)**: every process in the distro, and on Windows, can reach the port | not run |
+
+- **Windows target** ([`native-pipe.mjs`](browser-on-target-spike/windows/native-pipe.mjs)):
+  Node on Windows (as `hirdd` would be there) spawning the browser with the pipe on fds 3/4
+  works.
+  - Chrome: first reply 0.8–1.1 s, round trip 0.18–0.42 ms, 60 frames/s headless.
+  - Edge ([`edgepipe.mjs`](browser-on-target-spike/windows/edgepipe.mjs)): first reply
+    11.5–12.5 s on the loaded VM.
+  - **No TCP listener** in either browser's process tree.
+- **The relay was a script file in `C:\spike` for the test.** For the product it would be
+  passed on the command line (`-EncodedCommand`), so nothing is left on Windows.
+- **The same relay over Windows OpenSSH failed.** Through `ssh … powershell -File`, the first
+  message got through and later ones never reached the relay, even with `-NonInteractive
+  -InputFormat None`. That is the PowerShell host and OpenSSH's stdin, not interop, and it
+  does not affect a WSL target. It would affect a design that drives a Windows browser
+  through SSH.
+
+**Verdict.** For a WSL target, the proposal's fallback is the way: a PowerShell relay over
+interop's stdin and stdout, with no port. The direct pipe does not cross. A loopback port must
+stay out: under mirrored networking it is open to everything in the distro and on Windows.
+
+*The original plan, as run:*
 
 1. **Does the pipe cross interop?**
    - *Experiment:* from the distro, spawn
@@ -174,6 +238,21 @@ There is no Windows machine or WSL distro on this host, so none of this was run.
 All runs used DevTools on a port, with a throwaway `XDG_CONFIG_HOME`. The "default folder" is
 therefore the browser's default path under that throwaway folder.
 
+**On Windows** (follow-up): the same cases ran as a throwaway local account, `hirdspike`,
+created for the test in its own console session, so the "default folder" is that fresh
+account's `%LOCALAPPDATA%`. Both browsers ran windowed with `--enable-logging=stderr`; the
+signals were the log, `DevToolsActivePort` and the process tree's TCP listeners.
+
+| Launch (Windows) | Chrome 159 | Edge 159 |
+| --- | --- | --- |
+| No `--user-data-dir` (default folder), port | Refused: "DevTools remote debugging requires a non-default data directory"; no listener | Same |
+| `--user-data-dir` = the default path, port | Refused, same message | Same |
+| `--user-data-dir` = another folder, port | "DevTools listening on ws://127.0.0.1:…" | Same |
+| Profile open in a window without DevTools; second launch with a port | "Opening in existing browser session."; exits 0; no listener | Same |
+| Profile open in a window; headless launch on it | Exits with code 21; no DevTools | Same |
+
+Edge had no background process for the new account (Startup Boost had not started one).
+
 | Launch | Chrome 158 | Edge 158 |
 | --- | --- | --- |
 | Windowed, no `--user-data-dir` (default folder) | Refused: "DevTools remote debugging requires a non-default data directory" | Same |
@@ -188,8 +267,8 @@ therefore the browser's default path under that throwaway folder.
 
 **Verdict.**
 
-- Edge applies the Chrome 136 restriction exactly as Chrome does, and the check is not fooled
-  by a symlink or a trailing slash. Brave could not be tested because it is not installed.
+- Edge applies the Chrome 136 restriction exactly as Chrome does, on Linux and on Windows, and
+  the check is not fooled by a symlink or a trailing slash. Brave could not be tested because it is not installed.
 - A HIRD profile that the user opened by hand outside HIRD cannot be attached: HIRD's launch
   is handed to that browser, which has no DevTools. The row must say *open elsewhere; close
   it first*. This adds to "Opening a row whose profile HIRD already runs attaches to that
@@ -223,25 +302,43 @@ animates every frame.
 | Covered | Frames continued, but without a window manager the fullscreen window may not have covered it. Inconclusive. |
 | Another tab in front | 0 frames, hidden, timers at 1 Hz, as on Wayland. |
 
+**Windows 11 (VM, no GPU), Chrome 159 and Edge 159** (follow-up,
+[`sess.mjs`](browser-on-target-spike/windows/sess.mjs)). Run by a scheduled task inside the
+throwaway account's console session. The windowed browsers were driven over the pipe from Node
+in that session. *Flags* means the same three switches as above.
+
+| State | Without flags (both browsers) | With the flags (both browsers) |
+| --- | --- | --- |
+| Visible | 30–65 frames/s (VM under load), `visible` | same |
+| Minimized | **0**, `hidden`, timers 1 Hz | **0**, `hidden`, timers 10 Hz |
+| Covered by a maximized window of the same browser | **0**, **`hidden`**, `screencastVisibilityChanged: false` | **43–65 frames/s**, `visible` |
+| Another tab of the window in front | **0**, `hidden` | **0**, `hidden` |
+| **Session locked** (`LockWorkStation`) | **0** about 3 s after the lock, `hidden`, `screencastVisibilityChanged: false` | **30–65 frames/s**, `visible` |
+| **Session disconnected** (`tsdiscon`, after the lock; `query session` showed `Disc`) | **0**, `hidden` | **30–60 frames/s**, `visible` |
+
 **Not tested.**
 
-- Locked session: there is no locker installed, and locking the owner's session was not
-  allowed.
-- Disconnected session, Windows, and X11 with a real window manager.
-- Edge's window states. Its DevTools surface is identical, but compositor behaviour was
-  measured only with Chrome.
-
-**Prediction.** Under Wayland's session lock (ext-session-lock) the compositor stops showing
-every other surface. By the covered case above, that would be expected to stop frames. This is
-inferred, not measured.
+- A locked Wayland session: no locker is installed here, and locking the owner's session was
+  not allowed. Under Wayland's session lock (ext-session-lock) the compositor stops showing
+  every other surface, so by the covered case above frames would be expected to stop. That is
+  inferred, not measured.
+- A disconnect of a real **RDP** session: the Windows disconnect was `tsdiscon` of the console
+  session, because an RDP client here would have opened a window on the owner's desktop.
+- X11 with a real window manager.
+- Edge's window states on Linux.
 
 **What this says about the design.**
 
 - On a Wayland desktop that is in use, a window stops producing frames as soon as it is covered
   or minimized. That is the compositor withholding frame callbacks, and the Chromium flags do
   not change it. Being covered is everyday use, not an edge case like a locked session.
-- **`document.visibilityState` and `screencastVisibilityChanged` do not report the covered
-  case.** Only frames going silent shows it.
+- **On Windows the browser decides, and the switches decide for it.** Without them, covered,
+  locked and disconnected all stop frames. With them, all three keep rendering, and only
+  minimized stops. So on Windows, P624's worry (frames stop when the session is locked or
+  disconnected) is answered by launching with the switches.
+- **On Wayland, `document.visibilityState` and `screencastVisibilityChanged` do not report the
+  covered case**; only frames going silent shows it. On Windows they do report it (without the
+  switches).
 - **The proposed "Confirm" step can misjudge.** "With no frame in a few seconds, close it and
   open it headless" treats a window that happened to open covered (behind a fullscreen app) as
   "no graphical session", and silently picks headless.
@@ -317,9 +414,18 @@ every mode, headless included.
 - P624's reason for defaulting to a window, "A window keeps the browser an ordinary one for
   the sites it visits", is therefore only half true. The design says HIRD does not mask what
   the browser reports, and this spike recorded it without masking.
-- Not tested: whether Chrome 144's consent attach to a running browser also sets the flag, and
-  windowed launch with a pipe (Hyprland's `silent` rule applies to the process it starts, so
-  the pipe test ran headless only).
+- **On Windows** (follow-up, the throwaway account's console session, Chrome 159 and Edge 159):
+  - The same: `webdriver` is false without DevTools and **true with a port or a pipe**,
+    windowed and headless.
+  - Headless says `HeadlessChrome/159` and reports an 800×600 screen; a window reports the
+    session's 1280×800.
+  - WebGL is "Microsoft Basic Render Driver" (this VM has no GPU) in every mode.
+  - A windowed launch with a **pipe** behaves like the port: `webdriver` true.
+  - Three Edge modes (window + port, headless, headless + port) did not report within 15 s on
+    the loaded VM.
+- Not tested: whether Chrome 144's consent attach to a running browser also sets the flag. On
+  Linux the windowed pipe launch was not run (Hyprland's `silent` rule applies to the process
+  it starts).
 
 See P637.
 
@@ -347,8 +453,12 @@ opened. This is noisy: pages keep loading and the browser merges renderer proces
 ## What contradicts the proposal, and the proposed changes
 
 1. **Covered and minimized windows stop frames on Wayland, and the page still says
-   `visible`** (item 5). This affects P624's "Confirm" step and its "if frames stop later".
-   *Proposed P634:*
+   `visible`** (item 5). On Windows the anti-throttling switches keep a covered, locked or
+   disconnected window rendering, and only minimizing stops it. This affects P624's "Confirm"
+   step and its "if frames stop later". *Proposed P634:*
+   - Launch a windowed browser with `--disable-backgrounding-occluded-windows
+     --disable-renderer-backgrounding --disable-background-timer-throttling`. On Windows this
+     is what keeps frames through cover, lock and disconnect; on Wayland it changes nothing.
    - Decide **with a window** from whether a window could be opened at all. On Linux that
      means a graphical session the browser could connect to.
    - Never decide it from a first frame, and never fall back to headless because frames are
@@ -356,6 +466,8 @@ opened. This is noisy: pages keep loading and the browser merges renderer proces
    - Detect a stall by frames going silent, not by `visibilityState`.
    - Tell the user "The window on *target* is covered or minimized; frames resume when it is
      shown", with **Reopen headless**. Covering is ordinary use, not a rare event.
+   - The cases the client can name differ by platform. On Wayland, covered and minimized look
+     the same (silence). On Windows with the switches, only minimized is silent.
 2. **Only the tab in front of a window renders** (item 5). This contradicts "a tab an agent
    drives keeps rendering on the target either way" and the per-tab cast. *Proposed P635:* in
    window mode each tab HIRD casts or an agent drives gets **its own window**. Two clients
@@ -381,3 +493,37 @@ opened. This is noisy: pages keep loading and the browser merges renderer proces
    - Do not set the event `timestamp` to the capture time: it hides bursts from
      `timeStamp` only, and the playout already removes them.
    - A HIRD profile that the user opened by hand cannot be attached.
+
+### The WebView comparison and P636
+
+With the same link and the same page, the phone's own WebView:
+
+- costs the page's weight once and **nothing while scrolling**, where the cast costs 73–85 KB/s;
+- shows a touch about **10× sooner**: median 93–100 ms on an emulator without a GPU, against
+  0.7–1.1 s.
+
+That makes P636 stronger, and changes no decision. The local host stays the default for a tab
+the user opens. The host switch's "the local host is faster on a slow link" is not a small
+difference: about a tenth of the delay and none of the bandwidth. The target host earns its
+place only where the local host cannot go: agents working with no client, a session carried
+between devices, and pages reachable only from the target.
+
+### Follow-up conditions
+
+- **Emulator.** My own read-only instance of `yaac-phone` on port 5640, without a window
+  (another worker's instance on 5600 was left alone). The throwaway WebView app was installed
+  only on that instance. It was stopped afterwards.
+- **Windows VM.** Used under `flock /tmp/hird-winvm.lock`, after a libvirt snapshot
+  `hird-browser-spike-pre`. No viewer was opened, so nothing appeared on the owner's screen.
+  - Installed for the test inside the VM: Chrome (enterprise MSI), a portable Node 22.23 under
+    `C:\spike`, the WSL 3.0.5 MSI, the two WSL features, and an Alpine distro.
+  - A local account, `hirdspike`, was created with console autologon. The owner's account
+    password was not available, and the windowed and session tests need an interactive
+    session.
+  - When done, the VM was shut down, reverted to the snapshot, and the snapshot deleted. The
+    domain is back on `aw-reference-work-20261209.qcow2`, with that file's timestamp unchanged
+    and the owner's snapshots untouched.
+- **Load.** The host was shared with other workers. Its swap was full several times, and the
+  guest stalled. It hit two `CLOCK_WATCHDOG_TIMEOUT` (0x101) bugchecks and one servicing
+  restart after the WSL features were enabled. Frame rates on Windows are therefore noisy;
+  the zero / non-zero distinction they are used for is not affected.

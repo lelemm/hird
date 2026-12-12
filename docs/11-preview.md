@@ -488,19 +488,21 @@ mode it will open in.
   usable when someone can answer the dialog, at the PC or through a remote desktop.
   **Verified for Edge** ([spike](research/browser-on-target-spike.md#4-profiles-and-the-chrome-136-restriction)):
   Edge 158 refuses DevTools on its default data folder exactly as Chrome 158 does, including
-  through a symlink or a trailing slash. **Still to verify:** Brave and the other Chromium
-  browsers (none installed where the spike ran), and the Chrome 144 consent path.
+  through a symlink or a trailing slash. The same on Windows 11 for Chrome 159 and Edge 159. **Still to verify:** Brave and the other
+  Chromium browsers (none installed where the spike ran), and the Chrome 144 consent path.
 - A profile is open in one browser process at a time. Opening a row whose profile HIRD
   already runs attaches to that browser. A profile someone opened outside HIRD cannot be
   attached: a second launch is handed to the running browser and its DevTools switch is
   dropped (spike), so such a row says *open elsewhere; close it first*.
 - HIRD never copies a profile and never reads, exports or moves its cookies or passwords.
 - For a WSL target, HIRD places no executable, service or firewall rule on the Windows side:
-  the browser is the installed one. **Verify:** how DevTools crosses interop. A pipe may not;
-  the fallback is a bridge in Windows' own PowerShell, with no debugging port that another
-  user or machine could reach. *Not yet tested:* the spike had no Windows machine; it lists
-  the experiments ([spike](research/browser-on-target-spike.md#3-wsl-to-a-windows-browser--not-testable-here)). On Linux the
-  pipe works for Chrome and Edge with no TCP listener.
+  the browser is the installed one. **Verified** ([spike](research/browser-on-target-spike.md#3-wsl-to-a-windows-browser)):
+  the pipe does **not** cross interop (the browser exits: "Remote debugging pipe file
+  descriptors are not open"). A bridge in Windows' own PowerShell, over interop's stdin and
+  stdout, works: 3.2–3.4 ms per round trip, 55–60 frames/s, no port, nothing installed. A
+  loopback port is not an option: under mirrored networking it is open to everything in the
+  distro and on Windows. On a Windows target, `hirdd` spawns the browser with the pipe
+  directly, as on Linux.
 
 ### With a window, or headless (P624)
 
@@ -536,8 +538,10 @@ works out by itself which of the two can run (owner).
   no** ([spike](research/browser-on-target-spike.md#5-with-a-window-frames-when-covered-minimized-hidden-or-locked)). On
   Hyprland a covered or minimized window gives 0 frames, whatever the anti-throttling
   switches, and a covered one still reports `visible` to the page and to DevTools. Only frames
-  going silent shows it (P634). *Still to verify:* a locked or disconnected session, Windows,
-  and X11 under a window manager.
+  going silent shows it (P634). **Answered for Windows 11:** without the anti-throttling
+  switches, covered, locked and disconnected all give 0 frames; **with them all three keep
+  rendering**, and only minimized stops. *Still to verify:* a locked Wayland session, a real RDP
+  disconnect, and X11 under a window manager.
 
 ### Frames
 
@@ -628,24 +632,27 @@ terminal's. The window still owns no target connection (invariant 14).
 
 One spike, with numbers, before any product code:
 
-Results: [spike, 2026-12-12](research/browser-on-target-spike.md). Items 3 and part of 5 could not be tested there.
+Results: [spike, 2026-12-12](research/browser-on-target-spike.md), with a follow-up on an Android
+emulator and a Windows 11 VM the same day.
 
 1. **Cost on a phone's link.** Bytes per second while scrolling, and the time from a touch to
    the changed pixel, through the 75 ms each way, 1 Mbit/s proxy the link tests use
    (`crates/hird-app/tests/support/link.rs`), against the same page in the local WebView.
-   *Done, except the WebView side:* 73–85 KB/s at 1.3–1.8 frames/s; touch to picture ≥ 0.47 s,
-   median 0.7–1.1 s.
+   *Done:* the cast 73–85 KB/s at 1.3–1.8 frames/s, touch to picture ≥ 0.47 s, median 0.7–1.1 s;
+   the phone's WebView 4.3 KB once, 0 B/s while scrolling, touch to picture median 93–100 ms.
 2. **DevTools.** Screencast with acknowledgement, touch events (scroll, fling, pinch),
    viewport and touch emulation, and focus reporting, read from the installed Chrome and
    Edge, not recalled. *Done:* all present in Chrome 158 and Edge 158; focus needs a binding.
 3. **WSL.** A Windows browser driven from `hirdd` in the distro, with nothing of HIRD's on
-   Windows and no debugging port others can reach. *Not tested: no Windows machine.*
+   Windows and no debugging port others can reach. *Done:* the pipe does not cross interop; a
+   PowerShell relay over stdin/stdout does, with no port.
 4. **Profiles.** The Chrome 136 restriction on Edge and Brave; a profile that is already open.
-   *Done for Edge (same as Chrome); Brave not installed.*
+   *Done for Edge (same as Chrome, on Linux and Windows); Brave not installed.*
 5. **With a window.** Frames with the session locked, disconnected, covered and minimized, on
    Windows and on Linux under X11 and Wayland; which signs predict it. *Wayland covered and
-   minimized: no frames. Locked, disconnected, Windows and X11 with a window manager: not
-   tested.*
+   minimized: no frames. Windows: none of covered, locked, disconnected or minimized without
+   the switches; all but minimized with them. A locked Wayland session, a real RDP disconnect and
+   X11 with a window manager: not tested.*
 6. **What the page sees.** The intervals between pointer events under stalls of 0.2–2 s,
    against local input, and what the browser reports about itself in each mode. Recorded, not
    masked. *Done:* the proposed playout removes the bursts; `navigator.webdriver` is true in
