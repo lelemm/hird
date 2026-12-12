@@ -5,7 +5,8 @@ that an agent is changing — can be seen live inside HIRD. The page and its hot
 travel over the target's one connection (invariant 1); nothing new is opened to the target.
 
 Design status: **Confirmed** (P318–P323). The owner asked for the feature on 2026-11-24 and chose CEF
-in off-screen mode, with DevTools in a separate window.
+in off-screen mode, with DevTools in a separate window. A browser that runs on the target and
+is cast as frames is **Proposed** (P622–P625): see [Browser on the target](#browser-on-the-target).
 
 ```
 preview (CEF request context, fixed SOCKS proxy) ──SOCKS5──▶ hub 127.0.0.1:<proxy> ──tunnel streams──▶ hirdd ──TCP──▶ target 127.0.0.1:<port>
@@ -404,3 +405,219 @@ Clients register their capability, watch their selected thread, and report user 
 switches with `hub/browser/host`. Clients debounce input on the existing attach link without
 requesting a repaint. The hub sends `hub/browser/hostChanged` when placement changes. Agent calls
 and results keep the existing `hub/browser/call` contract.
+
+<a id="browser-on-the-target"></a>
+
+## Browser on the target (Proposed, P622–P625)
+
+**Proposed** (the owner's idea and requirements, 2026-12-11). Nothing here is built. Text
+marked *Proposed details* is the current recommendation where the owner did not specify. Text
+marked **Verify** is an assumption about Chromium or the operating system that the
+[spike](#verify-before-building) must confirm first.
+
+A second form of browser. The browser runs **on the thread's target**, started by `hirdd`, and
+each tab a client shows is **cast to it as frames**; the client draws the frames and sends
+input back. It is a third host beside the PC's CEF and the phone's WebView, and those stay.
+
+```
+Chromium-family browser on the target ◀─ DevTools ─▶ hirdd ══ the target's one connection ══▶ hub ── attach ──▶ egui window · Android
+                                                            frames: bulk · input: interactive
+```
+
+### What it changes
+
+| | Local host (CEF, WebView) | Browser on target |
+| --- | --- | --- |
+| An agent's `browser_*` tools with no client attached | "No HIRD window is open; the browser needs one" | Carried out by `hirdd`; no client needed |
+| Moving between the PC and the phone | The tabs close; the new host starts with its own cookies and history | The same tabs and session on every client |
+| Restarting the window | Tabs are not kept | Tabs live as long as the browser on the target |
+| Engine | CEF on the PC, the system WebView on Android | One engine for every client and for agents |
+| Android | One hub and target's tabs live at a time (the WebView proxy is process-wide); public pages use the phone's network | No proxy on the phone; every request leaves from the target |
+| A tap or a scroll | Handled on the device | A round trip on the link |
+| What the client holds | The page | Pixels: no native text selection, no screen reader, no audio |
+
+The last two rows are the price. The local host stays the better choice for hands-on use; the
+target host is for agents working alone and for carrying a session between devices.
+
+### One model, every client (P622)
+
+**egui and Android draw the same remote browser** (owner). Tabs, the browser × profile list,
+the mode, the viewport and the input rules live once in the shared Rust controller, as tabs
+and the browser host do today; a front end draws a tab's frames and sends input back.
+
+- **egui** already draws a tab from frames (BGRA with dirty rectangles) and already forwards
+  mouse, wheel, keys and IME. A cast tab feeds the same texture.
+- **Android** needs a new surface, because today the WebView draws itself: frames in; touch,
+  mouse and keys out.
+- [Host selection](#host-selection-confirmed-p444) gains a third choice, **Browser on target**,
+  beside **Browser on PC** and **Browser on phone**. *Proposed details:* a tab the user opens
+  uses the local host unless they pick a target row; a thread with no browser-capable client
+  attached uses the target host when the target has the feature, where today the agent gets
+  `no_window`.
+- For a thread hosted on the target, `browser/call` is carried out by `hirdd` over the
+  browser's DevTools, with the same kinds, tab ids and element references. An agent still sees
+  and drives only its own thread's tabs, and the user can watch, take over or close them.
+
+### Browsers and profiles (P623)
+
+`hirdd` detects the Chromium-based browsers and the profiles of each (owner), as
+`terminal/shells` finds the shells ([13](13-terminal.md#the-shell)):
+
+| Target | Browsers listed |
+| --- | --- |
+| A WSL distro | The **Windows** side's, started through interop |
+| Windows | Windows' own |
+| Linux | The Linux machine's own |
+
+The **+** menu's **Browser** and the Commander list them as browser × profile, in egui and on
+Android, like the Terminal's submenu of shells. A row names the browser, the profile and the
+mode it will open in.
+
+*Proposed details:*
+
+- **Each browser has a HIRD profile**: a data folder of its own, user-only, kept between
+  runs, with a name. It is the default row. The user signs in to a site once, through the
+  cast, and the session stays in that profile.
+- **A browser's own profiles are listed, with a reason.** Since Chrome 136 the
+  remote-debugging switches are ignored on the default data folder
+  ([Chrome](https://developer.chrome.com/blog/remote-debugging-port)), so `hirdd` cannot start
+  the user's everyday profile under DevTools. It is reached only through the browser's own
+  consent (Chrome 144 and later,
+  [remote debugging of the running browser](https://developer.chrome.com/docs/devtools/agents/use-cases/auto-connect)),
+  whose dialog appears on that machine's screen for every session. Such a row says so. It is
+  usable when someone can answer the dialog, at the PC or through a remote desktop.
+  **Verify:** whether Edge, Brave and the other Chromium browsers apply the same restriction.
+- A profile is open in one browser process at a time. Opening a row whose profile HIRD
+  already runs attaches to that browser.
+- HIRD never copies a profile and never reads, exports or moves its cookies or passwords.
+- For a WSL target, HIRD places no executable, service or firewall rule on the Windows side:
+  the browser is the installed one. **Verify:** how DevTools crosses interop. A pipe may not;
+  the fallback is a bridge in Windows' own PowerShell, with no debugging port that another
+  user or machine could reach.
+
+### With a window, or headless (P624)
+
+The browser opens **with a window** by default, and **headless** is an option (owner). HIRD
+works out by itself which of the two can run (owner).
+
+- **Automatic** is the default: with a window when the target can show one, otherwise
+  headless. The row says what was chosen and why, for example *Headless · no graphical
+  session*.
+- **With a window** and **Headless** remain as explicit choices when each is possible. One
+  that is not possible is shown disabled with its reason.
+
+*Proposed details:*
+
+- **Predict.** `hirdd` reads the target's signs. On Linux: a graphical session of the target
+  user (X11 or Wayland). On Windows and for WSL: an interactive session of the user, and
+  whether it is active, locked or disconnected.
+- **Confirm.** It opens the browser with a window and asks for one frame. With no frame in a
+  few seconds, it closes that browser and opens it headless. The result is kept per target
+  and checked again when the session's state changes.
+- The answer reaches the UI as a capability with a reason from the target (invariant 4),
+  never as a rule about the operating system.
+- **The mode belongs to a profile's running browser, not to a tab.** Changing it means
+  reopening, which keeps the profile's cookies and loses the pages' state. So it is chosen
+  when the browser starts. If frames stop later (the session was locked, say) HIRD says so
+  and offers **Reopen headless**; it never switches by itself.
+- A window on the target's desktop is the same browser: someone at that machine sees the
+  tabs and can carry on in them.
+- **Verify:** that a browser with a window keeps producing frames while the session is
+  locked or disconnected, or the window is covered or minimized.
+
+### Frames
+
+*Proposed details:*
+
+- Frames go only to a client that **shows** the tab; nothing goes to a window out of sight
+  (P619, P620). A tab an agent drives keeps rendering on the target either way.
+- **One frame in flight.** The next is sent after the client acknowledges the last, so a slow
+  link lowers the frame rate and never queues stale pictures. Size and quality follow the
+  link.
+- Frames are bulk class and never delay control or interactive traffic. They are not
+  journaled, cached or replayed (as with tunnels, invariants 8 and 10 do not apply); a client
+  that returns asks for a fresh frame.
+- **The viewport follows the client that last interacted**, by the rule that already chooses
+  a host: its size, its density and whether it is touched. Another client showing the same
+  tab draws it letterboxed. Turning the phone is a new viewport. The page lays out again; its
+  state and its session stay.
+
+### Input (P625)
+
+**On Android without a mouse, the remote page is driven by touch, not by a mouse** (owner).
+**Pointer movements never reach the page in bursts**, which could make a site take a real
+user for a bot (owner).
+
+*Proposed details:*
+
+- **By pointer, per event.** Each pointer event already says what made it, so nothing has to
+  detect a connected mouse. A finger sends touch events (several points, so pinch works) to a
+  tab in touch emulation with the client's viewport and density. A mouse sends mouse events:
+  hover, the right button, the wheel. Both work at once. The same rule holds in egui, so a PC
+  with a touch screen sends touch.
+- **Keyboard.** When an editable element takes focus in the page, the client's keyboard opens
+  (the IME on Android). Text is sent as inserted text and composition, not key by key. On a
+  phone the keyboard covers the cast and does not resize the remote page.
+- **Batch on the wire, never at delivery.** Every sample carries the time it was captured.
+  Samples of one display frame may share a message, which spares the phone's radio. `hirdd`
+  replays them at their original spacing after a short playout delay (tens of milliseconds,
+  following the link's jitter), and never faster than they were made.
+- **After a stall, drop what is stale.** Movements that arrive together after the link
+  stopped are not delivered together: `hirdd` discards the old ones and continues from the
+  current position. A pause and then a jump is what a browser under load produces; a burst is
+  not.
+- Input rides the **interactive** lane ([03](03-protocol.md#scheduling-and-flow-control)),
+  ahead of frames, and is exempt from every step that holds or joins messages (P617's
+  coalescing is for streamed text).
+- The same path carries touch movements and the wheel. Its cost is the playout delay added to
+  the link's latency.
+- **This is for the user's input only.** An agent's actions stay the tool calls they are,
+  recorded in the transcript. HIRD does not shape them to look like a person's and does not
+  alter what the browser reports about itself to a page. Some sites challenge or refuse a
+  browser under DevTools whatever the pointer does; that is the site's decision, and HIRD does
+  not work around it.
+
+### Protocol sketch
+
+*Proposed details; names only.* The types will be in `hird-protocol`, additive, under a daemon
+feature `targetBrowser`. Without the feature the UI offers no target rows.
+
+| Method | Purpose |
+| --- | --- |
+| `targetBrowser/list` | → the browsers and, for each, its profiles: name, kind (HIRD's or the browser's own), whether it is running, and for **with a window** and **headless** whether each can run, with the reason when it cannot. |
+| `targetBrowser/call` | `{ threadId, action }`, host → daemon: the action kinds of [`browser/call`](#agents) for what the user does to tabs. `open` also names the browser, the profile and the mode. |
+| `targetBrowser/cast` | `{ tab, viewport }` → `{ stream }`: one tab's frames on a bulk stream, one in flight; the client's acknowledgement asks for the next. `targetBrowser/uncast` ends it. |
+| `targetBrowser/input` | `{ tab }` → `{ stream }`: timed pointer, touch, wheel, key and text samples for the tab, on the interactive lane. |
+| → `targetBrowser/changed` | A tab's URL, title and loading state, focus entering or leaving an editable element, a page dialog, and a browser that stopped producing frames. |
+
+The hub relays these over the attach protocol under `hub/targetBrowser/*`, as it does the
+terminal's. The window still owns no target connection (invariant 14).
+
+### Open questions
+
+- File choosers, downloads, the clipboard and audio in a cast tab.
+- DevTools for a tab on the target.
+- Whether a HIRD profile belongs to a target or to a project.
+- Which profile a tab opened by an agent uses. *Proposed:* a private one with no saved
+  sign-ins, unless the user chose a profile for that thread's browser
+  ([threat model](threat-model.md#browser-on-the-target)).
+
+### Verify before building
+
+One spike, with numbers, before any product code:
+
+1. **Cost on a phone's link.** Bytes per second while scrolling, and the time from a touch to
+   the changed pixel, through the 75 ms each way, 1 Mbit/s proxy the link tests use
+   (`crates/hird-app/tests/support/link.rs`), against the same page in the local WebView.
+2. **DevTools.** Screencast with acknowledgement, touch events (scroll, fling, pinch),
+   viewport and touch emulation, and focus reporting, read from the installed Chrome and
+   Edge, not recalled.
+3. **WSL.** A Windows browser driven from `hirdd` in the distro, with nothing of HIRD's on
+   Windows and no debugging port others can reach.
+4. **Profiles.** The Chrome 136 restriction on Edge and Brave; a profile that is already open.
+5. **With a window.** Frames with the session locked, disconnected, covered and minimized, on
+   Windows and on Linux under X11 and Wayland; which signs predict it.
+6. **What the page sees.** The intervals between pointer events under stalls of 0.2–2 s,
+   against local input, and what the browser reports about itself in each mode. Recorded, not
+   masked.
+7. **Footprint.** Memory of the browser and of each tab on the target.

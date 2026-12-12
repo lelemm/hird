@@ -802,6 +802,32 @@ then reads **Resume thread discovery for this project**, which turns discovery b
   listed in it, so it can be turned on again there. Deleting the project lets its
   conversations fall to wherever the matching rule puts them now.
 
+### Full-text search (Proposed, P631)
+
+**Proposed** (owner, 2026-12-11: much wanted; it must be planned and measured, because of the
+size of transcripts). Not built, and the spike at the end comes first.
+
+- **What is indexed:** what was said. That is user messages, agent messages, agent-to-agent
+  messages, and titles. **Tool output is not indexed.** Commands and file paths of tool calls
+  are an opt-in filter (*Proposed detail*). Answers to secret questions are never indexed.
+- **Why that can be fast.** Measured on a live target on 2026-12-11: 536 threads, 269 MB of
+  journal. Tool calls were 81% of the bytes and agent message text about 1%. Reading and
+  parsing all 269 MB in sequence took 1.7 s. The text worth searching is megabytes.
+- **Where:** on the target, beside the journal. The index is derived and can be rebuilt. It
+  grows as items complete. The journal is compacted, so older history is read from the
+  harness, a thread at a time, while the target is idle. The text is not copied to the hub to
+  be searched.
+- **A query** goes from the hub to each connected target with a deadline. The sidebar shows
+  title matches at once, from the hub's index as today, then an **In conversations** section
+  that fills in as targets answer: the thread, a snippet around the match, its date. Results
+  are paged by bytes. A target that is offline or late is named as not searched.
+- **Agents** get the same search as a mesh tool, bounded like the other listings
+  ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
+- **Verify, with budgets, before any product code:** the index's size and the time to fill
+  it; query time at the 95th percentile with 5,000 threads; CPU on the target while turns
+  run; the search engine available in the runtime HIRD installs; what reading old history
+  costs on each harness.
+
 ## Sidebar grouping
 
 Three levels — machine (origin), project, worktree — each independently switchable at any
