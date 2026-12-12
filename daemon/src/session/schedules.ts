@@ -231,6 +231,15 @@ function code(error: unknown): string | undefined {
 
 // ── The store and timer ──────────────────────────────────────────────────────────────────
 
+/**
+ * Whether a schedule saved as `next` still continues the thread `previous` continued: the same
+ * instance (invariant 2), the same folder, and still "Continue the same thread".
+ */
+function continuesWith(previous: ScheduleDraft, next: ScheduleDraft): boolean {
+  return next.runMode === "sameThread" && previous.instance === next.instance
+    && path.resolve(previous.cwd) === path.resolve(next.cwd);
+}
+
 export class Schedules {
   private readonly file: string;
   private schedules: Map<string, StoredSchedule>;
@@ -330,8 +339,9 @@ export class Schedules {
       next.proposal = { ...origin.proposal };
       if (origin.threadId && draft.runMode === "sameThread") next.threadId = origin.threadId;
     }
-    // A thread's provider never changes (invariant 2): another instance means another thread.
-    if (previous && (previous.draft.instance !== draft.instance || draft.runMode !== "sameThread")) delete next.threadId;
+    // A thread's provider never changes (invariant 2): another instance means another thread;
+    // and a continued thread works in its own folder, so another folder means another thread.
+    if (previous && !continuesWith(previous.draft, draft)) delete next.threadId;
     if (next.paused) delete next.nextRunAt;
     else next.nextRunAt = new Date(nextWeekly(draft.when as WeeklyWhen, now)).toISOString();
     this.put(next);
@@ -446,8 +456,13 @@ export class Schedules {
         edited = JSON.stringify(draft) !== JSON.stringify(parseDraft(proposed));
         let saved: Schedule;
         try {
-          saved = already ? this.public(already)
-            : this.save(undefined, draft, { proposal: origin, ...(draft.instance === rt.record.instance ? { threadId: rt.id } : {}) });
+          // The proposing thread is continued only in its own instance and folder.
+          const continues = draft.instance === rt.record.instance && path.resolve(draft.cwd) === path.resolve(rt.record.cwd);
+          // After a crash between a save and its record, the schedule exists: an edited answer
+          // is applied to it, not dropped while confirming it.
+          saved = already
+            ? (response.draft ? this.save(already.id, draft) : this.public(already))
+            : this.save(undefined, draft, { proposal: origin, ...(continues ? { threadId: rt.id } : {}) });
         } catch (e) { throw notActed(e); }
         answer = { requestKind: "scheduleProposal", decision: "save", ...(response.draft ? { draft } : {}), scheduleId: saved.id };
       } else if (response.decision === "dismiss") {
@@ -589,7 +604,10 @@ export class Schedules {
           });
           run = { at, outcome: "started", manual, threadId: started.threadId };
           changes.lastThreadId = started.threadId;
-          if (same) changes.threadId = started.threadId;
+          // Saved again while this run was starting: continue it only if the schedule still
+          // continues a thread in the same instance and folder.
+          const now = this.schedules.get(id)?.draft;
+          if (same && now && continuesWith(draft, now)) changes.threadId = started.threadId;
         }
       } catch (error) {
         const why = code(error) === "outcome_unknown"
@@ -597,7 +615,7 @@ export class Schedules {
           : message(error);
         run = { at, outcome: "failed", manual, ...(continuing ? { threadId: continuing.id } : {}), message: why };
       }
-      this.record(id, changes, run);
+      this.record(id, changes, run, true);
     } finally {
       this.firing.delete(id);
       this.core.activity.emit();
@@ -608,8 +626,9 @@ export class Schedules {
   private async recoverInFlight(s: StoredSchedule): Promise<void> {
     const flight = s.inFlight!;
     let found: ThreadRuntime | undefined;
+    // Its threads, and the thread it continues: a proposing thread the schedule did not start.
     for (const rt of this.core.allThreads()) {
-      if (rt.deleted || rt.record.schedule !== s.id) continue;
+      if (rt.deleted || (rt.record.schedule !== s.id && rt.id !== s.threadId)) continue;
       try {
         const hit = rt.journal?.entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === flight.noticeId);
         if (hit) found = rt;
@@ -624,7 +643,7 @@ export class Schedules {
     this.record(s.id, changes, found
       ? { at: flight.at, outcome: "started", manual: flight.manual, threadId: found.id }
       : { at: flight.at, outcome: "failed", manual: flight.manual,
-        message: "HIRD stopped while this run was starting. It may have started a thread; it was not started again." });
+        message: "HIRD stopped while this run was starting. It may have started a thread; it was not started again." }, true);
   }
 
   // ── Checks ─────────────────────────────────────────────────────────────────────────────
@@ -678,11 +697,15 @@ export class Schedules {
     return structuredClone(shown);
   }
 
-  private record(id: string, changes: Partial<StoredSchedule>, run: ScheduleRun & { outcome: ScheduleRunOutcome }): void {
+  /**
+   * Records a run. Only the run that set `inFlight` (and its recovery) clears it: a run skipped
+   * while another is starting must leave that launch's recovery marker in place.
+   */
+  private record(id: string, changes: Partial<StoredSchedule>, run: ScheduleRun & { outcome: ScheduleRunOutcome }, endsFlight = false): void {
     const s = this.schedules.get(id);
     if (!s) return;
     const next: StoredSchedule = { ...s, ...changes, runs: [run, ...(s.runs ?? [])].slice(0, SCHEDULE_RUNS_KEPT) };
-    delete next.inFlight;
+    if (endsFlight) delete next.inFlight;
     if (run.outcome !== "started") this.log(`schedule ${id}: run ${run.outcome}: ${run.message ?? ""}`);
     this.put(next);
   }
