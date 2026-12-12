@@ -97,11 +97,69 @@ pub struct ThisNode {
     pub login: String,
 }
 
+/// The additional state of a remote attach. A missing socket handle only
+/// means that keepalive changes and subsequent path samples are unavailable.
+#[derive(Debug)]
+pub(crate) struct Remote {
+    pub(crate) socket: Option<socket2::Socket>,
+    pub(crate) path: Option<PeerPath>,
+}
+
+/// A projection of a single Tailscale status read. Addresses are used only
+/// to match a live socket, never copied into the diagnostic history.
+#[derive(Debug, Default)]
+pub struct PeerPaths(std::collections::HashMap<IpAddr, PeerPath>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PeerPath {
+    pub(crate) kind: &'static str,
+    pub(crate) handshake_ms: i64,
+}
+
+impl PeerPaths {
+    pub(crate) fn get(&self, ip: IpAddr) -> Option<PeerPath> {
+        self.0.get(&ip).copied()
+    }
+
+    fn parse(status: &Value) -> Self {
+        let mut paths = Self::default();
+        let Some(peers) = status["Peer"].as_object() else { return paths };
+        for peer in peers.values() {
+            let present = |key: &str| peer[key].as_str().is_some_and(|s| !s.is_empty());
+            // Inactive peers also advertise a home DERP region. That alone
+            // says nothing about which route carried data.
+            let kind = if peer["Active"] != true {
+                "unknownPath"
+            } else if present("CurAddr") {
+                "direct"
+            } else if present("Relay") && !present("PeerRelay") {
+                "derp"
+            } else {
+                "unknownPath"
+            };
+            let handshake_ms = peer["LastHandshake"].as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map_or(0, |date| date.timestamp_millis().max(0));
+            if let Some(ips) = peer["TailscaleIPs"].as_array() {
+                for ip in ips.iter().filter_map(|v| v.as_str()?.parse().ok()) {
+                    paths.0.insert(ip, PeerPath { kind, handshake_ms });
+                }
+            }
+        }
+        paths
+    }
+}
+
 /// What Tailscale knows about this host and its peers.
 pub trait Tailnet: Send + Sync {
     /// This host's addresses and login (`tailscale status --json`). An error is a sentence for
     /// the user: Tailscale is missing, stopped, or logged out.
     fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>>;
+    /// Reuse the listener's existing status reads for attach diagnostics.
+    fn listener_status(&self) -> BoxFuture<'static, Result<(ThisNode, PeerPaths), String>> {
+        let node = self.this_node();
+        Box::pin(async move { Ok((node.await?, PeerPaths::default())) })
+    }
     /// The Tailscale login of the node at `peer` (`tailscale whois --json`).
     fn login_of(&self, peer: IpAddr) -> BoxFuture<'static, Result<String, String>>;
     /// The other machines of this host's login that could become targets (P632): online,
@@ -207,6 +265,14 @@ impl Tailnet for TailscaleCli {
     fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>> {
         let run = self.run(vec!["status".into(), "--json".into()]);
         Box::pin(async move { parse_status(&run.await?) })
+    }
+
+    fn listener_status(&self) -> BoxFuture<'static, Result<(ThisNode, PeerPaths), String>> {
+        let run = self.run(vec!["status".into(), "--json".into()]);
+        Box::pin(async move {
+            let status = run.await?;
+            Ok((parse_status(&status)?, PeerPaths::parse(&status)))
+        })
     }
 
     fn login_of(&self, peer: IpAddr) -> BoxFuture<'static, Result<String, String>> {
@@ -375,7 +441,7 @@ async fn serve(enabled: &mut watch::Receiver<bool>, ctx: &Arc<Ctx>) -> bool {
     let mut delay = first;
     let open = loop {
         let node = tokio::select! {
-            node = ctx.tailnet.this_node() => node,
+            node = ctx.tailnet.listener_status() => node,
             changed = enabled.changed() => break changed.is_ok(),
         };
         let status = match node {
@@ -385,7 +451,8 @@ async fn serve(enabled: &mut watch::Receiver<bool>, ctx: &Arc<Ctx>) -> bool {
                 last.clone().unwrap_or(TailscaleAttach::Starting)
             }
             Err(reason) => TailscaleAttach::Unavailable { reason },
-            Ok(node) => {
+            Ok((node, paths)) => {
+                let _ = ctx.core.send(CoreEvent::PeerPaths(paths));
                 let wanted: Vec<IpAddr> = node.addresses.into_iter().filter(|ip| !ip.is_unspecified()).collect(); // never a wildcard address
                 // An address Tailscale no longer gives this host is not listened on.
                 bound.retain(|b| {
@@ -493,11 +560,14 @@ async fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>, stop: watch::Receiver
 async fn admit(stream: TcpStream, peer: SocketAddr, ctx: Arc<Ctx>, mut stop: watch::Receiver<bool>, pending: Arc<AtomicUsize>) {
     let verdict = authorise(ctx.tailnet.as_ref(), peer.ip()).await;
     pending.fetch_sub(1, Ordering::SeqCst);
-    if let Err(reason) = verdict {
-        crate::core::log(format!("refused a Tailscale attach from {}: {reason}", peer.ip()));
-        drop(stream);
-        return;
-    }
+    let path = match verdict {
+        Ok(path) => path,
+        Err(reason) => {
+            crate::core::log(format!("refused a Tailscale attach from {}: {reason}", peer.ip()));
+            drop(stream);
+            return;
+        }
+    };
     if *stop.borrow() {
         return;
     }
@@ -510,7 +580,7 @@ async fn admit(stream: TcpStream, peer: SocketAddr, ctx: Arc<Ctx>, mut stop: wat
     let stopped = async move {
         let _ = stop.wait_for(|stopped| *stopped).await;
     };
-    crate::server::attach(reader, writer, &ctx.core, &ctx.writers, true, socket, stopped);
+    crate::server::attach(reader, writer, &ctx.core, &ctx.writers, Some(Remote { socket, path }), stopped);
 }
 
 /// Another handle on the connection's socket, for its options only.
@@ -523,20 +593,37 @@ fn second_handle(stream: &TcpStream) -> Option<socket2::Socket> {
 }
 
 /// Accepts the peer only when its login is this host's own.
-pub(crate) async fn authorise(tailnet: &dyn Tailnet, peer: IpAddr) -> Result<(), String> {
-    let checks = async { tokio::join!(tailnet.this_node(), tailnet.login_of(peer)) };
+pub(crate) async fn authorise(tailnet: &dyn Tailnet, peer: IpAddr) -> Result<Option<PeerPath>, String> {
+    let checks = async { tokio::join!(tailnet.listener_status(), tailnet.login_of(peer)) };
     let (me, them) = tokio::time::timeout(COMMAND_TIMEOUT, checks).await.map_err(|_| "Tailscale did not answer in time".to_owned())?;
-    let (me, them) = (me?, them?);
+    let ((me, paths), them) = (me?, them?);
     if !same_login(&me.login, &them) {
         return Err("another Tailscale login".to_owned());
     }
-    Ok(())
+    Ok(paths.get(peer))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn diagnostics_project_paths_and_handshakes_only() {
+        let paths = PeerPaths::parse(&json!({"Peer":{
+            "one":{"Active":true,"CurAddr":"endpoint","Relay":"location","TailscaleIPs":["100.1.2.1","::1"],
+                   "LastHandshake":"2026-01-01T00:00:00.123Z"},
+            "two":{"Active":true,"Relay":"location","TailscaleIPs":["100.1.2.2"],"LastHandshake":"0001-01-01T00:00:00Z"},
+            "three":{"TailscaleIPs":["100.1.2.3"],"LastHandshake":"bad"},
+            "idle":{"Active":false,"CurAddr":"","Relay":"sao","TailscaleIPs":["100.1.2.4"]}
+        }}));
+        let path = |ip: &str| paths.get(ip.parse().unwrap()).unwrap();
+        assert_eq!(path("100.1.2.1"), PeerPath { kind:"direct", handshake_ms:1_767_225_600_123 });
+        assert_eq!(path("::1"), path("100.1.2.1"));
+        assert_eq!(path("100.1.2.2"), PeerPath { kind:"derp", handshake_ms:0 });
+        assert_eq!(path("100.1.2.3"), PeerPath { kind:"unknownPath", handshake_ms:0 });
+        assert_eq!(path("100.1.2.4").kind, "unknownPath");
+    }
 
     #[test]
     fn status_names_this_node() {

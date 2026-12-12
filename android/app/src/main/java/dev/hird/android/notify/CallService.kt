@@ -119,6 +119,7 @@ class CallService : Service() {
                 })
             val phase = CallManager.phase
             val text = when {
+                CallManager.reconnecting -> "Reconnecting…"
                 phase == CallPhase.Active && CallManager.muted -> "In a call · muted"
                 phase == CallPhase.Active -> "In a call"
                 else -> "Connecting…"

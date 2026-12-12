@@ -17,12 +17,13 @@ class CallIceInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
-        if (mode == "ui" || mode == "proximity" || mode == "route" || mode == "route-strict" || mode == "route-webrtc") {
+        if (mode == "ui" || mode == "proximity" || mode == "route" || mode == "route-strict" || mode == "route-webrtc" || mode == "incoming-webrtc") {
             val result = runCatching { when (mode) {
                 "ui" -> checkCallUi()
                 "route" -> checkCallRoute()
                 "route-strict" -> checkCallRoute(requireEarpiece = true)
                 "route-webrtc" -> checkWebRtcCallRoute()
+                "incoming-webrtc" -> checkWebRtcCallRoute(incoming = true)
                 else -> checkCallProximity()
             } }
             finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
