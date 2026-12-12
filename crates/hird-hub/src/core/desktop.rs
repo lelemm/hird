@@ -182,8 +182,9 @@ fn next_step(kind: &DesktopEndpointKind, probe: Option<&DesktopProbeResult>, rem
     }
 }
 
-impl From<&hird_rdp::Failure> for DesktopFailure {
-    fn from(f: &hird_rdp::Failure) -> Self {
+/// A session's typed failure as clients see it.
+fn failure_of(f: &hird_rdp::Failure) -> DesktopFailure {
+    {
         use hird_rdp::Failure as F;
         let mut out = failure(DesktopFailureKind::Other, f.to_string());
         match f {
@@ -676,7 +677,7 @@ impl Core {
                 hird_rdp::Status::Connecting => {}
                 hird_rdp::Status::Connected { .. } => self.desktop_set(desktop, DesktopState::Connected, None),
                 hird_rdp::Status::Closed(reason) => {
-                    self.desktop_end(desktop, reason.as_ref().map(DesktopFailure::from));
+                    self.desktop_end(desktop, reason.as_ref().map(failure_of));
                     return;
                 }
             }
@@ -942,9 +943,9 @@ mod tests {
 
     #[test]
     fn typed_session_failures_reach_clients_as_kinds() {
-        let f: DesktopFailure = (&hird_rdp::Failure::CertificateChanged { seen: "CC".into(), name: Some("PC".into()) }).into();
+        let f = failure_of(&hird_rdp::Failure::CertificateChanged { seen: "CC".into(), name: Some("PC".into()) });
         assert_eq!((f.kind, f.seen_certificate.as_deref(), f.seen_name.as_deref()), (DesktopFailureKind::CertificateChanged, Some("CC"), Some("PC")));
-        let f: DesktopFailure = (&hird_rdp::Failure::AccountRestricted { nstatus: 0xC000_015B }).into();
+        let f = failure_of(&hird_rdp::Failure::AccountRestricted { nstatus: 0xC000_015B });
         assert_eq!((f.kind, f.code), (DesktopFailureKind::AccountRestricted, Some(0xC000_015B)));
     }
 }

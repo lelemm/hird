@@ -485,6 +485,9 @@ fn encode(keys: &mut Database, inputs: &[Input]) -> Vec<ironrdp_pdu::input::fast
                 let code = Scancode::from_u16(scancode);
                 if down { Operation::KeyPressed(code) } else { Operation::KeyReleased(code) }
             }
+            Input::Unicode { character, down } => {
+                if down { Operation::UnicodeKeyPressed(character) } else { Operation::UnicodeKeyReleased(character) }
+            }
             Input::Touch { .. } => continue,
             Input::ReleaseAll => {
                 events.extend(keys.release_all());
@@ -560,6 +563,14 @@ mod tests {
         image = DecodedImage::new(PixelFormat::RgbA32, 8, 2);
         copy(&image, &InclusiveRectangle { left: 0, top: 0, right: 0, bottom: 0 }, &mut screen);
         assert_eq!((screen.width, screen.height, screen.rgba.len()), (8, 2, 64));
+    }
+
+    #[test]
+    fn text_goes_as_unicode_key_events() {
+        let mut keys = Database::new();
+        let events = encode(&mut keys, &[Input::Unicode { character: 'ç', down: true }, Input::Unicode { character: 'ç', down: false }]);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| matches!(e, ironrdp_pdu::input::fast_path::FastPathInputEvent::UnicodeKeyboardEvent(_, 0xE7))));
     }
 
     #[test]

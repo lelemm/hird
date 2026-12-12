@@ -104,6 +104,9 @@ pub enum Input {
     Wheel { vertical: bool, units: i16 },
     /// A set-1 scancode; extended keys carry `0xE0` in the high byte (`0xE01D` is Right Ctrl).
     Key { scancode: u16, down: bool },
+    /// A character as a Unicode key event (soft keyboards, input methods): no scancode, so
+    /// the remote keyboard layout does not change it.
+    Unicode { character: char, down: bool },
     /// One frame of changed fingers, one entry per id, up to [`MAX_TOUCH_CONTACTS`].
     /// Ignored while touch is unavailable. Begin a fresh gesture when it returns.
     Touch { contacts: Vec<TouchContact> },
