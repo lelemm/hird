@@ -348,11 +348,17 @@ inspection executes catalog files, and neither alters a loaded revision.
   Windows browser through interop when the user opens a profile. These are programs `hirdd` runs
   on its own machine, not a second channel to the target (invariant 1). Nothing of HIRD's is
   installed on Windows except the extension the user adds to the browser.
-- Frames (slice 2) can show anything a page shows. They go only to clients attached to the hub,
-  travel only on the existing connections, and are not journaled, cached or written to disk.
-  Typed text is never logged.
-- A page-to-`hirdd` channel for focus (slice 2) lives only in an isolated world, invisible to
-  the page's own script; what arrives on it is a hint for the client's keyboard, never a command.
+- **Frames** can show anything a page shows. A cast belongs to the client that started it: the
+  hub sends its frames to that client only and ends the cast when that client detaches
+  (`targetBrowser/castClosed`); a frame for a cast the hub does not know is not forwarded.
+  Frames travel only on the existing connections and are not journaled, cached or written to
+  disk; the window keeps only the newest picture of a tab it shows.
+- **The user's input** (`targetBrowser/input`) reaches only the tab of a cast the client holds,
+  as pointer, key and text events the browser dispatches; it is never logged. Choosing a
+  profile for a thread (`targetBrowser/use`) does not open it to that thread's agents: the
+  **Agents** switch alone decides that.
+- A page-to-`hirdd` channel for focus lives only in an isolated world, invisible to the page's
+  own script; what arrives on it is a hint for the client's keyboard, never a command.
 - HIRD does not alter what the browser reports about itself and does not shape an agent's input
   to look like a person's. Through the extension a page sees `navigator.webdriver === false`
   because it is the user's ordinary browser, not because HIRD hides anything.

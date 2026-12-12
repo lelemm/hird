@@ -418,3 +418,22 @@ test("a tab dragged to another window outlives its first window; a removed tab i
   (service as any).onEvent(conn, { name: "tabs.removed", tabId: 5, windowId: 12 });
   assert.equal(await list(), 0);
 });
+
+test("a profile the user chose for a thread is not open to its agents unless Agents is on", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const pairing = { id: "p-test", secret: "s", agents: false, pairedAt: 0 };
+  (service.bridge as any).stored.pairings.push(pairing);
+  const { EventEmitter } = await import("node:events");
+  const conn = Object.assign(new EventEmitter(), {
+    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async () => ({}),
+  });
+  service.bridge.connections.set("p-test", conn as any);
+  await service.use("th", "p-test");
+  assert.equal(service.servesThread("th"), false, "agents' calls go to a window");
+  await assert.rejects(service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any), /does not let agents/);
+  service.setAgents("p-test", true);
+  assert.equal(service.servesThread("th"), true);
+});

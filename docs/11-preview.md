@@ -421,8 +421,10 @@ controller. Nothing may need an administrator or raise a firewall prompt. The ex
 in the GitHub release.
 
 **Built** (slice 1): the extension, `hirdd`'s side (listener, pairing, the browser × profile
-list, opening a profile, agents' tools) and the protocol. **Not built yet:** the cast and input
-in the clients (slice 2, Android in slice 3) and the release artefact (slice 4). Text marked
+list, opening a profile, agents' tools) and the protocol. **Built** (slice 2): the cast and input
+in the shared controller and egui, the profile choice in the **+** menu and the Commander, and
+**Settings → Browsers**. **Not built yet:** Android (slice 3) and the release artefact
+(slice 4). Text marked
 *Proposed details* is HIRD's recommendation where the owner did not decide; the measurements
 behind this design <a id="verify-before-building"></a>are in the [spike](research/browser-on-target-spike.md#the-extension-design-p638-2026-12-12).
 
@@ -528,7 +530,31 @@ Intune-managed Cloud PC**, as is everything about that machine.
 
 <a id="with-a-window-or-headless-p624"></a><a id="frames"></a><a id="input-p625"></a>
 
-### Frames and input (slice 2; *Proposed details*)
+### In the window (slice 2)
+
+- **Host and the + menu.** Beside the browser host rows (P444), the **+** menu of a thread's
+  browser area has a heading **Browsers on <machine>** listing the paired profiles there as
+  "Browser · profile", like the Terminal's shells. Choosing one makes the thread's browser use
+  it (`targetBrowser/use`), opens the profile on the machine first if it is not running there
+  (`targetBrowser/open`), and opens a new tab whose address the user types. A profile that is
+  neither connected nor openable reads "Not running on the machine". **Use this device's
+  browser instead** stops using it and closes the thread's tabs there. **Pair a browser
+  profile…** opens Settings → Browsers.
+- **The Commander**: **Browser on the machine…** (`browser-on-machine`) lists the same profiles.
+- **Settings → Browsers**: per target, the browser × profile list with whether the extension is
+  installed, paired and connected; **Pair a browser profile** (with **Agents may use it**)
+  shows the one-time code with **Copy** and how long it lasts; per paired profile **Agents**
+  and **Forget**.
+- **The tabs** of the thread there appear in its browser area, the user's and its agents'
+  (an agent's added without changing the user's view). Closing one closes it on the target.
+- **One cast per tab, in the client that shows it.** The window casts only the visible
+  thread's active target tab; a tab no longer drawn is uncast at the end of that frame. The
+  JPEG is decoded off the UI thread, and the frame is acknowledged once it is drawn.
+- The toolbar has back, forward, reload or stop, and the address. A cast that ended, or whose
+  window on the target is covered or minimized, says so over the last picture.
+
+
+### Frames and input (slice 2)
 
 - Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1`, acknowledged
   only when the client has the frame; only to a client that shows the tab; bulk class; not
@@ -544,6 +570,13 @@ Intune-managed Cloud PC**, as is everything about that machine.
   carry their capture time and `hirdd` replays them at their spacing after a short playout
   delay, dropping what went stale in a stall, so a page never gets a burst. Text as inserted
   text and composition. This is for the user's input only; agents' actions stay tool calls.
+- Built (*Proposed details*): the window sends each frame's samples once per pass. `hirdd`
+  plays a sample at its capture time plus the first sample's delay plus 40 ms. When it is more
+  than 1 s behind, it starts again from the newest sample, so a backlog is never replayed. A
+  pointer move whose time passed by more than 17 ms while a newer move waits is dropped; a
+  press, a release, a key or text never is.
+- The page's focus is watched from an isolated world (`hird-cast`), which the page's own script
+  cannot see; it only tells the client whether to show its keyboard.
 
 ### Open questions
 

@@ -631,6 +631,17 @@ reached through HIRD's browser extension, which dials `hirdd` on loopback
 | `targetBrowser/setAgents` | `{ opId, pairing, agents }` → `{}`. |
 | `targetBrowser/open` | `{ opId, browser, profileDir }` → `{}`: start the browser on that profile with `--profile-directory` and no other switch; a running browser opens the profile in its own process. Its extension connects by itself. |
 | `targetBrowser/changed` | Notification, daemon → host: the whole `targetBrowser/list` result, after a pairing, a connection or a disconnection. |
+| `targetBrowser/tabs` | `{ threadId }` → `{ threadId, pairing?, connected, tabs: [{ tab, url, title, loading }] }`: the profile this thread's browser uses on the target and the thread's tabs there (the user's and its agents'). Read-only. |
+| `targetBrowser/use` | `{ opId, threadId, pairing? }` → the same state: the thread's browser uses this paired profile from now on, or none (`pairing` left out). Changing it closes the thread's tabs in the previous profile (as a host handoff does, P444). Kept in `~/.hird/target-browser-threads.json`. |
+| `targetBrowser/tab` | `{ opId, threadId, action }` → the same state: the user opens (`{ kind: "open", url }`), closes or navigates (`{ kind: "navigate", tab, url? , history? }`) a tab of the thread. It does not wait for the page to load. |
+| `targetBrowser/cast` | `{ cast, threadId, tab, viewport: { width, height, scale, mobile, touch } }` → `{}`: show a tab here. `cast` is the client's own id for it. One cast per tab: a new one ends the previous ("The tab is shown on another device"). The tab's page takes the viewport (CSS pixels at `scale`) of the client that cast it or sent input last. |
+| `targetBrowser/uncast` | `{ cast }` → `{}`. |
+| `targetBrowser/frameAck` | `{ cast, seq }` → `{}`: the client drew frame `seq`; only then is the browser asked for the next (one frame in flight). |
+| `targetBrowser/input` | `{ cast, viewport?, samples }` → `{}`: the user's input since the last flush, each sample `{ kind: mouse \| touch \| key \| text, … }` with its capture time `t` on the client's clock. `hirdd` replays them at their spacing (see [11](11-preview.md#frames-and-input)). Sent on the interactive lane; never logged. |
+| `targetBrowser/tabsChanged` | Notification, daemon → host: a thread's `targetBrowser/tabs` state after it changed. |
+| `targetBrowser/frame` | Notification, daemon → host, bulk class: `{ cast, seq, data, width, height }`, a JPEG in base64. The hub sends it only to the client that owns the cast. Never journaled. |
+| `targetBrowser/castState` | Notification, daemon → host: `{ cast, url?, title?, loading?, editable?, stalled?, ended? }`. `editable`: an editable element has focus (the client shows its keyboard). `stalled`: the window on the target is covered or minimized. `ended`: why the cast ended, in words. |
+| `targetBrowser/castClosed` | Notification, host → daemon: `{ cast }`. The hub sends it when the client that owned the cast detaches, or when a frame comes for a cast it does not know. |
 
 Agents' `browser/call` is unchanged on the wire. When no window serves it (the hub answers
 `no_window`) and a paired profile allows agents, `hirdd` carries it out in that profile itself;

@@ -232,29 +232,34 @@ export class TargetBrowserService {
     return undefined;
   }
 
-  /**
-   * Agents of this thread may use the profile holding this pairing: the user allows agents
-   * there, or chose that profile for this thread's browser. Turning agents off stops the rest.
-   */
-  private agentsAllowed(pairing: string, threadId?: string): boolean {
-    if (threadId !== undefined && this.threadPairing.get(threadId) === pairing) return true;
+  /** Agents may use the profile holding this pairing: the user's **Agents** switch, and only it. */
+  private agentsAllowed(pairing: string): boolean {
     return this.bridge.pairings().some(p => p.id === pairing && p.agents);
   }
 
-  /** The thread uses a profile here, or has tabs here agents may still use: its calls stay here. */
+  /**
+   * Agents' calls of this thread stay here: it uses a profile here that agents may use, or has
+   * tabs here they may still use.
+   */
   servesThread(threadId: string): boolean {
-    if (this.threadPairing.has(threadId)) return true;
-    for (const t of this.tabs.values()) if (t.threadId === threadId && this.agentsAllowed(t.pairing, threadId)) return true;
+    const chosen = this.threadPairing.get(threadId);
+    if (chosen) return this.agentsAllowed(chosen);
+    for (const t of this.tabs.values()) if (t.threadId === threadId && this.agentsAllowed(t.pairing)) return true;
     return false;
   }
 
   /**
-   * The connection a thread's new tab goes to: the profile the user chose for the thread, or
+   * The connection an agent's new tab goes to: the profile the user chose for the thread, or
    * else a profile the user allowed agents to use.
    */
   private connectionFor(threadId: string): Connection | undefined {
     const chosen = this.threadPairing.get(threadId);
-    if (chosen) return this.bridge.connections.get(chosen)?.open ? this.bridge.connections.get(chosen) : undefined;
+    if (chosen) {
+      if (!this.agentsAllowed(chosen)) {
+        throw new RpcError("policy_denied", "The user does not let agents use the browser profile this thread uses on its machine.");
+      }
+      return this.bridge.connections.get(chosen)?.open ? this.bridge.connections.get(chosen) : undefined;
+    }
     return this.agentConnection();
   }
 
@@ -283,7 +288,7 @@ export class TargetBrowserService {
     const name = (action as { tab: string }).tab;
     const tab = this.tabs.get(name);
     if (!tab || tab.threadId !== p.threadId) throw noTab(name);
-    if (!this.agentsAllowed(tab.pairing, p.threadId)) {
+    if (!this.agentsAllowed(tab.pairing)) {
       throw new RpcError("policy_denied", "The user stopped agents using this browser profile.");
     }
     const conn = this.bridge.connections.get(tab.pairing);
