@@ -61,7 +61,7 @@ pub fn options() -> Vec<TierOption> {
         TierOption { tier: ProjectDefaultTier::Ask, label: "Ask", key: "ask",
             detail: "Anything that changes something asks first." },
         TierOption { tier: ProjectDefaultTier::Auto, label: "Auto", key: "auto",
-            detail: "Edits and commands in the workspace proceed, or the harness judges each action; the rest asks." },
+            detail: "On a harness with a classifier, it judges each action and asks when unsure; elsewhere edits and commands in the workspace proceed and the rest asks." },
     ]
 }
 
@@ -111,18 +111,27 @@ fn tier_word(tier: &ProjectDefaultTier) -> &'static str {
 ///
 /// Only a mode the provider places in exactly that tier counts (never one without a tier, and
 /// never one that never asks or that its provider marks `skipsApprovals`, whatever its tier).
-/// Among several — Claude Code has *Accept edits* and *Auto* in `auto` — the **least
-/// permissive** one: the lowest `autonomy` the provider declares (a mode
-/// that declares none comes last), then the harness default, then the first listed. A project
-/// default is a standing choice nobody confirms per thread, so it takes the narrowest reading of
-/// its tier; the mode control offers the others (P649, proposed).
+/// Among several (P649):
+/// - **Auto** (owner's decision, 2026-12-12): the **highest** `autonomy` the provider declares —
+///   judged over workspace over edits — so Claude Code starts in its classifier *Auto*, not
+///   *Accept edits*. A harness that does not offer that mode (hirdd lists Claude Code's *Auto*
+///   only when the account has it) starts in the next one down.
+/// - **Ask** (still proposed): the **lowest** `autonomy` — *Ask before acting*, not *Don't ask*.
+///
+/// Either way a mode that declares no `autonomy` comes last, then the harness default wins, then
+/// the first listed. Nothing here names a provider or a mode id (invariant 4).
 pub fn mode_for<'a>(modes: &'a [ModeInfo], tier: &ProjectDefaultTier) -> Option<&'a ModeInfo> {
     let wanted = wanted(tier)?;
+    let highest = wanted == ModeTier::Auto;
     modes
         .iter()
         .enumerate()
         .filter(|(_, m)| m.tier.as_ref() == Some(&wanted) && !m.never_asks() && !m.skips_approvals)
-        .min_by_key(|(i, m)| (m.autonomy_rank().map_or(u16::MAX, u16::from), !m.is_default, *i))
+        .min_by_key(|(i, m)| {
+            // Smaller is preferred: the autonomy order the tier asks for, unknown autonomy last.
+            let level = m.autonomy_rank().map_or(i32::MAX, |a| if highest { -i32::from(a) } else { i32::from(a) });
+            (level, !m.is_default, *i)
+        })
         .map(|(_, m)| m)
 }
 

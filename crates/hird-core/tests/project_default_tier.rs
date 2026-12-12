@@ -1,6 +1,7 @@
 //! A project's default permission tier (P628, proposed; docs/07-ui.md#projects): chosen by tier,
 //! never by provider kind or mode id; never Full access; a draft in the project starts in the
-//! tier's least permissive mode, its mode control can still change it, and an instance with no
+//! tier's mode (P649: Auto the highest declared autonomy, Ask the lowest), its mode control can
+//! still change it, and an instance with no
 //! mode of the tier starts in its harness default with a note saying so.
 
 mod common;
@@ -49,11 +50,14 @@ fn id(m: Option<&ModeInfo>) -> Option<&str> {
 }
 
 #[test]
-fn the_tier_picks_its_least_permissive_mode_on_every_provider() {
+fn auto_takes_the_highest_declared_autonomy_and_ask_the_lowest_on_every_provider() {
     let two = two_auto_modes();
-    // Two modes in `auto`: the narrower one (by the autonomy the adapter declares), not the classifier.
-    assert_eq!(id(pd::mode_for(&two, &ProjectDefaultTier::Auto)), Some("acceptEdits"));
-    // Two in `ask` with the same autonomy: the harness default.
+    // Two modes in `auto`: the owner's decision (P649) — the highest declared autonomy, the classifier.
+    assert_eq!(id(pd::mode_for(&two, &ProjectDefaultTier::Auto)), Some("auto"));
+    // Without the classifier (hirdd lists it only when the account has it): the next one down.
+    let no_classifier: Vec<_> = two.iter().filter(|m| m.id.as_str() != "auto").cloned().collect();
+    assert_eq!(id(pd::mode_for(&no_classifier, &ProjectDefaultTier::Auto)), Some("acceptEdits"));
+    // Two in `ask` with the same autonomy (still proposed: the lowest): the harness default, not Don't ask.
     assert_eq!(id(pd::mode_for(&two, &ProjectDefaultTier::Ask)), Some("default"));
     let one = one_mode_per_tier();
     assert_eq!(id(pd::mode_for(&one, &ProjectDefaultTier::Auto)), Some("codex:auto"));
@@ -61,7 +65,14 @@ fn the_tier_picks_its_least_permissive_mode_on_every_provider() {
     // The order the provider lists them in does not change the choice.
     let mut reversed = two.clone();
     reversed.reverse();
-    assert_eq!(id(pd::mode_for(&reversed, &ProjectDefaultTier::Auto)), Some("acceptEdits"));
+    assert_eq!(id(pd::mode_for(&reversed, &ProjectDefaultTier::Auto)), Some("auto"));
+    assert_eq!(id(pd::mode_for(&reversed, &ProjectDefaultTier::Ask)), Some("default"));
+    // Ask takes the lowest autonomy even when it is not the default.
+    let ask_two = modes(json!([
+        { "id": "loose", "displayName": "Loose", "isDefault": true, "autonomy": "edits", "tier": "ask" },
+        { "id": "strict", "displayName": "Strict", "autonomy": "ask", "tier": "ask" }
+    ]));
+    assert_eq!(id(pd::mode_for(&ask_two, &ProjectDefaultTier::Ask)), Some("strict"));
     // The harness default picks no mode at all.
     assert_eq!(pd::mode_for(&two, &ProjectDefaultTier::HarnessDefault), None);
 }
@@ -205,14 +216,14 @@ fn a_draft_in_the_project_starts_in_its_tier_and_the_mode_control_can_change_it(
     let providers = c.state.target(&"local".into()).unwrap().providers.clone();
     let row = draft_row_in(&providers, "local", &draft, pd::draft_tier(&c.state, &draft));
     let mode = row.mode.unwrap();
-    assert_eq!(mode.current.as_ref().map(|m| m.as_str()), Some("acceptEdits"), "the control shows the tier's mode");
+    assert_eq!(mode.current.as_ref().map(|m| m.as_str()), Some("auto"), "the control shows the tier's mode: the classifier");
     assert!(!mode.warn, "never a mode that never asks");
     assert_eq!(row.note, None);
     assert!(c.start_thread(id));
 
-    // The mode control still decides: the user picks the classifier Auto on a second draft.
+    // The mode control still decides: the user picks Accept edits on a second draft.
     let other = draft_in_project(&mut c, "With the user's mode.");
-    c.choose_mode(hird_core::mode_confirm::ModeTarget::Draft(other), "auto".into());
+    c.choose_mode(hird_core::mode_confirm::ModeTarget::Draft(other), "acceptEdits".into());
     assert!(c.start_thread(other));
 
     // A draft outside any project with a default sends no mode (the harness default).
@@ -222,8 +233,8 @@ fn a_draft_in_the_project_starts_in_its_tier_and_the_mode_control_can_change_it(
 
     let starts = wire.borrow().starts.clone();
     assert_eq!(starts.len(), 3);
-    assert_eq!(starts[0]["mode"], "acceptEdits");
-    assert_eq!(starts[1]["mode"], "auto");
+    assert_eq!(starts[0]["mode"], "auto");
+    assert_eq!(starts[1]["mode"], "acceptEdits");
     assert!(starts[2].get("mode").is_none(), "no project default: no mode sent");
 }
 

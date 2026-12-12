@@ -480,8 +480,9 @@ harness's names as before.
 | Fake | `fake-ask` → `ask`; `fake-auto` → `auto`; or whatever `FAKE_MODES` says | — |
 
 A project's default tier (P628, Proposed) uses the same declarations: a draft in the project
-starts in the tier's least permissive mode, by `autonomy` (P649, Proposed;
-[07](07-ui.md#projects)).
+starts in a mode of that tier chosen by `autonomy` (P649): in `auto` the highest the provider
+declares (Claude Code's classifier *Auto*; the owner's decision, 2026-12-12), in `ask` the
+lowest (*Ask before acting*; still Proposed) ([07](07-ui.md#projects)).
 
 Codex has no `readOnly` tier: a parent in Claude Code's Plan only gets a Codex worker in Codex's
 default mode, with a note, as before ([10](10-agent-mesh.md#the-workers-permission-mode)).

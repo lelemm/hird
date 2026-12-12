@@ -948,6 +948,8 @@ fn defaults_open_as_a_dialog_by_tier_and_save_the_chosen_tier_on_the_target() {
     assert_eq!((field["type"].as_str(), field["value"].as_str()), (Some("radio"), Some("harnessDefault")));
     let options: Vec<_> = field["options"].as_array().unwrap().iter().map(|o| o["label"].as_str().unwrap().to_owned()).collect();
     assert_eq!(options, ["Harness default", "Ask", "Auto"], "never Full access");
+    let auto = field["options"].as_array().unwrap().iter().find(|o| o["label"] == "Auto").unwrap();
+    assert!(auto["detail"].as_str().unwrap().contains("with a classifier, it judges each action"), "says what Auto does with a classifier (P649)");
     assert!(dialog["detail"].as_str().unwrap().contains("Full access is not offered"));
 
     let serial = flow(&app).serial;
