@@ -101,7 +101,7 @@ function certificateOf(c: { subject?: { CN?: string | string[] }; subjectaltname
   const expiry = c.valid_to ? new Date(c.valid_to) : undefined;
   return {
     ...(name ? { name } : {}),
-    ...(dnsNames.length ? { dnsNames } : {}),
+    dnsNames,
     sha256: c.fingerprint256.toUpperCase(),
     ...(expiry && !Number.isNaN(expiry.getTime()) ? { notAfter: expiry.toISOString() } : {}),
   };
@@ -168,7 +168,7 @@ export async function probeDesktop(host: string, port: number, ask: Asker = askR
     if (a.reach !== "rdp") {
       // The first answer decides whether this is an RDP server at all; a later failure (the server
       // closed one probe) counts as a refusal of that method, not of the server.
-      if (!answers.length) return { reach: a.reach, reason: unreachable(host, port, a.reach) };
+      if (!answers.length) return { reach: a.reach, methods: [], reason: unreachable(host, port, a.reach) };
       answers.push({ method: method as DesktopMethod, accepted: false });
       continue;
     }
