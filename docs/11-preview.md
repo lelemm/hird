@@ -581,7 +581,8 @@ Intune-managed Cloud PC**, as is everything about that machine.
 
 - Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1`, acknowledged
   only when the client has the frame; only to a client that shows the tab; bulk class; not
-  journaled. The viewport follows the client that last interacted.
+  journaled. The viewport follows the client that last interacted. The picture can grow with
+  the pane or display scale without restarting the cast.
 - A covered or minimized window gives no frames on Wayland, and on Windows when the browser was
   not started with the anti-throttling switches (it is the user's browser, so HIRD cannot add
   them; P634). Silence alone is not enough, since a page that does not change sends no frames

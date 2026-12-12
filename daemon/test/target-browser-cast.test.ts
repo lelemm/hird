@@ -41,6 +41,20 @@ test("starting a cast sets the viewport, touch emulation, focus watching and a o
   await c.stop();
 });
 
+test("a growing pane and higher display scale are not capped at the initial viewport", async () => {
+  const f = fake();
+  const c = new Cast("c1", "tb-1", f.target, viewport);
+  await c.start();
+  await c.input([], { ...viewport, width: 900, height: 1000, scale: 3 });
+  const metrics = f.sent.filter(s => s.method === "Emulation.setDeviceMetricsOverride").at(-1)!.params;
+  assert.deepEqual(metrics, { width: 900, height: 1000, deviceScaleFactor: 3, mobile: true });
+  const starts = f.sent.filter(s => s.method === "Page.startScreencast");
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].params.maxWidth, undefined);
+  assert.equal(starts[0].params.maxHeight, undefined);
+  await c.stop();
+});
+
 test("one frame is in flight: the browser's frame is acknowledged only after the client's", async () => {
   const f = fake();
   const c = new Cast("c1", "tb-1", f.target, viewport);

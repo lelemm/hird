@@ -81,8 +81,8 @@ export class Cast {
     await this.focusWatch().catch(() => { /* focus reporting is a hint */ });
     if (this.ended) return;
     this.screencast = true;
-    await this.t.send("Page.startScreencast", { format: "jpeg", quality: 70, maxFramesInFlight: 1,
-      maxWidth: Math.round(this.viewport.width * this.viewport.scale), maxHeight: Math.round(this.viewport.height * this.viewport.scale) });
+    // Device metrics bound the picture. A screencast limit would survive a resize or DPI change.
+    await this.t.send("Page.startScreencast", { format: "jpeg", quality: 70, maxFramesInFlight: 1 });
     if (this.ended) return;
     this.lastFrame = Date.now();
     this.watch = setInterval(() => void this.checkStall(), this.timing.checkMs);

@@ -370,7 +370,8 @@ inspection executes catalog files, and neither alters a loaded revision.
   Frames travel only on the existing connections and are not journaled, cached or written to
   disk. The window keeps only the newest picture of a tab it shows. Cast replacement is
   serialized per tab. On losing the hub connection the client discards pending cast input
-  and waits for the user to show the tab again.
+  and waits for the user to show the tab again. The daemon limits the emulated viewport
+  to 4096 CSS pixels per side and the device scale to 4, including on resize.
 - **The user's input** (`targetBrowser/input`) reaches only the tab of a cast the client holds,
   as pointer, key and text events the browser dispatches; it is never logged. Choosing a
   profile for a thread (`targetBrowser/use`) does not open it to that thread's agents: they
