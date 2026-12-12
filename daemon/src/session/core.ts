@@ -5055,7 +5055,9 @@ ${plan.markdown}` : p.feedback!;
   /** Raises hirdd's own request (`meshPermission`): journaled durably, listed like any request. */
   async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
     const rt = await this.requireThread(threadId);
-    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking: true });
+    // A browser permission holds neither the thread nor its composer (P680, P600).
+    const blocking = request.requestKind !== "browserPermission";
+    await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking });
   }
 
   /** Opens a question, or reattaches the original call after its transport reconnects. */

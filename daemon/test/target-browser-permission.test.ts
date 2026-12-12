@@ -88,6 +88,7 @@ test("listing needs no permission and gives titles and addresses only; anything 
     const req = await until(() => pending(d, threadId), "the request");
     assert.equal(stateOf(d, threadId), "needsAttention", "counted in Needs you");
     const item = (await itemsOf(c, threadId)).find((i: any) => i.kind === "request" && i.requestKind === "browserPermission") as any;
+    assert.equal(item.blocking, false, "it holds neither the thread nor its composer (P600)");
     assert.equal(item.pairing, "p-work");
     assert.equal(item.profile, "Work");
     assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new window$/);
