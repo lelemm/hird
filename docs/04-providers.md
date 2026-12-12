@@ -626,7 +626,9 @@ The **account key** is `<kind>:` and the first 16 hex digits of a SHA-256 over t
 harness's own account identifiers, so the same account is one key on every target and the
 identifiers never leave in clear. The email travels to the window for the tooltip only and is
 never logged. A window is `{ id, label, scope?, usedPercent, resetsAt?, windowMinutes? }`, in
-whole percent; nothing names a model except a scope the harness labels itself.
+whole percent; nothing names a model except a scope the harness labels itself. `100` means used
+up: only a harness value of 100 % or more becomes 100, and 99.6 % is 99, so a window not quite
+used up is never read as exhausted when HIRD picks the reset to resume at (P630).
 
 | Harness | Account | Windows | When read |
 | --- | --- | --- | --- |

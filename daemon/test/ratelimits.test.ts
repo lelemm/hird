@@ -74,6 +74,11 @@ test("rate limits: account keys are stable, opaque, and per kind", () => {
   assert.equal(windowLabel(1440), "1d");
   assert.equal(wholePercent(0.874, true), 87);
   assert.equal(wholePercent(140), 100);
+  // 100 means used up (P630): a window not quite used up never rounds into it.
+  assert.equal(wholePercent(99.6), 99);
+  assert.equal(wholePercent(0.996, true), 99);
+  assert.equal(wholePercent(100), 100);
+  assert.equal(wholePercent(1, true), 100);
 });
 
 // ── Codex ────────────────────────────────────────────────────────────────────────────────
@@ -252,6 +257,12 @@ test("Codex: usageLimitExceeded marks the limit, and the used-up window gives th
   const l = new CodexRateLimits(() => {}, () => T0);
   l.applyUpdate({ rateLimits: { limitId: "codex", primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: Date.parse("2026-11-29T10:15:37Z") / 1000 }, secondary: null } as any });
   assert.equal(l.exhaustedReset(), "2026-11-29T10:15:37Z");
+  // A five-hour window used up while the weekly one is at 99.6 %: resume at the five-hour reset.
+  const m = new CodexRateLimits(() => {}, () => T0);
+  m.applyUpdate({ rateLimits: { limitId: "codex",
+    primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Date.parse("2026-11-22T15:00:00Z") / 1000 },
+    secondary: { usedPercent: 99.6, windowDurationMins: 10080, resetsAt: Date.parse("2026-11-27T15:00:00Z") / 1000 } } as any });
+  assert.equal(m.exhaustedReset(), "2026-11-22T15:00:00Z");
 });
 
 test("Claude: a rejected rate_limit_event gives the reset; an allowed one clears it", () => {

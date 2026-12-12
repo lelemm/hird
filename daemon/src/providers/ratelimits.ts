@@ -26,11 +26,16 @@ export function accountKey(kind: string, parts: ReadonlyArray<string | null | un
   return `${kind}:${digest}`;
 }
 
-/** A share in whole percent, 0–100. `fraction`: the harness reports 0–1. */
+/**
+ * A share in whole percent, 0–100. `fraction`: the harness reports 0–1. 100 means used up, so
+ * only a harness value of 100 % or more becomes 100: 99.6 % is 99, never rounded up into a window
+ * HIRD would read as exhausted (P630).
+ */
 export function wholePercent(value: unknown, fraction = false): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const pct = fraction ? value * 100 : value;
-  return Math.min(100, Math.max(0, Math.round(pct)));
+  if (pct >= 100) return 100;
+  return Math.min(99, Math.max(0, Math.round(pct)));
 }
 
 /** RFC 3339 from Unix seconds. */
