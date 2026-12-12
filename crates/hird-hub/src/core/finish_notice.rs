@@ -251,9 +251,10 @@ impl Core {
         };
         let (updates, receiver) = mpsc::unbounded_channel();
         let tx = self.tx.clone();
+        let destination = key.clone();
         notifier.show(shown, Box::new(move |_, action| {
             if action != "dismiss" {
-                let _ = tx.send(CoreEvent::FinishedOpen);
+                let _ = tx.send(CoreEvent::FinishedOpen(destination.clone()));
             }
         }), receiver);
         self.finish.desktop.push((key.clone(), updates));
@@ -263,13 +264,17 @@ impl Core {
         self.finish.desktop.retain(|(k, _)| k != key);
     }
 
-    /// Open on a finished notice of the hub's computer: a window comes up when none is attached.
-    pub(super) fn finished_open(&mut self) {
-        if !self.clients.values().any(|c| c.hello == Hello::Attached && c.visible_requests.is_some())
-            && let Some(desktop) = &self.cfg.notifier
-        {
-            desktop.launch_window();
-        }
+    /// Open on a finished notice of the hub's computer: the thread opens in a desktop window,
+    /// which shows and focuses itself (a hidden or minimised one too), or in one launched when
+    /// none is attached — the path a request's Open takes. The location names no request: the
+    /// window opens the thread itself.
+    pub(super) fn finished_open(&mut self, key: Key) {
+        let (target, thread_id) = key;
+        self.open_notification(attach::NotificationOpen {
+            location: attach::RequestLocation { target, thread_id, request_id: hird_protocol::RequestId::new("") },
+            item_id: hird_protocol::ItemId::new(""),
+            error: None,
+        });
     }
 
     /// A thread is gone: its watch goes with its view entry; nothing is announced.

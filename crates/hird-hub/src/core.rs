@@ -98,8 +98,8 @@ const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
 #[derive(Debug)]
 pub(crate) enum CoreEvent {
     NotificationAction(u64, String),
-    /// Open on a finished thread's native notification (P629).
-    FinishedOpen,
+    /// Open on a finished thread's native notification (P629): the thread.
+    FinishedOpen(Key),
     NotificationDestination(attach::NotificationOpen, Vec<Key>),
     PendingModes(TargetId, u64, Vec<hird_protocol::ThreadSetModeParams>),
     /// A window connected; `remote`: over Tailscale, admitted as this host's own login.
@@ -968,7 +968,7 @@ impl Core {
             CoreEvent::RetentionUpdate { update, reply } => self.retention_update(update, reply),
             CoreEvent::RetentionTarget { target, method, input, reply } => self.retention_target_call(target, method, input, reply),
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
-            CoreEvent::FinishedOpen => self.finished_open(),
+            CoreEvent::FinishedOpen(key) => self.finished_open(key),
             CoreEvent::NotificationDestination(open, lineage) => self.show_notification_destination(open, &lineage),
             CoreEvent::Attached { client, tx, remote, socket } => {
                 self.clients.insert(
