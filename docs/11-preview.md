@@ -527,7 +527,9 @@ Intune-managed Cloud PC**, as is everything about that machine.
   journaled. The viewport follows the client that last interacted.
 - A covered or minimized window gives no frames on Wayland, and on Windows when the browser was
   not started with the anti-throttling switches (it is the user's browser, so HIRD cannot add
-  them; P634). HIRD says so in words — "The window on the target is covered or minimized" —
+  them; P634). Silence alone is not enough, since a page that does not change sends no frames
+  either: HIRD also asks the page for one `requestAnimationFrame`, which a covered or minimized
+  window does not run. Only then does it say so in words — "The window on the target is covered or minimized" —
   and never switches host by itself. **Unverified on Windows through the extension**: it needs
   an interactive Windows session.
 - Input (P625, owner): per pointer event, touch from a finger and mouse from a mouse; samples
