@@ -222,6 +222,15 @@ function code(error: unknown): string | undefined {
 
 // ── The store and timer ──────────────────────────────────────────────────────────────────
 
+/**
+ * Whether a schedule saved as `next` still continues the thread `previous` continued: the same
+ * instance (invariant 2), the same folder, and still "Continue the same thread".
+ */
+function continuesWith(previous: ScheduleDraft, next: ScheduleDraft): boolean {
+  return next.runMode === "sameThread" && previous.instance === next.instance
+    && path.resolve(previous.cwd) === path.resolve(next.cwd);
+}
+
 export class Schedules {
   private readonly file: string;
   private schedules: Map<string, StoredSchedule>;
@@ -314,8 +323,9 @@ export class Schedules {
     const next: StoredSchedule = previous
       ? { ...previous, draft }
       : { id: randomUUID(), draft, paused: false, runs: [], createdAt: new Date(now).toISOString() };
-    // A thread's provider never changes (invariant 2): another instance means another thread.
-    if (previous && (previous.draft.instance !== draft.instance || draft.runMode !== "sameThread")) delete next.threadId;
+    // A thread's provider never changes (invariant 2): another instance means another thread;
+    // and a continued thread works in its own folder, so another folder means another thread.
+    if (previous && !continuesWith(previous.draft, draft)) delete next.threadId;
     if (next.paused) delete next.nextRunAt;
     else next.nextRunAt = new Date(nextWeekly(draft.when as WeeklyWhen, now)).toISOString();
     this.put(next);
@@ -450,7 +460,10 @@ export class Schedules {
           });
           run = { at, outcome: "started", manual, threadId: started.threadId };
           changes.lastThreadId = started.threadId;
-          if (same) changes.threadId = started.threadId;
+          // Saved again while this run was starting: continue it only if the schedule still
+          // continues a thread in the same instance and folder.
+          const now = this.schedules.get(id)?.draft;
+          if (same && now && continuesWith(draft, now)) changes.threadId = started.threadId;
         }
       } catch (error) {
         const why = code(error) === "outcome_unknown"
@@ -458,7 +471,7 @@ export class Schedules {
           : message(error);
         run = { at, outcome: "failed", manual, ...(continuing ? { threadId: continuing.id } : {}), message: why };
       }
-      this.record(id, changes, run);
+      this.record(id, changes, run, true);
     } finally {
       this.firing.delete(id);
       this.core.activity.emit();
@@ -485,7 +498,7 @@ export class Schedules {
     this.record(s.id, changes, found
       ? { at: flight.at, outcome: "started", manual: flight.manual, threadId: found.id }
       : { at: flight.at, outcome: "failed", manual: flight.manual,
-        message: "HIRD stopped while this run was starting. It may have started a thread; it was not started again." });
+        message: "HIRD stopped while this run was starting. It may have started a thread; it was not started again." }, true);
   }
 
   // ── Checks ─────────────────────────────────────────────────────────────────────────────
@@ -539,11 +552,15 @@ export class Schedules {
     return structuredClone(shown);
   }
 
-  private record(id: string, changes: Partial<StoredSchedule>, run: ScheduleRun & { outcome: ScheduleRunOutcome }): void {
+  /**
+   * Records a run. Only the run that set `inFlight` (and its recovery) clears it: a run skipped
+   * while another is starting must leave that launch's recovery marker in place.
+   */
+  private record(id: string, changes: Partial<StoredSchedule>, run: ScheduleRun & { outcome: ScheduleRunOutcome }, endsFlight = false): void {
     const s = this.schedules.get(id);
     if (!s) return;
     const next: StoredSchedule = { ...s, ...changes, runs: [run, ...(s.runs ?? [])].slice(0, SCHEDULE_RUNS_KEPT) };
-    delete next.inFlight;
+    if (endsFlight) delete next.inFlight;
     if (run.outcome !== "started") this.log(`schedule ${id}: run ${run.outcome}: ${run.message ?? ""}`);
     this.put(next);
   }

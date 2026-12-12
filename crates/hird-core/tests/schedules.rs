@@ -166,3 +166,18 @@ fn a_saved_schedule_opens_as_its_draft_and_a_notification_updates_the_list() {
     assert_eq!(x.schedule.as_ref().unwrap().days, vec![1, 2, 3, 4, 5]);
     assert_eq!(c.open_schedule(&key), Some(again), "opening it again reuses the draft");
 }
+
+/// Only the prompt's text is saved: a draft with attachments says so and sends nothing.
+#[test]
+fn attachments_cannot_be_saved_in_a_schedule() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap().draft.attachments.push(hird_core::demo::DemoHub::chip(1, "log.txt", Some("text/plain"), true));
+    let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+    assert_eq!(sched::blocked(&c.state, &x), Some(sched::NO_ATTACHMENTS));
+    assert!(!c.save_schedule(d));
+    settle(&mut c, &hub);
+    assert_eq!(sent(&hub, "schedule/save"), 0);
+}
