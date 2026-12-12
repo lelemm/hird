@@ -27,6 +27,8 @@ pub enum Page {
     /// Targets (13).
     #[default]
     Targets,
+    /// The user's own browsers on targets, through HIRD's extension (P638).
+    Browsers,
     /// Project registrations and icons.
     Projects,
     /// Providers (17).
@@ -56,12 +58,13 @@ pub enum Page {
 
 impl Page {
     /// Every page, in navigation order.
-    pub const ALL: [Page; 14] = [Page::Targets, Page::Projects, Page::Providers, Page::Skills, Page::Approvals, Page::Appearance, Page::Window, Page::Android, Page::Keyboard, Page::Terminal, Page::Notifications, Page::Hubs, Page::Advanced, Page::About];
+    pub const ALL: [Page; 15] = [Page::Targets, Page::Browsers, Page::Projects, Page::Providers, Page::Skills, Page::Approvals, Page::Appearance, Page::Window, Page::Android, Page::Keyboard, Page::Terminal, Page::Notifications, Page::Hubs, Page::Advanced, Page::About];
 
     /// The navigation label.
     pub fn label(self) -> &'static str {
         match self {
             Page::Targets => "Targets",
+            Page::Browsers => "Browsers",
             Page::Projects => "Projects",
             Page::Providers => "Providers",
             Page::Skills => "Skills",

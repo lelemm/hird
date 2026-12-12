@@ -72,7 +72,7 @@ impl Inner {
         let thread = p.get("threadId").and_then(Value::as_str).unwrap_or("").to_owned();
         match method {
             m::TARGET_BROWSER_LIST => self.ready.push_back(result(id, self.tb_list())),
-            m::TARGET_BROWSER_PAIR => self.ready.push_back(result(id, json!({ "code": "hird:47123:demo2pairing7code3for4you", "expiresAt": 1_797_000_600_000u64 }))),
+            m::TARGET_BROWSER_PAIR => self.ready.push_back(result(id, json!({ "code": "hird:47123:demo2pairing7code3for4you", "expiresAt": 4_102_444_800_000u64 }))),
             m::TARGET_BROWSER_UNPAIR | m::TARGET_BROWSER_SET_AGENTS | m::TARGET_BROWSER_OPEN => {
                 self.ready.push_back(result(id, json!({})));
                 let list = self.tb_list();

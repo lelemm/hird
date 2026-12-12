@@ -21,6 +21,7 @@ mod preferences;
 mod providers;
 pub(crate) mod projects;
 pub(crate) mod targets;
+pub(crate) mod browsers;
 
 pub(crate) use appearance::quiet_action as quiet_setting_action;
 pub(crate) use hubs::{guard_explicit, status_message};
@@ -392,6 +393,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, body_top: f32, title_rig
                 ui.set_min_width(width);
                 match app.ui.settings_page {
                     Page::Targets => targets::show(ui, app, actions),
+                    Page::Browsers => browsers::show(ui, app),
                     Page::Projects => projects::show(ui, app, actions),
                     Page::Providers => providers::show(ui, app, actions),
                     Page::Skills => crate::catalog_settings::show(ui, app),

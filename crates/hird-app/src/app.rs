@@ -4289,6 +4289,7 @@ impl eframe::App for HirdApp {
             ctx.request_repaint_after(delay);
         }
         self.preview_ui.sync(&self.browsers, visible.as_ref());
+        crate::preview_ui::target::upkeep(self, visible.as_ref());
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         #[cfg(feature = "preview")]
         {

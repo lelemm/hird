@@ -221,7 +221,7 @@ impl BrowserPipe {
             }
         }).unwrap_or_default();
         let rows = pane_view::add_pane_rows(browser, state["filesReason"].as_str().map(str::to_owned),
-            state["terminalReason"].as_str().map(str::to_owned), host, shells);
+            state["terminalReason"].as_str().map(str::to_owned), host, shells, None);
         state["addMenu"] = json!(rows.into_iter().map(|row| match row {
             AddPaneRow::Heading { id, label } => json!({ "id": id, "label": label, "type": "header" }),
             AddPaneRow::Item { id, label, choice, reason } => {
@@ -237,6 +237,12 @@ impl BrowserPipe {
                         item["choice"] = json!("host");
                         item["device"] = json!(device);
                     }
+                    PaneChoice::TargetBrowser(pairing) => {
+                        item["choice"] = json!("targetBrowser");
+                        item["pairing"] = json!(pairing);
+                    }
+                    PaneChoice::TargetBrowserStop => item["choice"] = json!("targetBrowserStop"),
+                    PaneChoice::TargetBrowserPair => item["choice"] = json!("targetBrowserPair"),
                 }
                 item
             }

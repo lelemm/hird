@@ -167,6 +167,8 @@ pub(crate) struct ExternalConfirmation {
 #[derive(Default)]
 pub(crate) struct Browsers {
     pub(crate) closed_btw: Vec<String>,
+    /// Target-browser tabs the user closed here, for `hirdd` to close (P638).
+    pub(crate) closed_target: Vec<(ThreadKey, String)>,
     pub(crate) areas: HashMap<ThreadKey, BrowserArea>,
     pub(crate) notice: Option<String>,
     pub(crate) external_confirmation: Option<ExternalConfirmation>,
@@ -436,6 +438,76 @@ impl Browsers {
         id
     }
 
+    /// Mirror a thread's tabs in the browser on its target (P638) into its area: one tab per
+    /// `hirdd` tab, titled from it. A new-tab placeholder becomes the first tab that appears;
+    /// other new tabs (an agent's) are added without changing the user's view. Tabs gone there
+    /// go here too; when the thread stops using the target, its placeholders go as well.
+    pub(crate) fn sync_target(&mut self, key: &ThreadKey, state: Option<&hird_protocol::TargetBrowserThreadState>) {
+        let using = state.is_some_and(|s| s.pairing.is_some());
+        let remote: Vec<hird_protocol::BrowserTab> = state.map(|s| s.tabs.clone()).unwrap_or_default();
+        let known = |area: &BrowserArea| area.tabs.iter().any(|t| matches!(t.kind, TabKind::TargetBrowser(_)));
+        if remote.is_empty() && !self.areas.get(key).is_some_and(known) {
+            return;
+        }
+        // Gone there, or a placeholder of a thread that stopped using the target.
+        let gone: Vec<u64> = self.areas.get(key).map(|area| area.tabs.iter().filter(|t| match &t.kind {
+            TabKind::TargetBrowser(name) if name.is_empty() => !using,
+            TabKind::TargetBrowser(name) => !remote.iter().any(|r| &r.tab == name),
+            _ => false,
+        }).map(|t| t.id).collect()).unwrap_or_default();
+        for id in gone {
+            self.close(key, id);
+        }
+        // Closed there already: nothing to ask `hirdd`.
+        self.closed_target.retain(|(k, name)| k != key || remote.iter().any(|r| &r.tab == name));
+        for r in &remote {
+            let here = self.areas.get(key).and_then(|a| a.tabs.iter().find(|t| t.kind == TabKind::TargetBrowser(r.tab.clone())).map(|t| t.id));
+            let id = match here {
+                Some(id) => id,
+                None => {
+                    let placeholder = self.areas.get(key).and_then(|a| a.tabs.iter().find(|t| t.kind == TabKind::TargetBrowser(String::new())).map(|t| t.id));
+                    match placeholder {
+                        Some(id) => id,
+                        None => {
+                            let active = self.areas.get(key).filter(|a| !a.tabs.is_empty()).map(|a| (a.active, a.last_pane, a.chat));
+                            let id = self.insert(key);
+                            if let Some((active, last_pane, chat)) = active {
+                                let area = self.areas.get_mut(key).expect("area just used");
+                                area.active = active;
+                                area.last_pane = last_pane;
+                                area.chat = chat;
+                            }
+                            id
+                        }
+                    }
+                }
+            };
+            if let Some(tab) = self.tab_mut(key, id) {
+                tab.kind = TabKind::TargetBrowser(r.tab.clone());
+                tab.title = r.title.clone();
+                tab.url = r.url.clone();
+                tab.loading = r.loading;
+            }
+        }
+    }
+
+    /// A new tab in the thread's browser on its target: a placeholder until the user enters an
+    /// address (P638).
+    pub(crate) fn target_new_tab(&mut self, key: &ThreadKey) -> u64 {
+        if let Some(id) = self.areas.get(key).and_then(|a| a.tabs.iter().find(|t| t.kind == TabKind::TargetBrowser(String::new())).map(|t| t.id)) {
+            if let Some(area) = self.areas.get_mut(key) {
+                area.active = id;
+                area.chat = false;
+            }
+            return id;
+        }
+        let id = self.insert(key);
+        if let Some(tab) = self.tab_mut(key, id) {
+            tab.kind = TabKind::TargetBrowser(String::new());
+        }
+        id
+    }
+
     /// An agent's tab: added after the thread's tabs without changing the active tab (the
     /// user's view), except that a thread's first tab opens its browser area.
     pub(crate) fn open_background(&mut self, client: &mut Client, key: &ThreadKey, input: &str) -> Result<u64, String> {
@@ -582,6 +654,9 @@ impl Browsers {
             self.terms.closing.push(session);
         }
         if let TabKind::Btw(id)=&area.tabs[index].kind {self.closed_btw.push(id.clone());}
+        if let TabKind::TargetBrowser(name) = &area.tabs[index].kind && !name.is_empty() {
+            self.closed_target.push((key.clone(), name.clone()));
+        }
         area.tabs.remove(index);
         if area.tabs.is_empty() {
             self.areas.remove(key);

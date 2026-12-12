@@ -13,6 +13,8 @@ use hird_core::design::{control, icon, line, pane, radius, row, scroll, shell, s
 use egui::Ui;
 use hird_protocol::GitFileStatus;
 
+pub(crate) mod target;
+
 #[derive(Default)]
 pub(crate) struct Renderer {
     #[cfg(feature = "preview")]
@@ -32,6 +34,8 @@ pub(crate) struct Renderer {
     pub(crate) external_address: String,
     /// Demo screenshots: a drawn stand-in for pages the build cannot render.
     pub(crate) demo_page: bool,
+    /// Casts of the browser on the target (P638): textures, touches, what was drawn this pass.
+    pub(crate) target: target::TargetUi,
 }
 
 impl Renderer {
@@ -485,6 +489,7 @@ fn tab_info(app: &HirdApp, area: &crate::preview_controller::BrowserArea, tab: &
         TabKind::File(_) => TabGlyph::File,
         TabKind::Diff(path) => TabGlyph::Diff(git_status(&area.tree, path).unwrap_or(GitFileStatus::Modified)),
         TabKind::Terminal(_) => TabGlyph::Terminal,
+        TabKind::TargetBrowser(_) => TabGlyph::Browser,
     };
     TabView { id: Entry::Tab(tab.id), title, tooltip, glyph, agent: tab.agent.clone(), unseen: false, bell: false, renamable: false }
 }
@@ -577,7 +582,10 @@ pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut HirdApp, key: Option<&Threa
         },
         _ => &[],
     };
-    let rows = pane_view::add_pane_rows(browser, files, terminal, host.as_ref(), shells);
+    let shells = shells.to_vec();
+    let target = key.and_then(|k| target_pane(app, k));
+    let shells = shells.as_slice();
+    let rows = pane_view::add_pane_rows(browser, files, terminal, host.as_ref(), shells, target.as_ref());
     let mut entries: Vec<_> = rows.iter().map(|row| match row {
         pane_view::AddPaneRow::Heading { id, label } => ux_side::Entry::Section { id: id.clone(), label: label.clone() },
         pane_view::AddPaneRow::Item { id, label, reason, .. } => ux_side::Entry::Item(ux_side::MenuRow {
@@ -590,12 +598,47 @@ pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut HirdApp, key: Option<&Threa
     Some(choice.clone())
 }
 
+/// The browser on the thread's machine for the + menu, when its `hirdd` can reach it (P638).
+pub(crate) fn target_pane(app: &mut HirdApp, key: &ThreadKey) -> Option<pane_view::TargetPane> {
+    if !app.client.target_browser_supported(&key.target) {
+        return None;
+    }
+    app.client.target_browser_refresh(&key.target);
+    app.client.target_browser_thread(key);
+    let machine = app.client.state.target(&key.target).map(|t| t.entry.name.to_string()).unwrap_or_default();
+    let tb = &app.client.state.target_browser;
+    Some(pane_view::TargetPane { machine, profiles: tb.paired(&key.target), using: tb.threads.get(key).and_then(|s| s.pairing.clone()) })
+}
+
 /// Act on the + menu's choice for a thread.
 pub(crate) fn add_pane_tab(app: &mut HirdApp, key: &ThreadKey, choice: pane_view::PaneChoice) {
     use pane_view::PaneChoice;
     if let PaneChoice::Host(device) = choice {
         app.client.select_browser_host(key, device);
         return;
+    }
+    match &choice {
+        PaneChoice::TargetBrowser(pairing) => {
+            let profile = app.client.state.target_browser.paired(&key.target).into_iter().find(|p| &p.pairing == pairing);
+            if let Some(p) = profile.as_ref().filter(|p| !p.connected && p.can_open) {
+                app.client.target_browser_open_profile(&key.target, &p.browser, &p.dir);
+            }
+            if app.client.state.target_browser.threads.get(key).and_then(|s| s.pairing.as_deref()) != Some(pairing.as_str()) {
+                app.client.target_browser_use(key, Some(pairing));
+            }
+            app.preview_ui.focus_address = Some(app.browsers.target_new_tab(key));
+            return;
+        }
+        PaneChoice::TargetBrowserStop => {
+            app.client.target_browser_use(key, None);
+            return;
+        }
+        PaneChoice::TargetBrowserPair => {
+            app.ui.settings = true;
+            app.ui.settings_page = hird_core::settings::Page::Browsers;
+            return;
+        }
+        _ => {}
     }
     app.client.browser_interaction(Some(key));
     match choice {
@@ -608,7 +651,7 @@ pub(crate) fn add_pane_tab(app: &mut HirdApp, key: &ThreadKey, choice: pane_view
                 app.browsers.notice = Some(e);
             }
         }
-        PaneChoice::Host(_) => unreachable!(),
+        PaneChoice::Host(_) | PaneChoice::TargetBrowser(_) | PaneChoice::TargetBrowserStop | PaneChoice::TargetBrowserPair => unreachable!(),
     }
 }
 
@@ -1360,6 +1403,10 @@ fn draw(ui: &mut egui::Ui, app: &mut HirdApp, key: &ThreadKey) {
     };
     if let TabKind::Terminal(sid) = tab.kind {
         ui.push_id(id, |ui| crate::terminal_ui::tab(ui, app, sid));
+        return;
+    }
+    if let TabKind::TargetBrowser(name) = tab.kind.clone() {
+        ui.push_id(id, |ui| target::draw(ui, app, key, id, &name));
         return;
     }
     if let TabKind::Btw(id)=tab.kind.clone(){crate::btw::draw(ui,app,key,&id);return;}

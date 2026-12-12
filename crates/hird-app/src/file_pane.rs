@@ -21,6 +21,9 @@ pub(crate) enum TabKind {
     Diff(String),
     /// A terminal session ([`crate::terminal::Terminals`]).
     Terminal(u64),
+    /// A tab of the thread's browser on its target (P638), by `hirdd`'s tab id; empty: a new
+    /// tab there whose address the user has not entered yet.
+    TargetBrowser(String),
 }
 
 impl TabKind {

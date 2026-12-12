@@ -222,6 +222,7 @@ pub(super) fn view(app: &HirdApp, target: Option<&TargetId>) -> Value {
     let content = match page {
         Page::Targets if app.ui.platform != hird_core::input::Platform::Android => targets::view(app),
         Page::Targets => targets(app),
+        Page::Browsers => target_browsers(app),
         Page::Projects => projects::view(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::settings_view(app),
@@ -3355,3 +3356,20 @@ mod tests {
         }));
     }
 }
+
+/// Settings → Browsers for a front end that draws it from data (P638): each capable machine's
+/// browsers and profiles, the listener and the last pairing code.
+fn target_browsers(app: &HirdApp) -> Value {
+    let tb = &app.client.state.target_browser;
+    let machines: Vec<Value> = app.client.state.targets.iter()
+        .filter(|t| t.connected() && app.client.target_browser_supported(&t.entry.id))
+        .map(|t| json!({
+            "target": t.entry.id,
+            "name": t.entry.name.to_string(),
+            "list": tb.lists.get(&t.entry.id),
+            "code": tb.codes.get(&t.entry.id).map(|(code, expires)| json!({ "code": code, "expiresAt": expires })),
+        }))
+        .collect();
+    json!({ "intro": crate::settings::browsers::INTRO, "machines": machines })
+}
+

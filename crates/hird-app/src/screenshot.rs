@@ -33,6 +33,8 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("target-browser-tab", "target-browser-tab"),
+    ("target-browser-settings", "target-browser-settings"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1216,6 +1218,11 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         crate::project_icons::demo_fixture(app);
         if matches!(scene,"settings-browser"|"settings-dialog"){crate::settings::projects::demo_icon_dialog(app,scene=="settings-browser");}
+        return;
+    }
+    if matches!(id, "target-browser-tab" | "target-browser-settings") {
+        setup(app, "03");
+        target_browser_fixture(app, id == "target-browser-settings");
         return;
     }
     if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
@@ -3816,3 +3823,26 @@ fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
     writer.write_image_data(&bytes).map_err(|e| e.to_string())
 }
+
+/// The browser on the target (P638) against the demo hub: the open thread uses the paired "Work"
+/// profile of Edge on its machine and has one tab there, cast with the demo page; or Settings →
+/// Browsers for that machine.
+fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
+    let key = app.client.state.selected_thread().expect("a thread").clone();
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target) {
+        let mut d = t.entry.state.daemon.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({
+            "build": "demo", "older": false, "schemaHashMatches": true })).expect("summary"));
+        d.target_browser = true;
+        t.entry.state.daemon = Some(d);
+    }
+    app.client.target_browser_refresh(&key.target);
+    if settings {
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Browsers;
+        app.client.target_browser_pair(&key.target, true);
+        return;
+    }
+    app.client.target_browser_use(&key, Some("p-demo-work"));
+    app.client.target_tab_open(&key, "http://localhost:3000/customers");
+}
+
