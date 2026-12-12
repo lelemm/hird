@@ -125,11 +125,21 @@ impl Client {
         // A proposal opened with **Edit…**: Save answers it with the edited schedule; `hirdd`
         // saves it and tells the proposing agent.
         if let Some((key, request)) = form.proposal.clone() {
-            let response = schedules::proposal_response(true, Some(wire));
+            // Saved unchanged, it is the proposal as proposed: no edit is sent.
+            let proposed = self.state.transcripts.get(&key).and_then(|t| t.items().iter().find_map(|item| match &item.body {
+                hird_protocol::ItemBody::Request(r) if r.request_id == request => match &r.body {
+                    hird_protocol::RequestBody::ScheduleProposal(p) => Some(p.draft.clone()),
+                    _ => None,
+                },
+                _ => None,
+            }));
+            let edited = (proposed.as_ref() != Some(&wire)).then_some(wire);
+            let summary = if edited.is_some() { schedules::SAVED_EDITED } else { schedules::SAVED };
+            let response = schedules::proposal_response(true, edited);
             if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft_id).and_then(|d| d.schedule.as_mut()) {
                 f.status = FormStatus::Saving;
             }
-            self.respond(&key, &request, &response, schedules::SAVED_EDITED.to_owned());
+            self.respond(&key, &request, &response, summary.to_owned());
             return true;
         }
         let existing = form.id.clone();

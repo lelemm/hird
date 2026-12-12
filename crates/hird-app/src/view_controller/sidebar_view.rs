@@ -884,7 +884,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
     }
     let mut new_button = action("new", "New", !stale && !state.targets.is_empty());
     new_button["detail"] = json!(hird_core::sidebar::NEW_TIP);
-    json!({
+    let mut view = json!({
         "search": app.ui.search, "searchEnabled": search_enabled(app), "sections": groups, "selectionReset": selection_epoch.to_string(),
         "railSections": rail_groups,
         // Pinned always visible (P610): the first section is drawn as a band above the list.
@@ -918,7 +918,10 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         "notice": app.client.move_notice.as_ref().map(|n| json!({
             "label": n.text, "actions": [action("move.undo", "Undo", true), action("move.dismiss", "Dismiss", true)],
         })),
-    })
+    });
+    // Threads | Schedules (P627).
+    super::schedules::sidebar(app, &mut view);
+    view
 }
 
 fn selection(app: &HirdApp, p: &Value) -> Vec<ThreadKey> {
@@ -988,6 +991,10 @@ pub(super) fn command(
             return Ok(());
         }
         _ => {}
+    }
+    if let Some(action) = super::schedules::sidebar_action(string(p, "action")) {
+        app.apply(vec![action]);
+        return Ok(());
     }
     let offered = string(p, "action");
     let id = offered.split_once('@').map(|(id, _)| id)
