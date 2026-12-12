@@ -3872,7 +3872,7 @@ pub(crate) fn browser_permission_fixture(app: &mut HirdApp) -> hird_protocol::Re
     t.upsert(Item {
         id: ItemId::new("request:bp-demo"), turn_id: turn, status: ItemStatus::InProgress, started_at: None, completed_at: None,
         body: ItemBody::Request(RequestItem {
-            dismiss_stops_turn: None, dismissible: None, request_id: request_id.clone(), blocking: true,
+            dismiss_stops_turn: None, dismissible: None, request_id: request_id.clone(), blocking: false,
             state: RequestState::Pending, resolution: None,
             body: RequestBody::BrowserPermission(BrowserPermissionRequest {
                 pairing: "p-demo-work".into(), browser: "Microsoft Edge".into(), profile: "Work".into(),

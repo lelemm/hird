@@ -450,3 +450,26 @@ test("a profile the user chose for a thread still needs the user's permission be
   await assert.rejects(service.call({ threadId: "th", action: { kind: "open", url: "http://x/" } } as any), /denied/);
   assert.deepEqual(asked, ["th"], "asked in the thread, and nothing opened");
 });
+
+test("two threads racing for a tab the user opened: one gets it, the other is refused", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const pairing = { id: "p-test", secret: "s", pairedAt: 0, grants: [{ threadId: "a", grantedAt: 0 }, { threadId: "b", grantedAt: 0 }] };
+  (service.bridge as any).stored.pairings.push(pairing);
+  const { EventEmitter } = await import("node:events");
+  const conn = Object.assign(new EventEmitter(), {
+    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async (op: string, args: any) => {
+      if (op === "tabs.query") return [{ tabId: 7, windowId: 1, url: "https://x/", title: "X", status: "complete" }];
+      if (op === "debugger.send" && args.method === "Runtime.evaluate") return { result: { type: "number", value: 1 } };
+      return {};
+    },
+  });
+  service.bridge.connections.set("p-test", conn as any);
+  const listed = ((await service.call({ threadId: "a", action: { kind: "list" } } as any)) as any).tabs;
+  const tab = listed[0].tab;
+  const results = await Promise.allSettled(["a", "b"].map(threadId => service.call({ threadId, action: { kind: "eval", tab, expression: "1" } } as any)));
+  assert.equal(results.filter(r => r.status === "fulfilled").length, 1, JSON.stringify(results));
+  assert.match(String((results.find(r => r.status === "rejected") as PromiseRejectedResult).reason), /There is no tab/);
+});

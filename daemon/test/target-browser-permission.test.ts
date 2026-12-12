@@ -88,6 +88,7 @@ test("listing needs no permission and gives titles and addresses only; anything 
     const req = await until(() => pending(d, threadId), "the request");
     assert.equal(stateOf(d, threadId), "needsAttention", "counted in Needs you");
     const item = (await itemsOf(c, threadId)).find((i: any) => i.kind === "request" && i.requestKind === "browserPermission") as any;
+    assert.equal(item.blocking, false, "it holds neither the thread nor its composer (P600)");
     assert.equal(item.pairing, "p-work");
     assert.equal(item.profile, "Work");
     assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new window$/);
@@ -199,11 +200,32 @@ test("the request survives a daemon restart, and the user's later answer grants 
     assert.equal(d.core.thread(threadId)!.requests.get(requestId)?.state, "pending", "still asking after the restart");
     assert.equal(stateOf(d, threadId), "needsAttention");
     pairFake(d);
+    // Asking again after the restart reuses the surviving request.
+    // (The turn is gone with the old daemon, so this asks through the service as a tool would.)
+    await assert.rejects(d.core.targetBrowser.call({ threadId, action: { kind: "open", url: "https://intranet.example/" } } as any), /not yet answered/);
+    assert.equal([...d.core.thread(threadId)!.requests.values()].filter(r => r.requestKind === "browserPermission").length, 1);
     await c.request("request/respond", { opId: opId(), threadId, requestId, response: { requestKind: "browserPermission", allow: true } });
     assert.ok(d.core.targetBrowser.granted("p-work", threadId));
   } finally {
     await c.close();
     await d.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an answer after the tool call gave up is told to the agent", async () => {
+  const { d, c, done } = await setup();
+  try {
+    pairFake(d);
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    const asking = call(d, threadId, "browser_open", { url: "https://intranet.example/" });
+    const req = await until(() => pending(d, threadId), "the request");
+    assert.match((await asking).text, /not yet answered/, "the call gave up waiting");
+    const before = d.mesh.store.all().filter((r: any) => r.inbox && r.recipient === threadId).length;
+    await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: true } });
+    await until(() => d.mesh.store.all().filter((r: any) => r.inbox && r.recipient === threadId).length > before ? true : null, "a notice to the agent");
+    assert.ok(d.core.targetBrowser.granted("p-work", threadId));
+  } finally {
+    await done();
   }
 });
