@@ -1,7 +1,8 @@
 //! A thread's context menu (D109) and the two confirmations it opens: Delete (D110) and
 //! Archive (D111). The menu's order is fixed by the owner:
 //!
-//! **Copy thread ID, Rename** — separator — **Fork, Move…, Settle/Unsettle, Pin/Unpin, Mute…, Archive** —
+//! **Copy thread ID, Rename** — separator — **Fork, Move…, Settle/Unsettle, Pin/Unpin, Mute…,
+//! Tell me when it finishes ›, Archive** —
 //! separator — **Delete** (in the destructive colour). Move… (D144) sits after Fork, the other
 //! entry that takes the thread somewhere else. A thread another program holds has **Take over**
 //! after Fork (D140), where its harness allows it. An archived thread has **Unarchive** where Archive
@@ -68,6 +69,14 @@ pub enum MenuAction {
     UndoKeepOrphan,
     /// Open the Create PR modal for the thread's branch (D143).
     CreatePr,
+    /// "Tell me when it finishes" (P629): the submenu's own row; chooses nothing itself.
+    FinishNotice,
+    /// … with a notification.
+    FinishNotify,
+    /// … with a ring on the phone.
+    FinishCall,
+    /// Turn it off.
+    FinishOff,
 }
 
 /// One row of the menu.
@@ -83,6 +92,10 @@ pub struct MenuItem {
     pub danger: bool,
     /// Why it cannot be used (a tooltip), when disabled.
     pub reason: Option<&'static str>,
+    /// A choice: whether it is the current one. `None`: not a choice.
+    pub checked: Option<bool>,
+    /// A submenu: the row opens these and chooses nothing itself.
+    pub children: Vec<MenuItem>,
 }
 
 /// A row or a separator.
@@ -102,6 +115,52 @@ impl MenuEntry {
             MenuEntry::Separator => None,
         }
     }
+
+    /// The rows that choose something: this row, or its submenu's rows.
+    pub fn choices(&self) -> Vec<&MenuItem> {
+        match self {
+            MenuEntry::Item(i) if i.children.is_empty() => vec![i],
+            MenuEntry::Item(i) => i.children.iter().collect(),
+            MenuEntry::Separator => Vec::new(),
+        }
+    }
+}
+
+/// Why **Call me** cannot be chosen for a thread, if it cannot.
+pub const CALL_ME_OFF: &str = "Calls from agents is off in Settings → Advanced → Hub";
+/// Why **Call me** cannot be chosen for a thread whose harness has no voice call.
+pub const CALL_ME_NO_VOICE: &str = "This thread cannot hold a voice call";
+
+/// **Tell me when it finishes ›** (P629): **Notify**, **Call me**, and **Turn off** while on.
+/// Offered when the hub keeps it.
+fn finish_entry(state: &AppState, key: &ThreadKey) -> Option<MenuEntry> {
+    if !state.hub.finish_notice {
+        return None;
+    }
+    use hird_protocol::attach::FinishNotice;
+    let on = state.finish_notice(key);
+    let choice = |action, label, notice: FinishNotice, enabled: bool, reason: &'static str| MenuItem {
+        action, label, enabled, danger: false, reason: (!enabled).then_some(reason),
+        checked: Some(on == Some(&notice)), children: Vec::new(),
+    };
+    let call_why = if state.hub.agent_call_policy == hird_protocol::AgentCallPolicy::Disabled {
+        Some(CALL_ME_OFF)
+    } else if !can(state, key, &Capability::VoiceCall) {
+        Some(CALL_ME_NO_VOICE)
+    } else {
+        None
+    };
+    let mut children = vec![
+        choice(MenuAction::FinishNotify, "Notify", FinishNotice::Notify, true, ""),
+        // A watch already set to Call me stays visible as chosen even when calls went off.
+        choice(MenuAction::FinishCall, "Call me", FinishNotice::Call, call_why.is_none(), call_why.unwrap_or("")),
+    ];
+    if on.is_some() {
+        children.push(MenuItem { action: MenuAction::FinishOff, label: "Turn off", enabled: true, danger: false,
+            reason: None, checked: None, children: Vec::new() });
+    }
+    Some(MenuEntry::Item(MenuItem { action: MenuAction::FinishNotice, label: "Tell me when it finishes", enabled: true,
+        danger: false, reason: None, checked: None, children }))
 }
 
 /// Whether the thread can do `cap`: its effective capabilities when known (it is open), else
@@ -159,7 +218,7 @@ fn capitalised(s: &str) -> String {
 }
 
 fn item(action: MenuAction, label: &'static str, enabled: bool, reason: &'static str) -> MenuEntry {
-    MenuEntry::Item(MenuItem { action, label, enabled, danger: false, reason: (!enabled).then_some(reason) })
+    MenuEntry::Item(MenuItem { action, label, enabled, danger: false, reason: (!enabled).then_some(reason), checked: None, children: Vec::new() })
 }
 
 /// The menu of a thread row at `now`.
@@ -200,6 +259,7 @@ pub fn thread_menu(state: &AppState, key: &ThreadKey, now: i64) -> Vec<MenuEntry
         } else {
             out.push(item(MenuAction::Mute, "Mute…", true, ""));
         }
+        out.extend(finish_entry(state, key));
         if state.is_dismissed(key) {
             out.push(item(MenuAction::ShowAgain, "Show again", true, ""));
         } else if state.project_of(key).is_none() {
@@ -225,6 +285,8 @@ pub fn thread_menu(state: &AppState, key: &ThreadKey, now: i64) -> Vec<MenuEntry
             enabled: ok.is_ok(),
             danger: false,
             reason: ok.err(),
+            checked: None,
+            children: Vec::new(),
         }));
     }
     out.push(MenuEntry::Separator);
@@ -237,9 +299,9 @@ pub fn thread_menu(state: &AppState, key: &ThreadKey, now: i64) -> Vec<MenuEntry
     };
     if state.hub.thread_family_delete && can(state, key, &Capability::ThreadDelete) {
         out.push(MenuEntry::Item(MenuItem { action: MenuAction::Forget, label: "Remove from HIRD…",
-            enabled, danger: true, reason }));
+            enabled, danger: true, reason, checked: None, children: Vec::new() }));
     }
-    out.push(MenuEntry::Item(MenuItem { action: MenuAction::Delete, label: "Delete…", enabled, danger: true, reason }));
+    out.push(MenuEntry::Item(MenuItem { action: MenuAction::Delete, label: "Delete…", enabled, danger: true, reason, checked: None, children: Vec::new() }));
     out
 }
 

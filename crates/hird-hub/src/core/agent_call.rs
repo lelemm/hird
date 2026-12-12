@@ -153,6 +153,52 @@ impl Core {
         Ok(AgentCallStatus::Ringing)
     }
 
+    /// "Call me" on a finished thread (P629): the phone rings as for an agent's call, with
+    /// the same gates except the prior question — the user's own menu choice is the
+    /// authorization *Require prior authorization* asks for. Do not disturb and desktop
+    /// activity were checked by the caller. `Err` says why it cannot ring now.
+    pub(super) fn finish_ring(&mut self, key: &Key, title: &str, state: &ThreadState) -> Result<(), &'static str> {
+        if self.settings.hub.agent_call_policy == AgentCallPolicy::Disabled {
+            return Err("Calls from agents is off");
+        }
+        let Some(conn) = self.targets.get(&key.0).and_then(|t| t.conn.as_ref()).filter(|c| c.ready) else {
+            return Err("the target is not connected");
+        };
+        if !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::VoiceCall)) {
+            return Err("the target cannot hold a voice call");
+        }
+        let generation = conn.generation;
+        let client = self.clients.iter().filter(|(_, c)| c.hello == Hello::Attached
+            && c.message_device.as_ref().is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android))
+            .map(|(id, _)| *id).min()
+            .ok_or("no phone is attached")?;
+        if self.agent_calls.invite.is_some() || self.voice_calls.len() != 0
+            || self.agent_calls.last_ring.is_some_and(|t| t.elapsed() < INVITE_TTL) {
+            return Err("a call is pending, active, or was just made");
+        }
+        if self.agent_calls.outcomes.len() >= MAX_HISTORY {
+            return Err("the call history is full");
+        }
+        let now = Instant::now();
+        self.agent_calls.last_ring = Some(now);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_nanos();
+        let invite_id = format!("finished-{stamp:x}");
+        let reason = format!("You asked to be called when this thread finished. It finished: {}.",
+            super::finish_notice::state_word(state).to_lowercase());
+        let op = OpId::new(&invite_id);
+        let ident = (key.0.clone(), generation, key.1.clone(), op);
+        self.send_to(client, Message::notification(attach::names::AGENT_CALL_INCOMING, json!({
+            "id": invite_id, "threadId": hird_protocol::Address::new(&key.0, &key.1), "reason": reason,
+            "title": title.chars().filter(|c| !c.is_control()).take(120).collect::<String>(),
+            "agent": "HIRD",
+            "target": self.targets.get(&key.0).map(|t| t.def.name.clone()),
+        })));
+        self.agent_calls.outcomes.insert(ident.clone(), AgentCallStatus::Ringing);
+        self.agent_calls.invite = Some(Invite { key: ident, id: invite_id, reason, client, expires: now + INVITE_TTL, claimed: false });
+        Ok(())
+    }
+
     fn clear_agent_invite(&mut self, status: AgentCallStatus) {
         if let Some(invite) = self.agent_calls.invite.take() {
             self.agent_calls.outcomes.insert(invite.key, status);
@@ -200,7 +246,7 @@ impl Core {
             self.clear_agent_invite(status);
         }
     }
-    fn agent_call_quiet_now(&self) -> bool {
+    pub(super) fn agent_call_quiet_now(&self) -> bool {
         if self.settings.hub.agent_call_quiet_periods.is_empty() { return false; }
         use chrono::Timelike;
         let zone = self.settings.hub.effective_time_zone().parse::<chrono_tz::Tz>().unwrap_or(chrono_tz::UTC);

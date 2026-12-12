@@ -631,6 +631,10 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(metrics.xs), verticalAlignment = Alignment.CenterVertically) {
                 T(row["title"].str, if (unseen) type.rowTitle else type.ui, if (dim) c.muted else c.text,
                     maxLines = 1, modifier = Modifier.weight(1f))
+                // "Tell me when it finishes" is on (P629): a quiet bell.
+                if (row["finishNotice"].text != null) {
+                    DesignIcon("bell", c.muted, Modifier.semantics { contentDescription = "Tells you when it finishes" })
+                }
                 row["right"].text?.takeIf { it.isNotBlank() }?.let {
                     T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.widthIn(max = metrics.xxl * 3), align = TextAlign.End)
                 }

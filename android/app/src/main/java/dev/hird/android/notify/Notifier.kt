@@ -40,6 +40,12 @@ import kotlinx.serialization.json.JsonObject
  *   two or more are summarised as "N requests need you" with the three oldest previewed.
  *   Nothing is shown for the thread on screen while the app is in front.
  *
+ * - one notification per thread the user asked about when it finishes (P629, "Tell me when it
+ *   finishes", `shell.finished`): the thread's title and the state it ended in, private on the
+ *   lock screen; a tap opens the thread. The hub sends it at once, also to a phone in the
+ *   background; it is never withdrawn by the frames, only by the user or by the next one of
+ *   the same thread.
+ *
  * Allow once / Deny on a notification needs the request's id and decisions for threads that are
  * not open; the frames do not carry those yet, so a notification offers Open only.
  *
@@ -52,6 +58,7 @@ object Notifier {
     const val ONGOING_ID = 1
     private const val CH_ONGOING = "hird.background"
     private const val CH_REQUESTS = "hird.requests"
+    private const val CH_FINISHED = "hird.finished"
     const val EXTRA_OPEN = "dev.hird.android.OPEN_THREAD"
     const val EXTRA_HUB = "dev.hird.android.HUB"
 
@@ -64,6 +71,8 @@ object Notifier {
         val shown = LinkedHashMap<String, Int>()
         val sounded = HashSet<String>()
         var lastCount = 0
+        /** The finished notices already shown, by key; null until the first frame. */
+        var finishedSeen: HashSet<String>? = null
     }
 
     private val feeds = LinkedHashMap<String, Feed>()
@@ -83,6 +92,11 @@ object Notifier {
                 feed.needs = shell["needs"].int ?: 0
                 feed.keep = shell["trayOnClose"].flag(true)
                 if (shell != null) service(context)
+            }
+        }
+        s.launch {
+            snapshotFlow { store.view("shell")?.get("finished") }.distinctUntilChanged().collect { list ->
+                finished(context, feed, list)
             }
         }
         s.launch {
@@ -263,6 +277,38 @@ object Notifier {
         return b.build()
     }
 
+    /** New entries of `shell.finished` (P629): each shown once, by its key. */
+    private fun finished(context: Context, feed: Feed, list: kotlinx.serialization.json.JsonElement?) {
+        val items = list.objects
+        val seen = feed.finishedSeen ?: HashSet<String>().also { feed.finishedSeen = it }
+        if (!allowed(context)) { items.forEach { seen += it["key"].str }; return }
+        val m = manager(context)
+        for (item in items) {
+            val key = item["key"].str
+            if (key.isEmpty() || !seen.add(key)) continue
+            val thread = item["threadId"].str
+            // Nothing for the thread on screen while the app is in front.
+            if (foreground && HirdRuntime.selectedKey == feed.rt.key && feed.rt.store.view("shell")["threadId"].text == thread) continue
+            val code = HubNotifyIds.request(feed.slot, "finished:$thread")
+            val title = "${item["title"].str} finished"
+            val text = listOfNotNull(item["state"].text, item["target"].text?.let { "on $it" }).joinToString(" · ")
+            // On a locked screen: that a thread finished, not which one.
+            val public = Notification.Builder(context, CH_FINISHED).setSmallIcon(R.drawable.ic_stat_hird)
+                .setContentTitle("A thread finished").build()
+            val b = Notification.Builder(context, CH_FINISHED)
+                .setSmallIcon(R.drawable.ic_stat_hird)
+                .setContentTitle(title).setContentText(text)
+                .setCategory(Notification.CATEGORY_STATUS)
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
+                .setAutoCancel(true)
+                .setContentIntent(open(context, feed.rt.key, thread, code))
+            item["at"].let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() }?.let { b.setWhen(it).setShowWhen(true) }
+            hubText(feed)?.let { b.setSubText(it) }
+            m.notify(code, b.build())
+        }
+        seen.retainAll(items.map { it["key"].str }.toSet())
+    }
+
     private fun open(context: Context, hub: String?, thread: String?, code: Int): PendingIntent = PendingIntent.getActivity(context, code,
         Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
             .apply { if (hub != null) putExtra(EXTRA_HUB, hub); if (thread != null) putExtra(EXTRA_OPEN, thread) },
@@ -275,6 +321,10 @@ object Notifier {
         })
         m.createNotificationChannel(NotificationChannel(CH_REQUESTS, "Requests that need you", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "An agent asks for an approval, an answer or a login"; setShowBadge(true)
+        })
+        m.createNotificationChannel(NotificationChannel(CH_FINISHED, "Threads that finished", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "A thread you asked about with Tell me when it finishes has finished"; setShowBadge(true)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         })
     }
 

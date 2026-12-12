@@ -203,6 +203,10 @@ pub struct RowView {
     pub locked: bool,
     /// Forked from another thread: the fork glyph after the title (and after the lock).
     pub forked: bool,
+    /// "Tell me when it finishes" is on (P629): a quiet bell after the title (and after the
+    /// fork glyph).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bell: bool,
     /// A message on its way to or from the open thread: the mesh arrow before the state word
     /// (`out` while sending, `in` while receiving).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -272,6 +276,7 @@ pub fn sidebar_row(state: &AppState, section: &Section, row: &ThreadRow) -> RowV
         lead: LeadMark::of(&row.display),
         locked: row.display.read_only,
         forked,
+        bell: state.finish_notice(&row.key).is_some(),
         flow: None,
         state: None,
         trailing,
@@ -335,6 +340,7 @@ pub fn agent_row(state: &AppState, row: &AgentRow, now: i64) -> RowView {
         lead: LeadMark::of(&row.display),
         locked: row.display.read_only,
         forked: false,
+        bell: false,
         flow: row.flow.map(|f| match f {
             Flow::Sending => "out",
             Flow::Receiving => "in",

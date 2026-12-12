@@ -630,12 +630,16 @@ pub struct ThreadView {
     /// Settled by the user, agent or merge monitor; independent of pin and mute.
     #[serde(default)]
     pub settled: bool,
+    /// "Tell me when it finishes" (P629): how the hub tells the user when the thread's turn
+    /// ends with nothing it started still running. On until the user turns it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_notice: Option<hird_protocol::attach::FinishNotice>,
 }
 
 impl ThreadView {
     /// Whether the entry says anything (an empty one is removed).
     pub fn is_empty(&self) -> bool {
-        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && !self.settled && self.muted_until.is_none()
+        !self.pinned && !self.muted && !self.dismissed && !self.unseen && !self.kept_as_thread && !self.settled && self.muted_until.is_none() && self.finish_notice.is_none()
     }
 
     /// Kept by the user: the target's discovery caps must not cut it (`thread/keep`).
@@ -705,6 +709,9 @@ pub struct ViewSetParams {
     /// Settle or unsettle without changing the other preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled: Option<bool>,
+    /// Turn "Tell me when it finishes" on (`notify`, `call`) or off (`null`) (P629).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub finish_notice: Option<Option<hird_protocol::attach::FinishNotice>>,
 }
 
 /// `hub/view/set` result.

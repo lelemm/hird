@@ -81,6 +81,8 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE thread_view ADD COLUMN settled INTEGER NOT NULL DEFAULT 0;
      CREATE TABLE pr_merge_baseline (target_id TEXT NOT NULL, thread_id TEXT NOT NULL, branch_key TEXT NOT NULL, epoch TEXT NOT NULL, observations TEXT NOT NULL, PRIMARY KEY(target_id, thread_id, branch_key));",
     "CREATE TABLE mesh_settlements (target_id TEXT NOT NULL, thread_id TEXT NOT NULL, op_id TEXT NOT NULL, PRIMARY KEY(target_id, thread_id, op_id));",
+    // "Tell me when it finishes" (P629): `notify` or `call`.
+    "ALTER TABLE thread_view ADD COLUMN finish_notice TEXT;",
 ];
 
 const DEVICE_BLOB_MAX_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
@@ -337,7 +339,7 @@ impl DraftStore {
 
     /// Every thread's view preferences.
     pub fn views(&self) -> Result<Vec<ThreadView>, DraftsError> {
-        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled FROM thread_view ORDER BY target_id, thread_id")?;
+        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, finish_notice FROM thread_view ORDER BY target_id, thread_id")?;
         let rows = stmt.query_map([], view_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -346,7 +348,7 @@ impl DraftStore {
         let found = self
             .conn
             .query_row(
-                "SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled FROM thread_view WHERE target_id = ?1 AND thread_id = ?2",
+                "SELECT target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, finish_notice FROM thread_view WHERE target_id = ?1 AND thread_id = ?2",
                 params![target.as_str(), thread.as_str()],
                 view_row,
             )
@@ -359,8 +361,8 @@ impl DraftStore {
             self.conn.execute("DELETE FROM thread_view WHERE target_id = ?1 AND thread_id = ?2", params![v.target.as_str(), v.thread_id.as_str()])?;
         } else {
             self.conn.execute(
-                "INSERT OR REPLACE INTO thread_view (target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![v.target.as_str(), v.thread_id.as_str(), i64::from(v.pinned), i64::from(v.muted), v.muted_until, i64::from(v.dismissed), i64::from(v.unseen), i64::from(v.kept_as_thread), i64::from(v.settled), now_ms()],
+                "INSERT OR REPLACE INTO thread_view (target_id, thread_id, pinned, muted, muted_until, dismissed, unseen, kept_as_thread, settled, updated_at, finish_notice) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![v.target.as_str(), v.thread_id.as_str(), i64::from(v.pinned), i64::from(v.muted), v.muted_until, i64::from(v.dismissed), i64::from(v.unseen), i64::from(v.kept_as_thread), i64::from(v.settled), now_ms(), v.finish_notice.as_ref().map(|n| n.as_str().to_owned())],
             )?;
         }
         Ok(())
@@ -386,6 +388,9 @@ impl DraftStore {
             }
             if let Some(x) = p.kept_as_thread {
                 v.kept_as_thread = x;
+            }
+            if let Some(x) = &p.finish_notice {
+                v.finish_notice = x.clone();
             }
             if let Some(x) = p.muted {
                 v.muted = x;
@@ -458,12 +463,13 @@ impl DraftStore {
         Ok(changed)
     }
 
-    /// A thread is gone from its target: its pin, mute, and unseen mark go. A dismissal stays
+    /// A thread is gone from its target: its pin, mute, unseen mark and "Tell me when it
+    /// finishes" go. A dismissal stays
     /// — a thread trimmed by the target's discovery caps may come back and must stay hidden.
     pub fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) -> Result<Option<ThreadView>, DraftsError> {
         self.conn.execute("DELETE FROM pr_merge_baseline WHERE target_id=?1 AND thread_id=?2", params![target.as_str(), thread.as_str()])?;
         let mut v = self.view(target, thread)?;
-        if v.is_empty() || !(v.pinned || v.muted || v.unseen || v.settled) {
+        if v.is_empty() || !(v.pinned || v.muted || v.unseen || v.settled || v.finish_notice.is_some()) {
             return Ok(None);
         }
         v.pinned = false;
@@ -471,6 +477,7 @@ impl DraftStore {
         v.muted = false;
         v.unseen = false;
         v.muted_until = None;
+        v.finish_notice = None;
         self.write_view(&v)?;
         Ok(Some(v))
     }
@@ -755,6 +762,7 @@ fn view_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadView> {
         unseen: r.get::<_, i64>(6)? != 0,
         kept_as_thread: r.get::<_, i64>(7)? != 0,
         settled: r.get::<_, i64>(8)? != 0,
+        finish_notice: r.get::<_, Option<String>>(9)?.map(|n| hird_protocol::attach::FinishNotice::from(n.as_str())),
     })
 }
 
