@@ -137,7 +137,12 @@ A change that breaks one is a finding unless the same change adds a decision tha
 
 ### Network exposure
 
-- `hirdd` never listens on TCP. The hub listens on TCP only when `tailscaleAttach` is on, only on
+- `hirdd` listens on TCP only for the browser extension (P638, the owner's decision of
+  2026-12-12; details *Proposed*): on **127.0.0.1 and ::1 only, never another address**, only
+  while at least one browser profile is paired, and it accepts a connection only with the
+  pairing secret (mutual HMAC, `hirdd` first) and the extension's `chrome-extension://<id>`
+  origin. A change that binds it anywhere else, or accepts a connection without both, is a
+  finding. Any other `hirdd` listener stays forbidden. The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
   peer that cannot be named within the deadline is refused. The pending-check limit stays.
@@ -309,7 +314,10 @@ confirmed.
 - `hirdd` starts only a browser it found at a known install location, with arguments it builds
   itself. No path, switch or profile folder comes from a page, an agent or a message.
 - **No DevTools listener.** DevTools is reached over a pipe that only that `hirdd` holds, never
-  a port on a non-loopback address. If the spike shows a loopback port cannot be avoided for a
+  a port on a non-loopback address. (Spike: the pipe works with no TCP listener on Linux and on a
+  Windows target. For a WSL target it does not cross interop, and a PowerShell relay over
+  interop's stdin and stdout does, with no port. A Windows loopback port would be open to
+  every process in the distro and on Windows under mirrored networking.) If the spike shows a loopback port cannot be avoided for a
   WSL target's Windows browser, that needs its own decision and an accepted-risk entry before
   it is built.
 - A HIRD profile's folder is user-only. HIRD never copies a browser's own profile and never
@@ -326,8 +334,14 @@ confirmed.
   private profile with no saved sign-ins unless the user chose a profile for that thread's
   browser (*Proposed*; an [open question](11-preview.md#open-questions)).
 - Agents never answer a page dialog or the browser's consent dialog.
+- A page-to-`hirdd` channel (*Proposed*; the [spike](research/browser-on-target-spike.md)
+  found DevTools has no focus event) lives only in an isolated world: the binding and its
+  listener are invisible to the page's own script, and what arrives on it is a hint for the
+  client's keyboard, never a command.
 - HIRD does not alter what the browser reports about itself to a page and does not shape an
   agent's input to look like a person's. Timed replay (P625) applies to the user's own input.
+  (The spike found every DevTools launch reports `navigator.webdriver === true`, with a window
+  too; P637.)
 - The page sees the network as the target user's shell does, no more (P323).
 
 <a id="proposed-p627-p633"></a>
