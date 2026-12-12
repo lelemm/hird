@@ -671,6 +671,21 @@ fn line_unit(first: Unit, n: usize, line: &ActivityLine) -> Unit {
     }
 }
 
+fn grouped_file_units(blocks: &[Block], t: &Transcript) -> Vec<(Unit, Unit)> {
+    let mut files = Vec::new();
+    for (i, block) in blocks.iter().enumerate() {
+        if let Block::Run { lines } = block
+            && let Some(start) = review_start(blocks, i, t)
+        {
+            for (n, line) in lines.iter().enumerate() {
+                let source = Unit::new(line.index, line.diff.expect("grouped file").file);
+                files.push((source, line_unit(start, n, line)));
+            }
+        }
+    }
+    files
+}
+
 fn file_summary_id(key: &ThreadKey) -> egui::Id {
     egui::Id::unique(("transcript-file-summary", key.to_string()))
 }
@@ -1272,6 +1287,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     let mut actions_local = Vec::new();
     let original_selection = preview.then(|| std::mem::take(&mut app.ui.textsel));
     app.ui.textsel.begin(key);
+    app.ui.textsel.group_files(grouped_file_units(&bl, t));
     if !preview {
         app.ui.textsel.worktree_links = crate::file_pane::FileLinkContext::for_thread(&app.client, key);
     }
@@ -4140,6 +4156,23 @@ mod tests {
         assert!(units[3].1[0].contains("second"));
         assert!(item_units(&review, t, 2).is_empty());
         assert_eq!(item_units(&review, t, 3).len(), 1);
+
+        // Copy across the same turn before grouping, while grouped and after
+        // hiding. Include the following item so the old review slots are in range.
+        let mut selection = crate::seltext::TextSel::default();
+        expansion.turns.clear();
+        expansion.runs.insert((key.clone(), "parser-3".into()));
+        let activity = blocks(state, &AttentionMap::compute(state), &key, &expansion);
+        let pos = |i| hird_core::selection::TextPos::new(Unit::new(i, 0), 0, 0);
+        for layout in [&activity, &review, &activity] {
+            selection.begin(&key);
+            selection.group_files(grouped_file_units(layout, t));
+            selection.drag.select(pos(0), pos(t.items().len()));
+            let copied = selection.copy(|index| item_units(layout, t, index));
+            for title in [&units[2].1[0], &units[3].1[0]] {
+                assert_eq!(copied.matches(title.as_str()).count(), 1);
+            }
+        }
 
         app.ui.scroll_end = true;
         crate::anchors::enable(true);
