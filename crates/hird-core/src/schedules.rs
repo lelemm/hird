@@ -320,6 +320,22 @@ pub fn fill_draft(state: &AppState, target: &TargetId, schedule: &Schedule, draf
     draft.schedule = Some(ScheduleForm::of(schedule));
 }
 
+/// A new schedule's header title.
+pub const NEW_SCHEDULE: &str = "New schedule";
+
+/// The header title of a draft: a schedule draft's title ("New schedule" until it has one);
+/// `None` for a thread draft, which reads "New thread".
+pub fn draft_title(draft: &NewThreadDraft) -> Option<String> {
+    let form = draft.schedule.as_ref()?;
+    Some(if !form.title.trim().is_empty() {
+        form.title.trim().to_owned()
+    } else if form.id.is_some() && !draft.draft.text.trim().is_empty() {
+        first_line(&draft.draft.text)
+    } else {
+        NEW_SCHEDULE.to_owned()
+    })
+}
+
 /// The open schedule's key, if the draft edits a saved schedule.
 pub fn key_of(draft: &NewThreadDraft) -> Option<ScheduleKey> {
     Some(ScheduleKey { target: draft.target.clone()?, id: draft.schedule.as_ref()?.id.clone()? })

@@ -13,6 +13,8 @@ use crate::ux_side;
 
 const ROW2: f32 = row::TWO;
 const HEAD: f32 = row::ONE;
+/// The hour field: "08:00" at the sentence's size.
+const CLOCK_W: f32 = 64.0;
 
 /// The switch's width in words.
 pub(crate) fn switch_width(ui: &egui::Ui) -> f32 {
@@ -52,9 +54,12 @@ pub(crate) fn switch(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, actions: &mut
         let ink = if on || st.hovered { p.text } else { p.text2 };
         let visual = match painted {
             Some(glyph) => {
-                let mut st = st;
-                st.selected = on;
-                ux_side::icon_action(ui.painter(), &p, hit, st, glyph).visual
+                // Like the words: the active one in the normal colour, the other muted.
+                if st.hovered && !on {
+                    ui.painter().rect_filled(hit.shrink(2.0), hird_core::design::radius::CONTROL, p.hover);
+                }
+                ux::glyph(ui.painter(), hit.center(), row::ICON, glyph, ink);
+                hit
             }
             None => ui.painter().text(pos2(hit.left(), hit.center().y), egui::Align2::LEFT_CENTER, tab.label(), f.clone(), ink),
         };
@@ -127,13 +132,21 @@ pub(crate) fn when_line(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, rec
     let p = app.p;
     let Some(form) = app.client.state.new_threads.iter().find(|d| d.id == draft_id).and_then(|d| d.schedule.clone()) else { return };
     let font = crate::theme::ui(text::SECTION.size);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center)), |ui| {
+    let days = sched::days_selector(&form.days);
+    let zone = app.client.state.hub.effective_time_zone.clone().unwrap_or_default();
+    // Centred like the sentence under it: measured, then placed.
+    let measure = |ui: &egui::Ui, t: &str, f: &egui::FontId| ui.fonts_mut(|x| x.layout_no_wrap(t.to_owned(), f.clone(), p.text).size().x);
+    let pad = ui.spacing().button_padding.x * 2.0;
+    let width = measure(ui, "Every", &font) + measure(ui, &days, &font) + pad + measure(ui, "at", &font) + CLOCK_W
+        + if zone.is_empty() { 0.0 } else { measure(ui, &zone, &theme_caption()) + space::S } + measure(ui, ",", &font) + space::S * 4.0;
+    let left = (rect.center().x - width / 2.0).max(rect.left());
+    let rect = Rect::from_min_max(pos2(left, rect.top()), rect.max);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = space::S;
         let words = |ui: &mut egui::Ui, t: &str| {
             ui.label(egui::RichText::new(t).font(font.clone()).color(p.text2));
         };
         words(ui, "Every");
-        let days = sched::days_selector(&form.days);
         let r = ui.add(egui::Button::new(egui::RichText::new(&days).font(font.clone()).color(p.text)).fill(p.faint))
             .on_hover_text("The days it runs");
         crate::anchors::record(ui.ctx(), "draft.schedule.days", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
@@ -154,7 +167,7 @@ pub(crate) fn when_line(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, rec
         words(ui, "at");
         let id = egui::Id::unique(("schedule-clock", draft_id));
         let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| form.clock());
-        let field = ui.add(egui::TextEdit::singleline(&mut typed).font(font.clone()).desired_width(52.0).align(egui::Align2::CENTER_CENTER));
+        let field = ui.add(egui::TextEdit::singleline(&mut typed).font(font.clone()).desired_width(CLOCK_W).align(egui::Align2::CENTER_CENTER));
         crate::anchors::record(ui.ctx(), "draft.schedule.clock", crate::anchors::Anchor { visual: field.rect, hit: Some(field.rect), text: None });
         if field.changed() {
             ui.data_mut(|d| d.insert_temp(id, typed.clone()));
@@ -164,7 +177,6 @@ pub(crate) fn when_line(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, rec
             set_form_checked(app, draft_id, &typed);
             ui.data_mut(|d| d.remove::<String>(id));
         }
-        let zone = app.client.state.hub.effective_time_zone.clone().unwrap_or_default();
         if !zone.is_empty() {
             ui.label(egui::RichText::new(zone).font(theme_caption()).color(p.text2));
         }
@@ -200,7 +212,12 @@ pub(crate) fn below(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, now: i6
     let header = sched::header(&app.client.state, &d, zone);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.y = space::S;
-        ui.horizontal(|ui| {
+        let f = ux::font(text::UI);
+        let measure = |ui: &egui::Ui, t: &str| ui.fonts_mut(|x| x.layout_no_wrap(t.to_owned(), f.clone(), p.text).size().x);
+        let radio = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        let w = sched::RUN_MODES.iter().map(|(_, l)| measure(ui, l) + radio).sum::<f32>() + space::M;
+        ui.allocate_ui_with_layout(vec2(w, control::HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = space::M;
             for (mode, label) in sched::RUN_MODES {
                 let on = form.run_mode == mode;
                 let r = ui.radio(on, label);
@@ -230,7 +247,10 @@ pub(crate) fn below(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, now: i6
         }
         if let Some(key) = sched::key_of(&d) {
             let paused = sched::find(&app.client.state, &key).is_some_and(|s| s.paused);
-            ui.horizontal(|ui| {
+            let pad = ui.spacing().button_padding.x * 2.0;
+            let w = ["Run now", header.pause.unwrap_or(""), "Delete"].iter().map(|t| measure(ui, t) + pad).sum::<f32>() + space::S * 2.0;
+            ui.allocate_ui_with_layout(vec2(w, control::HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
                 if header.run_now && action_button(ui, "Run now", "draft.schedule.runNow").clicked() {
                     actions.push(Action::RunScheduleNow(key.clone()));
                 }
@@ -243,7 +263,7 @@ pub(crate) fn below(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, now: i6
                     actions.push(Action::DeleteSchedule(key.clone()));
                 }
             });
-            runs(ui, app, &key, now, actions);
+            runs(ui, app, &key, now, zone, actions);
         }
     });
 }
@@ -262,14 +282,14 @@ fn action_button(ui: &mut egui::Ui, label: &str, anchor: &str) -> egui::Response
 }
 
 /// **Runs**: the threads it started, as ordinary rows; opening one goes to that thread.
-fn runs(ui: &mut egui::Ui, app: &mut HirdApp, key: &ScheduleKey, now: i64, actions: &mut Vec<Action>) {
+fn runs(ui: &mut egui::Ui, app: &mut HirdApp, key: &ScheduleKey, now: i64, zone: hird_core::time::Zone, actions: &mut Vec<Action>) {
     let p = app.p;
     let runs = sched::runs(&app.client.state, key);
     let skipped = sched::find(&app.client.state, key).map(|s| s.runs.iter().take(5).filter(|r| r.outcome != hird_protocol::ScheduleRunOutcome::Started).cloned().collect::<Vec<_>>()).unwrap_or_default();
     ui.add_space(space::S);
     ui.label(egui::RichText::new(format!("Runs · {}", runs.len())).font(theme_caption()).color(p.text2));
     for r in skipped {
-        let at = r.at.as_str().get(..16).unwrap_or(r.at.as_str()).replace('T', " ");
+        let at = hird_core::time::secs(&r.at).map_or_else(|| r.at.to_string(), |t| hird_core::time::moment_in(t, zone));
         let what = match r.outcome {
             hird_protocol::ScheduleRunOutcome::Skipped => "skipped",
             _ => "failed",
@@ -292,5 +312,4 @@ fn runs(ui: &mut egui::Ui, app: &mut HirdApp, key: &ScheduleKey, now: i64, actio
             actions.push(Action::Open(k.clone()));
         }
     }
-    let _ = control::HEIGHT;
 }

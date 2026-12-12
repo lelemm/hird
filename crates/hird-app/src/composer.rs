@@ -1959,7 +1959,8 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
         ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), dshell::TITLEBAR), egui::Sense::hover());
-            let g = widgets::elided(ui, "New thread", &crate::ux::font(tx::TITLE), p.text, (right - bar.left()).max(1.0));
+            let title = hird_core::schedules::draft_title(&d).unwrap_or_else(|| "New thread".to_owned());
+            let g = widgets::elided(ui, &title, &crate::ux::font(tx::TITLE), p.text, (right - bar.left()).max(1.0));
             let tr = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - g.size().y / 2.0), g.size());
             if right > bar.left() {
                 ui.painter().galley(tr.min, g, p.text);

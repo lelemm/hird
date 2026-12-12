@@ -33,6 +33,8 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("schedules-list", "schedules-list"),
+    ("schedules-draft", "schedules-draft"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1216,6 +1218,11 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         }
         crate::project_icons::demo_fixture(app);
         if matches!(scene,"settings-browser"|"settings-dialog"){crate::settings::projects::demo_icon_dialog(app,scene=="settings-browser");}
+        return;
+    }
+    if matches!(id, "schedules-list" | "schedules-draft") {
+        setup(app, "03");
+        schedules_fixture(app, id == "schedules-draft");
         return;
     }
     if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
@@ -3815,4 +3822,55 @@ fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
     let mut writer = enc.write_header().map_err(|e| e.to_string())?;
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
     writer.write_image_data(&bytes).map_err(|e| e.to_string())
+}
+
+/// The Schedules tab (P627): two schedules on the first connected target's first project, one
+/// paused, and (for the draft) the first one open.
+fn schedules_fixture(app: &mut HirdApp, open: bool) {
+    use hird_protocol::{Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunMode, ScheduleRunOutcome, ScheduleWhen, WeeklyWhen};
+    let Some(target) = app.client.state.targets.iter().find(|t| t.connected()).map(|t| t.entry.id.clone()) else { return };
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == target)
+        && let Some(d) = t.entry.state.daemon.as_mut()
+    {
+        d.schedules = true;
+    }
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == target) && t.entry.state.daemon.is_none() {
+        t.entry.state.daemon = serde_json::from_value(serde_json::json!({ "build": "demo", "older": false, "schemaHashMatches": true, "schedules": true })).ok();
+    }
+    app.client.state.hub.effective_time_zone = Some("America/Sao_Paulo".into());
+    let Some(project) = app.client.state.projects.iter().find(|p| p.target == target).cloned() else { return };
+    let Some(instance) = app.client.state.target(&target).and_then(|t| t.providers.first()).map(|p| p.instance.clone()) else { return };
+    let at = |secs: i64| hird_core::time::timestamp(STORY_NOW + secs);
+    let make = |id: &str, title: &str, days: Vec<u8>, hour: u8, prompt: &str, paused: bool, runs: Vec<ScheduleRun>| Schedule {
+        id: ScheduleId::new(id),
+        draft: ScheduleDraft {
+            title: title.into(),
+            when: ScheduleWhen::Weekly(WeeklyWhen { days, hour, minute: 0, time_zone: "America/Sao_Paulo".into() }),
+            instance: instance.clone(),
+            project: Some(hird_protocol::ProjectId::new(project.wire_id.clone())),
+            cwd: hird_protocol::TargetPath::new(&project.folder),
+            model: None, effort: None, mode: None,
+            prompt: prompt.into(),
+            run_mode: ScheduleRunMode::NewThread,
+        },
+        paused,
+        next_run_at: (!paused).then(|| at(3 * 3600)),
+        thread_id: None,
+        runs,
+        created_at: at(-86_400 * 7),
+    };
+    let skipped = ScheduleRun { at: at(-3600), outcome: ScheduleRunOutcome::Skipped, thread_id: None,
+        message: Some("The previous run was still running.".into()), manual: false };
+    app.client.state.schedules.insert(target.clone(), vec![
+        make("sch-1", "Morning triage", vec![1, 2, 3, 4, 5], 8, "Look at the checks that failed on main overnight and open a fix for each.", false, vec![skipped]),
+        make("sch-2", "Weekly dependency bump", vec![1], 9, "Update the dependencies and open a pull request.", true, vec![]),
+    ]);
+    app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+    if open {
+        let key = hird_core::schedules::ScheduleKey { target, id: ScheduleId::new("sch-1") };
+        if let Some(id) = app.client.open_schedule(&key) {
+            app.ui.settings = false;
+            app.ui.history.visit(hird_core::history::Place::Draft(id), None);
+        }
+    }
 }
