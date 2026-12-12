@@ -151,6 +151,7 @@ fn has_effect(app: &HirdApp, cmd: Cmd, key: &ThreadKey, actions: &[Action], out:
     match cmd {
         Cmd::Commander => app.ui.commander.as_ref().is_some_and(|p| p.query.is_empty()),
         Cmd::SearchThreads => app.ui.focus_search,
+        Cmd::GoToSchedules => app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules,
         Cmd::NeedsNext => matches!(actions, [Action::NeedsNext, Action::TypeHere]),
         Cmd::JumpToBottom => app.ui.scroll_end,
         Cmd::PrevMessage | Cmd::NextMessage => {

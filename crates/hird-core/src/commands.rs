@@ -32,6 +32,8 @@ pub enum Cmd {
     // Go to
     Commander,
     SearchThreads,
+    /// The sidebar's Schedules tab (P627).
+    GoToSchedules,
     FindThread,
     NeedsNext,
     NextUnseen,
@@ -285,6 +287,7 @@ pub static COMMANDS: &[CommandDef] = &[
     // ── Go to
     def(Cmd::Commander, "commander", "Commander", "Open this list.", &["palette", "commands", "actions"], G::GoTo, &["Ctrl+Space"]),
     def(Cmd::SearchThreads, "search-threads", "Search threads", "Focus the sidebar's search field.", &["filter"], G::GoTo, &["Ctrl+K"]),
+    def(Cmd::GoToSchedules, "go-to-schedules", "Go to Schedules", "Show the schedules in the sidebar: saved prompts that start threads by themselves.", &["schedule", "recurring", "cron", "timer", "routine"], G::GoTo, &[]),
     step(def(Cmd::FindThread, "find-thread", "Find a thread…", "Find any thread by title or id across every target, and open it.", &["go to", "open", "jump", "switch"], G::GoTo, &["Ctrl+P"]), StepKind::Thread),
     def(Cmd::NeedsNext, "needs-next", "Next thread that needs you", "Open the next thread waiting on you, at its request.", &["approval", "question", "attention", "waiting"], G::GoTo, &["Ctrl+J"]),
     def(Cmd::JumpToBottom, "jump-to-bottom", "Jump to the bottom", "Scroll the open thread to its newest message.", &["latest", "end", "new messages", "scroll"], G::GoTo, &["Ctrl+End"]),
@@ -777,6 +780,7 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         ),
         Cmd::Commander
         | Cmd::SearchThreads
+        | Cmd::GoToSchedules
         | Cmd::Settings
         | Cmd::SettingsPage
         | Cmd::ToggleSidebar

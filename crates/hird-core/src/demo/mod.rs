@@ -375,6 +375,21 @@ impl DemoHub {
         inner.set_state_now(key, ThreadState::NeedsAttention);
     }
 
+    /// A schedule's run opens `key`'s newest turn (P627): the divider `hirdd` journals before
+    /// the prompt, and the summary names the schedule.
+    pub fn schedule_run(&self, key: &ThreadKey, schedule: &str, text: &str) {
+        let mut inner = self.inner.borrow_mut();
+        let turn = inner.fleet.threads.get(key).and_then(|t| t.items.last().map(|i| i.turn_id.clone())).unwrap_or_else(|| "run-turn".into());
+        let notice = ItemBody::Notice(hird_protocol::NoticeItem {
+            notice_kind: hird_protocol::NoticeKind::Info, text: text.to_owned(), body: None, about: None,
+            details: Some(json!({ "type": "scheduleRun", "scheduleId": schedule, "manual": false })),
+        });
+        inner.emit_now(key, ThreadEvent::ItemCompleted(ItemEvent { item: done("schedule-run", turn.as_str(), notice) }));
+        if let Some(t) = inner.fleet.threads.get_mut(key) {
+            t.summary.schedule = Some(hird_protocol::ScheduleId::new(schedule));
+        }
+    }
+
     /// The agent of `key` proposes a schedule (`propose_schedule`, P627): a pending
     /// `scheduleProposal` request, as `hirdd` raises it. Returns its request id.
     pub fn propose_schedule(&self, key: &ThreadKey, draft: hird_protocol::ScheduleDraft) -> String {

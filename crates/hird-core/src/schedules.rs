@@ -375,6 +375,15 @@ pub fn runs(state: &AppState, key: &ScheduleKey) -> Vec<ThreadKey> {
     rows.into_iter().map(|(_, k)| k.clone()).collect()
 }
 
+/// The schedule a thread is a run of, by name (P627): its title, or "Schedule" once the
+/// schedule is gone or not known yet. `None` for a thread no schedule started.
+pub fn run_of(state: &AppState, key: &ThreadKey) -> Option<String> {
+    let id = state.summary(key)?.schedule.as_ref()?;
+    let name = state.schedules.get(&key.target).and_then(|l| l.iter().find(|s| &s.id == id))
+        .map(|s| if s.draft.title.is_empty() { first_line(&s.draft.prompt) } else { s.draft.title.clone() });
+    Some(name.unwrap_or_else(|| "Schedule".to_owned()))
+}
+
 /// A row's mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleMark {

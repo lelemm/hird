@@ -327,3 +327,46 @@ fn a_pending_proposal_leaves_the_composer_free() {
     let CardState::Confirmed { summary, .. } = state_of(&c, &k, &id) else { panic!() };
     assert_eq!(summary, sched::SAVED);
 }
+
+/// A run is told from other threads (P627): its row has the clock and its schedule's name,
+/// and its divider opens the schedule.
+#[test]
+fn a_run_shows_its_schedule_on_its_row_and_divider() {
+    use hird_core::row_view::MetaKind;
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    c.save_schedule(d);
+    settle(&mut c, &hub);
+    let key = c.open_schedule_key().unwrap();
+    // A thread the schedule started.
+    let listed = |c: &hird_core::client::Client| {
+        let map = hird_core::attention::AttentionMap::compute(&c.state);
+        hird_core::sidebar::sections(&c.state, &map, hird_core::sidebar::Grouping::default(), hird_core::sidebar::Ordering::default(), "", Default::default(), common::NOW, hird_core::time::Zone::new(0))
+    };
+    let run = listed(&c).iter().flat_map(|s| s.rows.iter()).find(|r| r.key.target == devbox && r.line2.is_some()).expect("a listed thread").key.clone();
+    c.state.threads.get_mut(&run).unwrap().summary.schedule = Some(key.id.clone());
+    assert_eq!(sched::run_of(&c.state, &run).as_deref(), Some("Triage the failing checks on main"));
+    let secs = listed(&c);
+    let (s, row) = secs.iter().find_map(|s| s.rows.iter().find(|r| r.key == run).map(|r| (s, r))).expect("the run is listed");
+    let view = hird_core::row_view::sidebar_row(&c.state, s, row);
+    assert!(view.meta.iter().any(|m| m.kind == MetaKind::Schedule { name: "Triage the failing checks on main".into() }), "{:?}", view.meta);
+    // Once the schedule is gone the run still says it was one.
+    c.delete_schedule(&key);
+    settle(&mut c, &hub);
+    assert_eq!(sched::run_of(&c.state, &run).as_deref(), Some("Schedule"));
+
+    let divider: hird_protocol::Item = serde_json::from_value(serde_json::json!({
+        "id": "sched-run-1", "turnId": "t1", "kind": "notice", "status": "completed", "noticeKind": "info",
+        "text": "Started by schedule · Weekdays 08:00",
+        "details": { "type": "scheduleRun", "scheduleId": "sch-9", "title": "Morning", "manual": false },
+    })).unwrap();
+    match hird_core::wake::row(&divider, hird_core::time::Zone::new(0)) {
+        Some(hird_core::wake::Row::ScheduleRun { label, schedule }) => {
+            assert_eq!(label, "Started by schedule · Weekdays 08:00");
+            assert_eq!(schedule.as_str(), "sch-9");
+        }
+        other => panic!("{other:?}"),
+    }
+}
