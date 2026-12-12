@@ -1446,6 +1446,10 @@ impl Inner {
                 }
                 self.ready.push_back(result(id, json!({ "branches": branches })));
             }
+            // Schedules (P627): kept in memory; a run is recorded, not started.
+            m::SCHEDULE_LIST | m::SCHEDULE_SAVE | m::SCHEDULE_SET_PAUSED | m::SCHEDULE_RUN_NOW | m::SCHEDULE_DELETE => {
+                self.schedule_call(id, target, method, &p);
+            }
             // A project's checkouts (P609): its folder on `main`, then what was created here.
             m::WORKTREE_LIST | m::WORKTREE_CREATE => {
                 let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -2147,6 +2151,69 @@ impl Inner {
     }
 
     /// `project/updated`, and every summary on the target again (their projects moved).
+    /// The demo's `schedule/*` (P627), as `hirdd` answers them: a never-ask mode is refused.
+    fn schedule_call(&mut self, id: RpcId, target: &TargetId, method: &str, p: &Value) {
+        use hird_protocol::{Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunOutcome};
+        let now = crate::time::timestamp(self.fleet.base);
+        let sid = p.get("id").and_then(Value::as_str).map(ScheduleId::new);
+        let list = self.fleet.schedules.entry(target.clone()).or_default();
+        let changed = |s: &Schedule| routed(target, m::SCHEDULE_CHANGED, json!({ "schedule": s }));
+        match method {
+            m::SCHEDULE_LIST => self.ready.push_back(result(id, json!({ "schedules": list }))),
+            m::SCHEDULE_SAVE => {
+                let Ok(draft) = serde_json::from_value::<ScheduleDraft>(p["draft"].clone()) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "draft is invalid"));
+                    return;
+                };
+                let never = draft.mode.as_ref().is_some_and(|mode| self.fleet.providers.get(target).into_iter().flatten()
+                    .filter(|d| d.instance == draft.instance).flat_map(|d| &d.modes).any(|x| &x.id == mode && x.never_asks()));
+                if never {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "A never-ask mode cannot be saved in a schedule (N37)."));
+                    return;
+                }
+                let list = self.fleet.schedules.entry(target.clone()).or_default();
+                let next = Some(crate::time::timestamp(self.fleet.base + 3600));
+                let s = match sid.and_then(|sid| list.iter_mut().find(|s| s.id == sid)) {
+                    Some(s) => {
+                        s.draft = draft;
+                        s.clone()
+                    }
+                    None => {
+                        self.counter += 1;
+                        let s = Schedule { id: ScheduleId::new(format!("sch-{}", self.counter)), draft, paused: false, next_run_at: next,
+                            thread_id: None, runs: vec![], created_at: now };
+                        list.push(s.clone());
+                        s
+                    }
+                };
+                self.ready.push_back(result(id, json!({ "schedule": s })));
+                self.ready.push_back(changed(&s));
+            }
+            _ => {
+                let Some(pos) = sid.and_then(|sid| list.iter().position(|s| s.id == sid)) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "no such schedule"));
+                    return;
+                };
+                if method == m::SCHEDULE_DELETE {
+                    let gone = list.remove(pos).id;
+                    self.ready.push_back(result(id, json!({})));
+                    self.ready.push_back(routed(target, m::SCHEDULE_CHANGED, json!({ "deleted": gone })));
+                    return;
+                }
+                let s = &mut list[pos];
+                if method == m::SCHEDULE_SET_PAUSED {
+                    s.paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                    s.next_run_at = (!s.paused).then(|| crate::time::timestamp(self.fleet.base + 3600));
+                } else {
+                    s.runs.insert(0, ScheduleRun { at: now, outcome: ScheduleRunOutcome::Started, thread_id: None, message: None, manual: true });
+                }
+                let s = s.clone();
+                self.ready.push_back(result(id, json!({ "schedule": s })));
+                self.ready.push_back(changed(&s));
+            }
+        }
+    }
+
     fn projects_changed(&mut self, target: &TargetId) {
         let projects = self.fleet.projects.get(target).cloned().unwrap_or_default();
         self.ready.push_back(routed(target, m::PROJECT_UPDATED, json!({ "projects": projects })));
@@ -2233,7 +2300,7 @@ impl Inner {
         let users = k(USERS);
         for t in &mut self.fleet.targets {
             if t.id == users.target {
-                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, worktree_base: true, project_clone: false, terminal_unavailable_reason: None });
+                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, worktree_base: true, schedules: false, project_clone: false, terminal_unavailable_reason: None });
             }
         }
         self.targets_changed();
@@ -2305,7 +2372,7 @@ impl Inner {
         t.state = ConnectionState {
             status,
             detail: detail.map(str::to_owned),
-            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, worktree_base: false, project_clone: false, terminal_unavailable_reason: None }),
+            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, worktree_base: false, schedules: false, project_clone: false, terminal_unavailable_reason: None }),
             update: None,
         };
         if let Some(e) = enabled {
@@ -2463,7 +2530,7 @@ impl Inner {
                 }
                 // This hirdd can change the time limit (Capability::BudgetTimeLimit).
                 if let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == root.target().as_ref()) {
-                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, worktree_base: true, project_clone: false, terminal_unavailable_reason: None });
+                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, worktree_base: true, schedules: false, project_clone: false, terminal_unavailable_reason: None });
                 }
                 self.targets_changed();
                 // What the root's target says when its budget changes (D164).

@@ -2033,11 +2033,14 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
                     ui.spacing_mut().item_spacing.x = space::XS;
                     let start = ui.min_rect();
                     let _ = start;
-                    let why = if d.target.is_none() { Some("Choose a project to start the thread.") } else { blocked.as_deref() };
+                    let schedule_why = d.schedule.as_ref().and_then(|_| hird_core::schedules::blocked(&app.client.state, &d));
+                    let why = if d.schedule.is_some() { schedule_why } else if d.target.is_none() { Some("Choose a project to start the thread.") } else { blocked.as_deref() };
+                    // A schedule draft saves the schedule (P627); its prompt is the user's text.
+                    let primary = if d.schedule.is_some() { hird_core::schedules::SAVE } else { "Send" };
                     if starting {
                         composer_button(ui, &p, false, "Starting…", None, false);
                     } else {
-                        let r = composer_button(ui, &p, true, "Send", Some("Enter"), has && why.is_none());
+                        let r = composer_button(ui, &p, true, primary, Some("Enter"), has && why.is_none());
                         let r = match why {
                             Some(w) if has => r.on_hover_text(w),
                             _ => r,
@@ -2086,6 +2089,17 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
     }
     let mut new_project = None;
     egui::CentralPanel::no_frame().show(ui, |ui| {
+        if d.schedule.is_some() {
+            // A schedule draft (P627): the *when* in front of the sentence, the run mode,
+            // the header's actions and the runs under it.
+            let room = ui.max_rect();
+            let step = hird_core::design::control::HEIGHT * 2.0 + hird_core::design::space::S;
+            let when = egui::Rect::from_min_size(egui::pos2(room.left(), room.center().y - step - hird_core::design::control::HEIGHT), egui::vec2(room.width(), hird_core::design::control::HEIGHT));
+            crate::schedules_ui::when_line(ui, app, id, when);
+            let below = egui::Rect::from_min_max(egui::pos2(room.left(), room.center().y + step), room.max);
+            let now = chrono::Utc::now().timestamp();
+            crate::schedules_ui::below(ui, app, id, now, below, actions);
+        }
         new_project = draft_sentence(ui, app, &d, actions);
     });
     if let Some(target) = new_project {
@@ -2127,10 +2141,11 @@ fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::Ne
         app.client.want_worktrees(project);
     }
     let s = hird_core::worktrees::sentence(&app.client.state, d);
+    let lead = if d.schedule.is_some() { hird_core::schedules::LEAD } else { LEAD };
     let font = theme::ui(tx::SECTION.size);
     let width = |ui: &egui::Ui, t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), p.text2).size().x);
     let gap = space::S;
-    let first = width(ui, LEAD) + gap + width(ui, &s.project) + control::PAD_X * 2.0;
+    let first = width(ui, lead) + gap + width(ui, &s.project) + control::PAD_X * 2.0;
     let second = s.worktree.as_ref().map(|w| width(ui, JOIN) + gap + width(ui, w) + control::PAD_X * 2.0);
     let room = ui.max_rect().shrink2(egui::vec2(space::M, 0.0));
     let one_line = second.is_none_or(|w| first + gap + w <= room.width());
@@ -2153,7 +2168,7 @@ fn draft_sentence(ui: &mut egui::Ui, app: &mut HirdApp, d: &hird_core::state::Ne
             let last = if one_line { 2 } else { i + 1 };
             while part < last {
                 if part == 0 {
-                    words(ui, LEAD);
+                    words(ui, lead);
                     if let Some(project) = d.project.as_deref().and_then(|id| app.client.state.project(id)) {
                         let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
                         crate::project_icons::paint_project(ui, app, r, &project.id, &project.name);

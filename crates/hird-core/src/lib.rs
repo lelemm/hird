@@ -69,6 +69,7 @@ pub mod row_view;
 pub mod running_commands;
 pub mod shell_block;
 pub mod shell_layout;
+pub mod schedules;
 pub mod selection;
 pub mod sending;
 pub mod sidebar;

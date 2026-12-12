@@ -1,0 +1,572 @@
+//! Schedules (P627, *Proposed*; docs/07-ui.md#schedules-tab): saved prompts that start
+//! threads by themselves, in a tab of their own. The shared model the desktop sidebar and the
+//! Android client draw: the **Threads | Schedules** switch, the list, and a schedule's draft.
+//!
+//! A schedule opens as a new-thread draft ([`crate::state::NewThreadDraft`]) carrying a
+//! [`ScheduleForm`]: the same sentence, prompt and control row, with a *when* in front and
+//! **Save** as its primary button. Its runs are ordinary threads whose summary names the
+//! schedule.
+
+use std::collections::BTreeMap;
+
+use hird_protocol::{
+    InstanceId, ModeId, OpId, Schedule, ScheduleDraft, ScheduleId, ScheduleRunMode, ScheduleRunOutcome, ScheduleWhen,
+    TargetId, TargetPath, WeeklyWhen,
+};
+
+use crate::key::ThreadKey;
+use crate::state::{AppState, NewThreadDraft};
+use crate::time;
+
+/// The switch's words.
+pub const THREADS: &str = "Threads";
+/// The switch's words.
+pub const SCHEDULES: &str = "Schedules";
+/// What a schedule's sentence says after the *when* ("Every weekday at 08:00, create a thread
+/// for ‹project› in the worktree ‹worktree›").
+pub const LEAD: &str = "create a thread for";
+/// The primary button of a schedule draft.
+pub const SAVE: &str = "Save";
+/// N37: a never-ask mode is confirmed on one thread each time and never remembered.
+pub const NEVER_ASK: &str = "A mode that never asks cannot be saved in a schedule. Choose another mode.";
+/// Saving needs the hub's user time, which the schedule keeps so it can fire with the hub away.
+pub const NO_ZONE: &str = "The hub's time zone is not known yet.";
+/// A schedule draft with no project yet.
+pub const CHOOSE_PROJECT: &str = "Choose a project for the schedule.";
+/// An empty prompt.
+pub const EMPTY_PROMPT: &str = "Write the prompt each run sends.";
+/// No days.
+pub const NO_DAYS: &str = "Choose at least one day.";
+/// The target's `hirdd` predates schedules.
+pub const UNSUPPORTED: &str = "This machine's hirdd cannot keep schedules yet; update it.";
+/// The empty list.
+pub const EMPTY: &str = "No schedules yet. New starts one.";
+/// The run-mode choices, in menu order.
+pub const RUN_MODES: [(ScheduleRunMode, &str); 2] =
+    [(ScheduleRunMode::NewThread, "A new thread each run"), (ScheduleRunMode::SameThread, "Continue the same thread")];
+
+/// Which list the sidebar shows (P627).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SidebarTab {
+    /// The thread list.
+    #[default]
+    Threads,
+    /// The schedules.
+    Schedules,
+}
+
+impl SidebarTab {
+    /// Its word in the switch.
+    pub fn label(self) -> &'static str {
+        match self {
+            SidebarTab::Threads => THREADS,
+            SidebarTab::Schedules => SCHEDULES,
+        }
+    }
+}
+
+/// A schedule on a target.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ScheduleKey {
+    /// Its target.
+    pub target: TargetId,
+    /// The schedule there.
+    pub id: ScheduleId,
+}
+
+/// Where saving a schedule draft is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FormStatus {
+    /// Being edited.
+    #[default]
+    Editing,
+    /// `schedule/save` was sent.
+    Saving,
+    /// The target refused, in words.
+    Failed(String),
+}
+
+/// The schedule part of a new-thread draft: the *when*, the run mode, and which schedule it
+/// edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleForm {
+    /// The schedule it edits; `None` for a new one.
+    pub id: Option<ScheduleId>,
+    /// The title; the prompt's first line when empty.
+    pub title: String,
+    /// ISO weekdays, 1 (Monday) through 7 (Sunday), ascending.
+    pub days: Vec<u8>,
+    /// Hour, 0–23, in the hub's user time.
+    pub hour: u8,
+    /// Minute, 0–59.
+    pub minute: u8,
+    /// New thread each run, or the same thread.
+    pub run_mode: ScheduleRunMode,
+    /// Saving.
+    pub status: FormStatus,
+    /// The operation id of the save in flight, kept until it is answered (no blind retries).
+    pub op: Option<OpId>,
+}
+
+impl Default for ScheduleForm {
+    fn default() -> Self {
+        Self { id: None, title: String::new(), days: vec![1, 2, 3, 4, 5], hour: 8, minute: 0,
+            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None }
+    }
+}
+
+impl ScheduleForm {
+    /// The form of a saved schedule.
+    pub fn of(schedule: &Schedule) -> Self {
+        let mut form = Self { id: Some(schedule.id.clone()), title: schedule.draft.title.clone(),
+            run_mode: schedule.draft.run_mode.clone(), ..Self::default() };
+        if let ScheduleWhen::Weekly(w) = &schedule.draft.when {
+            form.days = normal_days(&w.days);
+            form.hour = w.hour.min(23);
+            form.minute = w.minute.min(59);
+        }
+        form
+    }
+
+    /// Adds or removes one day (ISO 1–7).
+    pub fn toggle_day(&mut self, day: u8) {
+        if !(1..=7).contains(&day) {
+            return;
+        }
+        if let Some(i) = self.days.iter().position(|d| *d == day) {
+            self.days.remove(i);
+        } else {
+            self.days.push(day);
+            self.days.sort_unstable();
+        }
+    }
+
+    /// The hour as typed: "08:00".
+    pub fn clock(&self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+
+    /// Sets the hour from "8", "08:30", "8.30" or "0830"; false when it is not a time.
+    pub fn set_clock(&mut self, text: &str) -> bool {
+        match parse_clock(text) {
+            Some((h, m)) => {
+                self.hour = h;
+                self.minute = m;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Parses a time of day: "8", "08:30", "8.30", "0830".
+pub fn parse_clock(text: &str) -> Option<(u8, u8)> {
+    let t = text.trim();
+    let (h, m) = match t.split_once([':', '.', 'h']) {
+        Some((h, m)) => (h, if m.is_empty() { "0" } else { m }),
+        None if t.len() == 4 && t.chars().all(|c| c.is_ascii_digit()) => (&t[..2], &t[2..]),
+        None => (t, "0"),
+    };
+    let (h, m) = (h.trim().parse::<u8>().ok()?, m.trim().parse::<u8>().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+fn normal_days(days: &[u8]) -> Vec<u8> {
+    let mut d: Vec<u8> = days.iter().copied().filter(|d| (1..=7).contains(d)).collect();
+    d.sort_unstable();
+    d.dedup();
+    d
+}
+
+const SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const LONG: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+/// The day choices of the sentence's day menu: the three sets, then each day (toggled).
+pub const DAY_SETS: [(&str, &[u8]); 3] = [("Every day", &[1, 2, 3, 4, 5, 6, 7]), ("Weekdays", &[1, 2, 3, 4, 5]), ("Weekends", &[6, 7])];
+
+/// A day's full name (ISO 1–7).
+pub fn day_name(day: u8) -> &'static str {
+    LONG.get(usize::from(day.clamp(1, 7) - 1)).copied().unwrap_or("Monday")
+}
+
+/// The day selector's value in the sentence, after "Every": "day", "weekday", "weekend day",
+/// "Monday", "Mon, Wed, Fri".
+pub fn days_selector(days: &[u8]) -> String {
+    let d = normal_days(days);
+    match d.as_slice() {
+        [] => "…".to_owned(),
+        [1, 2, 3, 4, 5, 6, 7] => "day".to_owned(),
+        [1, 2, 3, 4, 5] => "weekday".to_owned(),
+        [6, 7] => "weekend day".to_owned(),
+        [one] => day_name(*one).to_owned(),
+        many => many.iter().map(|d| SHORT[usize::from(d - 1)]).collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// The *when* in words, for the list's line 2 and the run divider: "Weekdays 08:00",
+/// "Every day 08:00", "Mondays 08:00", "Mon, Wed 08:00".
+pub fn when_words(when: &ScheduleWhen) -> String {
+    match when {
+        ScheduleWhen::Weekly(w) => {
+            let d = normal_days(&w.days);
+            let days = match d.as_slice() {
+                [1, 2, 3, 4, 5, 6, 7] => "Every day".to_owned(),
+                [1, 2, 3, 4, 5] => "Weekdays".to_owned(),
+                [6, 7] => "Weekends".to_owned(),
+                [one] => format!("{}s", day_name(*one)),
+                many => many.iter().map(|d| SHORT[usize::from(d - 1)]).collect::<Vec<_>>().join(", "),
+            };
+            format!("{days} {:02}:{:02}", w.hour.min(23), w.minute.min(59))
+        }
+        ScheduleWhen::Unknown(_) => "Unknown schedule".to_owned(),
+    }
+}
+
+/// Whether the target's `hirdd` keeps schedules.
+pub fn supported(state: &AppState, target: &TargetId) -> bool {
+    state.target(target).is_some_and(|t| t.connected() && t.entry.state.daemon.as_ref().is_some_and(|d| d.schedules))
+}
+
+/// Whether a mode skips approvals (N37): refused in a schedule.
+pub fn never_asks(state: &AppState, target: &TargetId, instance: &InstanceId, mode: &ModeId) -> bool {
+    state.target(target).and_then(|t| t.provider(instance))
+        .and_then(|p| p.modes.iter().find(|m| &m.id == mode))
+        .is_some_and(hird_protocol::ModeInfo::never_asks)
+}
+
+/// The instance a draft would use: the chosen one, else the target's first ready one.
+pub fn instance_of(state: &AppState, draft: &NewThreadDraft) -> Option<InstanceId> {
+    let target = state.target(draft.target.as_ref()?)?;
+    draft.instance.clone().or_else(|| {
+        target.providers.iter().find(|p| p.status == hird_protocol::ProviderStatus::Ready).map(|p| p.instance.clone())
+    })
+}
+
+/// Why a schedule draft cannot be saved yet, in words; `None` when it can.
+pub fn blocked(state: &AppState, draft: &NewThreadDraft) -> Option<&'static str> {
+    let form = draft.schedule.as_ref()?;
+    let Some(target) = draft.target.as_ref() else { return Some(CHOOSE_PROJECT) };
+    if !supported(state, target) {
+        return Some(UNSUPPORTED);
+    }
+    if draft.cwd.is_none() {
+        return Some(CHOOSE_PROJECT);
+    }
+    if form.days.is_empty() {
+        return Some(NO_DAYS);
+    }
+    if let Some(instance) = instance_of(state, draft) {
+        // No mode chosen runs in the harness's default, which `hirdd` refuses too when it
+        // never asks.
+        let mode = draft.mode.clone().or_else(|| state.target(target).and_then(|t| t.provider(&instance))
+            .and_then(|p| p.modes.iter().find(|m| m.is_default).map(|m| m.id.clone())));
+        if mode.is_some_and(|mode| never_asks(state, target, &instance, &mode)) {
+            return Some(NEVER_ASK);
+        }
+    }
+    if draft.draft.text.trim().is_empty() {
+        return Some(EMPTY_PROMPT);
+    }
+    if state.hub.effective_time_zone.is_none() {
+        return Some(NO_ZONE);
+    }
+    None
+}
+
+/// What `schedule/save` sends for a schedule draft, or why it cannot be saved.
+pub fn wire_draft(state: &AppState, draft: &NewThreadDraft) -> Result<ScheduleDraft, &'static str> {
+    if let Some(why) = blocked(state, draft) {
+        return Err(why);
+    }
+    let form = draft.schedule.as_ref().ok_or(CHOOSE_PROJECT)?;
+    let instance = instance_of(state, draft).ok_or(CHOOSE_PROJECT)?;
+    let cwd: TargetPath = draft.cwd.clone().ok_or(CHOOSE_PROJECT)?;
+    let zone = state.hub.effective_time_zone.clone().ok_or(NO_ZONE)?;
+    let project = draft.project.as_deref().and_then(|id| state.project(id)).map(|p| hird_protocol::ProjectId::new(p.wire_id.clone()));
+    let prompt = draft.draft.text.trim().to_owned();
+    let title = if form.title.trim().is_empty() { first_line(&prompt) } else { form.title.trim().to_owned() };
+    Ok(ScheduleDraft {
+        title,
+        when: ScheduleWhen::Weekly(WeeklyWhen { days: normal_days(&form.days), hour: form.hour, minute: form.minute, time_zone: zone }),
+        instance,
+        project,
+        cwd,
+        model: draft.model.clone(),
+        effort: draft.effort.clone(),
+        mode: draft.mode.clone(),
+        prompt,
+        run_mode: form.run_mode.clone(),
+    })
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("Schedule").trim();
+    line.chars().take(80).collect()
+}
+
+/// Fills a new-thread draft from a saved schedule (window-unique project id, prompt text).
+pub fn fill_draft(state: &AppState, target: &TargetId, schedule: &Schedule, draft: &mut NewThreadDraft) {
+    let s = &schedule.draft;
+    draft.target = Some(target.clone());
+    draft.project = s.project.as_ref().and_then(|wire| {
+        state.projects.iter().find(|p| &p.target == target && p.wire_id == wire.as_str()).map(|p| p.id.clone())
+    });
+    draft.cwd = Some(s.cwd.clone());
+    draft.instance = Some(s.instance.clone());
+    draft.model = s.model.clone();
+    draft.effort = s.effort.clone();
+    draft.mode = s.mode.clone();
+    draft.draft.text = s.prompt.clone();
+    draft.schedule = Some(ScheduleForm::of(schedule));
+}
+
+/// The open schedule's key, if the draft edits a saved schedule.
+pub fn key_of(draft: &NewThreadDraft) -> Option<ScheduleKey> {
+    Some(ScheduleKey { target: draft.target.clone()?, id: draft.schedule.as_ref()?.id.clone()? })
+}
+
+/// A saved schedule.
+pub fn find<'a>(state: &'a AppState, key: &ScheduleKey) -> Option<&'a Schedule> {
+    state.schedules.get(&key.target)?.iter().find(|s| s.id == key.id)
+}
+
+/// Puts a schedule into the state, replacing the stored one with the same id.
+pub fn upsert(schedules: &mut BTreeMap<TargetId, Vec<Schedule>>, target: &TargetId, schedule: Schedule) {
+    let list = schedules.entry(target.clone()).or_default();
+    match list.iter_mut().find(|s| s.id == schedule.id) {
+        Some(s) => *s = schedule,
+        None => list.push(schedule),
+    }
+}
+
+/// Removes a schedule from the state.
+pub fn remove(schedules: &mut BTreeMap<TargetId, Vec<Schedule>>, target: &TargetId, id: &ScheduleId) {
+    if let Some(list) = schedules.get_mut(target) {
+        list.retain(|s| &s.id != id);
+    }
+}
+
+/// The runs of a schedule: the threads on its target that name it, newest first.
+pub fn runs(state: &AppState, key: &ScheduleKey) -> Vec<ThreadKey> {
+    let mut rows: Vec<(&hird_protocol::Timestamp, &ThreadKey)> = state.threads.iter()
+        .filter(|(k, r)| k.target == key.target && r.summary.schedule.as_ref() == Some(&key.id))
+        .map(|(k, r)| (&r.summary.created_at, k))
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(a.0));
+    rows.into_iter().map(|(_, k)| k.clone()).collect()
+}
+
+/// A row's mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleMark {
+    /// Waiting for its next run.
+    Clock,
+    /// Paused.
+    Paused,
+    /// The last run failed.
+    Failed,
+}
+
+/// One schedule in the list: line 1 is the mark, the title and the next run; line 2 the
+/// harness logo, the branch and the *when* in words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleRow {
+    /// The schedule.
+    pub key: ScheduleKey,
+    /// Title.
+    pub title: String,
+    /// Mark.
+    pub mark: ScheduleMark,
+    /// Where a thread shows its age: "in 3h", "Paused".
+    pub right: String,
+    /// The provider kind, for the logo (display only — never branched on).
+    pub kind: Option<String>,
+    /// The branch of its folder; empty outside git or when not known.
+    pub branch: String,
+    /// "Weekdays 08:00".
+    pub when: String,
+    /// "Last run skipped", "Last run failed": what the last run did when it did not start.
+    pub note: Option<String>,
+    /// This schedule is open.
+    pub selected: bool,
+}
+
+/// A group of the list: the project (and machine) like the thread list's headers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleSection {
+    /// Stable id.
+    pub id: String,
+    /// The project name, or the folder.
+    pub left: String,
+    /// The machine.
+    pub machine: String,
+    /// Rows, by title.
+    pub rows: Vec<ScheduleRow>,
+}
+
+/// The right end of a row: "in 3h", "now", "Paused".
+pub fn next_words(now: i64, schedule: &Schedule) -> String {
+    if schedule.paused {
+        return "Paused".to_owned();
+    }
+    match schedule.next_run_at.as_ref().and_then(time::secs) {
+        Some(at) if at - now >= 60 => format!("in {}", time::short_age(at - now)),
+        Some(_) => "now".to_owned(),
+        None => String::new(),
+    }
+}
+
+/// The list, grouped by machine and project, filtered by the search text.
+pub fn sections(state: &AppState, filter: &str, now: i64, open: Option<&ScheduleKey>) -> Vec<ScheduleSection> {
+    let needle = filter.trim().to_lowercase();
+    let mut groups: BTreeMap<(String, String, String), ScheduleSection> = BTreeMap::new();
+    for (target, list) in &state.schedules {
+        let machine = state.target_name(target);
+        for s in list {
+            let when = when_words(&s.draft.when);
+            if !needle.is_empty() && !s.draft.title.to_lowercase().contains(&needle) && !when.to_lowercase().contains(&needle)
+                && !s.draft.prompt.to_lowercase().contains(&needle)
+            {
+                continue;
+            }
+            let project = s.draft.project.as_ref()
+                .and_then(|wire| state.projects.iter().find(|p| &p.target == target && p.wire_id == wire.as_str()));
+            let left = project.map_or_else(|| s.draft.cwd.as_str().to_owned(), |p| p.name.clone());
+            let branch = project.and_then(|p| state.worktrees.get(&p.id))
+                .and_then(|ws| ws.iter().find(|w| w.folder == s.draft.cwd || w.root == s.draft.cwd))
+                .and_then(|w| w.branch.clone()).unwrap_or_default();
+            let last = s.runs.first();
+            let mark = if s.paused {
+                ScheduleMark::Paused
+            } else if last.is_some_and(|r| r.outcome == ScheduleRunOutcome::Failed) {
+                ScheduleMark::Failed
+            } else {
+                ScheduleMark::Clock
+            };
+            let note = last.and_then(|r| match r.outcome {
+                ScheduleRunOutcome::Skipped => Some("Last run skipped: the previous one was still running".to_owned()),
+                ScheduleRunOutcome::Failed => Some(r.message.clone().map_or_else(|| "Last run failed".to_owned(), |m| format!("Last run failed: {m}"))),
+                _ => None,
+            });
+            let key = ScheduleKey { target: target.clone(), id: s.id.clone() };
+            let row = ScheduleRow {
+                selected: open == Some(&key),
+                key,
+                title: if s.draft.title.is_empty() { first_line(&s.draft.prompt) } else { s.draft.title.clone() },
+                mark,
+                right: next_words(now, s),
+                kind: state.target(target).and_then(|t| t.provider(&s.draft.instance)).map(|p| p.kind.to_string()),
+                branch,
+                when,
+                note,
+            };
+            let gid = (machine.clone(), left.to_lowercase(), target.to_string());
+            groups.entry(gid).or_insert_with(|| ScheduleSection {
+                id: format!("schedules:{target}:{left}"), left: left.clone(), machine: machine.clone(), rows: vec![],
+            }).rows.push(row);
+        }
+    }
+    let mut out: Vec<ScheduleSection> = groups.into_values().collect();
+    for s in &mut out {
+        s.rows.sort_by(|a, b| crate::sidebar::natural_cmp(&a.title, &b.title));
+    }
+    out
+}
+
+/// A schedule row as every renderer paints it: drawn like a thread row. Line 2 is the harness
+/// logo, the branch, and the *when* in words. A `Clock` row has no state mark of its own: the
+/// renderer draws the scheduled-wake clock in the lead slot.
+pub fn row_view(state: &AppState, row: &ScheduleRow) -> crate::row_view::RowView {
+    use crate::attention::Mark;
+    use crate::row_view::{LeadMark, MetaItem, MetaKind, RowView};
+    let mark = match row.mark {
+        ScheduleMark::Clock => Mark::Idle,
+        ScheduleMark::Paused => Mark::Paused,
+        ScheduleMark::Failed => Mark::Failed,
+    };
+    let name = find(state, &row.key).and_then(|s| state.target(&row.key.target).and_then(|t| t.provider(&s.draft.instance)))
+        .map(|p| p.display_name.clone());
+    let mut meta = vec![MetaItem { kind: MetaKind::Provider { kind: row.kind.clone(), name }, drop: None }];
+    if !row.branch.is_empty() {
+        meta.push(MetaItem { kind: MetaKind::Branch { name: row.branch.clone() }, drop: Some(0) });
+    }
+    meta.push(MetaItem { kind: MetaKind::Location { name: row.when.clone() }, drop: None });
+    RowView {
+        title: row.title.clone(),
+        quiet: row.mark == ScheduleMark::Paused,
+        unread: false,
+        lead: LeadMark { word: mark.word(), mark, fast: false, ultrafast: false },
+        locked: false,
+        forked: false,
+        flow: None,
+        state: None,
+        trailing: row.right.clone(),
+        doing: None,
+        meta,
+        meta_trailing: None,
+        menu: false,
+        is_self: false,
+    }
+}
+
+/// The header of an open schedule: its actions, by what the schedule is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Header {
+    /// **Run now** is offered (a saved schedule on a connected target).
+    pub run_now: bool,
+    /// "Pause" or "Resume".
+    pub pause: Option<&'static str>,
+    /// **Delete** is offered.
+    pub delete: bool,
+    /// The next run, in the hub's user time, in words: "Next run Mon 08:00".
+    pub next: Option<String>,
+}
+
+/// What a schedule draft's header offers.
+pub fn header(state: &AppState, draft: &NewThreadDraft, zone: time::Zone) -> Header {
+    let saved = key_of(draft).and_then(|k| find(state, &k).map(|s| (k, s)));
+    match saved {
+        Some((k, s)) => {
+            let live = supported(state, &k.target);
+            Header {
+                run_now: live,
+                pause: live.then_some(if s.paused { "Resume" } else { "Pause" }),
+                delete: live,
+                next: (!s.paused).then(|| s.next_run_at.as_ref().and_then(time::secs))
+                    .flatten().map(|at| format!("Next run {}", time::moment_in(at, zone))),
+            }
+        }
+        None => Header { run_now: false, pause: None, delete: false, next: None },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn days_read_as_words() {
+        let w = |days: &[u8]| when_words(&ScheduleWhen::Weekly(WeeklyWhen { days: days.to_vec(), hour: 8, minute: 0, time_zone: "UTC".into() }));
+        assert_eq!(w(&[1, 2, 3, 4, 5]), "Weekdays 08:00");
+        assert_eq!(w(&[7, 6]), "Weekends 08:00");
+        assert_eq!(w(&[1, 2, 3, 4, 5, 6, 7]), "Every day 08:00");
+        assert_eq!(w(&[3]), "Wednesdays 08:00");
+        assert_eq!(w(&[1, 3, 3, 9]), "Mon, Wed 08:00");
+        assert_eq!(days_selector(&[1, 2, 3, 4, 5]), "weekday");
+        assert_eq!(days_selector(&[2]), "Tuesday");
+    }
+
+    #[test]
+    fn a_time_is_read_as_typed() {
+        assert_eq!(parse_clock("8"), Some((8, 0)));
+        assert_eq!(parse_clock("08:30"), Some((8, 30)));
+        assert_eq!(parse_clock("8.05"), Some((8, 5)));
+        assert_eq!(parse_clock("0830"), Some((8, 30)));
+        assert_eq!(parse_clock("24:00"), None);
+        assert_eq!(parse_clock("noon"), None);
+        let mut f = ScheduleForm::default();
+        f.toggle_day(6);
+        f.toggle_day(1);
+        assert_eq!(f.days, vec![2, 3, 4, 5, 6]);
+    }
+}

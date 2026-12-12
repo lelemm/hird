@@ -93,7 +93,7 @@ impl Snapshot {
         let attention = crate::attention::AttentionMap::compute(state);
         let threads = state.threads.iter().filter(|(_, record)| !record.summary.archived).map(|(key, record)| {
             let s = &record.summary;
-            let summary = ThreadSummary {
+            let summary = ThreadSummary { schedule: None,
                 id: s.id.clone(),
                 instance: s.instance.clone(),
                 native_id: None,

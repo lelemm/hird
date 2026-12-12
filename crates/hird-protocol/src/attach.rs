@@ -1287,6 +1287,9 @@ pub struct DaemonSummary {
     /// (`worktree/branches`, `worktree/create`'s `base`, P613).
     #[serde(default)]
     pub worktree_base: bool,
+    /// The daemon stores and fires schedules (`schedule/*`, P627).
+    #[serde(default)]
+    pub schedules: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,

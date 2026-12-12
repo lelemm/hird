@@ -212,6 +212,9 @@ pub struct NewThreadDraft {
     pub fast_note: Option<String>,
     /// Composer content.
     pub draft: Draft,
+    /// A schedule draft (P627): the *when* and run mode in front of the sentence; its primary
+    /// button saves the schedule instead of starting a thread.
+    pub schedule: Option<crate::schedules::ScheduleForm>,
 }
 
 /// Selections for the next message of a started thread (sent as overrides on `turn/start`).
@@ -575,6 +578,8 @@ pub struct AppState {
     pub drafts: BTreeMap<ThreadKey, Draft>,
     /// New-thread drafts.
     pub new_threads: Vec<NewThreadDraft>,
+    /// The schedules of every target that keeps them (`schedule/list`, `schedule/changed`, P627).
+    pub schedules: BTreeMap<TargetId, Vec<hird_protocol::Schedule>>,
     /// Next-message settings per thread.
     pub next_settings: BTreeMap<ThreadKey, NextSettings>,
     /// A queued message being edited in a thread's composer (D166), by thread.

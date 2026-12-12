@@ -180,7 +180,7 @@ fn frame(message: &Message) -> Vec<u8> {
 }
 
 pub fn summary(id: &str) -> ThreadSummary {
-    ThreadSummary {
+    ThreadSummary { schedule: None,
         wake: None,
         resource_incident: None,
         id: ThreadId::new(id),
