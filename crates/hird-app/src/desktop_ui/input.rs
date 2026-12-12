@@ -5,7 +5,6 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, TouchPhase, Vec2};
 
 #[derive(Default)]
 pub(super) struct Input {
-    modifiers: Modifiers,
     hit: Option<(Rect, Option<Rect>)>,
     key_bar: Option<Rect>,
     drag: bool,
@@ -16,9 +15,19 @@ pub(super) struct Input {
     start: f64,
     moved: f32,
     multi: bool,
+    pair: Option<(f32, f32)>,
+    pinch: Option<bool>,
     held: bool,
     page: bool,
     latch: [u8; 3],
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "The wire uses signed whole wheel units. The cast saturates at either end."
+)]
+fn wheel(delta: f32) -> i16 {
+    delta.round() as i16
 }
 
 fn scan(k: Key) -> Option<u16> {
@@ -88,6 +97,51 @@ fn scan(k: Key) -> Option<u16> {
         F10 => 68,
         F11 => 87,
         F12 => 88,
+        F13 => 0x64,
+        F14 => 0x65,
+        F15 => 0x66,
+        F16 => 0x67,
+        F17 => 0x68,
+        F18 => 0x69,
+        F19 => 0x6a,
+        F20 => 0x6b,
+        F21 => 0x6c,
+        F22 => 0x6d,
+        F23 => 0x6e,
+        F24 => 0x76,
+        ControlLeft => 29,
+        ControlRight => 0xe01d,
+        AltLeft => 56,
+        AltRight => 0xe038,
+        ShiftLeft => 42,
+        ShiftRight => 54,
+        SuperLeft => 0xe05b,
+        SuperRight => 0xe05c,
+        Menu => 0xe05d,
+        CapsLock => 58,
+        NumLock => 69,
+        ScrollLock => 70,
+        IntlBackslash => 86,
+        PrintScreen => 0xe037,
+        BrowserBack => 0xe06a,
+        BrowserForward => 0xe069,
+        BrowserRefresh => 0xe067,
+        BrowserSearch => 0xe065,
+        BrowserHome => 0xe032,
+        BrowserFavorites => 0xe066,
+        BrowserStop => 0xe068,
+        MediaPlayPause => 0xe022,
+        MediaTrackNext => 0xe019,
+        MediaTrackPrevious => 0xe010,
+        MediaStop => 0xe024,
+        AudioVolumeMute => 0xe020,
+        AudioVolumeDown => 0xe02e,
+        AudioVolumeUp => 0xe030,
+        LaunchMail => 0xe06c,
+        LaunchApp1 => 0xe06b,
+        LaunchApp2 => 0xe021,
+        Power => 0xe05e,
+        Sleep => 0xe05f,
         Home => 0xe047,
         ArrowUp => 0xe048,
         PageUp => 0xe049,
@@ -119,18 +173,17 @@ pub(super) fn cad() -> Vec<InputEvent> {
         )
         .collect()
 }
-fn modifiers(inputs: &mut Vec<InputEvent>, old: &mut Modifiers, new: Modifiers) {
-    for (a, b, scancode) in [
-        (old.ctrl, new.ctrl, 29),
-        (old.shift, new.shift, 42),
-        (old.alt, new.alt, 56),
-        (old.mac_cmd, new.mac_cmd, 0xe05b),
-    ] {
-        if a != b {
-            inputs.push(InputEvent::Key { scancode, down: b });
+// The second tap locks a modifier. A single tap applies to one key, including IME text.
+fn unlatch(latch: &mut [u8; 3], out: &mut Vec<InputEvent>) {
+    for (n, scancode) in [29, 56, 0xe05b].into_iter().enumerate() {
+        if latch[n] == 1 {
+            latch[n] = 0;
+            out.push(InputEvent::Key {
+                scancode,
+                down: false,
+            });
         }
     }
-    *old = new;
 }
 
 pub(super) fn keys(app: &mut HirdApp, ctx: &egui::Context, blocked: bool) {
@@ -154,7 +207,6 @@ pub(super) fn keys(app: &mut HirdApp, ctx: &egui::Context, blocked: bool) {
             .is_some_and(|e| e.state == DesktopState::Connected)
     {
         app.client.desktop_release();
-        s.modifiers = Modifiers::NONE;
         s.drag = false;
         s.fingers.clear();
         s.held = false;
@@ -195,20 +247,26 @@ pub(super) fn keys(app: &mut HirdApp, ctx: &egui::Context, blocked: bool) {
                                 }
                             }
                             desktops::Shortcut::Remote => {
-                                modifiers(&mut inputs, &mut s.modifiers, *m);
+                                // egui-winit sends the physical modifier keys too. Synthesizing
+                                // them from flags would lose AltGr and double the left keys.
                                 inputs.push(InputEvent::Key {
                                     scancode,
                                     down: *pressed,
                                 });
+                                if !pressed {
+                                    unlatch(&mut s.latch, &mut inputs);
+                                }
                             }
                         }
                     }
                 }
                 Event::Ime(egui::ImeEvent::Commit(text)) => {
-                    inputs.push(InputEvent::Text { text: text.clone() })
+                    inputs.push(InputEvent::Text { text: text.clone() });
+                    unlatch(&mut s.latch, &mut inputs);
                 }
                 Event::Text(text) if !physical => {
-                    inputs.push(InputEvent::Text { text: text.clone() })
+                    inputs.push(InputEvent::Text { text: text.clone() });
+                    unlatch(&mut s.latch, &mut inputs);
                 }
                 Event::Copy
                 | Event::Cut
@@ -220,12 +278,10 @@ pub(super) fn keys(app: &mut HirdApp, ctx: &egui::Context, blocked: bool) {
             }
             false
         });
-        modifiers(&mut inputs, &mut s.modifiers, i.modifiers);
     });
     app.client.desktop_input(inputs);
     if leave {
         app.client.desktop_release();
-        s.modifiers = Modifiers::NONE;
         app.ui.focus_composer = view.layout.panel
             && (!view.layout.full || !view.layout.overlay || view.layout.expanded);
     }
@@ -247,8 +303,13 @@ fn touch(
                 s.start = now;
                 s.moved = 0.;
                 s.multi = false;
+                s.pair = None;
+                s.pinch = None;
             } else {
                 s.multi = true;
+                if let Some(other) = s.fingers.values().next() {
+                    s.pair = Some((pos.distance(*other), (pos.y + other.y) / 2.));
+                }
             }
             s.fingers.insert(id, pos);
         }
@@ -260,18 +321,37 @@ fn touch(
             s.moved += delta.length();
             if s.multi {
                 if let Some((_, other)) = s.fingers.iter().find(|(k, _)| **k != id) {
-                    let ratio = pos.distance(*other) / last.distance(*other).max(1.);
-                    s.zoom = (s.zoom.max(1.) * ratio).clamp(1., 5.);
-                    if delta.y.abs() > 0.5 {
+                    let distance = pos.distance(*other);
+                    let y = (pos.y + other.y) / 2.;
+                    let Some((old_distance, old_y)) = s.pair else {
+                        return;
+                    };
+                    // Decide once per gesture. A local pinch must never scroll the remote app.
+                    if s.pinch.is_none() {
+                        let spread = (distance - old_distance).abs();
+                        let shift = (y - old_y).abs();
+                        if spread.max(shift) < 8. {
+                            return;
+                        }
+                        s.pinch = Some(spread > shift);
+                    }
+                    if s.pinch == Some(true) {
+                        s.zoom = (s.zoom.max(1.) * distance / old_distance.max(1.)).clamp(1., 5.);
+                    } else if y != old_y {
                         out.push(InputEvent::Wheel {
                             vertical: true,
-                            units: (delta.y * 2.) as i16,
+                            units: wheel((y - old_y) * 4.),
                         });
                     }
+                    s.pair = Some((distance, y));
                 }
             } else {
                 if !s.held && now - s.start > 0.45 && s.moved - delta.length() < 5. {
                     s.held = true;
+                    out.push(InputEvent::Move {
+                        x: pixel(cursor.x),
+                        y: pixel(cursor.y),
+                    });
                     out.push(InputEvent::Button {
                         button: B::Left,
                         down: true,
@@ -281,8 +361,8 @@ fn touch(
                     .clamp(Vec2::ZERO, screen - Vec2::splat(1.));
                 s.pan = *cursor / screen - Vec2::splat(0.5);
                 out.push(InputEvent::Move {
-                    x: cursor.x as u16,
-                    y: cursor.y as u16,
+                    x: pixel(cursor.x),
+                    y: pixel(cursor.y),
                 });
             }
         }
@@ -298,8 +378,8 @@ fn touch(
                 } else if phase == TouchPhase::End && s.moved < 8. {
                     let button = if s.multi { B::Right } else { B::Left };
                     out.push(InputEvent::Move {
-                        x: cursor.x as u16,
-                        y: cursor.y as u16,
+                        x: pixel(cursor.x),
+                        y: pixel(cursor.y),
                     });
                     out.extend([
                         InputEvent::Button { button, down: true },
@@ -332,7 +412,7 @@ fn key_row(ui: &mut Ui, s: &mut Input, area: Rect, out: &mut Vec<InputEvent>) {
                         out.push(InputEvent::Key {
                             scancode,
                             down: s.latch[i] == 1,
-                        })
+                        });
                     }
                 }
             }
@@ -359,19 +439,11 @@ fn key_row(ui: &mut Ui, s: &mut Input, area: Rect, out: &mut Vec<InputEvent>) {
                             down: false,
                         },
                     ]);
-                    for (n, scancode) in [29, 56, 0xe05b].into_iter().enumerate() {
-                        if s.latch[n] == 1 {
-                            s.latch[n] = 0;
-                            out.push(InputEvent::Key {
-                                scancode,
-                                down: false,
-                            });
-                        }
-                    }
+                    unlatch(&mut s.latch, out);
                 }
             }
             if ui.button("Ctrl+Alt+Del").clicked() {
-                out.extend(cad())
+                out.extend(cad());
             }
         })
     });
@@ -414,7 +486,7 @@ pub(super) fn pointer(
                         || s.fingers.contains_key(&id.0) =>
                 {
                     focus = true;
-                    touch(s, id.0, phase, pos, i.time, screen, &mut out)
+                    touch(s, id.0, phase, pos, i.time, screen, &mut out);
                 }
                 Event::PointerMoved(pos) if !touching && (inside(pos) || s.drag) => {
                     s.cursor = None;
@@ -423,8 +495,8 @@ pub(super) fn pointer(
                         s.pan = ((pos - area.min) / area.size()) - Vec2::splat(0.5);
                     }
                     out.push(InputEvent::Move {
-                        x: p.x as u16,
-                        y: p.y as u16,
+                        x: pixel(p.x),
+                        y: pixel(p.y),
                     });
                 }
                 Event::PointerButton {
@@ -445,8 +517,8 @@ pub(super) fn pointer(
                     };
                     out.extend([
                         InputEvent::Move {
-                            x: p.x as u16,
-                            y: p.y as u16,
+                            x: pixel(p.x),
+                            y: pixel(p.y),
                         },
                         InputEvent::Button {
                             button,
@@ -466,8 +538,8 @@ pub(super) fn pointer(
                         if d != 0. {
                             out.push(InputEvent::Wheel {
                                 vertical,
-                                units: (d * factor) as i16,
-                            })
+                                units: wheel(d * factor),
+                            });
                         }
                     }
                 }
@@ -478,7 +550,7 @@ pub(super) fn pointer(
     if focus {
         ui.memory_mut(|m| {
             if let Some(id) = m.focused() {
-                m.surrender_focus(id)
+                m.surrender_focus(id);
             }
         });
         app.client.desktops.keyboard = true;
@@ -486,12 +558,20 @@ pub(super) fn pointer(
     }
     if let Some(cursor) = s.cursor {
         let at = rect.min + cursor / screen * rect.size();
-        ui.painter().circle(
+        // No pointer bitmap on the current attach stream. Use the tip as the hotspot.
+        let arrow = vec![
             at,
-            5.,
-            egui::Color32::WHITE,
-            egui::Stroke::new(1., egui::Color32::BLACK),
-        );
+            at + vec2(1., 17.),
+            at + vec2(6., 12.),
+            at + vec2(13., 11.),
+        ];
+        ui.painter()
+            .with_clip_rect(hit)
+            .add(egui::Shape::convex_polygon(
+                arrow,
+                egui::Color32::WHITE,
+                egui::Stroke::new(1., egui::Color32::BLACK),
+            ));
         if block.is_none_or(|b| b.height() <= 40.) {
             key_row(ui, s, area, &mut out);
         }
@@ -510,7 +590,7 @@ pub(super) fn pointer(
                 rect: hit,
                 cursor_rect,
                 should_interrupt_composition: false,
-            })
+            });
         });
     }
     app.client.desktop_input(out);
@@ -522,6 +602,9 @@ mod tests {
     #[test]
     fn physical_layout_and_secure_attention() {
         assert_eq!(scan(Key::Q), Some(0x10));
+        assert_eq!(scan(Key::ControlRight), Some(0xe01d));
+        assert_eq!(scan(Key::AltRight), Some(0xe038));
+        assert_eq!(scan(Key::SuperLeft), Some(0xe05b));
         assert_eq!(scan(Key::ArrowRight), Some(0xe04d));
         assert_eq!(scan(Key::F12), Some(0x58));
         let keys = cad();
@@ -540,6 +623,30 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn pinching_is_local_and_does_not_scroll_the_server() {
+        let mut s = Input::default();
+        let mut out = vec![];
+        for (id, phase, x) in [
+            (1, TouchPhase::Start, 100.),
+            (2, TouchPhase::Start, 200.),
+            (1, TouchPhase::Move, 50.),
+            (2, TouchPhase::Move, 250.),
+        ] {
+            touch(
+                &mut s,
+                id,
+                phase,
+                pos2(x, 50.),
+                1.,
+                vec2(1000., 640.),
+                &mut out,
+            );
+        }
+        assert!((s.zoom - 2.).abs() < 0.001);
+        assert!(out.is_empty());
+    }
+
     #[test]
     fn two_finger_tap_clicks_right_at_the_virtual_cursor() {
         let mut s = Input::default();

@@ -2484,6 +2484,7 @@ impl HirdApp {
 
     pub(crate) fn close_thread_views(&mut self) {
         self.save_startup(true);
+        self.client.desktop_hide();
         #[cfg(feature = "hub")]
         if self.hub.as_ref().is_some_and(|hub| {
             hub.attach.lock().is_ok_and(|attach| attach.status() == LinkStatus::Connected)
@@ -4260,9 +4261,10 @@ impl HirdApp {
         // The tray (D127): show and quit requests, close-to-tray, the needs-you badge. This
         // runs while the window is hidden too (eframe calls only `logic` then).
         let state = &self.client.state;
+        let desktop_needs = self.client.desktops.needs().count();
         self.shell.upkeep(ctx, self.ui.tray_on_close, || {
             let map = AttentionMap::compute(state);
-            hird_core::sidebar::needs_you(state, &map, now).len()
+            hird_core::sidebar::needs_you(state, &map, now).len() + desktop_needs
         });
     }
 }
@@ -4344,7 +4346,11 @@ impl eframe::App for HirdApp {
         if let Some(at)=self.project_icons.preview.as_ref().and_then(|p|p.expires_at).filter(|at|*at>std::time::Instant::now()) {
             ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
         }
-        if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
+        let hidden = self.shell.hidden || ctx.input(|i| i.viewport().minimized == Some(true));
+        if hidden {
+            crate::desktop_ui::suspend(self);
+        }
+        if hidden || !ctx.input(|i| i.focused) {
             self.client.desktop_release();
             self.client.set_visible_requests(Vec::new());
         }

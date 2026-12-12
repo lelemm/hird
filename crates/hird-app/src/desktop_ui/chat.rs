@@ -165,9 +165,9 @@ pub(super) fn panel(
                 }
                 if ui.button("×").clicked() {
                     if v.layout.full && v.layout.overlay {
-                        v.layout.expanded = false
+                        v.layout.expanded = false;
                     } else {
-                        v.layout.panel = false
+                        v.layout.panel = false;
                     }
                 }
             });

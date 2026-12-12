@@ -142,7 +142,42 @@ pub(super) fn draw(
     );
     input::pointer(ui, app, rect, area, screen, block);
     if ack {
-        app.client.desktop_ack(stream)
+        app.client.desktop_ack(stream);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partial_first_frame_is_positioned_once_per_resolution() {
+        let mut bytes = vec![];
+        DesktopFrame {
+            screen_width: 4,
+            screen_height: 3,
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        }
+        .encode_header(&mut bytes);
+        bytes.extend(zstd::bulk::compress(&[255; 16], 1).unwrap());
+        for previous in [None, Some([8, 8])] {
+            let image = decode(&bytes, previous).unwrap().image;
+            assert_eq!(image.size, [4, 3]);
+            for (at, pixel) in image.pixels.iter().enumerate() {
+                let expected = if [5, 6, 9, 10].contains(&at) {
+                    egui::Color32::WHITE
+                } else {
+                    egui::Color32::BLACK
+                };
+                assert_eq!(*pixel, expected);
+            }
+        }
+        let patch = decode(&bytes, Some([4, 3])).unwrap();
+        assert_eq!(patch.image.size, [2, 2]);
+        assert_eq!([patch.header.x, patch.header.y], [1, 1]);
+    }
 }

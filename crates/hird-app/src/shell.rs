@@ -26,7 +26,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
     let narrow = full.width() < NARROW;
     let desktops = app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops;
     if desktops && app.ui.desktop.layout.full {
-        return crate::desktop_ui::show(ui, app, full, map, now, actions);
+        let preview = crate::desktop_ui::show(ui, app, full, map, now, actions);
+        finish_shell(ui, app, actions);
+        return preview;
     }
     let selected = app.client.state.selected_thread().filter(|_| !desktops).cloned();
     let side_w = app.ui.sidebar.shown(narrow);
@@ -152,6 +154,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         let bottom = window_error_notice(ui.ctx(), app, room, actions).map_or(room.bottom(), |r| r.top());
         let preview = crate::desktop_ui::show(ui, app, room.with_max_y(bottom), map, now, actions);
         if !narrow { resize_edge(ui, app, side); }
+        finish_shell(ui, app, actions);
         return preview;
     }
     // The strip and the pane keep their full height. A strip notice shares the chat's
@@ -375,6 +378,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         ui.ctx().request_repaint();
     }
 
+    finish_shell(ui, app, actions);
+    previewing
+}
+
+// The thread beside a desktop owns the same dialogs and request visibility as a main thread.
+fn finish_shell(ui: &mut egui::Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     rename_dialog(ui.ctx(), app, actions);
     create_project_dialog(ui.ctx(), app, actions);
     crate::folder_picker::show(ui.ctx(), app, crate::folder_picker::PickerFor::CreateProject);
@@ -389,7 +398,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         app.ui.visible_requests.clear();
     }
     app.client.set_visible_requests(std::mem::take(&mut app.ui.visible_requests));
-    previewing
 }
 
 pub(crate) fn window_error_notice(ctx: &egui::Context, app: &mut HirdApp, room: egui::Rect, actions: &mut Vec<Action>) -> Option<egui::Rect> {

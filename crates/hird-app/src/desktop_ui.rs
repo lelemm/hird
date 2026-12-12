@@ -50,7 +50,7 @@ pub(crate) fn select(app: &mut HirdApp, key: Option<DesktopRef>) {
         if view.layout.panel
             && let Some(thread) = app.client.desktops.thread().cloned()
         {
-            app.open(&thread, None)
+            app.open(&thread, None);
         }
     } else {
         view.layout.panel = false;
@@ -58,10 +58,28 @@ pub(crate) fn select(app: &mut HirdApp, key: Option<DesktopRef>) {
     }
 }
 
+/// Hidden windows get logic passes only. Let the hub suppress output while we are away.
+/// Keep the selection so the next visible pass can rejoin the existing session.
+pub(crate) fn suspend(app: &mut HirdApp) {
+    if app.ui.desktop.active {
+        app.client.set_showing(Vec::new());
+        app.ui.desktop.password = String::new();
+        app.ui.desktop.input = input::Input::default();
+        if app.client.desktops.stream.is_some() {
+            app.ui.desktop.picture = picture::Picture::default();
+            if let Some(key) = app.client.desktops.selected.clone() {
+                app.client.desktop_select(key);
+            }
+        }
+    }
+}
+
 pub(crate) fn prepare(app: &mut HirdApp, ctx: &egui::Context) {
-    let active = app.surface() == Surface::Shell && app.ui.sidebar_tab == SidebarTab::Desktops;
+    let active = app.surface() == Surface::Shell
+        && app.ui.sidebar_tab == SidebarTab::Desktops
+        && !app.client.state.hub.reconnecting;
     if active && !app.ui.desktop.active {
-        app.client.desktop_list()
+        app.client.desktop_list();
     }
     if !active && app.ui.desktop.active {
         app.client.desktop_hide();
@@ -155,7 +173,7 @@ pub(crate) fn list(ui: &mut Ui, app: &HirdApp, rect: Rect, actions: &mut Vec<Act
                         .on_hover_text(format!("{}:{} · {}", key.host, key.port, row.trailing))
                         .clicked()
                     {
-                        actions.push(Action::Desktop(Some(key)))
+                        actions.push(Action::Desktop(Some(key)));
                     }
                 }
             });
@@ -168,7 +186,7 @@ fn add(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         ui.heading("Desktops");
         ui.label("Choose a desktop in the sidebar or add an address reachable from a target.");
         if ui.button("New desktop").clicked() {
-            actions.push(Action::Desktop(None))
+            actions.push(Action::Desktop(None));
         }
         return;
     }
@@ -189,7 +207,7 @@ fn add(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
         .map(|t| t.entry.id.clone())
         .collect();
     if view.target.as_ref().is_none_or(|t| !targets.contains(t)) {
-        view.target = targets.first().cloned()
+        view.target = targets.first().cloned();
     }
     if targets.is_empty() {
         ui.label("Connect a target with remote desktop support first.");
@@ -234,10 +252,7 @@ fn options(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
         ui.label("Changing method disconnects everyone on this desktop.");
     }
     for method in desktops::methods(e) {
-        if ui
-            .button(desktops::method_label(Some(method.clone())))
-            .clicked()
-        {
+        if ui.button(desktops::method_label(Some(&method))).clicked() {
             app.client.desktop_answer(DesktopAnswer::Method { method });
             ui.close();
         }
@@ -361,7 +376,7 @@ fn step(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry, actions: &mut Vec<Acti
 
 fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
     ui.horizontal_wrapped(|ui| {
-        ui.weak(desktops::method_label(desktops::preferred(e)));
+        ui.weak(desktops::method_label(desktops::preferred(e).as_ref()));
         ui.menu_button("Sign-in options", |ui| options(ui, app, e));
         if ui
             .add_enabled(
@@ -372,6 +387,10 @@ fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
         {
             app.client.desktop_input(input::cad());
         }
+        ui.add_enabled(false, egui::Button::new("Touch"))
+            .on_disabled_hover_text(
+                "This connection does not offer Windows touch. Use pointer gestures instead.",
+            );
         let v = &mut app.ui.desktop;
         ui.menu_button(if v.layout.actual { "100%" } else { "Fit" }, |ui| {
             ui.selectable_value(&mut v.layout.actual, false, "Fit");
@@ -399,7 +418,7 @@ fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
             if v.layout.panel
                 && let Some(key) = app.client.desktops.thread().cloned()
             {
-                app.open(&key, None)
+                app.open(&key, None);
             }
         }
         if ui
@@ -412,6 +431,14 @@ fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
     });
 }
 
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "Device coordinates are clamped to RDP's pixel range and rounded down to whole pixels"
+)]
+fn pixel(value: f32) -> u16 {
+    value as u16
+}
+
 pub(crate) fn show(
     ui: &mut Ui,
     app: &mut HirdApp,
@@ -420,7 +447,8 @@ pub(crate) fn show(
     now: i64,
     actions: &mut Vec<Action>,
 ) -> bool {
-    if !area.is_positive() {
+    if !area.is_positive() || app.shell.hidden || ui.input(|i| i.viewport().minimized == Some(true))
+    {
         return false;
     }
     let entry = app.client.desktops.current().cloned();
@@ -467,8 +495,8 @@ pub(crate) fn show(
         + 6.;
     area.min.y = top.min(area.bottom());
     let size = Size {
-        width: (area.width() * ui.ctx().pixels_per_point()).clamp(320., 8192.) as u16 & !1,
-        height: (area.height() * ui.ctx().pixels_per_point()).clamp(200., 8192.) as u16,
+        width: pixel((area.width() * ui.ctx().pixels_per_point()).clamp(320., 8192.)) & !1,
+        height: pixel((area.height() * ui.ctx().pixels_per_point()).clamp(200., 8192.)),
         scale: None,
     };
     app.client.desktop_open(size);
@@ -478,10 +506,10 @@ pub(crate) fn show(
         connected && entry.as_ref().is_some_and(|e| e.resizable),
     );
     if let Some(size) = request {
-        app.client.desktop_resize(size)
+        app.client.desktop_resize(size);
     }
     if let Some(wait) = delay {
-        ui.ctx().request_repaint_after(wait)
+        ui.ctx().request_repaint_after(wait);
     }
     let overlay = matches!(chat, desktops::Chat::Floating | desktops::Chat::Bubble);
     let bubble = chat::bubble_rect(
@@ -522,9 +550,9 @@ pub(crate) fn show(
                 ui.set_clip_rect(card);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(e) = entry.as_ref() {
-                        step(ui, app, e, actions)
+                        step(ui, app, e, actions);
                     } else {
-                        add(ui, app, actions)
+                        add(ui, app, actions);
                     }
                 });
             },

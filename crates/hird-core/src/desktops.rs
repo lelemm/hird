@@ -47,7 +47,7 @@ impl Desktops {
             let title = name(entry);
             let machine = state.target_name(&key.target);
             let address = format!("{}:{}", key.host, key.port);
-            let method = method_label(preferred(entry));
+            let method = method_label(preferred(entry).as_ref());
             if !format!("{title} {machine} {address} {method}")
                 .to_lowercase()
                 .contains(&query)
@@ -184,7 +184,7 @@ pub fn preferred(entry: &DesktopEntry) -> Option<DesktopMethod> {
         .find(|m| Some(m) == entry.method.as_ref())
         .or_else(|| methods(entry).next())
 }
-pub fn method_label(method: Option<DesktopMethod>) -> &'static str {
+pub fn method_label(method: Option<&DesktopMethod>) -> &'static str {
     match method {
         Some(DesktopMethod::Nla) => "User name and password",
         Some(DesktopMethod::Entra) => "Microsoft Entra ID",
@@ -231,7 +231,7 @@ impl Resize {
         let (last, since) = self.pending.get_or_insert((size, now));
         if *last != size {
             *last = size;
-            *since = now
+            *since = now;
         }
         let wait = Duration::from_millis(300).saturating_sub(now.saturating_duration_since(*since));
         if !wait.is_zero() {
@@ -369,9 +369,9 @@ impl Layout {
     /// A normalised point on the nearest edge, so resizing preserves the anchor.
     pub fn place_bubble(&mut self, mut x: f32, mut y: f32) {
         if (x - 0.5).abs() > (y - 0.5).abs() {
-            x = x.round()
+            x = x.round();
         } else {
-            y = y.round()
+            y = y.round();
         }
         self.bubble = Some([x.clamp(0., 1.), y.clamp(0., 1.)]);
     }

@@ -7,7 +7,7 @@ use hird_protocol::{
 };
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Request {
     List,
     Open,
@@ -22,13 +22,13 @@ impl Client {
         );
     }
     pub fn desktop_list(&mut self) {
-        self.desktop_request(n::DESKTOP_LIST, json!({}), Request::List)
+        self.desktop_request(n::DESKTOP_LIST, json!({}), Request::List);
     }
     pub fn desktop_add(&mut self, key: &DesktopRef) {
-        self.desktop_request(n::DESKTOP_ADD, json!(key), Request::Command)
+        self.desktop_request(n::DESKTOP_ADD, json!(key), Request::Command);
     }
     pub fn desktop_remove(&mut self, key: &DesktopRef) {
-        self.desktop_request(n::DESKTOP_REMOVE, json!(key), Request::Command)
+        self.desktop_request(n::DESKTOP_REMOVE, json!(key), Request::Command);
     }
     pub fn desktop_select(&mut self, key: DesktopRef) {
         self.desktop_hide();
@@ -52,7 +52,7 @@ impl Client {
                 scale: size.scale
             }),
             Request::Open,
-        )
+        );
     }
     pub fn desktop_answer(&mut self, answer: DesktopAnswer) {
         if let Some(desktop) = self.desktops.selected.clone() {
@@ -60,7 +60,7 @@ impl Client {
                 n::DESKTOP_ANSWER,
                 json!(DesktopAnswerParams { desktop, answer }),
                 Request::Command,
-            )
+            );
         }
     }
     pub fn desktop_disconnect(&mut self) {
@@ -77,12 +77,12 @@ impl Client {
                 n::DESKTOP_INPUT,
                 json!(DesktopInputParams { stream, inputs }),
                 Request::Command,
-            )
+            );
         }
     }
     pub fn desktop_release(&mut self) {
         if std::mem::take(&mut self.desktops.keyboard) {
-            self.desktop_input(vec![DesktopInput::ReleaseAll])
+            self.desktop_input(vec![DesktopInput::ReleaseAll]);
         }
     }
     pub fn desktop_resize(&mut self, size: Size) {
@@ -96,7 +96,7 @@ impl Client {
                     scale: size.scale
                 }),
                 Request::Command,
-            )
+            );
         }
     }
     pub fn desktop_ack(&mut self, stream: StreamId) {
@@ -105,7 +105,7 @@ impl Client {
                 n::DESKTOP_FRAME_ACK,
                 json!(DesktopStreamParams { stream }),
                 Request::Command,
-            )
+            );
         }
     }
     fn hide_stream(&mut self, stream: StreamId) {
@@ -113,7 +113,7 @@ impl Client {
             n::DESKTOP_HIDE,
             json!(DesktopStreamParams { stream }),
             Request::Command,
-        )
+        );
     }
     pub fn desktop_hide(&mut self) {
         self.desktop_release();
@@ -124,7 +124,7 @@ impl Client {
         self.desktops.error = None;
         self.desktops.resize = Default::default();
         if let Some(stream) = self.desktops.stream.take() {
-            self.hide_stream(stream)
+            self.hide_stream(stream);
         }
     }
     pub(super) fn desktop_reply(
@@ -135,13 +135,13 @@ impl Client {
     ) {
         let current = self.desktops.generation == generation;
         if current && request == Request::Open {
-            self.desktops.opening = false
+            self.desktops.opening = false;
         }
         let value = match result {
             Ok(value) => value,
             Err(message) => {
                 if current {
-                    self.desktops.error = Some(message)
+                    self.desktops.error = Some(message);
                 }
                 return;
             }
@@ -166,7 +166,7 @@ impl Client {
                 }
                 Ok(p) => self.hide_stream(p.stream),
                 Err(_) if current => {
-                    self.desktops.error = Some("Could not read the desktop response.".into())
+                    self.desktops.error = Some("Could not read the desktop response.".into());
                 }
                 Err(_) => {}
             },
@@ -195,7 +195,7 @@ mod tests {
     impl HubLink for Capture {
         fn send(&mut self, m: Message) {
             if let Message::Request { method, .. } = m {
-                self.0.borrow_mut().push(method.to_string());
+                self.0.borrow_mut().push(method);
             }
         }
         fn poll(&mut self) -> Option<Message> {
