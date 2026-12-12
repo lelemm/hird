@@ -11,6 +11,7 @@ pub(super) struct Input {
     pub zoom: f32,
     pub pan: Vec2,
     cursor: Option<Vec2>,
+    touchscreen: bool,
     fingers: std::collections::BTreeMap<u64, Pos2>,
     start: f64,
     moved: f32,
@@ -394,6 +395,30 @@ fn touch(
     }
 }
 
+fn contact(s: &mut Input, id: u64, phase: TouchPhase, point: Vec2) -> DesktopTouchContact {
+    let phase = match phase {
+        TouchPhase::Start => {
+            s.fingers.insert(id, point.to_pos2());
+            DesktopTouchPhase::Started
+        }
+        TouchPhase::Move => DesktopTouchPhase::Moved,
+        TouchPhase::End | TouchPhase::Cancel => {
+            s.fingers.remove(&id);
+            if phase == TouchPhase::Cancel {
+                DesktopTouchPhase::Canceled
+            } else {
+                DesktopTouchPhase::Ended
+            }
+        }
+    };
+    DesktopTouchContact {
+        id,
+        phase,
+        x: pixel(point.x),
+        y: pixel(point.y),
+    }
+}
+
 fn key_row(ui: &mut Ui, s: &mut Input, area: Rect, out: &mut Vec<InputEvent>) {
     let bar = area.with_min_y(area.bottom() - 64.);
     ui.painter().rect_filled(bar, 0., ui.visuals().panel_fill);
@@ -459,11 +484,11 @@ pub(super) fn pointer(
 ) {
     let s = &mut app.ui.desktop.input;
     let mut hit = area.intersect(rect);
-    if s.cursor.is_some() {
+    if s.touchscreen {
         hit.max.y = hit.max.y.min(area.bottom() - 64.);
     }
     s.hit = Some((hit, block));
-    s.key_bar = s.cursor.map(|_| area.with_min_y(area.bottom() - 64.));
+    s.key_bar = s.touchscreen.then(|| area.with_min_y(area.bottom() - 64.));
     if !ui.is_enabled()
         || egui::Popup::is_any_open(ui.ctx())
         || app.ui.commander.is_some()
@@ -486,10 +511,19 @@ pub(super) fn pointer(
                         || s.fingers.contains_key(&id.0) =>
                 {
                     focus = true;
-                    touch(s, id.0, phase, pos, i.time, screen, &mut out);
+                    s.touchscreen = true;
+                    if app.client.desktops.direct_touch {
+                        let finger = contact(s, id.0, phase, point(pos));
+                        out.push(InputEvent::Touch {
+                            contacts: vec![finger],
+                        });
+                    } else {
+                        touch(s, id.0, phase, pos, i.time, screen, &mut out);
+                    }
                 }
                 Event::PointerMoved(pos) if !touching && (inside(pos) || s.drag) => {
                     s.cursor = None;
+                    s.touchscreen = false;
                     let p = point(pos);
                     if app.ui.desktop.layout.actual {
                         s.pan = ((pos - area.min) / area.size()) - Vec2::splat(0.5);
@@ -572,11 +606,11 @@ pub(super) fn pointer(
                 egui::Color32::WHITE,
                 egui::Stroke::new(1., egui::Color32::BLACK),
             ));
-        if block.is_none_or(|b| b.height() <= 40.) {
-            key_row(ui, s, area, &mut out);
-        }
     }
-    if s.cursor.is_some() && !out.is_empty() {
+    if s.touchscreen && block.is_none_or(|b| b.height() <= 40.) {
+        key_row(ui, s, area, &mut out);
+    }
+    if s.touchscreen && !out.is_empty() {
         app.client.desktops.keyboard = true;
     }
     if app.client.desktops.keyboard {
@@ -623,6 +657,20 @@ mod tests {
             }
         );
     }
+    #[test]
+    fn direct_contacts_keep_identity_until_lift_or_cancel() {
+        let mut s = Input::default();
+        let id = u64::MAX;
+        let start = contact(&mut s, id, TouchPhase::Start, vec2(10., 12.));
+        assert_eq!((start.id, start.phase), (id, DesktopTouchPhase::Started));
+        let moved = contact(&mut s, id, TouchPhase::Move, vec2(20., 30.));
+        assert_eq!((moved.id, moved.x, moved.y), (id, 20, 30));
+        assert!(s.fingers.contains_key(&id));
+        let end = contact(&mut s, id, TouchPhase::Cancel, vec2(20., 30.));
+        assert_eq!(end.phase, DesktopTouchPhase::Canceled);
+        assert!(s.fingers.is_empty());
+    }
+
     #[test]
     fn pinching_is_local_and_does_not_scroll_the_server() {
         let mut s = Input::default();

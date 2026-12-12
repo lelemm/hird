@@ -19,6 +19,7 @@ pub struct Desktops {
     pub stream: Option<StreamId>,
     pub error: Option<String>,
     pub keyboard: bool,
+    pub direct_touch: bool,
     pub resize: Resize,
     pub threads: BTreeMap<DesktopRef, ThreadKey>,
     pub(crate) generation: u64,
@@ -33,22 +34,46 @@ impl Desktops {
     pub fn thread(&self) -> Option<&ThreadKey> {
         self.threads.get(self.selected.as_ref()?)
     }
+    // Only the hub can establish machine identity. Never infer it from the name or fingerprint.
+    fn alias(&self, entry: &DesktopEntry) -> bool {
+        entry
+            .same_as
+            .as_ref()
+            .is_some_and(|key| self.entries.contains_key(key))
+    }
+    pub fn routes(&self, key: &DesktopRef, state: &AppState) -> Vec<String> {
+        self.entries
+            .values()
+            .filter(|e| &e.desktop == key || e.same_as.as_ref() == Some(key))
+            .map(|e| {
+                let machine = state.target_name(&e.desktop.target);
+                if e.saved {
+                    format!("{machine} · {}:{}", e.desktop.host, e.desktop.port)
+                } else {
+                    machine
+                }
+            })
+            .collect()
+    }
     pub fn needs(&self) -> impl Iterator<Item = &DesktopRef> {
         self.entries
             .values()
-            .filter(|e| mark(&e.state) == Mark::NeedsYou)
+            .filter(|e| !self.alias(e) && mark(&e.state) == Mark::NeedsYou)
             .map(|e| &e.desktop)
     }
     pub fn rows(&self, state: &AppState, query: &str) -> Vec<(DesktopRef, RowView)> {
         let mut rows = vec![];
         let query = query.trim().to_lowercase();
         for entry in self.entries.values() {
+            if self.alias(entry) {
+                continue;
+            }
             let key = &entry.desktop;
             let title = name(entry);
-            let machine = state.target_name(&key.target);
+            let routes = self.routes(key, state).join(" / ");
             let address = format!("{}:{}", key.host, key.port);
             let method = method_label(preferred(entry).as_ref());
-            if !format!("{title} {machine} {address} {method}")
+            if !format!("{title} {routes} {address} {method}")
                 .to_lowercase()
                 .contains(&query)
             {
@@ -63,11 +88,7 @@ impl Desktops {
                 Mark::Offline => "Unavailable",
                 _ => "",
             };
-            let location = if entry.saved {
-                format!("{machine} · {address} · {method}")
-            } else {
-                format!("{machine} · {method}")
-            };
+            let location = format!("{routes} · {method}");
             rows.push((
                 key.clone(),
                 RowView {
@@ -105,14 +126,25 @@ impl Desktops {
         Some((stream, self.frames.remove(&stream)?))
     }
 
-    pub(crate) fn changed(&mut self, p: DesktopChangedParams) {
+    /// A session starting or ending may change sameAs on *other* routes.
+    pub(crate) fn changed(&mut self, p: DesktopChangedParams) -> bool {
+        let mut refresh = false;
         if let Some(key) = p.removed {
-            self.entries.remove(&key);
+            refresh = self
+                .entries
+                .remove(&key)
+                .is_some_and(|e| e.state == DesktopState::Connected);
             self.threads.remove(&key);
         }
         if let Some(entry) = p.desktop {
+            let was_connected = self
+                .entries
+                .get(&entry.desktop)
+                .is_some_and(|e| e.state == DesktopState::Connected);
+            refresh |= was_connected != (entry.state == DesktopState::Connected);
             self.entries.insert(entry.desktop.clone(), entry);
         }
+        refresh
     }
 }
 
@@ -289,6 +321,28 @@ mod tests {
         });
         assert!(d.needs().next().is_none());
     }
+    #[test]
+    fn another_route_is_searchable_but_shown_only_once() {
+        let mut d = Desktops::default();
+        let first: DesktopEntry = serde_json::from_value(serde_json::json!({
+            "target":"alpha","host":"localhost","port":3389,"kind":"typed","state":"connected"
+        }))
+        .unwrap();
+        let mut second = first.clone();
+        second.desktop.target = "beta".into();
+        second.state = DesktopState::Idle;
+        second.same_as = Some(first.desktop.clone());
+        d.entries.insert(second.desktop.clone(), second);
+        assert!(d.changed(DesktopChangedParams {
+            desktop: Some(first.clone()),
+            removed: None
+        }));
+        let state = AppState::new();
+        assert_eq!(d.rows(&state, "").len(), 1);
+        assert_eq!(d.rows(&state, "beta")[0].0, first.desktop);
+        assert_eq!(d.routes(&first.desktop, &state), ["alpha", "beta"]);
+    }
+
     #[test]
     fn address_defaults_and_ports() {
         let parse = |s| address("lab".into(), s);

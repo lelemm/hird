@@ -119,6 +119,7 @@ impl Client {
         self.desktop_release();
         self.desktops.generation += 1;
         self.desktops.selected = None;
+        self.desktops.direct_touch = false;
         self.desktops.opening = false;
         self.desktops.frames.clear();
         self.desktops.error = None;
@@ -157,7 +158,20 @@ impl Client {
                 }
             }
             Request::Open => match serde_json::from_value::<DesktopOpenResult>(value) {
-                Ok(p) if current && Some(&p.desktop.desktop) == self.desktops.selected.as_ref() => {
+                Ok(p) if current => {
+                    // Open may join a live session through a different route. All answers,
+                    // disconnect and the local thread preference now use its primary key.
+                    let key = &p.desktop.desktop;
+                    if let Some(requested) = self.desktops.selected.replace(key.clone())
+                        && requested != *key
+                    {
+                        if let Some(e) = self.desktops.entries.get_mut(&requested) {
+                            e.same_as = Some(key.clone());
+                        }
+                        if let Some(thread) = self.desktops.threads.get(&requested).cloned() {
+                            self.desktops.threads.insert(key.clone(), thread);
+                        }
+                    }
                     self.desktops.stream = Some(p.stream);
                     self.desktops.frames.retain(|s, _| *s == p.stream);
                     self.desktops
@@ -218,13 +232,14 @@ mod tests {
             scale: None,
         });
         let old = client.desktops.generation;
-        client.desktop_select(key);
+        client.desktop_select(crate::desktops::address("another".into(), "alias").unwrap());
         let answer = json!({"stream":2,"desktop":{"target":"lab","host":"host","port":3389,"kind":"typed","state":"connected"}});
         sent.borrow_mut().clear();
         client.desktop_reply(Request::Open, old, Ok(answer.clone()));
         assert_eq!(client.desktops.stream, None);
         client.desktop_reply(Request::Open, old + 1, Ok(answer));
         assert_eq!(client.desktops.stream, Some(StreamId(2)));
+        assert_eq!(client.desktops.selected, Some(key));
         client.desktops.keyboard = true;
         client.desktop_release();
         client.desktop_hide();

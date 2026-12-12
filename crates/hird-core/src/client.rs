@@ -3255,7 +3255,8 @@ impl Client {
                 self.on_routed(n);
             }
             crate::attachments::names::UPLOAD_PROGRESS | crate::attachments::names::UPLOAD_DONE => self.on_upload_note(method, &params),
-            attach::names::DESKTOP_CHANGED => if let Ok(p) = serde_json::from_value(params) { self.desktops.changed(p); },
+            attach::names::DESKTOP_CHANGED => if let Ok(p) = serde_json::from_value(params)
+                && self.desktops.changed(p) { self.desktop_list(); },
             attach::names::PREVIEW_TUNNEL_CLOSE => self.tunnel_notes.push((method.to_owned(), params)),
             m::STREAM_CREDIT
                 if params.get("stream").and_then(|s| serde_json::from_value(s.clone()).ok()).is_some_and(|s| self.tunnel_streams.contains(&s)) =>

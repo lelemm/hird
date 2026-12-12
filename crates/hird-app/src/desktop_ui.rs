@@ -170,7 +170,16 @@ pub(crate) fn list(ui: &mut Ui, app: &HirdApp, rect: Rect, actions: &mut Vec<Act
                         )
                     });
                     if resp
-                        .on_hover_text(format!("{}:{} · {}", key.host, key.port, row.trailing))
+                        .on_hover_text(format!(
+                            "{} · {}:{} · {}",
+                            app.client
+                                .desktops
+                                .routes(&key, &app.client.state)
+                                .join(" / "),
+                            key.host,
+                            key.port,
+                            row.trailing
+                        ))
                         .clicked()
                     {
                         actions.push(Action::Desktop(Some(key)));
@@ -291,6 +300,11 @@ fn step(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry, actions: &mut Vec<Acti
     ui.add_space(space::S);
     if let Some(f) = &e.failure {
         ui.colored_label(app.p.failed, desktops::failure(f));
+        if let Some(seen) = &f.seen_certificate {
+            ui.label(f.seen_name.as_deref().unwrap_or(&e.desktop.host));
+            ui.label("Presented SHA-256");
+            ui.monospace(seen);
+        }
     }
     match e.state {
         NeedsCertificate => {
@@ -387,10 +401,18 @@ fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
         {
             app.client.desktop_input(input::cad());
         }
-        ui.add_enabled(false, egui::Button::new("Touch"))
+        let direct = app.client.desktops.direct_touch;
+        let toggle = ui
+            .add_enabled(e.touch, egui::Button::new("Touch").selected(direct))
+            .on_hover_text("Send fingers to Windows instead of using a virtual pointer")
             .on_disabled_hover_text(
                 "This connection does not offer Windows touch. Use pointer gestures instead.",
             );
+        if toggle.clicked() || (direct && !e.touch) {
+            app.client.desktop_release();
+            app.ui.desktop.input = input::Input::default();
+            app.client.desktops.direct_touch = e.touch && !direct;
+        }
         let v = &mut app.ui.desktop;
         ui.menu_button(if v.layout.actual { "100%" } else { "Fit" }, |ui| {
             ui.selectable_value(&mut v.layout.actual, false, "Fit");
@@ -426,7 +448,19 @@ fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
             .on_hover_text("Disconnect all viewers")
             .clicked()
         {
-            app.client.desktop_disconnect();
+            if matches!(
+                e.state,
+                DesktopState::NeedsMethod
+                    | DesktopState::NeedsCertificate
+                    | DesktopState::NeedsPassword
+                    | DesktopState::NeedsEntra
+                    | DesktopState::Connecting
+            ) {
+                app.client.desktop_answer(DesktopAnswer::Cancel);
+                app.client.desktop_hide();
+            } else {
+                app.client.desktop_disconnect();
+            }
         }
     });
 }
