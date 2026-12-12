@@ -245,8 +245,8 @@ takes its design metrics from the controller and uses named local values before 
 ## Testing on the emulator
 
 **Against a real hub on a phone-like link.** `crates/hird-app/tests/android_emulator.rs`
-(`#[ignore]`) runs a hub and the real `hirdd` on its fake provider (which also transcribes and
-takes voice calls) under `$HIRD_EMU_DIR` (default `/tmp/hird-emu`, nothing of the user's own
+(`#[ignore]`) runs a hub and the real `hirdd` on its fake provider (which transcribes and can ring
+a phone, but deliberately refuses media setup) under `$HIRD_EMU_DIR` (default `/tmp/hird-emu`, nothing of the user's own
 HIRD), behind the shaped, tapped proxy of `tests/support/link.rs` (75 ms ± 30 ms, 1 Mbit/s) on
 `127.0.0.1:$HIRD_EMU_PORT` (default 47391). The phone and the rig must be the same build:
 rebuild the x86_64 library after any change under `crates/`.
@@ -277,6 +277,12 @@ adb shell am instrument -w dev.hird.android.test/dev.hird.android.core.CallIceIn
 ```
 
 The output reports only whether the SDP is valid and the candidate count, not addresses.
+For an incoming call on an isolated English-language emulator, grant
+`android.permission.POST_NOTIFICATIONS` as well and run
+`adb shell am instrument -w -e mode incoming-webrtc dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation`.
+It exercises the Answer action, first-call consent, a local WebRTC audio peer, the
+readiness report, and a simulated interruption. It needs no external provider.
+
 The standalone screen and return banner can be exercised with the test APK's isolated UI
 fixture (no provider or microphone):
 

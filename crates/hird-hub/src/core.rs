@@ -1864,6 +1864,7 @@ impl Core {
             name if name.starts_with("hub/terminal/") => self.terminal_request(client, id, name, params),
             name if name.starts_with("hub/voice/") => self.voice_request(client, id, name, params),
             attach::names::USER_ACTIVITY => { self.agent_call_user_activity(client); Some(Ok(json!({}))) },
+            attach::names::AGENT_CALL_ANSWER => Some(self.agent_call_answer(client, params)),
             attach::names::AGENT_CALL_DISMISS => Some(self.agent_call_dismiss(client, params)),
             name if name.starts_with("hub/voiceCall/") => self.voice_call_request(client, id, name, params),
             attach::names::PREVIEW_TUNNEL => match parse(params) {
