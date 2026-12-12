@@ -5882,15 +5882,23 @@ impl Client {
         let next = match r.outcome {
             O::NeedsConfirmation => {
                 self.state.maintenance.remove(&key);
-                self.state.maintain_confirm = Some(MaintenanceConfirm { target, instance, action, command: r.command, interrupts: r.interrupts });
+                self.state.maintain_confirm = Some(MaintenanceConfirm {
+                    target, instance, action, command: r.command, interrupts: r.interrupts, steps: r.steps });
                 return;
             }
+            // Several recorded steps (P674): one line each. One step reads as before.
+            _ if r.steps.len() > 1 => S::Steps { action, steps: r.steps },
             O::Done => S::Done { action, output: r.output },
             O::Failed => S::Failed { action, reason: r.reason.unwrap_or_else(|| "the command did not succeed.".to_owned()), output: r.output },
             O::SignInStarted => S::SignIn(SignInWait { url: r.url, user_code: r.user_code, accepts_code: r.accepts_code, code: Default::default() }),
-            O::Uncertain | O::Other(_) => S::Uncertain { action, reason: r.reason },
+            O::Uncertain | O::NotStarted | O::Other(_) => S::Uncertain { action, reason: r.reason },
         };
-        let done = matches!(next, S::Done { .. });
+        // Something ran to the end: the descriptor changed.
+        let done = match &next {
+            S::Done { .. } => true,
+            S::Steps { steps, .. } => steps.iter().any(|s| s.outcome == Some(O::Done)),
+            _ => false,
+        };
         self.state.maintenance.insert(key, next);
         if done {
             // The descriptor follows in `provider/updated`; read it now as well.
@@ -5906,7 +5914,7 @@ impl Client {
         let next = match p.outcome {
             O::Done => S::Done { action, output: None },
             O::Failed => S::Failed { action, reason: p.reason.unwrap_or_else(|| "the harness did not finish it.".to_owned()), output: None },
-            O::Uncertain | O::Other(_) => S::Uncertain { action, reason: p.reason },
+            O::Uncertain | O::NotStarted | O::Other(_) => S::Uncertain { action, reason: p.reason },
             O::NeedsConfirmation | O::SignInStarted => return,
         };
         self.state.maintenance.insert((target, p.instance), next);
@@ -7694,7 +7702,8 @@ mod voice_tests {
         let p = serde_json::from_value(json!({ "instance": "pi_one", "kind": "fake", "displayName": "Alpha", "backend": "daemon",
             "store": { "key": null }, "status": "needsAuth", "revision": 1,
             "capabilities": ["harnessSignIn", "harnessUpdate", "harnessDaemonRestart"],
-            "maintenance": { "updateAvailable": "2.0", "daemonRunning": "1.0", "daemonInstalled": "2.0" } })).unwrap();
+            "maintenance": { "updateAvailable": "2.0", "daemonRunning": "1.0", "daemonInstalled": "2.0",
+                "updateParts": [{ "part": "cli", "command": "fake update", "from": "1.0", "to": "2.0" }] } })).unwrap();
         add_target(&mut client, "box", "Box", vec![p]);
         wire.borrow_mut().sent.clear();
         (client, wire, TargetId::new("box"), InstanceId::new("pi_one"))
@@ -7739,8 +7748,37 @@ mod voice_tests {
         assert_eq!(second["action"], "restartDaemon");
         assert_ne!(first["opId"], second["opId"], "a confirmed request is a new operation");
         deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "done", "command": "fake daemon restart" }) });
-        let line = row(&client).outcome.unwrap();
+        let line = row(&client).outcome.pop().unwrap();
         assert_eq!(line.text, "Daemon restart done.");
+    }
+
+    #[test]
+    fn an_update_in_two_steps_is_confirmed_once_and_reports_each_step() {
+        use hird_protocol::MaintenanceAction as A;
+        let (mut client, wire, target, instance) = maintainable();
+        client.maintain_instance(&target, &instance, A::Update, false);
+        let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
+        let steps = json!([
+            { "part": "cli", "command": "fake update", "from": "1.0", "to": "2.0" },
+            { "part": "daemon", "command": "fake daemon update", "from": "1.0", "to": "2.0", "interruptsWork": true },
+        ]);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "needsConfirmation",
+            "interrupts": [{ "threadId": "t9", "title": "Fix tests" }], "steps": steps }) });
+        let confirm = client.state.maintain_confirm.clone().expect("one confirmation for both steps");
+        assert_eq!(confirm.step_lines(), ["1. CLI 1.0 → 2.0 · fake update", "2. daemon 1.0 → 2.0 · fake daemon update"]);
+        assert!(confirm.interrupts_work());
+        client.confirm_maintenance();
+        let sent = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN);
+        assert_eq!(sent.len(), 2);
+        let (id, params) = sent[1].clone();
+        assert_eq!(params["confirmed"], true);
+        deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "failed", "steps": [
+            { "part": "cli", "command": "fake update", "outcome": "failed", "reason": "exit 1", "output": "no network" },
+            { "part": "daemon", "command": "fake daemon update", "outcome": "notStarted" },
+        ] }) });
+        let lines: Vec<_> = row(&client).outcome.into_iter().map(|l| l.text).collect();
+        assert_eq!(lines, ["CLI update failed: exit 1", "Daemon update not started: the step before it did not finish."]);
+        assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 2, "nothing is sent again");
     }
 
     #[test]
@@ -7753,7 +7791,7 @@ mod voice_tests {
         client.cancel_maintenance();
         assert!(client.state.maintain_confirm.is_none());
         assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
-        assert_eq!(row(&client).outcome, None);
+        assert!(row(&client).outcome.is_empty());
     }
 
     #[test]
@@ -7763,7 +7801,7 @@ mod voice_tests {
         client.maintain_instance(&target, &instance, A::Update, true);
         client.connection_lost();
         let r = row(&client);
-        let line = r.outcome.unwrap();
+        let line = r.outcome.last().cloned().unwrap();
         assert!(line.text.contains("not known whether it ran — nothing was sent again"), "{}", line.text);
         assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
         // An `uncertain` answer from the target reads the same way.
@@ -7771,7 +7809,7 @@ mod voice_tests {
         client.maintain_instance(&target, &instance, A::Update, true);
         let (id, _) = maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).remove(0);
         deliver(&mut client, &wire, Message::Response { id, result: json!({ "outcome": "uncertain", "reason": "timed out" }) });
-        let line = row(&client).outcome.unwrap();
+        let line = row(&client).outcome.pop().unwrap();
         assert!(line.text.starts_with("Update: not known"));
         assert_eq!(line.detail.as_deref(), Some("timed out"));
         assert_eq!(maintains(&wire, m::PROVIDER_INSTANCE_MAINTAIN).len(), 1);
@@ -7789,7 +7827,7 @@ mod voice_tests {
             "url": "https://example.test/device", "userCode": "ABCD-1234", "acceptsCode": true }) });
         let r = row(&client);
         assert!(r.wants_code);
-        let wait = r.outcome.unwrap().sign_in.unwrap();
+        let wait = r.outcome.last().cloned().unwrap().sign_in.unwrap();
         assert_eq!(wait.url.as_deref(), Some("https://example.test/device"));
         assert_eq!(wait.user_code.as_deref(), Some("ABCD-1234"));
         client.send_sign_in_code(&target, &instance, "  secret-code ");
@@ -7806,7 +7844,7 @@ mod voice_tests {
         assert!(!format!("{:?}", client.state.maintenance).contains("secret-code"), "the code is not kept");
         client.on_routed(RoutedNotification { target: target.clone(), method: m::PROVIDER_INSTANCE_MAINTENANCE.to_owned(),
             params: json!({ "instance": "pi_one", "action": "signIn", "outcome": "done" }) });
-        assert_eq!(row(&client).outcome.unwrap().text, "Sign-in done.");
+        assert_eq!(row(&client).outcome.pop().unwrap().text, "Sign-in done.");
     }
 
     #[test]

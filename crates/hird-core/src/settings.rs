@@ -512,8 +512,10 @@ pub struct InstanceRow {
     pub model_guidance: Vec<ModelGuidanceRow>,
     /// Sign in, update, restart its daemon (P633): from capabilities, `maintenance` and status.
     pub offers: Vec<maintenance::MaintenanceOffer>,
-    /// The last maintenance the user started here, under the row.
-    pub outcome: Option<maintenance::OutcomeLine>,
+    /// The last maintenance the user started here, under the row: one line, or one per step
+    /// (an update of the CLI then the daemon's package, P674). The last line carries a waiting
+    /// sign-in.
+    pub outcome: Vec<maintenance::OutcomeLine>,
     /// A sign-in waits for the code its page shows: the field is shown.
     pub wants_code: bool,
 }
@@ -849,7 +851,7 @@ pub fn providers_view(state: &AppState, target: &TargetId) -> Option<ProvidersVi
                 }),
                 model_guidance,
                 offers: maintenance::offers(p, last.is_some_and(maintenance::MaintenanceState::running), !t.connected()),
-                outcome: last.map(maintenance::MaintenanceState::line),
+                outcome: last.map(maintenance::MaintenanceState::lines).unwrap_or_default(),
                 wants_code: t.connected() && last.is_some_and(maintenance::MaintenanceState::wants_code),
             }
         })
