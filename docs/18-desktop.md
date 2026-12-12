@@ -18,7 +18,7 @@ chosen by the kind of machine: HIRD asks the server what it accepts, chooses fro
 moves to the next way when a typed failure says this one cannot work.
 
 ```
-egui window ─┐  hub/desktop/* (frames as QOI rectangles,      hub: hird-rdp (IronRDP), one session per desktop
+egui window ─┐  hub/desktop/* (frames: zstd RGBA rectangles,      hub: hird-rdp (IronRDP), one session per desktop
 Android ─────┴─ pointer, keys, sign-in steps) ──attach──▶      │ tunnel/open (opaque)
                                                                  ▼
                                     hirdd on the target ──TCP──▶ RDP server <host>:<port>
@@ -331,7 +331,7 @@ RDP over TLS is already encrypted and, for the picture, compressed. On HIRD's li
 - The desktop's tunnel is opened **opaque**: its data frames travel plain, outside the shared
   compressed stream, so random TLS bytes neither cost CPU on both ends nor push useful history
   out of the window. `opaque` is an additive field of `tunnel/open`; an older `hirdd` ignores
-  it and keeps compressing. The pictures to clients are already compressed (QOI) and travel
+  it and keeps compressing. The pictures to clients are already compressed (zstd) and travel
   plain too.
 - Pictures (hub → client) are **bulk** class and input (client → hub → target) is
   **interactive**, so a desktop never delays terminal echo or voice and a key press never
@@ -356,7 +356,9 @@ The rest of this section is *Proposed*.
   that last interacted **drives**: the desktop's size follows its area, as the cast's viewport
   follows the client that last interacted (P624). The others scale the picture.
 - **Pictures to clients.** The hub decodes RDP and sends each client the changed rectangles,
-  encoded as QOI (lossless, fast on both sides, pure Rust), one frame in flight per client,
+  as RGBA compressed with zstd at level 1 (lossless, fast on both sides, and already a
+  dependency of every client; a 13-byte header gives the rectangle and the screen size), one
+  frame in flight per client,
   acknowledged when drawn. A slow client (a phone on a mobile link) gets fewer frames, each
   merged from every change since its last, never a backlog. Whether a lossy encoding is
   worth it on a mobile link is to be measured with `link_traffic` before it is added.

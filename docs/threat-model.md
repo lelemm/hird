@@ -133,7 +133,7 @@ Review any change that touches one of these with the matching rules below.
     make short TCP connections from the target to the host and port asked (an X.224 request per
     method and a TLS handshake, no credentials). The RDP session runs **in the hub**
     (`hird-rdp`, IronRDP), which parses everything the RDP server sends, over one opaque
-    `tunnel/open`; clients get decoded pictures (QOI) and send input and sign-in answers over
+    `tunnel/open`; clients get decoded pictures (zstd-compressed RGBA rectangles) and send input and sign-in answers over
     the attach protocol (`hub/desktop/*`). When a server requires Entra and the target can host the page,
     `desktop/entraSignIn` runs Windows' own `powershell.exe` with a script on its standard
     input, which loads the WebView2 SDK that `hirdd` downloaded into `%LOCALAPPDATA%\HIRD` at a
