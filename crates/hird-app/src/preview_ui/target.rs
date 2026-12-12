@@ -469,11 +469,12 @@ mod tests {
             let events = key.into_iter().map(|key| Event::Key {
                 key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
             }).collect();
-            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 let response = ui.interact(ui.max_rect(), egui::Id::unique("cast"), egui::Sense::click_and_drag());
                 if pass == 0 { response.request_focus(); }
                 assert!(cast_focus(&response), "{key:?}");
             });
+            output.textures_delta.clear();
         }
     }
 
