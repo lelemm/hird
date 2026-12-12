@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import type { ProviderInstanceMaintainResult, ProviderListResult } from "../src/protocol/generated/types.js";
 import { TOOL_NAMES } from "../src/mesh/tools.js";
-import { client, FAKE, fakeOf, opId, startDaemon, startThread, tmpHome, until } from "./helpers.js";
+import { client, FAKE, fakeOf, opId, sleep, startDaemon, startThread, tmpHome, until } from "./helpers.js";
 import { untilIdle } from "./mesh-helpers.js";
 
 const CLI = "fake-harness";
@@ -42,6 +42,17 @@ case "$1" in
       *) exit 2 ;;
     esac ;;
   login)
+    if [ -f "${dir}/login-split" ]; then
+      # The address in two writes, the query string in the second (an OAuth address cut in two).
+      printf 'Visit: https://sign-in.example.test/oauth?state='; sleep 0.5; printf 'abc&code_challenge=xyz\n'
+      exec sleep 30
+    fi
+    if [ -f "${dir}/login-closes-input" ]; then
+      exec 0<&-
+      echo "Visit: https://sign-in.example.test/device"
+      exec sleep 30
+    fi
+    if [ -f "${dir}/login-slow" ]; then sleep 1; fi
     echo "Open this address: https://sign-in.example.test/device"
     echo "and enter the code: WXYZ-1234"
     echo "Paste code here if prompted >"
@@ -259,6 +270,60 @@ test("a sign-in answers with its address and code, takes the pasted code, and sa
     await assert.rejects(t.c.request("providerInstance/signInCode", { opId: opId(), instance: FAKE, code: "again" }), /no sign-in is waiting/);
   } finally {
     await t.done();
+  }
+});
+
+test("two sign-in requests before the address is printed share one process", async () => {
+  const t = await setup("hird-maint-signin-race-");
+  try {
+    fs.writeFileSync(path.join(t.home, "harness", "login-slow"), "");
+    const [a, b] = await Promise.all([t.maintain("signIn"), t.maintain("signIn")]);
+    assert.equal(a.outcome, "signInStarted");
+    assert.deepEqual(b, a, "the second request gets the first sign-in");
+    assert.deepEqual(notVersion(t.cli.calls()), ["login"], "one process");
+  } finally {
+    await t.done();
+  }
+});
+
+test("a sign-in address written in two pieces is answered whole", async () => {
+  const t = await setup("hird-maint-signin-split-");
+  try {
+    fs.writeFileSync(path.join(t.home, "harness", "login-split"), "");
+    const started = await t.maintain("signIn");
+    assert.equal(started.url, "https://sign-in.example.test/oauth?state=abc&code_challenge=xyz");
+  } finally {
+    await t.done();
+  }
+});
+
+test("a code sent after the harness closed its input fails, and hirdd stays up", async () => {
+  const t = await setup("hird-maint-signin-epipe-");
+  try {
+    fs.writeFileSync(path.join(t.home, "harness", "login-closes-input"), "");
+    assert.equal((await t.maintain("signIn")).outcome, "signInStarted");
+    await sleep(300);
+    await assert.rejects(t.c.request("providerInstance/signInCode", { opId: opId(), instance: FAKE, code: "x".repeat(4000) }), /not delivered|no sign-in is waiting/);
+    // Still answering.
+    assert.ok((await t.c.request<ProviderListResult>("provider/list")).providers.length > 0);
+  } finally {
+    await t.done();
+  }
+});
+
+test("stopping hirdd ends a sign-in still waiting in the browser", async () => {
+  const t = await setup("hird-maint-signin-stop-");
+  try {
+    assert.equal((await t.maintain("signIn")).outcome, "signInStarted");
+    const pids = () => fs.readdirSync("/proc").filter((p) => /^\d+$/.test(p)).filter((p) => {
+      try { return fs.readFileSync(`/proc/${p}/cmdline`, "utf8").includes(path.join(t.home, "harness", "bin")); } catch { return false; }
+    });
+    assert.ok(pids().length > 0, "the sign-in runs");
+    await t.c.close();
+    await t.d.stop("test");
+    await until(() => pids().length === 0 || null, "the sign-in ended with hirdd");
+  } finally {
+    fs.rmSync(t.home, { recursive: true, force: true });
   }
 });
 

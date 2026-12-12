@@ -122,7 +122,7 @@ pub(crate) struct SettingsUi {
     pub home_edit: Option<(TargetId, InstanceId, String)>,
     /// The code a sign-in page showed, being pasted (P633). A secret: dropped once sent or
     /// when the sign-in no longer waits for it.
-    pub sign_in_code: Option<((TargetId, InstanceId), crate::app::SecretCode)>,
+    pub sign_in_code: std::collections::HashMap<(TargetId, InstanceId), crate::app::SecretCode>,
     pub model_guidance_panel: Option<(TargetId, InstanceId)>,
     pub model_guidance_edit: Option<ModelGuidanceEdit>,
     pub wsl_add_open: bool,

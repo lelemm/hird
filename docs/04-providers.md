@@ -158,7 +158,10 @@ Rules:
   minutes for an update, 2 for a restart) is `uncertain` and is never re-sent. A sign-in answers
   `signInStarted` once its address is printed and goes on until the user finishes it in the
   browser (15 minutes at most); its end is announced with `providerInstance/maintenance`. After
-  every command the instance is probed again. Nothing here runs by itself, from a schedule, a
+  every command the instance is probed again; after a step that finished well the adapter first
+  finds its executable again (Claude Code's launcher may now point at another version), for new
+  queries only. A pending sign-in ends with `hirdd`, and a second request while one is starting
+  shares it. Nothing here runs by itself, from a schedule, a
   timer or an agent's call; the `hird` MCP tools have none of it. **HIRD never installs a
   harness:** *not installed* stays a status with `installHint`.
 - On Windows, discovery also checks per-user npm and WinGet locations and the Codex and

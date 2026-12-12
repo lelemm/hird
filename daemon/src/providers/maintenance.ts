@@ -80,7 +80,9 @@ export function plain(text: string): string {
 /** The sign-in address and one-time code in what the harness has printed so far. */
 export function readSignIn(output: string, userCode?: RegExp): { url: string | null; userCode: string | null } {
   const text = plain(output);
-  const url = /https:\/\/[^\s"'<>]+/.exec(text)?.[0] ?? null;
+  // Only an address something follows: one cut between two writes of the harness is not
+  // complete yet (its query string may go on in the next write).
+  const url = /https:\/\/[^\s"'<>]+(?=[\s"'<>])/.exec(text)?.[0] ?? null;
   if (!url || !userCode) return { url, userCode: null };
   const after = text.slice(text.indexOf(url) + url.length);
   return { url, userCode: userCode.exec(after)?.[1] ?? null };

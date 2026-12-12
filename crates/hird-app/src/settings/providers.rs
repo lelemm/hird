@@ -696,11 +696,9 @@ fn maintenance(
     }
     if item.wants_code {
         let slot_key = (target.clone(), item.instance.clone());
-        let mut code = match app.ui.set.sign_in_code.take() {
-            Some((k, text)) if k == slot_key => text.0,
-            _ => String::new(),
-        };
-        field(ui, &p, "signInCode", &format!("{}.{}", target, item.instance), maint::CODE_LABEL, &mut code, maint::CODE_PLACEHOLDER);
+        // Each instance has its own draft: another instance's row leaves it alone.
+        let mut code = app.ui.set.sign_in_code.remove(&slot_key).map(|c| c.0).unwrap_or_default();
+        field_with(ui, &p, "signInCode", &format!("{}.{}", target, item.instance), maint::CODE_LABEL, &mut code, maint::CODE_PLACEHOLDER, true);
         ui.add_space(space::S);
         let width = button_width(ui, maint::SEND_CODE);
         let (rect, _) = ui.allocate_exact_size(vec2(width, control::HEIGHT), Sense::hover());
@@ -710,10 +708,10 @@ fn maintenance(
         }
         // Kept only while the field is open; cleared once sent.
         if !code.is_empty() {
-            app.ui.set.sign_in_code = Some((slot_key, crate::app::SecretCode(code)));
+            app.ui.set.sign_in_code.insert(slot_key, crate::app::SecretCode(code));
         }
-    } else if app.ui.set.sign_in_code.as_ref().is_some_and(|(k, _)| k.0 == *target && k.1 == item.instance) {
-        app.ui.set.sign_in_code = None;
+    } else {
+        app.ui.set.sign_in_code.remove(&(target.clone(), item.instance.clone()));
     }
 }
 
@@ -1100,6 +1098,21 @@ fn field(
     value: &mut String,
     placeholder: &str,
 ) {
+    field_with(ui, p, form, id, name, value, placeholder, false);
+}
+
+/// A field; `secret` masks what is typed (a pasted sign-in code, P633).
+#[allow(clippy::too_many_arguments)]
+fn field_with(
+    ui: &mut Ui,
+    p: &Palette,
+    form: &str,
+    id: &str,
+    name: &str,
+    value: &mut String,
+    placeholder: &str,
+    secret: bool,
+) {
     let layout = hird_core::design::settings::PROVIDER_FORM;
     ui.add_space(layout.field_gap);
     paragraph(ui, p, name, text::CAPTION);
@@ -1110,7 +1123,7 @@ fn field(
     let hover = ui.interact(rect, widget.with("plate"), Sense::hover());
     let mut state = ux_side::state(&hover, &name_id);
     state.focused |= ui.memory(|memory| memory.has_focus(widget));
-    let response = ux_dialog::edit_text(ui, p, rect, widget, value, placeholder, 1, state);
+    let response = ux_dialog::edit_text_with(ui, p, rect, widget, value, placeholder, 1, state, secret);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
     if response.gained_focus() {
         response.scroll_to_me(None);

@@ -53,6 +53,10 @@ export interface MaintenanceDeps {
 export class HarnessMaintenance {
   private readonly signIns = new Map<string, SignInRun>();
   private readonly running = new Set<string>();
+  /** Sign-ins whose address is not printed yet, per instance: a second request shares the first. */
+  private readonly starting = new Map<string, Promise<ProviderInstanceMaintainResult>>();
+  /** Every sign-in process, until it exits. */
+  private readonly signInChildren = new Set<ChildProcess>();
   /** The last plan shown for confirmation, per instance and action: what a confirmation covers. */
   private readonly offered = new Map<string, Set<string>>();
   private disposed = false;
@@ -101,6 +105,9 @@ export class HarnessMaintenance {
         last = await this.runToEnd(command);
         done.push({ ...stepOf(command), outcome: last.outcome, ...(last.reason ? { reason: last.reason } : {}), ...(last.output ? { output: last.output } : {}) });
       }
+      // An updater may have moved the harness (a launcher repointed): the adapter finds it again
+      // before the probe below reads it.
+      if (done.some((s) => s.outcome === "done")) instance.provider?.maintenanceDone?.();
       return { ...last!, command: display, steps: done };
     } finally {
       this.running.delete(id);
@@ -108,21 +115,33 @@ export class HarnessMaintenance {
     }
   }
 
-  /** The code the sign-in page showed, for the sign-in running on this instance. Never logged. */
-  signInCode(instanceId: string, code: unknown): void {
+  /**
+   * The code the sign-in page showed, for the sign-in running on this instance. Never logged.
+   * Answers once the code is written to the harness's input; an input it closed in the meantime
+   * is a failed delivery, never a crash of `hirdd`.
+   */
+  async signInCode(instanceId: string, code: unknown): Promise<void> {
     const run = this.signIns.get(instanceId);
-    if (!run || !run.started.acceptsCode || !run.child.stdin?.writable) {
+    const stdin = run?.child.stdin;
+    if (!run || !run.started.acceptsCode || !stdin?.writable) {
       throw new RpcError("request_not_pending", "no sign-in is waiting for a code on this instance");
     }
     const text = typeof code === "string" ? code.trim() : "";
     if (!text || /[\r\n]/.test(text) || text.length > 4096) throw new RpcError("invalid_params", "the code is empty or not one line");
-    run.child.stdin.write(`${text}\n`);
+    await new Promise<void>((resolve, reject) => {
+      stdin.write(`${text}\n`, (e) => (e
+        ? reject(new RpcError("request_not_pending", "the sign-in stopped reading its input; the code was not delivered"))
+        : resolve()));
+    });
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    for (const run of this.signIns.values()) run.child.kill();
+    // Every sign-in child, those still starting included: none outlives this daemon.
+    for (const child of this.signInChildren) child.kill();
+    this.signInChildren.clear();
     this.signIns.clear();
+    this.starting.clear();
   }
 
   private runToEnd(command: MaintenanceCommand): Promise<ProviderInstanceMaintainResult> {
@@ -168,7 +187,19 @@ export class HarnessMaintenance {
   private signIn(id: string, command: MaintenanceCommand): Promise<ProviderInstanceMaintainResult> {
     const waiting = this.signIns.get(id);
     if (waiting) return Promise.resolve(waiting.started);
+    // A sign-in still starting (its address not printed yet) is reserved: a second request
+    // shares it instead of starting another process.
+    const pending = this.starting.get(id);
+    if (pending) return pending;
     if (this.running.has(id)) throw new RpcError("limit_exceeded", "a maintenance command is already running for this instance");
+    const start = this.startSignIn(id, command);
+    this.starting.set(id, start);
+    const release = () => { if (this.starting.get(id) === start) this.starting.delete(id); };
+    start.then(release, release);
+    return start;
+  }
+
+  private startSignIn(id: string, command: MaintenanceCommand): Promise<ProviderInstanceMaintainResult> {
     const acceptsCode = command.signIn?.acceptsCode ?? false;
     return new Promise((resolve) => {
       let output = "";
@@ -193,6 +224,10 @@ export class HarnessMaintenance {
         resolve({ outcome: "failed", command: command.display, reason: `could not run it: ${(e as Error).message}`, acceptsCode: false });
         return;
       }
+      this.signInChildren.add(child);
+      // The harness may close its input (it finished, or stopped reading): an error there is
+      // reported when a code is sent, never left to end the daemon.
+      child.stdin?.on("error", (e) => this.deps.log(`maintenance: sign-in input for ${id}: ${e.message}`));
       const started = (url: string, userCode: string | null): ProviderInstanceMaintainResult => ({
         outcome: "signInStarted", command: command.display, url, ...(userCode ? { userCode } : {}), acceptsCode,
       });
@@ -224,6 +259,7 @@ export class HarnessMaintenance {
       });
       child.on("close", (code, signal) => {
         clearTimeout(overall);
+        this.signInChildren.delete(child);
         const wasWaiting = this.signIns.get(id)?.child === child;
         if (wasWaiting) this.signIns.delete(id);
         const out = tail(output) || undefined;

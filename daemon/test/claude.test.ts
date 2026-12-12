@@ -502,6 +502,11 @@ test("probe reports models and their efforts exactly as listed, and closes its q
   assert.deepEqual(update.map((c) => [c.part, c.file, ...c.args]), [["cli", "/nonexistent/claude", "update"]], "one step: Claude Code has no daemon package");
   assert.deepEqual(signedOut.maintenance?.updateParts?.map((s) => s.command), ["claude update"]);
   assert.equal(await r.provider.maintenanceCommand("restartDaemon"), null);
+  // After an update the launcher may point at another version: found again for new queries.
+  const moved = new ClaudeProvider({ sdk: r.sdk, executable: "/old/claude", resolveExecutable: () => "/new/claude", env: {}, stateDir: path.join(r.dir, "moved") });
+  moved.maintenanceDone();
+  assert.equal((await moved.maintenanceCommand("update"))![0]!.file, "/new/claude");
+  assert.equal(moved.options.executable, "/new/claude");
   const none = new ClaudeProvider({ sdk: r.sdk, executable: null, env: {}, stateDir: path.join(r.dir, "none") });
   const missing = await none.probe();
   assert.equal(missing.status, "notInstalled");

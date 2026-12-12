@@ -196,7 +196,7 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.ops.run(method, p.opId, () => core.maintenance.maintain(p as unknown as ProviderInstanceMaintainParams));
       case METHODS.PROVIDER_INSTANCE_SIGN_IN_CODE:
         return core.ops.run(method, p.opId, async () => {
-          core.maintenance.signInCode(str(p, "instance"), p.code);
+          await core.maintenance.signInCode(str(p, "instance"), p.code);
           return {};
         });
       case METHODS.PROVIDER_INSTANCE_ADD:

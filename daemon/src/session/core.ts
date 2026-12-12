@@ -8544,6 +8544,8 @@ ${plan.markdown}` : p.feedback!;
     this.terminals.shutdown();
     this.voice.shutdown();
     this.calls.shutdown();
+    // A sign-in waiting in the browser does not outlive this daemon (its op has already answered).
+    await this.maintenance.dispose();
     await this.gitStatus.close();
     let journalsSealed = providersQuiesced && !this.providerInputFailed;
     let legacyReplaySafe = true;

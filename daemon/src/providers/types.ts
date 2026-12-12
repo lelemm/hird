@@ -498,6 +498,8 @@ export interface HarnessProvider {
    * it has none. Run by `hirdd` only on the user's click (`providerInstance/maintain`).
    */
   maintenanceCommand?: import("./maintenance.js").MaintenanceCommands;
+  /** A maintenance step finished well (an update may have moved the harness): look again. */
+  maintenanceDone?(): void;
   /** Install, sign-in, backend, models. Called at start, on `provider/refresh`, on `descriptorChanged`. */
   probe(): Promise<ProbeResult>;
   /** One page of the conversation listing, for the thread index (see `ScanRequest`). */

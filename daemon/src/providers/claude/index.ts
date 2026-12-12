@@ -367,6 +367,11 @@ export interface ClaudeProviderOptions {
   cli?: ClaudeCli;
   /** The installed `claude` (resolved), or null when none was found. */
   executable: string | null;
+  /**
+   * Finds `claude` again (the launcher may now point at another version): after the user's
+   * update (P633), new queries use what it finds; running ones keep theirs.
+   */
+  resolveExecutable?: () => string | null;
   /** Environment for Claude Code processes. */
   env: NodeJS.ProcessEnv;
   /** Where the per-thread settings are kept. */
@@ -496,7 +501,9 @@ export class ClaudeProvider implements HarnessProvider {
   private readonly criticalInput = new Set<Promise<void>>();
   private inputFailure?: Error;
   private sdkPromise: Promise<ClaudeSdk> | null = null;
-  private readonly cli: ClaudeCli | null;
+  private cli: ClaudeCli | null;
+  /** A test's stub CLI is kept as given. */
+  private readonly injectedCli: boolean;
   private readonly live = new Map<NativeId, Live>();
   private readonly consumers = new Set<Promise<void>>();
   private settings: Record<NativeId, ThreadSettings>;
@@ -555,6 +562,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   constructor(readonly options: ClaudeProviderOptions) {
+    this.injectedCli = options.cli !== undefined;
     this.cli = options.cli ?? (options.executable ? realCli(options.executable, options.env) : null);
     this.idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
     this.maxLive = Math.max(1, options.maxLive ?? DEFAULT_MAX_LIVE);
@@ -882,6 +890,19 @@ export class ClaudeProvider implements HarnessProvider {
       default:
         return null;
     }
+  }
+
+  /**
+   * After a maintenance step finished (P633): an update may have repointed the launcher at
+   * another version, so `claude` is found again for the probe and new queries. Queries already
+   * running keep the executable they started with.
+   */
+  maintenanceDone(): void {
+    const next = this.options.resolveExecutable?.();
+    if (!next || next === this.options.executable) return;
+    this.log(`claude: now ${next} (was ${this.options.executable ?? "none"})`);
+    this.options.executable = next;
+    if (!this.injectedCli) this.cli = realCli(next, this.options.env);
   }
 
   private async probeHarness(): Promise<ProbeResult> {
@@ -3197,6 +3218,7 @@ export const claudeProviderFactory: ProviderFactory = {
     const base = ctx.env;
     return new ClaudeProvider({
       executable: findExecutable({ ...base, ...cfg }, cfg[EXECUTABLE_VAR] ?? null),
+      resolveExecutable: () => findExecutable({ ...base, ...cfg }, cfg[EXECUTABLE_VAR] ?? null),
       env: childEnv(base, cfg),
       stateDir: ctx.stateDir,
       persistence: ctx.persistence,
