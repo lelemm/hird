@@ -314,7 +314,8 @@ export class TargetBrowserService {
     const tab = this.tabs.get(name);
     if (!tab || (tab.threadId && tab.threadId !== p.threadId)) throw noTab(name);
     await this.permit(p.threadId, tab.pairing, summarize(action, tab));
-    if (this.tabs.get(name) !== tab) throw noTab(name);
+    // Another thread may have taken the tab while this one waited for the user.
+    if (this.tabs.get(name) !== tab || (tab.threadId && tab.threadId !== p.threadId)) throw noTab(name);
     // A tab the user opened becomes this thread's once its agent may drive it.
     if (!tab.threadId) tab.threadId = p.threadId;
     const conn = this.bridge.connections.get(tab.pairing);
