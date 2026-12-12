@@ -274,8 +274,14 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   assert.ok(Buffer.from(frame.params.data, "base64").subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), "a JPEG");
   assert.equal((await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "innerWidth + 'x' + navigator.maxTouchPoints" } } as any) as any).value, "412x5",
     "the page lays out at the client's size, with touch");
-  await service.frameAck("c1", frame.params.seq);
+  // Let the page finish resizing while the first frame is still with the client. Edge
+  // may discard the update and leave a static page frozen until the next interaction.
+  await service.input({ cast: "c1", samples: [], viewport: { width: 950, height: 800, scale: 2, mobile: true, touch: true } });
+  await new Promise(resolve => setTimeout(resolve, 520));
   acking = true;
+  await service.frameAck("c1", frame.params.seq);
+  await until("the larger picture without another tap", () => notes.some(n => n.method === "targetBrowser/frame"
+    && n.params.cast === "c1" && n.params.seq > frame.params.seq && n.params.width === 950 && n.params.height === 800));
   const box = (await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "JSON.stringify(document.getElementById('name').getBoundingClientRect())" } } as any) as any).value;
   const r = JSON.parse(box);
   const at = { x: r.x + 5, y: r.y + r.height / 2 };

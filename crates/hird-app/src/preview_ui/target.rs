@@ -231,13 +231,7 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0., p.bg);
     let tex = app.preview_ui.target.textures.get(&cast_id);
-    let shown = tex.map(|t| {
-        let [w, h] = t.size();
-        let ppp = ui.ctx().pixels_per_point();
-        let size = egui::vec2(w as f32 / ppp, h as f32 / ppp);
-        let scale = (rect.width() / size.x).min(rect.height() / size.y).min(1.0).max(0.01);
-        egui::Rect::from_min_size(rect.min, size * scale)
-    });
+    let shown = tex.map(|t| picture_rect(rect, t.size()));
     match (tex, shown) {
         (Some(t), Some(r)) => {
             painter.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), egui::Color32::WHITE);
@@ -343,6 +337,14 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     }
 }
 
+// Edge can send one JPEG pixel per CSS pixel even on a high-DPI display. Fit the
+// viewport in egui points, so a 2x screen does not halve the picture a second time.
+fn picture_rect(rect: egui::Rect, [w, h]: [usize; 2]) -> egui::Rect {
+    let size = egui::vec2(w as f32, h as f32);
+    let scale = (rect.width() / size.x).min(rect.height() / size.y).min(1.);
+    egui::Rect::from_min_size(rect.min, size * scale)
+}
+
 fn cast_focus(response: &egui::Response) -> bool {
     if !response.has_focus() {
         return false;
@@ -435,6 +437,13 @@ pub(crate) fn dom_key(key: Key, m: egui::Modifiers) -> Option<(String, String, u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_and_device_pixel_frames_fill_the_same_pane() {
+        let pane = egui::Rect::from_min_size(egui::pos2(12., 15.), egui::vec2(950., 800.));
+        assert_eq!(picture_rect(pane, [950, 800]), pane);
+        assert_eq!(picture_rect(pane, [1900, 1600]), pane);
+    }
 
     #[test]
     fn catch_up_passes_keep_capture_spacing() {

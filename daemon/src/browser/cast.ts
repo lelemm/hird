@@ -22,6 +22,17 @@ export interface CastTarget {
   state(s: Omit<TargetBrowserCastState, "cast">): void;
 }
 
+/** Chrome can lose the last change made while a frame awaited acknowledgement. */
+export const SETTLE_MS = 250;
+const JPEG = { format: "jpeg", quality: 70 };
+
+function metrics(v: TargetBrowserViewport) {
+  const width = Math.max(1, Math.min(4096, Math.round(v.width)));
+  const height = Math.max(1, Math.min(4096, Math.round(v.height)));
+  const scale = Math.max(0.5, Math.min(4, v.scale || 1));
+  return { width, height, scale };
+}
+
 const FOCUS_WORLD = "hird-cast";
 const FOCUS_BINDING = "__hirdCastFocus";
 // Runs in an isolated world: the page's own script cannot see or call the binding.
@@ -40,8 +51,14 @@ const BUTTON = (b: string | undefined | null) => (b === "right" || b === "middle
 
 export class Cast {
   private seq = 0;
-  /** The DevTools session id of the frame the client has not acknowledged yet. */
-  private inFlight: { seq: number; session: number } | null = null;
+  /** A catch-up picture has a client sequence but no DevTools session to acknowledge. */
+  private inFlight: { seq: number; session: number | null } | null = null;
+  private acking = false;
+  /** A native frame may arrive while the client is drawing a catch-up picture. */
+  private waiting?: { session: number; data: string; width: number; height: number };
+  private dirty = false;
+  private settling?: NodeJS.Timeout;
+  private capturing = false;
   private lastFrame = Date.now();
   private stalled = false;
   private probing = false;
@@ -82,9 +99,10 @@ export class Cast {
     if (this.ended) return;
     this.screencast = true;
     // Device metrics bound the picture. A screencast limit would survive a resize or DPI change.
-    await this.t.send("Page.startScreencast", { format: "jpeg", quality: 70, maxFramesInFlight: 1 });
+    await this.t.send("Page.startScreencast", { ...JPEG, maxFramesInFlight: 1 });
     if (this.ended) return;
     this.lastFrame = Date.now();
+    if (!this.seq) this.changed();
     this.watch = setInterval(() => void this.checkStall(), this.timing.checkMs);
     this.watch.unref?.();
   }
@@ -96,6 +114,7 @@ export class Cast {
   private async finish(reason?: string): Promise<void> {
     this.ended = true;
     if (this.watch) clearInterval(this.watch);
+    clearTimeout(this.settling);
     if (this.timer) clearTimeout(this.timer);
     this.queue.length = 0;
     if (reason) this.t.state({ ended: reason });
@@ -113,9 +132,7 @@ export class Cast {
   }
 
   private async applyViewport(v: TargetBrowserViewport): Promise<void> {
-    const width = Math.max(1, Math.min(4096, Math.round(v.width)));
-    const height = Math.max(1, Math.min(4096, Math.round(v.height)));
-    const scale = Math.max(0.5, Math.min(4, v.scale || 1));
+    const { width, height, scale } = metrics(v);
     await this.t.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: !!v.mobile });
     if (this.ended) return;
     await this.t.send("Emulation.setTouchEmulationEnabled", { enabled: !!v.touch, ...(v.touch ? { maxTouchPoints: 5 } : {}) });
@@ -140,14 +157,19 @@ export class Cast {
 
   onEvent(method: string, params: any): void {
     if (this.ended) return;
+    if (method === "Page.loadEventFired") this.changed();
     if (method === "Page.screencastFrame") {
-      const meta = params.metadata ?? {};
-      this.seq += 1;
-      this.inFlight = { seq: this.seq, session: params.sessionId };
+      this.dirty = false;
+      clearTimeout(this.settling);
       this.lastFrame = Date.now();
       if (this.stalled) { this.stalled = false; this.t.state({ stalled: false }); }
-      this.t.frame(this.seq, String(params.data ?? ""), Math.round((meta.deviceWidth ?? this.viewport.width) * (meta.pageScaleFactor ?? 1)),
-        Math.round((meta.deviceHeight ?? this.viewport.height) * (meta.pageScaleFactor ?? 1)));
+      const meta = params.metadata ?? {};
+      this.waiting = {
+        session: params.sessionId, data: String(params.data ?? ""),
+        width: Math.round((meta.deviceWidth ?? this.viewport.width) * (meta.pageScaleFactor ?? 1)),
+        height: Math.round((meta.deviceHeight ?? this.viewport.height) * (meta.pageScaleFactor ?? 1)),
+      };
+      this.deliver();
       return;
     }
     if (method === "Page.screencastVisibilityChanged" && params.visible === false && !this.stalled) {
@@ -165,12 +187,63 @@ export class Cast {
     }
   }
 
+  private deliver(): void {
+    if (this.ended || this.inFlight || !this.waiting) return;
+    const frame = this.waiting;
+    this.waiting = undefined;
+    this.inFlight = { seq: ++this.seq, session: frame.session };
+    this.t.frame(this.seq, frame.data, frame.width, frame.height);
+  }
+
   /** The client drew frame `seq`: let the browser produce the next. */
   async ack(seq: number): Promise<void> {
     const f = this.inFlight;
-    if (!f || f.seq !== seq) return;
+    if (this.ended || this.acking || !f || f.seq !== seq) return;
+    if (f.session !== null) {
+      this.acking = true;
+      await this.t.send("Page.screencastFrameAck", { sessionId: f.session }).catch(() => { /* tab gone */ });
+      this.acking = false;
+    }
     this.inFlight = null;
-    await this.t.send("Page.screencastFrameAck", { sessionId: f.session }).catch(() => { /* tab gone */ });
+    this.deliver();
+    this.settle();
+  }
+
+  private changed(): void {
+    this.dirty = true;
+    this.settle();
+  }
+
+  private settle(): void {
+    if (!this.dirty || this.ended || !this.screencast || this.inFlight || this.capturing) return;
+    clearTimeout(this.settling);
+    this.settling = setTimeout(() => void this.catchUp(), SETTLE_MS);
+    this.settling.unref?.();
+  }
+
+  /** One picture after activity, only if the stream stayed silent. A screenshot says
+   * nothing about visibility, so only native frames above clear a stall or reset its probe. */
+  private async catchUp(): Promise<void> {
+    this.dirty = false;
+    this.capturing = true;
+    const seq = this.seq;
+    const obsolete = () => this.ended || this.seq !== seq || this.dirty;
+    try {
+      const { width, height, scale } = metrics(this.viewport);
+      // Screenshots use device pixels, but the stream uses the emulated viewport size.
+      // Clip to the visible page at its current scroll position and pinch zoom.
+      const { cssVisualViewport: view } = await this.t.send("Page.getLayoutMetrics");
+      if (obsolete()) return;
+      const zoom = view?.scale || 1;
+      const clip = { x: view?.pageX ?? 0, y: view?.pageY ?? 0, width: width / zoom, height: height / zoom, scale: zoom / scale };
+      const { data } = await this.t.send("Page.captureScreenshot", { ...JPEG, clip });
+      if (obsolete() || !data) return;
+      this.inFlight = { seq: ++this.seq, session: null };
+      this.t.frame(this.seq, data, width, height);
+    } catch { /* navigating or gone: wait for new activity */ } finally {
+      this.capturing = false;
+      this.settle();
+    }
   }
 
   /**
@@ -204,6 +277,7 @@ export class Cast {
     if (viewport && JSON.stringify(viewport) !== JSON.stringify(this.viewport)) {
       this.viewport = viewport;
       await this.applyViewport(viewport).catch(() => { /* reported by the next frame */ });
+      this.changed();
     }
     if (this.ended) return;
     const timed = samples.map(sample => ({ sample, t: timeOf(sample) })).filter((x): x is { sample: TargetBrowserInput; t: number } => x.t !== undefined);
@@ -243,6 +317,7 @@ export class Cast {
         }
         await this.dispatch(d.sample).catch(() => { /* the page may be navigating */ });
         this.dispatched++;
+        this.changed();
       }
     } finally {
       this.running = false;

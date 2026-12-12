@@ -582,7 +582,14 @@ Intune-managed Cloud PC**, as is everything about that machine.
 - Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1`, acknowledged
   only when the client has the frame; only to a client that shows the tab; bulk class; not
   journaled. The viewport follows the client that last interacted. The picture can grow with
-  the pane or display scale without restarting the cast.
+  the pane or display scale without restarting the cast. The window fits both CSS-pixel
+  and device-pixel images to the pane.
+- Chrome can miss the final change while a frame waits for acknowledgement. After input,
+  viewport changes or a load, if no new frame arrives within 250 ms of the last change or
+  acknowledgement (whichever is later), `hirdd` asks for one JPEG of the visible page.
+  A native frame supersedes a pending screenshot. The client acknowledges either kind
+  once drawn. A screenshot never clears the covered-window notice or restarts the timer
+  on a static page.
 - A covered or minimized window gives no frames on Wayland, and on Windows when the browser was
   not started with the anti-throttling switches (it is the user's browser, so HIRD cannot add
   them; P634). Silence alone is not enough, since a page that does not change sends no frames

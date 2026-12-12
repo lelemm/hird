@@ -1,7 +1,7 @@
 // The cast's input replay (P625) and frame and stall handling (P622, P634), against a fake tab.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Cast, PLAYOUT_MS } from "../src/browser/cast.js";
+import { Cast, PLAYOUT_MS, SETTLE_MS } from "../src/browser/cast.js";
 import type { TargetBrowserInput } from "../src/protocol/generated/types.js";
 
 const viewport = { width: 400, height: 800, scale: 2, mobile: true, touch: true };
@@ -175,4 +175,70 @@ test("stopping during startup cancels remaining commands and unwinds a late scre
     assert.equal(methods.includes("Page.removeScriptToEvaluateOnNewDocument"), pause !== "Emulation.setDeviceMetricsOverride");
     assert.deepEqual(f.states, [{ ended: "Closed" }]);
   }
+});
+
+test("damage while a frame waits for ack gets one catch-up picture, never a static-page loop", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fake();
+  const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+    const result = await f.target.send(method, params);
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 3, pageY: 90, scale: 1 } };
+    if (method === "Page.captureScreenshot") return { data: "JPEG" };
+    return result;
+  } }, viewport);
+  await c.start();
+  const advance = async () => {
+    t.mock.timers.tick(SETTLE_MS);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  const captures = () => f.sent.filter(s => s.method === "Page.captureScreenshot");
+  c.onEvent("Page.screencastFrame", { sessionId: 40, data: "A" });
+  c.onEvent("Page.screencastVisibilityChanged", { visible: false });
+  await c.input([down(0)], { ...viewport, width: 600 }, performance.now() - PLAYOUT_MS - 10);
+  await advance();
+  assert.equal(c.dispatched, 1);
+  await advance();
+  assert.equal(captures().length, 0, "the client still has the native frame");
+  await c.ack(1);
+  await advance();
+  assert.deepEqual(f.frames, [1, 2]);
+  assert.deepEqual(captures()[0].params, { format: "jpeg", quality: 70, clip: { x: 3, y: 90, width: 600, height: 800, scale: 0.5 } });
+  assert.deepEqual(f.states, [{ stalled: true }], "a screenshot cannot clear a stall");
+  await c.ack(2);
+  await advance();
+  await advance();
+  assert.equal(captures().length, 1);
+  assert.equal(f.sent.filter(s => s.method === "Page.screencastFrameAck").length, 1, "only the native frame needs a browser ack");
+
+  c.onEvent("Page.loadEventFired", {});
+  await advance();
+  c.onEvent("Page.screencastFrame", { sessionId: 41, data: "B" });
+  assert.deepEqual(f.frames, [1, 2, 3], "a native frame waits behind a screenshot");
+  await c.ack(3);
+  assert.deepEqual(f.frames, [1, 2, 3, 4]);
+  await c.ack(4);
+  await advance();
+  assert.equal(captures().length, 2);
+  await c.stop();
+});
+
+test("a native frame wins the race with a pending catch-up screenshot", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fake();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+    if (method === "Page.captureScreenshot") { await gate; return { data: "old" }; }
+    return f.target.send(method, params);
+  } }, viewport);
+  await c.start();
+  c.onEvent("Page.loadEventFired", {});
+  t.mock.timers.tick(SETTLE_MS);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  c.onEvent("Page.screencastFrame", { sessionId: 42, data: "new" });
+  await c.ack(1);
+  release();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(f.frames, [1]);
+  await c.stop();
 });
