@@ -928,6 +928,7 @@ fn add_project_browse_opens_the_picker_at_home_and_use_fills_the_flow() {
 fn defaults_open_as_a_dialog_by_tier_and_save_the_chosen_tier_on_the_target() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
+    app.ui.platform = hird_core::input::Platform::Android;
     app.ui.settings = true;
     app.ui.settings_page = Page::Projects;
     for _ in 0..6 { app.pump_demo(); }
