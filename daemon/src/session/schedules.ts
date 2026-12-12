@@ -7,6 +7,12 @@
 // A run is never retried (invariant 10): a run that is skipped or fails is recorded, and the
 // next run is the next due time. The next due time is written before a run starts, so a crash
 // in the middle of one cannot fire it twice.
+//
+// A schedule can also run on a forge event (`scheduleForgeEvents`, forge/events.ts): it has no
+// due time; hirdd reads the event's state from GitHub every few minutes while it is not paused.
+// The first read after a save or a resume is the baseline and fires nothing; after that each
+// new occurrence fires once. What the event says reaches the agent as framed forge data after
+// the user's saved prompt, never as part of it, and is shown on the run's divider.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -15,8 +21,16 @@ import type { ClientLink, Core } from "./core.js";
 import type { RequestRecord, ThreadRuntime } from "./thread.js";
 import type { ConnectionView } from "../protocol/connection.js";
 import type {
-  Item, ModeInfo, RequestResponse, Schedule, ScheduleDraft, ScheduleProposalAnswer, ScheduleRun, ScheduleRunOutcome, WeeklyWhen,
+  ForgeWhen, Item, ModeInfo, RequestResponse, Schedule, ScheduleDraft, ScheduleProposalAnswer, ScheduleRun, ScheduleRunOutcome,
+  ScheduleWhen, WeeklyWhen,
 } from "../protocol/generated/types.js";
+import type { Forge } from "../forge/forge.js";
+import { ForgeError } from "../forge/types.js";
+import {
+  FORGE_EVENT_BACKOFF_MAX_MS, FORGE_EVENT_KINDS, FORGE_EVENT_POLL_MS, FORGE_EVENTS_PER_RUN, diffEvents, forgeDataBody, forgeDataFrame,
+  forgeEventDetails, forgeWhenInWords, readForgeEvents, validBranchName, type ForgeEvent, type ForgeRead,
+} from "../forge/events.js";
+import { RATE_PAUSE_MS } from "../forge/forge.js";
 import { NotActed } from "./ops.js";
 import { exceeds, tierLabel } from "../mesh/modes.js";
 import { METHODS, NOTIFICATIONS } from "../protocol/generated/constants.js";
@@ -58,6 +72,21 @@ interface StoredSchedule extends Schedule {
   lastThreadId?: string;
   /** A run between "about to start" and "recorded": found on restart, it is never re-sent. */
   inFlight?: { at: string; manual: boolean; noticeId: string };
+  /** A forge schedule's reading of its event. Absent: the next read is the baseline. */
+  forgeState?: ForgeState;
+}
+
+interface ForgeState {
+  /** The baseline was read: from now on a new key fires. */
+  baseline: boolean;
+  /** The event keys already seen, newest first (bounded). */
+  seen: string[];
+  /** When the forge may be asked next. */
+  nextPollAt?: string;
+  /** Reads that failed in a row, for the backoff. */
+  failures: number;
+  /** The last error recorded as a run: the same error again is not recorded again. */
+  lastError?: string;
 }
 
 interface StoreFile {
@@ -79,6 +108,11 @@ export function whenInWords(when: WeeklyWhen): string {
   const label = key === "1,2,3,4,5,6,7" ? "Every day" : key === "1,2,3,4,5" ? "Weekdays"
     : key === "6,7" ? "Weekends" : days.map((d) => DAY_NAMES[d - 1]).join(", ");
   return `${label} ${pad(when.hour)}:${pad(when.minute)}`;
+}
+
+/** The *when* in words, as the list and the run's divider say it. */
+export function scheduleWhenInWords(when: ScheduleWhen): string {
+  return when.type === "forge" ? forgeWhenInWords(when) : whenInWords(when as WeeklyWhen);
 }
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
@@ -176,14 +210,31 @@ export function parseDraft(raw: unknown): ScheduleDraft {
   const d = raw as Record<string, unknown>;
   const when = d.when as Record<string, unknown> | undefined;
   if (!when || typeof when !== "object") throw invalid("when is required");
-  if (when.type !== "weekly") throw invalid(`this target cannot run a schedule of type ${JSON.stringify(when.type)}`);
-  const days = when.days;
-  if (!Array.isArray(days) || days.length === 0 || !days.every((x) => int(x, 1, 7))) {
-    throw invalid("days must list at least one ISO weekday, 1 (Monday) through 7 (Sunday)");
+  let parsedWhen: ScheduleWhen;
+  if (when.type === "forge") {
+    if (!FORGE_EVENT_KINDS.includes(when.event as never)) throw invalid(`this target cannot run on the forge event ${JSON.stringify(when.event)}`);
+    const event = when.event as ForgeWhen["event"];
+    if (event === "checksFailed") {
+      const branch = when.branch;
+      if (typeof branch !== "string" || !branch.trim()) throw invalid("A schedule on failed checks needs a branch: the branch whose checks it watches.");
+      if (!validBranchName(branch)) throw invalid(`${JSON.stringify(branch)} is not a valid branch name.`);
+      parsedWhen = { type: "forge", event, branch };
+    } else {
+      // Only failed checks are about a branch.
+      parsedWhen = { type: "forge", event };
+    }
+  } else if (when.type === "weekly") {
+    const days = when.days;
+    if (!Array.isArray(days) || days.length === 0 || !days.every((x) => int(x, 1, 7))) {
+      throw invalid("days must list at least one ISO weekday, 1 (Monday) through 7 (Sunday)");
+    }
+    if (!int(when.hour, 0, 23)) throw invalid("hour must be 0–23");
+    if (!int(when.minute, 0, 59)) throw invalid("minute must be 0–59");
+    if (!validTimeZone(when.timeZone)) throw invalid(`unknown time zone ${JSON.stringify(when.timeZone)}`);
+    parsedWhen = { type: "weekly", days: [...new Set(days as number[])].sort((a, b) => a - b), hour: when.hour, minute: when.minute, timeZone: when.timeZone };
+  } else {
+    throw invalid(`this target cannot run a schedule of type ${JSON.stringify(when.type)}`);
   }
-  if (!int(when.hour, 0, 23)) throw invalid("hour must be 0–23");
-  if (!int(when.minute, 0, 59)) throw invalid("minute must be 0–59");
-  if (!validTimeZone(when.timeZone)) throw invalid(`unknown time zone ${JSON.stringify(when.timeZone)}`);
   if (typeof d.instance !== "string" || !d.instance) throw invalid("instance is required");
   if (typeof d.cwd !== "string" || !d.cwd) throw invalid("cwd is required");
   if (typeof d.prompt !== "string" || !d.prompt.trim()) throw invalid("the prompt is empty");
@@ -191,7 +242,7 @@ export function parseDraft(raw: unknown): ScheduleDraft {
   if (d.title !== undefined && d.title !== null && typeof d.title !== "string") throw invalid("title must be a string");
   const draft: ScheduleDraft = {
     title: typeof d.title === "string" ? d.title.trim() : "",
-    when: { type: "weekly", days: [...new Set(days as number[])].sort((a, b) => a - b), hour: when.hour, minute: when.minute, timeZone: when.timeZone },
+    when: parsedWhen,
     instance: d.instance,
     cwd: d.cwd,
     prompt: d.prompt,
@@ -237,9 +288,13 @@ export class Schedules {
   private readonly timers = new Map<string, () => void>();
   private readonly firing = new Set<string>();
   private readonly answering = new Set<string>();
+  /** Forge schedules whose read is in flight. */
+  private readonly polling = new Set<string>();
   private serving = false;
   /** Tells a thread something as a passive HIRD notice (the mesh's notice path). */
   notice: ((threadId: string, text: string) => void) | null = null;
+  /** The forge service (the PR badges' `gh` login, cache and rate-limit pause): forge events. */
+  forge: Forge | null = null;
 
   constructor(
     private readonly core: Core,
@@ -284,8 +339,12 @@ export class Schedules {
       [METHODS.SCHEDULE_LIST, (c) => { gate(c); return { schedules: this.list() }; }],
       [METHODS.SCHEDULE_SAVE, (c, p) => {
         gate(c);
+        const when = (p.draft as { when?: { type?: unknown } } | undefined)?.when;
+        if (when?.type === "forge" && !c.view.features.allows("scheduleForgeEvents")) {
+          throw new RpcError("capability_missing", "Schedules on forge events were not negotiated.");
+        }
         return this.core.ops.run(METHODS.SCHEDULE_SAVE, p.opId, async () => ({
-          schedule: this.save(p.id === undefined || p.id === null ? undefined : id(p), p.draft),
+          schedule: await this.save(p.id === undefined || p.id === null ? undefined : id(p), p.draft),
         }));
       }],
       [METHODS.SCHEDULE_SET_PAUSED, (c, p) => {
@@ -318,9 +377,12 @@ export class Schedules {
     return s && this.public(s);
   }
 
-  save(id: string | undefined, raw: unknown, origin?: { proposal: NonNullable<Schedule["proposal"]>; threadId?: string }): Schedule {
+  async save(id: string | undefined, raw: unknown, origin?: { proposal: NonNullable<Schedule["proposal"]>; threadId?: string }): Promise<Schedule> {
     const draft = parseDraft(raw);
     this.checkDraft(draft);
+    if (id !== undefined) this.require(id);
+    if (draft.when.type === "forge") await this.checkForgeDraft(draft);
+    // Read after the forge check: the schedule may have changed while it ran.
     const previous = id === undefined ? undefined : this.require(id);
     const now = this.clock.now();
     const next: StoredSchedule = previous
@@ -332,8 +394,17 @@ export class Schedules {
     }
     // A thread's provider never changes (invariant 2): another instance means another thread.
     if (previous && (previous.draft.instance !== draft.instance || draft.runMode !== "sameThread")) delete next.threadId;
-    if (next.paused) delete next.nextRunAt;
-    else next.nextRunAt = new Date(nextWeekly(draft.when as WeeklyWhen, now)).toISOString();
+    if (draft.when.type === "forge") {
+      // A forge schedule has no due time. Another event or repository starts from a new baseline.
+      delete next.nextRunAt;
+      if (!previous || JSON.stringify(previous.draft.when) !== JSON.stringify(draft.when) || previous.draft.project !== draft.project) {
+        delete next.forgeState;
+      }
+    } else {
+      delete next.forgeState;
+      if (next.paused) delete next.nextRunAt;
+      else next.nextRunAt = new Date(nextWeekly(draft.when as WeeklyWhen, now)).toISOString();
+    }
     this.put(next);
     return this.public(next);
   }
@@ -341,6 +412,12 @@ export class Schedules {
   setPaused(id: string, paused: boolean): Schedule {
     const s = this.require(id);
     const next: StoredSchedule = { ...s, paused };
+    if (s.draft.when.type === "forge") {
+      // Events while paused are not acted on: a resume reads a new baseline.
+      if (paused !== s.paused) delete next.forgeState;
+      this.put(next);
+      return this.public(next);
+    }
     if (paused) delete next.nextRunAt;
     else if (s.paused || !s.nextRunAt) next.nextRunAt = new Date(nextWeekly(s.draft.when as WeeklyWhen, this.clock.now())).toISOString();
     this.put(next);
@@ -447,7 +524,7 @@ export class Schedules {
         let saved: Schedule;
         try {
           saved = already ? this.public(already)
-            : this.save(undefined, draft, { proposal: origin, ...(draft.instance === rt.record.instance ? { threadId: rt.id } : {}) });
+            : await this.save(undefined, draft, { proposal: origin, ...(draft.instance === rt.record.instance ? { threadId: rt.id } : {}) });
         } catch (e) { throw notActed(e); }
         answer = { requestKind: "scheduleProposal", decision: "save", ...(response.draft ? { draft } : {}), scheduleId: saved.id };
       } else if (response.decision === "dismiss") {
@@ -458,7 +535,7 @@ export class Schedules {
         throw new NotActed(invalid("decision must be save or dismiss"));
       }
       await this.core.resolveOwnRequest(rt, rec, answer, client);
-      const what = `"${this.titleOf(draft ?? proposed)}" (${whenInWords((draft ?? proposed).when as WeeklyWhen)})`;
+      const what = `"${this.titleOf(draft ?? proposed)}" (${scheduleWhenInWords((draft ?? proposed).when)})`;
       this.notice?.(rt.id, answer.decision === "save"
         ? `The user saved the schedule you proposed: ${what}${edited ? ", after editing it" : ""}. It runs as the user's own prompt; only the user can change, pause or delete it.`
         : `The user dismissed the proposed schedule ${what}. Nothing was saved.`);
@@ -491,6 +568,10 @@ export class Schedules {
 
   private check(id: string): void {
     const s = this.schedules.get(id);
+    if (this.serving && s && !s.paused && s.draft.when.type === "forge") {
+      this.checkForge(s);
+      return;
+    }
     if (!this.serving || !s || s.paused || !s.nextRunAt) {
       this.disarm(id);
       return;
@@ -517,10 +598,80 @@ export class Schedules {
     this.timers.delete(id);
   }
 
+  // ── Forge events ───────────────────────────────────────────────────────────────────────
+
+  /** A forge schedule asks again when its next read is due; one read at a time. */
+  private checkForge(s: StoredSchedule): void {
+    if (!this.forge) {
+      this.disarm(s.id);
+      return;
+    }
+    if (this.polling.has(s.id)) return;
+    const at = s.forgeState?.nextPollAt ? Date.parse(s.forgeState.nextPollAt) : 0;
+    const delay = at - this.clock.now();
+    if (delay > 0) {
+      this.arm(s.id, Math.min(delay, MAX_TIMER_MS));
+      return;
+    }
+    this.disarm(s.id);
+    void this.poll(s.id).catch((error) => this.log(`schedule ${s.id}: ${message(error)}`));
+  }
+
+  /**
+   * One read of the forge. The state is on disk before a run starts, so an event fires once
+   * even if hirdd stops while the run is starting. An error is recorded as a failed run once
+   * per distinct message, and the next read waits longer (a rate limit pauses the host).
+   */
+  private async poll(id: string): Promise<void> {
+    const s = this.schedules.get(id);
+    if (!s || s.paused || s.draft.when.type !== "forge" || !this.forge) return;
+    this.polling.add(id);
+    let fresh: ForgeEvent[] = [];
+    try {
+      const when = s.draft.when as ForgeWhen;
+      const state: ForgeState = s.forgeState ?? { baseline: false, seen: [], failures: 0 };
+      const project = s.draft.project ? this.core.projects.get(s.draft.project) : undefined;
+      let read: ForgeRead | null = null;
+      let error: unknown = null;
+      try {
+        if (!project) throw new ForgeError("The schedule's project is no longer on this target.");
+        read = await this.forge.readEvents(project.folder, (gh, repo) => readForgeEvents(gh, repo.slug, when));
+      } catch (e) {
+        error = e;
+      }
+      const current = this.schedules.get(id);
+      // Paused, changed or deleted meanwhile: this read is about something else now.
+      if (!this.serving || !current || current.paused || current.draft !== s.draft || current.forgeState !== s.forgeState) return;
+      const now = this.clock.now();
+      if (!read) {
+        const failures = state.failures + 1;
+        const rate = error instanceof ForgeError && error.kind === "rateLimit";
+        const wait = rate ? Math.max(RATE_PAUSE_MS, FORGE_EVENT_POLL_MS)
+          : Math.min(FORGE_EVENT_POLL_MS * 2 ** Math.min(failures, 8), FORGE_EVENT_BACKOFF_MAX_MS);
+        const why = rate ? "GitHub is rate-limiting this account; HIRD will ask again later." : message(error);
+        const text = `GitHub could not be read for this schedule: ${why}`;
+        const next: ForgeState = { ...state, failures, nextPollAt: new Date(now + wait).toISOString(), lastError: text };
+        if (text !== state.lastError) this.record(id, { forgeState: next }, { at: new Date(now).toISOString(), outcome: "failed", manual: false, message: text });
+        else this.put({ ...current, forgeState: next }, false);
+        return;
+      }
+      const diff = diffEvents(when.event, state.baseline ? state.seen : [], read);
+      const next: ForgeState = { baseline: true, seen: diff.seen, failures: 0, nextPollAt: new Date(now + FORGE_EVENT_POLL_MS).toISOString() };
+      this.put({ ...current, forgeState: next }, false);
+      if (state.baseline) fresh = diff.fresh;
+    } finally {
+      this.polling.delete(id);
+      if (fresh.length === 0) this.check(id);
+    }
+    if (fresh.length === 0) return;
+    await this.fire(id, false, fresh);
+    this.check(id);
+  }
+
   /** The schedule came due at `due`. Its next due time is on disk before anything starts. */
   private async due(id: string, due: number): Promise<void> {
     const s = this.schedules.get(id);
-    if (!s || s.paused) return;
+    if (!s || s.paused || s.draft.when.type !== "weekly") return;
     const now = this.clock.now();
     const next = new Date(nextWeekly(s.draft.when as WeeklyWhen, Math.max(now, due))).toISOString();
     if (now - due > SCHEDULE_MISSED_AFTER_MS) {
@@ -536,10 +687,12 @@ export class Schedules {
     await this.fire(id, false);
   }
 
-  private async fire(id: string, manual: boolean): Promise<void> {
+  private async fire(id: string, manual: boolean, events: ForgeEvent[] = []): Promise<void> {
     const at = new Date(this.clock.now()).toISOString();
+    const dropped = events.length === 0 ? ""
+      : ` ${events.length === 1 ? "The forge event was" : `${events.length} forge events were`} not handed to an agent.`;
     if (this.firing.has(id)) {
-      this.record(id, {}, { at, outcome: "skipped", manual, message: "The previous run is still starting." });
+      this.record(id, {}, { at, outcome: "skipped", manual, message: `The previous run is still starting.${dropped}` });
       return;
     }
     this.firing.add(id);
@@ -552,13 +705,13 @@ export class Schedules {
       const rt = previous ? this.core.thread(previous) : undefined;
       const continuing = same && rt && !unavailable(rt) ? rt : undefined;
       if (rt && !unavailable(rt) && stillRunning(rt)) {
-        this.record(id, {}, { at, outcome: "skipped", manual, threadId: rt.id, message: "The previous run is still running." });
+        this.record(id, {}, { at, outcome: "skipped", manual, threadId: rt.id, message: `The previous run is still running.${dropped}` });
         return;
       }
       if (continuing && (continuing.record.hold || !this.core.dispatchableNow(continuing))) {
         this.record(id, {}, {
           at, outcome: "skipped", manual, threadId: continuing.id,
-          message: continuing.record.hold ? "The thread is stopped." : "The thread is busy, waiting for an answer, or in use elsewhere.",
+          message: `${continuing.record.hold ? "The thread is stopped." : "The thread is busy, waiting for an answer, or in use elsewhere."}${dropped}`,
         });
         return;
       }
@@ -569,10 +722,19 @@ export class Schedules {
       }
       const noticeId = `schedule-run:${id}:${randomUUID()}`;
       const proposedBy = s.proposal ? { threadId: s.proposal.threadId, title: this.threadTitle(s.proposal.threadId) } : null;
+      // A forge event's words are the forge's, not the user's: shown on the divider, and handed
+      // to the agent in a frame after the saved prompt, never inside it.
+      const shown = events.slice(0, FORGE_EVENTS_PER_RUN);
+      const more = events.length - shown.length;
+      const providerText = shown.length ? forgeDataFrame(shown, more) : undefined;
       const notice: Item = {
         id: noticeId, turnId: "", kind: "notice", status: "completed", noticeKind: "info",
-        text: `Started by schedule · ${manual ? "Run now" : whenInWords(draft.when as WeeklyWhen)}${proposedBy ? ` · proposed by ${proposedBy.title}` : ""}`,
-        details: { type: "scheduleRun", scheduleId: id, title: this.titleOf(draft), manual, ...(proposedBy ? { proposedBy } : {}) },
+        text: `Started by schedule · ${manual ? "Run now" : scheduleWhenInWords(draft.when)}${proposedBy ? ` · proposed by ${proposedBy.title}` : ""}`,
+        ...(shown.length ? { body: forgeDataBody(shown, more) } : {}),
+        details: {
+          type: "scheduleRun", scheduleId: id, title: this.titleOf(draft), manual, ...(proposedBy ? { proposedBy } : {}),
+          ...(shown.length ? { forgeEvents: shown.map(forgeEventDetails), ...(more ? { forgeEventsNotShown: more } : {}) } : {}),
+        },
       };
       this.put({ ...this.schedules.get(id)!, inFlight: { at, manual, noticeId } }, false);
       let run: ScheduleRun;
@@ -580,12 +742,13 @@ export class Schedules {
       try {
         if (continuing) {
           await this.core.runScheduledTurn(continuing.id, draft.prompt,
-            { model: draft.model ?? null, effort: draft.effort ?? null, mode: draft.mode ?? null }, notice);
+            { model: draft.model ?? null, effort: draft.effort ?? null, mode: draft.mode ?? null }, notice, providerText);
           run = { at, outcome: "started", manual, threadId: continuing.id };
         } else {
           const started = await this.core.startThreadForSchedule({
             instance: draft.instance, cwd: draft.cwd, project: this.projectFor(draft), model: draft.model ?? null,
             effort: draft.effort ?? null, mode: draft.mode ?? null, prompt: draft.prompt, schedule: id, notice,
+            ...(providerText ? { providerText } : {}),
           });
           run = { at, outcome: "started", manual, threadId: started.threadId };
           changes.lastThreadId = started.threadId;
@@ -646,6 +809,19 @@ export class Schedules {
     }
   }
 
+  /** A forge *when* needs a project whose repository is on GitHub (the only forge read for events). */
+  private async checkForgeDraft(draft: ScheduleDraft): Promise<void> {
+    const project = draft.project ? this.core.projects.get(draft.project) : undefined;
+    if (!project) throw invalid("A schedule on a forge event needs a project: it watches the project's repository.");
+    if (!this.forge) throw new RpcError("capability_missing", "Forge events are not available on this target.");
+    const found = await this.forge.repoOfFolder(project.folder).catch(() => null);
+    if (!found) {
+      throw invalid(`The project's folder ${project.folder} is not a Git checkout with a remote on GitHub, so it has no forge events HIRD can read.`);
+    }
+    if (found.repo.kind === "azureDevOps") throw invalid("Forge events are not available for Azure DevOps yet.");
+    if (found.repo.kind !== "github") throw invalid(`Forge events are available only for repositories on GitHub; this project's is on ${String(found.repo.kind)}.`);
+  }
+
   /** The saved mode, as the instance describes it now; for a continued thread, the mode it is in. */
   private modeRefusal(draft: ScheduleDraft, continuing: ThreadRuntime | undefined): string | undefined {
     const modes: ModeInfo[] = [...(continuing?.effective?.modes ?? []), ...(this.core.registry.get(draft.instance)?.descriptor.modes ?? [])];
@@ -674,7 +850,7 @@ export class Schedules {
   // ── Storage and notifications ──────────────────────────────────────────────────────────
 
   private public(s: StoredSchedule): Schedule {
-    const { lastThreadId: _l, inFlight: _f, ...shown } = s;
+    const { lastThreadId: _l, inFlight: _f, forgeState: _s, ...shown } = s;
     return structuredClone(shown);
   }
 
