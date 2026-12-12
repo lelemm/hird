@@ -122,10 +122,11 @@ export class TargetBrowserService {
       return;
     }
     const byId = new Map(open.map(t => [t.tabId, t]));
+    this.bridge.pruneOwners(c.pairing.id, new Set(byId.keys()));
     for (const [name, t] of this.tabs) {
       if (t.pairing !== c.pairing.id) continue;
       const now = byId.get(t.tabId);
-      if (!now) { this.tabs.delete(name); continue; }
+      if (!now) { this.dropTab(name); continue; }
       t.url = now.url || t.url;
       t.title = now.title;
       t.loading = now.status === "loading";
@@ -212,6 +213,20 @@ export class TargetBrowserService {
 
   // ── Agents' browser tools ──────────────────────────────────────────────────────────────
 
+  /** A tab is gone, or no longer HIRD's: forget it and who drove it. */
+  private dropTab(name: string): void {
+    const t = this.tabs.get(name);
+    if (!t) return;
+    this.tabs.delete(name);
+    this.bridge.setOwner(t.pairing, t.tabId, undefined);
+  }
+
+  /** A thread drives this tab from now on, also after `hirdd` restarts. */
+  private own(t: AgentTab, threadId: string): void {
+    t.threadId = threadId;
+    this.bridge.setOwner(t.pairing, t.tabId, threadId);
+  }
+
   /** The connected profiles, in the list's order. */
   private connected(): Connection[] {
     return this.bridge.pairings().map(p => this.bridge.connections.get(p.id)).filter((c): c is Connection => !!c?.open);
@@ -263,11 +278,13 @@ export class TargetBrowserService {
       }
       if (!Array.isArray(open)) continue;
       const ids = new Set(open.map(t => t.tabId));
+      this.bridge.pruneOwners(conn.pairing.id, ids);
       for (const [name, t] of this.tabs) if (t.pairing === conn.pairing.id && !t.threadId && !ids.has(t.tabId)) this.tabs.delete(name);
       for (const o of open) {
         let t = [...this.tabs.values()].find(x => x.pairing === conn.pairing.id && x.tabId === o.tabId);
         if (!t) {
-          t = { name: tabName(conn.pairing.id, o.tabId), threadId: "", pairing: conn.pairing.id, tabId: o.tabId, windowId: o.windowId,
+          // Who drove it before hirdd restarted still does.
+          t = { name: tabName(conn.pairing.id, o.tabId), threadId: this.bridge.owner(conn.pairing.id, o.tabId) ?? "", pairing: conn.pairing.id, tabId: o.tabId, windowId: o.windowId,
             url: o.url, title: o.title, loading: o.status === "loading", busySeen: false, attached: false, events: [], seq: 0 };
           this.tabs.set(t.name, t);
         }
@@ -297,6 +314,7 @@ export class TargetBrowserService {
       const tab: AgentTab = { name: tabName(conn.pairing.id, t0.tabId), threadId: p.threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
         url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
       this.tabs.set(tab.name, tab);
+      this.own(tab, p.threadId);
       const started = Date.now();
       try {
         await this.attach(conn, tab);
@@ -304,7 +322,7 @@ export class TargetBrowserService {
         await conn.call("tabs.update", { tabId: tab.tabId, url });
       } catch (e) {
         // Nothing is left behind: not the entry, not the window.
-        this.tabs.delete(tab.name);
+        this.dropTab(tab.name);
         await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* gone */ });
         throw e instanceof RpcError ? e : new RpcError("internal_error", (e as Error).message);
       }
@@ -318,11 +336,11 @@ export class TargetBrowserService {
     // Another thread may have taken the tab while this one waited for the user.
     if (this.tabs.get(name) !== tab || (tab.threadId && tab.threadId !== p.threadId)) throw noTab(name);
     // A tab the user opened becomes this thread's once its agent may drive it.
-    if (!tab.threadId) tab.threadId = p.threadId;
+    if (!tab.threadId) this.own(tab, p.threadId);
     const conn = this.bridge.connections.get(tab.pairing);
     if (!conn?.open) throw new RpcError("internal_error", "The browser profile holding this tab is not connected.");
     if (action.kind === "close") {
-      this.tabs.delete(name);
+      this.dropTab(name);
       await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* already gone */ });
       return { kind: "close" };
     }
@@ -391,7 +409,7 @@ export class TargetBrowserService {
         if (m.status === "complete") tab.loading = false;
         break;
       case "tabs.removed":
-        this.tabs.delete(tab.name);
+        this.dropTab(tab.name);
         break;
       case "debugger.detach":
         // The user pressed Cancel on the browser's bar, or the tab went away.

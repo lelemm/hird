@@ -447,3 +447,36 @@ test("a tab keeps its handle when hirdd restarts, and a forgotten pairing takes 
   assert.deepEqual(second.tabs, first.tabs, "the same tabs, the same handles, after a restart");
   assert.deepEqual(first.after, [], "a forgotten pairing's tabs are gone");
 });
+
+test("after hirdd restarts, a tab stays the thread's that drove it; another granted thread cannot take it", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { EventEmitter } = await import("node:events");
+  const start = () => {
+    const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+    const stored = (service.bridge as any).stored;
+    if (!stored.pairings.length) stored.pairings.push({ id: "p-abcdef1", secret: "s", pairedAt: 0, grants: [{ threadId: "a", grantedAt: 0 }, { threadId: "b", grantedAt: 0 }] });
+    const pairing = stored.pairings[0];
+    const conn = Object.assign(new EventEmitter(), {
+      pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+      call: async (op: string, args: any) => {
+        if (op === "tabs.query") return [{ tabId: 7, windowId: 1, url: "https://x/", title: "X", status: "complete" }];
+        if (op === "debugger.send" && args.method === "Runtime.evaluate") return { result: { type: "number", value: 1 } };
+        return {};
+      },
+    });
+    service.bridge.connections.set(pairing.id, conn as any);
+    return service;
+  };
+  const evalAs = (s: TargetBrowserService, threadId: string, tab: string) => s.call({ threadId, action: { kind: "eval", tab, expression: "1" } } as any);
+  const first = start();
+  const tab = ((await first.call({ threadId: "a", action: { kind: "list" } } as any)) as any).tabs[0].tab;
+  await evalAs(first, "a", tab);
+  (first.bridge as any).save();
+  await first.close();
+  const second = start();
+  t.after(() => second.close());
+  await second.call({ threadId: "b", action: { kind: "list" } } as any);
+  await assert.rejects(evalAs(second, "b", tab), /There is no tab/, "thread b cannot take a's tab");
+  await evalAs(second, "a", tab);
+});
