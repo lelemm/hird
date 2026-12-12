@@ -5,6 +5,7 @@
 // Models, efforts, and modes here are invented and obviously fake. Nothing else in hirdd
 // may hardcode a model.
 
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -23,6 +24,8 @@ import type {
   TurnStatus,
   HarnessSubagent,
   SubagentStatus,
+  HarnessMaintenance,
+  MaintenanceAction,
 } from "../../protocol/generated/types.js";
 import { Emitter } from "../../util/emitter.js";
 import { nowIso, readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
@@ -53,6 +56,7 @@ import type {
 import { chunks, parseScript, type Step } from "./script.js";
 import type { Dictation, DictationEvents, DictationOptions } from "../../voice/types.js";
 import { meshAgentCall } from "../agentcalls.js";
+import { newer, type MaintenanceCommand } from "../maintenance.js";
 
 export const FAKE_KIND = "fake";
 
@@ -169,6 +173,13 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export interface FakeOptions {
+  /**
+   * `FAKE_HARNESS_CLI`: the name of a fake harness program on the instance's `PATH` (P633
+   * tests). With it the fake offers sign-in, update and a daemon restart, reads the versions
+   * from `<cli> version` (JSON `{cli, running, installed, latest}`), and runs `<cli> login`,
+   * `<cli> update` and `<cli> daemon restart` — the shape of a real harness's own commands.
+   */
+  harnessCli?: string;
   sideChat?: boolean;
   nativeFork: boolean;
   seed: boolean;
@@ -371,6 +382,8 @@ export class FakeProvider implements HarnessProvider {
     if (this.meshHooks) caps.push("meshTools");
     if (this.options.transcribe === "ready") caps.push("transcription");
     if (this.options.voiceCall) caps.push("voiceCall");
+    const maintenance = await this.maintenanceFacts();
+    caps.push(...maintenance.capabilities);
     const transcription = this.options.transcribe === "ready" ? { transcription: { format: FAKE_VOICE_FORMAT } }
       : this.options.transcribe === "refused" ? { transcription: { unavailable: "The fake transcribes only when FAKE_TRANSCRIBE=ready." } } : {};
     return {
@@ -385,7 +398,54 @@ export class FakeProvider implements HarnessProvider {
       models: MODELS,
       modelsComplete: true,
       modes: this.modes,
+      ...(maintenance.info ? { maintenance: maintenance.info } : {}),
     };
+  }
+
+  /** The fake harness program and the environment it runs with (`FAKE_HARNESS_CLI`). */
+  private harnessCli(): { file: string; env: NodeJS.ProcessEnv } | null {
+    const name = this.options.harnessCli;
+    if (!name) return null;
+    const env = { ...this.ctx.env, ...(this.ctx.config.env ?? {}) };
+    for (const dir of (env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+      const file = path.join(dir, name);
+      if (fs.existsSync(file)) return { file, env };
+    }
+    return null;
+  }
+
+  private async maintenanceFacts(): Promise<{ capabilities: Capability[]; info: HarnessMaintenance | null }> {
+    const cli = this.harnessCli();
+    if (!cli) return { capabilities: [], info: null };
+    const v = await new Promise<{ cli?: string; running?: string; installed?: string; latest?: string } | null>((resolve) => {
+      execFile(cli.file, ["version"], { env: cli.env, timeout: 10_000 }, (err, stdout) => {
+        try { resolve(err ? null : JSON.parse(String(stdout))); } catch { resolve(null); }
+      });
+    });
+    const info: HarnessMaintenance = {};
+    if (v?.latest && newer(v.latest, v.cli)) info.updateAvailable = v.latest;
+    if (v?.running && v.installed && newer(v.installed, v.running)) {
+      info.daemonRunning = v.running;
+      info.daemonInstalled = v.installed;
+    }
+    return { capabilities: ["harnessSignIn", "harnessUpdate", ...(v?.running ? ["harnessDaemonRestart" as const] : [])], info };
+  }
+
+  maintenanceCommand(action: MaintenanceAction): MaintenanceCommand | null {
+    const cli = this.harnessCli();
+    if (!cli) return null;
+    const timeoutMs = Number.parseInt(cli.env.FAKE_HARNESS_TIMEOUT_MS ?? "", 10) || 30_000;
+    const name = this.options.harnessCli!;
+    switch (action) {
+      case "signIn":
+        return { file: cli.file, args: ["login"], env: cli.env, display: `${name} login`, timeoutMs, signIn: { userCode: /code:\s*([A-Z0-9-]+)/, acceptsCode: true } };
+      case "update":
+        return { file: cli.file, args: ["update"], env: cli.env, display: `${name} update`, timeoutMs };
+      case "restartDaemon":
+        return { file: cli.file, args: ["daemon", "restart"], env: cli.env, display: `${name} daemon restart`, timeoutMs };
+      default:
+        return null;
+    }
   }
 
   /** Dictations handed to it (P392): the language asked for and the audio bytes taken. */
@@ -1482,6 +1542,7 @@ export const fakeProviderFactory: ProviderFactory = {
       modes: modesFrom(env.FAKE_MODES),
       ...(env.FAKE_TRANSCRIBE === "ready" || env.FAKE_TRANSCRIBE === "refused" ? { transcribe: env.FAKE_TRANSCRIBE } : {}),
       voiceCall: (env.FAKE_VOICE_CALL ?? process.env.HIRD_FAKE_VOICE_CALL) === "1",
+      ...(env.FAKE_HARNESS_CLI ? { harnessCli: env.FAKE_HARNESS_CLI } : {}),
     });
   },
   // The harness home (P300) is the fake's store folder, `FAKE_STORE`.

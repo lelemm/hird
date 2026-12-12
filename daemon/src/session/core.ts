@@ -3,6 +3,7 @@ import { HistoryReader } from "./history-reader.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { incomingBytes, StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
+import { HarnessMaintenance } from "./maintenance.js";
 import { BtwBroker } from "./btw.js";
 import type { BtwAccess, BtwPromoteParams, BtwPromoteResult, BtwSendParams, BtwSnapshot, BtwStartParams } from "../protocol/generated/types.js";
 
@@ -30,6 +31,7 @@ import type { ConnectionView } from "../protocol/connection.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
+  InterruptedTurn,
   AutomaticResolution,
   ControlChangedEvent,
   DiagnosticsGetResult,
@@ -497,6 +499,8 @@ export class Core {
   private quiescing?: Promise<boolean>;
   private providerInputFailed = false;
   readonly troubleshooter: Troubleshooter;
+  /** Sign in, update, restart a harness's daemon — on the user's click only (P633). */
+  readonly maintenance: HarnessMaintenance;
   readonly terminals = new Terminals(() => this.uploads.allocateStream(), () => this.activity.emit());
   /** Voice input streams (docs/plan/voice.md). */
   readonly voice = new VoiceSessions(() => this.uploads.allocateStream());
@@ -625,6 +629,17 @@ export class Core {
     this.registry.onEvent((instance, event, binding) => this.onProviderEvent(instance, event, binding));
     this.commandExplanations = new CommandExplanations(this.registry);
     this.troubleshooter = new Troubleshooter(this.registry);
+    this.maintenance = new HarnessMaintenance({
+      registry: this.registry,
+      interrupts: (instance) => this.maintenanceInterrupts(instance),
+      broadcast: (method, params) => this.broadcast(method, params),
+      reprobe: async (instance) => {
+        await this.registry.probe(instance);
+        const i = this.registry.get(instance);
+        if (i) await this.scanInstance(i);
+      },
+      log: opts.log,
+    });
     this.registry.onDescriptor((d) => {
       this.broadcast("provider/updated", { provider: d });
       if (this.journalMaintenanceReady && !this.admissionStopped) {
@@ -2300,6 +2315,27 @@ export class Core {
 
   broadcast(method: string, params: unknown): void {
     for (const c of this.clients) c.notify(method, params);
+  }
+
+  /**
+   * The turns a restart of this instance's daemon would interrupt (P633): every thread of an
+   * instance on the same store (one daemon serves it) with a running turn in HIRD, or known to
+   * be in use in another program. The confirmation lists them.
+   */
+  maintenanceInterrupts(instanceId: string): InterruptedTurn[] {
+    const key = this.registry.get(instanceId)?.descriptor.store.key ?? null;
+    const sameDaemon = new Set(this.registry.all()
+      .filter((i) => i.config.id === instanceId || (key !== null && i.descriptor.store.key === key))
+      .map((i) => i.config.id));
+    const out: InterruptedTurn[] = [];
+    for (const rt of this.threads.values()) {
+      if (rt.deleted || !sameDaemon.has(rt.record.instance)) continue;
+      const elsewhere = rt.external.external;
+      if (!rt.activeTurn && !elsewhere) continue;
+      const title = rt.record.titleOverride ?? rt.record.title ?? rt.record.generatedTitle ?? null;
+      out.push({ threadId: rt.id, ...(title ? { title } : {}), elsewhere });
+    }
+    return out;
   }
 
   busy(forHandover = false): { runningTurns: number; pendingRequests: number; runningCommands: number } {
@@ -8425,6 +8461,7 @@ ${plan.markdown}` : p.feedback!;
     await this.spoolSweep;
     this.terminals.shutdown();
     this.voice.shutdown();
+    await this.maintenance.dispose();
     this.calls.shutdown();
     await this.gitStatus.close();
     await this.index.close(false);

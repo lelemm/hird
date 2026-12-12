@@ -12,6 +12,7 @@
 // - an idle thread nobody is subscribed to stays loaded for a while before Codex unloads it.
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { createHmac } from "node:crypto";
 import type {
@@ -71,7 +72,9 @@ import type {
   TurnOverrides,
 } from "../types.js";
 import { CompactionUnconfirmed } from "../types.js";
-import { connectBackend, planEndpoint, realExec, type EndpointPlan, type Exec } from "./backend.js";
+import { connectBackend, findCodexExecutable, planEndpoint, realExec, withBinOnPath, type EndpointPlan, type Exec } from "./backend.js";
+import { newer, type MaintenanceCommand } from "../maintenance.js";
+import type { HarnessMaintenance, MaintenanceAction } from "../../protocol/generated/index.js";
 import { collabStatus, fastTier, subagentStatusOf, mapItem, mapModel, mapServerRequest, planState, skillPathKey, threadInfo, tokenUsage, turnStatus, usageDelta, type MappedRequest } from "./mapping.js";
 import { InputOutcomeUnknown } from "../types.js";
 import { scheduledWakeId, peerXml, supportsPeerInput } from "../../mesh/format.js";
@@ -1059,6 +1062,8 @@ export class CodexProvider implements HarnessProvider {
     // A voice call over WebRTC works with any sign-in: Codex creates the call with its own.
     // The call's language is a developer item in the v3 session's history (./voice-call.ts).
     if (this.realtime) caps.push("voiceCall", "voiceCallLanguage");
+    const maintenance = await this.maintenanceFacts();
+    caps.push(...maintenance.capabilities);
     const transcription: TranscriptionOffer | null = !this.realtime ? null
       : this.voiceUsable() ? { format: CODEX_VOICE_FORMAT }
       : { unavailable: "Codex transcribes only with an OpenAI API key sign-in." };
@@ -1070,6 +1075,7 @@ export class CodexProvider implements HarnessProvider {
       status,
       statusMessage,
       capabilities: caps,
+      ...(maintenance.info ? { maintenance: maintenance.info } : {}),
       ...(imageBackend ? { imageGenerationBackend: imageBackend } : {}),
       models,
       modelsComplete: complete,
@@ -1094,7 +1100,79 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private failed(status: ProbeResult["status"], message: string): ProbeResult {
-    return { displayName: "Codex", backend: "daemon", harnessVersion: null, store: { key: null }, status, statusMessage: message, capabilities: [], models: [], modelsComplete: false, modes: [] };
+    // Not installed stays a status with the harness's instructions: HIRD installs nothing (P633).
+    const maintenance = status === "notInstalled"
+      ? { installHint: "Install the Codex CLI on this target the way its documentation says, then Refresh. HIRD does not install it." } : null;
+    return { displayName: "Codex", backend: "daemon", harnessVersion: null, store: { key: null }, status, statusMessage: message, capabilities: [], models: [], modelsComplete: false, modes: [], maintenance };
+  }
+
+  // ── Maintenance on the user's click (P633, *Proposed*) ──────────────────────────────────
+
+  /** The `codex` this instance runs, with its environment; null for a connect-only instance. */
+  private maintenanceBin(): { bin: string; env: NodeJS.ProcessEnv } | null {
+    // An explicit socket is connect-only (P13): HIRD does not know what serves it.
+    if (this.plan.explicit) return null;
+    const bin = this.plan.codexBin ?? findCodexExecutable(this.plan.env);
+    return bin ? { bin, env: withBinOnPath(this.plan.env, bin) } : null;
+  }
+
+  /**
+   * What the user can do from Settings, read from Codex itself (codex-cli 0.172.0):
+   * `codex app-server daemon version` prints the CLI's version, the running app server's and
+   * the managed daemon package's as JSON (read-only); `$CODEX_HOME/version.json` is Codex's
+   * own update check (`latest_version`). A restart runs the managed package, so it is offered
+   * only when that package is newer than the running server.
+   */
+  private async maintenanceFacts(): Promise<{ capabilities: Capability[]; info: HarnessMaintenance | null }> {
+    const found = this.maintenanceBin();
+    if (!found) return { capabilities: [], info: null };
+    const capabilities: Capability[] = ["harnessSignIn", "harnessUpdate"];
+    const info: HarnessMaintenance = {};
+    let cli: string | null = null;
+    try {
+      const r = await this.exec(found.bin, ["app-server", "daemon", "version"], found.env, 20_000);
+      const v = r.code === 0 ? JSON.parse(r.stdout) as { status?: string; cliVersion?: string; appServerVersion?: string; managedCodexVersion?: string } : null;
+      cli = typeof v?.cliVersion === "string" ? v.cliVersion : null;
+      if (v?.status === "running" && typeof v.appServerVersion === "string") {
+        capabilities.push("harnessDaemonRestart");
+        if (typeof v.managedCodexVersion === "string" && newer(v.managedCodexVersion, v.appServerVersion)) {
+          info.daemonRunning = v.appServerVersion;
+          info.daemonInstalled = v.managedCodexVersion;
+        }
+      }
+    } catch {
+      /* no versions: no restart offer */
+    }
+    const home = this.plan.env.CODEX_HOME || path.join(this.plan.env.HOME ?? os.homedir(), ".codex");
+    try {
+      const latest = (JSON.parse(fs.readFileSync(path.join(home, "version.json"), "utf8")) as { latest_version?: unknown }).latest_version;
+      if (typeof latest === "string" && cli && newer(latest, cli)) info.updateAvailable = latest;
+    } catch {
+      /* Codex has not checked for updates here */
+    }
+    return { capabilities, info };
+  }
+
+  /**
+   * The command for each button (verified on codex-cli 0.172.0, docs/research/harness-surfaces.md):
+   * sign-in is the device-code flow (`codex login --device-auth`), which works when the browser
+   * is on another machine; update is `codex update`; restart is `codex app-server daemon restart`.
+   */
+  maintenanceCommand(action: MaintenanceAction): MaintenanceCommand | null {
+    const found = this.maintenanceBin();
+    if (!found) return null;
+    const { bin, env } = found;
+    switch (action) {
+      case "signIn":
+        return { file: bin, args: ["login", "--device-auth"], env, display: "codex login --device-auth", timeoutMs: 15 * 60_000,
+          signIn: { userCode: /\b([A-Z0-9]{4,5}-[A-Z0-9]{4,6})\b/, acceptsCode: false } };
+      case "update":
+        return { file: bin, args: ["update"], env, display: "codex update", timeoutMs: 10 * 60_000 };
+      case "restartDaemon":
+        return { file: bin, args: ["app-server", "daemon", "restart"], env, display: "codex app-server daemon restart", timeoutMs: 2 * 60_000 };
+      default:
+        return null;
+    }
   }
 
   /** Every page of `model/list`, hidden models included. Partial on any failure. */
