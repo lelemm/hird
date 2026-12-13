@@ -263,9 +263,9 @@ pub fn blocked(state: &AppState, draft: &NewThreadDraft) -> Option<&'static str>
         return Some(NO_DAYS);
     }
     if let Some(instance) = instance_of(state, draft) {
-        // No mode chosen runs in the harness's default, which `hirdd` refuses too when it
-        // never asks.
-        let mode = draft.mode.clone().or_else(|| state.target(target).and_then(|t| t.provider(&instance))
+        // The mode the draft shows: the one chosen, else its project's default tier's (P628).
+        // None runs in the harness's default, which `hirdd` refuses too when it never asks.
+        let mode = crate::project_defaults::draft_mode(state, draft).or_else(|| state.target(target).and_then(|t| t.provider(&instance))
             .and_then(|p| p.modes.iter().find(|m| m.is_default).map(|m| m.id.clone())));
         if mode.is_some_and(|mode| never_asks(state, target, &instance, &mode)) {
             return Some(NEVER_ASK);
@@ -308,7 +308,9 @@ pub fn wire_draft(state: &AppState, draft: &NewThreadDraft) -> Result<ScheduleDr
         cwd,
         model: draft.model.clone(),
         effort: draft.effort.clone(),
-        mode: draft.mode.clone(),
+        // As shown and as an ordinary start sends it: the project's default tier's mode when
+        // none was chosen.
+        mode: crate::project_defaults::draft_mode(state, draft),
         prompt,
         run_mode: form.run_mode.clone(),
     })
