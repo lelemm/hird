@@ -122,6 +122,16 @@ struct Desk {
 }
 
 impl Desk {
+    fn set_state(&mut self, state: DesktopState, failure: Option<DesktopFailure>) {
+        // A certificate can change between probe and connect. Re-probe on retry
+        // so the user sees the new fingerprint before another password prompt.
+        if failure.as_ref().is_some_and(|f| f.seen_certificate.is_some()) {
+            self.probe = None;
+        }
+        self.state = state;
+        self.failure = failure;
+    }
+
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
         Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, machine_id: None }
     }
@@ -389,8 +399,7 @@ impl Core {
 
     fn desktop_set(&mut self, desktop: &DesktopRef, state: DesktopState, failure: Option<DesktopFailure>) {
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
-            d.state = state;
-            d.failure = failure;
+            d.set_state(state, failure);
         }
         self.desktop_changed(desktop);
     }
@@ -1045,6 +1054,10 @@ mod tests {
 
     #[test]
     fn a_changed_certificate_stops_before_any_credential() {
+        let mut d = Desk::new(DesktopEndpointKind::WindowsHost, Remembered::default());
+        d.probe = Some(probe(&[DesktopMethod::Nla], "AA"));
+        d.set_state(DesktopState::Failed, Some(failure_of(&hird_rdp::Failure::CertificateChanged { seen: "BB".into(), name: None })));
+        assert!(d.probe.is_none());
         let p = probe(&[DesktopMethod::Nla], "BB");
         let pinned = Remembered { pinned: Some("AA".into()), ..Remembered::default() };
         assert_eq!(next_step(&DesktopEndpointKind::WindowsHost, Some(&p), &pinned, None).0, Next::Certificate);
