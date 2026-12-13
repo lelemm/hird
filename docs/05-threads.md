@@ -270,6 +270,11 @@ sent to every window in `hub/view/changed`, read back by `hub/view/get` after a 
 window clears it (`hub/view/set { unseen: false }`) when the thread is opened or is on screen
 when the mark arrives. A thread gone from its target loses it. It is not *Needs you*.
 
+**Tell me when it finishes** (P629, *Proposed*) is another view preference of the same kind
+(`finishNotice`: `notify` or `call`), set from the thread's menu and kept until the user turns
+it off; the hub, not the window, tells the user when the thread and everything it started have
+stopped ([07](07-ui.md#tell-me-when-it-finishes)).
+
 ### Archive and delete follow the family
 
 P498 is **Confirmed (owner, 2026-12-03)**. Archive, Restore and Delete review
@@ -840,7 +845,8 @@ then reads **Resume thread discovery for this project**, which turns discovery b
 ### Full-text search (Proposed, P631)
 
 **Proposed** (owner, 2026-12-11: much wanted; it must be planned and measured, because of the
-size of transcripts). Not built, and the spike at the end comes first.
+size of transcripts). Not built. The spike has been done; its results are at the end of this
+section.
 
 - **What is indexed:** what was said. That is user messages, agent messages, agent-to-agent
   messages, and titles. **Tool output is not indexed.** Commands and file paths of tool calls
@@ -852,16 +858,56 @@ size of transcripts). Not built, and the spike at the end comes first.
   grows as items complete. The journal is compacted, so older history is read from the
   harness, a thread at a time, while the target is idle. The text is not copied to the hub to
   be searched.
+- **The journal alone is not enough** (spike, 2026-12-12). 295 of 544 journals were
+  incomplete and held only 277 user messages. The harness stores held 6.7 MB of said text:
+  2.1 MB in 1.3 GB of Codex history, 4.6 MB in 488 MB of Claude Code sessions. So the harness
+  read is needed. Each item is indexed as it is journaled, so that read happens once per
+  thread, as a backfill (*Proposed,* P666).
 - **A query** goes from the hub to each connected target with a deadline. The sidebar shows
   title matches at once, from the hub's index as today, then an **In conversations** section
   that fills in as targets answer: the thread, a snippet around the match, its date. Results
   are paged by bytes. A target that is offline or late is named as not searched.
+- **Order: newest first, one row per thread** (*Proposed,* P665). The row shows the thread's
+  newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
+  grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
+  p95 of 18 ms, and 137–159 ms for a prefix. The user's words are never read as query syntax.
+- **Type-ahead is debounced** (owner's decision, 2026-12-12). Every keystroke searches whole
+  words, which stays inside the budget at a cold p95 ≤ 18 ms. The last word is expanded as a
+  prefix only after **300 ms** without typing, and only if it has at least 4 letters. There
+  is no prefix index. A 3-letter prefix costs 6× more at the cold median, and the prefix
+  query (cold p95 137–159 ms) runs once per pause instead of once per letter. Answers to an
+  older query are dropped.
 - **Agents** get the same search as a mesh tool, bounded like the other listings
   ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
-- **Verify, with budgets, before any product code:** the index's size and the time to fill
-  it; query time at the 95th percentile with 5,000 threads; CPU on the target while turns
-  run; the search engine available in the runtime HIRD installs; what reading old history
-  costs on each harness.
+- **Measured in the spike** ([research](research/full-text-search-spike.md), 2026-12-12),
+  each against a stated budget, at 5,000 synthetic threads with the real shape:
+  - **Engine:** SQLite FTS5 through `node:sqlite`, with no new dependency (*Proposed,* P664).
+    FTS5 is in Node.js 22.16 and later, including the pinned 22.22.3. HIRD also accepts a
+    system Node.js from 22.0, so search is a capability that a target announces only when
+    FTS5 opens. A target without it is named as not searched. Rejected: MiniSearch (541 MB
+    resident, 4.4 GB peak while filling) and a linear scan (≈100 ms per query and growing
+    linearly).
+  - **Index:** 220 MB for 101 MB of text (2.2×), just inside the 250 MB budget. It fills in
+    12 s of CPU.
+  - **Query on the target:** p95 ≤ 5 ms warm and ≤ 18 ms cold. Each snippet sits on a real
+    match, by the tokenizer's rules, and agreed with FTS5's `highlight()` in every one of
+    25,357 checks. A prefix query is the slowest: 45–62 ms warm and 137–159 ms cold, at or
+    over the 150 ms budget. The owner chose debouncing (above)
+    over a prefix index (64 ms, but 303 MB) or accepting the time.
+  - **CPU and memory:** the index runs in a child process at nice 19 (P666). Under load the
+    main loop's p99 delay stayed under 2.5 ms, with a maximum of 30 ms, and `hirdd` itself
+    did not grow. Indexing on the main thread raised the p99 to 37 ms, with stalls of
+    78–191 ms. A niced worker thread kept the p99 low, but stalled the main loop for up to
+    136 ms, probably through priority inversion.
+  - **Incremental:** 0.06 ms per completed item at p50 and 0.26 ms at p95. Row ids must be
+    bound as BigInt: node:sqlite binds a Number as REAL, and FTS5 then ignores a
+    `rowid = ?` constraint.
+  - **Old history, everything on this machine:** Codex took 11.6 s with `itemsView: full`
+    (6.6 s of it in the Codex daemon, which `hirdd` may not nice, so the read is paced) and
+    0.7 s with `summary`, which returns only the first and last message of each turn. Claude
+    Code took 2.8 s, and its parse must stay out of `hirdd`'s process.
+  - **Not verified:** macOS, musl and arm runtimes, and the effect of a full read on a turn
+    running in the same Codex daemon.
 
 ## Sidebar grouping
 

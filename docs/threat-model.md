@@ -477,7 +477,12 @@ confirmed.
   operation id, never re-sent); no MCP tool reads or writes it, so an agent cannot raise the
   tier of the threads after it. HIRD still answers no approval itself; the harness asks less.
 - **Tell me when it finishes (P629).** The notification names the thread and its state only,
-  and its content is private on the lock screen, as a request's is.
+  and its content is private on the lock screen, as a request's is. No new listener, socket or
+  MCP tool: the watch is a view preference set by an attached window (`hub/view/set`), and
+  `hub/notifications/finished` goes only to windows on the request feed. No agent can turn it
+  on or make it ring: the hub rings only for the thread the user chose, through the agent-call
+  gates (Calls from agents, Do not disturb, desktop activity, one phone, one ring per 45 s),
+  and the briefing is the hub's own text, not the agent's.
 - **Resume at a limit (P630).** Off by default, per instance, set only through
   `providerInstance/update` by an attached client, and refused for an instance without
   `limitReached`. The wake carries no new text from anyone: HIRD hands the harness a fixed
@@ -489,6 +494,10 @@ confirmed.
   harness and the journal already hold; answers to secret questions are never indexed.
   Results go only to clients attached to the hub and, through the mesh tool, to agents that
   `read_thread` already lets read those threads (D183). A query is bounded in size and time.
+  The index is `~/.hird/search/said.sqlite`, mode 0600. The query text is never passed to
+  FTS5 as syntax: it is split into quoted words (P665). Backfill reads the harness through
+  the paths `hirdd` already uses (Codex `thread/turns/list`, Claude `getSessionMessages`),
+  so it opens no new connection or listener (P666).
 - **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
   the host key confirmed by the user. Being on the tailnet grants nothing by itself: a listed
   machine is not a candidate, `hub/transfer/start` cannot name it, and the window fills the

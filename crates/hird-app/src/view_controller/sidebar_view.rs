@@ -29,6 +29,10 @@ const MENU_ACTIONS: &[(MenuAction, &str)] = &[
     (MenuAction::KeepOrphan, "keepOrphan"),
     (MenuAction::UndoKeepOrphan, "undoKeepOrphan"),
     (MenuAction::CreatePr, "createPr"),
+    (MenuAction::FinishNotice, "finishNotice"),
+    (MenuAction::FinishNotify, "finishNotify"),
+    (MenuAction::FinishCall, "finishCall"),
+    (MenuAction::FinishOff, "finishOff"),
 ];
 
 pub(super) fn tone(mark: Mark) -> &'static str {
@@ -59,9 +63,20 @@ fn check(id: &str, label: &str, checked: bool) -> Value {
 pub(super) fn menu(app: &HirdApp, key: &ThreadKey) -> Vec<Value> {
     thread_menu::thread_menu(&app.client.state, key, app.now()).iter().map(|entry| {
         let Some(item) = entry.item() else { return action("", "", false) };
-        let id = MENU_ACTIONS.iter().find(|(a, _)| *a == item.action).map_or("", |(_, id)| *id);
-        json!({ "id": id, "label": item.label, "enabled": item.enabled, "detail": item.reason, "danger": item.danger })
+        menu_item(item)
     }).collect()
+}
+
+fn menu_item(item: &thread_menu::MenuItem) -> Value {
+    let id = MENU_ACTIONS.iter().find(|(a, _)| *a == item.action).map_or("", |(_, id)| *id);
+    let mut v = json!({ "id": id, "label": item.label, "enabled": item.enabled, "detail": item.reason, "danger": item.danger });
+    if let Some(on) = item.checked {
+        v["checked"] = json!(on);
+    }
+    if !item.children.is_empty() {
+        v["children"] = json!(item.children.iter().map(menu_item).collect::<Vec<_>>());
+    }
+    v
 }
 
 /// The New button's menu (P607): **Thread**, then **Project** with a child per target.
@@ -813,6 +828,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "tone": tone(display.mark), "detail": detail(state, &r.key, &display),
                 "selected": r.selected, "unseen": display.unseen, "readOnly": display.read_only,
                 "muted": r.muted, "settled": state.is_settled(&r.key), "fast": display.fast, "ultrafast": display.ultrafast,
+                "finishNotice": state.finish_notice(&r.key).map(|n| n.as_str()),
                 "draggable": !stale && moving::can_drag(grouping) && moving::blocked(state, &r.key).is_none(),
                 "actions": (!stale).then(|| menu(app, &r.key)), "line2": line2, "badge": badge,
                 "providerName": provider.map(|p| &p.display_name),
@@ -1083,7 +1099,7 @@ pub(super) fn command(
             if let Some(k) = key
                 && thread_menu::thread_menu(&app.client.state, &k, app.now())
                     .iter()
-                    .filter_map(|entry| entry.item())
+                    .flat_map(|entry| entry.choices())
                     .any(|item| item.action == op && item.enabled)
             {
                 let mut actions = Vec::new();

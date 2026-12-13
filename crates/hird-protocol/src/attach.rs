@@ -290,6 +290,10 @@ pub mod names {
     pub const NOTIFICATIONS_ACTIVITY: &str = "hub/notifications/activity";
     /// Window → hub. Answer or open one feed entry ([`super::FeedRespondParams`]).
     pub const NOTIFICATIONS_RESPOND: &str = "hub/notifications/respond";
+    /// Hub → a window that subscribed to the request feed: a thread the user asked about
+    /// finished ([`super::FinishedNotice`], P629). Sent at once, also to a window in the
+    /// background; nothing else about finished threads is.
+    pub const NOTIFICATIONS_FINISHED: &str = "hub/notifications/finished";
     /// Terminal open on the selected target.
     pub const TERMINAL_OPEN: &str = "hub/terminal/open";
     /// Terminal attach on the selected target.
@@ -1021,6 +1025,10 @@ pub struct HelloResult {
     /// Whether this hub relays pending wake schedules and accepts Stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_wake: Option<bool>,
+    /// The hub keeps "Tell me when it finishes" (P629): a thread view's `finishNotice`, and
+    /// [`names::NOTIFICATIONS_FINISHED`]. Absent from an older hub: the menu entry is hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_notice: Option<bool>,
     /// `hub/transfer/candidates` also lists the other machines of this hub's Tailscale login
     /// ([`HubTransferCandidatesResult::tailnet`], P632). Absent from an older hub: the client
     /// shows no such group.
@@ -1346,6 +1354,39 @@ pub struct WslTransport {
 pub struct WindowsInteropTransport {
     /// WSL-side path to the installed Windows HIRD executable.
     pub exe: String,
+}
+
+open_enum! {
+    /// How the hub tells the user that a thread finished (P629, "Tell me when it finishes").
+    pub enum FinishNotice fallback Unknown {
+        /// A notification.
+        Notify = "notify",
+        /// A ring on the phone, under the hub's Calls from agents policy; a notification when
+        /// the ring is not allowed or cannot be made.
+        Call = "call",
+    }
+}
+
+/// `hub/notifications/finished` params: a thread the user asked about finished (P629). It
+/// names the thread and its state only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedNotice {
+    /// Unique for this hub's lifetime: a window shows each notice once.
+    pub id: u64,
+    /// The thread.
+    pub target: TargetId,
+    /// The thread.
+    pub thread_id: crate::ThreadId,
+    /// Its title, on one line.
+    pub title: String,
+    /// The state it ended in (`idle`, `done`, `failed`, `stopped`).
+    pub state: crate::ThreadState,
+    /// The target's name, for "on <machine>".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// When it finished (Unix milliseconds).
+    pub at_ms: i64,
 }
 
 open_enum! {

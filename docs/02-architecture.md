@@ -56,7 +56,10 @@ is the toast's action on one entry. A client that says `requestFeedPatches: true
 gets each later change as `hub/notifications/requestsPatch {base, revision, set, remove}`
 instead: the entries that are new or changed and the locations that left, from the revision
 it holds (it then orders the list by creation time). A list a patch cannot rebuild exactly is
-sent whole, and a client that holds another revision subscribes again (P620).
+sent whole, and a client that holds another revision subscribes again (P620). A subscribed
+client also receives `hub/notifications/finished {id, target, threadId, title, state,
+targetName, atMs}` when a thread the user asked about finishes (**Tell me when it finishes**,
+P629, [07](07-ui.md#tell-me-when-it-finishes)), at once and in the background too.
 A stale revision is refused (`stale`) and nothing is
 answered. A decision goes out on the toast's `request/respond` path with a fresh operation
 id, and its outcome answers the call. Without a decision it is Open: the entry is marked seen
