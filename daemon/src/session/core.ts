@@ -2071,7 +2071,11 @@ export class Core {
       if (!rt.journal?.hasUncommittedEntries) {
         r.title = info.title ?? r.title ?? null;
         r.preview = info.preview ?? r.preview ?? null;
-        if (info.updatedAt > r.updatedAt) r.updatedAt = info.updatedAt;
+        if (info.updatedAt > r.updatedAt) {
+          r.updatedAt = info.updatedAt;
+          // History HIRD did not see (hirdd was stopped, or the conversation is external).
+          this.textSearch?.nativeChanged(rt, info.updatedAt);
+        }
       }
       r.model = info.model ?? r.model ?? null;
       r.archived = info.archived ?? r.archived ?? false;

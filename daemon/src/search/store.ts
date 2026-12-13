@@ -106,6 +106,24 @@ export class IndexStore {
     this.insert = db.prepare("INSERT INTO item VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING");
   }
 
+  /** Native history newer than the index by more than this is read again (see `reopen`). */
+  static readonly NATIVE_SLACK_MS = 10_000;
+
+  /**
+   * The harness says the thread changed at `at`. When its history was complete but the newest
+   * indexed item is older than that by more than NATIVE_SLACK_MS, messages were added where
+   * hirdd did not see them (while it was stopped, or in an external conversation), so the full
+   * native read starts again. HIRD's own turns are indexed live and stay within the slack.
+   */
+  reopen(thread: string, at: number): boolean {
+    const state = this.state(thread);
+    if (!state || state.backfill < 3) return false;
+    const newest = this.db.prepare("SELECT max(at) at FROM item WHERE thread=?").get(BigInt(state.id))?.at as number | null;
+    if (newest != null && newest + IndexStore.NATIVE_SLACK_MS >= at) return false;
+    this.db.prepare("UPDATE thread SET backfill=2, cursor=NULL WHERE id=?").run(BigInt(state.id));
+    return true;
+  }
+
   state(thread: string) {
     return this.lookup.get(thread) as { id: number; backfill: number; cursor: string | null; journal: string | null } | undefined;
   }

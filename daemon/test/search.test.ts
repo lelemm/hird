@@ -241,3 +241,21 @@ test("HIRD's skill catalog read back from native history is not indexed as the u
     parts: [{ type: "text", text: "what is <hird_skill_catalog> for?" }] } as never, 1);
   assert.equal(typed?.text, "what is <hird_skill_catalog> for?");
 });
+
+test("history the harness gained where hirdd did not see it is read again", async t => {
+  const { apply } = await import("../src/search/indexer.js");
+  const store = await openIndex(temp(t));
+  t.after(() => store.db.close());
+  const at = Date.parse("2026-12-13T12:00:00Z");
+  store.write([{ thread: "t", rows: [{ key: "a", kind: "user", at, text: "prune the tangerine orchard" }], stage: 3, cursor: null }]);
+  // HIRD's own turn: the harness's time is within the slack of the newest indexed item.
+  assert.deepEqual(await apply(store, { op: "native", thread: "t", at: at + 5_000 }), []);
+  assert.equal(store.state("t")!.backfill, 3);
+  // Messages added while hirdd was stopped, or in an external conversation: read it again.
+  assert.deepEqual(await apply(store, { op: "native", thread: "t", at: at + 3_600_000 }), [{ thread: "t", stage: 2, cursor: null }]);
+  assert.equal(store.state("t")!.backfill, 2);
+  // Not yet complete again: nothing more to reopen.
+  assert.deepEqual(await apply(store, { op: "native", thread: "t", at: at + 7_200_000 }), []);
+  // Unknown threads are left alone.
+  assert.deepEqual(await apply(store, { op: "native", thread: "nope", at }), []);
+});

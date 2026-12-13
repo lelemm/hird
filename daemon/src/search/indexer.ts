@@ -10,6 +10,7 @@ export type Operation =
   | { op: "write"; batches: Batch[]; deleted?: string[] }
   | { op: "journal"; reads: JournalRead[] }
   | { op: "history"; thread: string; page: HistoryPage | SessionRead; at: number }
+  | { op: "native"; thread: string; at: number }
   | { op: "close" };
 
 export interface Progress {
@@ -66,6 +67,8 @@ export async function apply(store: IndexStore, job: Exclude<Operation, { op: "op
         return { thread, stage: state.backfill, cursor: state.cursor };
       });
     }
+    case "native":
+      return store.reopen(job.thread, job.at) ? [{ thread: job.thread, stage: 2, cursor: null }] : [];
     case "history": {
       const { thread } = job;
       const state = store.state(thread);

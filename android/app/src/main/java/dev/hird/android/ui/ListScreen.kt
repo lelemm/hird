@@ -278,7 +278,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 val conversations = sidebar["conversations"]
                 conversations["heading"].text?.let { heading ->
                     item("conversationHeading") {
-                        T(heading, type.small, c.muted, Modifier.padding(16.dp, 10.dp).semantics { heading() })
+                        T(heading, type.small, c.muted, Modifier.padding(metrics.l, metrics.s).semantics { heading() })
                     }
                 }
                 items(conversations["rows"].objects, key = { "conversation:" + it["id"].str }) { row ->
@@ -290,13 +290,13 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 }
                 conversations["more"].text?.let { label ->
                     item("conversationMore") {
-                        TextAction(label, !startup.readOnly, modifier = Modifier.padding(horizontal = 6.dp)) {
+                        TextAction(label, !startup.readOnly, modifier = Modifier.padding(horizontal = metrics.s)) {
                             send("sidebar.conversationsMore", mapOf("query" to sidebar["search"].str))
                         }
                     }
                 }
                 items(conversations["notes"].list) { note ->
-                    T(note.str, type.small, c.muted, Modifier.padding(16.dp, 6.dp))
+                    T(note.str, type.small, c.muted, Modifier.padding(metrics.l, metrics.xs))
                 }
             } else {
                 // Dialogs integrators raised without a thread (P418), above every thread.
@@ -977,9 +977,10 @@ internal fun conversationSnippet(parts: JsonElement?, highlight: SpanStyle): Ann
 @Composable
 private fun ConversationMatch(row: JsonObject, open: () -> Unit) {
     val c = LocalHird.current
+    val metrics = LocalMetrics.current
     val type = LocalType.current
     Column(Modifier.fillMaxWidth().background(if (row["selected"].flag()) c.selected else Color.Transparent)
-        .clickable(role = Role.Button, onClick = open).padding(16.dp, 8.dp)) {
+        .clickable(role = Role.Button, onClick = open).padding(metrics.l, metrics.s)) {
         T(row["title"].str, type.ui, c.text, maxLines = 1)
         BasicText(
             conversationSnippet(row["snippet"], SpanStyle(color = c.text, background = c.selection)),

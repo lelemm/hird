@@ -100,6 +100,17 @@ export class TextSearch {
     if (row) this.enqueue(rt.id, row);
   }
 
+  /** Discovery found the harness's own history newer than HIRD's record of the thread. */
+  nativeChanged(rt: ThreadRuntime, updatedAt: string) {
+    const writer = this.writer;
+    const at = Date.parse(updatedAt);
+    if (!writer || !this.available || rt.deleted || this.stopping || !Number.isFinite(at)) return;
+    void writer.send({ op: "native", thread: rt.id, at }).then(progress => {
+      for (const p of progress) this.queue(p);
+      if (progress.length) this.schedule();
+    }, () => { /* the replacement child re-reads changed journals */ });
+  }
+
   private enqueue(id: string, row: Said) {
     const rows = this.pending.get(id) ?? [];
     rows.push(row);
