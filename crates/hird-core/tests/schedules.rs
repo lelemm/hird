@@ -544,3 +544,25 @@ fn an_edit_keeps_the_saved_time_zone() {
     let form = c.state.new_threads.iter().find(|x| x.id == fresh).unwrap().schedule.clone().unwrap();
     assert_eq!(sched::form_zone(&c.state, &form).as_deref(), Some("America/New_York"));
 }
+
+/// The thread a schedule continues is in its **Runs** though no schedule started it: a schedule
+/// saved from a proposal continues the proposing thread, which carries no schedule id.
+#[test]
+fn the_continued_proposing_thread_is_in_the_runs() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let key = c.open_schedule_key().unwrap();
+    assert!(sched::runs(&c.state, &key).is_empty());
+    let proposing = c.state.threads.keys().find(|k| k.target == devbox).expect("a thread on devbox").clone();
+    assert!(c.state.threads[&proposing].summary.schedule.is_none(), "an ordinary thread");
+    let s = c.state.schedules.get_mut(&devbox).unwrap().iter_mut().find(|s| s.id == key.id).unwrap();
+    s.draft.run_mode = ScheduleRunMode::SameThread;
+    s.thread_id = Some(proposing.thread.clone());
+    assert_eq!(sched::runs(&c.state, &key), vec![proposing.clone()]);
+    // Its row is not marked as a run: the user started it.
+    assert_eq!(sched::run_of(&c.state, &proposing), None);
+}

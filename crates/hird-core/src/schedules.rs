@@ -459,8 +459,13 @@ pub fn remove(schedules: &mut BTreeMap<TargetId, Vec<Schedule>>, target: &Target
 
 /// The runs of a schedule: the threads on its target that name it, newest first.
 pub fn runs(state: &AppState, key: &ScheduleKey) -> Vec<ThreadKey> {
+    // The threads it started carry its id. The thread it continues, and the ones its recorded
+    // runs name, count too: a schedule saved from a proposal continues the proposing thread,
+    // which the user started and which is not marked as a run.
+    let named: std::collections::HashSet<&hird_protocol::ThreadId> = find(state, key).map(|s| s.thread_id.iter()
+        .chain(s.runs.iter().filter_map(|r| r.thread_id.as_ref())).collect()).unwrap_or_default();
     let mut rows: Vec<(&hird_protocol::Timestamp, &ThreadKey)> = state.threads.iter()
-        .filter(|(k, r)| k.target == key.target && r.summary.schedule.as_ref() == Some(&key.id))
+        .filter(|(k, r)| k.target == key.target && (r.summary.schedule.as_ref() == Some(&key.id) || named.contains(&k.thread)))
         .map(|(k, r)| (&r.summary.created_at, k))
         .collect();
     rows.sort_by(|a, b| b.0.cmp(a.0));
