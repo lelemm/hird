@@ -2008,7 +2008,7 @@ impl Client {
                 // The listing is asked again, for the checkouts' order and branches.
                 self.list_worktrees(&project);
             }
-            Call::FindText { target, id, more } => self.on_find_text(target, id, more, result),
+            Call::FindText { target, id, more } => self.on_find_text(&target, &id, more, result),
             Call::Find { query } => self.on_find(&query, &result),
             Call::SidebarOlder(scope) => {
                 if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
@@ -3136,7 +3136,7 @@ impl Client {
                     page.finish(Err(OlderError::from(error)));
                 }
             }
-            Call::FindText { target, id, more } => self.on_find_text(target, id, more, Value::Null),
+            Call::FindText { target, id, more } => self.on_find_text(&target, &id, more, Value::Null),
             Call::Find { query } => {
                 if let Some(f) = self.state.find.as_mut().filter(|f| f.query == query) {
                     f.loading = false;

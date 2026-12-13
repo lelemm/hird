@@ -152,17 +152,17 @@ impl Client {
         self.state.text_find = Some(search);
     }
 
-    pub(super) fn on_find_text(&mut self, target: TargetId, id: RpcId, more: bool, result: Value) {
+    pub(super) fn on_find_text(&mut self, target: &TargetId, id: &RpcId, more: bool, result: Value) {
         let Some(matches) = self
             .state
             .text_find
             .as_mut()
-            .and_then(|s| s.targets.get_mut(&target))
+            .and_then(|s| s.targets.get_mut(target))
         else {
             return;
         };
         // Check before touching even the summary cache. Queries can repeat (A → B → A).
-        if matches.pending.as_ref() != Some(&id) {
+        if matches.pending.as_ref() != Some(id) {
             return;
         }
         matches.pending = None;
@@ -174,7 +174,7 @@ impl Client {
         matches.skipped = page
             .not_searched
             .into_iter()
-            .find(|s| s.target == target)
+            .find(|s| &s.target == target)
             .map(|s| s.reason);
         if matches.skipped.is_some() {
             return;
@@ -182,7 +182,7 @@ impl Client {
         matches.backfill = page
             .backfill
             .into_iter()
-            .find(|p| p.target == target)
+            .find(|p| &p.target == target)
             .map(|p| p.counts);
         matches.cursor = page.cursor;
         if !more {
@@ -190,7 +190,7 @@ impl Client {
         }
         let mut new = Vec::new();
         for hit in page.hits {
-            if hit.target != target || matches.hits.iter().any(|h| h.thread == hit.thread.id) {
+            if &hit.target != target || matches.hits.iter().any(|h| h.thread == hit.thread.id) {
                 continue;
             }
             matches.hits.push(TextHit {
@@ -209,7 +209,7 @@ impl Client {
                 .threads
                 .contains_key(&ThreadKey::new(target.clone(), summary.id.clone()))
             {
-                self.state.upsert_summary(&target, summary);
+                self.state.upsert_summary(target, summary);
             }
         }
     }
@@ -265,7 +265,7 @@ mod tests {
         client.find_text_at("auth", now + ms(330));
         assert_eq!(count(), 4 * n);
         assert_eq!(hub.requests().last().unwrap().2["prefix"], true);
-        client.on_find_text(target.clone(), stale, false, Value::Null);
+        client.on_find_text(&target, &stale, false, Value::Null);
         assert!(client.state.text_find.as_ref().unwrap().targets[&target].loading());
         client.find_text("");
         client.pump();
