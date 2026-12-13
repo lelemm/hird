@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "projectDefaultTier" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "textSearch" | "worktrees" | "worktreeBase" | "projectDefaultTier" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -2381,6 +2381,28 @@ export interface FormRequest {
    * Who asks (e.g. an MCP server name).
    */
   source?: string | null;
+}
+
+/**
+ * One `searchText` match: the newest matching item of one thread.
+ */
+export interface FoundTextInfo {
+  /**
+   * When it was said.
+   */
+  at: Timestamp;
+  /**
+   * What matched.
+   */
+  kind: TextHitKind;
+  /**
+   * Text around the match.
+   */
+  snippet: string;
+  /**
+   * The thread.
+   */
+  thread: MeshThreadInfo;
 }
 
 /**
@@ -4145,6 +4167,8 @@ export type MeshQuery = ({
 } & ThreadStatesQuery) | ({
   tool: "findThreads";
 } & FindThreadsQuery) | ({
+  tool: "searchText";
+} & SearchTextQuery) | ({
   tool: "listTargets";
 } & ListTargetsQuery) | ({
   tool: "connectionDiagnostics";
@@ -4192,6 +4216,8 @@ export type MeshQueryResult = ({
 } & ThreadStatesReply) | ({
   tool: "findThreads";
 } & FindThreadsReply) | ({
+  tool: "searchText";
+} & SearchTextReply) | ({
   tool: "listTargets";
 } & ListTargetsReply) | ({
   tool: "connectionDiagnostics";
@@ -4682,6 +4708,20 @@ export interface ModelInfo {
    * The specific model behind an alias, when the harness reports it.
    */
   resolvedModel?: ModelId | null;
+}
+
+/**
+ * A target a search did not reach, and why.
+ */
+export interface NotSearched {
+  /**
+   * `offline`, `late`, `unsupported` (no `textSearch`), or `failed`.
+   */
+  reason: string;
+  /**
+   * The target's name.
+   */
+  target: TargetName;
 }
 
 /**
@@ -6469,6 +6509,48 @@ export interface RunningCommand {
 }
 
 /**
+ * `searchText`: search what was said in threads across every target that announces
+ * `textSearch` (P631). Answered by the hub, which asks each connected target with a deadline;
+ * the query's `target` is ignored. Pages are small: at most ten threads and 4 KiB of snippets.
+ */
+export interface SearchTextQuery {
+  /**
+   * The cursor of a previous page.
+   */
+  cursor?: string | null;
+  /**
+   * Only threads of this target.
+   */
+  onlyTarget?: TargetId | null;
+  /**
+   * Treat the last word as a prefix (at least four letters).
+   */
+  prefix?: boolean;
+  /**
+   * Words to find (required; never read as query syntax).
+   */
+  query: string;
+}
+
+/**
+ * `searchText` reply: one page, newest first.
+ */
+export interface SearchTextReply {
+  /**
+   * The next page, when there is one.
+   */
+  cursor?: string | null;
+  /**
+   * Targets that were not searched (offline, late, or without `textSearch`), with why.
+   */
+  notSearched?: NotSearched[] | null;
+  /**
+   * This page.
+   */
+  results: FoundTextInfo[];
+}
+
+/**
  * A sequence number within an epoch. Increases by one per event and is never reused.
  */
 export type Seq = number;
@@ -7187,6 +7269,57 @@ export interface TerminalTitleParams {
 }
 
 /**
+ * One hit: the newest matching item of one thread.
+ */
+export interface TextHit {
+  /**
+   * When the item was said.
+   */
+  at: Timestamp;
+  /**
+   * The matching item, when it is one (absent for a title).
+   */
+  item?: ItemId | null;
+  /**
+   * What matched.
+   */
+  kind: TextHitKind;
+  /**
+   * The matched words in `snippet`.
+   */
+  ranges?: TextRange[];
+  /**
+   * About 200 bytes of text around the first match, cut on character boundaries.
+   */
+  snippet: string;
+  /**
+   * The thread.
+   */
+  thread: ThreadId;
+}
+
+/**
+ * What kind of item matched.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TextHitKind = "title" | "user" | "agent" | "agentToAgent" | "plan";
+
+/**
+ * How far the index has got through older history (the backfill, P666).
+ */
+export interface TextIndexProgress {
+  /**
+   * Threads whose whole history is indexed.
+   */
+  indexed: number;
+  /**
+   * Threads the target knows.
+   */
+  threads: number;
+}
+
+/**
  * Plain text.
  */
 export interface TextPart {
@@ -7205,6 +7338,20 @@ export interface TextPart {
 }
 
 /**
+ * A matched span of a snippet, in UTF-8 bytes: `start` inclusive, `end` exclusive.
+ */
+export interface TextRange {
+  /**
+   * One past the last byte.
+   */
+  end: number;
+  /**
+   * First byte.
+   */
+  start: number;
+}
+
+/**
  * What a text part of a message is, when it is not text the user typed. Set by `hirdd`
  * when it splits a stored or streamed message along the harness's own markup
  * (docs/03-protocol.md#input-parts); a client never sends it.
@@ -7212,6 +7359,61 @@ export interface TextPart {
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type TextRole = "pasted" | "command" | "context";
+
+/**
+ * `search/text` params.
+ */
+export interface TextSearchParams {
+  /**
+   * The cursor of the previous page (opaque).
+   */
+  cursor?: string | null;
+  /**
+   * Stop after this many milliseconds and answer with what was found (`complete: false`).
+   */
+  deadlineMs?: number | null;
+  /**
+   * At most this many bytes of snippets (default [`TEXT_SEARCH_BYTES_DEFAULT`], largest
+   * [`TEXT_SEARCH_BYTES_MAX`]).
+   */
+  maxBytes?: number | null;
+  /**
+   * At most this many threads (default and largest: [`TEXT_SEARCH_THREADS_MAX`]).
+   */
+  maxThreads?: number | null;
+  /**
+   * Expand the last word as a prefix, when it has at least [`TEXT_SEARCH_PREFIX_MIN`]
+   * letters. Clients set it only after typing pauses for [`TEXT_SEARCH_DEBOUNCE_MS`].
+   */
+  prefix?: boolean;
+  /**
+   * The user's words, at most [`TEXT_SEARCH_QUERY_MAX`] bytes. Never read as query syntax:
+   * the target splits it into words, quotes each one and joins them with AND.
+   */
+  query: string;
+}
+
+/**
+ * `search/text` result: one page.
+ */
+export interface TextSearchResult {
+  /**
+   * Present while older history is still being indexed: results may be missing from it.
+   */
+  backfill?: TextIndexProgress | null;
+  /**
+   * Every match was examined (no cursor, deadline not reached).
+   */
+  complete?: boolean;
+  /**
+   * The next page, when more may exist.
+   */
+  cursor?: string | null;
+  /**
+   * Newest first, at most one per thread.
+   */
+  hits: TextHit[];
+}
 
 /**
  * Window appearance operation from a ticket-authenticated thread.

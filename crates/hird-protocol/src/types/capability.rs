@@ -85,6 +85,9 @@ open_enum! {
         /// `hirdd` answers `project/clone`: it clones a repository on the target (with the
         /// target's own `gh` or `az` sign-in when the URL is theirs) and makes it a project.
         ProjectClone = "projectClone",
+        /// `hirdd` answers `search/text` from a full-text index of what was said in its threads
+        /// (P631, P664). Announced only when the runtime opened an SQLite FTS5 index.
+        TextSearch = "textSearch",
         /// As a daemon feature: `hirdd` implements `worktree/list` and `worktree/create` (P609).
         Worktrees = "worktrees",
         /// As a daemon feature: `hirdd` implements `worktree/branches` and `worktree/create`'s

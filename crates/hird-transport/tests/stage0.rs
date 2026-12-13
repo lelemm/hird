@@ -288,7 +288,7 @@ async fn no_runtime_is_a_specific_error() {
     let bundle = DaemonBundle::new("0.0.4", ECHO_DAEMON.to_vec());
     let err = bootstrap(stdout, stdin, &bundle, "test target", Stage0Timeouts::default()).await.unwrap_err();
     assert!(matches!(err, ConnectError::NoRuntime(_)), "{err}");
-    assert!(err.to_string().contains("Node.js 22 or newer"), "{err}");
+    assert!(err.to_string().contains("Node.js 22.16 or newer"), "{err}");
     std::fs::remove_dir_all(&home).unwrap();
     std::fs::remove_dir_all(&fake_home).unwrap();
 }
@@ -468,4 +468,22 @@ async fn real_pinned_node_from_nodejs_org() {
     assert_eq!(String::from_utf8_lossy(&v.stdout).trim(), format!("v{}", hird_transport::runtime::PINNED_NODE));
     drop(done);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Stage 0 accepts a Node.js from 22.16 on, the first 22 with SQLite FTS5 (full-text search,
+/// owner's decision 2026-12-13); an older one is passed over so the host installs the pinned
+/// runtime.
+#[test]
+fn stage0_takes_node_from_22_16_on() {
+    let start = STAGE0.find("node_supported() {").expect("node_supported in stage 0");
+    let end = start + STAGE0[start..].find("\n}\n").expect("end of node_supported") + 3;
+    let function = &STAGE0[start..end];
+    for (version, ok) in [
+        ("22.16.0", true), ("22.22.3", true), ("22.100.1", true), ("23.0.0", true), ("24.1.0", true),
+        ("22.15.1", false), ("22.0.0", false), ("22.13.0", false), ("20.19.0", false), ("18.20.4", false),
+        ("", false), ("v22.16.0", false), ("22", false),
+    ] {
+        let status = std::process::Command::new("/bin/sh").arg("-c").arg(format!("{function}node_supported \"$1\"")).arg("sh").arg(version).status().unwrap();
+        assert_eq!(status.success(), ok, "Node.js {version:?}");
+    }
 }
