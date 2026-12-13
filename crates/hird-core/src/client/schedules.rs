@@ -207,9 +207,17 @@ impl Client {
                     return;
                 };
                 let id = r.schedule.id.clone();
+                // From now on its hour is in the zone it was saved with.
+                let zone = match &r.schedule.draft.when {
+                    hird_protocol::ScheduleWhen::Weekly(w) => Some(w.time_zone.clone()),
+                    _ => None,
+                };
                 schedules::upsert(&mut self.state.schedules, &target, r.schedule);
                 if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft).and_then(|d| d.schedule.as_mut()) {
                     f.id = Some(id);
+                    if zone.is_some() {
+                        f.zone = zone;
+                    }
                     f.status = FormStatus::Editing;
                     f.op = None;
                     f.sent = None;

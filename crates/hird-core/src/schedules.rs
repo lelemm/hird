@@ -118,12 +118,15 @@ pub struct ScheduleForm {
     /// What was sent under `op`: an uncertain save is settled with exactly this before an
     /// edited draft is sent as a new operation.
     pub sent: Option<serde_json::Value>,
+    /// The time zone a saved schedule's hour is in. Kept when it is edited, so a change of the
+    /// hub's zone does not move its runs; `None` for a new one, which takes the hub's.
+    pub zone: Option<String>,
 }
 
 impl Default for ScheduleForm {
     fn default() -> Self {
         Self { id: None, title: String::new(), days: vec![1, 2, 3, 4, 5], hour: 8, minute: 0,
-            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None, proposal: None, sent: None }
+            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None, proposal: None, sent: None, zone: None }
     }
 }
 
@@ -136,6 +139,7 @@ impl ScheduleForm {
             form.days = normal_days(&w.days);
             form.hour = w.hour.min(23);
             form.minute = w.minute.min(59);
+            form.zone = Some(w.time_zone.clone()).filter(|z| !z.is_empty());
         }
         form
     }
@@ -287,10 +291,15 @@ pub fn blocked(state: &AppState, draft: &NewThreadDraft) -> Option<&'static str>
     if draft.plan_mode {
         return Some(NO_PLAN);
     }
-    if state.hub.effective_time_zone.is_none() {
+    if form_zone(state, form).is_none() {
         return Some(NO_ZONE);
     }
     None
+}
+
+/// The time zone a schedule draft's hour is in: its saved one, else the hub's.
+pub fn form_zone(state: &AppState, form: &ScheduleForm) -> Option<String> {
+    form.zone.clone().or_else(|| state.hub.effective_time_zone.clone())
 }
 
 /// What `schedule/save` sends for a schedule draft, or why it cannot be saved.
@@ -301,7 +310,7 @@ pub fn wire_draft(state: &AppState, draft: &NewThreadDraft) -> Result<ScheduleDr
     let form = draft.schedule.as_ref().ok_or(CHOOSE_PROJECT)?;
     let instance = instance_of(state, draft).ok_or(CHOOSE_PROJECT)?;
     let cwd: TargetPath = draft.cwd.clone().ok_or(CHOOSE_PROJECT)?;
-    let zone = state.hub.effective_time_zone.clone().ok_or(NO_ZONE)?;
+    let zone = form_zone(state, form).ok_or(NO_ZONE)?;
     let project = draft.project.as_deref().and_then(|id| state.project(id)).map(|p| hird_protocol::ProjectId::new(p.wire_id.clone()));
     let prompt = draft.draft.text.trim().to_owned();
     let title = if form.title.trim().is_empty() { first_line(&prompt) } else { form.title.trim().to_owned() };
