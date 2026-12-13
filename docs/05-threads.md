@@ -840,8 +840,8 @@ then reads **Resume thread discovery for this project**, which turns discovery b
 ### Full-text search (Proposed, P631)
 
 **Proposed** (owner, 2026-12-11: much wanted; it must be planned and measured, because of the
-size of transcripts). Not built. The spike has been done; its results are at the end of this
-section.
+size of transcripts). The client and demo implement the query flow below. The spike results
+are at the end of this section.
 
 - **What is indexed:** what was said. That is user messages, agent messages, agent-to-agent
   messages, and titles. **Tool output is not indexed.** Commands and file paths of tool calls
@@ -871,7 +871,8 @@ section.
   prefix only after **300 ms** without typing, and only if it has at least 4 letters. There
   is no prefix index. A 3-letter prefix costs 6× more at the cold median, and the prefix
   query (cold p95 137–159 ms) runs once per pause instead of once per letter. Answers to an
-  older query are dropped.
+  older query are dropped. The window calls `hub/threads/findText` separately for each
+  target, tracks the latest request ID per machine and pages only machines with a cursor.
 - **Agents** get the same search as a mesh tool, bounded like the other listings
   ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
 - **Measured in the spike** ([research](research/full-text-search-spike.md), 2026-12-12),

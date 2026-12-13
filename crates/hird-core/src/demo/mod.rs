@@ -10,6 +10,7 @@
 
 pub(crate) mod build;
 mod terminal;
+mod text_find;
 pub mod voice;
 mod diffs;
 mod sidepane;
@@ -770,6 +771,7 @@ impl Inner {
             }
             attach::names::NOTIFICATIONS_RESPOND => self.feed_respond(id, &params),
             crate::client::hub_names::THREADS_FIND => self.find(id, &params),
+            crate::client::hub_names::THREADS_FIND_TEXT => self.find_text(id, &params),
             crate::client::hub_names::SETTINGS_GET | crate::client::hub_names::SETTINGS_UPDATE => {
                 if let Some(e) = params.get("explanations").and_then(|v| serde_json::from_value(v.clone()).ok()) { self.explanations = e; }
                 if let Some(n) = params.get("notifications").and_then(|v| serde_json::from_value(v.clone()).ok()) { self.notifications = n; }
