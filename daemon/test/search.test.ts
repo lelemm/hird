@@ -208,3 +208,22 @@ test("host search indexes live messages, keeps secrets out, pauses native pages 
     await c.close();
   } finally { await daemon.stop("test"); }
 });
+
+test("a thread whose provider keeps no native history finishes its backfill", async t => {
+  const home = temp(t);
+  const daemon = await startDaemon(home, { searchBundle: bundle });
+  try {
+    const c = await TestClient.connect(daemon.socketPath);
+    assert.ok((await c.initialize()).features.includes("textSearch"));
+    const provider: HarnessProvider = fakeOf(daemon);
+    delete provider.readHistoryForIndex;
+    const { threadId, turnId } = await startThread(c, "remember the word tangerine");
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const query = (query: string) => c.request("search/text", { query });
+    await until(async () => (await query("tangerine")).hits.length);
+    // Without this, the thread was retried every minute and every answer said "still indexing".
+    await until(async () => !(await query("tangerine")).backfill, "backfill completes");
+    await c.close();
+  } finally { await daemon.stop("test"); }
+});

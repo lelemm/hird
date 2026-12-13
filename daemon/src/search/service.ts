@@ -197,9 +197,16 @@ export class TextSearch {
     queue.delete(thread);
     const rt = this.core.thread(thread);
     if (!rt || rt.deleted) return;
+    const provider = this.core.registry.get(rt.record.instance)?.provider;
+    if (!provider?.readHistoryForIndex) {
+      // No native history to read: the instance is gone, or its provider keeps none. What the
+      // journal held is all there is, so the thread counts as fully indexed rather than being
+      // retried for ever (and every answer reporting a backfill that never ends).
+      await writer.send({ op: "write", batches: [{ thread, rows: [], stage: 3, cursor: null }] });
+      return;
+    }
     try {
-      const provider = this.core.registry.get(rt.record.instance)?.provider;
-      if (!provider?.readHistoryForIndex || this.core.storeAway(rt)) throw new Error("store unavailable");
+      if (this.core.storeAway(rt)) throw new Error("store unavailable");
       const at = Date.parse(rt.committedRecord.updatedAt) || Date.now();
       const page = await provider.readHistoryForIndex(rt.record.native, stage === 1 ? "summary" : "full", cursor, at);
       if (this.stopping || this.writer !== writer || rt.deleted) return;
