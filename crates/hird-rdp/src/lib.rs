@@ -83,6 +83,8 @@ pub struct Options {
     /// user's decision on the probe's certificate. Another certificate ends the session with
     /// [`Failure::CertificateChanged`] before anything is sent. `None` accepts any (tests only).
     pub certificate: Option<String>,
+    /// The desktop scale factor to ask for, in percent (100–500), if any.
+    pub scale: Option<u32>,
 }
 
 /// A mouse button.
@@ -229,7 +231,7 @@ impl fmt::Display for Failure {
 pub(crate) enum Control {
     Input(Input),
     /// Ask the server for this desktop size (Display Control).
-    Resize { width: u16, height: u16 },
+    Resize { width: u16, height: u16, scale: Option<u32> },
     /// Whether anyone is looking: `false` sends Suppress Output, `true` resumes and redraws.
     Visible(bool),
 }
@@ -316,7 +318,13 @@ impl Session {
     /// The size is brought into Display Control's range (200–8192, even width). The server
     /// answers by reactivating at that size; the screen then changes size.
     pub fn resize(&self, width: u16, height: u16) {
-        let _ = self.to_worker.send(ToWorker::Control(Control::Resize { width, height }));
+        self.resize_scaled(width, height, None);
+    }
+
+    /// As [`Session::resize`], with a desktop scale factor in percent (100–500; others are
+    /// ignored by the server), so a dense screen gets a readable interface at its full pixels.
+    pub fn resize_scaled(&self, width: u16, height: u16, scale: Option<u32>) {
+        let _ = self.to_worker.send(ToWorker::Control(Control::Resize { width, height, scale }));
     }
 
     /// Whether anyone shows the desktop. While nobody does the server sends no pictures.
