@@ -842,14 +842,33 @@ then reads **Resume thread discovery for this project**, which turns discovery b
   listed in it, so it can be turned on again there. Deleting the project lets its
   conversations fall to wherever the matching rule puts them now.
 
-### Full-text search (Proposed, P631)
+<a id="full-text-search-proposed-p631"></a>
+### Full-text search (P631)
 
-**Proposed** (owner, 2026-12-11: much wanted; it must be planned and measured, because of the
-size of transcripts). Not built. The spike has been done; its results are at the end of this
-section.
+`hirdd` answers `search/text` when it announces `textSearch`. The target stores the
+index beside its journals and returns bounded pages. The interface and mesh experience
+below describe the intended clients of this target method.
+
+A query is at most 256 UTF-8 bytes. Only words count, quoted separately and joined
+with AND. Punctuation, quotes and operators have no special meaning. A page stops at
+20 threads, 5,000 matching items, the caller's deadline or its snippet allowance
+(default 16 KiB, maximum 32 KiB). Each snippet is about 200 bytes with UTF-8 byte
+ranges. A partial page carries an opaque cursor tied to the query and prefix flag.
+The next page continues below the last examined item. Keep the first appearance of
+each thread across pages, since an older item can match on another page.
+
+The optional `backfill` counts fully indexed threads and all known threads. The
+indexer reads changed journals and plan ledgers, including after a restart. It
+reconciles mesh records with native prompt echoes to retain sender attribution.
+When no turn is running, it reads one native page at a time, with a pause between
+pages. Codex summaries for available threads precede full pages on the same provider
+connection. The child reads Claude sessions through the Agent SDK. When session
+messages lack timestamps, native-only items use their order ending at the thread's
+last activity. Journal timestamps take precedence. The indexer commits each page
+and its resume cursor together. Unavailable stores stay incomplete.
 
 - **What is indexed:** what was said. That is user messages, agent messages, agent-to-agent
-  messages, and titles. **Tool output is not indexed.** Commands and file paths of tool calls
+  messages, proposed plans, and titles. **Tool output is not indexed.** Commands and file paths of tool calls
   are an opt-in filter (*Proposed detail*). Answers to secret questions are never indexed.
 - **Why that can be fast.** Measured on a live target on 2026-12-11: 536 threads, 269 MB of
   journal. Tool calls were 81% of the bytes and agent message text about 1%. Reading and
@@ -862,12 +881,12 @@ section.
   incomplete and held only 277 user messages. The harness stores held 6.7 MB of said text:
   2.1 MB in 1.3 GB of Codex history, 4.6 MB in 488 MB of Claude Code sessions. So the harness
   read is needed. Each item is indexed as it is journaled, so that read happens once per
-  thread, as a backfill (*Proposed,* P666).
+  thread, as a backfill (P666).
 - **A query** goes from the hub to each connected target with a deadline. The sidebar shows
   title matches at once, from the hub's index as today, then an **In conversations** section
   that fills in as targets answer: the thread, a snippet around the match, its date. Results
   are paged by bytes. A target that is offline or late is named as not searched.
-- **Order: newest first, one row per thread** (*Proposed,* P665). The row shows the thread's
+- **Order: newest first, one row per thread** (P665). The row shows the thread's
   newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
   grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
   p95 of 18 ms, and 137–159 ms for a prefix. The user's words are never read as query syntax.
@@ -881,7 +900,7 @@ section.
   ([10](10-agent-mesh.md)): a query is required, results are snippets, a page is small.
 - **Measured in the spike** ([research](research/full-text-search-spike.md), 2026-12-12),
   each against a stated budget, at 5,000 synthetic threads with the real shape:
-  - **Engine:** SQLite FTS5 through `node:sqlite`, with no new dependency (*Proposed,* P664).
+  - **Engine:** SQLite FTS5 through `node:sqlite`, with no new dependency (P664).
     FTS5 is in Node.js 22.16 and later, including the pinned 22.22.3. Since the owner's
     decision of 2026-12-13 (P667), HIRD runs `hirdd` only on Node.js 22.16 or newer, and
     installs its pinned runtime where the machine's own Node.js is older. Search is still a

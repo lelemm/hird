@@ -2402,3 +2402,24 @@ test("a continuation chain longer than one history page is adopted in full", asy
     await r.done();
   }
 });
+
+test("search reads Codex summary then full pages over the existing connection and filters tool output", async () => {
+  const r = await rig();
+  try {
+    await r.provider.probe();
+    r.fake.handlers.set("thread/turns/list", p => ({
+      data: [{ id: TURN_ID, startedAt: 1711111111, completedAt: 1711111122, items: [
+        { id: "user", type: "userMessage", content: [{ type: "text", text: "hello" }] },
+        { id: "cmd", type: "commandExecution", aggregatedOutput: "omit" },
+        { id: "answer", type: "agentMessage", text: "world" },
+      ] }], nextCursor: p.itemsView === "summary" ? null : "next",
+    }));
+    const summary = await r.provider.readHistoryForIndex(THREAD_ID, "summary", null, 0);
+    const page = await r.provider.readHistoryForIndex(THREAD_ID, "full", "here", 0);
+    assert.equal(summary.full, false);
+    assert.equal(page.cursor, "next");
+    assert.deepEqual(page.rows.map(row => [row.text, row.at]), [["hello", 1711111111000], ["world", 1711111122000]]);
+    assert.deepEqual(r.fake.requests("thread/turns/list").map(r => [r.params.itemsView, r.params.cursor]),
+      [["summary", undefined], ["full", "here"]]);
+  } finally { await r.done(); }
+});

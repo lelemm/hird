@@ -486,6 +486,9 @@ export class ClientSession implements SessionHandler, ClientLink {
       }
       case METHODS.FS_LIST:
         return fsList(p as never);
+      case METHODS.SEARCH_TEXT:
+        if (!core.textSearch) throw new RpcError("method_not_found", "text search unavailable");
+        return core.textSearch.query(p as never);
       case METHODS.FS_SEARCH:
         return fsSearch(p as never);
       case METHODS.FS_TREE:

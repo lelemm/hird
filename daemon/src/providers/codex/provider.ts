@@ -11,6 +11,7 @@
 //   JSON-RPC id; `serverRequest/resolved` goes to every subscriber;
 // - an idle thread nobody is subscribed to stays loaded for a while before Codex unloads it.
 
+import { said } from "../../search/records.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -1408,6 +1409,32 @@ export class CodexProvider implements HarnessProvider {
   }
 
   // ── History ──────────────────────────────────────────────────────────────────────────────
+
+  async readHistoryForIndex(thread: NativeId, view: "summary" | "full", cursor: string | null, fallback: number) {
+    const conn = this.conn;
+    if (!conn) throw new Error("Codex is offline");
+    const store = this.connectionStore(conn);
+    const page = await conn.request("thread/turns/list", {
+      threadId: thread, sortDirection: "desc", limit: 5, itemsView: view, ...(cursor ? { cursor } : {}),
+    }, 10000) as Paged<Turn>;
+    this.connectionStore(conn, store ?? undefined);
+    if (cursor && page.nextCursor === cursor) throw new Error("Codex history did not advance");
+    const rows = [];
+    // Do not translate large tool results or persist any images during indexing.
+    for (const turn of [...page.data].reverse()) {
+      if (turn.status === "inProgress") continue;
+      for (const raw of turn.items ?? []) {
+        if (!["userMessage", "agentMessage", "plan"].includes(raw.type)) continue;
+        const time = raw.type === "userMessage" ? turn.startedAt : turn.completedAt ?? turn.startedAt;
+        const ms = raw.completedAtMs ?? raw.startedAtMs;
+        const at = typeof ms === "number" && Number.isSafeInteger(ms) ? ms : time == null ? fallback : time * 1000;
+        const row = said(mapItem(raw, turn.id, "completed"), at);
+        if (row && raw.type === "plan") row.kind = "plan";
+        if (row) rows.push(row);
+      }
+    }
+    return { rows, cursor: page.nextCursor ?? null, full: view === "full" };
+  }
 
   private historyItem(raw: ThreadItem, turnId: TurnId, status: ItemStatus): Item[] {
     if (!isHirdPeerOutput(raw)) {
