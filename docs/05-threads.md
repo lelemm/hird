@@ -882,9 +882,12 @@ section.
 - **Measured in the spike** ([research](research/full-text-search-spike.md), 2026-12-12),
   each against a stated budget, at 5,000 synthetic threads with the real shape:
   - **Engine:** SQLite FTS5 through `node:sqlite`, with no new dependency (*Proposed,* P664).
-    FTS5 is in Node.js 22.16 and later, including the pinned 22.22.3. HIRD also accepts a
-    system Node.js from 22.0, so search is a capability that a target announces only when
-    FTS5 opens. A target without it is named as not searched. Rejected: MiniSearch (541 MB
+    FTS5 is in Node.js 22.16 and later, including the pinned 22.22.3. Since the owner's
+    decision of 2026-12-13 (P667), HIRD runs `hirdd` only on Node.js 22.16 or newer, and
+    installs its pinned runtime where the machine's own Node.js is older. Search is still a
+    capability that a target announces only when an FTS5 table actually opens (a distribution's
+    Node.js may link a SQLite built without FTS5). A target without it is named as not
+    searched. Rejected: MiniSearch (541 MB
     resident, 4.4 GB peak while filling) and a linear scan (≈100 ms per query and growing
     linearly).
   - **Index:** 220 MB for 101 MB of text (2.2×), just inside the 250 MB budget. It fills in

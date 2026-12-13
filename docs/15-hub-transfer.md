@@ -543,7 +543,7 @@ it updates itself at a client's request ([P453](#updating-a-linux-hub-service-p4
 
 The release embeds `hirdd.mjs`. On the new local target one stage 0 process reuses the
 existing daemon and Node.js installation, with the same rules as SSH. It installs the embedded
-daemon if that build is missing and reuses the pinned HIRD Node.js or an existing Node.js 22+
+daemon if that build is missing and reuses the pinned HIRD Node.js or an existing Node.js 22.16+ (P667)
 before fetching the pinned runtime. The daemon keeps its existing journals under `~/.hird`
 (or `HIRD_HOME`).
 

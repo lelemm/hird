@@ -22,10 +22,10 @@
 //! user's login shell.
 //!
 //! The runtime (D17, D25): stage 0 uses HIRD's own pinned Node.js in
-//! `~/.hird/runtime/<name>/` when it is installed, else a Node.js 22+ already installed for the
+//! `~/.hird/runtime/<name>/` when it is installed, else a Node.js 22.16+ already installed for the
 //! user. With neither, the host sends `GET runtime` (the target downloads the pinned archive
 //! itself and verifies its pinned checksum), and if that fails `PUT runtime` with the host's own
-//! verified copy ([`crate::runtime`]). Without a [`RuntimeSource`] a target without Node.js 22
+//! verified copy ([`crate::runtime`]). Without a [`RuntimeSource`] a target without Node.js 22.16
 //! fails with [`ConnectError::NoRuntime`].
 
 use std::collections::BTreeMap;
@@ -68,8 +68,10 @@ pub fn stage0_remote_command(shell: &str, env: &[(String, String)]) -> String {
     cmd
 }
 
-/// The oldest Node.js major version the daemon runs on (`engines` in `daemon/package.json`).
-pub const MIN_NODE_MAJOR: u32 = 22;
+/// The oldest Node.js the daemon runs on (`engines` in `daemon/package.json`): 22.16, the first
+/// Node.js 22 with SQLite FTS5 (full-text search, owner's decision 2026-12-13). Stage 0 passes
+/// over an older one, so the host installs HIRD's pinned runtime instead.
+pub const MIN_NODE: &str = "22.16";
 
 /// How much start-up noise is tolerated before the marker.
 const MAX_NOISE: usize = 64 * 1024;
@@ -255,7 +257,7 @@ fn shown(bytes: &[u8]) -> String {
     if count > 600 { format!("…{}", text.chars().skip(count - 600).collect::<String>()) } else { text.to_owned() }
 }
 
-/// Runs stage 0 to completion with no runtime source (a target needs a Node.js 22+ of its
+/// Runs stage 0 to completion with no runtime source (a target needs a Node.js 22.16+ of its
 /// own). See [`bootstrap_with`].
 pub async fn bootstrap<R, W>(reader: R, writer: W, bundle: &DaemonBundle, what: &str, timeouts: Stage0Timeouts) -> Result<Bootstrapped<R, W>, ConnectError>
 where
@@ -357,20 +359,20 @@ where
     .await
     .map_err(|_| ConnectError::Other(format!("{what}: no HIRD0 marker within {:?}; got: {}", timeouts.marker, shown(&noise))))??;
 
-    // 2. The runtime: HIRD's own or a Node.js 22+ already there; otherwise the pinned build,
+    // 2. The runtime: HIRD's own or a Node.js 22.16+ already there; otherwise the pinned build,
     //    downloaded by the target itself or sent by the host.
     let mut fetched = None;
     if report.get("runtime").filter(|r| r.starts_with("node-")).is_none() {
         let found = report.get("found").map_or_else(|| "no Node.js was found".to_owned(), |v| format!("only Node.js {v} was found"));
         let Some(source) = runtime else {
             return Err(ConnectError::NoRuntime(format!(
-                "{what}: HIRD needs Node.js {MIN_NODE_MAJOR} or newer on the target, and {found} (looked on PATH, in ~/.nvm, ~/.volta, fnm, asdf, /usr/local/bin and /usr/bin; set HIRD_NODE to point at one)"
+                "{what}: HIRD needs Node.js {MIN_NODE} or newer on the target, and {found} (looked on PATH, in ~/.nvm, ~/.volta, fnm, asdf, /usr/local/bin and /usr/bin; set HIRD_NODE to point at one)"
             )));
         };
         let (os, arch, libc) = (report.get("os").unwrap_or("?"), report.get("arch").unwrap_or("?"), report.get("libc").unwrap_or("?"));
         let Some(artifact) = source.pick(os, arch, libc) else {
             return Err(ConnectError::NoRuntime(format!(
-                "{what}: {found}, and HIRD has no runtime build for {os} {arch} ({libc}); install Node.js {MIN_NODE_MAJOR} or newer there"
+                "{what}: {found}, and HIRD has no runtime build for {os} {arch} ({libc}); install Node.js {MIN_NODE} or newer there"
             )));
         };
         fetched = Some(install_runtime(&mut lines, &mut writer, source, artifact, &report, what, timeouts).await?);

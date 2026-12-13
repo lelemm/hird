@@ -772,8 +772,15 @@ builds from the Node.js project's unofficial-builds site), checksums in
 archive with `sha256sum` or `shasum`; the host caches its verified copy in
 `<data>/runtime-cache/` and sends it with `PUT runtime`. Both paths were run once against the
 real nodejs.org; the tests use a fake archive served from a temporary folder. Until spike S3
-decides otherwise, a **Node.js 22+ already installed for the user is used** when HIRD's own is
-not there (P39 departs from P4 here); `HIRD_SYSTEM_NODE=0` makes stage 0 ignore it.
+decides otherwise, a **Node.js 22.16+ already installed for the user is used** when HIRD's
+own is not there (P39 departs from P4 here); `HIRD_SYSTEM_NODE=0` makes stage 0 ignore it.
+**22.16 is the floor** (owner's decision, 2026-12-13, P667): it is the first Node.js 22 with
+SQLite FTS5, which full-text search needs. Stage 0 passes over an older Node.js, exactly as if
+there were none, so the host installs HIRD's pinned runtime into `~/.hird/runtime/` on the
+next connect. Nothing is asked of the user and the system Node.js is left alone. A platform
+with no pinned build (anything outside Linux glibc x64/arm64/armv7, Linux musl x64/arm64 and
+macOS x64/arm64) needs a Node.js 22.16+ of its own; until it has one, connecting fails with
+a message that says so.
 
 ### Stage 0
 

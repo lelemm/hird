@@ -611,6 +611,9 @@ catalogue! {
         /// Find files under a working directory on the target.
         FsSearch = "fs/search" as FS_SEARCH:
             t::FsSearchParams => t::FsSearchResult, HostToDaemon, request Control, response Control;
+        /// Search what was said in this target's threads (`textSearch`, P631).
+        SearchText = "search/text" as SEARCH_TEXT:
+            t::TextSearchParams => t::TextSearchResult, HostToDaemon, request Control, response Control;
         /// List a worktree directory with its git marks.
         FsTree = "fs/tree" as FS_TREE:
             t::FsTreeParams => t::FsTreeResult, HostToDaemon, request Control, response Control;
