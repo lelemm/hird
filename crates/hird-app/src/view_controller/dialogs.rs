@@ -83,6 +83,12 @@ fn settings_dialog(app: &HirdApp) -> Option<Value> {
         Page::Advanced if u.set.clear_cache_confirm => settings::auxiliary::clear_cache_confirmation(),
         #[cfg(feature = "hub")]
         Page::Advanced => app.transfer_view().confirmation(u.transfer_confirm.as_ref())?,
+        Page::Providers if app.client.state.maintain_confirm.is_some() => {
+            let confirm = app.client.state.maintain_confirm.as_ref()?;
+            let unavailable = settings::providers_view(&app.client.state, &confirm.target).map_or_else(
+                || Some("The target is no longer configured.".into()), |target| target.offline_reason());
+            confirm.dialog(unavailable)
+        }
         Page::Providers => {
             let change = app.client.state.home_confirm.as_ref()?;
             let unavailable = settings::providers_view(&app.client.state, &change.target).map_or_else(
@@ -675,6 +681,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             "clearCache" => u.set.clear_cache_confirm = false,
             "hubTransfer" => u.transfer_confirm = None,
             "providerHome" => app.apply(vec![Action::CancelInstanceHome]),
+            "providerMaintain" => app.apply(vec![Action::CancelMaintenance]),
             "removeSkill" => crate::catalog_settings::cancel_removal(app),
             #[cfg(feature = "hub")]
             "hubRemoveSaved" => u.hub_remove_confirm = None,
@@ -815,6 +822,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             app.transfer_view().confirmation(target.as_ref()).map(|_| Action::TransferStart)
         }
         "providerHome" => current["submitBlocked"].is_null().then_some(Action::ConfirmInstanceHome),
+        "providerMaintain" => current["submitBlocked"].is_null().then_some(Action::ConfirmMaintenance),
         "removeSkill" => {
             if current["submitBlocked"].is_null() {
                 crate::catalog_settings::settings_command(app, "catalog.remove", &Value::Null)?;

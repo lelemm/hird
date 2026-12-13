@@ -78,6 +78,8 @@ import type {
   TurnOverrides,
 } from "../types.js";
 import { CompactionUnconfirmed, InputOutcomeUnknown, PeerInputDenied, SideChatRefused, NativeHistoryMissing } from "../types.js";
+import type { MaintenanceStepCommand } from "../maintenance.js";
+import type { MaintenanceAction } from "../../protocol/generated/index.js";
 import { peerXml, supportsPeerInput as harnessVersionAtLeast } from "../../mesh/format.js";
 import { ASK_TOOL, answeredInput, approvalRequest, approvalResult, delegablePlanExit, normaliseQuestions, proposedPlan, type ToolPermissionContext } from "./questions.js";
 import { EXECUTABLE_VAR, findExecutable, loadRealSdk, realCli, subagentFiles, type AgentEntry, type ClaudeCli, type ClaudeSdk, type SdkQuery, type SubagentFile } from "./sdk.js";
@@ -367,6 +369,11 @@ export interface ClaudeProviderOptions {
   cli?: ClaudeCli;
   /** The installed `claude` (resolved), or null when none was found. */
   executable: string | null;
+  /**
+   * Finds `claude` again (the launcher may now point at another version): after the user's
+   * update (P633), new queries use what it finds; running ones keep theirs.
+   */
+  resolveExecutable?: () => string | null;
   /** Environment for Claude Code processes. */
   env: NodeJS.ProcessEnv;
   /** Where the per-thread settings are kept. */
@@ -496,7 +503,9 @@ export class ClaudeProvider implements HarnessProvider {
   private readonly criticalInput = new Set<Promise<void>>();
   private inputFailure?: Error;
   private sdkPromise: Promise<ClaudeSdk> | null = null;
-  private readonly cli: ClaudeCli | null;
+  private cli: ClaudeCli | null;
+  /** A test's stub CLI is kept as given. */
+  private readonly injectedCli: boolean;
   private readonly live = new Map<NativeId, Live>();
   private readonly consumers = new Set<Promise<void>>();
   private settings: Record<NativeId, ThreadSettings>;
@@ -555,6 +564,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   constructor(readonly options: ClaudeProviderOptions) {
+    this.injectedCli = options.cli !== undefined;
     this.cli = options.cli ?? (options.executable ? realCli(options.executable, options.env) : null);
     this.idleMs = options.idleMs ?? DEFAULT_IDLE_MS;
     this.maxLive = Math.max(1, options.maxLive ?? DEFAULT_MAX_LIVE);
@@ -849,6 +859,58 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   async probe(): Promise<ProbeResult> {
+    const result = await this.probeHarness();
+    // Maintenance on the user's click (P633, *Proposed*): Claude Code's own sign-in and updater.
+    // It reports no newer version without installing it, so Update is offered without one.
+    if (result.status === "notInstalled") {
+      return { ...result, maintenance: { installHint: "Install Claude Code on this target the way its documentation says, then Refresh. HIRD does not install it." } };
+    }
+    if (!this.options.executable || result.status === "unreachable") return result;
+    const extra = (["harnessSignIn", "harnessUpdate"] as const).filter((c) => !result.capabilities.includes(c));
+    const version = result.harnessVersion ?? null;
+    return { ...result, capabilities: [...result.capabilities, ...extra], maintenance: {
+      ...(version ? { cliVersion: version } : {}),
+      // One part, no known target version: `claude update` checks and installs (P675).
+      updateParts: [{ part: "cli", command: "claude update", ...(version ? { from: version } : {}), interruptsWork: false }],
+    } };
+  }
+
+  /**
+   * The command for each button (verified on Claude Code 2.1.332, docs/research/harness-surfaces.md):
+   * sign-in is `claude auth login`, which prints the address and then reads the code the page
+   * shows ("Paste code here if prompted"); update is `claude update`, which checks and installs
+   * a newer version if there is one (through the package manager for a package-manager install).
+   * Claude Code has no daemon.
+   */
+  async maintenanceCommand(action: MaintenanceAction): Promise<MaintenanceStepCommand[] | null> {
+    const exe = this.options.executable;
+    if (!exe) return null;
+    const env = { ...this.options.env };
+    const from = this.harnessVersion ?? null;
+    switch (action) {
+      case "signIn":
+        return [{ part: "cli", file: exe, args: ["auth", "login"], env, display: "claude auth login", timeoutMs: 15 * 60_000, signIn: { acceptsCode: true } }];
+      case "update":
+        return [{ part: "cli", file: exe, args: ["update"], env, display: "claude update", timeoutMs: 10 * 60_000, from }];
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * After a maintenance step finished (P633): an update may have repointed the launcher at
+   * another version, so `claude` is found again for the probe and new queries. Queries already
+   * running keep the executable they started with.
+   */
+  maintenanceDone(): void {
+    const next = this.options.resolveExecutable?.();
+    if (!next || next === this.options.executable) return;
+    this.log(`claude: now ${next} (was ${this.options.executable ?? "none"})`);
+    this.options.executable = next;
+    if (!this.injectedCli) this.cli = realCli(next, this.options.env);
+  }
+
+  private async probeHarness(): Promise<ProbeResult> {
     const exe = this.options.executable;
     if (!exe || !this.cli) return this.result("notInstalled", "Claude Code (`claude`) was not found on this target");
     const version = await this.cli.version();
@@ -3164,6 +3226,7 @@ export const claudeProviderFactory: ProviderFactory = {
     const base = ctx.env;
     return new ClaudeProvider({
       executable: findExecutable({ ...base, ...cfg }, cfg[EXECUTABLE_VAR] ?? null),
+      resolveExecutable: () => findExecutable({ ...base, ...cfg }, cfg[EXECUTABLE_VAR] ?? null),
       env: childEnv(base, cfg),
       stateDir: ctx.stateDir,
       persistence: ctx.persistence,
