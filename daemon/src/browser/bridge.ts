@@ -43,6 +43,8 @@ export interface Pairing {
   grants?: { threadId: string; grantedAt: number }[];
   /** Which thread drives each of its tabs, by the browser's tab id, so it outlives hirdd. */
   owners?: Record<string, string>;
+  /** The browser run the owners belong to: tab ids mean nothing across a browser restart. */
+  ownersSession?: string;
   instance?: string;
   extensionVersion?: string;
   browserVersion?: string;
@@ -52,10 +54,17 @@ export interface Pairing {
 interface Stored { port?: number; pairings: Pairing[] }
 
 /** One connected profile's extension. */
+/** A new browser run: its tab ids may name other tabs now, so no tab is anyone's any more. */
+export function noteBrowserRun(pairing: Pairing, session: string): void {
+  if ((pairing.ownersSession ?? "") === session) return;
+  pairing.owners = {};
+  pairing.ownersSession = session;
+}
+
 export class Connection extends EventEmitter {
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
-  constructor(private readonly ws: WebSocket, readonly pairing: Pairing, readonly info: { instance: string; extensionVersion: string; browser: string; platform: string }) {
+  constructor(private readonly ws: WebSocket, readonly pairing: Pairing, readonly info: { instance: string; session?: string; extensionVersion: string; browser: string; platform: string }) {
     super();
   }
   call(op: string, args: Record<string, unknown> = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<any> {
@@ -298,7 +307,7 @@ export class Bridge extends EventEmitter {
       }
       if (m.t === "auth" && key !== null) {
         if (!sameHex(m.proof, hmac(key, `ext|${hirddNonce}|${extNonce}`))) return refuse("The extension could not prove the pairing.");
-        const info = { instance: String(m.instance ?? ""), extensionVersion: String(m.extensionVersion ?? ""), browser: String(m.browser ?? ""), platform: String(m.platform ?? "") };
+        const info = { instance: String(m.instance ?? ""), session: typeof m.session === "string" ? m.session.slice(0, 40) : "", extensionVersion: String(m.extensionVersion ?? ""), browser: String(m.browser ?? ""), platform: String(m.platform ?? "") };
         if (mode === "pairing") {
           const c = this.codes.get(code!);
           if (!c) return refuse("That pairing code was already used.");
@@ -315,6 +324,7 @@ export class Bridge extends EventEmitter {
           ws.send(JSON.stringify({ t: "paired", pairing: pairing.id, secret: pairing.secret }));
         }
         pairing!.instance = info.instance || pairing!.instance;
+        noteBrowserRun(pairing!, info.session);
         pairing!.extensionVersion = info.extensionVersion;
         pairing!.browserVersion = info.browser;
         this.save();
