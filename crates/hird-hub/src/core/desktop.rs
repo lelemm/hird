@@ -803,6 +803,7 @@ impl Core {
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
             d.live = Some(Live { session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting });
         }
+        self.desktop_viewers_restart(desktop);
         let params = TunnelOpenParams { host: Some(desktop.host.clone()), port: desktop.port, initial_credit: TUNNEL_CREDIT, opaque: true };
         let attempt = self.desktops.desks.get_mut(desktop).map_or(0, |d| {
             d.connect_attempt = d.connect_attempt.wrapping_add(1);
@@ -955,6 +956,7 @@ impl Core {
     /// Ends a desktop's session (and tunnel); `failure`: why, else it went back to idle.
     fn desktop_end(&mut self, desktop: &DesktopRef, why: Option<DesktopFailure>) {
         self.desktop_entra_forget(desktop);
+        self.desktop_viewers_restart(desktop);
         let Some(d) = self.desktops.desks.get_mut(desktop) else { return };
         let Some(live) = d.live.take() else {
             // A sign-in step in progress (password, certificate, Entra) ends too.
@@ -973,6 +975,15 @@ impl Core {
         }
         let state = if why.is_some() { DesktopState::Failed } else { DesktopState::Idle };
         self.desktop_set(desktop, state, why);
+    }
+
+    /// The session's pictures start over: nothing in flight is awaited any more (a client may
+    /// have dropped its decoder and those tiles), and the next session sends a whole picture.
+    fn desktop_viewers_restart(&mut self, desktop: &DesktopRef) {
+        for v in self.desktops.viewers.values_mut().filter(|v| &v.desktop == desktop) {
+            v.in_flight = 0;
+            v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
+        }
     }
 
     /// `hub/desktop/input`.
