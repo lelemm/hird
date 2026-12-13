@@ -36,6 +36,16 @@ async function instance() {
   return id;
 }
 
+// This browser run's id: storage.session outlives a suspended service worker but not a browser
+// restart, after which Chrome may hand old tab ids to other tabs. hirdd keys tab handles by it.
+async function browserSession() {
+  const r = await chrome.storage.session.get("session");
+  if (r.session) return r.session;
+  const id = "s-" + crypto.randomUUID().slice(0, 8);
+  await chrome.storage.session.set({ session: id });
+  return id;
+}
+
 async function hmac(key, message) {
   const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(message)));
@@ -151,6 +161,7 @@ async function handshake(socket, use, nonce, m, state) {
       t: "auth",
       proof: await hmac(use.key, `ext|${m.nonce}|${nonce}`),
       instance: await instance(),
+      session: await browserSession(),
       extensionVersion: chrome.runtime.getManifest().version_name || chrome.runtime.getManifest().version,
       browser: versions.map(b => `${b.brand} ${b.version}`).join(" | ") || navigator.userAgent,
       platform: ua ? ua.platform : "",
