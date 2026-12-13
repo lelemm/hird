@@ -2614,6 +2614,7 @@ dependencies = [
  "ironrdp-graphics",
  "ironrdp-input",
  "ironrdp-pdu",
+ "ironrdp-rdpei",
  "ironrdp-session",
  "picky",
  "png 0.17.16",
