@@ -123,6 +123,8 @@ struct Desk {
     /// Which Entra attempt is current: a key or a token from an older one (cancelled, or the
     /// method changed) is discarded.
     entra_attempt: u64,
+    /// Which connection attempt is current: a tunnel answer for an older one is discarded.
+    connect_attempt: u64,
     /// The machine's identity as its target reported it (hashed).
     machine_id: Option<String>,
 }
@@ -139,7 +141,7 @@ impl Desk {
     }
 
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
-        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, entra_attempt: 0, machine_id: None }
+        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, machine_id: None }
     }
 }
 
@@ -558,7 +560,11 @@ impl Core {
         let p = DesktopOpenParams { desktop, ..p.clone() };
         let desk = self.desktops.desks.get_mut(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         desk.unwatched_since = None;
-        desk.driver = Some(stream);
+        // A client joining a running session drives it from its first input on (P698); a session
+        // it starts is sized to it.
+        if desk.live.is_none() || desk.driver.is_none() {
+            desk.driver = Some(stream);
+        }
         if let Some(live) = &desk.live {
             live.session.set_visible(true);
             if let Some(v) = self.desktops.viewers.get_mut(&stream) {
@@ -715,6 +721,10 @@ impl Core {
                 self.desktop_advance(&desktop);
             }
             DesktopAnswer::Certificate { sha256, accept } => {
+                // Only while this prompt is open: a second client's or a late answer changes nothing.
+                if d.state != DesktopState::NeedsCertificate {
+                    return Err(err(ErrorCode::InvalidParams, "this desktop is not asking about a certificate"));
+                }
                 let seen = d.probe.as_ref().and_then(|p| p.certificate.as_ref()).map(|c| c.sha256.clone());
                 if !accept {
                     self.desktop_set(&desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::CertificateChanged, "The certificate was not trusted.")));
@@ -750,7 +760,27 @@ impl Core {
 
     /// Starts the session and opens its tunnel.
     fn desktop_connect(&mut self, desktop: &DesktopRef, method: hird_rdp::Method) {
+        // The same machine may have got a session through another route meanwhile: join it
+        // rather than start a second one, which would disconnect the first.
+        if let Some(alias) = self.desktops.alias_with_session(desktop) {
+            drop(method);
+            let moved: Vec<StreamId> = self.desktops.viewers.iter().filter(|(_, v)| &v.desktop == desktop).map(|(s, _)| *s).collect();
+            for s in &moved {
+                if let Some(v) = self.desktops.viewers.get_mut(s) {
+                    v.desktop = alias.clone();
+                    v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
+                }
+            }
+            self.desktop_set(desktop, DesktopState::Idle, None);
+            self.desktop_changed(&alias);
+            let _ = self.tx.send(CoreEvent::Desktop(Event::Wake(alias)));
+            return;
+        }
         let Some(d) = self.desktops.desks.get(desktop) else { return };
+        if d.live.is_some() {
+            // Never replace a running session: one session per desktop.
+            return;
+        }
         let size = d.driver.and_then(|s| self.desktops.viewers.get(&s)).map_or((1280, 800, None), |v| (v.width, v.height, v.scale));
         let options = hird_rdp::Options {
             server_name: d.probe.as_ref().and_then(|p| p.certificate.as_ref()).and_then(|c| c.name.clone()).unwrap_or_else(|| desktop.host.clone()),
@@ -773,8 +803,13 @@ impl Core {
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
             d.live = Some(Live { session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting });
         }
+        self.desktop_viewers_restart(desktop);
         let params = TunnelOpenParams { host: Some(desktop.host.clone()), port: desktop.port, initial_credit: TUNNEL_CREDIT, opaque: true };
-        if self.open_tunnel(&desktop.target, &params, super::tunnel::TunnelOwner::Desktop { desktop: desktop.clone() }) {
+        let attempt = self.desktops.desks.get_mut(desktop).map_or(0, |d| {
+            d.connect_attempt = d.connect_attempt.wrapping_add(1);
+            d.connect_attempt
+        });
+        if self.open_tunnel(&desktop.target, &params, super::tunnel::TunnelOwner::Desktop { desktop: desktop.clone(), attempt }) {
             self.flush(&desktop.target);
             self.desktop_set(desktop, DesktopState::Connecting, None);
         } else {
@@ -783,15 +818,18 @@ impl Core {
     }
 
     /// The target opened a desktop's tunnel (its stream is registered and opaque).
-    pub(super) fn desktop_tunnel_opened(&mut self, target: &TargetId, desktop: &DesktopRef, opened: Result<TunnelOpenResult, ErrorObject>) {
+    pub(super) fn desktop_tunnel_opened(&mut self, target: &TargetId, desktop: &DesktopRef, attempt: u64, opened: Result<TunnelOpenResult, ErrorObject>) {
+        // An answer for an attempt that was cancelled or replaced since changes nothing.
+        let wanted = self.desktops.desks.get(desktop).is_some_and(|d| d.connect_attempt == attempt && d.live.as_ref().is_some_and(|l| l.remote.is_none()));
         let opened = match opened {
             Ok(o) => o,
             Err(e) => {
-                self.desktop_end(desktop, Some(failure(DesktopFailureKind::Unreachable, e.message)));
+                if wanted {
+                    self.desktop_end(desktop, Some(failure(DesktopFailureKind::Unreachable, e.message)));
+                }
                 return;
             }
         };
-        let wanted = self.desktops.desks.get(desktop).is_some_and(|d| d.live.as_ref().is_some_and(|l| l.remote.is_none()));
         if !wanted {
             if let Some(c) = self.targets.get_mut(target).and_then(Target::ready_conn) {
                 c.cancel_tunnel(opened.stream);
@@ -918,11 +956,12 @@ impl Core {
     /// Ends a desktop's session (and tunnel); `failure`: why, else it went back to idle.
     fn desktop_end(&mut self, desktop: &DesktopRef, why: Option<DesktopFailure>) {
         self.desktop_entra_forget(desktop);
+        self.desktop_viewers_restart(desktop);
         let Some(d) = self.desktops.desks.get_mut(desktop) else { return };
         let Some(live) = d.live.take() else {
-            if let Some(f) = why {
-                self.desktop_set(desktop, DesktopState::Failed, Some(f));
-            }
+            // A sign-in step in progress (password, certificate, Entra) ends too.
+            let state = if why.is_some() { DesktopState::Failed } else { DesktopState::Idle };
+            self.desktop_set(desktop, state, why);
             return;
         };
         live.session.close();
@@ -936,6 +975,15 @@ impl Core {
         }
         let state = if why.is_some() { DesktopState::Failed } else { DesktopState::Idle };
         self.desktop_set(desktop, state, why);
+    }
+
+    /// The session's pictures start over: nothing in flight is awaited any more (a client may
+    /// have dropped its decoder and those tiles), and the next session sends a whole picture.
+    fn desktop_viewers_restart(&mut self, desktop: &DesktopRef) {
+        for v in self.desktops.viewers.values_mut().filter(|v| &v.desktop == desktop) {
+            v.in_flight = 0;
+            v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
+        }
     }
 
     /// `hub/desktop/input`.
@@ -986,6 +1034,10 @@ impl Core {
     /// `hub/desktop/hide`, or the client left.
     pub(super) fn desktop_hide(&mut self, stream: StreamId) {
         let Some(v) = self.desktops.viewers.remove(&stream) else { return };
+        // A client that left (even abruptly) must not leave keys, buttons or fingers held.
+        if let Some(l) = self.desktops.desks.get(&v.desktop).and_then(|d| d.live.as_ref()) {
+            l.session.input(hird_rdp::Input::ReleaseAll);
+        }
         let watched = self.desktops.viewers.values().any(|o| o.desktop == v.desktop);
         if let Some(d) = self.desktops.desks.get_mut(&v.desktop) {
             if d.driver == Some(stream) {
