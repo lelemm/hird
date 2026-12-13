@@ -427,6 +427,9 @@ thread and talks to it, without leaving the desktop.
   gutter at that width. The panel's width is dragged and remembered; the last thread chosen is
   remembered per desktop in the window. Choosing a thread binds nothing: the desktop stays
   hub-level and one session per desktop; the panel is a view of a thread beside it.
+  A thread opened from inside the panel — an agent pill, **Open worker**, a card's link —
+  opens in the panel: the desktop stays, and the panel's thread for that desktop becomes the
+  opened one, on both frontends.
 - **The desktop fits its area by resizing, not scaling.** When the area changes — the panel
   opens, closes or its divider is dragged, the window is resized, full screen toggles, a phone
   turns — the hub asks the server for the area's real size over the **Display Control** channel
