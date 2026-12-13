@@ -7,6 +7,7 @@ mod browser;
 mod catalog_changes;
 mod diagnostics;
 mod host_update;
+mod activity;
 mod index_feed;
 mod inbox;
 mod notifications;
@@ -99,6 +100,7 @@ const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub(crate) enum CoreEvent {
+    Activity(Result<attach::ActivityCounts, String>),
     NotificationAction(u64, String),
     NotificationDestination(attach::NotificationOpen, Vec<Key>),
     PendingModes(TargetId, u64, Vec<hird_protocol::ThreadSetModeParams>),
@@ -293,6 +295,8 @@ struct Client {
     browser_watch: Option<Key>,
     /// Applies `hub/index/patch` (P619).
     index_patches: bool,
+    /// Last snapshot for a client that opted in (P711).
+    activity: Option<activity::Subscription>,
     /// Reads a full listing packed, served from the cache (P619).
     packed_index: bool,
     /// In the background (`hub/client/visibility`, P619).
@@ -667,6 +671,7 @@ pub(crate) struct Core {
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
     index_feed: index_feed::IndexFeed,
+    activity: activity::Feed,
     /// Each target's instances whose last scan was incomplete, from the hub's own sync.
     stale_instances: HashMap<TargetId, Vec<hird_protocol::InstanceId>>,
     batch: BTreeMap<Key, Vec<ThreadEventParams>>,
@@ -837,6 +842,7 @@ impl Core {
             notifications: Default::default(),
             thread_states,
             index_feed: Default::default(),
+            activity: Default::default(),
             stale_instances: HashMap::new(),
             batch: BTreeMap::new(),
             in_flight: loaded.in_flight,
@@ -996,6 +1002,7 @@ impl Core {
                         outbox: stream::Outbox::default(),
                         browser_watch: None,
                         index_patches: false,
+                        activity: None,
                         packed_index: false,
                         background: false,
                         socket,
@@ -1082,6 +1089,7 @@ impl Core {
                 self.respond_peer(&source, generation, id, names::MESH_SETTLE_THREAD, outcome);
             }
             CoreEvent::Broadcast(message) => self.broadcast(&message),
+            CoreEvent::Activity(result) => self.activity_ready(result),
             CoreEvent::IndexUpdated { target, thread, token } => self.index_updated(target, thread, token),
             CoreEvent::IndexRemoved { target, removed } => self.index_removed(target, removed),
             CoreEvent::IndexChanged(target) => {
@@ -2043,6 +2051,10 @@ impl Core {
                 c.link.capable = hello.connection_diagnostics == Some(true);
                 self.diagnostics.register(client, c);
                 c.index_patches = hello.index_patches == Some(true);
+                if hello.activity_counts == Some(true) {
+                    c.activity = Some(Default::default());
+                    self.activity.dirty = true;
+                }
                 c.packed_index = hello.packed_index == Some(true);
                 c.feed_patches = hello.request_feed_patches == Some(true);
                 c.background = hello.background == Some(true);
@@ -2200,6 +2212,7 @@ impl Core {
         if t.state == new {
             return;
         }
+        self.activity.dirty = true;
         t.state = new.clone();
         let step = match new.status {
             ConnectionStatus::Connecting => "connecting",
@@ -2302,6 +2315,7 @@ impl Core {
             self.send_kept(&t);
         }
         if !views.is_empty() {
+            self.activity.dirty = true;
             self.notify_all(ext::names::VIEW_CHANGED, to_value(&ext::ViewChangedParams { views }));
         }
     }
@@ -2316,6 +2330,7 @@ impl Core {
     /// A thread is gone from its target: its pin and mute go with it.
     fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) {
         let key = (target.clone(), thread.clone());
+        self.activity.budgets.remove(&hird_protocol::Address::new(target, thread));
         self.notifications.labels.remove(&key);
         self.notifications.snapshot(&key, &[]);
         self.release(NOTIFICATION_CLIENT, &key);
@@ -2561,6 +2576,7 @@ impl Core {
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
         self.index_target_removed(&p.id);
+        self.activity.budgets.retain(|root, _| root.target().as_ref() != Some(&p.id));
         self.browser_target_removed(&p.id);
         let id = p.id.clone();
         self.notifications.remove_target(&id);
@@ -3187,6 +3203,9 @@ impl Core {
                     }
                 }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
+                if m == names::MESH_BUDGET && let Ok(result) = &outcome {
+                    self.activity.budget(id, result);
+                }
                 if outcome.is_ok() && let Some(thread) = user_message {
                     let target = id.clone();
                     self.worker.submit(move |s| match s.drafts.unsettle_on_send(&target, &thread) {
@@ -3477,6 +3496,9 @@ impl Core {
                 self.broadcast(&Self::routed_notification(id, &method, params));
             }
             Inbound::Other { method, params } => {
+                if method == names::MESH_BUDGET_CHANGED {
+                    self.activity.budget(id, &params);
+                }
                 if !self.inbox_notification(id, &method, &params) {
                     self.broadcast(&Self::routed_notification(id, &method, params));
                 }
@@ -4116,6 +4138,8 @@ impl Core {
             }
             name if name.starts_with("terminal/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub terminal methods"))),
             name if name.starts_with("voice/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice methods"))),
+            // Desktops belong to the hub (P698): an Entra token or a probe never reaches a window.
+            name if name.starts_with("desktop/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub desktop methods"))),
             name if name.starts_with("voiceCall/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice call methods"))),
             names::INITIALIZE | names::MESH_RELAY | names::MESH_DELIVER | names::MESH_RECEIPT | names::MESH_DELIVERY_RECEIPT | names::MESH_ROSTER | names::TUNNEL_OPEN => {
                 return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, format!("{method} is handled by the hub itself"))));
@@ -5026,6 +5050,7 @@ impl Core {
             self.send_request_feed();
         }
         self.index_tick(now);
+        self.activity_tick(now);
         self.voice_call_tick(now);
         self.agent_call_tick(now);
         self.expire_browser_calls(now);

@@ -10,7 +10,7 @@ import dev.hird.android.core.PhoneState
 
 /**
  * "Keep running in the background" (the desktop tray, P375): a foreground service whose ongoing
- * notification is the tray icon, "HIRD · N need you", with Quit. It holds the process, and so
+ * notification shows activity and requests across hubs, with Quit. It holds the process, and so
  * the controller and its attach, while no window is open.
  */
 class HirdService : Service() {

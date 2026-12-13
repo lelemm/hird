@@ -730,6 +730,8 @@ impl Client {
     }
 
     fn hello(&mut self) {
+        let phone = cfg!(target_os = "android") || self.message_device.as_ref()
+            .is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android);
         let hello = attach::HelloParams {
             build: self.build.clone(),
             view_lease: (!self.run.is_empty()).then(|| self.run.clone()),
@@ -738,8 +740,8 @@ impl Client {
             packed_index: Some(true),
             background: self.background.then_some(true),
             request_feed_patches: Some(true),
-            connection_diagnostics: (cfg!(target_os = "android") || self.message_device.as_ref()
-                .is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android)).then_some(true),
+            activity_counts: phone.then_some(true),
+            connection_diagnostics: phone.then_some(true),
             // The transport (`HubClient`) adds the compression it can speak.
             compression: None,
             stream_coalesce_ms: self.stream_coalesce_ms,
@@ -802,6 +804,7 @@ impl Client {
         for record in &mut self.state.targets {
             record.commands_current = false;
         }
+        self.state.hub.activity = None;
         self.state.hub.request_feed = None;
         self.state.hub.last_error = Some("connection lost".into());
         if let Some(u) = self.state.hub.host_update.as_mut() {
@@ -3183,6 +3186,11 @@ impl Client {
             attach::names::NOTIFICATIONS_REQUESTS => {
                 if let Ok(feed) = serde_json::from_value(params) {
                     self.state.hub.request_feed = Some(feed);
+                }
+            }
+            attach::names::NOTIFICATIONS_ACTIVITY => {
+                if let Ok(counts) = serde_json::from_value(params) {
+                    self.state.hub.activity = Some(counts);
                 }
             }
             attach::names::NOTIFICATIONS_REQUESTS_PATCH => {
