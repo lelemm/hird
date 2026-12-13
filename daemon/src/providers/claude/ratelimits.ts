@@ -18,7 +18,7 @@
 
 import type { AccountInfo, Options, SDKRateLimitInfo, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { RateLimitAccount, RateLimitWindow } from "../../protocol/generated/types.js";
-import { accountKey, fromIso, fromUnixSeconds, mergeWindows, nowIso, sameReport, wholePercent, type RateLimitReport } from "../ratelimits.js";
+import { accountKey, exhaustedReset, fromIso, fromUnixSeconds, futureReset, mergeWindows, nowIso, sameReport, wholePercent, type RateLimitReport } from "../ratelimits.js";
 import type { ClaudeSdk, SdkQuery } from "./sdk.js";
 
 const KIND = "claude";
@@ -126,6 +126,8 @@ export class ClaudeRateLimits {
   private last: RateLimitReport | null = null;
   /** When the harness last reported anything (ms). */
   lastSeen = 0;
+  /** When the limit that last refused a request resets, from a `rejected` event (P630). */
+  private rejected: string | null = null;
 
   constructor(
     private readonly onChange: (report: RateLimitReport) => void,
@@ -150,6 +152,9 @@ export class ClaudeRateLimits {
   }
 
   applyEvent(info: SDKRateLimitInfo): void {
+    // A refused request (P630): Claude Code says `rejected` with when the limit resets.
+    if (info.status === "rejected") this.rejected = fromUnixSeconds(info.resetsAt);
+    else if (info.status === "allowed") this.rejected = null;
     const w = eventWindow(info);
     if (!w) return;
     this.windows = mergeWindows(this.windows, [w]);
@@ -172,6 +177,14 @@ export class ClaudeRateLimits {
     } catch (e) {
       log(`could not read the Claude usage: ${(e as Error).message}`);
     }
+  }
+
+  /**
+   * When an account whose limit stopped a turn can work again (P630): the reset of the last
+   * `rejected` event, else the latest reset of a used-up window. Null when neither says.
+   */
+  limitReset(): string | null {
+    return futureReset(this.rejected, this.now()) ?? exhaustedReset(this.windows, this.now());
   }
 
   report(): RateLimitReport | null {

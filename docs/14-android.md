@@ -120,7 +120,7 @@ The mechanics that do not exist on a phone map to Android mechanics that do the 
 | Ctrl / Shift selection | A tap on the state mark; Select range and Select all |
 | Keyboard, Commander (P599) | **Ctrl+Space** on a hardware keyboard opens Commander. [Touch routes](design/android-parity.md#commander-and-touch-routes) use the thread list, menus, cards, composer and Settings. |
 | Back and forward | The system Back gesture; Forward and the history lists in ⋮ |
-| The tray | "Keep running in the background": a foreground service with the ongoing notification "HIRD · N need you" and **Quit** |
+| The tray | "Keep running in the background": a foreground service with the ongoing activity summary (P711) and **Quit** |
 | Sticky toasts | High-importance notifications with the same actions |
 | An integrator's dialog over the window (P418) | A dialog in a thread is its card, built from the layout tree (`DialogLayout`); one without a thread opens as a sheet from its row above the thread list or from its notification; Back or × closes it (a cancellation), **Later** hides it |
 | Side pane and divider | Tabs at compact width; the split at expanded width |
@@ -134,7 +134,9 @@ Medium and expanded widths (foldables, tablets) use the desktop's own narrow-win
 at expanded width the desktop layout as it is.
 
 **Proposed (P626).** A phone held sideways gets a layout of its own, chosen by height as well
-as width; see [form factors](design/android-screens.md#form-factors).
+as width; see [form factors](design/android-screens.md#form-factors). It is built, apart from
+the cast browser tab (P622 is not built), checked on the phone and tablet emulators (what was
+and was not checked is listed there), and stays Proposed until the owner confirms it.
 
 ### Keep the screen on (P431)
 
@@ -231,7 +233,7 @@ hands the transcriber the PCM it asked for. The answer to a Send is written ahea
 events already queued for the phone, and a Send left as "may or may not have arrived" is
 settled after the reattach (`op/settle`): sent, or failed with Retry. A
 recorded chunk no longer rebuilds the controller's views. A link that stops carrying bytes
-while the phone waits for an answer is given up after about 8.5 s and attached again, and a
+while the phone waits for an answer is normally given up after about 8.5 s and attached again, and a
 network change (Android's default-network callback, `shell.network`: a new default network,
 or, under a VPN such as Tailscale, whose default network stays the same, a change of the
 transports it reports, Wi-Fi to mobile data or back) probes the link — even
@@ -239,8 +241,23 @@ one that was receiving a reply a moment ago, since the old path may be gone — 
 waiting reattach at once; so does coming back to the foreground. After a network change the
 link gets 12 s rather than 6 to answer (the tunnel is moving), an attach attempt in flight is
 restarted on the new network, and failed attempts in the next 30 s are retried within 1 s.
-While the link is being checked the phone says **Checking the connection to the hub…**
-instead of looking connected. A dictation keeps recording through a drop and is
+An **established cellular VPN** session gets 22 s from its probe (P700), including
+when the underlying radio switches without a callback. Any incoming byte cancels the
+probe, even part of a compressed frame. A delayed watchdog still queues a real probe
+before starting that budget. EOF and I/O failures end the connection immediately.
+For 30 s after a cellular VPN loss, retry delays are also capped at 1 s even without a callback.
+A truly silent path can thus take 24.5 s to give up after a send. Initial attempts keep
+their ordinary timeouts. Signal-strength changes alone do not trigger probes.
+
+While automatic recovery runs, only the composer hint says **Checking the connection
+to the hub…** or **Reconnecting to the hub…**. An established connection gets 30 s
+from loss to complete another hello before the Retry surface replaces the hint.
+A rejected hello or failed initial attach still offers recovery immediately. A fresh
+ordinary message queued while checking or reattaching waits in this controller
+(one per thread) for first dispatch on progress from the verified link or a new hello
+from the same hub. Send now, shell commands, compaction
+and edits of the target's queue wait for connectivity. An already dispatched message
+is never resent. A dictation keeps recording through a drop and is
 transcribed whole after the reattach. Measured with `crates/hird-app/tests/remote_latency.rs`
 (`--ignored`; same 75 ms / 1 Mbit/s proxy, a 120-turn thread open, the fake transcriber):
 
@@ -256,6 +273,42 @@ transcribed whole after the reattach. Measured with `crates/hird-app/tests/remot
 | Drop in the middle of a dictation | dictation lost | all words, 0.17 s after Stop |
 | A Send whose answer was lost | "may or may not have arrived", for good | settled after the reattach |
 
+**Field evidence (P700, 2026-12-12, São Paulo).** Sampling the POCO’s TCP socket
+once per second from 19:17:40 through 19:27:40 showed four replacements. Each
+followed data queued without acknowledgements for 9–13 s. Tailscale repeatedly
+reported relay then direct contact at the same carrier endpoint. A 22 s stall also
+recovered. The last TCP connection survived the move to the LAN at 19:22:45.
+The owner saw a fall from 5G to 3G+ during the trouble. These observations support
+a radio interruption but cannot establish why the tunnel lost traffic or which end
+closed each socket. With a surviving socket buffered dictation and stream bytes
+continue in order. A new socket restarts dictation from the retained recording
+and catches up the transcript from its journal position (P617–P618).
+
+**Emulator check (P700).** With 250–300 ms each way and the debug cellular VPN
+hint, a deterministic 16 s pause during dictation previously caused a second
+hello at 8.85 s and two starts competing for the same recording. The updated
+phone kept its connection and sent audio at 16.39 s. A 26 s pause instead
+produced a hello at 24.83 s and a successful replacement start at 26.33 s.
+The hub rejected the delayed start on the old socket. After a forced TCP close
+the first post-hello request took 0.82 s (previously 0.89 s). These are single
+observations on the shaped proxy, with random stalls disabled for the timed
+pauses. They do not measure a real radio switch.
+
+### Connection history (P702)
+
+In **Settings → Advanced → Hub**, enable **Diagnostic telemetry** to collect phone
+events for this hub. The setting is shared across its clients and defaults to off.
+Advanced shows the local history. The newest 128 events survive a restart, separately
+for each saved hub. The phone records probes and their first byte and ping round trip,
+transport failures, reconnect attempts, Android network capabilities and VPN owner
+when visible, power state and app/service lifecycle. A VPN flag says what Android saw.
+It cannot establish that the peer was reachable, and Android can hide VPN ownership.
+No periodic ping is added. After recovery the phone sends the ring to the same hub.
+A [fresh agent lookup](10-agent-mesh.md#connection-diagnostics) also requests it.
+The hub merges both clocks, so compare event order cautiously if device clocks differ.
+See [what agents can learn](threat-model.md#connection-diagnostics-p701-p702).
+
+
 ## In the background (P619, P620)
 
 When the app stops (`onStop`), and for every saved hub that is not the one shown, the hub
@@ -269,13 +322,14 @@ wakes the radio for seconds. So it gets only what changes something it shows out
 | --- | --- |
 | A request that needs the user, one answered elsewhere (its notification goes), a change of a request's text | At once, as a patch of the request list (`hub/notifications/requestsPatch`): the entries that changed, with the location, kind, short title, worker and the allow/deny ids the notification's buttons need |
 | The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user — as patches |
+| Running threads, running workers and finished unread threads (P711) | A changed `hub/notifications/activity` snapshot at most once every 30 s, with no extra index rows |
 | An agent calling the user (`call_user`), the phone's own voice call | At once |
 | A hub moving, the answer to a notification's Allow once / Deny | At once |
 | Everything else of the index (running, done, titles, previews, git), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; the phone syncs from its token when it comes back |
 | The phone's own saved-page refreshes | Not made; they resume in front |
 
 The controller does not rebuild its views for a message that changes none of the above: in
-the background it builds a frame only when the request list, the count, an incoming call, the
+the background it builds a frame only when the request list, the counts, an incoming call, the
 voice call or the hub's own entry (name, connection, a move) changed, or when the app sent a
 command. The attach's TCP keepalive waits 5 minutes on the phone's end (10 on the hub's)
 instead of 30 s ([02](02-architecture.md#attaching-over-tailscale)): with Tailscale each probe
@@ -286,6 +340,17 @@ within about 5 minutes, and a network change at once (P618).
 On `onStart` the controller syncs each target's index from the token it had and subscribes
 again to the open conversations that missed events; the views it last showed stay on screen
 meanwhile.
+
+The foreground service shows **HIRD** with “2 need you · 3 running · 8 workers running ·
+4 finished unread”. Zero parts disappear. With all four zero it says “Keeping your agents
+in reach”. The sidebar's running filter includes waiting and background processes.
+A worker has a spawning parent or is a native subagent. The unread count includes idle,
+done and failed rows marked unseen. The counts cover the unfiltered list and workers,
+excluding archived and dismissed threads. In front the controller uses its current sidebar.
+In the background it uses the hub's three counts and still updates “need you” immediately.
+Rust sums saved hubs for the collapsed notification and names each in the expanded text.
+Tapping opens HIRD and **Quit** stops it. Updates stay silent on the low-importance
+private channel and respect lock-screen redaction.
 
 Measured with `crates/hird-app/tests/link_traffic.rs` (`a_phone_in_the_background`,
 `--ignored`): the Android controller in the background over the lossy proxy (75 ms each way,
@@ -302,6 +367,16 @@ approval every 20 s answered on another client 6 s later. Before → after P620:
 | A request on the phone after it reaches the hub's list | 11–102 ms | 8–94 ms |
 | `call_user` → the phone rings | 143 ms | 131 ms |
 | Back in front: open thread / list current | 0.35–0.48 s / 0.22 s | 0.41–0.72 s / 0.03–0.23 s |
+
+Remeasured for P711 on top of #55 with the same ignored test and a fresh fake-provider
+bundle. With a gap over 2 s defining a wake-up, busy traffic went from 21,600 B in
+128 s (610 KB/h, 593 wakes/h) to 21,553 B in 126 s (614 KB/h, 655 wakes/h).
+The three activity messages used 75 B on the wire and started three bursts. The test's
+ten concurrent “workers” are started as ordinary threads, so P620 already sent their
+root transitions in both runs. The first idle minute went from zero to one trailing
+31 B snapshot of the final counts (1,860 B/h and 60 wakes/h if extrapolated). No
+timer repeats it. A 60 s interval would halve the upper bound on activity sends from
+120 to 60 per hour at the cost of another 30 s of lag.
 
 Not in those numbers (below the application): the TCP keepalive. Before, both ends probed every
 30 s, and each probe kept Tailscale's 3-second heartbeat going for 45 s, so the radio of an
@@ -494,3 +569,23 @@ exact Telecom call ID; cancellation before promotion still completes the service
 without starting media. If the OS rejects CallStyle, use a conventional call notification
 with the same controls. Incoming rings without full-screen permission also use conventional
 Answer and Decline actions; a rejected notification must not crash the app.
+
+Answer from Telecom or the notification enters the same call activity, including over
+the lock screen. After the activity resumes with consent and microphone permission,
+the phone accepts the Telecom connection, sends `shell.answerAgentCall` for that
+invitation and starts the foreground service. This reserves setup time before ICE
+gathering. A tap on the notification body only opens the screen. The call stays on
+**Connecting…** until both ICE and the WebRTC event channel are ready. Only then
+does Android send `shell.voiceCallReady` with `connected: true`.
+
+Both directions send a fresh local `attemptId` on `shell.voiceCallStart` and use it
+for readiness, pause and end commands. The
+controller echoes it in `shell.voiceCall`, so the phone can ignore an earlier call’s
+answer or failure while still showing an identical refusal of the new call. A
+disconnect before media connects leaves an explanation visible. After minimizing,
+a failure appears across the app. Tap it for details and **Open chat** to return
+to the calling thread. A short loss of an active ICE path shows **Reconnecting…**
+on the call screen, banner and notification. Recovery uses the same peer. After
+20 seconds of loss or a definitive media failure the phone releases the peer and
+asks the hub to pause the call. When the hub offers a resume marker, tap the
+phone in that thread to resume. HIRD never redials automatically.

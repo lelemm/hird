@@ -913,6 +913,7 @@ fn providers(app: &HirdApp, target: Option<&TargetId>) -> Value {
         let preferences = [
             ("tools", "provider.outside", model::PROVIDER_TOOLS, model::PROVIDER_TOOLS_CAPTION, Some(row.outside_tools)),
             ("trust", "provider.trust", model::PROVIDER_TRUST, model::PROVIDER_TRUST_CAPTION, row.trust_folders),
+            ("limit", "provider.resumeAtLimit", model::PROVIDER_LIMIT, model::PROVIDER_LIMIT_CAPTION, row.resume_at_limit),
         ];
         let mut compact = Vec::new();
         for (key, command, label, detail, on) in preferences {
@@ -1413,6 +1414,8 @@ fn advanced(app: &HirdApp) -> Value {
                 "fields":[{"id":"agentCallPolicy", "label":"Calls from agents", "type":"choice", "action":"advanced.agentCallPolicy",
                     "value":state.hub.agent_call_policy, "options":[action("disabled","Disabled (hide tool)",true),action("ask","Require prior authorization",true),action("always","Allow when needed",true)]}]}),
         ].into_iter().chain(call_schedule_rows(&state.hub)).chain([
+            json!({"id":"diagnosticTelemetry", "detail":"Share phone connection events with this hub and its agents. Excludes messages, audio and addresses.",
+                "actions":[toggle("advanced.diagnosticTelemetry", "Diagnostic telemetry", state.hub.diagnostic_telemetry == Some(true), true)]}),
             json!({"id":"autoSettle", "detail":"Automatically settle threads on new pull request merges. Does not change existing merged threads.",
                 "actions":[toggle("advanced.autoSettle", "Auto settle on PR merge", state.hub.auto_settle_on_pr_merge, true)]}),
             json!({ "id": "error", "status": state.hub.last_error, "tone": "error" })
@@ -2073,7 +2076,7 @@ pub(super) fn command(
             app.ui.set.edit = Some((target, instance, name, socket));
             return Ok(());
         }
-        "provider.enabled" | "provider.outside" | "provider.trust" | "provider.save"
+        "provider.enabled" | "provider.outside" | "provider.trust" | "provider.resumeAtLimit" | "provider.save"
         | "provider.remove" => provider_command(app, id, values)?,
         "diag.target" => {
             app.ui.set.diag_target = Some(target_id(app, values)?);
@@ -2202,6 +2205,10 @@ pub(super) fn command(
             if next != hub.agent_call_quiet_periods {
                 app.client.set_agent_call_quiet_periods(next);
             }
+            return Ok(());
+        }
+        "advanced.diagnosticTelemetry" => {
+            app.client.set_diagnostic_telemetry(checked(values)?);
             return Ok(());
         }
         "advanced.autoSettle" => {
@@ -2404,6 +2411,9 @@ fn provider_command(app: &mut HirdApp, id: &str, values: &Value) -> Result<Actio
         "provider.outside" => Ok(Action::OutsideTools(target, instance, checked(values)?)),
         "provider.trust" if row.trust_folders.is_some() => {
             Ok(Action::TrustFolders(target, instance, checked(values)?))
+        }
+        "provider.resumeAtLimit" if row.resume_at_limit.is_some() => {
+            Ok(Action::ResumeAtLimit(target, instance, checked(values)?))
         }
         "provider.remove" if row.editable => Ok(Action::RemoveInstance(target, instance)),
         "provider.save"

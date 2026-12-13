@@ -68,12 +68,30 @@ impl RelayCodec {
     }
 }
 
+/// The target reserves the thread before it answers voice/start. Only after the
+/// answer do we know which stream to cancel on behalf of a superseded attach.
+#[derive(Debug)]
+pub(super) struct Opening {
+    instance: InstanceId,
+    label: String,
+    encoding: Option<hird_protocol::AudioEncoding>,
+    owner: Option<(String, hird_protocol::ThreadId)>,
+    pub(super) waiting: Option<Waiting>,
+}
+
+#[derive(Debug)]
+pub(super) struct Waiting {
+    pub(super) client: ClientKey,
+    pub(super) id: RpcId,
+    params: HubVoiceStartParams,
+}
+
 /// What a pending `voice/*` request was.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) enum VoiceAsk {
     /// A start through this instance, which the window is told about, and the encoding the
     /// window's audio will be decoded from (P618).
-    Start(Box<(InstanceId, String, Option<hird_protocol::AudioEncoding>)>),
+    Start(Box<Opening>),
     /// Stop or cancel of this hub-local stream.
     Stream,
     /// A cancel the hub sent itself (the window left); nobody is answered.
@@ -121,22 +139,51 @@ impl Core {
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
         };
+        self.begin_dictation(client, id, p)
+    }
+
+    fn begin_dictation(&mut self, client: ClientKey, id: &RpcId, p: HubVoiceStartParams) -> Option<Result<Value, ErrorObject>> {
+        let Some(c) = self.clients.get(&client).filter(|c| !c.dictation_superseded) else {
+            return Some(Err(superseded()));
+        };
         let chosen = match self.choose_transcriber(&p) {
             Choice::Ready(t) => t,
             Choice::Unavailable(why) => return Some(Err(err(ErrorCode::CapabilityMissing, why))),
         };
         // The thread is context for its own target only; another target does not know it.
-        let thread_id = p.thread_id.filter(|_| p.target.as_ref() == Some(&chosen.target));
+        let thread_id = p.thread_id.clone().filter(|_| p.target.as_ref() == Some(&chosen.target));
+        let owner = c.view_lease.clone().zip(thread_id.clone());
         // A window on a slow link sends Opus or IMA ADPCM, decoded here, when the transcriber
         // takes mono `pcm16le` (P618).
         let encoding = RelayCodec::choose(&p.encodings, &chosen.format);
-        let wire = VoiceStartParams { op_id: p.op_id, instance: chosen.instance.clone(), thread_id, language: p.language };
         let Some(conn) = self.targets.get_mut(&chosen.target).and_then(Target::ready_conn) else {
             return Some(Err(err(ErrorCode::TargetOffline, "target offline")));
         };
+        if owner.is_some() {
+            for pending in conn.pending.values_mut() {
+                let Pending::Voice { client: old, ask: VoiceAsk::Start(opening), .. } = pending else { continue };
+                if opening.owner != owner || self.clients.get(old).is_some_and(|c| !c.dictation_superseded) {
+                    continue;
+                }
+                // One replacement for this lease and thread. Never resend the old operation.
+                if let Some(next) = &opening.waiting {
+                    if next.client == client {
+                        return Some(Err(err(ErrorCode::LimitExceeded, "a dictation is already waiting in this thread")));
+                    }
+                    if let Some(c) = self.clients.get(&next.client) {
+                        let _ = c.tx.terminal_reply(Message::Error { id: Some(next.id.clone()), error: superseded() });
+                    }
+                }
+                opening.waiting = Some(Waiting { client, id: id.clone(), params: p });
+                return None;
+            }
+        }
+        let wire = VoiceStartParams { op_id: p.op_id, instance: chosen.instance.clone(), thread_id, language: p.language };
         match conn.session.request_value(names::VOICE_START, to_value(&wire)) {
             Ok(rid) => {
-                let ask = VoiceAsk::Start(Box::new((chosen.instance, chosen.label, encoding)));
+                let ask = VoiceAsk::Start(Box::new(Opening {
+                    instance: chosen.instance, label: chosen.label, encoding, owner, waiting: None,
+                }));
                 conn.pending.insert(rid, Pending::Voice { client, id: id.clone(), ask });
                 self.flush(&chosen.target);
                 None
@@ -199,14 +246,14 @@ impl Core {
         client: ClientKey,
         id: RpcId,
         method: &str,
-        ask: &VoiceAsk,
+        ask: VoiceAsk,
         outcome: Result<Value, ErrorObject>,
     ) {
         if matches!(ask, VoiceAsk::Quiet) {
             return;
         }
         let outcome = outcome.and_then(|wire| self.decode_current(target, method, wire)).and_then(|result| {
-            let VoiceAsk::Start(chosen) = ask else {
+            let VoiceAsk::Start(chosen) = &ask else {
                 return Ok(result);
             };
             let mut opened: VoiceStartResult = parse(result.clone())?;
@@ -216,18 +263,18 @@ impl Core {
                 .get_mut(target)
                 .and_then(Target::ready_conn)
                 .ok_or_else(|| err(ErrorCode::TargetOffline, "target offline"))?;
-            if !self.clients.contains_key(&client) {
+            if self.clients.get(&client).is_none_or(|c| c.dictation_superseded) {
                 // The window left while the start was in flight: end it on the target.
                 if let Ok(rid) = conn.session.request::<hird_protocol::methods::VoiceCancel>(&VoiceCancelParams { stream: opened.stream }) {
                     conn.pending.insert(rid, Pending::Voice { client, id: id.clone(), ask: VoiceAsk::Quiet });
                 }
-                return Ok(result);
+                return Err(superseded());
             }
             conn.session
                 .open_interactive_stream(opened.stream, opened.initial_credit)
                 .map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
             conn.voice_streams.insert(opened.stream, stream);
-            let (instance, label, encoding) = (**chosen).clone();
+            let (instance, label, encoding) = (chosen.instance.clone(), chosen.label.clone(), chosen.encoding.clone());
             // The target's own answer decides: its format may differ from the descriptor's.
             let decoder = encoding.as_ref()
                 .filter(|e| RelayCodec::choose(std::slice::from_ref(*e), &opened.format).is_some())
@@ -251,6 +298,14 @@ impl Core {
             let _ = c.tx.terminal_reply(message);
         }
         self.flush(target);
+        // Both operations use the control FIFO. The old stream's cancel goes
+        // before the replacement start, even when acceptance arrived late.
+        if let VoiceAsk::Start(opening) = ask
+            && let Some(next) = opening.waiting
+            && let Some(result) = self.begin_dictation(next.client, &next.id, next.params)
+        {
+            self.reply(next.client, next.id, result);
+        }
     }
 
     /// Audio from a window. Whether `stream` was one of its dictations.
@@ -365,6 +420,10 @@ impl Core {
             self.voice_end(s, Some("the connection to the target dropped".into()), false);
         }
     }
+}
+
+fn superseded() -> ErrorObject {
+    err(ErrorCode::PolicyDenied, "a newer connection has taken over this dictation")
 }
 
 /// The window's share of `bytes` of the target's credit: all of it for `pcm16le`, a quarter

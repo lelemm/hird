@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "schedules" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "schedules" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -1044,6 +1044,84 @@ export interface CommandStopParams {
 }
 
 /**
+ * A bounded page of connection events, answered by the hub.
+ */
+export interface ConnectionDiagnosticsQuery {
+  /**
+   * Hub-local client number. Defaults to the most recent capable phone.
+   */
+  client?: number | null;
+  /**
+   * Continue toward older events.
+   */
+  cursor?: string | null;
+  /**
+   * Ask the connected phone for recent events before reading.
+   */
+  fresh?: boolean | null;
+  /**
+   * Page size (default 20, maximum 50).
+   */
+  limit?: number | null;
+}
+
+/**
+ * The hub's merged timeline, including retained events while offline.
+ */
+export interface ConnectionDiagnosticsReply {
+  /**
+   * Selected client, if any.
+   */
+  client?: number | null;
+  /**
+   * Available client numbers and capabilities.
+   */
+  clients: DiagnosticClient[];
+  /**
+   * Present when older events are available.
+   */
+  cursor?: string | null;
+  /**
+   * Whether collection is enabled.
+   */
+  enabled: boolean;
+  /**
+   * One page of events.
+   */
+  events: ConnectionEvent[];
+  /**
+   * Outcome of the requested read or refresh.
+   */
+  status: string;
+}
+
+/**
+ * A connection measurement with fixed codes and numeric payloads only.
+ */
+export interface ConnectionEvent {
+  /**
+   * Unix time in milliseconds.
+   */
+  atMs: number;
+  /**
+   * Secondary state code.
+   */
+  detail: number;
+  /**
+   * Allowlisted event code.
+   */
+  kind: string;
+  /**
+   * Phone or hub.
+   */
+  source: string;
+  /**
+   * Measurement or state code.
+   */
+  value: number;
+}
+
+/**
  * How full the context window is.
  */
 export interface ContextUsage {
@@ -1191,6 +1269,176 @@ export type DeliveryHandling = "steered" | "nextBoundary" | "interruptedAndDeliv
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type DeltaField = "text" | "reasoning" | "output";
+
+/**
+ * The server's TLS certificate, as the probe saw it.
+ */
+export interface DesktopCertificate {
+  /**
+   * The DNS names it lists, if any.
+   */
+  dnsNames?: string[];
+  /**
+   * The subject's common name: for Windows, its computer name.
+   */
+  name?: string | null;
+  /**
+   * When it expires (RFC 3339), if it could be read.
+   */
+  notAfter?: string | null;
+  /**
+   * SHA-256 of the DER certificate, `AB:CD:…`.
+   */
+  sha256: string;
+}
+
+/**
+ * A candidate RDP server `tunnel/open` can reach from this target.
+ */
+export interface DesktopEndpoint {
+  /**
+   * Host name or address for `tunnel/open`.
+   */
+  host: string;
+  /**
+   * Whose desktop it is.
+   */
+  kind: DesktopEndpointKind;
+  /**
+   * TCP port for `tunnel/open`.
+   */
+  port: number;
+  probe: DesktopProbeResult;
+  protocol: DesktopProtocol;
+}
+
+/**
+ * Whose desktop the endpoint shows (P690).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopEndpointKind = "windowsHost" | "thisMachine" | "typed";
+
+/**
+ * `desktop/endpoints`: every candidate, probed; `reason` when there is none to try.
+ */
+export interface DesktopEndpointsResult {
+  endpoints: DesktopEndpoint[];
+  /**
+   * Entra join of the Windows host running the sign-in page, if known. Informational only.
+   */
+  entraJoined?: boolean | null;
+  reason?: string | null;
+}
+
+/**
+ * P693. The hub decides when the RDP server needs Entra and supplies that
+ * server's resource. The target hosts the page even for a different machine.
+ */
+export interface DesktopEntraSignInParams {
+  authority?: string | null;
+  loginHint?: string | null;
+  /**
+   * Public confirmation of the hub's ephemeral PoP key.
+   */
+  reqCnf: string;
+  resource: string;
+}
+
+/**
+ * Remove the per-user SDK cache and sign-in profiles, even after eligibility changes.
+ */
+export interface DesktopEntraSignInRemoveParams {
+  opId: OpId;
+}
+
+/**
+ * One sign-in only. Never persist or forward to the window.
+ */
+export interface DesktopEntraSignInResult {
+  aadNonce: string;
+  accessToken: string;
+  resource: string;
+}
+
+/**
+ * A way to sign in to an RDP server (P691, P692).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopMethod = "nla" | "entra" | "tls";
+
+/**
+ * The server's answer when offered one method alone.
+ */
+export interface DesktopMethodAnswer {
+  /**
+   * The server selected it.
+   */
+  accepted: boolean;
+  /**
+   * The RDP Negotiation Failure code when it refused (MS-RDPBCGR 2.2.1.2.2; 5 is
+   * `HYBRID_REQUIRED_BY_SERVER`).
+   */
+  failureCode?: number | null;
+  method: DesktopMethod;
+}
+
+/**
+ * `desktop/probe` params: the server to ask, as `tunnel/open` reaches it.
+ */
+export interface DesktopProbeParams {
+  host: string;
+  port: number;
+}
+
+/**
+ * What an endpoint is and what it accepts. Nothing was signed in to learn it.
+ */
+export interface DesktopProbeResult {
+  certificate?: DesktopCertificate | null;
+  /**
+   * One answer per method offered alone, when `reach` is `rdp`.
+   */
+  methods?: DesktopMethodAnswer[];
+  reach: DesktopReach;
+  /**
+   * What the user can do about it, when it is not usable.
+   */
+  reason?: string | null;
+}
+
+/**
+ * The remote desktop protocol an endpoint speaks. Only RDP exists; VNC would be a new value.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopProtocol = "rdp";
+
+/**
+ * What answered at an endpoint.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopReach = "rdp" | "notRdp" | "refused" | "timeout" | "unreachable";
+
+/**
+ * A client selectable without exposing its name or address.
+ */
+export interface DiagnosticClient {
+  /**
+   * Can supply phone events.
+   */
+  capable: boolean;
+  /**
+   * Hub-local number.
+   */
+  client: number;
+  /**
+   * Currently attached.
+   */
+  online: boolean;
+}
 
 /**
  * One section of a diagnostics report.
@@ -1717,7 +1965,7 @@ export type Epoch = number;
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ErrorCode = "protocol_unsupported" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
+export type ErrorCode = "protocol_unsupported" | "entra_not_eligible" | "entra_policy_blocked" | "entra_needs_user" | "entra_authority" | "entra_cancelled" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
 
 /**
  * The error object: `code`, `message`, `data`. Frozen core.
@@ -3259,6 +3507,14 @@ export interface JournalPosition {
 }
 
 /**
+ * What `hirdd` does when a turn of the instance stops on its account's usage limit
+ * (P630), under the `limitReached` capability.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type LimitAction = "nothing" | "resumeAtReset";
+
+/**
  * `listModels`: the instances on the destination and their models.
  */
 export type ListModelsQuery = { [key: string]: unknown };
@@ -3776,7 +4032,9 @@ export type MeshQuery = ({
   tool: "findThreads";
 } & FindThreadsQuery) | ({
   tool: "listTargets";
-} & ListTargetsQuery);
+} & ListTargetsQuery) | ({
+  tool: "connectionDiagnostics";
+} & ConnectionDiagnosticsQuery);
 
 /**
  * `mesh/query`. Sent by the source `hirdd` to the hub with `target` = destination; the hub
@@ -3821,7 +4079,9 @@ export type MeshQueryResult = ({
   tool: "findThreads";
 } & FindThreadsReply) | ({
   tool: "listTargets";
-} & ListTargetsReply);
+} & ListTargetsReply) | ({
+  tool: "connectionDiagnostics";
+} & ConnectionDiagnosticsReply);
 
 /**
  * `mesh/receipt` (hub → source target): a relayed message moved on (for example it reached
@@ -5196,6 +5456,11 @@ export interface ProviderInstanceConfig {
    */
   name?: string | null;
   /**
+   * "When the limit is reached" (P630), under the `limitReached` capability. Absent:
+   * `nothing`.
+   */
+  onLimit?: LimitAction | null;
+  /**
    * "Trust folders HIRD works in" (D147): under the `folderTrust` capability, mark the
    * folder of a thread HIRD starts in a user's project as trusted in the harness. Absent:
    * on.
@@ -5293,6 +5558,10 @@ export interface ProviderInstanceUpdateParams {
    * New name: absent = unchanged, `null` = remove the name.
    */
   name?: string | null;
+  /**
+   * New "When the limit is reached" choice (P630). `nothing` clears it.
+   */
+  onLimit?: LimitAction | null;
   /**
    * Operation id.
    */
@@ -8524,6 +8793,10 @@ export interface ThreadWake {
    */
   queued?: boolean;
   /**
+   * Why HIRD wakes the thread. Absent: the thread asked for it (`wake_me_in`).
+   */
+  reason?: WakeReason | null;
+  /**
    * Wakes still to run.
    */
   remaining: number;
@@ -8771,6 +9044,10 @@ export interface TunnelOpenParams {
    * Bytes granted to the peer for this direction.
    */
   initialCredit: number;
+  /**
+   * Keep this tunnel's data outside link compression in both directions (P697).
+   */
+  opaque?: boolean;
   /**
    * Target TCP port.
    */
@@ -9505,6 +9782,13 @@ export interface WaitTarget {
    */
   state: ThreadState;
 }
+
+/**
+ * Why a schedule wakes its thread, when it was not the thread's own `wake_me_in`.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type WakeReason = "limitReset";
 
 /**
  * Days and an hour: "Weekdays 08:00".

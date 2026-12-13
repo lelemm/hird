@@ -1723,3 +1723,38 @@ test("an offline remote parent receives its durable worker notice once after rel
     await destination.done();
   }
 });
+
+test("fake call_user polls the original operation through a status timeout without ringing twice", async () => {
+  const { d, c, done } = await setup({ env: {
+    HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_FAKE_VOICE_CALL: "1",
+  } });
+  try {
+    const { threadId } = await startThread(c, "/fake say ready");
+    await untilIdle(d, threadId);
+    await c.request("mesh/roster", { selfId: "tg_here", selfName: "here", targets: [] });
+    const reason = "The deploy needs your decision";
+    await c.request("turn/start", { threadId, opId: opId(), input: text(`/fake mesh call_user ${JSON.stringify({ reason })}`) });
+    const requests = () => c.messages.filter(m => m.type === "request" && m.method.startsWith("mesh/agentCall"));
+    const ring = await until(() => requests()[0], "invitation");
+    assert.ok(ring.type === "request");
+    assert.equal(ring.method, "mesh/agentCall");
+    const invitation = ring.params as { reason: string; opId: string; threadId: string };
+    assert.equal(invitation.threadId, threadId);
+    assert.equal(invitation.reason, reason);
+    c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: ring.id, result: { status: "ringing" } })));
+    // Drop the first status reply. A subsequent read must recover even if a
+    // transient delay exceeded the daemon's individual request timeout.
+    const retry = await until(() => requests()[2], "second status lookup");
+    assert.ok(retry.type === "request");
+    for (const lookup of requests().slice(1)) {
+      assert.ok(lookup.type === "request");
+      assert.equal(lookup.method, "mesh/agentCallStatus");
+      assert.deepEqual(lookup.params, { threadId, opId: invitation.opId });
+    }
+    c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: retry.id, result: { status: "answered" } })));
+    const [result] = await untilTool(c, threadId, "call_user");
+    assert.equal(JSON.parse(result!.output).status, "answered");
+  } finally {
+    await done();
+  }
+});
