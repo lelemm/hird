@@ -551,7 +551,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     match browser.command(&mut app, window_shown, command, payload) {
                         Ok(changed) => {
                             refresh_browser |= changed;
-                            once |= changed && matches!(command, "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
+                            once |= changed && matches!(command, "browser.targetBrowserPair" | "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
                         }
                         Err(message) => write_frame(&mut stdout, &json!({ "error": hird_core::client::notice_sentence(&message) }))?,
                     }
@@ -675,6 +675,7 @@ fn notification_digest(app: &HirdApp) -> Option<Value> {
         state.hub.attached, state.hub.build, state.hub.hub_id, state.hub.host_name, state.hub.last_error,
         state.hub.diagnostic_telemetry, state.hub.diagnostic_request, app.diagnostic_events().last(),
         state.hub.offer_recovery, app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
+        app.client.finished.back().map(|n| (n.id, n.at_ms)),
     ]))
 }
 
@@ -832,6 +833,10 @@ fn view(
     if let Some(feed) = &state.hub.request_feed {
         shell["requests"] = requests_view(feed);
     }
+    // "Tell me when it finishes" (P629): only a client on the request feed receives them.
+    if !app.client.finished.is_empty() {
+        shell["finished"] = finished_view(&app.client.finished);
+    }
     if let (Some(shell), Value::Object(header)) =
         (shell.as_object_mut(), header::fields(app, &attention))
     {
@@ -864,6 +869,28 @@ fn view(
         ("agents".into(), agents::view(app, &attention, agent_ages_ctx)),
         ("settings".into(), settings::view(app, settings_target)),
     ])
+}
+
+/// The threads the user asked about that finished (`shell.finished`, P629), newest last: each
+/// shown once by its `key`. It names the thread and its state only.
+fn finished_view(notices: &std::collections::VecDeque<hird_protocol::attach::FinishedNotice>) -> Value {
+    json!(notices.iter().map(|n| json!({
+        "key": format!("{}-{}", n.at_ms, n.id),
+        "threadId": ThreadKey::new(n.target.clone(), n.thread_id.clone()).address(),
+        "title": n.title,
+        "state": finished_state_word(&n.state),
+        "target": n.target_name,
+        "at": n.at_ms,
+    })).collect::<Vec<_>>())
+}
+
+/// The state a finished thread ended in, as its notification reads it.
+fn finished_state_word(state: &hird_protocol::ThreadState) -> &'static str {
+    match state {
+        hird_protocol::ThreadState::Failed => "Failed",
+        hird_protocol::ThreadState::Stopped => "Stopped",
+        _ => "Done",
+    }
 }
 
 /// The hub's request reminder as a list (`shell.requests`): exactly the unseen requests the

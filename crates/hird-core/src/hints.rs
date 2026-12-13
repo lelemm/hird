@@ -20,6 +20,9 @@ pub enum RequestKindWord {
     Form,
     /// Permission to work with other agents (a seam: see [`crate::permission`]).
     Permission,
+    /// Permission for an agent to use a browser profile (P680). Unlike the mesh permission it
+    /// holds neither the thread nor its composer (P600).
+    BrowserPermission,
     /// A dialog an integrator app opened (docs/16-external-dialogs.md).
     Dialog,
     /// A schedule an agent proposes (P627).
@@ -34,6 +37,7 @@ impl RequestKindWord {
         match body {
             RequestBody::Approval(_) => Self::Approval,
             RequestBody::MeshPermission(_) => Self::Permission,
+            RequestBody::BrowserPermission(_) => Self::BrowserPermission,
             RequestBody::Question(_) => Self::Question,
             RequestBody::Form(_) => Self::Form,
             RequestBody::Dialog(_) => Self::Dialog,
@@ -47,10 +51,10 @@ impl RequestKindWord {
         matches!(self, Self::Question | Self::Form)
     }
 
-    /// A pending request of this kind leaves the composer free (P600): questions and forms,
-    /// and a schedule proposal (P627), which nothing waits on.
+    /// The user can keep writing and sending while it waits (P600): questions, forms, a
+    /// browser permission (P680), and a schedule proposal (P627), which nothing waits on.
     pub fn leaves_composer_free(self) -> bool {
-        matches!(self, Self::Question | Self::Form | Self::Schedule)
+        self.is_question_or_form() || matches!(self, Self::BrowserPermission | Self::Schedule)
     }
 
     /// "approval", "question", …
@@ -59,7 +63,7 @@ impl RequestKindWord {
             Self::Approval => "approval",
             Self::Question => "question",
             Self::Form => "form",
-            Self::Permission => "permission",
+            Self::Permission | Self::BrowserPermission => "permission",
             Self::Dialog => "dialog",
             Self::Schedule => "schedule proposal",
             Self::Other => "request",

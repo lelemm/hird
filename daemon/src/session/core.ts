@@ -77,6 +77,12 @@ import type {
   WorktreeBranchesResult,
   WorktreeCreateResult,
   WorktreeListResult,
+  TargetBrowserListResult,
+  TargetBrowserPairResult,
+  TargetBrowserThreadState,
+  TargetBrowserCastParams,
+  TargetBrowserInputParams,
+  BrowserAction,
   ThreadForkOnlyParams,
   ThreadForkOnlyResult,
   ThreadUpdateParams,
@@ -127,6 +133,7 @@ import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { createWorktree, listBranches, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
 import { ProjectStore, isProjectDefaultTier, matchProject, projectRefFor, userProjectRef } from "./projects.js";
+import { TargetBrowserService } from "../browser/service.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
 import { loadLaunchHook, type LaunchIdentity } from "./worker-launch.js";
@@ -276,6 +283,8 @@ export interface CoreMeshHooks {
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void;
   /** Adds the mesh's relationships to a summary. */
   decorate(rt: ThreadRuntime, summary: ThreadSummary): void;
+  /** Answers a `browserPermission` request (P680). */
+  respondBrowser?(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
   /** Answers a request the mesh raised (`meshPermission`). */
   respond(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
   applyPermissionDecision?(rt: ThreadRuntime, decision: MeshPermissionDecision): void | Promise<void>;
@@ -520,6 +529,8 @@ export class Core {
   private readonly deletedQuestions: DeletedQuestions;
   readonly uploads: UploadStore;
   readonly projects: ProjectStore;
+  /** The user's own browsers on this target, through HIRD's extension (P638). */
+  readonly targetBrowser: TargetBrowserService;
   readonly gitStatus: GitStatusStore;
   /** Folder trust in the harnesses (D147). */
   readonly folderTrust: FolderTrust;
@@ -630,6 +641,7 @@ export class Core {
     }, opts.persistence, this.uploads);
     syncDirectory(opts.home);
     this.projects = new ProjectStore(path.join(opts.home, "projects.json"), opts.persistence);
+    this.targetBrowser = new TargetBrowserService({ home: opts.home, env: opts.env, log: opts.log, broadcast: (m, p) => this.broadcast(m, p) });
     this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log, opts.persistence);
     this.git = gitRunner(opts.env);
     this.longGit = gitRunner(opts.env, WORKTREE_ADD_TIMEOUT_MS);
@@ -711,6 +723,7 @@ export class Core {
     await this.reconcileAfterRestart();
     for (const gap of ingress.gaps) this.showProviderGap(gap);
     await this.channels.restore();
+    await this.targetBrowser.start().catch(error => this.opts.log(`target browser: ${(error as Error).message}`));
     await this.scanAll();
     // Recover independently of turn state; the provider's inventory is authoritative.
     await Promise.all(this.registry.all().map(instance => this.recoverInstanceCommands(instance, true)));
@@ -993,7 +1006,7 @@ export class Core {
           if (turnEnded && r.recoveredQuestion) r.recoveredQuestion.detached = true;
         }
         // An idle turn probe cannot settle a request recovered from staging.
-        else if (r.state === "pending" && ended && r.turnId === turn && !hirdOwnedRequest(r.requestKind)
+        else if (r.state === "pending" && ended && r.turnId === turn && !hirdOwnRequest(r)
           && !r.recoveredPending && !rt.record.nativeDeleteInterrupted && !this.requestProtectedByDelete(rt.id)) {
           await this.setRequestState(rt, r, "expired", null);
         }
@@ -1727,6 +1740,73 @@ export class Core {
   }
 
   /** `worktree/list` (P609): the checkouts of the project's repository. Read-only. */
+  // ── The browser on the target (P638) ─────────────────────────────────────────────────────
+
+  targetBrowserList(): Promise<TargetBrowserListResult> {
+    return this.targetBrowser.list();
+  }
+
+  targetBrowserPair(p: { opId: string }): Promise<TargetBrowserPairResult> {
+    return this.ops.run("targetBrowser/pair", p.opId, () => this.targetBrowser.pair());
+  }
+
+  targetBrowserUnpair(p: { opId: string; pairing: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/unpair", p.opId, async () => {
+      try { this.targetBrowser.unpair(String(p.pairing)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
+  targetBrowserRevoke(p: { opId: string; pairing: string; threadId: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/revoke", p.opId, async () => {
+      try { this.targetBrowser.revoke(String(p.pairing), String(p.threadId)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
+  targetBrowserOpen(p: { opId: string; browser: string; profileDir: string }): Promise<Record<string, never>> {
+    return this.ops.run("targetBrowser/open", p.opId, async () => {
+      try { await this.targetBrowser.open(String(p.browser), String(p.profileDir)); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+      return {};
+    });
+  }
+
+  targetBrowserTabs(p: { threadId: string }): Promise<TargetBrowserThreadState> {
+    return this.targetBrowser.threadTabs(String(p.threadId));
+  }
+
+  targetBrowserUse(p: { opId: string; threadId: string; pairing?: string | null }): Promise<TargetBrowserThreadState> {
+    return this.ops.run("targetBrowser/use", p.opId, async () => {
+      try { return await this.targetBrowser.use(String(p.threadId), p.pairing ?? undefined); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+    });
+  }
+
+  targetBrowserTab(p: { opId: string; threadId: string; action: BrowserAction }): Promise<TargetBrowserThreadState> {
+    return this.ops.run("targetBrowser/tab", p.opId, async () => {
+      try { return await this.targetBrowser.userTab(String(p.threadId), p.action); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
+    });
+  }
+
+  async targetBrowserCast(p: TargetBrowserCastParams): Promise<Record<string, never>> {
+    await this.targetBrowser.cast(p);
+    return {};
+  }
+
+  async targetBrowserUncast(p: { cast: string }): Promise<Record<string, never>> {
+    await this.targetBrowser.uncast(String(p.cast));
+    return {};
+  }
+
+  async targetBrowserFrameAck(p: { cast: string; seq: number }): Promise<Record<string, never>> {
+    await this.targetBrowser.frameAck(String(p.cast), Number(p.seq));
+    return {};
+  }
+
+  async targetBrowserInput(p: TargetBrowserInputParams): Promise<Record<string, never>> {
+    await this.targetBrowser.input(p);
+    return {};
+  }
+
   async worktreeList(p: { projectId: string }): Promise<WorktreeListResult> {
     const project = this.projects.require(p.projectId);
     const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;
@@ -2387,7 +2467,7 @@ export class Core {
   private requestCanSurviveHandover(rt: ThreadRuntime, rec: RequestRecord): boolean {
     if (rt.requestLedgerUnknown || (rec.turnId && rt.activeTurn === rec.turnId)) return false;
     // HIRD-owned permission prompts and schedule proposals intentionally outlive their asking turn.
-    if (hirdOwnedRequest(rec.requestKind)) return false;
+    if (hirdOwnRequest(rec)) return false;
     if (this.isQuestion(rec)) return this.questionDismissal(rt, rec)?.kind === "local";
     if (!rec.turnId) return false;
     const provider = this.registry.get(rt.record.instance)?.provider;
@@ -3541,14 +3621,14 @@ export class Core {
    */
   async startThreadForSchedule(p: {
     instance: string; cwd: string; project?: string | null; model?: string | null; effort?: string | null;
-    mode?: string | null; prompt: string; schedule: string; notice: Item;
+    mode?: string | null; prompt: string; schedule: string; notice: Item; providerText?: string;
   }): Promise<ThreadStartResult> {
     const key = randomId("sched_", 12);
     try {
       return await this.startUserThread({
         opId: key, instance: p.instance, cwd: p.cwd, project: p.project ?? null, model: p.model ?? null,
         effort: p.effort ?? null, mode: p.mode ?? null, input: [{ type: "text", text: p.prompt }],
-      }, null, { schedule: p.schedule, leading: [p.notice], stampOp: false });
+      }, null, { schedule: p.schedule, leading: [p.notice], stampOp: false, ...(p.providerText ? { providerText: p.providerText } : {}) });
     } catch (e) {
       throw e instanceof NotActed ? e.error : e;
     }
@@ -3558,7 +3638,7 @@ export class Core {
    * A schedule's later run in the thread it continues (P627): the saved prompt as a user turn,
    * with no client driving it, only while the thread is idle and held here.
    */
-  async runScheduledTurn(threadId: string, prompt: string, overrides: TurnOverrides, notice: Item): Promise<TurnId> {
+  async runScheduledTurn(threadId: string, prompt: string, overrides: TurnOverrides, notice: Item, providerText?: string): Promise<TurnId> {
     const rt = await this.findThread(threadId);
     if (!rt || rt.deleted) throw rpc("thread_not_found", `no thread ${threadId} on this target`);
     this.checkStore(rt);
@@ -3578,7 +3658,7 @@ export class Core {
     if (this.mesh?.scheduledRun) await this.mesh.scheduledRun(rt);
     else await this.mesh?.humanInput?.(rt);
     try {
-      return await this.submit(rt, { origin: "user", parts, overrides, driver: null, leadingItems: [notice] }, "now");
+      return await this.submit(rt, { origin: "user", parts, overrides, driver: null, leadingItems: [notice], ...(providerText ? { providerText } : {}) }, "now");
     } catch (e) {
       throw e instanceof NotActed ? e.error : e;
     }
@@ -3591,7 +3671,7 @@ export class Core {
 
   private async startUserThread(
     p: ThreadStartParams, driver: Driver | null,
-    extra: { schedule?: string; leading?: Item[]; stampOp?: boolean } = {},
+    extra: { schedule?: string; leading?: Item[]; stampOp?: boolean; providerText?: string } = {},
   ): Promise<ThreadStartResult> {
     {
       if (typeof p.instance !== "string") throw notActed("invalid_params", "instance is required");
@@ -3633,6 +3713,7 @@ export class Core {
       // folder is keyed by this operation, for the thread's whole life.
       const uploadsKey = `start:${p.opId}`;
       const input = await this.buildInput(uploadsKey, parts, "user");
+      if (extra.providerText) input.text = withProviderText(input.text, extra.providerText);
       const trusted = await this.trustProjectFolder(instance, cwd);
       model = this.newThreadModel(instance, p.model);
       const advertisedModel = model ?? instance.descriptor.models?.find((m) => m.isDefault)?.id ?? null;
@@ -4844,6 +4925,7 @@ ${plan.markdown}` : p.feedback!;
       const instance = this.registry.require(rt.record.instance);
       if (work.overrides.model !== this.modelOf(rt)) this.checkModelEnabled(instance, work.overrides.model);
       const input = await this.buildInput(rt.uploadsKey, work.parts, work.origin);
+      if (work.providerText) input.text = withProviderText(input.text, work.providerText);
       if (work.origin === "mesh"
         && (rt.pendingRequestCount() || rt.activeTurn || rt.dispatchHeld || rt.claimed || rt.deleted || rt.external.external)) {
         throw notActed("thread_in_use", "the recipient became unavailable before handoff");
@@ -5147,8 +5229,8 @@ ${plan.markdown}` : p.feedback!;
   /** Raises hirdd's own request (`meshPermission`): journaled durably, listed like any request. */
   async raiseMeshRequest(threadId: string, requestId: string, request: RaisedRequest): Promise<void> {
     const rt = await this.requireThread(threadId);
-    // A schedule proposal holds nothing: the agent's call has returned and no turn waits on it.
-    const blocking = request.requestKind !== "scheduleProposal";
+    // A schedule proposal and a browser permission hold nothing (P627, P680, P600): no turn waits on them.
+    const blocking = request.requestKind !== "scheduleProposal" && request.requestKind !== "browserPermission";
     await this.recordProviderRequest(rt, { type: "requestRaised", thread: rt.record.native, turnId: rt.activeTurn ?? "", requestId, request, blocking });
   }
 
@@ -5979,8 +6061,8 @@ ${plan.markdown}` : p.feedback!;
   }
 
   private composerBlockedByRequest(rt: ThreadRuntime): boolean {
-    // A schedule proposal leaves the composer free, as a question does (P600, P627).
-    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r) && r.requestKind !== "scheduleProposal");
+    // Questions, forms, a browser permission and a schedule proposal leave the composer free (P600, P627, P680).
+    return [...rt.requests.values()].some(r => r.state === "pending" && !this.isQuestion(r) && r.requestKind !== "browserPermission" && r.requestKind !== "scheduleProposal");
   }
 
   /** No negative lookup of an unhydrated provider session proves a lost request. */
@@ -6265,6 +6347,12 @@ ${plan.markdown}` : p.feedback!;
         if (!this.scheduleProposalAnswerer) throw notActed("capability_missing", "schedules are not available on this target");
         await this.scheduleProposalAnswerer(rt, rec, p.response, client);
         this.updateIndex(rt);
+        return {};
+      }
+      if (rec.requestKind === "browserPermission") {
+        // hirdd's own request (P680): the user's answer for the thread and the profile.
+        if (!this.mesh?.respondBrowser) throw notActed("capability_missing", "the agent mesh is not available");
+        await this.mesh.respondBrowser(rt, rec, p.response, client);
         return {};
       }
       // A sub-agent's answer is its parent's orchestration acted on.
@@ -8123,9 +8211,8 @@ ${plan.markdown}` : p.feedback!;
         await this.endMeshQuestion(rt, r, ev.status === "interrupted" && !r.recoveredPending);
         continue;
       }
-      // A mesh permission prompt or a schedule proposal is hirdd's own, not the harness's: it
-      // outlives the turn.
-      if (hirdOwnedRequest(r.requestKind)) continue;
+      // A mesh or browser permission prompt or a schedule proposal is hirdd's own, not the harness's: it outlives the turn.
+      if (hirdOwnRequest(r)) continue;
       if (r.state === "pending" && r.dismissStop) continue; // settle the explicit dismissal after the durable turn ending
       if (r.state === "pending" && (r.recoveredQuestion || (this.isQuestion(r) && r.recoveredPending))) {
         // Recovered requests remain visible until the user can settle them.
@@ -8590,6 +8677,7 @@ ${plan.markdown}` : p.feedback!;
     await this.journalMaintenance;
     await this.spoolSweep;
     this.terminals.shutdown();
+    void this.targetBrowser.close();
     this.voice.shutdown();
     await this.maintenance.dispose();
     this.calls.shutdown();
@@ -8671,6 +8759,7 @@ ${plan.markdown}` : p.feedback!;
       this.opts.log(`stop: git status still computing after ${CLOSE_GIT_WAIT_MS} ms; not waiting for it`);
     }
     this.terminals.shutdown();
+    void this.targetBrowser.close();
     this.voice.shutdown();
     this.calls.shutdown();
     // A sign-in waiting in the browser does not outlive this daemon (its op has already answered).
@@ -8761,4 +8850,14 @@ export { lastSeqOf, applyDelta };
 /** The user message a `!command` is journaled as (P344): the text `!command`, as a command. */
 function shellParts(command: string): InputPart[] {
   return [{ type: "text", text: `!${command}`, role: "command" } as InputPart];
+}
+
+/** The provider's text with a block that is not part of the input's own words after it. */
+function withProviderText(text: string, extra: string): string {
+  return text ? `${text}\n\n${extra}` : extra;
+}
+
+/** A request hirdd raised itself, not the harness: it outlives its turn and only the user answers it. */
+function hirdOwnRequest(r: RequestRecord): boolean {
+  return hirdOwnedRequest(r.requestKind);
 }

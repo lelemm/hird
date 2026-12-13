@@ -669,7 +669,29 @@ pub enum PaneChoice {
     Files,
     Terminal(Option<hird_protocol::TerminalShell>),
     Host(hird_protocol::attach::BrowserDevice),
+    /// A new tab in this paired profile of the user's own browser on the thread's machine (P638).
+    TargetBrowser(String),
+    /// The thread stops using the browser on its machine (its tabs there close).
+    TargetBrowserStop,
+    /// Settings → Browsers, to pair a profile.
+    TargetBrowserPair,
 }
+
+/// The browser on the thread's machine, for the + menu (P638).
+#[derive(Clone, Debug, Default)]
+pub struct TargetPane {
+    /// The machine's name.
+    pub machine: String,
+    /// Its paired profiles.
+    pub profiles: Vec<crate::target_browser::PairedProfile>,
+    /// The pairing the thread uses.
+    pub using: Option<String>,
+}
+
+/// Words of the browser on the target.
+pub const TARGET_BROWSER_STOP: &str = "Use this device's browser instead";
+pub const TARGET_BROWSER_PAIR: &str = "Pair a browser profile…";
+pub const TARGET_BROWSER_NOT_RUNNING: &str = "Not running on the machine";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -694,6 +716,7 @@ pub fn add_pane_rows(
     terminal: Option<String>,
     host: Option<&hird_protocol::attach::BrowserHostState>,
     shells: &[hird_protocol::TerminalShell],
+    target: Option<&TargetPane>,
 ) -> Vec<AddPaneRow> {
     use hird_protocol::attach::BrowserDevice;
     let mut rows = vec![AddPaneRow::item("pane.tab.browser", "Browser", PaneChoice::Browser, browser)];
@@ -713,6 +736,17 @@ pub fn add_pane_rows(
         if let Some((label, device)) = switch {
             rows.push(AddPaneRow::item("pane.browser.host", label, PaneChoice::Host(device), None));
         }
+    }
+    if let Some(t) = target {
+        rows.push(AddPaneRow::heading("target-browser", &format!("Browsers on {}", t.machine)));
+        for (i, p) in t.profiles.iter().enumerate() {
+            let reason = (!p.connected && !p.can_open).then(|| TARGET_BROWSER_NOT_RUNNING.to_owned());
+            rows.push(AddPaneRow::item(&format!("pane.tab.target.{i}"), &p.label, PaneChoice::TargetBrowser(p.pairing.clone()), reason));
+        }
+        if t.using.is_some() {
+            rows.push(AddPaneRow::item("pane.tab.target.stop", TARGET_BROWSER_STOP, PaneChoice::TargetBrowserStop, None));
+        }
+        rows.push(AddPaneRow::item("pane.tab.target.pair", TARGET_BROWSER_PAIR, PaneChoice::TargetBrowserPair, None));
     }
     rows.push(AddPaneRow::item("pane.tab.files", "Files", PaneChoice::Files, files));
     let available = terminal.is_none();

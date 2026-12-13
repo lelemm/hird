@@ -33,7 +33,11 @@ import dev.hird.android.core.get
 import dev.hird.android.core.objects
 import dev.hird.android.core.text
 import dev.hird.android.ui.transcript.PublicRow
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 private fun wakeAction(threadId: String, row: PublicRow, action: ActionItem) =
     mapOf("threadId" to threadId, "id" to row.id, "action" to action.id, "fallback" to true)
@@ -116,6 +120,10 @@ internal fun WakeHistoryRow(
     }
     val height = if (delivery) metrics.touch else metrics.oneLine
     val rule = metrics.dp("line", "hairline", 1f)
+    // What started a forge run (P627): the event's data, one muted line each, under the divider.
+    val details = ((row as? JsonObject)?.get("details") as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = height).then(hit).padding(vertical = metrics.xs),
         horizontalArrangement = Arrangement.spacedBy(metrics.s),
@@ -131,5 +139,7 @@ internal fun WakeHistoryRow(
                 weight = FontWeight.Bold.takeIf { delivery }, align = TextAlign.Center.takeIf { delivery })
         }
         if (delivery) Box(Modifier.weight(1f).height(rule).background(c.rule))
+    }
+    details.forEach { T(it, type.small, c.muted, maxLines = 1, align = TextAlign.Center) }
     }
 }

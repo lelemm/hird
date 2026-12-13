@@ -165,6 +165,15 @@ jobs:
         working-directory: daemon
         run: npm test
 
+      # target-browser.test.ts also checks the packaged manifest key against hirdd's EXTENSION_ID.
+      - name: Check the browser extension zip is reproducible
+        env:
+          HIRD_BUILD_ID: "1005"
+        run: |
+          node scripts/build-extension.mjs --out dist/first
+          node scripts/build-extension.mjs --out dist/second
+          cmp dist/first/*.zip dist/second/*.zip
+
       - name: Manifest script tests
         run: node --test scripts/make-manifest.test.mjs
 

@@ -204,6 +204,7 @@ fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Un
     }
     if (adding) {
         val shared = browser["addMenu"].objects
+        val targets = shared.filter { it["choice"].str.startsWith("targetBrowser") }
         val shellItems = shared.filter { it["choice"].str == "terminal" && it["shell"].text != null }
         val shellPaths = browser["shells"].objects.associate { it["path"].str to it["path"].text }
         val shells = shellItems.map { row ->
@@ -219,6 +220,11 @@ fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Un
             item("browser", "Browser", browser["reason"].text == null, browser["reason"].text ?: placement.label.takeIf { placement.device != null }),
         ) + listOfNotNull(
             switch?.let { item("host:$it", if (it == "pc") "Use PC for browser" else "Use this phone for browser") },
+            shared.firstOrNull { it["id"].str == "target-browser" }?.let { header ->
+                item("", header["label"].str, children = targets.map { row ->
+                    item(row["id"].str, row["label"].str, row["disabled"].text == null, row["disabled"].text)
+                })
+            },
             shared.firstOrNull { it["id"].str == "shells" && shells.isNotEmpty() }?.let { item("", it["label"].str, children = shells) },
         )
         ActionSheet("Open beside the chat", items, { setAdding(false) }) { a ->
@@ -228,6 +234,11 @@ fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Un
                 shellItems.any { it["id"].str == a.id } -> {
                     val shell = shellItems.first { it["id"].str == a.id }["shell"].str
                     send("terminal.new", mapOf("thread" to threadId, "shell" to shell))
+                }
+                targets.any { it["id"].str == a.id } -> {
+                    side?.chatChosen = false
+                    val row = targets.first { it["id"].str == a.id }
+                    send("browser." + row["choice"].str, mapOf("thread" to threadId, "pairing" to row["pairing"].text))
                 }
                 a.id == "browser" -> send("browser.new", mapOf("thread" to threadId))
                 a.id.startsWith("host:") -> send("browser.hostSelect", mapOf("thread" to threadId, "device" to a.id.removePrefix("host:")))
@@ -384,7 +395,7 @@ fun SideContent(browser: JsonElement?, threadId: String, side: SidePaneState, se
             "btw" -> BtwPane(browser["btw"], send)
             "plan" -> PlanningPane(browser["plan"], send)
             "markdown" -> ArtifactMarkdownPane(browser["markdown"])
-            "browser" -> if (tab != null && active != null) BrowserPane(browser, tab, threadId, active, send)
+            "browser", "targetBrowser" -> if (tab != null && active != null) BrowserPane(browser, tab, threadId, active, send)
             else -> {}
         }
         side.notice?.let { n ->

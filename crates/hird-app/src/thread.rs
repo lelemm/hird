@@ -888,7 +888,11 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
         }
         Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => return hird_core::design::row::ACTIVITY,
         Block::Copy { .. } => return 60.0,
-        Block::Wake { .. } => return hird_core::wake::TRANSCRIPT_HEIGHT,
+        Block::Wake { index } => {
+            #[allow(clippy::cast_precision_loss, reason = "at most DETAIL_LINES lines")]
+            let lines = hird_core::wake::run_details(&t.items()[*index]).len() as f32;
+            return hird_core::wake::TRANSCRIPT_HEIGHT + lines * hird_core::wake::DETAIL_LINE;
+        }
         Block::Compaction { summary, .. } => return hird_core::design::row::TWO
             + summary.as_ref().map_or(0.0, |_| hird_core::design::row::ACTIVITY),
         _ if flat => return 60.0,
@@ -2101,11 +2105,13 @@ fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &hird_core::state::AppState, 
     use hird_core::wake::{self, Row};
     let Some(row) = wake::row(item, zone) else { return };
     let mut run_of = None;
+    let mut details = Vec::new();
     let (label, divider) = match row {
         Row::Ended { label } => (label, false),
         Row::Delivery { label, .. } => (label, true),
-        Row::ScheduleRun { label, schedule } => {
+        Row::ScheduleRun { label, schedule, details: lines } => {
             run_of = Some(hird_core::schedules::ScheduleKey { target: key.target.clone(), id: schedule });
+            details = lines;
             (label, true)
         }
     };
@@ -2159,6 +2165,14 @@ fn wake_row(ui: &mut egui::Ui, p: &Palette, state: &hird_core::state::AppState, 
     } else {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
         crate::ux_side::record_visible(ui, "wake.schedule.ended", crate::ux::Painted::same(rect));
+    }
+    // What started a forge run (P627): the event's data under the divider, one muted line each,
+    // so the user sees what the agent was given.
+    for line in &details {
+        let (line_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), wake::DETAIL_LINE), Sense::hover());
+        let galley = ui.painter().layout_no_wrap(line.clone(), theme::ui(wake::CAPTION.size), p.text2);
+        let at = pos2((line_rect.center().x - galley.size().x / 2.0).max(line_rect.left()), line_rect.center().y - galley.size().y / 2.0);
+        ui.painter().with_clip_rect(line_rect.intersect(ui.clip_rect())).galley(at, galley, p.text2);
     }
 }
 

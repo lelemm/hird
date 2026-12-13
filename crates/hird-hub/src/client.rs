@@ -610,6 +610,7 @@ pub(crate) fn tcp_connect(addr: std::net::SocketAddr, local: Option<std::net::So
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_fork::rusty_fork_test;
 
     /// P620: in the background a TCP attach probes an idle link after 5 minutes, not 30 s.
     #[cfg(any(target_os = "android", target_os = "linux"))]
@@ -627,27 +628,31 @@ mod tests {
         assert_eq!(idle(), crate::tailnet::KEEPALIVE_IDLE);
     }
 
-    /// With nothing listening, a connect whose source is the destination's own address and
-    /// port reaches itself (TCP simultaneous open). The client refuses it and keeps nothing,
-    /// so the port is free for the hub at once.
-    #[test]
-    fn a_connection_to_itself_is_refused_and_closed() {
-        // Other tests and the runner use 127.0.0.1. Linux routes all of 127/8 to loopback,
-        // so a separate address avoids their ephemeral sockets while the probe binds its port.
-        #[cfg(target_os = "linux")]
-        let ip = [127, 0, 0, 42];
-        #[cfg(not(target_os = "linux"))]
-        let ip = [127, 0, 0, 1];
-        let addr = std::net::TcpListener::bind((std::net::Ipv4Addr::from(ip), 0))
-            .unwrap().local_addr().unwrap();
-        let err = tcp_connect(addr, Some(addr)).expect_err("a self-connect is never kept");
-        #[cfg(target_os = "linux")]
-        {
-            assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused, "{err}");
-            assert!(err.to_string().contains("nothing is listening"), "{err}");
+    // A parallel test spawning a process can pass the probe socket to its child until
+    // exec, even with CLOEXEC. Run alone so the immediate rebind tests our own close.
+    rusty_fork_test! {
+        /// With nothing listening, a connect whose source is the destination's own address and
+        /// port reaches itself (TCP simultaneous open). The client refuses it and keeps nothing,
+        /// so the port is free for the hub at once.
+        #[test]
+        fn a_connection_to_itself_is_refused_and_closed() {
+            // Other tests and the runner use 127.0.0.1. Linux routes all of 127/8 to loopback,
+            // so a separate address avoids their ephemeral sockets while the probe binds its port.
+            #[cfg(target_os = "linux")]
+            let ip = [127, 0, 0, 42];
+            #[cfg(not(target_os = "linux"))]
+            let ip = [127, 0, 0, 1];
+            let addr = std::net::TcpListener::bind((std::net::Ipv4Addr::from(ip), 0))
+                .unwrap().local_addr().unwrap();
+            let err = tcp_connect(addr, Some(addr)).expect_err("a self-connect is never kept");
+            #[cfg(target_os = "linux")]
+            {
+                assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused, "{err}");
+                assert!(err.to_string().contains("nothing is listening"), "{err}");
+            }
+            let _ = err;
+            std::net::TcpListener::bind(addr).expect("the port is free again for the hub");
         }
-        let _ = err;
-        std::net::TcpListener::bind(addr).expect("the port is free again for the hub");
     }
 
     #[test]

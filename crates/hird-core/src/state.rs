@@ -339,6 +339,8 @@ pub struct HubState {
     pub time_zone: Option<String>,
     pub effective_time_zone: Option<String>,
     pub thread_wake: bool,
+    /// The hub keeps "Tell me when it finishes" (P629, `hub/hello`'s `finishNotice`).
+    pub finish_notice: bool,
     /// The hub lists the other machines of its tailnet for **Transfer hub** (`hub/hello`'s
     /// `tailnetMachines`, P632).
     pub tailnet_machines: bool,
@@ -622,6 +624,8 @@ pub struct AppState {
     /// The checkouts each project's `hirdd` listed (`worktree/list`, P609), by window-unique
     /// project id. Absent: not asked yet.
     pub worktrees: BTreeMap<String, Vec<hird_protocol::WorktreeInfo>>,
+    /// The browser on the target (P638): browsers, pairings, threads' tabs, casts.
+    pub target_browser: crate::target_browser::TargetBrowserModel,
     /// The New worktree dialog (P609).
     pub new_worktree: Option<crate::worktrees::NewWorktree>,
     pub project_icons: Option<hird_protocol::attach::HubProjectIconListResult>,
@@ -704,6 +708,9 @@ pub struct ViewPref {
     pub unseen: bool,
     /// A worker retained in the ordinary thread list. Historical attribution remains.
     pub kept_as_thread: bool,
+    /// "Tell me when it finishes" (P629): how the hub tells the user; `None`: off.
+    #[serde(default)]
+    pub finish_notice: Option<hird_protocol::attach::FinishNotice>,
 }
 
 /// A change to view preferences: only the fields given change.
@@ -1151,7 +1158,16 @@ impl AppState {
             if let Some(u) = t.get("mutedUntil") {
                 e.muted_until = u.as_str().and_then(crate::time::parse_rfc3339);
             }
+            // The hub sends whole entries: no `finishNotice` is off.
+            e.finish_notice = t.get("finishNotice").and_then(serde_json::Value::as_str)
+                .map(hird_protocol::attach::FinishNotice::from)
+                .filter(|n| !matches!(n, hird_protocol::attach::FinishNotice::Unknown(_)));
         }
+    }
+
+    /// "Tell me when it finishes" on this thread (P629), when the hub keeps it.
+    pub fn finish_notice(&self, key: &ThreadKey) -> Option<&hird_protocol::attach::FinishNotice> {
+        self.view.get(key).filter(|_| self.hub.finish_notice).and_then(|v| v.finish_notice.as_ref())
     }
 
     /// The project a thread belongs to, if any: the user project its target resolved

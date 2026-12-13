@@ -174,6 +174,9 @@ fun ThreadScreen(
         it["id"].scalar == browser["active"].scalar && it["kind"].text in setOf("plan", "btw", "markdown")
     }
     val sideVisible = browser != null && side != null && !showsChat(browser, side)
+    val castVisible = sideVisible && browser["tabs"].objects.any {
+        it["id"].scalar == browser["active"].scalar && it["kind"].text == "targetBrowser"
+    }
     val leavePlan = {
         side?.chooseChat(browser)
         send("browser.chat", mapOf("thread" to threadId))
@@ -455,7 +458,7 @@ fun ThreadScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().then(if (castVisible) Modifier else Modifier.imePadding())) {
         // Short: the thread header and the tab strip share one row (P626).
         val tabsInHeader = short && browser != null && browser["tabs"].objects.isNotEmpty()
         Header(shell, (if (activePlanTab && sideVisible && !split) leavePlan else if (backToAgents != null && !short) returnToAgents else onBack).takeIf { showBack }, onNeeds, send, { headerSheet = true },

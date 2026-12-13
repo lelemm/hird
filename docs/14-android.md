@@ -324,6 +324,7 @@ wakes the radio for seconds. So it gets only what changes something it shows out
 | The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user — as patches |
 | Running threads, running workers and finished unread threads (P711) | A changed `hub/notifications/activity` snapshot at most once every 30 s, with no extra index rows |
 | An agent calling the user (`call_user`), the phone's own voice call | At once |
+| A thread the user asked about finished (P629, **Tell me when it finishes**): `hub/notifications/finished`, or its ring | At once; nothing about other finished threads |
 | A hub moving, the answer to a notification's Allow once / Deny | At once |
 | Everything else of the index (running, done, titles, previews, git), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; the phone syncs from its token when it comes back |
 | The phone's own saved-page refreshes | Not made; they resume in front |
@@ -498,11 +499,34 @@ Interaction on the other device moves the host back. Loopback previews travel th
 connection. Public pages use Android's network. See [Web preview](11-preview.md#android-p380-and-p444)
 and [host selection](11-preview.md#host-selection-confirmed-p444).
 
-**Proposed (P622–P625).** A third host, **Browser on target**: the browser runs on the
-thread's target and its tabs are cast to the phone as frames, from the same list of browsers
-and profiles as egui. A finger drives the page by touch and a connected mouse drives it as a
-mouse; the keyboard covers the cast. See
-[Browser on the target](11-preview.md#browser-on-the-target).
+### Browser on the target (P622, P625, P638, P680, P681)
+
+In a thread’s **+** menu, **Browsers on ‹machine›** lists the paired profiles from the
+shared controller. Choose a profile and enter an address, or choose **Pair a browser profile…**
+to open **Settings → Browsers**. That page shows the extension and connection status,
+a one-time code with Copy and the time left, Open for stopped profiles that can be launched,
+Forget and each permitted thread with Revoke. **Use this device's browser instead** closes
+the thread’s tabs on the machine. Choosing a profile gives the agent no permission. Its
+request appears in **Needs you** and in the conversation with Allow and Deny. The composer
+stays available while the request waits. Answering a copy in a parent conversation gives
+the decision to the worker that asked.
+
+Pressing **Go** or Enter finishes editing the target address. The field then follows the
+page through redirects. The toolbar offers **Stop loading** while the page loads and
+**Reload** once it finishes. Each tab follows its own profile’s connection. After a
+cast ends, **Show again** starts a new one once that profile is connected.
+
+Only the visible target tab casts. The controller sends one JPEG at a time in a separate
+`castFrame` view. Android decodes it off the UI thread and acknowledges it after drawing.
+A covered window or an ended cast shows a message over the last picture. The page gets the
+pane size in CSS pixels, the phone density and a mobile viewport. Each pointer event chooses
+touch or mouse by tool type. Finger samples carry all remaining points, and scroll sends wheel
+deltas. Android batches input once per display frame with the original event times, including
+historical moves. The target replays the spacing.
+
+An editable page field opens the keyboard. **Keyboard** in the toolbar also opens it.
+The keyboard covers the picture without moving or resizing the viewport. Composing text,
+committed text and key events travel separately. See [Browser on the target](11-preview.md#browser-on-the-target).
 
 ## Importing from the phone (Confirmed, P445)
 
@@ -557,8 +581,18 @@ where the hub reads it, and the field says so.
   over Settings, as the icon actions do ([07](07-ui.md#projects)). *Built:* the dialog lists the
   tiers as radio rows with their lines, from the same descriptor as the egui plate; the row's
   status says *Starts in Auto*.
-- **Tell me when it finishes (P629).** In a thread's menu. Its notification or ring reaches a
-  phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).
+- **Tell me when it finishes (P629).** Built. In a thread's menu (the action sheet shows
+  **Notify**, **Call me** and **Turn off** under it); the row shows a bell. Its notification
+  or ring reaches a phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).
+  The notification ("‹title› finished", "Done · on ‹machine›") is on its own channel,
+  *Threads that finished*; on the lock screen it reads only "A thread finished". A tap opens
+  the thread. Nothing is shown for the thread on screen while the app is in front.
+  Measured with `link_traffic.rs` (`a_phone_in_the_background`, 2026-12-12, the load above):
+  with nothing watched the background link carries the same as before it (21.6 KB both ways
+  on the wire in 127 s, against 21.9 KB on the base; most of it the roots' busy/idle patches
+  of this rig, whose ten "workers" are roots); with `HIRD_LT_WATCH=3` (three workers watched,
+  57 turn ends) 57 notices arrive, 1.8 KB on the wire (about 32 B each), and the wake-ups an
+  hour stay as they were (598 against 593), since a notice rides the burst of the turn's end.
 
 ## Open points
 

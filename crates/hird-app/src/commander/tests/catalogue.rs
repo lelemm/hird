@@ -128,6 +128,14 @@ fn enabled_fixture(app: &mut HirdApp, cmd: Cmd) -> ThreadKey {
                 app.browsers.terms.panel_select(&key, first);
             }
         }
+        Cmd::BrowserOnMachine => {
+            // The demo target lists a paired Edge profile once its daemon says it can.
+            let t = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap();
+            let mut d = t.entry.state.daemon.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({
+                "build": "test", "older": false, "schemaHashMatches": true })).unwrap());
+            d.target_browser = true;
+            t.entry.state.daemon = Some(d);
+        }
         Cmd::Paste => {
             #[cfg(feature = "desktop")]
             { app.files.test_clipboard_image = Some((1, 1, vec![200, 60, 50, 255])); }
@@ -246,6 +254,13 @@ fn commander_catalogue_activates_every_enabled_command_by_keyboard_and_pointer()
                 let ctx = egui::Context::default();
                 let mut app = crate::app::tests::demo_app(&ctx);
                 let key = enabled_fixture(&mut app, def.cmd);
+                if def.cmd == Cmd::BrowserOnMachine {
+                    assert!(!app.client.state.target_browser.lists.contains_key(&key.target));
+                    app.ui.commander = Some(CommanderUi::at(None, None));
+                    frame(&mut app, &ctx, vec![], &mut Vec::new());
+                    app.demo.as_ref().unwrap().drain();
+                    app.pump_demo();
+                }
                 let mut palette = CommanderUi::at(None, None);
                 if matches!(def.cmd, Cmd::AllowOnce | Cmd::AllowSession | Cmd::Deny) {
                     palette.card = Some((key.clone(), "f5".into()));

@@ -448,6 +448,7 @@ export class Daemon implements FrozenCoreHost {
     // An agent's schedule proposal (P627): raised by the mesh's tool, answered only by a client.
     this.mesh.schedules = this.schedules;
     this.schedules.notice = (threadId, text) => this.mesh.hirdNotice(threadId, text);
+    this.schedules.forge = this.forge;
     this.core.scheduleProposalAnswerer = (rt, rec, response, client) => this.schedules.answerProposal(rt, rec, response, client);
     this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
   }
@@ -870,6 +871,8 @@ export class Daemon implements FrozenCoreHost {
       await Promise.all(this.disconnecting);
       await this.hubHost?.waitForLaunch();
       phaseFinished("connection and request drain");
+      // A schedule's run already starting finishes starting (and is recorded) first.
+      await this.schedules.drain();
       await this.mesh.drainDispatches();
       await this.core.quiesce();
       phaseFinished("session save and provider quiescence");

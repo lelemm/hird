@@ -696,6 +696,7 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
         | Cmd::StartWsl
         | Cmd::TargetEnable
         | Cmd::RefreshProviders
+        | Cmd::BrowserOnMachine
         | Cmd::NewTerminalWithShell => {}
     }
     // A command that went to a thread leaves the caret in its composer (D149).
@@ -777,6 +778,11 @@ pub(crate) fn run_step(app: &mut HirdApp, cmd: Cmd, value: StepValue, actions: &
         StepValue::Retry(t) => actions.push(Action::Retry(t)),
         StepValue::TargetEnabled(t, on) => actions.push(Action::TargetEnabled(t, on)),
         StepValue::Refresh(t) => actions.push(Action::RefreshProviders(t, None)),
+        StepValue::TargetBrowser(pairing) => {
+            if let Some(k) = app.client.state.selected_thread().cloned() {
+                crate::preview_ui::add_pane_tab(app, &k, hird_core::pane_view::PaneChoice::TargetBrowser(pairing));
+            }
+        }
         StepValue::Shell(path, name) => {
             if let Some(k) = selected_terminal_key(app)
                 && let Err(e) = app.browsers.new_panel_terminal(&app.client, &k, Some(hird_protocol::TerminalShell { path, name }))
@@ -829,6 +835,9 @@ pub(crate) const SCROLL_ID: &str = "commander.scroll";
 /// The overlay, drawn after everything else.
 pub(crate) fn show(ctx: &egui::Context, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let Some(mut c) = app.ui.commander.take() else { return };
+    if !app.ui.settings && let Some(key) = app.client.state.selected_thread().cloned() {
+        app.client.target_browser_refresh(&key.target);
+    }
     let Keys { nav, esc, back } = std::mem::take(&mut c.keys);
     if esc || back {
         if c.step.is_some() {

@@ -10,6 +10,7 @@
 
 pub(crate) mod build;
 mod terminal;
+mod target_browser;
 pub mod voice;
 mod diffs;
 mod sidepane;
@@ -96,11 +97,13 @@ pub enum Scene {
     /// The side panes on users-service: its worktree with every git mark, files, diffs, a
     /// terminal; in the transcript a screenshot from a tool, a diagram and published files.
     SidePanes,
+    /// The agent asks for access to a paired browser profile.
+    BrowserPermission,
 }
 
 impl Scene {
     /// Every scene, for the demo menu.
-    pub const ALL: [Scene; 17] = [
+    pub const ALL: [Scene; 18] = [
         Scene::RequestStates,
         Scene::Permission,
         Scene::Notices,
@@ -118,6 +121,7 @@ impl Scene {
         Scene::ManyAgents,
         Scene::ModeChange,
         Scene::SidePanes,
+        Scene::BrowserPermission,
     ];
 
     /// Menu label.
@@ -139,6 +143,7 @@ impl Scene {
             Scene::HarnessSubagents => "Claude Code's own subagents under search-service",
             Scene::QueueWhileRunning => "billing-service is working; two messages wait in its queue",
             Scene::ModeChange => "Permission modes across running workers",
+            Scene::BrowserPermission => "Browser permission and a paired profile (users-service)",
             Scene::SidePanes => "Side panes: files, diffs, a terminal, images (users-service)",
             Scene::ManyAgents => "An orchestrator with 30 agents, most of them finished",
         }
@@ -187,6 +192,7 @@ struct Inner {
     catalog_fixture: Option<Vec<hird_protocol::CatalogSkill>>,
     hello_fixture: Option<attach::HelloResult>,
     always: bool,
+    target_browser: target_browser::DemoTargetBrowser,
     auto_settle_on_pr_merge: bool,
     notifications: hird_protocol::attach::NotificationSettings,
     /// The request feed (`hub/notifications/subscribe`), once a client asked for it, and the
@@ -268,13 +274,18 @@ impl HubLink for DemoHub {
 }
 
 impl DemoHub {
+    /// The browser-on-target requests the window sent (method, params), oldest first.
+    pub fn target_browser_seen(&self) -> Vec<(String, Value)> {
+        self.inner.borrow().target_browser.seen.clone()
+    }
+
     /// A hub for a scenario; `now` is the story's present (seconds since the epoch).
     pub fn new(scenario: Scenario, now: i64) -> Self {
         let fleet = match scenario {
             Scenario::Fleet => Fleet::standard(now),
             Scenario::Fresh => Fleet::fresh(now),
         };
-        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
+        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, auto_settle_on_pr_merge: false, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default(), target_browser: Default::default() })) }
     }
 
     /// Seed the editable catalogue used by Settings review scenes.
@@ -295,6 +306,7 @@ impl DemoHub {
             thread_family_retention: None,
             thread_family_delete: None,
             thread_wake: None,
+            finish_notice: Some(true),
             tailnet_machines: None,
             message_source: None,
             latest_family_retention: None,
@@ -760,7 +772,7 @@ impl Inner {
                         json!({
                             "target": k.target, "threadId": k.thread, "pinned": v.pinned, "settled": v.settled, "muted": v.muted,
                             "mutedUntil": v.muted_until.map(crate::time::format_rfc3339), "dismissed": v.dismissed,
-                            "unseen": v.unseen,
+                            "unseen": v.unseen, "finishNotice": v.finish_notice,
                         })
                     })
                     .collect();
@@ -942,6 +954,9 @@ impl Inner {
             if let Some(u) = params.get("mutedUntil") {
                 v.muted_until = u.as_str().and_then(crate::time::parse_rfc3339);
             }
+            if let Some(n) = params.get("finishNotice") {
+                v.finish_notice = n.as_str().map(hird_protocol::attach::FinishNotice::from);
+            }
         }
     }
 
@@ -1036,6 +1051,9 @@ impl Inner {
 
     fn routed_request(&mut self, id: RpcId, target: &TargetId, method: &str, p: &Value) {
         let thread = |p: &Value, field: &str| p.get(field).and_then(Value::as_str).map(|t| ThreadKey::new(target.clone(), t));
+        if method.starts_with("targetBrowser/") {
+            return self.target_browser_request(id, target, method, p);
+        }
         match method {
             m::PROVIDER_LIST => {
                 let providers = self.fleet.providers.get(target).cloned().unwrap_or_default();
@@ -2117,7 +2135,9 @@ impl Inner {
         }
         self.schedule(0, Pending::State(k2.clone(), ThreadState::Running));
         let turn = item_v.turn_id.clone();
-        let text = if denied { "Understood · I will not run it. Tell me how you would like to proceed." } else { "Done. The command finished without errors." };
+        let text = if let RequestResponse::BrowserPermission(answer) = &response {
+            if answer.allow { "Browser permission granted." } else { "Browser permission denied." }
+        } else if denied { "Understood · I will not run it. Tell me how you would like to proceed." } else { "Done. The command finished without errors." };
         self.schedule(6, Pending::Event(k2.clone(), ThreadEvent::ItemCompleted(ItemEvent { item: done(&format!("{}-after", item_v.id), turn.as_str(), agent(text)) })));
         self.schedule(1, Pending::Event(k2.clone(), ThreadEvent::TurnCompleted(TurnCompletedEvent { turn_id: turn, status: TurnStatus::Completed, usage: None, error: None, at: None })));
         self.schedule(0, Pending::State(k2, ThreadState::Idle));
@@ -2249,10 +2269,12 @@ impl Inner {
                     return;
                 }
                 let list = self.fleet.schedules.entry(target.clone()).or_default();
-                let next = Some(crate::time::timestamp(self.fleet.base + 3600));
+                // An event has no next run (P627).
+                let next = matches!(draft.when, hird_protocol::ScheduleWhen::Weekly(_)).then(|| crate::time::timestamp(self.fleet.base + 3600));
                 let s = match sid.and_then(|sid| list.iter_mut().find(|s| s.id == sid)) {
                     Some(s) => {
                         s.draft = draft;
+                        s.next_run_at = next;
                         s.clone()
                     }
                     None => {
@@ -2377,7 +2399,7 @@ impl Inner {
         let users = k(USERS);
         for t in &mut self.fleet.targets {
             if t.id == users.target {
-                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, worktree_base: true, remote_desktop: false, schedules: false, project_clone: false, terminal_unavailable_reason: None });
+                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, target_browser: true, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
             }
         }
         self.targets_changed();
@@ -2449,7 +2471,7 @@ impl Inner {
         t.state = ConnectionState {
             status,
             detail: detail.map(str::to_owned),
-            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, worktree_base: false, remote_desktop: false, schedules: false, project_clone: false, terminal_unavailable_reason: None }),
+            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, target_browser: false, worktree_base: false, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None }),
             update: None,
         };
         if let Some(e) = enabled {
@@ -2463,6 +2485,20 @@ impl Inner {
         let base = self.fleet.base;
         match scene {
             Scene::SidePanes => self.play_side_panes(),
+            Scene::BrowserPermission => {
+                self.play_side_panes();
+                let users = k(USERS);
+                let body = ItemBody::Request(hird_protocol::RequestItem {
+                    dismiss_stops_turn: None, dismissible: None, request_id: "bp-demo".into(),
+                    blocking: false, state: RequestState::Pending, resolution: None,
+                    body: hird_protocol::RequestBody::BrowserPermission(hird_protocol::BrowserPermissionRequest {
+                        pairing: target_browser::PAIRING.into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
+                        summary: "Open https://crm.contoso.example/customers in a new window".into(),
+                    }),
+                });
+                self.emit_now(&users, ThreadEvent::ItemStarted(ItemEvent { item: item("u-browser", "u-t2", ItemStatus::InProgress, body) }));
+                self.set_state_now(&users, ThreadState::NeedsAttention);
+            }
             Scene::ModeChange => {
                 let ci = k(CI);
                 if let Some(t) = self.fleet.threads.get_mut(&ci) {
@@ -2607,7 +2643,7 @@ impl Inner {
                 }
                 // This hirdd can change the time limit (Capability::BudgetTimeLimit).
                 if let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == root.target().as_ref()) {
-                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, worktree_base: true, remote_desktop: false, schedules: false, project_clone: false, terminal_unavailable_reason: None });
+                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, target_browser: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
                 }
                 self.targets_changed();
                 // What the root's target says when its budget changes (D164).

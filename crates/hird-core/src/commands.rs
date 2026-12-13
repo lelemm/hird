@@ -121,6 +121,8 @@ pub enum Cmd {
     AddSsh,
     AddWsl,
     RefreshProviders,
+    /// A tab in a paired profile of the user's own browser on the thread's machine (P638).
+    BrowserOnMachine,
     // Terminal (P338)
     ToggleTerminalPanel,
     NewTerminal,
@@ -244,6 +246,8 @@ pub enum StepKind {
     MoveTo,
     /// One of the open thread's machine's shells, for a new terminal (P338).
     Shell,
+    /// One of the open thread's machine's paired browser profiles (P638).
+    TargetBrowser,
 }
 
 /// One row of the table.
@@ -378,6 +382,7 @@ pub static COMMANDS: &[CommandDef] = &[
     // ── Terminal
     def(Cmd::ToggleTerminalPanel, "toggle-terminal-panel", "Toggle terminal panel", "Open or close the terminal panel under the composer.", &["shell", "console", "bash", "powershell", "panel"], G::Terminal, &["Ctrl+`"]),
     def(Cmd::NewTerminal, "new-terminal", "New terminal", "Add a terminal with the default shell to the panel.", &["shell", "console", "bash", "powershell"], G::Terminal, &["Ctrl+Shift+`"]),
+    step(def(Cmd::BrowserOnMachine, "browser-on-machine", "Browser on the machine…", "Open a tab in one of your paired browser profiles on the open thread's machine.", &["edge", "chrome", "brave", "profile", "browser", "target"], G::Targets, &[]), StepKind::TargetBrowser),
     step(def(Cmd::NewTerminalWithShell, "new-terminal-with-shell", "New terminal with shell…", "Choose one of the machine's shells; adds it to the panel.", &["shell", "console", "cmd", "zsh", "pwsh"], G::Terminal, &[]), StepKind::Shell),
     local(def(Cmd::NextTerminal, "next-terminal", "Next terminal", "Switch to the panel's next terminal tab.", &["tab", "shell"], G::Terminal, &["Ctrl+PageDown"]), "in a terminal"),
     local(def(Cmd::PrevTerminal, "prev-terminal", "Previous terminal", "Switch to the panel's previous terminal tab.", &["tab", "shell"], G::Terminal, &["Ctrl+PageUp"]), "in a terminal"),
@@ -768,6 +773,13 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         Cmd::AddWsl => if ctx.host_windows { Avail::Enabled } else { Avail::Hidden },
         Cmd::TargetEnable => when(!st.targets.is_empty(), "No targets yet"),
         Cmd::RefreshProviders => when(st.targets.iter().any(|t| t.connected()), "No target is connected"),
+        Cmd::BrowserOnMachine => match thread {
+            None => Avail::Hidden,
+            Some(k) if !st.target_browser.lists.contains_key(&k.target)
+                && st.target(&k.target).is_some_and(|t| t.connected() && t.entry.state.daemon.as_ref().is_some_and(|d| d.target_browser)) =>
+                off("Loading browser profiles…"),
+            Some(k) => when(!st.target_browser.paired(&k.target).is_empty(), "Pair a browser profile on this machine in Settings → Browsers"),
+        },
         Cmd::HideToTray => when(ctx.has_tray, "There is no tray icon on this system"),
         Cmd::ToggleTerminalPanel | Cmd::NewTerminal | Cmd::NewTerminalWithShell => match terminal_panel_key(st, thread, ctx.draft).as_ref() {
             None => off("Choose a connected machine first"),
@@ -940,6 +952,8 @@ pub enum StepValue {
     Refresh(TargetId),
     /// A new terminal with this shell (`path`, `name`).
     Shell(String, String),
+    /// A new tab in this paired browser profile on the thread's machine.
+    TargetBrowser(String),
 }
 
 /// One row of a step.
@@ -1137,6 +1151,13 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
             .targets
             .iter()
             .filter_map(|t| st.stopped_distro(&t.entry.id).map(|d| item(d, Some(t.entry.name.to_string()), StepValue::Retry(t.entry.id.clone()), false)))
+            .collect(),
+        StepKind::TargetBrowser => ctx
+            .thread
+            .map(|k| st.target_browser.paired(&k.target))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| item(p.label, Some(if p.connected { "running".into() } else { "not running · HIRD opens it".into() }), StepValue::TargetBrowser(p.pairing), false))
             .collect(),
         StepKind::Shell => ctx
             .terminal

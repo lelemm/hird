@@ -104,6 +104,7 @@ impl Desktops {
                     },
                     locked: false,
                     forked: false,
+                    bell: false,
                     flow: None,
                     state: None,
                     trailing: label.into(),

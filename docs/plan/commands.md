@@ -136,6 +136,7 @@ Keys marked **new** are proposals; existing ones are kept. "—" means no defaul
 | Enable / disable a target… | — | — |
 | Add an SSH target… / Add WSL… | Open the add form. | — |
 | Refresh providers and models… | Re-read a target's harnesses. | — |
+| Browser on the machine… | Open a tab in one of your paired browser profiles on the open thread's machine (P638). | — |
 
 ### Terminal (P338)
 

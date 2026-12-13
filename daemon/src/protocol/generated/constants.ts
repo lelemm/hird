@@ -156,6 +156,22 @@ import type {
   SkillsListParams,
   SkillsListResult,
   StreamCreditParams,
+  TargetBrowserCastParams,
+  TargetBrowserCastRef,
+  TargetBrowserCastState,
+  TargetBrowserFrame,
+  TargetBrowserFrameAckParams,
+  TargetBrowserInputParams,
+  TargetBrowserListResult,
+  TargetBrowserOpenParams,
+  TargetBrowserPairParams,
+  TargetBrowserPairResult,
+  TargetBrowserRevokeParams,
+  TargetBrowserTabParams,
+  TargetBrowserThreadParams,
+  TargetBrowserThreadState,
+  TargetBrowserUnpairParams,
+  TargetBrowserUseParams,
   TargetTelemetry,
   TerminalAttachParams,
   TerminalAttachResult,
@@ -433,6 +449,18 @@ export const METHODS = {
   SCHEDULE_SET_PAUSED: "schedule/setPaused",
   SCHEDULE_RUN_NOW: "schedule/runNow",
   SCHEDULE_DELETE: "schedule/delete",
+  TARGET_BROWSER_LIST: "targetBrowser/list",
+  TARGET_BROWSER_PAIR: "targetBrowser/pair",
+  TARGET_BROWSER_UNPAIR: "targetBrowser/unpair",
+  TARGET_BROWSER_REVOKE: "targetBrowser/revoke",
+  TARGET_BROWSER_OPEN: "targetBrowser/open",
+  TARGET_BROWSER_TABS: "targetBrowser/tabs",
+  TARGET_BROWSER_USE: "targetBrowser/use",
+  TARGET_BROWSER_TAB: "targetBrowser/tab",
+  TARGET_BROWSER_CAST: "targetBrowser/cast",
+  TARGET_BROWSER_UNCAST: "targetBrowser/uncast",
+  TARGET_BROWSER_FRAME_ACK: "targetBrowser/frameAck",
+  TARGET_BROWSER_INPUT: "targetBrowser/input",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
   MESH_RECEIPT: "mesh/receipt",
@@ -464,6 +492,11 @@ export const NOTIFICATIONS = {
   PROJECT_ICON_PROGRESS: "projectIcon/progress",
   PROJECT_UPDATED: "project/updated",
   SCHEDULE_CHANGED: "schedule/changed",
+  TARGET_BROWSER_CHANGED: "targetBrowser/changed",
+  TARGET_BROWSER_TABS_CHANGED: "targetBrowser/tabsChanged",
+  TARGET_BROWSER_FRAME: "targetBrowser/frame",
+  TARGET_BROWSER_CAST_CLOSED: "targetBrowser/castClosed",
+  TARGET_BROWSER_CAST_STATE: "targetBrowser/castState",
   DISCOVERY_UPDATED: "discovery/updated",
   TERMINAL_DETACH: "terminal/detach",
   TERMINAL_EXITED: "terminal/exited",
@@ -833,6 +866,30 @@ export interface RequestMap {
   "schedule/runNow": { params: ScheduleIdParams; result: ScheduleResult };
   /** **Delete** a schedule. Its runs stay as ordinary threads. */
   "schedule/delete": { params: ScheduleIdParams; result: Empty };
+  /** The target's browsers and profiles, with the extension's state in each. */
+  "targetBrowser/list": { params: Empty; result: TargetBrowserListResult };
+  /** Issue a one-time code for pairing a profile's extension. */
+  "targetBrowser/pair": { params: TargetBrowserPairParams; result: TargetBrowserPairResult };
+  /** Forget a pairing. */
+  "targetBrowser/unpair": { params: TargetBrowserUnpairParams; result: Empty };
+  /** Take back a thread's permission to use a paired profile (P680). */
+  "targetBrowser/revoke": { params: TargetBrowserRevokeParams; result: Empty };
+  /** Open a profile that is not running. */
+  "targetBrowser/open": { params: TargetBrowserOpenParams; result: Empty };
+  /** A thread's browser on the target: its profile and tabs. */
+  "targetBrowser/tabs": { params: TargetBrowserThreadParams; result: TargetBrowserThreadState };
+  /** Make a thread use a paired profile for its browser, or stop. */
+  "targetBrowser/use": { params: TargetBrowserUseParams; result: TargetBrowserThreadState };
+  /** The user opens, closes or navigates one of the thread's target tabs. */
+  "targetBrowser/tab": { params: TargetBrowserTabParams; result: TargetBrowserThreadState };
+  /** Start casting a tab to the calling client (the hub routes its frames to that client only). */
+  "targetBrowser/cast": { params: TargetBrowserCastParams; result: Empty };
+  /** Stop a cast. */
+  "targetBrowser/uncast": { params: TargetBrowserCastRef; result: Empty };
+  /** The client drew a frame; the next may come. */
+  "targetBrowser/frameAck": { params: TargetBrowserFrameAckParams; result: Empty };
+  /** Timed input for a cast tab. */
+  "targetBrowser/input": { params: TargetBrowserInputParams; result: Empty };
   /** Target → hub: carry a message to another target; answered once durably queued. */
   "mesh/relay": { params: MeshRelayParams; result: MeshReceiptResult };
   /** Hub → target: put a message into a recipient's mailbox; answered once on disk. */
@@ -891,6 +948,16 @@ export interface NotificationMap {
   "project/updated": ProjectListResult;
   /** A schedule was saved, ran, was paused or deleted (P627). The hub relays it. */
   "schedule/changed": ScheduleChangedParams;
+  /** The target's browsers, profiles or pairings changed (P638); carries the whole list. */
+  "targetBrowser/changed": TargetBrowserListResult;
+  /** A thread's target tabs or profile changed. */
+  "targetBrowser/tabsChanged": TargetBrowserThreadState;
+  /** A cast frame, for the casting client only. */
+  "targetBrowser/frame": TargetBrowserFrame;
+  /** Hub → `hirdd`: the window that cast this has gone; stop the cast. */
+  "targetBrowser/castClosed": TargetBrowserCastRef;
+  /** A cast's page state, focus, stall or end, for the casting client only. */
+  "targetBrowser/castState": TargetBrowserCastState;
   /** The discovery caps changed. */
   "discovery/updated": DiscoveryCapsResult;
   /** Release one terminal attachment. */
@@ -1093,6 +1160,18 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "schedule/setPaused": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "schedule/runNow": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "schedule/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/pair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/unpair": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/revoke": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/open": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/tabs": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/use": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/tab": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/cast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/uncast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/frameAck": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/input": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/receipt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -1130,6 +1209,11 @@ export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: Notific
   "projectIcon/progress": { direction: "daemonToHost", class: "control" },
   "project/updated": { direction: "daemonToHost", class: "control" },
   "schedule/changed": { direction: "daemonToHost", class: "control" },
+  "targetBrowser/changed": { direction: "daemonToHost", class: "control" },
+  "targetBrowser/tabsChanged": { direction: "daemonToHost", class: "control" },
+  "targetBrowser/frame": { direction: "daemonToHost", class: "bulk" },
+  "targetBrowser/castClosed": { direction: "hostToDaemon", class: "control" },
+  "targetBrowser/castState": { direction: "daemonToHost", class: "control" },
   "discovery/updated": { direction: "daemonToHost", class: "control" },
   "terminal/detach": { direction: "hostToDaemon", class: "control" },
   "terminal/exited": { direction: "daemonToHost", class: "control" },

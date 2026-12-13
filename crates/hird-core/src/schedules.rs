@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use hird_protocol::{
-    InstanceId, ModeId, OpId, Schedule, ScheduleDraft, ScheduleId, ScheduleRunMode, ScheduleRunOutcome, ScheduleWhen,
+    ForgeEventKind, ForgeWhen, InstanceId, ModeId, OpId, Schedule, ScheduleDraft, ScheduleId, ScheduleRunMode, ScheduleRunOutcome, ScheduleWhen,
     TargetId, TargetPath, WeeklyWhen,
 };
 
@@ -30,6 +30,8 @@ pub const LEAD: &str = "create a thread for";
 pub const SAVE: &str = "Save";
 /// N37: a never-ask mode is confirmed on one thread each time and never remembered.
 pub const NEVER_ASK: &str = "A mode that never asks cannot be saved in a schedule. Choose another mode.";
+/// No mode chosen, and the harness does not say which mode it starts in.
+pub const UNKNOWN_MODE: &str = "Choose a mode: this harness does not say which mode it starts in, and a schedule runs with nobody there to approve.";
 /// Saving needs the hub's user time, which the schedule keeps so it can fire with the hub away.
 pub const NO_ZONE: &str = "The hub's time zone is not known yet.";
 /// A schedule draft with no project yet.
@@ -40,6 +42,8 @@ pub const EMPTY_PROMPT: &str = "Write the prompt each run sends.";
 pub const NO_DAYS: &str = "Choose at least one day.";
 /// A schedule saves its prompt's text only.
 pub const NO_ATTACHMENTS: &str = "A schedule saves only the prompt's text. Remove the attachments and code excerpts first.";
+/// A saved schedule's draft was moved to a project on another machine.
+pub const SAVED_ELSEWHERE: &str = "A schedule stays on the machine it was saved on.";
 /// A proposal is saved on the machine of the thread that proposed it.
 pub const PROPOSAL_ELSEWHERE: &str = "A proposed schedule is saved on the machine that proposed it.";
 /// Plan Mode is on: a schedule's runs do not start in it.
@@ -118,15 +122,29 @@ pub struct ScheduleForm {
     /// **Edit…** on an agent's proposal: Save answers that request (the thread, the request)
     /// instead of sending `schedule/save`.
     pub proposal: Option<(ThreadKey, hird_protocol::RequestId)>,
+    /// A forge event instead of days and an hour (P627), with the branch for checks.
+    pub forge: Option<ForgeEventKind>,
+    /// The branch whose checks are watched (`checksFailed`).
+    pub branch: String,
     /// What was sent under `op`: an uncertain save is settled with exactly this before an
     /// edited draft is sent as a new operation.
     pub sent: Option<serde_json::Value>,
+    /// The machine `sent` went to: an uncertain save is settled there, wherever the draft's
+    /// project is now.
+    pub sent_to: Option<hird_protocol::TargetId>,
+    /// The machine a saved schedule is on (with `id`): it stays there, whatever project the
+    /// draft is pointed at.
+    pub owner: Option<TargetId>,
+    /// The time zone a saved schedule's hour is in. Kept when it is edited, so a change of the
+    /// hub's zone does not move its runs; `None` for a new one, which takes the hub's.
+    pub zone: Option<String>,
 }
 
 impl Default for ScheduleForm {
     fn default() -> Self {
         Self { id: None, title: String::new(), days: vec![1, 2, 3, 4, 5], hour: 8, minute: 0,
-            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None, proposal: None, sent: None }
+            run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None, proposal: None,
+            forge: None, branch: String::new(), sent: None, sent_to: None, owner: None, zone: None }
     }
 }
 
@@ -135,10 +153,18 @@ impl ScheduleForm {
     pub fn of(schedule: &Schedule) -> Self {
         let mut form = Self { id: Some(schedule.id.clone()), title: schedule.draft.title.clone(),
             run_mode: schedule.draft.run_mode.clone(), ..Self::default() };
-        if let ScheduleWhen::Weekly(w) = &schedule.draft.when {
-            form.days = normal_days(&w.days);
-            form.hour = w.hour.min(23);
-            form.minute = w.minute.min(59);
+        match &schedule.draft.when {
+            ScheduleWhen::Weekly(w) => {
+                form.days = normal_days(&w.days);
+                form.hour = w.hour.min(23);
+                form.minute = w.minute.min(59);
+                form.zone = Some(w.time_zone.clone()).filter(|z| !z.is_empty());
+            }
+            ScheduleWhen::Forge(f) => {
+                form.forge = Some(f.event.clone());
+                form.branch = f.branch.clone().unwrap_or_default();
+            }
+            ScheduleWhen::Unknown(_) => {}
         }
         form
     }
@@ -233,9 +259,52 @@ pub fn when_words(when: &ScheduleWhen) -> String {
             };
             format!("{days} {:02}:{:02}", w.hour.min(23), w.minute.min(59))
         }
+        ScheduleWhen::Forge(f) => forge_words(&f.event, f.branch.as_deref()),
         ScheduleWhen::Unknown(_) => "Unknown schedule".to_owned(),
     }
 }
+
+/// The forge events a schedule can run on, in menu order, with their words (P627).
+pub const FORGE_EVENTS: [(ForgeEventKind, &str); 3] = [
+    (ForgeEventKind::ChecksFailed, "When checks fail on"),
+    (ForgeEventKind::ReviewRequested, "When a review is asked of you"),
+    (ForgeEventKind::IssueAssigned, "When an issue is assigned to you"),
+];
+
+/// "When checks fail on main", "When a review is asked of you", …
+pub fn forge_words(event: &ForgeEventKind, branch: Option<&str>) -> String {
+    match event {
+        ForgeEventKind::ChecksFailed => format!("When checks fail on {}", branch.filter(|b| !b.is_empty()).unwrap_or("…")),
+        ForgeEventKind::ReviewRequested => FORGE_EVENTS[1].1.to_owned(),
+        ForgeEventKind::IssueAssigned => FORGE_EVENTS[2].1.to_owned(),
+        ForgeEventKind::Unknown(other) => format!("When {other}"),
+    }
+}
+
+/// The *when* kind choices of a schedule draft: days and an hour, then the forge events when
+/// the target's `hirdd` reads them. The id is `weekly` or the event's wire name.
+pub fn when_kinds(state: &AppState, target: Option<&TargetId>) -> Vec<(String, &'static str)> {
+    let mut kinds = vec![("weekly".to_owned(), "Every …")];
+    if target.is_some_and(|t| forge_supported(state, t)) {
+        kinds.extend(FORGE_EVENTS.iter().map(|(e, words)| (e.to_string(), *words)));
+    }
+    kinds
+}
+
+/// Sets the *when* kind from its id (`weekly` or a forge event).
+pub fn set_kind(form: &mut ScheduleForm, id: &str) {
+    form.forge = FORGE_EVENTS.iter().map(|(e, _)| e).find(|e| e.to_string() == id).cloned();
+}
+
+/// Whether the target's `hirdd` runs schedules on forge events.
+pub fn forge_supported(state: &AppState, target: &TargetId) -> bool {
+    supported(state, target) && state.target(target).is_some_and(|t| t.entry.state.daemon.as_ref().is_some_and(|d| d.schedule_forge_events))
+}
+
+/// A forge *when* needs a branch for checks.
+pub const NO_BRANCH: &str = "Name the branch whose checks are watched.";
+/// The target cannot read forge events.
+pub const NO_FORGE: &str = "This machine's hirdd cannot run schedules on forge events yet; update it.";
 
 /// Whether the target's `hirdd` keeps schedules.
 pub fn supported(state: &AppState, target: &TargetId) -> bool {
@@ -267,16 +336,23 @@ pub fn blocked(state: &AppState, draft: &NewThreadDraft) -> Option<&'static str>
     if draft.cwd.is_none() {
         return Some(CHOOSE_PROJECT);
     }
-    if form.days.is_empty() {
-        return Some(NO_DAYS);
+    match &form.forge {
+        None if form.days.is_empty() => return Some(NO_DAYS),
+        Some(_) if !forge_supported(state, target) => return Some(NO_FORGE),
+        Some(ForgeEventKind::ChecksFailed) if form.branch.trim().is_empty() => return Some(NO_BRANCH),
+        _ => {}
     }
     if let Some(instance) = instance_of(state, draft) {
-        // No mode chosen runs in the harness's default, which `hirdd` refuses too when it
-        // never asks.
-        let mode = draft.mode.clone().or_else(|| state.target(target).and_then(|t| t.provider(&instance))
-            .and_then(|p| p.modes.iter().find(|m| m.is_default).map(|m| m.id.clone())));
-        if mode.is_some_and(|mode| never_asks(state, target, &instance, &mode)) {
-            return Some(NEVER_ASK);
+        // The mode the draft shows: the one chosen, else its project's default tier's (P628).
+        // None runs in the harness's default, which `hirdd` refuses too when it never asks —
+        // and when the harness does not say which mode that is (it may never ask).
+        let provider = state.target(target).and_then(|t| t.provider(&instance));
+        let mode = crate::project_defaults::draft_mode(state, draft)
+            .or_else(|| provider.and_then(|p| p.modes.iter().find(|m| m.is_default).map(|m| m.id.clone())));
+        match mode {
+            Some(mode) if never_asks(state, target, &instance, &mode) => return Some(NEVER_ASK),
+            None if provider.is_some() => return Some(UNKNOWN_MODE),
+            _ => {}
         }
     }
     if draft.draft.text.trim().is_empty() {
@@ -290,10 +366,15 @@ pub fn blocked(state: &AppState, draft: &NewThreadDraft) -> Option<&'static str>
     if draft.plan_mode {
         return Some(NO_PLAN);
     }
-    if state.hub.effective_time_zone.is_none() {
+    if form.forge.is_none() && form_zone(state, form).is_none() {
         return Some(NO_ZONE);
     }
     None
+}
+
+/// The time zone a schedule draft's hour is in: its saved one, else the hub's.
+pub fn form_zone(state: &AppState, form: &ScheduleForm) -> Option<String> {
+    form.zone.clone().or_else(|| state.hub.effective_time_zone.clone())
 }
 
 /// What `schedule/save` sends for a schedule draft, or why it cannot be saved.
@@ -304,19 +385,27 @@ pub fn wire_draft(state: &AppState, draft: &NewThreadDraft) -> Result<ScheduleDr
     let form = draft.schedule.as_ref().ok_or(CHOOSE_PROJECT)?;
     let instance = instance_of(state, draft).ok_or(CHOOSE_PROJECT)?;
     let cwd: TargetPath = draft.cwd.clone().ok_or(CHOOSE_PROJECT)?;
-    let zone = state.hub.effective_time_zone.clone().ok_or(NO_ZONE)?;
+    let zone = form_zone(state, form).unwrap_or_default();
     let project = draft.project.as_deref().and_then(|id| state.project(id)).map(|p| hird_protocol::ProjectId::new(p.wire_id.clone()));
     let prompt = draft.draft.text.trim().to_owned();
     let title = if form.title.trim().is_empty() { first_line(&prompt) } else { form.title.trim().to_owned() };
     Ok(ScheduleDraft {
         title,
-        when: ScheduleWhen::Weekly(WeeklyWhen { days: normal_days(&form.days), hour: form.hour, minute: form.minute, time_zone: zone }),
+        when: match &form.forge {
+            None => ScheduleWhen::Weekly(WeeklyWhen { days: normal_days(&form.days), hour: form.hour, minute: form.minute, time_zone: zone }),
+            Some(event) => ScheduleWhen::Forge(ForgeWhen {
+                event: event.clone(),
+                branch: (*event == ForgeEventKind::ChecksFailed).then(|| form.branch.trim().to_owned()),
+            }),
+        },
         instance,
         project,
         cwd,
         model: draft.model.clone(),
         effort: draft.effort.clone(),
-        mode: draft.mode.clone(),
+        // As shown and as an ordinary start sends it: the project's default tier's mode when
+        // none was chosen.
+        mode: crate::project_defaults::draft_mode(state, draft),
         prompt,
         run_mode: form.run_mode.clone(),
     })
@@ -340,7 +429,7 @@ pub fn fill_draft(state: &AppState, target: &TargetId, schedule: &Schedule, draf
     draft.effort = s.effort.clone();
     draft.mode = s.mode.clone();
     draft.draft.text = s.prompt.clone();
-    draft.schedule = Some(ScheduleForm::of(schedule));
+    draft.schedule = Some(ScheduleForm { owner: Some(target.clone()), ..ScheduleForm::of(schedule) });
 }
 
 /// A new schedule's header title.
@@ -361,7 +450,8 @@ pub fn draft_title(draft: &NewThreadDraft) -> Option<String> {
 
 /// The open schedule's key, if the draft edits a saved schedule.
 pub fn key_of(draft: &NewThreadDraft) -> Option<ScheduleKey> {
-    Some(ScheduleKey { target: draft.target.clone()?, id: draft.schedule.as_ref()?.id.clone()? })
+    let form = draft.schedule.as_ref()?;
+    Some(ScheduleKey { target: form.owner.clone().or_else(|| draft.target.clone())?, id: form.id.clone()? })
 }
 
 /// A saved schedule.
@@ -387,8 +477,13 @@ pub fn remove(schedules: &mut BTreeMap<TargetId, Vec<Schedule>>, target: &Target
 
 /// The runs of a schedule: the threads on its target that name it, newest first.
 pub fn runs(state: &AppState, key: &ScheduleKey) -> Vec<ThreadKey> {
+    // The threads it started carry its id. The thread it continues, and the ones its recorded
+    // runs name, count too: a schedule saved from a proposal continues the proposing thread,
+    // which the user started and which is not marked as a run.
+    let named: std::collections::HashSet<&hird_protocol::ThreadId> = find(state, key).map(|s| s.thread_id.iter()
+        .chain(s.runs.iter().filter_map(|r| r.thread_id.as_ref())).collect()).unwrap_or_default();
     let mut rows: Vec<(&hird_protocol::Timestamp, &ThreadKey)> = state.threads.iter()
-        .filter(|(k, r)| k.target == key.target && r.summary.schedule.as_ref() == Some(&key.id))
+        .filter(|(k, r)| k.target == key.target && (r.summary.schedule.as_ref() == Some(&key.id) || named.contains(&k.thread)))
         .map(|(k, r)| (&r.summary.created_at, k))
         .collect();
     rows.sort_by(|a, b| b.0.cmp(a.0));
@@ -546,6 +641,7 @@ pub fn row_view(state: &AppState, row: &ScheduleRow) -> crate::row_view::RowView
         lead: LeadMark { word: mark.word(), mark, fast: false, ultrafast: false },
         locked: false,
         forked: false,
+        bell: false,
         flow: None,
         state: None,
         trailing: row.right.clone(),
@@ -610,7 +706,7 @@ pub fn proposal_view(state: &AppState, key: &ThreadKey, body: &hird_protocol::Re
             .and_then(|p| p.modes.iter().find(|x| &x.id == m)).map_or_else(|| m.to_string(), |x| x.display_name.clone());
         format!("Mode {name}")
     });
-    let zone = match &d.when { ScheduleWhen::Weekly(w) => w.time_zone.clone(), ScheduleWhen::Unknown(_) => String::new() };
+    let zone = match &d.when { ScheduleWhen::Weekly(w) => w.time_zone.clone(), _ => String::new() };
     Some(ProposalView {
         title: format!("{PROPOSED} · {}", when_words(&d.when)),
         name: if d.title.trim().is_empty() { first_line(&d.prompt) } else { d.title.clone() },
@@ -650,6 +746,7 @@ pub fn fill_from_proposal(state: &AppState, key: &ThreadKey, request: &hird_prot
     fill_draft(state, &key.target, &schedule, draft);
     if let Some(f) = draft.schedule.as_mut() {
         f.id = None;
+        f.owner = None;
         f.proposal = Some((key.clone(), request.clone()));
     }
 }

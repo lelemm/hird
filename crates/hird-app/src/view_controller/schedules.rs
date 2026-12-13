@@ -2,7 +2,7 @@
 //! tabs and the schedule list in the sidebar frame, the schedule part of a draft's composer
 //! frame, and their commands. The model is [`hird_core::schedules`], shared with egui.
 //!
-//! Sidebar frame: `scheduleTabs` (three tabs, one `selected`), `schedulesTab` (the list is
+//! Sidebar frame: `scheduleTabs` (two tabs, one `selected`), `schedulesTab` (the list is
 //! shown), and `schedules { sections: [{ id, label, rows }], empty, new }`. A row is
 //! `{ id: "schedule.open:<target>\u{1f}<id>", title, right, status, tone, when, branch, note,
 //! logo, logoColor, selected }`. Its commands are `sidebar.action` with `action` = `tab.threads`,
@@ -90,7 +90,8 @@ pub(super) fn draft(app: &HirdApp, id: u64, v: &mut Value) {
     let state = &app.client.state;
     let Some(d) = state.new_threads.iter().find(|d| d.id == id) else { return };
     let Some(form) = d.schedule.as_ref() else { return };
-    let zone_name = state.hub.effective_time_zone.clone().unwrap_or_default();
+    // The zone its hour is in: the saved schedule's, else the hub's (a new one).
+    let zone_name = sched::form_zone(state, form).unwrap_or_default();
     let zone = state.hub.effective_time_zone.as_deref().and_then(hird_core::time::Zone::named).unwrap_or_else(crate::app::host_zone);
     let header = sched::header(state, d, zone);
     let days = {
@@ -142,8 +143,22 @@ pub(super) fn draft(app: &HirdApp, id: u64, v: &mut Value) {
             let what = if r.outcome == ScheduleRunOutcome::Skipped { "skipped" } else { "failed" };
             r.message.as_ref().map_or_else(|| format!("{at} · {what}"), |m| format!("{at} · {what}: {m}"))
         }).collect()).unwrap_or_default();
+    // The *when* kind (P627): days and an hour, or a forge event where the target reads them.
+    let kinds = sched::when_kinds(state, d.target.as_ref());
+    let kind_id = form.forge.as_ref().map_or_else(|| "weekly".to_owned(), ToString::to_string);
+    let lead = match &form.forge {
+        None => "Every".to_owned(),
+        Some(e) => sched::FORGE_EVENTS.iter().find(|(x, _)| x == e).map_or_else(|| e.to_string(), |(_, w)| (*w).to_owned()),
+    };
+    let kind = (kinds.len() > 1).then(|| json!({
+        "id": "scheduleKind", "label": lead, "enabled": true,
+        "children": kinds.iter().map(|(id, label)| json!({ "id": format!("scheduleKind:{id}"), "label": label, "enabled": true, "checked": *id == kind_id })).collect::<Vec<_>>(),
+    }));
     v["schedule"] = json!({
-        "lead": "Every", "days": days, "at": "at",
+        "lead": lead, "kind": kind, "forge": form.forge.as_ref().map(ToString::to_string),
+        "branch": (form.forge == Some(hird_protocol::ForgeEventKind::ChecksFailed)).then(|| form.branch.clone()),
+        "branchPlaceholder": "branch",
+        "days": days, "at": "at",
         "hour": form.hour, "minute": form.minute, "clock": form.clock(), "zone": zone_name,
         "runModes": run_modes,
         "title": form.title, "titlePlaceholder": "Title (the prompt's first line when empty)",
@@ -189,6 +204,13 @@ pub(super) fn command(app: &mut HirdApp, draft: u64, name: &str, p: &Value) -> O
             }
             Some(Ok(()))
         }
+        "composer.scheduleBranch" => {
+            let text: String = p["text"].as_str().unwrap_or("").chars().take(200).collect();
+            if let Some(f) = form(app, draft) {
+                f.branch = text;
+            }
+            Some(Ok(()))
+        }
         "composer.scheduleTitle" => {
             let text: String = p["text"].as_str().unwrap_or("").chars().take(120).collect();
             if let Some(f) = form(app, draft) {
@@ -198,7 +220,11 @@ pub(super) fn command(app: &mut HirdApp, draft: u64, name: &str, p: &Value) -> O
         }
         "composer.action" if id.starts_with("schedule") => {
             let key = app.client.state.new_threads.iter().find(|d| d.id == draft).and_then(sched::key_of);
-            if let Some(days) = id.strip_prefix("scheduleDays:") {
+            if let Some(kind) = id.strip_prefix("scheduleKind:") {
+                if let Some(f) = form(app, draft) {
+                    sched::set_kind(f, kind);
+                }
+            } else if let Some(days) = id.strip_prefix("scheduleDays:") {
                 let set: Vec<u8> = days.split(',').filter_map(|d| d.parse().ok()).filter(|d| (1..=7).contains(d)).collect();
                 if let Some(f) = form(app, draft) && !set.is_empty() {
                     f.days = set;

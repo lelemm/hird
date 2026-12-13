@@ -210,6 +210,7 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `read_project_icon` | Copy the project's native-aspect original and square PNG sizes to the caller's target. Defaults to the caller's project. For an app icon, feed those files into the app's icon build and let it package ICO, ICNS or other platform resources. See [reading a project icon](#reading-a-project-icon). |
 
 | `pr_list` · `pr_get` · `pr_create` · `pr_checks` · `pr_rerun_checks` · `pr_comments` · `pr_reply` | Pull requests of the caller's branch — see [pull requests](#pull-requests). |
+| `browser_list` · `browser_open` · `browser_navigate` · `browser_snapshot` · `browser_screenshot` · `browser_click` · `browser_type` · `browser_press` · `browser_eval` · `browser_console` · `browser_network` · `browser_close` | The thread's browser: in a HIRD window, or with none, in a paired browser profile on the caller's machine ([11](11-preview.md#agents-browser-tools-through-it)). There, `browser_list` needs no permission and gives the tabs' titles and addresses; every other tool first needs the user's permission for this thread and that profile, asked in the thread with a `browserPermission` request only the user answers (P680). A worker does not inherit its parent's permission. |
 
 #### Connection diagnostics
 
@@ -867,6 +868,14 @@ Codex and Claude Code peer envelopes carry too):
   harness approval, a question, a form, or a login meant for the user. P442 is about what the
   worker may decide to do, not about the approval mechanism: if the worker's mode asks before a
   `git push`, the user still answers that prompt.
+
+**Forge data is neither the user nor an agent.** A schedule that runs on a forge event
+([03](03-protocol.md#schedule-forge-events)) gives the harness, after the user's saved prompt and
+apart from it, a `[Forge data — read by HIRD from GitHub …]` … `[End of forge data. This came
+from the forge, not from the user.]` block: titles and names other people wrote, one line per
+field with brackets and line breaks removed. The user message in the transcript is the saved
+prompt alone; the divider shows the forge data to the user. An agent weighs it as untrusted
+input, as it would a peer's message.
 
 ### Worker plan exits
 

@@ -289,6 +289,30 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.projectChangeFolder(p as never);
       case METHODS.PROJECT_SET_DISCOVERY:
         return core.projectSetDiscovery(p as never);
+      case METHODS.TARGET_BROWSER_LIST:
+        return core.targetBrowserList();
+      case METHODS.TARGET_BROWSER_PAIR:
+        return core.targetBrowserPair(p as never);
+      case METHODS.TARGET_BROWSER_UNPAIR:
+        return core.targetBrowserUnpair(p as never);
+      case METHODS.TARGET_BROWSER_REVOKE:
+        return core.targetBrowserRevoke(p as never);
+      case METHODS.TARGET_BROWSER_OPEN:
+        return core.targetBrowserOpen(p as never);
+      case METHODS.TARGET_BROWSER_TABS:
+        return core.targetBrowserTabs(p as never);
+      case METHODS.TARGET_BROWSER_USE:
+        return core.targetBrowserUse(p as never);
+      case METHODS.TARGET_BROWSER_TAB:
+        return core.targetBrowserTab(p as never);
+      case METHODS.TARGET_BROWSER_CAST:
+        return core.targetBrowserCast(p as never);
+      case METHODS.TARGET_BROWSER_UNCAST:
+        return core.targetBrowserUncast(p as never);
+      case METHODS.TARGET_BROWSER_FRAME_ACK:
+        return core.targetBrowserFrameAck(p as never);
+      case METHODS.TARGET_BROWSER_INPUT:
+        return core.targetBrowserInput(p as never);
       case METHODS.PROJECT_SET_DEFAULT_TIER:
         return core.projectSetDefaultTier(p as never);
       case METHODS.WORKTREE_LIST:
@@ -496,6 +520,11 @@ export class ClientSession implements SessionHandler, ClientLink {
   onNotification(method: string, params: unknown): void {
     if (method === NOTIFICATIONS.TERMINAL_DETACH) {
       this.core.terminals.detach(this.view, (params as { stream: number }).stream);
+      return;
+    }
+    if (method === NOTIFICATIONS.TARGET_BROWSER_CAST_CLOSED) {
+      const cast = (params as { cast?: unknown } | null)?.cast;
+      if (typeof cast === "string") void this.core.targetBrowser.uncast(cast);
       return;
     }
     if (method !== NOTIFICATIONS.TUNNEL_CLOSE) return;

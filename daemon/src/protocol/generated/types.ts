@@ -536,7 +536,7 @@ export interface BrowserEvalResult {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type BrowserHistory = "back" | "forward" | "reload";
+export type BrowserHistory = "back" | "forward" | "reload" | "stop";
 
 /**
  * Read a tab’s bounded diagnostics buffer.
@@ -618,6 +618,40 @@ export interface BrowserOpenParams {
    * Address: a URL, `host:port`, or a bare port (`5173` means `http://localhost:5173/`).
    */
   url: string;
+}
+
+/**
+ * The answer to a `browserPermission` request.
+ */
+export interface BrowserPermissionAnswer {
+  /**
+   * Whether the user allowed it.
+   */
+  allow: boolean;
+}
+
+/**
+ * "An agent wants to use your browser" (P680): raised by `hirdd` when an agent's browser tool
+ * needs more than listing tabs in a paired browser profile on the thread's machine. The answer
+ * covers that thread and that profile until the user revokes it or forgets the profile.
+ */
+export interface BrowserPermissionRequest {
+  /**
+   * The browser's name ("Microsoft Edge").
+   */
+  browser: string;
+  /**
+   * The pairing of the profile asked for.
+   */
+  pairing: string;
+  /**
+   * The profile's name ("Work").
+   */
+  profile: string;
+  /**
+   * What the agent asked to do, as one plain line ("Open https://intranet/ in a new tab").
+   */
+  summary: string;
 }
 
 /**
@@ -813,7 +847,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "projectDefaultTier" | "threadWake" | "schedules" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "targetBrowser" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -2131,6 +2165,13 @@ export interface ForgeAccess {
 export type ForgeCapability = "prList" | "prGet" | "prCreate" | "prChecks" | "prRerun" | "prComments" | "prReply";
 
 /**
+ * The forge events a schedule can run on: a short fixed list (P627).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ForgeEventKind = "checksFailed" | "reviewRequested" | "issueAssigned";
+
+/**
  * Which forge hosts a repository. Display only: branch on capabilities.
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
@@ -2345,6 +2386,21 @@ export interface ForgeRepo {
    * The repository's web page.
    */
   webUrl: string;
+}
+
+/**
+ * An event on the project's repository, read by `hirdd` through the forge login it already
+ * uses for pull-request badges, with no listener (under `scheduleForgeEvents`).
+ */
+export interface ForgeWhen {
+  /**
+   * The branch, for `checksFailed`.
+   */
+  branch?: string | null;
+  /**
+   * Which event.
+   */
+  event: ForgeEventKind;
 }
 
 /**
@@ -6300,7 +6356,9 @@ export type RequestItem = ({
   requestKind: "meshPermission";
 } & MeshPermissionRequest) | ({
   requestKind: "scheduleProposal";
-} & ScheduleProposalRequest));
+} & ScheduleProposalRequest) | ({
+  requestKind: "browserPermission";
+} & BrowserPermissionRequest));
 
 /**
  * How a request was resolved.
@@ -6375,7 +6433,9 @@ export type RequestResponse = ({
   requestKind: "meshPermission";
 } & MeshPermissionAnswer) | ({
   requestKind: "scheduleProposal";
-} & ScheduleProposalAnswer);
+} & ScheduleProposalAnswer) | ({
+  requestKind: "browserPermission";
+} & BrowserPermissionAnswer);
 
 /**
  * The state of a request item. Always exactly one.
@@ -6744,9 +6804,11 @@ export interface ScheduleSetPausedParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ScheduleWhen = {
+export type ScheduleWhen = ({
   type: "weekly";
-} & WeeklyWhen;
+} & WeeklyWhen) | ({
+  type: "forge";
+} & ForgeWhen);
 
 /**
  * A sequence number within an epoch. Increases by one per event and is never reused.
@@ -7137,6 +7199,629 @@ export type Support = "supported" | "unsupported" | "unknown";
  * A position in `hirdd`'s thread-index change counter. Empty means "full listing".
  */
 export type SyncToken = string;
+
+/**
+ * One Chromium-family browser on the target.
+ */
+export interface TargetBrowser {
+  /**
+   * `hirdd` found the browser's program, so it can open a profile that is not running.
+   */
+  canOpen: boolean;
+  /**
+   * Stable id (`edge`, `chrome`, `chromium`, `brave`, …); `other` gathers paired profiles of
+   * a browser `hirdd` does not know.
+   */
+  id: string;
+  /**
+   * Display name.
+   */
+  name: string;
+  /**
+   * Profiles, in the browser's own order.
+   */
+  profiles: TargetBrowserProfile[];
+  /**
+   * `windows` when a WSL target lists the Windows side's browser.
+   */
+  side?: string | null;
+}
+
+/**
+ * Start casting a tab to this client. One cast per tab: a new one ends the previous (its client
+ * gets `targetBrowser/castState` with `ended`).
+ */
+export interface TargetBrowserCastParams {
+  /**
+   * The client's own id for this cast, unique on its hub connection; the hub sends this cast's
+   * frames to that client only.
+   */
+  cast: string;
+  /**
+   * The tab, from the thread's tabs.
+   */
+  tab: string;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+  /**
+   * The client's view.
+   */
+  viewport: TargetBrowserViewport;
+}
+
+/**
+ * Identify a cast.
+ */
+export interface TargetBrowserCastRef {
+  /**
+   * The cast.
+   */
+  cast: string;
+}
+
+/**
+ * What changed about a cast, for its client only.
+ */
+export interface TargetBrowserCastState {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * An editable element has focus in the page: the client opens its keyboard.
+   */
+  editable?: boolean | null;
+  /**
+   * The cast ended, and why, in words (the tab closed, another device took it, the profile
+   * disconnected, the user pressed Cancel on the browser's bar).
+   */
+  ended?: string | null;
+  /**
+   * A load is in progress.
+   */
+  loading?: boolean | null;
+  /**
+   * The window on the target is covered or minimized: no frames come until it is shown
+   * (P634). `false` when frames come again.
+   */
+  stalled?: boolean | null;
+  /**
+   * The page's title.
+   */
+  title?: string | null;
+  /**
+   * The page's address.
+   */
+  url?: string | null;
+}
+
+/**
+ * Whether HIRD's extension is installed in a profile, as `hirdd` read it from the
+ * profile's own preferences.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserExtension = "installed" | "missing";
+
+/**
+ * One frame of a cast tab (bulk class; never journaled or cached).
+ */
+export interface TargetBrowserFrame {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * Base64 JPEG of the whole visible page.
+   */
+  data: string;
+  /**
+   * The frame's size in pixels.
+   */
+  height: number;
+  /**
+   * Increasing per cast.
+   */
+  seq: number;
+  /**
+   * The frame's size in pixels.
+   */
+  width: number;
+}
+
+/**
+ * The client has drawn a frame: the next may be sent. One frame is in flight at a time.
+ */
+export interface TargetBrowserFrameAckParams {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * The frame's sequence number.
+   */
+  seq: number;
+}
+
+/**
+ * A thread whose agents the user allowed to use a profile (P680): until revoked, or until the
+ * profile is forgotten.
+ */
+export interface TargetBrowserGrant {
+  /**
+   * When the user allowed it, in milliseconds since the epoch.
+   */
+  grantedAt: number;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * One input sample, as the client captured it: `kind` names the field that holds it.
+ */
+export interface TargetBrowserInput {
+  /**
+   * A key.
+   */
+  key?: TargetBrowserKey | null;
+  /**
+   * Which field holds the sample.
+   */
+  kind: TargetBrowserInputKind;
+  /**
+   * A mouse sample.
+   */
+  mouse?: TargetBrowserMouse | null;
+  /**
+   * Text.
+   */
+  text?: TargetBrowserText | null;
+  /**
+   * A touch sample.
+   */
+  touch?: TargetBrowserTouch | null;
+}
+
+/**
+ * Which kind of input a sample is.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserInputKind = "mouse" | "touch" | "key" | "text";
+
+/**
+ * Input for a cast tab. Samples of one display frame may share a message; `hirdd` replays them at
+ * their captured spacing after a short playout delay and drops pointer movements that went stale
+ * in a stall, so a page never receives a burst (P625).
+ */
+export interface TargetBrowserInputParams {
+  /**
+   * The cast.
+   */
+  cast: string;
+  /**
+   * Samples, oldest first.
+   */
+  samples: TargetBrowserInput[];
+  /**
+   * The client's view, when it changed: the page lays out for the client that last
+   * interacted.
+   */
+  viewport?: TargetBrowserViewport | null;
+}
+
+/**
+ * A key press or release, in DOM terms.
+ */
+export interface TargetBrowserKey {
+  /**
+   * DOM `code`.
+   */
+  code: string;
+  /**
+   * Pressed (`true`) or released.
+   */
+  down: boolean;
+  /**
+   * DOM `key`.
+   */
+  key: string;
+  /**
+   * Windows virtual-key code.
+   */
+  keyCode: number;
+  /**
+   * Modifier mask.
+   */
+  modifiers?: number;
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+}
+
+/**
+ * Result of `targetBrowser/list`, and the body of `targetBrowser/changed`.
+ */
+export interface TargetBrowserListResult {
+  /**
+   * Browsers found on the target (for a WSL target, on the Windows side).
+   */
+  browsers: TargetBrowser[];
+  /**
+   * The extension ids `hirdd` accepts.
+   */
+  extensionIds: string[];
+  /**
+   * The loopback listener.
+   */
+  listener: TargetBrowserListener;
+}
+
+/**
+ * The loopback listener the extension dials (P638).
+ */
+export interface TargetBrowserListener {
+  /**
+   * Why it could not listen, in words.
+   */
+  error?: string | null;
+  /**
+   * Listening on 127.0.0.1 (and ::1 where the machine has it). Off while nothing is paired
+   * and no pairing code is waiting.
+   */
+  listening: boolean;
+  /**
+   * The port, once one was chosen.
+   */
+  port?: number | null;
+}
+
+/**
+ * A mouse sample.
+ */
+export interface TargetBrowserMouse {
+  /**
+   * `left`, `middle` or `right` for `down` and `up`.
+   */
+  button?: string | null;
+  /**
+   * Buttons held, as a DOM `buttons` mask.
+   */
+  buttons?: number;
+  /**
+   * 1 for a click, 2 for a double click.
+   */
+  clickCount?: number;
+  /**
+   * Wheel deltas in CSS pixels.
+   */
+  deltaX?: number;
+  /**
+   * Wheel deltas in CSS pixels.
+   */
+  deltaY?: number;
+  /**
+   * What happened.
+   */
+  kind: TargetBrowserPointerKind;
+  /**
+   * Modifier mask: 1 Alt, 2 Control, 4 Meta, 8 Shift.
+   */
+  modifiers?: number;
+  /**
+   * When the client captured it, in its own milliseconds; only differences matter.
+   */
+  t: number;
+  /**
+   * X in CSS pixels.
+   */
+  x: number;
+  /**
+   * Y in CSS pixels.
+   */
+  y: number;
+}
+
+/**
+ * Open a profile that is not running: `hirdd` starts the browser with that profile and no
+ * other switch, and its extension connects by itself.
+ */
+export interface TargetBrowserOpenParams {
+  /**
+   * The browser's id from `targetBrowser/list`.
+   */
+  browser: string;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The profile's folder name.
+   */
+  profileDir: string;
+}
+
+/**
+ * Start pairing a profile: `hirdd` issues a one-time code the user enters in the extension.
+ */
+export interface TargetBrowserPairParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+}
+
+/**
+ * A one-time pairing code.
+ */
+export interface TargetBrowserPairResult {
+  /**
+   * The code to enter in the extension; it carries the port and a one-time secret.
+   */
+  code: string;
+  /**
+   * When it stops being accepted, in milliseconds since the epoch.
+   */
+  expiresAt: number;
+}
+
+/**
+ * A profile's pairing with this `hirdd`.
+ */
+export interface TargetBrowserPairing {
+  /**
+   * The browser's own name and version, as the extension last announced them.
+   */
+  browserVersion?: string | null;
+  /**
+   * The extension's version, as it last announced itself.
+   */
+  extensionVersion?: string | null;
+  /**
+   * The threads whose agents the user allowed to use this profile (P680).
+   */
+  grants?: TargetBrowserGrant[];
+  /**
+   * The pairing's id, for `targetBrowser/unpair` and `targetBrowser/revoke`.
+   */
+  id: string;
+  /**
+   * When the profile was paired, in milliseconds since the epoch.
+   */
+  pairedAt: number;
+}
+
+/**
+ * What made a pointer sample.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type TargetBrowserPointerKind = "down" | "move" | "up" | "wheel" | "cancel";
+
+/**
+ * One profile of a browser on the target.
+ */
+export interface TargetBrowserProfile {
+  /**
+   * The profile's extension is connected to `hirdd` now.
+   */
+  connected: boolean;
+  /**
+   * The profile's folder name inside the browser's data folder (`Default`, `Profile 1`);
+   * empty for a paired profile `hirdd` could not place.
+   */
+  dir: string;
+  /**
+   * Whether the extension is installed in it.
+   */
+  extension: TargetBrowserExtension;
+  /**
+   * The profile's name as the browser shows it.
+   */
+  name: string;
+  /**
+   * Its pairing, when it has one.
+   */
+  pairing?: TargetBrowserPairing | null;
+}
+
+/**
+ * Take back a thread's permission to use a paired profile (P680). Its agents are asked again
+ * the next time they need more than the list of tabs.
+ */
+export interface TargetBrowserRevokeParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing.
+   */
+  pairing: string;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * The user's own action on a thread's target tabs: `open`, `close` or `navigate` (the same
+ * shapes as an agent's `browser/call` actions). It does not wait for the page to load.
+ */
+export interface TargetBrowserTabParams {
+  /**
+   * `open`, `close` or `navigate`.
+   */
+  action: BrowserAction;
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * Text the client's keyboard or IME produced.
+ */
+export interface TargetBrowserText {
+  /**
+   * An IME composition still being edited (replaced by the next one, or by `text`).
+   */
+  composing?: boolean;
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+  /**
+   * Inserted text.
+   */
+  text: string;
+}
+
+/**
+ * Identify a thread.
+ */
+export interface TargetBrowserThreadParams {
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * A thread's browser on the target: the paired profile it uses and its tabs, which are also its
+ * agents' tabs. Result of `targetBrowser/tabs`, `targetBrowser/use` and `targetBrowser/tab`, and
+ * the body of `targetBrowser/tabsChanged`.
+ */
+export interface TargetBrowserThreadState {
+  /**
+   * The chosen profile is connected, or, without a choice, any tab is connected.
+   */
+  connected: boolean;
+  /**
+   * Tab names whose own profile is connected. Older daemons only report `connected`.
+   */
+  connectedTabs?: string[] | null;
+  /**
+   * The pairing chosen by the user. Agents may have tabs before that choice.
+   */
+  pairing?: string | null;
+  /**
+   * The thread's tabs there, oldest first.
+   */
+  tabs: BrowserTab[];
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * A touch sample: every finger still down.
+ */
+export interface TargetBrowserTouch {
+  /**
+   * `down` (a finger started), `move`, `up` (a finger lifted) or `cancel`.
+   */
+  kind: TargetBrowserPointerKind;
+  /**
+   * Modifier mask.
+   */
+  modifiers?: number;
+  /**
+   * The fingers on the screen after this change (none after the last `up`).
+   */
+  points: TargetBrowserTouchPoint[];
+  /**
+   * Capture time in the client's milliseconds.
+   */
+  t: number;
+}
+
+/**
+ * One touch point, in CSS pixels of the viewport.
+ */
+export interface TargetBrowserTouchPoint {
+  /**
+   * Stable while the finger is down.
+   */
+  id: number;
+  /**
+   * X in CSS pixels.
+   */
+  x: number;
+  /**
+   * Y in CSS pixels.
+   */
+  y: number;
+}
+
+/**
+ * Forget a pairing; its extension is disconnected and must be paired again.
+ */
+export interface TargetBrowserUnpairParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing.
+   */
+  pairing: string;
+}
+
+/**
+ * Make a thread use a paired profile for its browser, or stop (`pairing` absent). Stopping
+ * closes the thread's tabs there, as a host handoff closes a host's tabs (P444).
+ */
+export interface TargetBrowserUseParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The pairing; absent to stop.
+   */
+  pairing?: string | null;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * The client's view of a cast tab, in CSS pixels.
+ */
+export interface TargetBrowserViewport {
+  /**
+   * Height in CSS pixels.
+   */
+  height: number;
+  /**
+   * Lay the page out as on a phone (meta viewport honoured).
+   */
+  mobile: boolean;
+  /**
+   * Device pixels per CSS pixel on the client.
+   */
+  scale: number;
+  /**
+   * The client is touched: the page gets touch emulation (`maxTouchPoints`, `pointer: coarse`).
+   */
+  touch: boolean;
+  /**
+   * Width in CSS pixels.
+   */
+  width: number;
+}
 
 /**
  * One target in a `listTargets` reply.

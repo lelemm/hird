@@ -145,22 +145,42 @@ fun ScheduleWhen(composer: JsonObject, send: (String, Any?) -> Unit) {
     val metrics = LocalMetrics.current
     val words = type.prose
     val context = LocalContext.current
-    // Whether the day sheet is open; its items come from each new frame, so ticks show at once.
+    // Which sheet is open; its items come from each new frame, so ticks and choices show at once.
     var daysOpen by remember { mutableStateOf(false) }
+    var kindsOpen by remember { mutableStateOf(false) }
+    val forge = schedule["forge"].text
+    // A forge event has no days: a day sheet left open does not come back with days and an hour.
+    LaunchedEffect(forge) { if (forge != null) daysOpen = false }
     FlowRow(Modifier.padding(horizontal = metrics.panelInset), horizontalArrangement = Arrangement.spacedBy(metrics.s, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(metrics.xs), itemVerticalAlignment = Alignment.CenterVertically) {
-        T(schedule["lead"].str, words, c.muted)
-        ActionItem.of(schedule["days"])?.let { d -> Selector(d.label, words) { daysOpen = true } }
-        T(schedule["at"].str, words, c.muted)
-        Selector(schedule["clock"].str, words) {
-            // The system time picker (P627).
-            android.app.TimePickerDialog(context, { _, hour, minute ->
-                send("composer.scheduleTime", mapOf("key" to key, "hour" to hour, "minute" to minute))
-            }, schedule["hour"].int ?: 8, schedule["minute"].int ?: 0, android.text.format.DateFormat.is24HourFormat(context)).show()
+        // Days and an hour, or a forge event where the target reads them (P627).
+        val kind = ActionItem.of(schedule["kind"])
+        if (kind != null) Selector(kind.label, words) { kindsOpen = true } else T(schedule["lead"].str, words, c.muted)
+        if (forge == null) {
+            ActionItem.of(schedule["days"])?.let { d -> Selector(d.label, words) { daysOpen = true } }
+            T(schedule["at"].str, words, c.muted)
+            Selector(schedule["clock"].str, words) {
+                // The system time picker (P627).
+                android.app.TimePickerDialog(context, { _, hour, minute ->
+                    send("composer.scheduleTime", mapOf("key" to key, "hour" to hour, "minute" to minute))
+                }, schedule["hour"].int ?: 8, schedule["minute"].int ?: 0, android.text.format.DateFormat.is24HourFormat(context)).show()
+            }
+            schedule["zone"].text?.takeIf { it.isNotBlank() }?.let { T(it, type.small, c.muted) }
+        } else if (schedule["branch"] != null && schedule["branch"] !is kotlinx.serialization.json.JsonNull) {
+            var branch by remember(key) { mutableStateOf(schedule["branch"].str) }
+            LaunchedEffect(branch) { if (branch != schedule["branch"].str) send("composer.scheduleBranch", mapOf("key" to key, "text" to branch)) }
+            Box(Modifier.clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).heightIn(min = metrics.touch)
+                .padding(horizontal = metrics.s), contentAlignment = Alignment.CenterStart) {
+                if (branch.isEmpty()) T(schedule["branchPlaceholder"].str, words, c.muted, maxLines = 1)
+                BasicTextField(branch, { branch = it.take(200) }, singleLine = true, textStyle = words.copy(color = c.text),
+                    cursorBrush = SolidColor(c.text), modifier = Modifier.width(metrics.xxl * 4))
+            }
         }
-        schedule["zone"].text?.takeIf { it.isNotBlank() }?.let { T(it, type.small, c.muted) }
         T(",", words, c.muted)
     }
+    ActionItem.of(schedule["kind"])?.takeIf { kindsOpen }?.let { k -> ActionSheet(k.label, k.children, { kindsOpen = false }) { a ->
+        send("composer.action", mapOf("key" to key, "id" to a.id))
+    } }
     ActionItem.of(schedule["days"])?.takeIf { daysOpen }?.let { d -> ActionSheet(d.label, d.children, { daysOpen = false }, keepOpenOnCheck = true) { a ->
         send("composer.action", mapOf("key" to key, "id" to a.id))
     } }

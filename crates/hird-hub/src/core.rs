@@ -21,6 +21,7 @@ mod retention_views;
 mod ssh;
 mod telemetry;
 mod stream;
+mod target_browser;
 mod terminal;
 mod transfer;
 mod tunnel;
@@ -29,6 +30,7 @@ mod uploads;
 mod voice;
 mod voice_call;
 mod agent_call;
+mod finish_notice;
 
 use tunnel::TunnelOwner;
 pub use uploads::UploadLimits;
@@ -103,6 +105,8 @@ const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
 pub(crate) enum CoreEvent {
     Activity(Result<attach::ActivityCounts, String>),
     NotificationAction(u64, String),
+    /// Open on a finished thread's native notification (P629): the thread.
+    FinishedOpen(Key),
     NotificationDestination(attach::NotificationOpen, Vec<Key>),
     PendingModes(TargetId, u64, Vec<hird_protocol::ThreadSetModeParams>),
     /// A window connected; `remote`: over Tailscale, admitted as this host's own login.
@@ -679,6 +683,8 @@ pub(crate) struct Core {
     tokens: HashMap<TargetId, SyncToken>,
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
+    /// "Tell me when it finishes" (P629).
+    finish: finish_notice::FinishWatches,
     index_feed: index_feed::IndexFeed,
     activity: activity::Feed,
     /// Each target's instances whose last scan was incomplete, from the hub's own sync.
@@ -721,6 +727,7 @@ pub(crate) struct Core {
     upload_preview_slots: Arc<tokio::sync::Semaphore>,
     icon_runtime: project_icon_generation::Runtime,
     terminals: terminal::Relays,
+    target_casts: target_browser::Casts,
     voice: voice::Relays,
     voice_calls: voice_call::Calls,
     agent_calls: agent_call::AgentCalls,
@@ -808,6 +815,8 @@ pub(crate) struct Loaded {
     pub(crate) kept: Vec<(TargetId, ThreadId)>,
     /// Threads marked unseen in the view store.
     pub(crate) unseen: Vec<(TargetId, ThreadId)>,
+    /// Threads with "Tell me when it finishes" on in the view store (P629).
+    pub(crate) watched: Vec<(TargetId, ThreadId, hird_protocol::attach::FinishNotice)>,
     /// The last rate limits of every account (D161).
     pub(crate) rate_limits: crate::limits::RateLimitBook,
 }
@@ -887,10 +896,12 @@ impl Core {
             steps: HashMap::new(),
             kept: HashMap::new(),
             unseen: loaded.unseen.into_iter().collect(),
+            finish: finish_notice::FinishWatches::load(loaded.watched.into_iter().map(|(t, th, m)| ((t, th), m))),
             uploads: HashMap::new(),
             upload_seq: 0,
             upload_preview_slots: Arc::new(tokio::sync::Semaphore::new(upload_preview::CONCURRENT_PREVIEWS)),
             terminals: Default::default(),
+            target_casts: Default::default(),
             icon_runtime: Default::default(),
             voice: Default::default(),
             voice_calls: Default::default(),
@@ -921,6 +932,7 @@ impl Core {
         for (target, thread) in loaded.kept {
             core.kept.entry(target).or_default().insert(thread);
         }
+        core.finish_seed();
         for (target, thread, position) in loaded.positions {
             core.applied.insert((target.clone(), thread.clone()), position);
             core.committed.insert((target, thread), position);
@@ -984,6 +996,7 @@ impl Core {
             CoreEvent::RetentionUpdate { update, reply } => self.retention_update(update, reply),
             CoreEvent::RetentionTarget { target, method, input, reply } => self.retention_target_call(target, method, input, reply),
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
+            CoreEvent::FinishedOpen(key) => self.finished_open(key),
             CoreEvent::NotificationDestination(open, lineage) => self.show_notification_destination(open, &lineage),
             CoreEvent::Attached { client, tx, remote } => {
                 let is_remote = remote.is_some();
@@ -1337,6 +1350,7 @@ impl Core {
             self.notifications.reconsider(Instant::now());
         }
         self.terminal_window_closed(client);
+        self.target_browser_window_closed(client);
         self.voice_window_closed(client);
         self.voice_call_window_closed(client);
         self.agent_call_window_closed(client);
@@ -2114,6 +2128,7 @@ impl Core {
             thread_family_delete: Some(true),
             message_source: Some(true),
             thread_wake: Some(true),
+            finish_notice: Some(true),
             tailnet_machines: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
             compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
@@ -2329,6 +2344,7 @@ impl Core {
         for t in touched {
             self.send_kept(&t);
         }
+        self.finish_views_changed(&views);
         if !views.is_empty() {
             self.activity.dirty = true;
             self.notify_all(ext::names::VIEW_CHANGED, to_value(&ext::ViewChangedParams { views }));
@@ -2349,7 +2365,9 @@ impl Core {
         self.notifications.labels.remove(&key);
         self.notifications.snapshot(&key, &[]);
         self.release(NOTIFICATION_CLIENT, &key);
-        if !self.kept.get(target).is_some_and(|s| s.contains(thread)) && !self.unseen.contains(&(target.clone(), thread.clone())) {
+        let watched = self.finish.is_watching(&key);
+        self.finish_thread_removed(&key);
+        if !self.kept.get(target).is_some_and(|s| s.contains(thread)) && !self.unseen.contains(&key) && !watched {
             return;
         }
         let (target, thread) = (target.clone(), thread.clone());
@@ -2591,6 +2609,7 @@ impl Core {
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
         self.index_target_removed(&p.id);
+        self.finish_target_removed(&p.id);
         self.activity.budgets.retain(|root, _| root.target().as_ref() != Some(&p.id));
         self.browser_target_removed(&p.id);
         let id = p.id.clone();
@@ -2942,8 +2961,10 @@ impl Core {
         let budget_time_limit = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::BudgetTimeLimit));
         let project_clone = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone));
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
+        let target_browser = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
+        let schedule_forge_events = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ScheduleForgeEvents));
         let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
@@ -2963,8 +2984,10 @@ impl Core {
                 budget_time_limit,
                 project_clone,
                 worktrees,
+                target_browser,
                 worktree_base,
                 schedules,
+                schedule_forge_events,
                 remote_desktop,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
@@ -3412,9 +3435,13 @@ impl Core {
         if first_full {
             self.thread_states.retain(|(t, _), _| t != id);
         }
+        // A listing rebuilds states one by one: "Tell me when it finishes" looks once it is
+        // whole, on the next tick, not at each row.
+        self.finish.hold = true;
         for summary in &result.changed {
             self.note_state(id, summary);
         }
+        self.finish.hold = false;
         for removed in &result.removed {
             let key = (id.clone(), removed.clone());
             self.thread_states.remove(&key);
@@ -3498,6 +3525,9 @@ impl Core {
             }
             Inbound::Other { method, params } if matches!(method.as_str(), names::VOICE_CALL_ANSWER | names::VOICE_CALL_STATE | names::VOICE_CALL_TRANSCRIPT) => {
                 self.voice_call_event(id, &method, params);
+            }
+            Inbound::Other { method, params } if matches!(method.as_str(), names::TARGET_BROWSER_FRAME | names::TARGET_BROWSER_CAST_STATE) => {
+                self.target_browser_note(id, &method, params);
             }
             Inbound::Other { method, params } if matches!(method.as_str(), names::TERMINAL_TITLE | names::TERMINAL_EXITED | names::TERMINAL_RENAMED) => {
                 self.terminal_event(id, &method, params);
@@ -4121,6 +4151,10 @@ impl Core {
             return Some(Err(err(ErrorCode::TargetUnknown, format!("no target {target}"))));
         }
         let method = request.method.as_str();
+        if matches!(method, names::TARGET_BROWSER_CAST | names::TARGET_BROWSER_UNCAST) {
+            let params = request.params.clone();
+            self.target_browser_routed(client, &target, method, &params);
+        }
         if self.transfer_quiesced()
             && matches!(method, names::THREAD_SUBSCRIBE | names::THREAD_UNSUBSCRIBE)
         {
@@ -4248,6 +4282,11 @@ impl Core {
         }
         if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
+        }
+        if method.starts_with("targetBrowser/")
+            && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot reach its browsers yet; update it.")));
         }
         if matches!(method, names::WORKTREE_LIST | names::WORKTREE_CREATE)
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees))
@@ -4927,6 +4966,7 @@ impl Core {
         }
         self.browser_lineage(key.clone(), summary.spawned_by.as_ref());
         let before = self.thread_states.insert(key.clone(), summary.state.clone());
+        self.finish_noted(&key);
         if before.as_ref().is_some_and(turn_going) && !turn_going(&summary.state) {
             self.turn_ended(key.clone());
         }
@@ -5087,6 +5127,7 @@ impl Core {
         self.voice_call_tick(now);
         self.desktops_tick(now);
         self.agent_call_tick(now);
+        self.finish_tick();
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);
         self.icon_tick(now);

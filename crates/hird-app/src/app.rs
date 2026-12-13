@@ -3394,8 +3394,8 @@ impl HirdApp {
         h.attach = attach;
         h.prefs_loaded = false;
         h.prefs_asked = false;
-        self.browsers.reset();
-        self.preview_ui = Default::default();
+        self.browsers.reattach();
+        self.preview_ui.reattach();
         self.browser_agent = Default::default();
     }
 
@@ -3469,8 +3469,13 @@ impl HirdApp {
         };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
-        self.browsers.reset();
-        self.preview_ui = Default::default();
+        if reconnecting {
+            self.browsers.reattach();
+            self.preview_ui.reattach();
+        } else {
+            self.browsers.reset();
+            self.preview_ui = Default::default();
+        }
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
         self.ui.transfer_asked = false;
@@ -3794,8 +3799,8 @@ impl HirdApp {
                     let attach = Arc::new(Mutex::new(HubAttach::restart(h.config.clone(), waker(&self.ctx))));
                     h.attach = attach.clone();
                     h.restarted = true;
-                    self.browsers.reset();
-                    self.preview_ui = Default::default();
+                    self.browsers.reattach();
+                    self.preview_ui.reattach();
                     self.browser_agent = Default::default();
                     self.client.expect_hub(h.config.expected_hub_id.clone());
                     self.client.rebind(Box::new(SharedAttach(attach)));
@@ -4293,6 +4298,12 @@ impl HirdApp {
                 self.ui.inbox_dialog = Some((loc.target, loc.request_id));
             } else {
             let worker = ThreadKey::new(loc.target, loc.thread_id);
+            if loc.request_id.as_str().is_empty() {
+                // A thread with no request ("Tell me when it finishes", P629): open it.
+                self.open(&worker, None);
+                self.client.browser_interaction(Some(&worker));
+                if !self.browsers.chat_visible(&worker) { self.browsers.select_chat(&worker); }
+            } else {
             let copy = self.client.state.selected_thread().and_then(|ancestor| {
                 hird_core::copies::copies(&self.client.state, ancestor).into_iter()
                     .find(|copy| copy.open && copy.worker == worker && copy.request == loc.request_id)
@@ -4312,6 +4323,7 @@ impl HirdApp {
             self.ui.scroll_to = Some(focus.clone());
             self.ui.focus_card = Some(focus);
             if !self.browsers.chat_visible(&key) { self.browsers.select_chat(&key); }
+            }
             }
             self.shell.hidden = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -4502,6 +4514,7 @@ impl eframe::App for HirdApp {
             ctx.request_repaint_after(delay);
         }
         self.preview_ui.sync(&self.browsers, visible.as_ref());
+        crate::preview_ui::target::upkeep(self, visible.as_ref());
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         #[cfg(feature = "preview")]
         {
@@ -6118,8 +6131,9 @@ pub(crate) mod tests {
                 terminal: true,
                 budget_time_limit: false,
                 project_clone: false,
-                worktrees: false,
-                worktree_base: false, remote_desktop: false, schedules: false,
+                worktrees: false, target_browser: false,
+                worktree_base: false, schedules: false, schedule_forge_events: false,
+            remote_desktop: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -10170,6 +10184,29 @@ pub(crate) mod tests {
         let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
         input
+    }
+
+    #[test]
+    fn opening_a_finished_thread_from_its_notification_shows_a_hidden_window_on_that_thread() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.shell.fake_tray = true;
+        full_pass(&ctx, &mut app, close_request());
+        assert!(app.shell.hidden);
+        // "Tell me when it finishes" (P629): the hub's Open names the thread and no request.
+        let key = hird_core::demo::threads::handshake();
+        app.client.notification_open.push_back(hird_protocol::attach::NotificationOpen {
+            location: hird_protocol::attach::RequestLocation {
+                target: key.target.clone(), thread_id: key.thread.clone(), request_id: hird_protocol::RequestId::new(""),
+            },
+            item_id: hird_protocol::ItemId::new(""),
+            error: None,
+        });
+        let cmds = full_pass(&ctx, &mut app, egui::RawInput::default());
+        assert!(cmds.contains(&egui::ViewportCommand::Visible(true)) && cmds.contains(&egui::ViewportCommand::Focus), "{cmds:?}");
+        assert!(!app.shell.hidden);
+        assert_eq!(app.client.state.selected_thread(), Some(&key));
+        assert!(app.ui.focus_card.is_none(), "no request card to focus");
     }
 
     #[test]

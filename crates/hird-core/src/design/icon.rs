@@ -48,6 +48,7 @@ icons! {
     MUTE = '\u{EC08}', "mute", "codicon";
     UNMUTE = '\u{EAA2}', "unmute", "codicon";
     FORK = '\u{EA63}', "fork", "codicon";
+    BELL = '\u{EAA2}', "bell", "codicon";
     CLEAR = '\u{EABF}', "clear", "codicon";
     STOP_FILLED = '\u{F04D}', "stop-filled", "font awesome";
     STOP = '\u{EAD7}', "stop", "codicon";

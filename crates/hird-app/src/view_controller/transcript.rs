@@ -337,6 +337,15 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
             }).unwrap_or_default();
             ("scheduleProposal", title, text)
         }
+        RequestBody::BrowserPermission(b) => {
+            if pending {
+                actions = vec![
+                    json!({ "id": "browser:allow", "label": "Allow", "enabled": true, "primary": true }),
+                    json!({ "id": "browser:deny", "label": "Deny", "enabled": true, "key": "Escape" }),
+                ];
+            }
+            ("permission", requests::BROWSER_PERMISSION_TITLE.to_owned(), requests::browser_permission_text(b, &state.target_name(&key.target), pending))
+        }
         RequestBody::Dialog(d) => {
             let draft = app.ui.dialog_drafts.get(&(key.target.clone(), key.thread.clone(), request.request_id.clone()));
             let mut frame = super::inbox::frame(d, &state.target_name(&key.target), draft, pending);
@@ -894,14 +903,17 @@ impl Projection<'_> {
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
             Block::Wake { index } => {
                 let item = &items[index];
+                let mut details = Vec::new();
                 let (kind, label, actions) = match wake::row(item, self.app.zone) {
                     Some(wake::Row::Ended { label }) => ("wakeOutcome", label, vec![]),
                     // A schedule's run (P627): the same divider; it opens the schedule.
-                    Some(wake::Row::ScheduleRun { label, schedule }) => {
+                    Some(wake::Row::ScheduleRun { label, schedule, details: lines }) => {
                         let key = hird_core::schedules::ScheduleKey { target: self.key.target.clone(), id: schedule };
                         let actions = hird_core::schedules::find(&self.app.client.state, &key)
                             .map(|_| sidebar_view::action("openSchedule", "Open the schedule", true))
                             .into_iter().collect::<Vec<_>>();
+                        // What started a forge run, shown under the divider (P627).
+                        details = lines;
                         ("wakeDelivery", label, actions)
                     }
                     Some(wake::Row::Delivery { label, .. }) => {
@@ -912,7 +924,11 @@ impl Projection<'_> {
                     }
                     None => return,
                 };
-                self.push(json!({ "id": item.id, "kind": kind, "title": label, "actions": actions }), &item.turn_id);
+                let mut row = json!({ "id": item.id, "kind": kind, "title": label, "actions": actions });
+                if !details.is_empty() {
+                    row["details"] = json!(details);
+                }
+                self.push(row, &item.turn_id);
             }
             Block::Compaction { index, summary } => {
                 let item = &items[index];
@@ -1383,6 +1399,11 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
             "proposal:dismiss" => Some(hird_core::schedules::proposal_response(false, None)),
             _ => None,
         },
+        RequestBody::BrowserPermission(_) => match id {
+            "browser:allow" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: true })),
+            "browser:deny" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false })),
+            _ => None,
+        },
         RequestBody::MeshPermission(_) => {
             let decision = match id {
                 "permission:allow" => PermissionDecision::Allow,
@@ -1569,7 +1590,7 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             app.apply(vec![Action::OpenAt(copy.worker, Some(copy.item))]);
             return Ok(());
         }
-        if !matches!(act, "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
+        if !matches!(act, "browser:allow" | "browser:deny" | "checkLatest" | "answerQuestions" | "dialogDismiss" | "dismissQuestion" | "cancelQuestionDismissal" | "confirmQuestionDismissal") && !act.starts_with("confirmQuestionDismissalAndStop:") && !act.starts_with("approval:") && !act.starts_with("permission:") && !act.starts_with("dialog:") && !act.starts_with("dialogFilePick:") && !act.starts_with("dialogFileRemove:") && !public_extension::is_action(act) {
             return unavailable(app);
         }
         (copy.worker, copy.item)
@@ -1862,6 +1883,36 @@ pub(super) fn diff(old: &Value, new: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_projects_a_browser_permission_card_and_answers_it() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "browser-permission");
+        app.ui.platform = hird_core::input::Platform::Android;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let map = AttentionMap::compute(&app.client.state);
+        let projected = view(&app, &map, &mut md);
+        let rows = projected["rows"].as_array().unwrap();
+        let card = rows.iter().find(|row| row["id"] == "request:bp-demo").expect("the card");
+        assert_eq!(card["kind"], "permission");
+        assert_eq!(card["title"], requests::BROWSER_PERMISSION_TITLE);
+        let body = card.to_string();
+        assert!(body.contains("Microsoft Edge · Work on devbox"), "{body}");
+        assert!(body.contains("Open https://crm.contoso.example/customers in a new window"), "{body}");
+        let ids: Vec<_> = card["actions"].as_array().unwrap().iter().map(|a| string(a, "id").to_owned()).collect();
+        assert_eq!(ids, ["browser:allow", "browser:deny"]);
+        let response = answer(
+            &match &app.client.state.transcripts[&key].item(&ItemId::from("request:bp-demo")).unwrap().body {
+                hird_protocol::ItemBody::Request(r) => r.clone(),
+                _ => unreachable!(),
+            },
+            "browser:deny",
+            &json!({}),
+        );
+        assert_eq!(response, Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false })));
+    }
 
     #[test]
     fn android_timeline_projects_and_opens_loaded_compaction_boundaries() {
@@ -2347,6 +2398,27 @@ mod tests {
         let mut stored = hird_core::prefs::UiPrefs::default();
         stored.load(key, &app.ui.prefs().value(key));
         assert_eq!(stored.dismissed_artifacts, app.ui.dismissed_artifacts);
+    }
+
+    #[test]
+    fn android_answers_browser_permission_on_a_worker_copy() {
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        let root = hird_core::demo::threads::orchestrator();
+        let worker = hird_core::demo::threads::users();
+        app.ui.platform = hird_core::input::Platform::Android;
+        app.apply(vec![Action::Scene(hird_core::demo::Scene::BrowserPermission)]);
+        app.pump_demo();
+        app.apply(vec![Action::Open(root.clone())]);
+        app.client.set_showing(vec![root.clone()]);
+        app.pump_demo();
+        assert!(hird_core::queue::composer_guard(&app.client.state, &worker).is_none());
+        let id = hird_core::copies::copy_id(&worker, &"u-browser".into());
+        command(&mut app, "transcript.action", &json!({
+            "threadId": root.address(), "id": id, "action": "browser:allow"
+        })).unwrap();
+        let request = app.client.state.transcripts[&worker].item(&"u-browser".into()).unwrap();
+        assert!(matches!(&request.body, ItemBody::Request(r) if r.state == RequestState::Submitted || r.state == RequestState::Resolved));
+        assert_eq!(app.client.state.selected_thread(), Some(&root));
     }
 
     #[test]

@@ -2566,6 +2566,7 @@ dependencies = [
  "image",
  "notify-rust",
  "rusqlite",
+ "rusty-fork",
  "serde",
  "serde_json",
  "sha2 0.10.9",

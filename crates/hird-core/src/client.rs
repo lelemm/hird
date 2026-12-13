@@ -120,6 +120,8 @@ pub mod hub_names {
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
     Desktop(desktops::Request, u64),
+    /// The browser on the target (P638).
+    TargetBrowser(target_browser::TbCall),
     /// `hub/inbox/list` (P418).
     Inboxes,
     /// An import through the hub (P445, `client/imports.rs`): a theme; a font's blob begun,
@@ -331,6 +333,7 @@ mod schedules;
 mod desktops;
 pub use schedules::ScheduleAction;
 mod ssh;
+mod target_browser;
 mod uploads;
 mod wsl;
 
@@ -514,6 +517,9 @@ pub struct Client {
     showing: Option<Vec<ThreadKey>>,
     visible_requests: Option<Vec<attach::RequestLocation>>,
     pub notification_open: std::collections::VecDeque<attach::NotificationOpen>,
+    /// Threads the user asked about that finished (P629, `hub/notifications/finished`), newest
+    /// last. Only a client subscribed to the request feed receives them.
+    pub finished: std::collections::VecDeque<attach::FinishedNotice>,
     /// Subscribe to the request feed on every attach (`subscribe_request_feed`).
     request_feed: bool,
     /// Preview proxy, forward and discovery results for the window.
@@ -671,6 +677,7 @@ impl Client {
             showing: None,
             visible_requests: None,
             notification_open: Default::default(),
+            finished: Default::default(),
             request_feed: false,
             project_icon_replies: Vec::new(),
             btw: HashMap::new(),
@@ -812,6 +819,21 @@ impl Client {
         self.browser_input = None;
         self.browser_revocations.extend(self.browser_hosts.keys().cloned());
         self.browser_hosts.clear();
+        // Browser notifications are live only. Refresh once after reattaching, even if
+        // a query had no reply. Keep thread snapshots for the ended cast until refreshed.
+        let tb = &mut self.state.target_browser;
+        tb.lists.clear();
+        tb.asked_lists.clear();
+        tb.asked_threads.clear();
+        // Detaching makes the hub close these casts. Keep the last picture and the reason
+        // until Show again, but never flush input or an acknowledgement to the old id.
+        for cast in self.state.target_browser.casts.values_mut() {
+            cast.ended.get_or_insert_with(|| "The connection to the hub was lost.".into());
+            cast.input.clear();
+            cast.new_viewport = None;
+            cast.drawing = None;
+            cast.frame = None;
+        }
         self.state.hub.reconnecting = true;
         self.state.project_icons = None;
         self.state.hub.outcome = HelloOutcome::Pending;
@@ -823,6 +845,7 @@ impl Client {
         }
         self.state.hub.activity = None;
         self.state.hub.request_feed = None;
+        self.finished.clear();
         self.state.hub.last_error = Some("connection lost".into());
         if let Some(u) = self.state.hub.host_update.as_mut() {
             match u.phase {
@@ -1718,6 +1741,7 @@ impl Client {
 
     fn on_result(&mut self, call: Call, result: Value) {
         match call {
+            Call::TargetBrowser(c) => self.on_target_browser_result(c, result),
             Call::ProjectIcon(id) => self.project_icon_replies.push((id, Ok(result))),
             Call::ProjectIconStatus(id, op_id) => {
                 // Apply status on intake, not after pump: a progress notification following
@@ -1787,6 +1811,7 @@ impl Client {
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 self.state.hub.thread_wake = hello.thread_wake == Some(true);
+                self.state.hub.finish_notice = hello.finish_notice == Some(true);
                 self.state.hub.tailnet_machines = hello.tailnet_machines == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 // Only an unsettled result is reopened on attach. A settled one was shown to the
@@ -2590,6 +2615,7 @@ impl Client {
             self.state.focus_item = None;
         }
         match call {
+            Call::TargetBrowser(c) => self.on_target_browser_error(c, error),
             Call::Advisory => {}
             Call::IndexGet(key) => self.resync_target(&key.target),
             Call::WakeStop(key) => {
@@ -3329,6 +3355,13 @@ impl Client {
             attach::names::AGENT_CALL_INCOMING => {
                 self.incoming_agent_call = params.is_object().then_some(params);
             }
+            attach::names::NOTIFICATIONS_FINISHED => {
+                if let Ok(notice) = serde_json::from_value::<attach::FinishedNotice>(params) {
+                    // The newest few; a client shows each id once.
+                    if self.finished.len() >= 8 { self.finished.pop_front(); }
+                    self.finished.push_back(notice);
+                }
+            }
             "hub/timeZone" => {
                 self.state.hub.time_zone = params["configured"].as_str().map(str::to_owned);
                 self.state.hub.effective_time_zone = params["effective"].as_str().map(str::to_owned);
@@ -3362,6 +3395,10 @@ impl Client {
 
     fn on_routed(&mut self, n: RoutedNotification) {
         let target = n.target;
+        if n.method.starts_with("targetBrowser/") {
+            self.on_target_browser_note(&target, &n.method, n.params);
+            return;
+        }
         match n.method.as_str() {
             m::TARGET_TELEMETRY => {
                 if let Ok(snapshot) = serde_json::from_value::<hird_protocol::TargetTelemetry>(n.params)
@@ -4727,6 +4764,17 @@ impl Client {
             params["unseen"] = json!(u);
         }
         params
+    }
+
+    /// Turn "Tell me when it finishes" on (`Some`) or off (P629): applied at once, kept by the
+    /// hub with the thread's other view preferences.
+    pub fn set_finish_notice(&mut self, key: &ThreadKey, notice: Option<attach::FinishNotice>) {
+        if !self.state.hub.finish_notice {
+            return;
+        }
+        self.view_revision = None;
+        self.state.view.entry(key.clone()).or_default().finish_notice = notice.clone();
+        self.request(hub_names::VIEW_SET, json!({ "target": key.target, "threadId": key.thread, "finishNotice": notice }), Call::Ignore);
     }
 
     /// Settle or unsettle without changing the underlying pin or mute.

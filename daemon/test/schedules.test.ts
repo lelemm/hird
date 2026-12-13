@@ -43,12 +43,12 @@ const ALL_MODES = JSON.stringify([
 
 const isDivider = (item: Item) => item.kind === "notice" && (item.details as { type?: string } | undefined)?.type === "scheduleRun";
 
-async function setup(t: TestContext, extra: { idleTimeoutMs?: number } = {}) {
+async function setup(t: TestContext, extra: { idleTimeoutMs?: number; modes?: string } = {}) {
   const home = tmpHome("sched-");
   const cwd = mkdtempSync(path.join(os.tmpdir(), "sched-cwd-"));
   const clock = new Clock(MONDAY_0759);
   writeFileSync(path.join(home, "instances.json"), JSON.stringify({
-    instances: [{ id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true, env: { FAKE_MODES: ALL_MODES } }],
+    instances: [{ id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true, env: { FAKE_MODES: extra.modes ?? ALL_MODES } }],
   }));
   const options = { idleTimeoutMs: extra.idleTimeoutMs ?? 0, schedules: { clock } };
   let d: Daemon = await startDaemon(home, options);
@@ -270,6 +270,30 @@ test("a run renews the thread's own root even when its last turn belonged to ano
   assert.equal(after.exhausted, false, "the run's own root, which it now belongs to, has the usual budget");
 });
 
+test("with no mode saved, a harness that does not say which mode it starts in is refused, on save and on a run", async (t) => {
+  // As Codex can be: no mode marked as the one a thread starts in, so it may be a never-ask
+  // configuration made outside HIRD.
+  const NO_DEFAULT = JSON.stringify([
+    { id: "fake-ask", displayName: "Fake: ask first", autonomy: "ask", tier: "ask" },
+    { id: "fake-full", displayName: "Fake: full access", autonomy: "full", tier: "fullAccess" },
+  ]);
+  const s = await setup(t, { modes: NO_DEFAULT });
+  await assert.rejects(s.save({ mode: undefined }), (e: unknown) => {
+    assert.ok(e instanceof RpcFailure);
+    assert.equal(e.error.code, "policy_denied");
+    assert.match(e.error.message, /does not say which mode it starts in/);
+    return true;
+  });
+  // With a mode chosen it is saved; a schedule stored before this rule, with none, does not run.
+  const saved = await s.save({ mode: "fake-ask" });
+  const stored = (s.d.schedules as unknown as { schedules: Map<string, { draft: ScheduleDraft }> }).schedules.get(saved.id)!;
+  stored.draft = { ...stored.draft, mode: undefined };
+  const run = (await s.runNow(saved.id)).runs![0]!;
+  assert.equal(run.outcome, "failed");
+  assert.match(run.message!, /does not say which mode it starts in/);
+  assert.equal(run.threadId, undefined, "no thread was started");
+});
+
 test("a never-ask mode is refused, and so is a malformed draft", async (t) => {
   const s = await setup(t);
   const refused = async (over: Partial<ScheduleDraft>, code: string, pattern: RegExp) => {
@@ -423,6 +447,50 @@ test("a continued thread is let go when the schedule's folder changes, also whil
   assert.equal(raced.runs![0]!.outcome, "started");
   assert.equal(raced.threadId, undefined, "the run started in the old folder is not the continued thread");
   await untilIdle(s.d, raced.runs![0]!.threadId!);
+});
+
+test("a stop waits for a run already starting, which is recorded as started", async (t) => {
+  const s = await setup(t);
+  const saved = await s.save();
+  const core = s.d.core as unknown as { startThreadForSchedule: (p: unknown) => Promise<{ threadId: string }> };
+  const start = core.startThreadForSchedule.bind(core);
+  let entered = false;
+  let launched = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  core.startThreadForSchedule = async (p) => {
+    entered = true;
+    await gate;
+    const started = await start(p);
+    launched = true;
+    return started;
+  };
+  // Its answer is lost with the connection the restart closes; the run is read back after.
+  void s.runNow(saved.id).catch(() => undefined);
+  await until(() => entered || undefined, "the launch is under way");
+  setTimeout(release, 300);
+  await s.restart(() => assert.ok(launched, "the stop waited for the launch it had accepted"));
+  const run = (await s.list()).find((x) => x.id === saved.id)!.runs![0]!;
+  assert.equal(run.outcome, "started", JSON.stringify(run));
+  assert.ok(run.threadId);
+});
+
+test("a continued thread moved to another folder is replaced by a new thread in the saved one", async (t) => {
+  const s = await setup(t);
+  const saved = await s.save({ runMode: "sameThread", prompt: "/fake say Again" });
+  const first = (await s.runNow(saved.id)).runs![0]!.threadId!;
+  await untilIdle(s.d, first);
+  // The thread was moved (thread/move changes its working directory).
+  const elsewhere = mkdtempSync(path.join(os.tmpdir(), "sched-moved-"));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  s.d.core.thread(first)!.record.cwd = elsewhere;
+  const second = await s.runNow(saved.id);
+  const run = second.runs![0]!;
+  assert.equal(run.outcome, "started");
+  assert.notEqual(run.threadId, first, "not continued where it now is");
+  assert.equal(second.threadId, run.threadId, "the new thread is the one continued from now on");
+  assert.equal(path.resolve(s.d.core.thread(run.threadId!)!.record.cwd), path.resolve(s.cwd));
+  await untilIdle(s.d, run.threadId!);
 });
 
 test("a run skipped while another is starting keeps that launch's recovery marker", async (t) => {
