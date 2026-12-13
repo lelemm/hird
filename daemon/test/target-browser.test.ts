@@ -436,7 +436,7 @@ test("a tab keeps its handle when hirdd restarts, and a forgotten pairing takes 
   };
   const first = await handles();
   const second = await handles();
-  assert.deepEqual(first.tabs, [["tb-abcdef-41", "https://a/"], ["tb-abcdef-7", "https://b/"]]);
+  assert.deepEqual(first.tabs, [["tb-abcdef0-41", "https://a/"], ["tb-abcdef0-7", "https://b/"]]);
   assert.deepEqual(second.tabs, first.tabs, "the same tabs, the same handles, after a restart");
   assert.deepEqual(first.after, [], "a forgotten pairing's tabs are gone");
 });
@@ -493,7 +493,17 @@ test("a restarted hirdd brings back a thread's tabs when the profile reconnects,
   });
   service.bridge.connections.set(pairing.id, conn as any);
   service.bridge.emit("connected", conn);
-  const r = await service.call({ threadId: "a", action: { kind: "eval", tab: "tb-abcdef-7", expression: "1" } } as any) as any;
+  const r = await service.call({ threadId: "a", action: { kind: "eval", tab: "tb-abcdef0-7", expression: "1" } } as any) as any;
   assert.equal(r.kind, "eval", "the old handle works without a listing first");
   assert.equal(service.servesThread("b"), false);
+});
+
+test("a browser restart ends every tab's owner, and handles carry the browser run", async () => {
+  const { noteBrowserRun } = await import("../src/browser/bridge.js");
+  const pairing: any = { id: "p-abcdef1", secret: "s", pairedAt: 0, owners: { "7": "a" }, ownersSession: "s-1111aaaa" };
+  noteBrowserRun(pairing, "s-1111aaaa");
+  assert.deepEqual(pairing.owners, { "7": "a" }, "the same browser run keeps them (hirdd restarted)");
+  noteBrowserRun(pairing, "s-2222bbbb");
+  assert.deepEqual(pairing.owners, {}, "a new run: tab 7 may be another tab now");
+  assert.equal(pairing.ownersSession, "s-2222bbbb");
 });

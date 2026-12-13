@@ -129,7 +129,7 @@ export class TargetBrowserService {
     for (const o of open) {
       const threadId = this.bridge.owner(c.pairing.id, o.tabId);
       if (!threadId || [...this.tabs.values()].some(t => t.pairing === c.pairing.id && t.tabId === o.tabId)) continue;
-      const t: AgentTab = { name: tabName(c.pairing.id, o.tabId), threadId, pairing: c.pairing.id, tabId: o.tabId, windowId: o.windowId,
+      const t: AgentTab = { name: tabName(c, o.tabId), threadId, pairing: c.pairing.id, tabId: o.tabId, windowId: o.windowId,
         url: o.url, title: o.title, loading: o.status === "loading", busySeen: false, attached: false, events: [], seq: 0 };
       this.tabs.set(t.name, t);
     }
@@ -295,7 +295,7 @@ export class TargetBrowserService {
         let t = [...this.tabs.values()].find(x => x.pairing === conn.pairing.id && x.tabId === o.tabId);
         if (!t) {
           // Who drove it before hirdd restarted still does.
-          t = { name: tabName(conn.pairing.id, o.tabId), threadId: this.bridge.owner(conn.pairing.id, o.tabId) ?? "", pairing: conn.pairing.id, tabId: o.tabId, windowId: o.windowId,
+          t = { name: tabName(conn, o.tabId), threadId: this.bridge.owner(conn.pairing.id, o.tabId) ?? "", pairing: conn.pairing.id, tabId: o.tabId, windowId: o.windowId,
             url: o.url, title: o.title, loading: o.status === "loading", busySeen: false, attached: false, events: [], seq: 0 };
           this.tabs.set(t.name, t);
         }
@@ -322,7 +322,7 @@ export class TargetBrowserService {
       const w = await conn.call("windows.create", { url: "about:blank", focused: false });
       const t0 = w.tabs?.[0];
       if (!t0) throw new RpcError("internal_error", "The browser did not open a window.");
-      const tab: AgentTab = { name: tabName(conn.pairing.id, t0.tabId), threadId: p.threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
+      const tab: AgentTab = { name: tabName(conn, t0.tabId), threadId: p.threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
         url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
       this.tabs.set(tab.name, tab);
       this.own(tab, p.threadId);
@@ -455,10 +455,11 @@ function summarize(action: BrowserAction, tab: AgentTab): string {
 }
 
 /**
- * A tab's handle: its pairing and the browser's own tab id, so the same tab keeps its handle
- * when `hirdd` restarts and a handle never moves to another tab (the browser does not reuse a
- * tab id while it runs).
+ * A tab's handle: its pairing, the browser run and the browser's own tab id, so the same tab
+ * keeps its handle when `hirdd` restarts, and a handle never moves to another tab: the browser
+ * does not reuse a tab id while it runs, and a new run gives every tab a new handle.
  */
-function tabName(pairing: string, tabId: number): string {
-  return `tb-${pairing.replace(/^p-/, "").slice(0, 6).toLowerCase()}-${tabId}`;
+function tabName(conn: Connection, tabId: number): string {
+  const run = (conn.info.session ?? "").replace(/^s-/, "").slice(0, 4).toLowerCase() || "0";
+  return `tb-${conn.pairing.id.replace(/^p-/, "").slice(0, 6).toLowerCase()}${run}-${tabId}`;
 }

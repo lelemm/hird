@@ -528,7 +528,9 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
 - The tools behave as in the window's browser: the same page scripts
   (`daemon/src/browser/page-scripts.ts`, kept equal to the window's by a test), the same
   addresses, key names, load wait (20 s bound, 1.5 s grace) and messages. Tab ids start with
-  `tb-`.
+  `tb-` and name the profile, the browser run and the browser's tab: a tab keeps its id when
+  `hirdd` restarts, and after the browser restarts (when Chrome may give old ids to other tabs)
+  every tab gets a new id and no thread owns it until it drives it again.
 - **Each agent tab is a window of its own** (P635): only the tab in front of a window renders.
   It opens blank, gets `chrome.debugger`, console and network watching, and then loads the
   address, so the page's first requests are seen. The user sees the window and the debugging
