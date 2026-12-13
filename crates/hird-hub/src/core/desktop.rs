@@ -155,11 +155,13 @@ impl Desk {
     /// its pair, so the next probe does not ask again about a certificate no session will see.
     fn accept_certificate(&mut self, sha256: String) -> bool {
         let probed = self.probe.as_ref().and_then(|p| p.certificate.as_ref()).map(|c| c.sha256.clone());
-        let presented = self.presented.take().map(|c| c.sha256);
+        let presented = self.presented.as_ref().map(|c| c.sha256.clone());
         let deciding = presented.as_ref().or(probed.as_ref());
         if !deciding.is_some_and(|s| s.eq_ignore_ascii_case(&sha256)) {
+            // An answer about another certificate decides nothing: the question stays as it is.
             return false;
         }
+        self.presented = None;
         self.remembered.probed = presented.and(probed).filter(|p| !p.eq_ignore_ascii_case(&sha256));
         self.remembered.pinned = Some(sha256);
         true
@@ -759,6 +761,10 @@ impl Core {
                 } else if d.accept_certificate(sha256) {
                     self.desktops.save();
                     self.desktop_advance(&desktop);
+                } else if d.presented.is_some() {
+                    // A late answer about the probe's certificate (another client's, or an older
+                    // prompt): the question about what the session was shown stays open.
+                    self.desktop_changed(&desktop);
                 } else {
                     // The certificate changed again since it was shown: probe and ask again.
                     d.probe = None;
@@ -1240,6 +1246,7 @@ mod tests {
         stale.presented.clone_from(&d.presented);
         assert!(!stale.accept_certificate("AA".into()));
         assert_eq!(stale.remembered.pinned.as_deref(), Some("AA"), "nothing new is pinned");
+        assert_eq!(stale.presented.as_ref().map(|c| c.sha256.as_str()), Some("BB"), "and the question about BB stays open");
         // Accepting BB pins it for the session and keeps AA as the probe's side of the pair.
         assert!(d.accept_certificate("bb".into()));
         assert_eq!((d.remembered.pinned.as_deref(), d.remembered.probed.as_deref()), (Some("bb"), Some("AA")));
