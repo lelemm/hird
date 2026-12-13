@@ -63,9 +63,31 @@ struct Opts {
     wrong_authorized_keys: bool,
     /// The daemon bundle, for connecting.
     bundle: bool,
+    /// The hub's tailnet lists the sshd's machine (`127.0.0.1`) among its other machines (P632).
+    tailnet_machine: bool,
 }
 
-const NO: Opts = Opts { own_key_works: false, password_server: false, wrong_authorized_keys: false, bundle: false };
+const NO: Opts = Opts { own_key_works: false, password_server: false, wrong_authorized_keys: false, bundle: false, tailnet_machine: false };
+
+/// A tailnet on which the throwaway sshd's machine is another machine of the hub's login, with
+/// no MagicDNS (so its host is its address) and Tailscale SSH advertised.
+struct LoopbackTailnet;
+
+impl hird_hub::tailnet::Tailnet for LoopbackTailnet {
+    fn this_node(&self) -> hird_transport::BoxFuture<'static, Result<hird_hub::tailnet::ThisNode, String>> {
+        Box::pin(async { Ok(hird_hub::tailnet::ThisNode { addresses: vec![[127, 0, 0, 2].into()], login: "me@example.com".into() }) })
+    }
+    fn login_of(&self, _peer: std::net::IpAddr) -> hird_transport::BoxFuture<'static, Result<String, String>> {
+        Box::pin(async { Ok("me@example.com".to_owned()) })
+    }
+    fn machines(&self) -> hird_transport::BoxFuture<'static, Result<Vec<hird_hub::tailnet::TailnetPeer>, String>> {
+        Box::pin(async {
+            Ok(vec![hird_hub::tailnet::TailnetPeer {
+                name: "spare".into(), dns_name: None, addresses: vec![[127, 0, 0, 1].into()], os: "linux".into(), tailscale_ssh: true,
+            }])
+        })
+    }
+}
 
 fn bundle() -> Option<hird_transport::DaemonBundle> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../daemon/dist/hirdd.mjs");
@@ -141,6 +163,10 @@ fn rig(name: &str, opts: &Opts) -> Option<Rig> {
     }
     let mut config = home.config();
     config.ssh = Some(Arc::new(d));
+    if opts.tailnet_machine {
+        config.tailnet = Arc::new(LoopbackTailnet);
+        config.tailscale_port = 0;
+    }
     let hub = home.start_with(config);
     let c = hub.client();
     Some(Rig { sshd, home, hub: Some(hub), c, hird_home, original })
@@ -287,6 +313,31 @@ fn access_already_in_place_installs_nothing_and_cannot_be_revoked() {
     let e = r.call(names::SSH_REVOKE, r.conn()).unwrap_err();
     assert_eq!(code(&e), codes::NOTHING_TO_REVOKE);
     assert_eq!(r.sshd.authorized_lines(), r.original);
+    assert_eq!(r.hird_keys(), 0);
+}
+
+/// P632: a machine taken from **Other machines on your tailnet** goes through the same SSH
+/// setup as any server. When it already lets the hub in without a password (here the user's
+/// own key; with Tailscale SSH, the tailnet policy), Setup records access already in place and
+/// HIRD installs no key: that is how Tailscale SSH stands in for the key setup.
+#[test]
+fn a_tailnet_machine_is_set_up_like_any_server() {
+    let Some(r) = rig("tailnet", &Opts { own_key_works: true, tailnet_machine: true, ..NO }) else { return };
+    let listed: attach::HubTransferCandidatesResult =
+        serde_json::from_value(r.call(attach::names::TRANSFER_CANDIDATES, json!({})).expect("candidates")).unwrap();
+    let group = listed.tailnet.expect("the tailnet group");
+    assert_eq!(group.machines.len(), 1);
+    let machine = &group.machines[0];
+    assert_eq!((machine.name.as_str(), machine.host.as_str(), machine.tailscale_ssh), ("spare", "127.0.0.1", true));
+    // Setup with the host the form was filled with: host-key confirmation, then the probe.
+    let conn = json!({ "host": machine.host, "port": r.sshd.port });
+    let key = r.call(names::SSH_REACH, conn.clone()).expect("reach");
+    let mut probe = conn.clone();
+    probe["fingerprint"] = key["fingerprint"].clone();
+    let probed = r.call(names::SSH_PROBE, probe).expect("probe");
+    assert_eq!(probed["inPlace"], json!(true));
+    assert_eq!(r.record().unwrap().kind, SshRecordKind::AlreadyInPlace);
+    assert_eq!(r.sshd.authorized_lines(), r.original, "nothing was installed");
     assert_eq!(r.hird_keys(), 0);
 }
 

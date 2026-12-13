@@ -295,6 +295,7 @@ impl DemoHub {
             thread_family_retention: None,
             thread_family_delete: None,
             thread_wake: None,
+            tailnet_machines: None,
             message_source: None,
             latest_family_retention: None,
             compression: None,
