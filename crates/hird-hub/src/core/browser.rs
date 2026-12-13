@@ -39,7 +39,7 @@ pub(super) struct BrowserCalls {
     activity: HashMap<ClientKey, u64>,
     interactions: HashMap<Key, HashMap<ClientKey, u64>>,
     overrides: HashMap<Key, ClientKey>,
-    parents: HashMap<Key, Key>,
+    pub(super) parents: HashMap<Key, Key>,
     // Watches, agent calls and clients that may have local tabs. Keep the last resolved
     // owner so changes to a parent or the global fallback also revoke background tabs.
     owners: HashMap<Key, Option<ClientKey>>,

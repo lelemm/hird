@@ -424,7 +424,12 @@ confirmed.
   operation id, never re-sent); no MCP tool reads or writes it, so an agent cannot raise the
   tier of the threads after it. HIRD still answers no approval itself; the harness asks less.
 - **Tell me when it finishes (P629).** The notification names the thread and its state only,
-  and its content is private on the lock screen, as a request's is.
+  and its content is private on the lock screen, as a request's is. No new listener, socket or
+  MCP tool: the watch is a view preference set by an attached window (`hub/view/set`), and
+  `hub/notifications/finished` goes only to windows on the request feed. No agent can turn it
+  on or make it ring: the hub rings only for the thread the user chose, through the agent-call
+  gates (Calls from agents, Do not disturb, desktop activity, one phone, one ring per 45 s),
+  and the briefing is the hub's own text, not the agent's.
 - **Resume at a limit (P630).** Off by default, per instance, set only through
   `providerInstance/update` by an attached client, and refused for an instance without
   `limitReached`. The wake carries no new text from anyone: HIRD hands the harness a fixed

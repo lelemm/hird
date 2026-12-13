@@ -544,16 +544,18 @@ pub(crate) fn view_row_with_action(ui: &Ui, p: &Palette, rect: Rect, st: Interac
     if st.unread && !st.disabled {
         painter.circle_filled(dot.center(), row::UNREAD_DOT / 2.0, p.unseen);
     }
-    // The title never moves: the lock (read-only) and the fork glyph follow it, 4 apart, and
+    // The title never moves: the lock (read-only), the fork glyph and the bell ("Tell me when
+    // it finishes", P629) follow it, 4 apart, and
     // the title is cut before them; they never leave.
     let x = a.text_x;
     let lock_w = if v.locked { space::XS + META_GLYPH } else { 0.0 };
     let fork_w = if v.forked { space::XS + META_GLYPH } else { 0.0 };
+    let bell_w = if v.bell { space::XS + META_GLYPH } else { 0.0 };
     let c = if v.quiet { ink2(p, st) } else { ink(p, st) };
     let tf = font(if st.unread { text::ROW_TITLE } else { text::UI });
-    let title_r = put(painter, elided(ui, &v.title, &tf, c, dot.left() - row::GAP - x - lock_w - fork_w), x, a.line_top, lh, c);
+    let title_r = put(painter, elided(ui, &v.title, &tf, c, dot.left() - row::GAP - x - lock_w - fork_w - bell_w), x, a.line_top, lh, c);
     let mut gx = title_r.right();
-    for (on, g) in [(v.locked, icon::LOCK), (v.forked, icon::FORK)] {
+    for (on, g) in [(v.locked, icon::LOCK), (v.forked, icon::FORK), (v.bell, icon::BELL)] {
         if on {
             ux::glyph(painter, pos2(gx + space::XS + META_GLYPH / 2.0, a.line_top + lh / 2.0), META_GLYPH, g, ink2(p, st));
             gx += space::XS + META_GLYPH;

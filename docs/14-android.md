@@ -324,6 +324,7 @@ wakes the radio for seconds. So it gets only what changes something it shows out
 | The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user — as patches |
 | Running threads, running workers and finished unread threads (P711) | A changed `hub/notifications/activity` snapshot at most once every 30 s, with no extra index rows |
 | An agent calling the user (`call_user`), the phone's own voice call | At once |
+| A thread the user asked about finished (P629, **Tell me when it finishes**): `hub/notifications/finished`, or its ring | At once; nothing about other finished threads |
 | A hub moving, the answer to a notification's Allow once / Deny | At once |
 | Everything else of the index (running, done, titles, previews, git), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; the phone syncs from its token when it comes back |
 | The phone's own saved-page refreshes | Not made; they resume in front |
@@ -546,8 +547,18 @@ where the hub reads it, and the field says so.
   over Settings, as the icon actions do ([07](07-ui.md#projects)). *Built:* the dialog lists the
   tiers as radio rows with their lines, from the same descriptor as the egui plate; the row's
   status says *Starts in Auto*.
-- **Tell me when it finishes (P629).** In a thread's menu. Its notification or ring reaches a
-  phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).
+- **Tell me when it finishes (P629).** Built. In a thread's menu (the action sheet shows
+  **Notify**, **Call me** and **Turn off** under it); the row shows a bell. Its notification
+  or ring reaches a phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).
+  The notification ("‹title› finished", "Done · on ‹machine›") is on its own channel,
+  *Threads that finished*; on the lock screen it reads only "A thread finished". A tap opens
+  the thread. Nothing is shown for the thread on screen while the app is in front.
+  Measured with `link_traffic.rs` (`a_phone_in_the_background`, 2026-12-12, the load above):
+  with nothing watched the background link carries the same as before it (21.6 KB both ways
+  on the wire in 127 s, against 21.9 KB on the base; most of it the roots' busy/idle patches
+  of this rig, whose ten "workers" are roots); with `HIRD_LT_WATCH=3` (three workers watched,
+  57 turn ends) 57 notices arrive, 1.8 KB on the wire (about 32 B each), and the wake-ups an
+  hour stay as they were (598 against 593), since a notice rides the burst of the turn's end.
 
 ## Open points
 

@@ -40,7 +40,7 @@ pub(super) const VOLATILE: &[&str] = &[
 #[derive(Default)]
 pub(super) struct IndexFeed {
     /// The summary each thread had in the last change sent, with its hash.
-    sent: HashMap<Key, (ThreadSummary, String)>,
+    pub(super) sent: HashMap<Key, (ThreadSummary, String)>,
     /// Per target: changes waiting, in the order the target made them (oldest first).
     held: HashMap<TargetId, Vec<(ThreadSummary, SyncToken)>>,
     /// Per target: when a change last went out.
