@@ -18,6 +18,10 @@ class TargetPaneTest {
         assertEquals(Triple("a", "KeyA", 65), domKey(KeyEvent.KEYCODE_A, null))
         assertEquals(Triple("Backspace", "Backspace", 8), domKey(KeyEvent.KEYCODE_DEL, null))
         assertNull(domKey(KeyEvent.KEYCODE_BACK, null))
+        assertEquals(Triple(" ", "Space", 32), domKey(KeyEvent.KEYCODE_SPACE, " "))
+        assertFalse("Space is typed once, by its key", sendsText(KeyEvent.KEYCODE_SPACE, " ", false))
+        assertTrue(sendsText(KeyEvent.KEYCODE_A, "a", false))
+        assertFalse(sendsText(KeyEvent.KEYCODE_A, "a", true))
     }
 
     @Test fun acknowledgeOnlyAfterPaintingOnceEvenWhenRedrawn() {

@@ -287,8 +287,8 @@ private class CastView(context: Context, val flush: (List<Sample>, Boolean) -> U
         val down = event.action == KeyEvent.ACTION_DOWN
         sample("key", event.eventTime, "down" to down, "key" to key, "code" to code, "keyCode" to vk,
             "modifiers" to modifiers(event.metaState))
-        if (down && printable != null && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed)
-            sample("text", event.eventTime, "text" to printable)
+        if (down && sendsText(event.keyCode, printable, event.isCtrlPressed || event.isMetaPressed || event.isAltPressed))
+            sample("text", event.eventTime, "text" to printable!!)
         return true
     }
 }
@@ -297,6 +297,11 @@ private fun modifiers(meta: Int) = (if (meta and KeyEvent.META_ALT_ON != 0) 1 el
     (if (meta and KeyEvent.META_CTRL_ON != 0) 2 else 0) or
     (if (meta and KeyEvent.META_META_ON != 0) 4 else 0) or
     (if (meta and KeyEvent.META_SHIFT_ON != 0) 8 else 0)
+
+/** Whether a key also sends its text. Not Space: hirdd types the space with the key itself, so it
+ * can also press a focused button or checkbox (as the desktop cast does). */
+internal fun sendsText(code: Int, printable: String?, modified: Boolean): Boolean =
+    printable != null && !modified && code != KeyEvent.KEYCODE_SPACE
 
 internal fun domKey(code: Int, text: String?): Triple<String, String, Int>? {
     fun named(name: String, vk: Int) = Triple(name, name, vk)
