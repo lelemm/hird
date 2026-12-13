@@ -38,6 +38,12 @@ pub use ssh::*;
 
 /// Additional attach method names.
 pub mod names {
+    /// Hub → capable client after hello, and all attached clients on change.
+    pub const DIAGNOSTICS_CONFIG: &str = "hub/diagnostics/config";
+    /// Hub → capable client, one snapshot request.
+    pub const DIAGNOSTICS_REQUEST: &str = "hub/diagnostics/request";
+    /// Client → hub, a bounded snapshot after reattach or in answer to a request.
+    pub const DIAGNOSTICS_EVENTS: &str = "hub/diagnostics/events";
     /// Hub → window notification: a cached thread was rebuilt; re-read it from the cache.
     pub const THREAD_RESET: &str = "hub/thread/reset";
     /// Hub → window notification: the target list changed (added, renamed, removed,
@@ -400,6 +406,9 @@ pub struct SettingsUpdateParams {
     /// Allow the Android client over Tailscale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale_attach: Option<bool>,
+    /// Allow client connection diagnostics uploads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_telemetry: Option<bool>,
     /// Automatically settle threads after observing a newly merged pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_settle_on_pr_merge: Option<bool>,

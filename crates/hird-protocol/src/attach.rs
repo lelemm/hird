@@ -330,6 +330,8 @@ pub mod names {
     pub const USER_ACTIVITY: &str = "hub/userActivity";
     /// Hub → selected Android window: an incoming call, or null to withdraw it.
     pub const AGENT_CALL_INCOMING: &str = "hub/voiceCall/incoming";
+    /// Window → hub: Answer was tapped. Reserve the invitation while preparing the offer.
+    pub const AGENT_CALL_ANSWER: &str = "hub/voiceCall/answerIncoming";
     /// Window → hub: decline or dismiss the matching incoming invitation.
     pub const AGENT_CALL_DISMISS: &str = "hub/voiceCall/dismissIncoming";
 
@@ -606,6 +608,23 @@ pub struct BrowserHostState {
     pub pc_available: bool,
 }
 
+/// Fixed vocabulary for phone connection diagnostics (P700). No free-form fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiagnosticEvent {
+    pub at_ms: i64,
+    pub kind: DiagnosticKind,
+    pub value: i64,
+    pub detail: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagnosticKind {
+    Attached, Retry, Probe, Answered, RoundTrip, Timeout, Eof, ReadError, WriteError,
+    DecodeError, EncodeError, App, Service, Network, Power,
+}
+
 /// `hub/hello` params.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -630,6 +649,9 @@ pub struct HelloParams {
     /// reminder's list arrives as the entries that changed. Absent: the whole list each time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_feed_patches: Option<bool>,
+    /// This phone can report its private connection history when enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_diagnostics: Option<bool>,
     /// Stream compression the client can send and receive in `0x03` frames, most preferred
     /// first (docs/03-protocol.md#compressed-frames). `HubClient` adds it to every hello.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1290,6 +1312,9 @@ pub struct DaemonSummary {
     /// The daemon stores and fires schedules (`schedule/*`, P627).
     #[serde(default)]
     pub schedules: bool,
+    /// The daemon finds and probes RDP endpoints (`desktop/endpoints`, `desktop/probe`, docs/18-desktop.md).
+    #[serde(default)]
+    pub remote_desktop: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,
