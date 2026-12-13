@@ -233,6 +233,28 @@ fn trust_folders_is_offered_only_under_folder_trust_and_stored_on_the_target() {
 }
 
 #[test]
+fn resume_at_limit_is_offered_only_under_limit_reached_and_stored_on_the_target() {
+    let (mut c, hub) = boot();
+    let devbox = "devbox".into();
+    c.list_instances(&devbox);
+    settle(&mut c, &hub);
+    let v = providers_view(&c.state, &devbox).expect("devbox");
+    // The demo's Codex reports `limitReached` (P630); its Claude does not, and has no choice.
+    let work = v.rows.iter().find(|r| r.name == "Codex · work").expect("work");
+    assert_eq!(work.resume_at_limit, Some(false), "Do nothing by default");
+    let claude = v.rows.iter().find(|r| r.facts.iter().any(|f| f.starts_with("account:"))).expect("claude");
+    assert_eq!(claude.resume_at_limit, None);
+    let id = work.instance.clone();
+    c.set_resume_at_limit(&devbox, &id, true);
+    settle(&mut c, &hub);
+    let row = |c: &Client| providers_view(&c.state, &devbox).unwrap().rows.into_iter().find(|r| r.instance == id).unwrap();
+    assert_eq!(row(&c).resume_at_limit, Some(true), "read back from the target's configuration");
+    c.set_resume_at_limit(&devbox, &id, false);
+    settle(&mut c, &hub);
+    assert_eq!(row(&c).resume_at_limit, Some(false));
+}
+
+#[test]
 fn adding_and_removing_an_instance_goes_to_the_target() {
     let (mut c, hub) = boot();
     let devbox = "devbox".into();

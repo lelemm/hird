@@ -113,16 +113,26 @@ export class TargetBrowserService {
 
   /** Forget tabs closed while the extension was away, and refresh the rest. */
   private async reconcile(c: Connection): Promise<void> {
-    if (![...this.tabs.values()].some(t => t.pairing === c.pairing.id)) return;
-    let open: { tabId: number; url: string; title: string; status: string }[];
+    if (!Object.keys(c.pairing.owners ?? {}).length && ![...this.tabs.values()].some(t => t.pairing === c.pairing.id)) return;
+    let open: { tabId: number; windowId: number; url: string; title: string; status: string }[];
     try {
       open = await c.call("tabs.query", {}) as typeof open;
     } catch (e) {
       this.opts.log(`target browser: cannot list the tabs of a reconnected profile: ${(e as Error).message}`);
       return;
     }
+    if (!Array.isArray(open) || this.bridge.connections.get(c.pairing.id) !== c) return;
     const byId = new Map(open.map(t => [t.tabId, t]));
     this.bridge.pruneOwners(c.pairing.id, new Set(byId.keys()));
+    // A fresh hirdd has no tabs in memory: bring back the ones a thread drove, as the profile
+    // still has them, without attaching a debugger until a thread uses them.
+    for (const o of open) {
+      const threadId = this.bridge.owner(c.pairing.id, o.tabId);
+      if (!threadId || [...this.tabs.values()].some(t => t.pairing === c.pairing.id && t.tabId === o.tabId)) continue;
+      const t: AgentTab = { name: tabName(c.pairing.id, o.tabId), threadId, pairing: c.pairing.id, tabId: o.tabId, windowId: o.windowId,
+        url: o.url, title: o.title, loading: o.status === "loading", busySeen: false, attached: false, events: [], seq: 0 };
+      this.tabs.set(t.name, t);
+    }
     for (const [name, t] of this.tabs) {
       if (t.pairing !== c.pairing.id) continue;
       const now = byId.get(t.tabId);
@@ -241,7 +251,8 @@ export class TargetBrowserService {
   /** The thread drives tabs here, so its calls stay here. */
   servesThread(threadId: string): boolean {
     for (const t of this.tabs.values()) if (t.threadId === threadId) return true;
-    return false;
+    // Also before a restarted hirdd has rebuilt them: the thread drove tabs in a paired profile.
+    return this.bridge.pairings().some(p => Object.values(p.owners ?? {}).includes(threadId));
   }
 
   /** A paired profile is connected: agents can at least list its tabs. */

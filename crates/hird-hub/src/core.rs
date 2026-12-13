@@ -7,6 +7,7 @@ mod browser;
 mod catalog_changes;
 mod diagnostics;
 mod host_update;
+mod activity;
 mod index_feed;
 mod inbox;
 mod notifications;
@@ -21,12 +22,14 @@ mod telemetry;
 mod stream;
 mod terminal;
 mod transfer;
+mod tunnel;
 mod upload_preview;
 mod uploads;
 mod voice;
 mod voice_call;
 mod agent_call;
 
+use tunnel::TunnelOwner;
 pub use uploads::UploadLimits;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -97,6 +100,7 @@ const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub(crate) enum CoreEvent {
+    Activity(Result<attach::ActivityCounts, String>),
     NotificationAction(u64, String),
     NotificationDestination(attach::NotificationOpen, Vec<Key>),
     PendingModes(TargetId, u64, Vec<hird_protocol::ThreadSetModeParams>),
@@ -291,6 +295,8 @@ struct Client {
     browser_watch: Option<Key>,
     /// Applies `hub/index/patch` (P619).
     index_patches: bool,
+    /// Last snapshot for a client that opted in (P711).
+    activity: Option<activity::Subscription>,
     /// Reads a full listing packed, served from the cache (P619).
     packed_index: bool,
     /// In the background (`hub/client/visibility`, P619).
@@ -363,9 +369,7 @@ enum Pending {
     Voice { client: ClientKey, id: RpcId, ask: voice::VoiceAsk },
     /// A `voiceCall/*` request from a window (or the hub's own hang-up).
     VoiceCall { client: ClientKey, id: RpcId, ask: voice_call::CallAsk },
-    PreviewOpen { socket: u64 },
-    /// `tunnel/open` for a window's tunnel over its attach connection (P380).
-    AttachTunnel { client: ClientKey, id: RpcId },
+    TunnelOpen { owner: TunnelOwner, opaque: bool },
     /// `daemon/handover`; **Update now** answers the window that asked.
     Handover { reply: Option<(ClientKey, RpcId)> },
     /// `provider/rateLimits` (D161).
@@ -435,6 +439,7 @@ struct Conn {
     /// This connection's instances as the transcriber choice needs them (capabilities folded,
     /// models dropped): docs/plan/voice.md, P392.
     transcribers: Vec<hird_protocol::ProviderDescriptor>,
+    opaque: hird_protocol::compress::OpaqueStreams,
     preview_streams: HashMap<StreamId, u64>,
     /// Target stream → attach stream, for windows' tunnels (P380).
     attach_tunnels: HashMap<StreamId, StreamId>,
@@ -666,6 +671,7 @@ pub(crate) struct Core {
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
     index_feed: index_feed::IndexFeed,
+    activity: activity::Feed,
     /// Each target's instances whose last scan was incomplete, from the hub's own sync.
     stale_instances: HashMap<TargetId, Vec<hird_protocol::InstanceId>>,
     batch: BTreeMap<Key, Vec<ThreadEventParams>>,
@@ -836,6 +842,7 @@ impl Core {
             notifications: Default::default(),
             thread_states,
             index_feed: Default::default(),
+            activity: Default::default(),
             stale_instances: HashMap::new(),
             batch: BTreeMap::new(),
             in_flight: loaded.in_flight,
@@ -995,6 +1002,7 @@ impl Core {
                         outbox: stream::Outbox::default(),
                         browser_watch: None,
                         index_patches: false,
+                        activity: None,
                         packed_index: false,
                         background: false,
                         socket,
@@ -1081,6 +1089,7 @@ impl Core {
                 self.respond_peer(&source, generation, id, names::MESH_SETTLE_THREAD, outcome);
             }
             CoreEvent::Broadcast(message) => self.broadcast(&message),
+            CoreEvent::Activity(result) => self.activity_ready(result),
             CoreEvent::IndexUpdated { target, thread, token } => self.index_updated(target, thread, token),
             CoreEvent::IndexRemoved { target, removed } => self.index_removed(target, removed),
             CoreEvent::IndexChanged(target) => {
@@ -2042,6 +2051,10 @@ impl Core {
                 c.link.capable = hello.connection_diagnostics == Some(true);
                 self.diagnostics.register(client, c);
                 c.index_patches = hello.index_patches == Some(true);
+                if hello.activity_counts == Some(true) {
+                    c.activity = Some(Default::default());
+                    self.activity.dirty = true;
+                }
                 c.packed_index = hello.packed_index == Some(true);
                 c.feed_patches = hello.request_feed_patches == Some(true);
                 c.background = hello.background == Some(true);
@@ -2199,6 +2212,7 @@ impl Core {
         if t.state == new {
             return;
         }
+        self.activity.dirty = true;
         t.state = new.clone();
         let step = match new.status {
             ConnectionStatus::Connecting => "connecting",
@@ -2301,6 +2315,7 @@ impl Core {
             self.send_kept(&t);
         }
         if !views.is_empty() {
+            self.activity.dirty = true;
             self.notify_all(ext::names::VIEW_CHANGED, to_value(&ext::ViewChangedParams { views }));
         }
     }
@@ -2315,6 +2330,7 @@ impl Core {
     /// A thread is gone from its target: its pin and mute go with it.
     fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) {
         let key = (target.clone(), thread.clone());
+        self.activity.budgets.remove(&hird_protocol::Address::new(target, thread));
         self.notifications.labels.remove(&key);
         self.notifications.snapshot(&key, &[]);
         self.release(NOTIFICATION_CLIENT, &key);
@@ -2560,6 +2576,7 @@ impl Core {
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
         self.index_target_removed(&p.id);
+        self.activity.budgets.retain(|root, _| root.target().as_ref() != Some(&p.id));
         self.browser_target_removed(&p.id);
         let id = p.id.clone();
         self.notifications.remove_target(&id);
@@ -2650,6 +2667,7 @@ impl Core {
                     terminal_streams: HashMap::new(),
                     voice_streams: HashMap::new(),
                     transcribers: Vec::new(),
+                    opaque: Default::default(),
                     preview_streams: HashMap::new(),
                     attach_tunnels: HashMap::new(),
                     subs: HashMap::new(),
@@ -2842,7 +2860,8 @@ impl Core {
             conn.writer_load.queue.push();
             let len = bytes.len();
             conn.writer_load.queued_bytes.fetch_add(len, Ordering::Relaxed);
-            let compress = conn.session.compression();
+            // Capture the decision before a close can release the id while this frame waits.
+            let compress = conn.session.compression().filter(|_| !conn.opaque.contains_frame(&bytes));
             if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at, control, compress }).is_err() {
                 conn.writer_load.queue.cancel();
                 conn.writer_load.queued_bytes.fetch_sub(len, Ordering::Relaxed);
@@ -3184,6 +3203,9 @@ impl Core {
                     }
                 }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
+                if m == names::MESH_BUDGET && let Ok(result) = &outcome {
+                    self.activity.budget(id, result);
+                }
                 if outcome.is_ok() && let Some(thread) = user_message {
                     let target = id.clone();
                     self.worker.submit(move |s| match s.drafts.unsettle_on_send(&target, &thread) {
@@ -3302,8 +3324,7 @@ impl Core {
             Pending::Terminal { client, id: rid, terminal } => self.terminal_response(id, client, rid, method, terminal, outcome),
             Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, ask, outcome),
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
-            Pending::PreviewOpen { socket } => self.preview_opened(id, socket, outcome),
-            Pending::AttachTunnel { client, id: rid } => self.attach_tunnel_opened(id, client, rid, outcome),
+            Pending::TunnelOpen { owner, opaque } => self.tunnel_opened(id, owner, opaque, outcome),
             Pending::Receipt { message_id, receipt } => {
                 if outcome.is_ok() {
                     self.worker.submit(move |s| {
@@ -3475,6 +3496,9 @@ impl Core {
                 self.broadcast(&Self::routed_notification(id, &method, params));
             }
             Inbound::Other { method, params } => {
+                if method == names::MESH_BUDGET_CHANGED {
+                    self.activity.budget(id, &params);
+                }
                 if !self.inbox_notification(id, &method, &params) {
                     self.broadcast(&Self::routed_notification(id, &method, params));
                 }
@@ -4114,6 +4138,8 @@ impl Core {
             }
             name if name.starts_with("terminal/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub terminal methods"))),
             name if name.starts_with("voice/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice methods"))),
+            // Desktops belong to the hub (P698): an Entra token or a probe never reaches a window.
+            name if name.starts_with("desktop/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub desktop methods"))),
             name if name.starts_with("voiceCall/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice call methods"))),
             names::INITIALIZE | names::MESH_RELAY | names::MESH_DELIVER | names::MESH_RECEIPT | names::MESH_DELIVERY_RECEIPT | names::MESH_ROSTER | names::TUNNEL_OPEN => {
                 return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, format!("{method} is handled by the hub itself"))));
@@ -4188,6 +4214,9 @@ impl Core {
         }
         if method == names::PROJECT_CHANGE_FOLDER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectChangeFolder)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support changing project folders.")));
+        }
+        if method == names::PROJECT_SET_DEFAULT_TIER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectDefaultTier)) {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot keep a project's default mode; update it first.")));
         }
         if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
@@ -5026,6 +5055,7 @@ impl Core {
             self.send_request_feed();
         }
         self.index_tick(now);
+        self.activity_tick(now);
         self.voice_call_tick(now);
         self.agent_call_tick(now);
         self.expire_browser_calls(now);

@@ -126,7 +126,7 @@ import { iconRepoIdentity } from "./project-icon-identity.js";
 import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { createWorktree, listBranches, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
-import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
+import { ProjectStore, isProjectDefaultTier, matchProject, projectRefFor, userProjectRef } from "./projects.js";
 import { TargetBrowserService } from "../browser/service.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
@@ -265,6 +265,8 @@ export interface CoreMeshHooks {
   turnCompleted(rt: ThreadRuntime, turnId: TurnId, at: string): void | Promise<void>;
   cancelWake?(rt: ThreadRuntime, wakeId?: string): void;
   checkWakeEligibility?(rt: ThreadRuntime): void;
+  /** The thread's turn stopped on its usage limit; wake it at `resetsAt` (ms, P630). */
+  limitReached?(rt: ThreadRuntime, resetsAt: number): void;
   /** Recovers durable mesh items missing from the retained journal. */
   transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[];
   /** An item reached its final state. */
@@ -1806,6 +1808,23 @@ export class Core {
         this.projectsChanged();
         this.refreshDiscovery();
       }
+      return { project };
+    });
+  }
+
+  /**
+   * `project/setDefaultTier` (P628, proposed): the permission tier the project's new threads
+   * start in. Only `harnessDefault`, `ask` and `auto`; a never-ask tier cannot be a project's
+   * default. It changes nothing about running threads and answers no approval: the window picks
+   * a new thread's mode from it, and the harness asks as that mode asks.
+   */
+  async projectSetDefaultTier(p: { opId: string; projectId: string; tier: unknown }): Promise<{ project: Project }> {
+    return this.ops.run("project/setDefaultTier", p.opId, async () => {
+      if (!isProjectDefaultTier(p.tier)) throw notActed("invalid_params", "tier must be harnessDefault, ask or auto");
+      if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
+      const changed = await this.projects.setDefaultTier(p.projectId, p.tier);
+      const project = this.projects.list().find((x) => x.id === p.projectId)!;
+      if (changed) this.projectsChanged();
       return { project };
     });
   }
@@ -8059,6 +8078,8 @@ ${plan.markdown}` : p.feedback!;
     if (ev.error) done.error = ev.error;
     if (ev.usage) done.usage = ev.usage;
     await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
+    // Scheduled with the ending, before it is acknowledged to the provider (P630).
+    if (ev.limit) await this.resumeAtLimit(rt, ev.turnId, ev.limit.resetsAt ?? null);
     ev.persisted?.();
     await this.settleStoppedQuestionDismissals(rt, ev.turnId);
     for (const rec of rt.requests.values()) {
@@ -8092,6 +8113,27 @@ ${plan.markdown}` : p.feedback!;
     if (rt.canDispatch()) this.afterIdle(rt);
     // A turn ended in this checkout: its git status may have changed.
     if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);
+  }
+
+  /**
+   * The account's usage limit ended this turn (P630). Only an instance set to **Resume when it
+   * resets**, and only a thread not waiting for an answer from the user, gets one wake at the
+   * reset the harness reported. HIRD never answers a pending request for it.
+   */
+  private async resumeAtLimit(rt: ThreadRuntime, turnId: TurnId, resetsAt: string | null): Promise<void> {
+    const inst = this.registry.get(rt.record.instance);
+    if (inst?.config.onLimit !== "resumeAtReset" || !(inst.descriptor.capabilities ?? []).includes("limitReached")) return;
+    if (rt.pendingRequestCount() > 0 || rt.deleted || rt.record.archived || rt.record.hold) return;
+    const at = resetsAt ? Date.parse(resetsAt) : NaN;
+    if (!Number.isFinite(at) || at <= Date.now()) {
+      await this.journalMeshNotice(rt, {
+        id: `notice:limit:${turnId}`, turnId, status: "completed", kind: "notice", noticeKind: "warning",
+        text: "HIRD will not resume this thread by itself: the harness did not say when the limit resets.",
+      });
+      return;
+    }
+    try { this.mesh?.limitReached?.(rt, at); }
+    catch (error) { this.opts.log(`limit wake for ${rt.id}: ${(error as Error).message}`); }
   }
 
   /** Item timestamps: when it appeared, and when it reached a final state ("Thought for 4s"). */

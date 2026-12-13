@@ -847,7 +847,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "targetBrowser" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "targetBrowser" | "projectDefaultTier" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -1358,7 +1358,41 @@ export type DesktopEndpointKind = "windowsHost" | "thisMachine" | "typed";
  */
 export interface DesktopEndpointsResult {
   endpoints: DesktopEndpoint[];
+  /**
+   * Entra join of the Windows host running the sign-in page, if known. Informational only.
+   */
+  entraJoined?: boolean | null;
   reason?: string | null;
+}
+
+/**
+ * P693. The hub decides when the RDP server needs Entra and supplies that
+ * server's resource. The target hosts the page even for a different machine.
+ */
+export interface DesktopEntraSignInParams {
+  authority?: string | null;
+  loginHint?: string | null;
+  /**
+   * Public confirmation of the hub's ephemeral PoP key.
+   */
+  reqCnf: string;
+  resource: string;
+}
+
+/**
+ * Remove the per-user SDK cache and sign-in profiles, even after eligibility changes.
+ */
+export interface DesktopEntraSignInRemoveParams {
+  opId: OpId;
+}
+
+/**
+ * One sign-in only. Never persist or forward to the window.
+ */
+export interface DesktopEntraSignInResult {
+  aadNonce: string;
+  accessToken: string;
+  resource: string;
 }
 
 /**
@@ -1965,7 +1999,7 @@ export type Epoch = number;
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ErrorCode = "protocol_unsupported" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
+export type ErrorCode = "protocol_unsupported" | "entra_not_eligible" | "entra_policy_blocked" | "entra_needs_user" | "entra_authority" | "entra_cancelled" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
 
 /**
  * The error object: `code`, `message`, `data`. Frozen core.
@@ -3507,6 +3541,14 @@ export interface JournalPosition {
 }
 
 /**
+ * What `hirdd` does when a turn of the instance stops on its account's usage limit
+ * (P630), under the `limitReached` capability.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type LimitAction = "nothing" | "resumeAtReset";
+
+/**
  * `listModels`: the instances on the destination and their models.
  */
 export type ListModelsQuery = { [key: string]: unknown };
@@ -4839,6 +4881,12 @@ export interface Project {
    */
   crossTargetKey?: string | null;
   /**
+   * The permission tier the project's new threads start in (P628, proposed). Always sent by
+   * a `hirdd` that has the `projectDefaultTier` feature (`harnessDefault` when none is set);
+   * absent from an older one, which then offers no way to set it.
+   */
+  defaultTier?: ProjectDefaultTier | null;
+  /**
    * Whether `hirdd` discovers conversations HIRD did not start in this project (P428).
    * Always sent by a `hirdd` that has `project/setDiscovery`; absent from an older one,
    * which then offers no way to change it.
@@ -4924,6 +4972,15 @@ export interface ProjectCreateParams {
    */
   opId: OpId;
 }
+
+/**
+ * The permission tier a project's new threads start in (P628), by tier (P437) so that it
+ * reads the same for every provider. Never `fullAccess`: a mode that never asks is
+ * confirmed on one thread each time (D71, N37), so it cannot be a project's default.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ProjectDefaultTier = "harnessDefault" | "ask" | "auto";
 
 /**
  * `project/delete`. The folder and the threads are untouched; the threads fall back to an
@@ -5208,13 +5265,34 @@ export interface ProjectResolveResult {
 }
 
 /**
- * Result of `project/create`, `project/rename` and `project/setDiscovery`.
+ * Result of `project/create`, `project/rename`, `project/setDiscovery` and
+ * `project/setDefaultTier`.
  */
 export interface ProjectResult {
   /**
    * The project after the change.
    */
   project: Project;
+}
+
+/**
+ * `project/setDefaultTier` (P628, proposed; under the `projectDefaultTier` feature): the
+ * permission tier the project's new threads start in. HIRD answers no approval itself: the
+ * tier only picks the mode a new thread's harness runs in.
+ */
+export interface ProjectSetDefaultTierParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+  /**
+   * The tier; `harnessDefault` clears it. Anything else is refused.
+   */
+  tier: ProjectDefaultTier;
 }
 
 /**
@@ -5448,6 +5526,11 @@ export interface ProviderInstanceConfig {
    */
   name?: string | null;
   /**
+   * "When the limit is reached" (P630), under the `limitReached` capability. Absent:
+   * `nothing`.
+   */
+  onLimit?: LimitAction | null;
+  /**
    * "Trust folders HIRD works in" (D147): under the `folderTrust` capability, mark the
    * folder of a thread HIRD starts in a user's project as trusted in the harness. Absent:
    * on.
@@ -5545,6 +5628,10 @@ export interface ProviderInstanceUpdateParams {
    * New name: absent = unchanged, `null` = remove the name.
    */
   name?: string | null;
+  /**
+   * New "When the limit is reached" choice (P630). `nothing` clears it.
+   */
+  onLimit?: LimitAction | null;
   /**
    * Operation id.
    */
@@ -8712,6 +8799,10 @@ export interface ThreadWake {
    */
   queued?: boolean;
   /**
+   * Why HIRD wakes the thread. Absent: the thread asked for it (`wake_me_in`).
+   */
+  reason?: WakeReason | null;
+  /**
    * Wakes still to run.
    */
   remaining: number;
@@ -8959,6 +9050,10 @@ export interface TunnelOpenParams {
    * Bytes granted to the peer for this direction.
    */
   initialCredit: number;
+  /**
+   * Keep this tunnel's data outside link compression in both directions (P697).
+   */
+  opaque?: boolean;
   /**
    * Target TCP port.
    */
@@ -9693,6 +9788,13 @@ export interface WaitTarget {
    */
   state: ThreadState;
 }
+
+/**
+ * Why a schedule wakes its thread, when it was not the thread's own `wake_me_in`.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type WakeReason = "limitReset";
 
 /**
  * Resolve the exact delegated plan exit of a direct worker.

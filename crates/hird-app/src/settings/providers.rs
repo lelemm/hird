@@ -577,6 +577,23 @@ fn instance(
                 !trusted,
             ));
         }
+        if let Some(resume) = item.resume_at_limit
+            && toggle_row(
+                ui,
+                &p,
+                &format!("{id}.limit"),
+                shared::PROVIDER_LIMIT,
+                shared::PROVIDER_LIMIT_CAPTION,
+                resume,
+                disabled,
+            )
+        {
+            actions.push(Action::ResumeAtLimit(
+                target.clone(),
+                item.instance.clone(),
+                !resume,
+            ));
+        }
         model_guidance(ui, app, target, item, &id, disabled, actions);
     });
     ui.spacing_mut().indent = indent;
