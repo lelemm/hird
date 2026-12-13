@@ -1,7 +1,7 @@
 //! Shared presentation of scheduled wakes in the chat.
 
 use hird_protocol::attach::ConnectionStatus;
-use hird_protocol::{Item, ItemBody, ItemId, NoticeKind, ThreadWake};
+use hird_protocol::{Item, ItemBody, ItemId, NoticeKind, ThreadWake, WakeReason};
 
 use crate::design::{radius, row, space, text, Type};
 use crate::state::AppState;
@@ -40,8 +40,8 @@ pub enum Row {
 #[derive(Debug)]
 pub enum Entry<'a> {
     Active(&'a str),
-    Ended { id: &'a str, state: &'a str, total: u64 },
-    Delivery { id: &'a str, ordinal: u64, total: u64, has_schedule: bool },
+    Ended { id: &'a str, state: &'a str, total: u64, limit: bool },
+    Delivery { id: &'a str, ordinal: u64, total: u64, has_schedule: bool, limit: bool },
     UncertainNotice(&'a str),
 }
 
@@ -82,7 +82,48 @@ pub(crate) fn status(next_fire_at: Option<&hird_protocol::Timestamp>, queued: bo
     }
 }
 
+/// How long until `at`, in words: `10 min`, `2 h`, `2 h 5 min`.
+fn countdown(seconds: u64) -> String {
+    let minutes = seconds.div_ceil(60);
+    if minutes < 60 {
+        format!("{minutes} min")
+    } else if minutes % 60 == 0 {
+        format!("{} h", minutes / 60)
+    } else {
+        format!("{} h {} min", minutes / 60, minutes % 60)
+    }
+}
+
+/// The card of a wake HIRD keeps because the thread's usage limit stopped it (P630).
+fn limit_card(wake: &ThreadWake, now: i64, zone: Zone) -> Card {
+    match status(wake.next_fire_at.as_ref(), wake.queued, now) {
+        Status::Pending(at) => {
+            let seconds = at.saturating_sub(now).unsigned_abs();
+            Card {
+                title: format!("Resumes when the limit resets · {}", time::clock_in(at, zone)),
+                timing: format!("in {}", countdown(seconds)),
+                repaint_after: Some((seconds - 1) % 60 + 1),
+            }
+        }
+        Status::Waiting(at) => Card {
+            title: at.map_or_else(|| "Resumes when the limit resets".into(), |at| {
+                format!("Resumes when the limit resets · {}", time::clock_in(at, zone))
+            }),
+            timing: format!("The limit has reset · {WAITING}"),
+            repaint_after: None,
+        },
+        Status::InProgress => Card {
+            title: "Resumed after the limit reset".into(),
+            timing: "Ends with this turn".into(),
+            repaint_after: None,
+        },
+    }
+}
+
 pub fn card(wake: &ThreadWake, now: i64, zone: Zone) -> Card {
+    if wake.reason == Some(WakeReason::LimitReset) {
+        return limit_card(wake, now, zone);
+    }
     let status = status(wake.next_fire_at.as_ref(), wake.queued, now);
     let position = || format!("{} of {}", ordinal(wake), wake.total);
     if let Status::Waiting(at) = status {
@@ -93,14 +134,7 @@ pub fn card(wake: &ThreadWake, now: i64, zone: Zone) -> Card {
     }
     if let Status::Pending(at) = status {
         let seconds = at.saturating_sub(now).unsigned_abs();
-        let minutes = seconds.div_ceil(60);
-        let countdown = if minutes < 60 {
-            format!("{minutes} min")
-        } else if minutes % 60 == 0 {
-            format!("{} h", minutes / 60)
-        } else {
-            format!("{} h {} min", minutes / 60, minutes % 60)
-        };
+        let countdown = countdown(seconds);
         let quantity = if wake.total > 1 { format!(" · {} times", wake.total) } else { String::new() };
         return Card {
             title: format!("Wake scheduled · in {countdown}{quantity}"),
@@ -157,17 +191,18 @@ pub fn entry(item: &Item) -> Option<Entry<'_>> {
     if let Some(d) = &notice.details
         && let Some(id) = d["scheduleId"].as_str()
     {
+        let limit = d["reason"].as_str() == Some("limitReset");
         match d["type"].as_str()? {
             "wakeSchedule" => {
                 let state = d["state"].as_str()?;
                 return match state {
                     "active" => Some(Entry::Active(id)),
-                    "finished" | "stopped" | "replaced" | "uncertain" => Some(Entry::Ended { id, state, total: d["total"].as_u64()? }),
+                    "finished" | "stopped" | "replaced" | "uncertain" | "superseded" => Some(Entry::Ended { id, state, total: d["total"].as_u64()?, limit }),
                     _ => None,
                 };
             }
             "wakeDelivery" if !id.is_empty() => return Some(Entry::Delivery {
-                id, ordinal: d["ordinal"].as_u64()?, total: d["total"].as_u64()?, has_schedule: true,
+                id, ordinal: d["ordinal"].as_u64()?, total: d["total"].as_u64()?, has_schedule: true, limit,
             }),
             "wakeUncertain" => return Some(Entry::UncertainNotice(id)),
             _ => {}
@@ -180,7 +215,7 @@ pub fn entry(item: &Item) -> Option<Entry<'_>> {
         let ordinal = parts.next()?.parse().ok()?;
         if parts.next()? == "of" {
             let total = parts.next()?.parse().ok()?;
-            return Some(Entry::Delivery { id, ordinal, total, has_schedule: false });
+            return Some(Entry::Delivery { id, ordinal, total, has_schedule: false, limit: false });
         }
     }
     None
@@ -188,6 +223,17 @@ pub fn entry(item: &Item) -> Option<Entry<'_>> {
 
 pub fn row(item: &Item, zone: Zone) -> Option<Row> {
     match entry(item)? {
+        Entry::Ended { state, limit: true, .. } => {
+            let label = match state {
+                "finished" => "Resumed after the limit reset",
+                "stopped" => "Resume at the limit reset stopped",
+                "replaced" => "Resume at the limit reset replaced",
+                "superseded" => "Resume at the limit reset no longer needed — the thread went on",
+                "uncertain" => "Resume at the limit reset ended — uncertain handoff",
+                _ => return None,
+            };
+            Some(Row::Ended { label: label.into() })
+        }
         Entry::Ended { state, total, .. } => {
             let label = match state {
                 "finished" => format!("Wake schedule finished · {total} of {total}"),
@@ -198,8 +244,8 @@ pub fn row(item: &Item, zone: Zone) -> Option<Row> {
             };
             Some(Row::Ended { label })
         }
-        Entry::Delivery { id, ordinal, total, .. } => {
-            let mut label = format!("Woken by HIRD · {ordinal} of {total}");
+        Entry::Delivery { id, ordinal, total, limit, .. } => {
+            let mut label = if limit { "Woken by HIRD · the limit reset".to_owned() } else { format!("Woken by HIRD · {ordinal} of {total}") };
             if let Some(at) = item.started_at.as_ref().or(item.completed_at.as_ref()).and_then(time::secs) {
                 label.push_str(" · ");
                 label.push_str(&time::clock_in(at, zone));
@@ -225,7 +271,39 @@ mod tests {
 
     fn wake() -> ThreadWake {
         ThreadWake { id: "wake".into(), remaining: 3, total: 3, queued: false,
-            next_fire_at: Some("2026-11-20T16:42:00Z".into()) }
+            next_fire_at: Some("2026-11-20T16:42:00Z".into()), reason: None }
+    }
+
+    #[test]
+    fn limit_reset_card_and_rows() {
+        let wake = ThreadWake { id: "limit".into(), remaining: 1, total: 1, queued: false,
+            next_fire_at: Some("2026-11-20T16:42:00Z".into()), reason: Some(WakeReason::LimitReset) };
+        let at = time::secs(wake.next_fire_at.as_ref().unwrap()).unwrap();
+        let zone = Zone::new(0);
+        assert_eq!(card(&wake, at - 2 * 3600 - 300, zone), Card {
+            title: "Resumes when the limit resets · 16:42".into(), timing: "in 2 h 5 min".into(), repaint_after: Some(60),
+        });
+        assert_eq!(card(&wake, at, zone).timing, "The limit has reset · waiting for the next available turn");
+        let running = ThreadWake { next_fire_at: None, ..wake };
+        assert_eq!(card(&running, at, zone).title, "Resumed after the limit reset");
+        for (state, expected) in [
+            ("finished", "Resumed after the limit reset"),
+            ("stopped", "Resume at the limit reset stopped"),
+            ("superseded", "Resume at the limit reset no longer needed — the thread went on"),
+        ] {
+            let item = serde_json::from_value(serde_json::json!({
+                "id": "wake-schedule:limit", "turnId": "t1", "status": "completed",
+                "kind": "notice", "noticeKind": "info", "text": "Resumes when the limit resets",
+                "details": { "type": "wakeSchedule", "scheduleId": "limit", "state": state, "total": 1, "reason": "limitReset" },
+            })).unwrap();
+            assert!(matches!(row(&item, zone), Some(Row::Ended { label }) if label == expected));
+        }
+        let delivery = serde_json::from_value(serde_json::json!({
+            "id": "m_wake_limit_1", "turnId": "t2", "status": "completed", "startedAt": "2026-11-20T16:42:00Z",
+            "kind": "notice", "noticeKind": "wake", "text": "HIRD: The usage limit ...",
+            "details": { "type": "wakeDelivery", "scheduleId": "limit", "ordinal": 1, "total": 1, "reason": "limitReset" },
+        })).unwrap();
+        assert!(matches!(row(&delivery, zone), Some(Row::Delivery { label, .. }) if label == "Woken by HIRD · the limit reset · 16:42"));
     }
 
     #[test]

@@ -17,6 +17,8 @@ export type Step =
   | { k: "sleep"; ms: number }
   | { k: "pace"; ms: number }
   | { k: "fail"; message: string }
+  /** The account's usage limit ends the turn (P630); it resets `resetSeconds` from now, or the harness does not say. */
+  | { k: "limit"; resetSeconds: number | null }
   | { k: "inUse"; holder: string; ms: number | null }
   | { k: "externalTurn"; ms: number; text: string }
   | { k: "outsideThread"; title: string }
@@ -119,6 +121,9 @@ export function parseScript(text: string): Script {
         break;
       case "fail":
         steps.push({ k: "fail", message: rest || "the fake provider failed this turn" });
+        break;
+      case "limit":
+        steps.push({ k: "limit", resetSeconds: words[0] !== undefined && /^\d+$/.test(words[0]) ? num(words[0], 0) : null });
         break;
       case "in-use": {
         const last = words.at(-1);

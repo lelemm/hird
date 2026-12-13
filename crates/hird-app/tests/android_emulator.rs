@@ -239,7 +239,7 @@ fn android_emulator_rig() {
         let now = Instant::now();
         let out: String = match cmd.as_str() {
             "help" => "keep <key part> | mark [name] | snap [name] [rows] | kept [n] [filter] | full [n] [filter] | log <secs> | target [name] | stall <ms> | drop | offline 0|1 | lossy 0|1 | \
-                       threads | new <alias> <text> | turn <thread> <text> | stream <thread> <words> | approve <thread> [title] | call <thread> | \
+                       threads | new <alias> <text> | turn <thread> <text> | rpc <method> <json> | stream <thread> <words> | approve <thread> [title] | call <thread> | \
                        requests | allow <thread> <request> | count <thread> <needle> | quit\n".into(),
             "keep" => {
                 tap.keep.lock().unwrap().push(a.clone());
@@ -310,6 +310,11 @@ fn android_emulator_rig() {
                 Err(e) => format!("error {e}\n"),
             },
             "turn" => rig.turn(&a, &b).map_or_else(|e| format!("error {e}\n"), |v| format!("{v}\n")),
+            // Any request to the target, its params as JSON (e.g. adding a second fake instance).
+            "rpc" => match serde_json::from_str::<Value>(&b) {
+                Ok(params) => rig.routed(&a, params).map_or_else(|e| format!("error {e}\n"), |v| format!("{v}\n")),
+                Err(e) => format!("error params: {e}\n"),
+            },
             "stream" => {
                 let n: usize = b.parse().unwrap_or(600);
                 let text = format!("/fake pace 10\n/fake say STREAMGO {} STREAMEND", words("s", n));
