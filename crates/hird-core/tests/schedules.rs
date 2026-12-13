@@ -424,3 +424,31 @@ fn a_schedule_saves_its_projects_default_tier_mode() {
         assert_eq!(sched::wire_draft(&c.state, &x).unwrap().mode, shown, "{tier:?}");
     }
 }
+
+/// A schedule's hour stays in the zone it was saved with: after the hub's zone changes, an
+/// edit of its prompt saves the same zone, not the hub's new one.
+#[test]
+fn an_edit_keeps_the_saved_time_zone() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let key = c.open_schedule_key().unwrap();
+    c.state.hub.effective_time_zone = Some("America/New_York".into());
+    // Reopened from the list after the hub's zone changed.
+    c.state.new_threads.retain(|x| x.id != d);
+    let again = c.open_schedule(&key).unwrap();
+    let form = c.state.new_threads.iter().find(|x| x.id == again).unwrap().schedule.clone().unwrap();
+    assert_eq!(sched::form_zone(&c.state, &form).as_deref(), Some("America/Sao_Paulo"), "shown in its own zone");
+    c.state.new_threads.iter_mut().find(|x| x.id == again).unwrap().draft.text = "Triage the failing checks on release".into();
+    assert!(c.save_schedule(again));
+    settle(&mut c, &hub);
+    let saves: Vec<_> = hub.requests().into_iter().filter(|(_, m, _)| m == "schedule/save").map(|(_, _, p)| p).collect();
+    assert_eq!(saves.last().unwrap()["draft"]["when"]["timeZone"], "America/Sao_Paulo");
+    // A new schedule takes the hub's zone.
+    let fresh = draft(&mut c, &hub);
+    let form = c.state.new_threads.iter().find(|x| x.id == fresh).unwrap().schedule.clone().unwrap();
+    assert_eq!(sched::form_zone(&c.state, &form).as_deref(), Some("America/New_York"));
+}
