@@ -44,6 +44,9 @@ export interface ForgeEvent {
   failed?: string[];
   /** Who opened the pull request or issue. Untrusted. */
   author?: string;
+  /** Checks: one key per failed check (`check:<sha>:<id>`). The event is new only when one of
+   * them is: a re-run that passes leaves fewer failures, not a new one. */
+  failures?: string[];
 }
 
 export interface ForgeRead {
@@ -98,6 +101,7 @@ export async function readForgeEvents(gh: GithubAdapter, slug: string, when: For
       events: [{
         key: `checks:${head.sha}:${ids.join(",")}`, kind: "checksFailed", repo: slug, url: failed.find((c) => c.url)?.url ?? head.url,
         title: head.headline, branch, sha: head.sha, failed: failed.map((c) => c.name),
+        failures: ids.map((id) => `check:${head.sha}:${id}`),
       }],
     };
   }
@@ -119,8 +123,10 @@ export async function readForgeEvents(gh: GithubAdapter, slug: string, when: For
  */
 export function diffEvents(kind: ForgeEventKind, seen: readonly string[], read: ForgeRead): { fresh: ForgeEvent[]; seen: string[] } {
   const known = new Set(seen);
-  const fresh = read.events.filter((e, i) => !known.has(e.key) && read.events.findIndex((x) => x.key === e.key) === i);
-  const current = read.events.map((e) => e.key);
+  // Checks are new by their failures: a set seen before less a check that now passes is not new.
+  const isNew = (e: ForgeEvent) => !known.has(e.key) && (e.failures === undefined || e.failures.some((f) => !known.has(f)));
+  const fresh = read.events.filter((e, i) => isNew(e) && read.events.findIndex((x) => x.key === e.key) === i);
+  const current = read.events.flatMap((e) => [e.key, ...(e.failures ?? [])]);
   const keep = kind !== "checksFailed" && read.complete ? current : [...current, ...seen.filter((k) => !current.includes(k))];
   return { fresh, seen: [...new Set(keep)].slice(0, FORGE_EVENT_SEEN_KEPT) };
 }

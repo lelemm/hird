@@ -742,7 +742,8 @@ a resume, of a new schedule, and from another repository than the last read (the
 changed) is the baseline: it fires nothing. After it each new occurrence
 fires one run: a finished set of checks on a new head commit with a failure (keyed by the
 commit and the failed checks' ids — for a commit status, its context and the time it was posted
-— so a re-run that fails again is new; checks still running are not an event), a pull request newly asking for the user's review, an issue newly assigned (a
+— so a re-run that fails again is new, while a re-run that passes, leaving fewer failures, is
+not; checks still running are not an event), a pull request newly asking for the user's review, an issue newly assigned (a
 request or assignment made again after it went away is new). Events found by one read share one
 run (at most 10 listed). The keys seen are kept with the schedule on the target (at most 500)
 and written before the run starts, so a restart or a crash does not fire one again.

@@ -160,6 +160,21 @@ test("checks are read to the end of the rollup, from one commit; a rollup too lo
   assert.deepEqual((await readForgeEvents(adapter, "acme/app", when)).events, []);
 });
 
+test("a re-run that passes leaves fewer failures, not a new one; a check failing again is new", () => {
+  const event = (ids: number[]) => ({
+    key: `checks:abc:${ids.map((i) => `run:${i}`).join(",")}`, kind: "checksFailed" as const, repo: "acme/app", url: "u", title: "t",
+    failures: ids.map((i) => `check:abc:run:${i}`),
+  });
+  const first = diffEvents("checksFailed", [], { events: [event([1, 2])], complete: true });
+  assert.equal(first.fresh.length, 1);
+  // Check 1 was re-run and passed: only check 2 still fails, as before.
+  const fewer = diffEvents("checksFailed", first.seen, { events: [event([2])], complete: true });
+  assert.deepEqual(fewer.fresh, [], "not a new failure");
+  // Check 1 re-run again, and it fails (a new run id): new.
+  const again = diffEvents("checksFailed", fewer.seen, { events: [event([2, 3])], complete: true });
+  assert.equal(again.fresh.length, 1);
+});
+
 test("a commit status that fails again on the same commit is a new failure", async () => {
   const gh = new FakeGh();
   const adapter = new GithubAdapter(fakeRunner(gh), { host: "github.com", owner: "acme", repo: "app" }, "local", os.tmpdir());
