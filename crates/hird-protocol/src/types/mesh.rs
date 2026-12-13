@@ -349,6 +349,25 @@ pub struct ConnectionDiagnosticsQuery {
     pub cursor: Option<String>,
 }
 
+/// `searchText`: search what was said in threads across every target that announces
+/// `textSearch` (P631). Answered by the hub, which asks each connected target with a deadline;
+/// the query's `target` is ignored. Pages are small: at most ten threads and 4 KiB of snippets.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTextQuery {
+    /// Words to find (required; never read as query syntax).
+    pub query: String,
+    /// Treat the last word as a prefix (at least four letters).
+    #[serde(default)]
+    pub prefix: bool,
+    /// Only threads of this target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_target: Option<TargetId>,
+    /// The cursor of a previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
 /// `listTargets`: the targets of the mesh with counts. Answered by the hub; the query's
 /// `target` is ignored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -407,6 +426,8 @@ open_union! {
         ThreadStates(ThreadStatesQuery) = "threadStates",
         /// `find_thread` across every target (answered by the hub).
         FindThreads(FindThreadsQuery) = "findThreads",
+        /// `search_threads`: what was said, across every target (answered by the hub, P631).
+        SearchText(SearchTextQuery) = "searchText",
         /// `list_targets` (answered by the hub).
         ListTargets(ListTargetsQuery) = "listTargets",
         /// `connection_diagnostics` (answered by the hub).
@@ -535,6 +556,44 @@ pub struct FindThreadsReply {
     /// Targets that were unavailable or did not answer a live lookup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unanswered_targets: Option<Vec<TargetName>>,
+}
+
+/// One `searchText` match: the newest matching item of one thread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundTextInfo {
+    /// The thread.
+    pub thread: MeshThreadInfo,
+    /// What matched.
+    pub kind: super::TextHitKind,
+    /// When it was said.
+    pub at: super::Timestamp,
+    /// Text around the match.
+    pub snippet: String,
+}
+
+/// `searchText` reply: one page, newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchTextReply {
+    /// This page.
+    pub results: Vec<FoundTextInfo>,
+    /// The next page, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    /// Targets that were not searched (offline, late, or without `textSearch`), with why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_searched: Option<Vec<NotSearched>>,
+}
+
+/// A target a search did not reach, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotSearched {
+    /// The target's name.
+    pub target: TargetName,
+    /// `offline`, `late`, `unsupported` (no `textSearch`), or `failed`.
+    pub reason: String,
 }
 
 /// A client selectable without exposing its name or address.
@@ -699,6 +758,8 @@ open_union! {
         ThreadStates(ThreadStatesReply) = "threadStates",
         /// `findThreads`.
         FindThreads(FindThreadsReply) = "findThreads",
+        /// `searchText`.
+        SearchText(SearchTextReply) = "searchText",
         /// `listTargets`.
         ListTargets(ListTargetsReply) = "listTargets",
         /// `connection_diagnostics` (answered by the hub).

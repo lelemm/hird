@@ -115,14 +115,36 @@ fn hub_find(app: &HirdApp) -> Option<&hird_core::state::FindState> {
     })
 }
 
-pub(super) fn upkeep_search(app: &mut HirdApp) {
+pub(crate) mod conversations;
+
+/// Next/previous step through displayed threads once, even if a title also matched.
+pub(crate) fn search_order(app: &HirdApp) -> Option<Vec<ThreadKey>> {
+    let mut order = hub_find(app)?.results.clone();
+    if let Some(section) = conversations::section(app) {
+        let mut seen: std::collections::BTreeSet<_> = order.iter().cloned().collect();
+        order.extend(section.rows.into_iter().map(|row| row.key).filter(|key| seen.insert(key.clone())));
+    }
+    Some(order)
+}
+
+pub(crate) fn search_deadline(app: &HirdApp) -> Option<Instant> {
+    app.client.state.text_find.as_ref()?.deadline
+}
+
+pub(crate) fn upkeep_search(app: &mut HirdApp) {
     if app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && search_enabled(app) && app.uses_hub_search() {
         app.client.find(&app.ui.search);
+        app.client.find_text(&app.ui.search);
+        if app.demo.is_some() && (app.client.state.find.as_ref().is_some_and(|f| f.loading)
+            || app.client.state.text_find.as_ref().is_some_and(|s| s.targets.values().any(|t| t.loading()))) {
+            app.pump_demo();
+        }
         if app.client.state.find.is_some() {
             app.ui.list_sel.clear();
         }
     } else {
         app.client.state.find = None;
+        app.client.state.text_find = None;
     }
 }
 
@@ -412,7 +434,7 @@ fn collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout() {
     upkeep_search(&mut app);
     let snapshot = view(&app, &AttentionMap::compute(&app.client.state), 0);
     assert_eq!(snapshot["search"], title);
-    assert_eq!(snapshot["searchResults"], false);
+    assert_eq!(snapshot["searchResults"], true);
     let rail = snapshot["railSections"].as_array().unwrap().iter().find(|s| s["id"] == group).unwrap();
     assert_eq!(rail["collapsed"], true);
     let sections = sections(&app, &AttentionMap::compute(&app.client.state));
@@ -913,12 +935,12 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         "railSections": rail_groups,
         // Pinned always visible (P610): the first section is drawn as a band above the list.
         "pinnedSticky": ordering.pinned_visible && find.is_none() && sections.first().is_some_and(|s| s.kind == SectionKind::Pinned),
+        "conversations": conversations::section(app),
         "searchResults": find.is_some(), "searchRows": find.map(|f| search_rows(app, map, f)),
         "searchStatus": find.map(|f| {
-            if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("{} found", f.total) }
+            if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("Title or ID · {}", f.total) }
         }),
         "searchError": find.and_then(|f| f.error.as_deref()),
-        "searchEmpty": find.is_some_and(|f| f.results.is_empty() && !f.loading && f.error.is_none()),
         "searchMore": find.filter(|f| f.cursor.is_some() && !f.loading).map(|_| action("search.more", "More results", true)),
         "newThread": new_button,
         "newMenu": new_menu(app, stale),
@@ -986,6 +1008,12 @@ pub(super) fn command(
         "sidebar.search" => {
             if search_enabled(app) {
                 app.ui.search = string(p, "text").to_owned();
+            }
+            return Ok(());
+        }
+        "sidebar.conversationsMore" => {
+            if hub_find(app).is_some() && app.ui.search == string(p, "query") {
+                app.client.find_text_more();
             }
             return Ok(());
         }

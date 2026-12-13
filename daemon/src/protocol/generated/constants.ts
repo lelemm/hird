@@ -186,6 +186,8 @@ import type {
   TerminalResizeParams,
   TerminalShellsResult,
   TerminalTitleParams,
+  TextSearchParams,
+  TextSearchResult,
   ThemeCallParams,
   ThemeCallResult,
   ThreadAckParams,
@@ -421,6 +423,7 @@ export const METHODS = {
   UPLOAD_READ: "upload/read",
   FS_LIST: "fs/list",
   FS_SEARCH: "fs/search",
+  SEARCH_TEXT: "search/text",
   FS_TREE: "fs/tree",
   FS_READ: "fs/read",
   FS_READ_BYTES: "fs/readBytes",
@@ -810,6 +813,8 @@ export interface RequestMap {
   "fs/list": { params: FsListParams; result: FsListResult };
   /** Find files under a working directory on the target. */
   "fs/search": { params: FsSearchParams; result: FsSearchResult };
+  /** Search what was said in this target's threads (`textSearch`, P631). */
+  "search/text": { params: TextSearchParams; result: TextSearchResult };
   /** List a worktree directory with its git marks. */
   "fs/tree": { params: FsTreeParams; result: FsTreeResult };
   /** Read a file inside a worktree. */
@@ -1132,6 +1137,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "upload/read": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "fs/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "fs/search": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "search/text": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "fs/tree": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "fs/read": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "fs/readBytes": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },

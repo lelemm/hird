@@ -501,6 +501,9 @@ export interface SideChatSession {
 }
 
 export interface HarnessProvider {
+  /** A bounded native page or a description of a whole-session read for the indexer process. */
+  readHistoryForIndex?(thread: NativeId, view: "summary" | "full", cursor: string | null, fallback: number):
+    Promise<import("../search/records.js").HistoryPage | import("../search/records.js").SessionRead>;
   /** Whether creating a side chat requires the source to be idle. */
   readonly sideChatRequiresIdle?: boolean;
   /** Resolve the last finalized native turn when the provider can verify it more reliably than the projection. */

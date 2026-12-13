@@ -2,6 +2,7 @@
 //! whose content starts at x = 20 (the UX refresh's shell spec, §2).
 
 use crate::anchors::PopupSurface as _;
+use crate::view_controller::sidebar_view;
 use egui::{self, Rect, Sense, pos2, vec2};
 use hird_core::attention::{AttentionMap, Mark};
 use hird_core::commands::Cmd;
@@ -458,6 +459,10 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
     }
     let search = Rect::from_min_size(pos2(side.left() + INSET, below_bar), vec2(side.width() - INSET * 2.0, control::HEIGHT));
     search_field(ui, app, search, !fresh);
+    sidebar_view::upkeep_search(app);
+    if let Some(at) = sidebar_view::search_deadline(app) {
+        ui.ctx().request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
+    }
     let foot = Rect::from_min_max(pos2(side.left() + INSET, side.bottom() - INSET - row::ONE), pos2(side.right() - INSET, side.bottom() - INSET));
     let mut bottom = foot.top() - space::S;
     let sel_bar = bar_height(ui, app, side.width() - INSET * 2.0).map(|h| {
@@ -466,8 +471,8 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
         r
     });
     let mut top = search.bottom() + space::S;
-    // Attached to a real hub, the search goes to the hub (by id or fuzzy title, across every
-    // cached target, paged); the demo filters its own list.
+    // Searching (P631): title matches from the hub, then In conversations; the find request is
+    // made by the shared upkeep (view_controller::sidebar_view::upkeep_search).
     let mut found = false;
     if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
         crate::desktop_ui::list(ui, app, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
@@ -480,13 +485,9 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
         footer(ui, app, now, foot, actions);
         return;
     }
-    if app.uses_hub_search() {
-        let q = app.ui.search.clone();
-        app.client.find(&q);
-        if app.client.state.find.is_some() {
-            find_results(ui, app, map, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
-            found = true;
-        }
+    if app.client.state.find.is_some() {
+        find_results(ui, app, map, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+        found = true;
     }
     if !found {
         top = inbox_rows(ui, app, side, top, actions);
@@ -1173,6 +1174,7 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut HirdApp, key: &hird_core::Thread
 fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(f) = app.client.state.find.clone() else { return };
+    let conversations = sidebar_view::conversations::section(app);
     let inner = Rect::from_min_max(pos2(area.left() + INSET, area.top()), pos2(area.right() - INSET, area.bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner).id_salt("find-list-scope"), |ui| {
         ui.set_clip_rect(area);
@@ -1188,7 +1190,7 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
                 let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
                 ux_side::put(ui.painter(), ux_side::elided(ui, e, &ux::font(text::CAPTION), p.failed, w - row::PAD_X * 2.0), r.left() + row::PAD_X, r.top(), r.height(), p.failed);
             }
-            caption(ui, &if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("{} found", f.total) }, p.text2);
+            caption(ui, &if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("Title or ID · {}", f.total) }, p.text2);
             for key in &f.results {
                 let st = &app.client.state;
                 let Some(s) = st.summary(key) else { continue };
@@ -1197,14 +1199,12 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
                 let machine = st.target_name(&key.target);
                 let mut stt = ux::interaction(&resp);
                 stt.selected = st.selected_thread() == Some(key);
-                ux::line_row(ui, &p, rect, stt, &ux::LineRow { lead: ux::Lead::Mark(mark), label: &s.title, trailing: Some((&machine, None)), depth: 0 });
+                let painted = ux::line_row(ui, &p, rect, stt, &ux::LineRow { lead: ux::Lead::Mark(mark), label: &s.title, trailing: Some((&machine, None)), depth: 0 });
+                ux_side::record_visible(ui, format!("sidebar.row.{key}"), painted);
                 if resp.clicked() {
                     actions.push(Action::Open(key.clone()));
                 }
                 row_menu(ui, app, key, &resp, app.now(), "sidebar.thread", "side", actions);
-            }
-            if f.results.is_empty() && !f.loading && f.error.is_none() {
-                caption(ui, "No thread matches.", p.text2);
             }
             if f.cursor.is_some() && !f.loading {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::click());
@@ -1213,8 +1213,66 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
                     app.client.find_more();
                 }
             }
+            if let Some(section) = conversations {
+                caption(ui, section.heading, p.text2);
+                for hit in &section.rows {
+                    conversation_row(ui, app, hit, actions);
+                }
+                if let Some(label) = section.more {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::click());
+                    ux::disclosure_line(ui, &p, rect, ux::interaction(&resp), label);
+                    if resp.clicked() {
+                        app.client.find_text_more();
+                    }
+                }
+                for line in section.notes {
+                    caption(ui, &line, p.text2);
+                }
+            }
         });
     });
+}
+
+/// Stable focus by thread, even when another machine inserts newer hits above it.
+fn conversation_row(ui: &mut egui::Ui, app: &mut HirdApp, hit: &sidebar_view::conversations::Row, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let height = 2.0 * space::S + text::UI.line + 3.0 * text::CAPTION.line;
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
+    let id = egui::Id::unique(("conversation-hit", &hit.key));
+    let resp = ui.interact(rect, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} on {}", hit.title, hit.machine)));
+    ux::reveal_focus(ui, id, rect);
+    if resp.clicked() { actions.push(Action::Open(hit.key.clone())); }
+    if !ui.is_rect_visible(rect) { return; }
+    let mut st = ux::interaction(&resp);
+    st.selected = hit.selected;
+    let painter = ui.painter();
+    ux::row_back(painter, &p, rect, st);
+    let inner = rect.shrink2(vec2(row::PAD_X, space::S));
+    let title = ux_side::elided(ui, &hit.title, &ux::font(text::UI), p.text, inner.width());
+    let ink = ux_side::put(painter, title, inner.left(), inner.top(), text::UI.line, p.text);
+    ux_side::record_visible(ui, format!("sidebar.conversation.{}", hit.key), Painted { visual: rect, hit: rect, text: Some(ink) });
+    let font = ux::font(text::CAPTION);
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = inner.width();
+    job.wrap.max_rows = 2;
+    for span in &hit.snippet {
+        let mut style = egui::TextFormat::simple(font.clone(), p.text2);
+        style.line_height = Some(text::CAPTION.line);
+        if span.matched {
+            style.color = p.text;
+            style.background = p.selection_bg;
+        }
+        job.append(&span.text, 0.0, style);
+    }
+    let snippet = ui.fonts_mut(|f| f.layout_job(job));
+    let meta_top = inner.top() + text::UI.line + snippet.size().y;
+    painter.galley(inner.left_top() + vec2(0.0, text::UI.line), snippet, p.text2);
+    let meta = format!("{} · {}", hit.machine, hit.date);
+    let meta = ux_side::elided(ui, &meta, &font, p.text2, inner.width());
+    ux_side::put(painter, meta, inner.left(), meta_top, text::CAPTION.line, p.text2);
+    ux::row_front(painter, &p, rect, st);
+    row_menu(ui, app, &hit.key, &resp, app.now(), "sidebar.thread", "conversation", actions);
 }
 
 /// The footer (32): Settings (gear in the slot at 20) left; one labelled, focusable **Usage

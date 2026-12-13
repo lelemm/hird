@@ -2242,8 +2242,9 @@ impl HirdApp {
         })
     }
 
-    /// The sidebar search goes to the hub (`hub/threads/find`) when attached to a real one.
+    /// The demo hub serves the same sidebar searches as a live attachment.
     pub(crate) fn uses_hub_search(&self) -> bool {
+        if self.demo.is_some() { return true; }
         #[cfg(feature = "hub")]
         {
             self.hub.is_some() && self.client.state.hub.attached
@@ -8496,6 +8497,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn narrow_drawer_conversation_hit_opens_its_thread() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.layout_size = Some(egui::vec2(999.0, 600.0));
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "sidebar.bar.search");
+        keys(&ctx, &mut app, vec![egui::Event::Text("auth".into())]);
+        shell_draw_fixture(&mut app, &ctx);
+        let hit = threads::search();
+        shell_press_anchor(&mut app, &ctx, &format!("sidebar.conversation.{hit}"));
+        assert_eq!(app.client.state.selected_thread(), Some(&hit));
+        assert!(app.ui.sidebar_drawer.is_none());
+    }
+
+    #[test]
     fn narrow_drawer_filter_opens_the_exact_matching_thread() {
         crate::anchors::enable(true);
         let ctx = egui::Context::default();
@@ -11250,6 +11267,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn conversation_hits_follow_titles_in_keyboard_order_and_open_with_enter() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.search = "auth".into();
+        keys(&ctx, &mut app, vec![]);
+        let order = crate::commander::sidebar_order(&app);
+        assert_eq!(order, [threads::orchestrator(), threads::search(), threads::billing()]);
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("conversation-hit", threads::billing()))));
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.client.state.selected_thread(), Some(&threads::billing()));
+    }
+
+    #[test]
     fn unresolved_worker_fold_counts_and_reveals_muted_and_archived_rows() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
@@ -11281,6 +11311,8 @@ pub(crate) mod tests {
         click_at(&ctx, &mut app, at, egui::PointerButton::Primary, Modifiers::NONE);
         keys(&ctx, &mut app, vec![]);
         assert!(workers.iter().all(|worker| !app.ui.list_order.contains(worker)));
+        // Exercise the local filter against the modified worker summaries.
+        app.demo = None;
         app.ui.search = "Clean up the CI job".into();
         keys(&ctx, &mut app, vec![]);
         assert_eq!(app.ui.list_order, [threads::ci()]);

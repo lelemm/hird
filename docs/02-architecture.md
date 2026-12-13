@@ -21,6 +21,16 @@ HOST                                              TARGET
 └───────────────────────────────┘
 ```
 
+On targets with [conversation search](05-threads.md#full-text-search-p631), `hirdd`
+forks the same Node executable and bundle as `search-indexer` at priority 19.
+That child owns SQLite writes and parses Claude session snapshots. It batches
+completed items about once a second, restarts after an unexpected exit and exits
+when its parent disconnects. One normal-priority worker thread reads through its
+own read-only SQLite connection, so a query need not wait for the low-priority
+writer. The database uses WAL and synchronous NORMAL. The 5,000-thread budget
+is 250 MB on disk, 30 CPU seconds to fill from text and 3 ms p99 main-loop
+delay during indexing. A failed startup probe leaves search unavailable.
+
 The host runs up to two processes from one binary:
 
 - **`hird hub`** — headless. It owns the connection to every target, routes messages between
@@ -439,6 +449,12 @@ never opens a connection of its own.
 | SSH | `ssh -T … -- <host> <one-line stage 0 loader>` | One SSH session, one exec channel, no PTY, no connection sharing. |
 | WSL | `wsl.exe -d <distro> [-u <user>] --exec <bootstrap>` | One `wsl.exe` per enabled WSL connection. |
 
+For [full-text search](05-threads.md#full-text-search-proposed-p631), the hub multiplexes
+one `search/text` request on each selected connection advertising `textSearch`. It sends
+them concurrently, gives each daemon 700 ms and stops waiting at one second. Late answers
+are discarded. The store worker joins the matches to cached summaries by target and thread
+id, without loading transcripts.
+
 ### What a target is
 
 A target is **a user on a machine**: `local`, *user@host:port* over SSH, or *user in a distro*
@@ -772,8 +788,15 @@ builds from the Node.js project's unofficial-builds site), checksums in
 archive with `sha256sum` or `shasum`; the host caches its verified copy in
 `<data>/runtime-cache/` and sends it with `PUT runtime`. Both paths were run once against the
 real nodejs.org; the tests use a fake archive served from a temporary folder. Until spike S3
-decides otherwise, a **Node.js 22+ already installed for the user is used** when HIRD's own is
-not there (P39 departs from P4 here); `HIRD_SYSTEM_NODE=0` makes stage 0 ignore it.
+decides otherwise, a **Node.js 22.16+ already installed for the user is used** when HIRD's
+own is not there (P39 departs from P4 here); `HIRD_SYSTEM_NODE=0` makes stage 0 ignore it.
+**22.16 is the floor** (owner's decision, 2026-12-13, P667): it is the first Node.js 22 with
+SQLite FTS5, which full-text search needs. Stage 0 passes over an older Node.js, exactly as if
+there were none, so the host installs HIRD's pinned runtime into `~/.hird/runtime/` on the
+next connect. Nothing is asked of the user and the system Node.js is left alone. A platform
+with no pinned build (anything outside Linux glibc x64/arm64/armv7, Linux musl x64/arm64 and
+macOS x64/arm64) needs a Node.js 22.16+ of its own; until it has one, connecting fails with
+a message that says so.
 
 ### Stage 0
 

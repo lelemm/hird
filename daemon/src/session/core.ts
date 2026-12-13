@@ -480,6 +480,7 @@ type MeshQuestionAnswer = {
 };
 
 export class Core {
+  textSearch?: import("../search/service.js").TextSearch;
   private readonly historyReader = new HistoryReader();
   private readonly btw = new BtwBroker();
   private readonly btwPromotions = new Map<string, Set<string>>();
@@ -2070,7 +2071,11 @@ export class Core {
       if (!rt.journal?.hasUncommittedEntries) {
         r.title = info.title ?? r.title ?? null;
         r.preview = info.preview ?? r.preview ?? null;
-        if (info.updatedAt > r.updatedAt) r.updatedAt = info.updatedAt;
+        if (info.updatedAt > r.updatedAt) {
+          r.updatedAt = info.updatedAt;
+          // History HIRD did not see (hirdd was stopped, or the conversation is external).
+          this.textSearch?.nativeChanged(rt, info.updatedAt);
+        }
       }
       r.model = info.model ?? r.model ?? null;
       r.archived = info.archived ?? r.archived ?? false;
@@ -2391,6 +2396,7 @@ export class Core {
       return;
     }
     this.deferredIndex.delete(rt);
+    this.textSearch?.observe(rt);
     this.mesh?.checkWakeEligibility?.(rt);
     // Active again: it is among the most recent now.
     if (rt.record.capped && rt.activeTurn) {
@@ -2444,6 +2450,13 @@ export class Core {
       out.push({ threadId: rt.id, ...(title ? { title } : {}), elsewhere });
     }
     return out;
+  }
+
+  hasRunningTurn(): boolean {
+    for (const rt of this.threads.values()) {
+      if (!rt.deleted && (rt.activeTurn || rt.compactDriver)) return true;
+    }
+    return false;
   }
 
   busy(forHandover = false): { runningTurns: number; pendingRequests: number; runningCommands: number } {
@@ -2525,6 +2538,7 @@ export class Core {
           this.journalPreviews.set(rt, { text: rt.record.preview });
           this.deferredIndex.add(rt);
         }
+        this.textSearch?.completed(rt, item);
         this.mesh?.itemCompleted(rt, item);
         break;
       }
@@ -7561,6 +7575,7 @@ ${plan.markdown}` : p.feedback!;
       rt.journal?.destroy();
       fs.rmSync(rt.dir, { recursive: true, force: true });
       this.threads.delete(rt.id);
+      this.textSearch?.remove(rt.id);
       this.byNative.delete(rt.record.instance, rt.record.native, rt.id);
       this.uploads.removeThread(rt.uploadsKey);
       // A handoff transcript is pinned to its thread: it goes with it.

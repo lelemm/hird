@@ -39,7 +39,7 @@ mod navigation;
 mod pull_requests;
 mod schedules;
 mod settings;
-mod sidebar_view;
+pub(crate) mod sidebar_view;
 mod transcript;
 mod terminal;
 #[cfg(test)]
@@ -220,6 +220,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             .lock()
             .expect("repaint deadline")
             .is_some_and(|at| at <= Instant::now())
+            || sidebar_view::search_deadline(&app).is_some_and(|at| at <= Instant::now())
             || composer::markdown_deadline(&app).is_some_and(|at| at <= Instant::now());
         if once || due {
             let frame_started = Instant::now();
@@ -449,6 +450,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
         let next = (*deadline.lock().expect("repaint deadline"))
             .into_iter()
             .chain(browser_deadline)
+            .chain(sidebar_view::search_deadline(&app))
             .chain(composer::markdown_deadline(&app))
             .min();
         let input = match next {

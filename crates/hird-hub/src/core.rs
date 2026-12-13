@@ -7,6 +7,7 @@ mod browser;
 mod catalog_changes;
 mod desktop;
 mod diagnostics;
+mod text_search;
 mod host_update;
 mod activity;
 mod index_feed;
@@ -184,6 +185,8 @@ pub(crate) enum CoreEvent {
     Notices { deliveries: Vec<(TargetId, MeshMessage)>, in_flight: u64 },
     /// The cached index of every target, for `hub/threads/find`.
     FindReady { client: ClientKey, id: RpcId, params: FindParams, threads: Vec<(TargetId, hird_protocol::ThreadSummary)> },
+    TextDeadline(u64),
+    TextReady { reply: text_search::Reply, result: Value },
     /// The cached index of every target, for an agent's `findThreads` / `listTargets`.
     MeshIndexError { source: TargetId, generation: u64, peer_id: RpcId, detail: String },
     MeshIndexReady { source: TargetId, generation: u64, peer_id: RpcId, query: hird_protocol::MeshQuery, threads: Vec<(TargetId, hird_protocol::ThreadSummary)>, labels: Vec<(TargetId, crate::mesh::TargetLabels)>, unanswered: Vec<TargetId> },
@@ -360,6 +363,7 @@ enum Pending {
     /// `inbox/list` after a connection is ready (P418).
     InboxList,
     Discovery,
+    TextSearch(u64),
     /// One target's answer to a `thread/lookup` the hub fans out.
     Lookup { lookup: u64, deadline: Option<Instant> },
     FamilyForecast { serial: u64, root: hird_protocol::Address, parent: Option<hird_protocol::Address> },
@@ -711,6 +715,7 @@ pub(crate) struct Core {
     settle_cursor: HashMap<TargetId, ThreadId>,
     last_notice_sweep: Instant,
     finder: Pager,
+    searches: text_search::Searches,
     /// `thread/lookup`s fanned out to targets, waiting for their answers.
     lookups: HashMap<u64, Lookup>,
     next_lookup: u64,
@@ -885,6 +890,7 @@ impl Core {
             settle_cursor: HashMap::new(),
             last_notice_sweep: Instant::now(),
             finder: Pager::default(),
+            searches: text_search::Searches::default(),
             lookups: HashMap::new(),
             next_lookup: 0,
             retention: retention::Retention::recover(
@@ -1164,6 +1170,8 @@ impl Core {
                 }
             }
             CoreEvent::FindReady { client, id, params, threads } => self.on_find_ready(client, id, &params, &threads),
+            CoreEvent::TextDeadline(serial) => self.text_deadline(serial),
+            CoreEvent::TextReady { reply, result } => self.reply_text(reply, Ok(result)),
             CoreEvent::MeshIndexError { source, generation, peer_id, detail } => {
                 self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::InternalError, detail)));
             }
@@ -1603,6 +1611,13 @@ impl Core {
                 self.dump_load(Instant::now());
                 Some(Ok(to_value(&self.status())))
             }
+            ext::names::THREADS_FIND_TEXT => match parse::<text_search::Params>(params) {
+                Ok(p) => {
+                    self.search_text(p, text_search::Reply::Window(client, id.clone()));
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
             ext::names::THREADS_FIND => match parse::<FindParams>(params) {
                 Ok(p) => {
                     self.find_threads(client, id, p);
@@ -2833,6 +2848,7 @@ impl Core {
                         else { err(ErrorCode::OutcomeUnknown, "the connection dropped before the target answered; the outcome is unknown") };
                     self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(e));
                 }
+                Pending::TextSearch(serial) => self.text_answer(serial, id, None),
                 Pending::Lookup { lookup, .. } => self.lookup_answered(lookup, id, None),
                 Pending::FamilyForecast { serial, root, parent } => self.family_forecast_answered(
                     serial, root, parent, Err(err(ErrorCode::TargetOffline, "This family participant disconnected.")),
@@ -3343,6 +3359,10 @@ impl Core {
             Pending::Discovery => {
                 let Ok(result) = outcome.and_then(|w| self.decode_typed::<DiscoveryCapsMethod>(id, w)) else { return };
                 self.store_discovery(id, result.caps);
+            }
+            Pending::TextSearch(serial) => {
+                let page = outcome.and_then(|w| self.decode_typed::<methods::SearchText>(id, w)).ok();
+                self.text_answer(serial, id, page);
             }
             Pending::Lookup { lookup, .. } => {
                 let found = outcome.and_then(|w| self.decode_typed::<ThreadLookup>(id, w)).ok().map(|r| r.threads);
@@ -4648,6 +4668,11 @@ impl Core {
             self.diagnostic_query(source, generation, peer_id, query);
             return;
         }
+        if let hird_protocol::MeshQuery::SearchText(q) = &params.query {
+            let reply = text_search::Reply::Mesh(params.caller.clone(), generation, peer_id);
+            self.search_text(q.into(), reply);
+            return;
+        }
         // Questions about the whole fleet are answered here, from the hub's own index.
         if matches!(params.query, hird_protocol::MeshQuery::FindThreads(_) | hird_protocol::MeshQuery::ListTargets(_)) {
             self.mesh_index_query(source, generation, peer_id, params.query.clone());
@@ -5132,6 +5157,7 @@ impl Core {
         self.expire_preview_reads(now);
         self.icon_tick(now);
         self.expire_mesh_queries(now);
+        self.searches.expire(now);
         self.diagnostic_tick(now);
         self.expire_family_forecasts(now);
         self.poll_family_read_back(now);

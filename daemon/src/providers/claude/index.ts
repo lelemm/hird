@@ -1163,6 +1163,12 @@ export class ClaudeProvider implements HarnessProvider {
     );
   }
 
+  async readHistoryForIndex(thread: NativeId) {
+    const sub = parseSubagentNative(thread);
+    const session = sub?.sessionId ?? thread;
+    return { configDir: this.configDir, session, agent: sub?.agentId, cwd: this.settings[session]?.cwd ?? null };
+  }
+
   async *historyPages(thread: NativeId): AsyncIterable<Item[]> {
     const sub = parseSubagentNative(thread);
     const items = await this.historySnapshot(thread);

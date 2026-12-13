@@ -4,7 +4,18 @@ On-demand probes behind [`docs/research/full-text-search-spike.md`](../../../doc
 None of them run in CI and none has a threshold. Run them one at a time on an otherwise quiet
 machine; numbers from a busy machine are only comparable within one run.
 
-Scratch space is `FTS_DIR` (default `/var/tmp/hird-fts`; it must be on disk, not tmpfs, or
+For the **product path**, run `npm test` in `daemon/` to compile the bundle and test
+modules. Then run `node experiments/full-text-search/product.mjs` there on Linux with
+Python 3 and disk-backed `dist/`. It creates a temporary home under `dist/` and uses
+only a synthetic shape and `gen.mjs`. The 5,000-thread fill and single-item transactions
+go through the bundled niced child. The latter include scheduling and IPC. Warm
+queries (200 per kind) use the bundled worker. Cold queries (30 per kind) use the
+same search function in a worker with a fresh SQLite connection after `evict.py`.
+Prefixes have four letters, and two-word queries use AND as on the wire.
+Run this independently of the test suite. Wall time for a niced child varies with
+other work on the machine. Reported CPU time excludes corpus generation.
+
+For the original probes, scratch space is `FTS_DIR` (default `/var/tmp/hird-fts`; it must be on disk, not tmpfs, or
 the cold-cache numbers mean nothing). `FTS_DEPS` holds a throwaway
 `npm install @anthropic-ai/claude-agent-sdk@0.3.329 minisearch` (default `$FTS_DIR/deps`).
 Delete `FTS_DIR` when done.

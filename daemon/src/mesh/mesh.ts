@@ -24,6 +24,7 @@ import type {
   AgentCallResult,
   AgentCallStatusParams,
   FindThreadsReply,
+  SearchTextReply,
   ThemeCallParams,
   ThemeCallResult,
   Item,
@@ -1044,6 +1045,9 @@ export class Mesh implements CoreMeshHooks {
         case "list_threads":
           text = await this.listThreads(rt, a);
           break;
+        case "search_threads":
+          text = await this.searchThreads(rt, a);
+          break;
         case "find_thread":
           text = await this.findThread(rt, a);
           break;
@@ -1494,6 +1498,27 @@ export class Mesh implements CoreMeshHooks {
     const filtered = this.filterRows(rows, { query: f.text ?? null, state: f.state ?? null, includeInactive: f.includeInactive ?? false });
     const p = this.page(filtered, JSON.stringify(["q", caller, f.text ?? null, f.state ?? null, f.includeInactive ?? false, f.mine ?? false, f.childrenOf ?? null, f.project ?? null]), "", f.limit ?? PAGE_DEFAULT, f.cursor ?? null);
     return { threads: p.rows, total: p.total, ...(p.next ? { cursor: p.next } : {}) };
+  }
+
+  private async searchThreads(rt: ThreadRuntime, a: Record<string, unknown>): Promise<string> {
+    const query = typeof a.query === "string" ? a.query.trim() : "";
+    if (!query || Buffer.byteLength(query) > 256) throw new ToolError("search_threads needs words to search for (up to 256 UTF-8 bytes).");
+    const name = typeof a.target === "string" ? a.target.trim() : "";
+    const onlyTarget = name ? this.targetIdOf(name) : null;
+    if (name && !onlyTarget) throw new ToolError(`There is no machine called ${name} in this mesh.`);
+    const page = (await this.hubQuery(this.addressOf(rt.id), this.selfId(), {
+      tool: "searchText", query, prefix: a.prefix === true,
+      ...(onlyTarget ? { onlyTarget } : {}),
+      ...(typeof a.cursor === "string" ? { cursor: a.cursor } : {}),
+    })) as Partial<SearchTextReply>;
+    const results = page.results ?? [];
+    await Promise.all(results.map(({ thread }) => this.remember(thread.peer, thread.state)));
+    const lines = results.map(({ thread: { peer }, at, kind, snippet }) =>
+      `- ${peer.address} "${safeLabel(clip(peer.title || "Untitled", 160))}" · ${safeLabel(peer.targetName ?? "?")} · ${at} (${kind})\n> ${neutralise(snippet).replaceAll("\n", "\n> ")}`);
+    if (!lines.length) lines.push("No matches on this page.");
+    for (const missed of page.notSearched ?? []) lines.push(`Not searched: ${safeLabel(missed.target)} (${missed.reason}).`);
+    if (page.cursor) lines.push(`More: repeat the search with cursor "${page.cursor}".`);
+    return lines.join("\n");
   }
 
   private async findThread(rt: ThreadRuntime, a: Record<string, unknown>): Promise<string> {

@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +64,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -258,7 +263,6 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             if (searching) {
                 sidebar["searchStatus"].text?.let { s -> item("searchStatus") { T(s, type.small, c.muted, modifier = Modifier.padding(16.dp, 10.dp)) } }
                 sidebar["searchError"].text?.let { s -> item("searchError") { T(s, type.small, c.failure, modifier = Modifier.padding(16.dp, 4.dp)) } }
-                if (sidebar["searchEmpty"].flag()) item("searchEmpty") { T("No threads found", type.ui, c.muted, modifier = Modifier.padding(16.dp, 10.dp)) }
                 items(sidebar["searchRows"].objects, key = { "row:" + it["id"].str }) { row ->
                     androidx.compose.runtime.key(startup) {
                         ThreadRow(row, onOpen = { send("sidebar.open", mapOf("id" to row["id"].str)); openThread(row["id"].str) },
@@ -270,6 +274,29 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
                 }
                 ActionItem.of(sidebar["searchMore"])?.let { more ->
                     item("searchMore") { TextAction(more.label, more.enabled, modifier = Modifier.padding(horizontal = 6.dp)) { send("sidebar.searchMore", mapOf("query" to sidebar["search"].str)) } }
+                }
+                val conversations = sidebar["conversations"]
+                conversations["heading"].text?.let { heading ->
+                    item("conversationHeading") {
+                        T(heading, type.small, c.muted, Modifier.padding(metrics.l, metrics.s).semantics { heading() })
+                    }
+                }
+                items(conversations["rows"].objects, key = { "conversation:" + it["id"].str }) { row ->
+                    ConversationMatch(row) {
+                        val id = row["id"].str
+                        send("sidebar.open", mapOf("id" to id))
+                        openThread(id)
+                    }
+                }
+                conversations["more"].text?.let { label ->
+                    item("conversationMore") {
+                        TextAction(label, !startup.readOnly, modifier = Modifier.padding(horizontal = metrics.s)) {
+                            send("sidebar.conversationsMore", mapOf("query" to sidebar["search"].str))
+                        }
+                    }
+                }
+                items(conversations["notes"].list) { note ->
+                    T(note.str, type.small, c.muted, Modifier.padding(metrics.l, metrics.xs))
                 }
             } else {
                 // Dialogs integrators raised without a thread (P418), above every thread.
@@ -935,6 +962,32 @@ private fun SelectionBar(count: Int, rangeMode: Boolean, bulk: List<ActionItem>,
         }
         TextAction("Move", style = type.ui, onClick = onMove)
         ListIconAction("more-vertical", "More selection actions", onClick = onMore)
+    }
+}
+
+/** The controller already split UTF-8 ranges into text runs. Compose counts UTF-16 units. */
+internal fun conversationSnippet(parts: JsonElement?, highlight: SpanStyle): AnnotatedString =
+    buildAnnotatedString {
+        for (part in parts.objects) {
+            val text = part["text"].str
+            if (part["matched"].flag()) withStyle(highlight) { append(text) } else append(text)
+        }
+    }
+
+@Composable
+private fun ConversationMatch(row: JsonObject, open: () -> Unit) {
+    val c = LocalHird.current
+    val metrics = LocalMetrics.current
+    val type = LocalType.current
+    Column(Modifier.fillMaxWidth().background(if (row["selected"].flag()) c.selected else Color.Transparent)
+        .clickable(role = Role.Button, onClick = open).padding(metrics.l, metrics.s)) {
+        T(row["title"].str, type.ui, c.text, maxLines = 1)
+        BasicText(
+            conversationSnippet(row["snippet"], SpanStyle(color = c.text, background = c.selection)),
+            style = type.small.copy(color = c.muted),
+            minLines = 2, maxLines = 3, overflow = TextOverflow.Ellipsis,
+        )
+        T(row["machine"].str + " · " + row["date"].str, type.small, c.muted, maxLines = 1)
     }
 }
 

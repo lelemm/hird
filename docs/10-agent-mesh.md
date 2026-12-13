@@ -197,6 +197,7 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `list_models` | For a target: the provider instances, their enabled models and effort levels, and their permission modes. Codex and Claude models show **Best used as** from official guidance or a user edit. The tool omits models turned off in Settings, GPT‑5.x and earlier GPT models, Claude 4.x, and the 5.0 releases of Sonnet, Opus, and Fable. Worker creation resolves the selected ID against the live catalog. |
 | `list_threads` | A **small, scoped** list of threads — by default only the caller's own orchestration. See [listing is scoped and bounded](#listing-is-scoped-and-bounded). |
 | `find_thread` | Find a specific thread **across all targets**, either by **id** or by a **fuzzy match on its title**. Needs a query; ten matches per page. |
+| `search_threads` | Search what was said and titles across reachable threads. Returns dated excerpts, newest first. Requires the hub. |
 | `read_thread` | The recent messages, or just the last answer, of a thread on any reachable HIRD target. Use `find_thread` to get its address. |
 | `spawn_thread` | Start a **new thread** on any target, provider instance, and model, with a first message. Returns its address. The new thread is a child of the caller. |
 | `send_message` | Send a message to a thread, either **queued** (the default: it reaches the recipient at its next supported boundary without interrupting work) or **now** (it reaches the recipient at once, even mid-turn). Returns a delivery receipt. See [queued or now](#queued-or-now). |
@@ -485,12 +486,26 @@ A cursor is bound to the query and to a snapshot of the results, so paging throu
 that is changing neither repeats nor skips threads; it expires after a few minutes.
 
 **Cost.** A listing never fans out to every machine. `related` is answered from what `hirdd`
-already knows about the caller's orchestration. A search across targets is answered by the hub
+already knows about the caller's orchestration. A title search across targets is answered by the hub
 from its own thread index — one question, no round of calls to ten daemons — and with the hub
 unavailable it covers this target only and says so.
 
 The identity block each thread is given follows the same rule: it names the thread itself and
 says the tools exist. It never lists the fleet.
+
+#### Searching what was said (P631)
+
+`search_threads` takes a required `query` (up to 256 UTF-8 bytes), an optional machine
+name (`target`), `prefix` to expand a last word of at least four letters, and a `cursor`.
+It searches user, agent and agent-to-agent messages, plans and titles. Tool output is
+excluded. An agent can search any thread it could read with `read_thread` (D183).
+
+The hub answers `searchText` by asking the selected targets in parallel. It gives them
+700 ms and waits up to one second. The agent sees at most ten threads and 4 KiB of
+snippets per page, newest first, with address, title, machine, time and kind. It also
+sees which machines were offline, unsupported, late or failed. Repeat the same arguments
+with the returned cursor for more. The hub keeps overflow and per-target cursors in
+memory for up to five minutes, bound to the caller and query. A cursor is single-use.
 
 ### Spawning
 
@@ -1422,7 +1437,7 @@ agent as a pill ([07 UI](07-ui.md#agent-messages-in-the-transcript)).
 
 | Family | Calls | Read from |
 | --- | --- | --- |
-| HIRD mesh (`hird` MCP server, either harness) | `spawn_thread` → spawn; `send_message` → message; `wait`; `read_thread` → read; `stop_thread`, `stop_all` → stop; `notify_when_done` → notify; `list_threads`, `find_thread` → list | The arguments (addresses), and the result text `hirdd` itself wrote: "Delivered to …" / "Queued for … — why" / "Failed: … — why" and "Message id: …"; "Started …" and "Address: …"; a wait's "--- result from L (address A, id M):" blocks, "… (A) is done.", "Nothing yet after N seconds". |
+| HIRD mesh (`hird` MCP server, either harness) | `spawn_thread` → spawn; `send_message` → message; `wait`; `read_thread` → read; `stop_thread`, `stop_all` → stop; `notify_when_done` → notify; `list_threads`, `find_thread`, `search_threads` → list | The arguments (addresses), and the result text `hirdd` itself wrote: "Delivered to …" / "Queued for … — why" / "Failed: … — why" and "Message id: …"; "Started …" and "Address: …"; a wait's "--- result from L (address A, id M):" blocks, "… (A) is done.", "Nothing yet after N seconds". |
 | Claude Code | `Agent` (formerly `Task`) → spawn; `SendMessage` → message (or resume); `TaskStop` of an agent → stop; `SubagentHandback` → message to its parent | The input; the JSON result (`success`, `message`, `resumedAgentId`, `pin`); the SDK's `tool_use_result` (`status`, `agentId`, `content`). |
 | Codex | `collabAgentToolCall` items: `spawnAgent` → spawn; `sendInput`, `sendMessage`, `followupTask` → message; `resumeAgent` → resume; `wait`; `closeAgent`, `interruptAgent` → stop; `listAgents` → list | `receiverThreadIds`, `prompt`, `model`, `reasoningEffort`, and `agentsStates` (status and message per agent). |
 

@@ -30,9 +30,22 @@ node_version() { # binary: prints its version; fails if it does not run
   "$1" -e 'process.stdout.write(process.versions.node)' 2>/dev/null
 }
 
+# Whether a Node.js version (`22.16.0`) runs hirdd: 22.16 or newer, the first Node.js 22 with
+# SQLite FTS5, which full-text search needs (owner, 2026-12-13). An older one is passed over,
+# and the host then installs HIRD's pinned runtime.
+node_supported() { # version
+  case $1 in *.*) ;; *) return 1 ;; esac
+  major=${1%%.*}
+  minor=${1#*.}
+  minor=${minor%%.*}
+  case $major in '' | *[!0-9]*) return 1 ;; esac
+  case $minor in '' | *[!0-9]*) return 1 ;; esac
+  [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 16 ]; }
+}
+
 # The runtime (D17, D25; docs/02-architecture.md#how-the-runtime-gets-there): HIRD's own
 # pinned Node.js in $H/runtime/$HIRD_RUNTIME_VERSION/ when it is installed; otherwise a
-# Node.js 22 or newer already installed for this user ($HIRD_NODE, then PATH, then the usual
+# Node.js 22.16 or newer already installed for this user ($HIRD_NODE, then PATH, then the usual
 # version managers' folders: a non-login shell has none of them on PATH), unless
 # HIRD_SYSTEM_NODE=0; otherwise none, and the host sends GET or PUT runtime.
 NODE=
@@ -55,7 +68,7 @@ if [ -z "$NODE" ] && [ "${HIRD_SYSTEM_NODE:-1}" != 0 ]; then
     v=$(node_version "$c") || continue
     major=${v%%.*}
     case $major in '' | *[!0-9]*) continue ;; esac
-    if [ "$major" -ge 22 ]; then
+    if node_supported "$v"; then
       if [ "$major" -gt "$best" ]; then best=$major; NODE=$c; NODE_VERSION=$v; fi
     elif [ -z "$FOUND" ]; then
       FOUND=$v
