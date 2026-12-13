@@ -23,6 +23,8 @@ mod discovery;
 
 /// Opt-in footer comparisons and native interaction proofs.
 const OPT_IN_SCREENS: &[(&str, &str)] = &[
+    ("conversation-search", "conversation-search"),
+    ("conversation-search-partial", "conversation-search-partial"),
     ("project-icons-sidebar", "project-icons-sidebar"),
     ("project-icons-strip", "project-icons-strip"),
     ("project-icons-settings", "project-icons-settings"),
@@ -1931,6 +1933,21 @@ fn setup_scene(app: &mut HirdApp, id: &str) {
     }
     let docked = matches!(id, "02" | "02h" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "61" | "62" | "95");
     app.ui.panel = if docked { PanelMode::Docked } else { PanelMode::Pill };
+    if matches!(id, "conversation-search" | "conversation-search-partial") {
+        app.open(&threads::users(), None);
+        app.ui.search = "auth".into();
+        crate::view_controller::sidebar_view::upkeep_search(app);
+        if id == "conversation-search" {
+            app.client.find_text_more();
+            app.pump_demo();
+            if let Some(search) = &mut app.client.state.text_find {
+                search.deadline = None;
+                search.targets.retain(|_, t| t.skipped.is_none());
+                for t in search.targets.values_mut() { t.backfill = None; }
+            }
+        }
+        return;
+    }
     if let Some(scene) = id.strip_prefix("notice-") {
         use hird_core::client::ClientError;
         use hird_protocol::attach::ConnectionStatus;

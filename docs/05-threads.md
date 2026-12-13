@@ -840,8 +840,7 @@ then reads **Resume thread discovery for this project**, which turns discovery b
 ### Full-text search (Proposed, P631)
 
 **Proposed** (owner, 2026-12-11: much wanted; it must be planned and measured, because of the
-size of transcripts). The client and demo implement the query flow below. The spike results
-are at the end of this section.
+size of transcripts). The spike results are at the end of this section.
 
 - **What is indexed:** what was said. That is user messages, agent messages, agent-to-agent
   messages, and titles. **Tool output is not indexed.** Commands and file paths of tool calls

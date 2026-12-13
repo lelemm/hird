@@ -213,6 +213,9 @@ pub(crate) fn sidebar_sections(app: &HirdApp) -> Vec<hird_core::sidebar::Section
 
 /// The threads in the sidebar's order, as listed now.
 pub(crate) fn sidebar_order(app: &HirdApp) -> Vec<hird_core::ThreadKey> {
+    if let Some(order) = crate::view_controller::sidebar_view::search_order(app) {
+        return order;
+    }
     let map = hird_core::attention::AttentionMap::compute(&app.client.state);
     crate::sidebar::window_sections(app, &map, app.now())
         .into_iter()
