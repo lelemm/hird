@@ -22,6 +22,10 @@ pub const RULE: f32 = 1.0;
 pub const GAP: f32 = space::S;
 pub const CARD_SPACING: f32 = space::XS;
 pub const TRANSCRIPT_HEIGHT: f32 = row::ONE;
+/// One line of what a run's divider carries under it (a forge event's data, P627).
+pub const DETAIL_LINE: f32 = row::ACTIVITY;
+/// At most this many such lines are shown; the rest is in the thread's journal.
+pub const DETAIL_LINES: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -35,6 +39,19 @@ pub struct Card {
 pub enum Row {
     Ended { label: String },
     Delivery { label: String, schedule: ItemId },
+    /// A schedule's run (P627): "Started by schedule · Weekdays 08:00", a centred divider
+    /// like a wake's, opening the schedule.
+    ScheduleRun { label: String, schedule: hird_protocol::ScheduleId, details: Vec<String> },
+}
+
+/// The lines a schedule run's divider shows under it: its notice's body — for a forge run,
+/// the event's data as the agent was given it (the repository, the title, the URL, the
+/// commit, the failed checks), never the user's words. Empty lines dropped, at most
+/// [`DETAIL_LINES`].
+pub fn run_details(item: &Item) -> Vec<String> {
+    let ItemBody::Notice(notice) = &item.body else { return Vec::new() };
+    notice.body.as_deref().unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty())
+        .take(DETAIL_LINES).map(str::to_owned).collect()
 }
 
 #[derive(Debug)]
@@ -43,6 +60,8 @@ pub enum Entry<'a> {
     Ended { id: &'a str, state: &'a str, total: u64, limit: bool },
     Delivery { id: &'a str, ordinal: u64, total: u64, has_schedule: bool, limit: bool },
     UncertainNotice(&'a str),
+    /// A schedule's run divider (P627), by its schedule.
+    ScheduleRun(&'a str),
 }
 
 /// The schedule is sticky for its entire lifetime, including the last woken turn.
@@ -205,6 +224,7 @@ pub fn entry(item: &Item) -> Option<Entry<'_>> {
                 id, ordinal: d["ordinal"].as_u64()?, total: d["total"].as_u64()?, has_schedule: true, limit,
             }),
             "wakeUncertain" => return Some(Entry::UncertainNotice(id)),
+            "scheduleRun" if !id.is_empty() => return Some(Entry::ScheduleRun(id)),
             _ => {}
         }
     }
@@ -243,6 +263,10 @@ pub fn row(item: &Item, zone: Zone) -> Option<Row> {
                 _ => return None,
             };
             Some(Row::Ended { label })
+        }
+        Entry::ScheduleRun(id) => {
+            let ItemBody::Notice(notice) = &item.body else { return None };
+            Some(Row::ScheduleRun { label: notice.text.clone(), schedule: hird_protocol::ScheduleId::new(id), details: run_details(item) })
         }
         Entry::Delivery { id, ordinal, total, limit, .. } => {
             let mut label = if limit { "Woken by HIRD · the limit reset".to_owned() } else { format!("Woken by HIRD · {ordinal} of {total}") };

@@ -386,6 +386,15 @@ pub(crate) fn run(app: &mut HirdApp, ctx: &egui::Context, cmd: Cmd, card: Option
                 actions.push(Action::Settings(false));
             }
         }
+        Cmd::GoToSchedules => {
+            // The Schedules tab (P627), with the sidebar shown.
+            app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+            if app.ui.settings {
+                actions.push(Action::Settings(false));
+            }
+            // On a narrow window the strip is forced whatever `collapsed` says: open the drawer.
+            crate::sidebar::reveal(app, ctx, "schedules");
+        }
         Cmd::NeedsNext => actions.push(Action::NeedsNext),
         Cmd::JumpToBottom => {
             if let Some(key) = app.client.state.selected_thread().cloned()

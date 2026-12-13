@@ -347,6 +347,7 @@ fn meta_width(ui: &Ui, it: &MetaItem) -> f32 {
         MetaKind::Workers { count } => META_GLYPH + space::XS + width(ui, &count.to_string(), f),
         MetaKind::Pr(pr) => width(ui, &pr.text, font(BOLD_CAPTION)),
         MetaKind::PrState { text: t } | MetaKind::Model { name: t } | MetaKind::Target { name: t } => width(ui, t, f),
+        MetaKind::Schedule { name } => META_GLYPH + space::XS + width(ui, name, f),
     }
 }
 
@@ -393,6 +394,10 @@ fn meta_item(ui: &Ui, p: &Palette, x: f32, top: f32, it: &MetaItem, room: Option
                 r = r.union(b);
             }
             r
+        }
+        MetaKind::Schedule { name } => {
+            ux::glyph(painter, pos2(x + META_GLYPH / 2.0, mid), META_GLYPH, icon::CLOCK, c2);
+            start.union(put(painter, galley(ui, name, f, c2), x + META_GLYPH + space::XS, top, h, c2))
         }
         MetaKind::Workers { count } => {
             ux::glyph(painter, pos2(x + META_GLYPH / 2.0, mid), META_GLYPH, icon::PEOPLE, c2);

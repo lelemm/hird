@@ -33,6 +33,11 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("schedules-list", "schedules-list"),
+    ("schedules-draft", "schedules-draft"),
+    ("schedule-proposal", "schedule-proposal"),
+    ("schedule-run", "schedule-run"),
+    ("schedules-strip", "schedules-strip"),
     ("target-browser-tab", "target-browser-tab"),
     ("target-browser-settings", "target-browser-settings"),
     ("browser-permission", "browser-permission"),
@@ -1221,6 +1226,43 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         if matches!(scene,"settings-browser"|"settings-dialog"){crate::settings::projects::demo_icon_dialog(app,scene=="settings-browser");}
         return;
     }
+    if id == "schedule-run" {
+        setup(app, "03");
+        schedules_fixture(app, false);
+        app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+        // A listed thread; its machine keeps the same schedules, so its row names one.
+        let k = threads::ci();
+        if let Some(list) = app.client.state.schedules.values().next().cloned() {
+            app.client.state.schedules.insert(k.target.clone(), list);
+        }
+        if let Some(h) = app.demo.clone() {
+            h.schedule_run(&k, "sch-1", "Started by schedule · Weekdays 08:00");
+            h.drain();
+        }
+        app.pump_demo();
+        if let Some(r) = app.client.state.threads.get_mut(&k) {
+            r.summary.schedule = Some(hird_protocol::ScheduleId::new("sch-1"));
+        }
+        app.open(&k, None);
+        app.ui.scroll_end = true;
+        return;
+    }
+    if id == "schedules-strip" {
+        setup(app, "03");
+        schedules_fixture(app, false);
+        app.ui.sidebar.collapsed = true;
+        return;
+    }
+    if id == "schedule-proposal" {
+        setup(app, "03");
+        proposal_fixture(app);
+        return;
+    }
+    if matches!(id, "schedules-list" | "schedules-draft") {
+        setup(app, "03");
+        schedules_fixture(app, id == "schedules-draft");
+        return;
+    }
     if matches!(id, "target-browser-tab" | "target-browser-settings") {
         setup(app, "03");
         target_browser_fixture(app, id == "target-browser-settings");
@@ -1253,7 +1295,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 budget_time_limit: false,
                 project_clone: false,
                 worktrees: false, target_browser: false,
-                worktree_base: false,
+                worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
                 terminal_unavailable_reason: None,
             });
@@ -1671,7 +1713,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
                 let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
                     build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
-                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, worktree_base: true, remote_desktop: false, terminal_unavailable_reason: None,
+                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
                 });
                 d.worktrees = true;
                 d.worktree_base = true;
@@ -3590,7 +3632,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             budget_time_limit: false,
             project_clone: false,
             worktrees: false, target_browser: false,
-            worktree_base: false,
+            worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
             terminal_unavailable_reason: None,
         });
@@ -3719,7 +3761,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             budget_time_limit: false,
             project_clone: false,
             worktrees: false, target_browser: false,
-            worktree_base: false,
+            worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
             terminal_unavailable_reason: None,
         });
@@ -3833,6 +3875,81 @@ fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
     let mut writer = enc.write_header().map_err(|e| e.to_string())?;
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
     writer.write_image_data(&bytes).map_err(|e| e.to_string())
+}
+
+/// The Schedules tab (P627): two schedules on the first connected target's first project, one
+/// paused, and (for the draft) the first one open.
+fn schedules_fixture(app: &mut HirdApp, open: bool) {
+    use hird_protocol::{Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunMode, ScheduleRunOutcome, ScheduleWhen, WeeklyWhen};
+    let Some(target) = app.client.state.targets.iter().find(|t| t.connected()).map(|t| t.entry.id.clone()) else { return };
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == target)
+        && let Some(d) = t.entry.state.daemon.as_mut()
+    {
+        d.schedules = true;
+    }
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == target) && t.entry.state.daemon.is_none() {
+        t.entry.state.daemon = serde_json::from_value(serde_json::json!({ "build": "demo", "older": false, "schemaHashMatches": true, "schedules": true })).ok();
+    }
+    app.client.state.hub.effective_time_zone = Some("America/Sao_Paulo".into());
+    let Some(project) = app.client.state.projects.iter().find(|p| p.target == target).cloned() else { return };
+    let Some(instance) = app.client.state.target(&target).and_then(|t| t.providers.first()).map(|p| p.instance.clone()) else { return };
+    let at = |secs: i64| hird_core::time::timestamp(STORY_NOW + secs);
+    let make = |id: &str, title: &str, days: Vec<u8>, hour: u8, prompt: &str, paused: bool, runs: Vec<ScheduleRun>| Schedule {
+        id: ScheduleId::new(id),
+        draft: ScheduleDraft {
+            title: title.into(),
+            when: ScheduleWhen::Weekly(WeeklyWhen { days, hour, minute: 0, time_zone: "America/Sao_Paulo".into() }),
+            instance: instance.clone(),
+            project: Some(hird_protocol::ProjectId::new(project.wire_id.clone())),
+            cwd: hird_protocol::TargetPath::new(&project.folder),
+            model: None, effort: None, mode: None,
+            prompt: prompt.into(),
+            run_mode: ScheduleRunMode::NewThread,
+        },
+        paused,
+        next_run_at: (!paused).then(|| at(3 * 3600)),
+        thread_id: None,
+        runs,
+        created_at: at(-86_400 * 7),
+        proposal: None,
+    };
+    let skipped = ScheduleRun { at: at(-3600), outcome: ScheduleRunOutcome::Skipped, thread_id: None,
+        message: Some("The previous run was still running.".into()), manual: false };
+    app.client.state.schedules.insert(target.clone(), vec![
+        make("sch-1", "Morning triage", vec![1, 2, 3, 4, 5], 8, "Look at the checks that failed on main overnight and open a fix for each.", false, vec![skipped]),
+        make("sch-2", "Weekly dependency bump", vec![1], 9, "Update the dependencies and open a pull request.", true, vec![]),
+    ]);
+    app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+    if open {
+        let key = hird_core::schedules::ScheduleKey { target, id: ScheduleId::new("sch-1") };
+        if let Some(id) = app.client.open_schedule(&key) {
+            app.ui.settings = false;
+            app.ui.history.visit(hird_core::history::Place::Draft(id), None);
+        }
+    }
+}
+
+/// An agent's schedule proposal (P627) in the billing thread, pending.
+fn proposal_fixture(app: &mut HirdApp) {
+    use hird_protocol::{ScheduleDraft, ScheduleRunMode, ScheduleWhen, WeeklyWhen};
+    let k = threads::billing();
+    let Some(project) = app.client.state.projects.iter().find(|p| p.target == k.target).cloned() else { return };
+    let Some(instance) = app.client.state.target(&k.target).and_then(|t| t.providers.first()).map(|p| p.instance.clone()) else { return };
+    let draft = ScheduleDraft {
+        title: "Nightly flaky-test sweep".into(),
+        when: ScheduleWhen::Weekly(WeeklyWhen { days: vec![1, 2, 3, 4, 5], hour: 7, minute: 30, time_zone: "America/Sao_Paulo".into() }),
+        instance, project: Some(hird_protocol::ProjectId::new(project.wire_id.clone())), cwd: hird_protocol::TargetPath::new(&project.folder),
+        model: None, effort: None, mode: None,
+        prompt: "Re-run the tests that failed last night.\nQuarantine the ones that still fail, open one pull request with the changes, and list them in its description.".into(),
+        run_mode: ScheduleRunMode::NewThread,
+    };
+    if let Some(h) = app.demo.clone() {
+        h.propose_schedule(&k, draft);
+        h.drain();
+    }
+    app.pump_demo();
+    app.open(&k, None);
+    app.ui.scroll_end = true;
 }
 
 /// The browser on the target (P638) against the demo hub: the open thread uses the paired "Work"

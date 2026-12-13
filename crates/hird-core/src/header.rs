@@ -521,7 +521,7 @@ pub fn composer(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Compos
         h.push_str(" · a message sent now waits in the queue");
     }
     let question_hint = match map.of(key) {
-        Some(Attention::Request(kind)) if kind.is_question_or_form() => {
+        Some(Attention::Request(kind)) if kind.leaves_composer_free() => {
             Some(format!("Pending {} · {}", kind.word(), if running {
                 "Queue delivers when the running turn ends"
             } else {

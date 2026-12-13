@@ -101,6 +101,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     val sections = sidebar["sections"].objects
+    val schedulesTab = sidebar["schedulesTab"].flag()
 
     // Selection (A03): touch and hold a row, then choose Select thread; once there is
     // a selection, a tap anywhere on a row does. The controller learns it through sidebar.selection.
@@ -194,10 +195,18 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             val newThread = ActionItem.of(sidebar["newThread"])
             // New opens Thread and Project ▸ <target> (P607).
             IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) {
-                if (ActionItem.list(sidebar["newMenu"]).isEmpty()) { send("sidebar.new", null); openThread("") } else newSheet = true
+                // In the Schedules tab New starts a schedule (P627).
+                if (schedulesTab || ActionItem.list(sidebar["newMenu"]).isEmpty()) { send("sidebar.new", null); openThread("") } else newSheet = true
             }
         }
+        // Threads | Schedules (P627).
+        if (selection.isEmpty()) ScheduleTabs(sidebar, !startup.readOnly, send)
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+        if (schedulesTab) {
+            ScheduleList(sidebar, !startup.readOnly, send, openThread, Modifier.weight(1f))
+            Footer(sidebar["footer"], send, !startup.readOnly)
+            return@Column
+        }
 
         val searching = sidebar["searchResults"].flag()
         // Pinned always visible (P610): the Pinned section is a band above the list, which
@@ -612,7 +621,8 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
     val hasMark = selected || tone in setOf("running", "needs", "needsYou", "waiting", "background", "paused", "done", "failed", "offline", "off")
 
     val detail = row["detail"].text
-    val hasMeta = line2 != null || detail != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag()
+    val schedule = row["schedule"].text
+    val hasMeta = line2 != null || detail != null || schedule != null || row["badge"].obj() != null || hasMark || unseen || row["readOnly"].flag()
     val rowHeight = if (hasMeta) metrics.twoLine else metrics.oneLine
     Row(
         m.tapAndHold(onOpen, onHold)
@@ -652,6 +662,13 @@ private fun ThreadRow(row: JsonObject, selected: Boolean = false, drag: DragHand
                                 if (unseen) UnseenSlot(true)
                             }
                             Spacer(Modifier.width(metrics.xs))
+                        }
+                        // A schedule's run (P627): the clock and the schedule's name, git line or not.
+                        schedule?.let {
+                            DesignIcon("clock", c.muted)
+                            Spacer(Modifier.width(metrics.xs))
+                            T(it, type.small, c.muted, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                            Spacer(Modifier.width(metrics.s))
                         }
                         if (line2 != null) {
                             val branch = line2["branch"].text?.takeIf(String::isNotBlank)

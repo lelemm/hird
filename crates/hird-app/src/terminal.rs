@@ -940,7 +940,7 @@ mod tests {
             budget_time_limit: false,
             project_clone: false,
             worktrees: false, target_browser: false,
-            worktree_base: false,
+            worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
             terminal_unavailable_reason: None,
         });

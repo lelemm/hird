@@ -40,6 +40,7 @@ import { Skills } from "./skills.js";
 import { RateLimits } from "./ratelimits.js";
 import { HubHost, type HubHostOptions } from "./hub-host.js";
 import { ResourceCoordinator } from "./resource-coordinator.js";
+import { Schedules, type ScheduleClock } from "./schedules.js";
 
 /** The on-disk state format. Separate from the protocol version and the build. */
 export const STATE_FORMAT = 2;
@@ -85,6 +86,8 @@ export interface DaemonConfig {
   /** The forge's runners (tests stand in a fake `gh` / `az`). */
   forge?: Partial<Pick<ForgeOptions, "runner" | "http" | "now" | "minAskMs" | "debounceMs">>;
   hubHost?: HubHostOptions;
+  /** Schedules (P627): tests inject the clock. */
+  schedules?: { clock?: ScheduleClock };
 }
 
 interface StateFile {
@@ -333,6 +336,8 @@ export class Daemon implements FrozenCoreHost {
   /** Pull requests (D119–D121). */
   readonly forge: Forge;
   readonly rateLimits: RateLimits;
+  /** Schedules (P627): saved prompts that start threads by themselves. */
+  readonly schedules: Schedules;
   readonly socketPath: string;
   /** Extra request handlers by method name (for later packages, e.g. the mesh). */
   readonly extraMethods = new Map<string, MethodHandler>();
@@ -438,6 +443,13 @@ export class Daemon implements FrozenCoreHost {
     for (const [method, handler] of this.rateLimits.methods()) this.extraMethods.set(method, handler);
     // Skills: what an instance offers for a folder.
     for (const [method, handler] of new Skills(this.core.registry).methods()) this.extraMethods.set(method, handler);
+    this.schedules = new Schedules(this.core, config.home, (l) => this.log(l), config.schedules?.clock);
+    for (const [method, handler] of this.schedules.methods()) this.extraMethods.set(method, handler);
+    // An agent's schedule proposal (P627): raised by the mesh's tool, answered only by a client.
+    this.mesh.schedules = this.schedules;
+    this.schedules.notice = (threadId, text) => this.mesh.hirdNotice(threadId, text);
+    this.schedules.forge = this.forge;
+    this.core.scheduleProposalAnswerer = (rt, rec, response, client) => this.schedules.answerProposal(rt, rec, response, client);
     this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
   }
 
@@ -524,6 +536,7 @@ export class Daemon implements FrozenCoreHost {
         await persistence.replace(stateFile, "state.json", JSON.stringify({ ...opening, restoreFence: daemon.restoreFence }));
       }
       await daemon.mesh.start();
+      await daemon.schedules.start();
       await daemon.resourceCoordinator?.restore();
       if (server) await daemon.startChannels();
       const startupError = startupErrorPath(config.home);
@@ -557,6 +570,7 @@ export class Daemon implements FrozenCoreHost {
       daemon?.core.stopAdmission();
       daemon?.resourceCoordinator?.stopAdmission();
       daemon?.mesh.stopDispatching();
+      daemon?.schedules.close();
       await daemon?.projectIconGeneration.close();
       daemon?.forge.close();
       daemon?.rateLimits.close();
@@ -776,7 +790,7 @@ export class Daemon implements FrozenCoreHost {
     }
     // Registered channels and initialized hosts keep the daemon alive. A liveness probe
     // or connection that never finishes its handshake does not restart the idle period.
-    const idle = workIdle && !this.mesh.hasPendingWake && this.hosts.size === 0 && this.core.channels.connected === 0;
+    const idle = workIdle && !this.mesh.hasPendingWake && !this.schedules?.active && this.hosts.size === 0 && this.core.channels.connected === 0;
     if (idle && this.connections.size === 0 && this.hadMigrationHost && fs.existsSync(path.join(this.config.home, "yaac-predecessor.json"))) {
       void this.stop("migrated hub disconnected");
       return;
@@ -794,7 +808,7 @@ export class Daemon implements FrozenCoreHost {
       this.idleTimer = null;
       if (this.stopping) return;
       const now = this.core.busy();
-      if (this.mesh.hasPendingWake || this.hosts.size > 0 || this.core.channels.connected > 0 || now.runningTurns > 0 || now.pendingRequests > 0 || now.runningCommands > 0 || this.hubHost?.launching) return;
+      if (this.mesh.hasPendingWake || this.schedules?.active || this.hosts.size > 0 || this.core.channels.connected > 0 || now.runningTurns > 0 || now.pendingRequests > 0 || now.runningCommands > 0 || this.hubHost?.launching) return;
       // A connection still within its handshake grace may be a host about to initialize: give it
       // the rest of its grace, never more.
       const youngest = Math.max(0, ...[...this.connections].filter((c) => !this.hosts.has(c)).map((c) => this.acceptedAt.get(c) ?? 0));
@@ -819,6 +833,7 @@ export class Daemon implements FrozenCoreHost {
       this.core.stopAdmission();
       this.resourceCoordinator?.stopAdmission();
       this.mesh.stopDispatching();
+      this.schedules.close();
       const connections = [...this.connections];
       let interrupted = true;
       if (this.idleTimer) clearTimeout(this.idleTimer);
@@ -856,6 +871,8 @@ export class Daemon implements FrozenCoreHost {
       await Promise.all(this.disconnecting);
       await this.hubHost?.waitForLaunch();
       phaseFinished("connection and request drain");
+      // A schedule's run already starting finishes starting (and is recorded) first.
+      await this.schedules.drain();
       await this.mesh.drainDispatches();
       await this.core.quiesce();
       phaseFinished("session save and provider quiescence");

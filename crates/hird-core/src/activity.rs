@@ -685,6 +685,12 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
             flush(&mut run, &mut out);
             turn = Some((item.turn_id.clone(), TurnTotals::default(), Vec::new()));
         }
+        // A schedule's run opens with a divider (P627), whether or not wakes are shown.
+        if matches!(wake::entry(item), Some(Entry::ScheduleRun(_))) {
+            flush(&mut run, &mut out);
+            out.push(Block::Wake { index });
+            continue;
+        }
         if show_wakes {
             match wake::entry(item) {
                 Some(Entry::Active(_)) if state.hub.thread_wake => continue,

@@ -319,6 +319,24 @@ fn card(app: &HirdApp, viewing: &ThreadKey, key: &ThreadKey, transcript: &Transc
                 },
             )
         }
+        // A schedule an agent proposes (P627): the whole prompt, with Save schedule, Edit…
+        // and Dismiss.
+        RequestBody::ScheduleProposal(_) => {
+            let view = hird_core::schedules::proposal_view(state, key, &request.body);
+            if pending {
+                actions = vec![
+                    json!({ "id": "proposal:save", "label": hird_core::schedules::SAVE_PROPOSAL, "enabled": true, "primary": true }),
+                    sidebar_view::action("proposal:edit", hird_core::schedules::EDIT_PROPOSAL, true),
+                    json!({ "id": "proposal:dismiss", "label": hird_core::schedules::DISMISS_PROPOSAL, "enabled": true, "key": "Escape" }),
+                ];
+            }
+            let title = view.as_ref().map_or_else(|| hird_core::schedules::PROPOSED.to_owned(), |v| v.title.clone());
+            let text = view.map(|v| {
+                let zone = if v.zone.is_empty() { String::new() } else { format!("\nTimes in {}", v.zone) };
+                format!("{}\n{} · {} · {}{zone}\n\n{}", v.name, v.place, v.mode, v.runs, v.prompt)
+            }).unwrap_or_default();
+            ("scheduleProposal", title, text)
+        }
         RequestBody::BrowserPermission(b) => {
             if pending {
                 actions = vec![
@@ -885,8 +903,19 @@ impl Projection<'_> {
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
             Block::Wake { index } => {
                 let item = &items[index];
+                let mut details = Vec::new();
                 let (kind, label, actions) = match wake::row(item, self.app.zone) {
                     Some(wake::Row::Ended { label }) => ("wakeOutcome", label, vec![]),
+                    // A schedule's run (P627): the same divider; it opens the schedule.
+                    Some(wake::Row::ScheduleRun { label, schedule, details: lines }) => {
+                        let key = hird_core::schedules::ScheduleKey { target: self.key.target.clone(), id: schedule };
+                        let actions = hird_core::schedules::find(&self.app.client.state, &key)
+                            .map(|_| sidebar_view::action("openSchedule", "Open the schedule", true))
+                            .into_iter().collect::<Vec<_>>();
+                        // What started a forge run, shown under the divider (P627).
+                        details = lines;
+                        ("wakeDelivery", label, actions)
+                    }
                     Some(wake::Row::Delivery { label, .. }) => {
                         let actions = wake::destination(&self.app.client.state, self.key, item)
                             .map(|_| sidebar_view::action("openWakeSchedule", wake::OPEN_SCHEDULE_HELP, true))
@@ -895,7 +924,11 @@ impl Projection<'_> {
                     }
                     None => return,
                 };
-                self.push(json!({ "id": item.id, "kind": kind, "title": label, "actions": actions }), &item.turn_id);
+                let mut row = json!({ "id": item.id, "kind": kind, "title": label, "actions": actions });
+                if !details.is_empty() {
+                    row["details"] = json!(details);
+                }
+                self.push(row, &item.turn_id);
             }
             Block::Compaction { index, summary } => {
                 let item = &items[index];
@@ -1361,6 +1394,11 @@ fn answer(r: &RequestItem, id: &str, p: &Value) -> Option<RequestResponse> {
             }
             Some(RequestResponse::Question(QuestionAnswers { answers }))
         }
+        RequestBody::ScheduleProposal(_) => match id {
+            "proposal:save" => Some(hird_core::schedules::proposal_response(true, None)),
+            "proposal:dismiss" => Some(hird_core::schedules::proposal_response(false, None)),
+            _ => None,
+        },
         RequestBody::BrowserPermission(_) => match id {
             "browser:allow" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: true })),
             "browser:deny" => Some(RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false })),
@@ -1489,6 +1527,15 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
     }
     let act = string(p, "action");
     let id = ItemId::from(string(p, "id"));
+    if act == "openSchedule" {
+        let schedule = app.client.state.transcripts.get(&k).and_then(|t| t.item(&id)).and_then(|item| match wake::row(item, app.zone) {
+            Some(wake::Row::ScheduleRun { schedule, .. }) => Some(hird_core::schedules::ScheduleKey { target: k.target.clone(), id: schedule }),
+            _ => None,
+        }).filter(|s| hird_core::schedules::find(&app.client.state, s).is_some());
+        let schedule = schedule.ok_or("This schedule is no longer there.")?;
+        app.apply(vec![Action::SidebarTab(hird_core::schedules::SidebarTab::Schedules), Action::OpenSchedule(schedule)]);
+        return Ok(());
+    }
     if act == "stopWakeSchedule" || act == "openWakeSchedule" {
         let state = &app.client.state;
         let action = if act == "stopWakeSchedule" {
@@ -1767,6 +1814,11 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
             let Some(ItemBody::Request(r)) = t.item(&item).map(|i| &i.body) else { return unavailable(app) };
             if r.state != RequestState::Pending || t.dismissal(r).is_some() || requests::dismissal_waiting_for_stop(r) {
                 return unavailable(app);
+            }
+            if matches!(r.body, RequestBody::ScheduleProposal(_)) && id == "proposal:edit" {
+                let request = r.request_id.clone();
+                app.apply(vec![Action::EditProposal(k, request)]);
+                return Ok(());
             }
             if let RequestBody::Dialog(d) = &r.body {
                 let (d, request) = (d.clone(), r.request_id.clone());

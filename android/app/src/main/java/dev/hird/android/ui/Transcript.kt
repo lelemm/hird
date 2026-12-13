@@ -82,7 +82,7 @@ class TranscriptStates {
     fun of(thread: String, row: String) = map.getOrPut("$thread\u0000$row") { RowState() }
 }
 
-private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "question", "form", "budget", "dialog")
+private val CardKinds = setOf("workflow", "artifact", "approval", "permission", "scheduleProposal", "question", "form", "budget", "dialog")
 
 internal fun isTranscriptCard(kind: String) = kind in CardKinds
 private val ProseKinds = setOf("agent", "task", "notice", "file", "mesh")

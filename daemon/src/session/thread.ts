@@ -25,7 +25,7 @@ import type {
   TurnOrigin,
   WorktreeRef,
 } from "../protocol/generated/types.js";
-import type { ExternalControl, MeshInputMessage, NativeDeleteMember, NativeId, RaisedRequest, TurnOverrides } from "../providers/types.js";
+import { hirdOwnedRequest, type ExternalControl, type MeshInputMessage, type NativeDeleteMember, type NativeId, type RaisedRequest, type TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
 import { sha256Hex } from "../util/fsx.js";
@@ -93,6 +93,8 @@ export interface ThreadRecord {
   spawnedBy?: string | null;
   /** Target-local pressure incident for which hirdd started this coordinator. */
   resourceIncident?: string;
+  /** The schedule that started this thread, or that continues it (P627). */
+  schedule?: string;
   /** Existing children linked by a fork. Their original ownership stays with their parent. */
   linkedChildren?: string[];
   /**
@@ -304,7 +306,7 @@ function requestDiskImage(record: RequestRecord): RequestRecord {
 }
 
 function retainPendingRequest(record: RequestRecord): RequestRecord {
-  if (record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission" && record.requestKind !== "browserPermission") {
+  if (record.state === "pending" && !record.meshQuestion && !hirdOwnedRequest(record.requestKind)) {
     record.recoveredPending = true;
   }
   return record;
@@ -326,6 +328,13 @@ export interface Work {
   mesh?: MeshInputMessage[];
   /** The client's operation that sent it, stamped on the user message (D165). */
   opId?: string;
+  /** Notices journaled at the turn's start, before the user message (a schedule's divider, P627). */
+  leadingItems?: Item[];
+  /**
+   * Text the provider is handed after the input's own text, never journaled as the input (a
+   * forge schedule's framed forge data, P627): not the user's words, so not in their message.
+   */
+  providerText?: string;
   /**
    * A `!command` from the thread's composer (P344): run through the provider's
    * `shellCommand`, never `startTurn`. Only `turn/shellCommand` sets it (origin `user`).
@@ -390,7 +399,7 @@ export class ThreadRuntime {
   /** Owns the thread from the manual compaction request through native completion. */
   compactDriver: Driver | null = null;
   /** Set while hirdd waits for the harness to start a turn it asked for. */
-  expectTurn: { origin: TurnOrigin; parts: InputPart[]; driver: Driver | null; items?: Item[]; opId?: string } | null = null;
+  expectTurn: { origin: TurnOrigin; parts: InputPart[]; driver: Driver | null; items?: Item[]; opId?: string; leading?: Item[] } | null = null;
   pendingDeltas = new Map<string, { itemId: string; field: "text" | "reasoning" | "output"; delta: string; inputBytes: number }>();
   pendingDeltaBytes = 0;
   flushTimer: NodeJS.Timeout | null = null;
@@ -554,9 +563,21 @@ export class ThreadRuntime {
     if (wasUnknown && !this.queueLedger.isUnknown) this.persistence.published(path.join(this.dir, "queue.json"));
   }
 
+  /**
+   * Pending requests that hold the thread: everything but a schedule proposal (P627), which
+   * nothing waits on — messages, wakes and the user's own sends go ahead while it is open, as
+   * with a question (P600). It still needs the user ([`pendingProposalCount`]).
+   */
   pendingRequestCount(): number {
     let n = 0;
-    for (const r of this.requests.values()) if (r.state === "pending") n++;
+    for (const r of this.requests.values()) if (r.state === "pending" && r.requestKind !== "scheduleProposal") n++;
+    return n;
+  }
+
+  /** Open schedule proposals: they count in Needs you and hold nothing. */
+  pendingProposalCount(): number {
+    let n = 0;
+    for (const r of this.requests.values()) if (r.state === "pending" && r.requestKind === "scheduleProposal") n++;
     return n;
   }
 

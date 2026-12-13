@@ -13,6 +13,7 @@ import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsR
 import type { BrowserCallParams } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
 import { PrToolError, type PrTools } from "../forge/pr-tools.js";
+import type { Schedules } from "../session/schedules.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -708,6 +709,8 @@ export class Mesh implements CoreMeshHooks {
 
   /** The pull-request tools (D121), when the forge is attached. */
   prTools: PrTools | null = null;
+  /** The target's schedules, for `propose_schedule` (P627). */
+  schedules: Schedules | null = null;
 
   private resourceIncident: string | undefined;
 
@@ -1073,6 +1076,12 @@ export class Mesh implements CoreMeshHooks {
           }
           const wake = this.wakes.schedule(rt, root, duration * 1000, quantity);
           text = `HIRD scheduled ${quantity === 1 ? "one wake" : `${quantity} wakes`}. The first is due at ${wake.nextFireAt}. End your turn so HIRD can deliver the wake.\nWake schedule ID: ${wake.id}`;
+          break;
+        }
+        case "propose_schedule": {
+          // The proposing thread is `rt`, from the ticket; nothing in `a` names a thread.
+          if (!this.schedules) throw new ToolError("Schedules are not available on this machine.");
+          text = await this.schedules.propose(rt, a, await this.refreshUserTimeZone());
           break;
         }
         case "notify_when_done":
@@ -1744,6 +1753,25 @@ export class Mesh implements CoreMeshHooks {
       if (this.usedOf(current).agentTurns < current.allowance.agentTurns) current.exhaustedNoticed = false;
     });
     this.budgetChanged(root);
+  }
+
+  /**
+   * A schedule's run continues `rt` (P627): its root gets the usual budget again — another
+   * allowance of turns on top of what is used, and the clock starts again — as the user's
+   * Continue gives it. The root's time limit stays as it is.
+   */
+  async scheduledRun(rt: ThreadRuntime): Promise<void> {
+    // The run is a user-origin turn: it makes the thread the root of what follows
+    // (`turnStarted`), whichever orchestration its last mesh turn belonged to.
+    const key = this.normalise(this.addressOf(rt.id));
+    await this.store.edit(draft => {
+      const rs = this.editRoot(draft, key);
+      const used = this.usedOf(rs);
+      rs.allowance = { ...rs.allowance, agentTurns: Math.max(rs.allowance.agentTurns, used.agentTurns + draft.state.policy.budget.agentTurns) };
+      rs.lastHumanAt = Date.now();
+      rs.exhaustedNoticed = false;
+    });
+    this.budgetChanged(key);
   }
 
   private count(draft: MeshEdit, root: Address, field: "agentTurns" | "threadsSpawned"): void {
@@ -2529,6 +2557,14 @@ export class Mesh implements CoreMeshHooks {
   private followUpFailed(id: string, error: unknown): void {
     this.backgroundFailure = true;
     this.opts.log(`mesh: stored message ${id}, follow-up failed: ${error}`);
+  }
+
+  /** A passive notice from HIRD to a local thread about itself (a schedule proposal's outcome). */
+  hirdNotice(threadId: string, text: string): void {
+    const rt = this.core.thread(threadId);
+    if (!rt || rt.deleted) return;
+    const self = this.addressOf(rt.id);
+    this.notice(self, self, text, null);
   }
 
   /** A passive notice from HIRD: never starts a turn; handed over with the next turn or wait. */
@@ -3644,7 +3680,8 @@ export class Mesh implements CoreMeshHooks {
   }
 
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void {
-    if (rec.requestKind === "meshPermission") return;
+    // HIRD's own requests: a schedule proposal does not block the worker, and a permission prompt is the mesh's.
+    if (rec.requestKind === "meshPermission" || rec.requestKind === "scheduleProposal") return;
     const tm = this.store.peekThread(rt.id);
     if (!tm?.spawnedBy) return;
     const request = rec.raised?.request;

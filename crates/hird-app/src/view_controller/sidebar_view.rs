@@ -134,6 +134,7 @@ fn search_rows(app: &HirdApp, map: &AttentionMap, find: &hird_core::state::FindS
             "detail": detail(state, key, &display), "actions": menu(app, key),
             "copyId": hird_core::thread_menu::copy_id(state, key),
             "badge": pull_requests::badge(state, key),
+            "schedule": hird_core::schedules::run_of(state, key),
         }))
     }).collect()
 }
@@ -832,6 +833,8 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                 "draggable": !stale && moving::can_drag(grouping) && moving::blocked(state, &r.key).is_none(),
                 "actions": (!stale).then(|| menu(app, &r.key)), "line2": line2, "badge": badge,
                 "providerName": provider.map(|p| &p.display_name),
+                // A schedule's run (P627), with or without a git line.
+                "schedule": hird_core::schedules::run_of(state, &r.key),
                 "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
             })
         }).collect();
@@ -900,7 +903,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
     }
     let mut new_button = action("new", "New", !stale && !state.targets.is_empty());
     new_button["detail"] = json!(hird_core::sidebar::NEW_TIP);
-    json!({
+    let mut view = json!({
         "search": app.ui.search, "searchEnabled": search_enabled(app), "sections": groups, "selectionReset": selection_epoch.to_string(),
         "railSections": rail_groups,
         // Pinned always visible (P610): the first section is drawn as a band above the list.
@@ -934,7 +937,10 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         "notice": app.client.move_notice.as_ref().map(|n| json!({
             "label": n.text, "actions": [action("move.undo", "Undo", true), action("move.dismiss", "Dismiss", true)],
         })),
-    })
+    });
+    // Threads | Schedules (P627).
+    super::schedules::sidebar(app, &mut view);
+    view
 }
 
 fn selection(app: &HirdApp, p: &Value) -> Vec<ThreadKey> {
@@ -1004,6 +1010,10 @@ pub(super) fn command(
             return Ok(());
         }
         _ => {}
+    }
+    if let Some(action) = super::schedules::sidebar_action(string(p, "action")) {
+        app.apply(vec![action]);
+        return Ok(());
     }
     let offered = string(p, "action");
     let id = offered.split_once('@').map(|(id, _)| id)

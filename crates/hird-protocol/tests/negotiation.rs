@@ -370,6 +370,24 @@ fn worktrees_are_a_negotiated_feature() {
     assert!(!session.features().unwrap().allows(&Capability::WorktreeBase), "P613 is its own feature");
 }
 
+/// P627: only a `hirdd` that advertises `schedules` keeps schedules; an older one simply lacks
+/// the feature, and a `schedule/*` it does not know marks it missing.
+#[test]
+fn schedules_are_a_negotiated_feature() {
+    let (session, _) = ready_session();
+    assert!(!session.features().unwrap().allows(&Capability::Schedules), "an older hirdd does not advertise it");
+    let mut session = ClientSession::new(client());
+    let mut daemon = Daemon::new();
+    let (messages, _) = daemon.take(&mut session);
+    let Message::Request { id, params, .. } = &messages[0] else { panic!() };
+    let params: InitializeParams = serde_json::from_value(params.clone()).unwrap();
+    let n = negotiate(SUPPORTED, params.protocol).unwrap();
+    let mut result = initialize_result(answer_json(&n), codegen::SCHEMA_HASH_V1);
+    result["features"] = json!(["schedules"]);
+    send(&mut session, &Message::Response { id: id.clone(), result });
+    assert!(session.features().unwrap().allows(&Capability::Schedules));
+}
+
 /// P613: `worktreeBase` is negotiated, and never without `worktrees`.
 #[test]
 fn a_worktree_base_is_a_negotiated_feature() {

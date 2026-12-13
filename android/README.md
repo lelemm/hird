@@ -257,7 +257,7 @@ adb shell am start -n dev.hird.android/.MainActivity --es hubAddress 10.0.2.2:47
 echo help | socat - UNIX-CONNECT:/tmp/hird-emu/ctl   # one command per connection
 ```
 
-Its commands start turns, streams, approvals and an agent's call in its threads (`viewed`, a
+Its commands create a project at its folder (`project <name>`, for schedules), start turns, streams, approvals and an agent's call in its threads (`viewed`, a
 120-turn transcript; `w0`…`w5`), send any request to the target (`rpc <method> <json>`, e.g.
 `providerInstance/add` for a fake instance with other `FAKE_*` options, or
 `providerInstance/update` with `onLimit`; `turn w0 /fake limit 70` then ends a turn on the usage

@@ -60,6 +60,7 @@ fn commander_omits_the_off_model_even_when_the_open_thread_uses_it() {
 const CATALOGUE: &[(&str, &[&str])] = &[
     ("Commander", &["commander"]),
     ("Search threads", &["search-threads"]),
+    ("Go to Schedules", &["go-to-schedules"]),
     ("Find a thread…", &["find-thread"]),
     ("Next thread that needs you", &["needs-next"]),
     ("Jump to the bottom", &["jump-to-bottom"]),

@@ -319,6 +319,16 @@ pub(crate) fn search(app: &mut HirdApp, ctx: &egui::Context, opener: Option<egui
     app.ui.focus_search = true;
 }
 
+/// Shows the sidebar: the drawer over the forced strip on a narrow window, the inline
+/// sidebar otherwise. Does nothing when it is already shown.
+pub(crate) fn reveal(app: &mut HirdApp, ctx: &egui::Context, fallback: &'static str) {
+    if forced_strip(app, ctx) {
+        open_drawer(app, ctx, None, fallback);
+    } else {
+        app.ui.sidebar.collapsed = false;
+    }
+}
+
 fn open_drawer(app: &mut HirdApp, ctx: &egui::Context, opener: Option<egui::Id>, fallback: &'static str) {
     if app.ui.sidebar_drawer.is_none() {
         let opener = opener.or_else(|| ctx.memory(|m| m.focused()))
@@ -438,7 +448,15 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
     let fresh = hird_core::first_run::is_first_run(&app.client.state);
     let bar = Rect::from_min_size(side.min, vec2(side.width(), crate::titlebar::HEIGHT));
     top_bar(ui, app, map, now, bar, fresh, actions);
-    let search = Rect::from_min_size(pos2(side.left() + INSET, bar.bottom()), vec2(side.width() - INSET * 2.0, control::HEIGHT));
+    // **Threads | Schedules** (P627): a row of its own under the bar, so the bar's history
+    // buttons, Needs you and New keep their room at every width.
+    let mut below_bar = bar.bottom();
+    if !fresh {
+        let tabs = Rect::from_min_size(pos2(side.left() + INSET + row::PAD_X, below_bar), vec2(side.width() - (INSET + row::PAD_X) * 2.0, control::HEIGHT));
+        crate::schedules_ui::switch(ui, app, tabs, actions);
+        below_bar = tabs.bottom();
+    }
+    let search = Rect::from_min_size(pos2(side.left() + INSET, below_bar), vec2(side.width() - INSET * 2.0, control::HEIGHT));
     search_field(ui, app, search, !fresh);
     let foot = Rect::from_min_max(pos2(side.left() + INSET, side.bottom() - INSET - row::ONE), pos2(side.right() - INSET, side.bottom() - INSET));
     let mut bottom = foot.top() - space::S;
@@ -451,6 +469,12 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
     // Attached to a real hub, the search goes to the hub (by id or fuzzy title, across every
     // cached target, paged); the demo filters its own list.
     let mut found = false;
+    // The Schedules tab (P627): its own list, filtered by the same search field.
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules {
+        crate::schedules_ui::list(ui, app, now, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+        footer(ui, app, now, foot, actions);
+        return;
+    }
     if app.uses_hub_search() {
         let q = app.ui.search.clone();
         app.client.find(&q);
@@ -525,6 +549,13 @@ fn new_menu(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, actions: &mut Vec<
     let st = ux_side::or(ux_side::state(&resp, "sidebar.bar.new"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::quiet(ui, &p, rect, st, "New");
     crate::anchors::record(ui.ctx(), "sidebar.bar.new", painted);
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Schedules {
+        // In the Schedules tab New starts a schedule draft (P627).
+        if resp.on_hover_text("New schedule").clicked() {
+            actions.push(Action::NewSchedule);
+        }
+        return;
+    }
     let resp = resp.on_hover_text(hird_core::sidebar::NEW_TIP);
     new_menu_popup(app, &resp, actions);
 }

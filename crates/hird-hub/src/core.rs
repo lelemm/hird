@@ -2963,6 +2963,8 @@ impl Core {
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let target_browser = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
+        let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
+        let schedule_forge_events = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ScheduleForgeEvents));
         let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
@@ -2984,6 +2986,8 @@ impl Core {
                 worktrees,
                 target_browser,
                 worktree_base,
+                schedules,
+                schedule_forge_events,
                 remote_desktop,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
@@ -4294,6 +4298,11 @@ impl Core {
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase))
         {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot start a worktree from another branch yet; update it.")));
+        }
+        if method.starts_with("schedule/")
+            && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot keep schedules yet; update it.")));
         }
         if method == names::REQUEST_DISMISS
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RequestDismiss))

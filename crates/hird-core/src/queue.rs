@@ -82,7 +82,9 @@ pub fn running(state: &AppState, key: &ThreadKey) -> bool {
 
 /// The thread has a request waiting for the user.
 pub fn awaiting_user(state: &AppState, key: &ThreadKey) -> bool {
-    matches!(own_attention(state, key), Some(Attention::Request(_) | Attention::Unspecified))
+    // A schedule proposal holds nothing (P627): the thread is free while it waits.
+    matches!(own_attention(state, key), Some(Attention::Request(kind)) if kind != crate::hints::RequestKindWord::Schedule)
+        || matches!(own_attention(state, key), Some(Attention::Unspecified))
 }
 
 /// A known request that retains its existing composer guard. Look past questions/forms

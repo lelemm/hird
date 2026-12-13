@@ -544,6 +544,41 @@ export class Forge {
     return r.prs.find((p) => p.state === "open") ?? r.prs[0] ?? null;
   }
 
+  // ── Forge events for schedules (P627) ───────────────────────────────────────────
+
+  /**
+   * The repository a project's folder is in, as the PR badges see it (origin, fork's upstream,
+   * GitHub Enterprise hosts `gh` knows). Null when the folder is not in a Git checkout with a
+   * remote on a supported forge.
+   */
+  async repoOfFolder(folder: string): Promise<{ repo: ForgeRepo; adapter: ForgeAdapter } | null> {
+    const root = await this.gitOut(folder, ["rev-parse", "--show-toplevel"]);
+    if (!root) return null;
+    const ctx = await this.context(root);
+    return ctx.repo && ctx.adapter ? { repo: ctx.repo, adapter: ctx.adapter } : null;
+  }
+
+  /**
+   * One read of a schedule's forge events through the folder's GitHub adapter, under the same
+   * limiter and rate-limit pause as the badges: while the host is paused, nothing is asked and
+   * the pause is the error. A rate-limit answer pauses the host for everyone.
+   */
+  async readEvents<T>(folder: string, read: (gh: GithubAdapter, repo: ForgeRepo) => Promise<T>): Promise<T> {
+    const found = await this.repoOfFolder(folder);
+    if (!found) throw new ForgeError("The project's folder is no longer in a repository on a supported forge.");
+    if (!(found.adapter instanceof GithubAdapter)) throw new ForgeError("Forge events are read only from GitHub.");
+    const host = found.repo.host;
+    const until = this.pausedUntil.get(host) ?? 0;
+    if (until > this.now()) throw new ForgeError("GitHub is rate-limiting this account; HIRD will ask again later.", "rateLimit");
+    try {
+      return await this.limiter.run(() => read(found.adapter as GithubAdapter, found.repo));
+    } catch (err) {
+      const fe = err instanceof ForgeError ? err : new ForgeError((err as Error)?.message ?? String(err));
+      if (fe.kind === "rateLimit") this.pausedUntil.set(host, this.now() + RATE_PAUSE_MS);
+      throw fe;
+    }
+  }
+
   /** Runs `fn` under the forge limiter. */
   limited<T>(fn: () => Promise<T>): Promise<T> {
     return this.limiter.run(fn, true);

@@ -1444,6 +1444,12 @@ pub struct DaemonSummary {
     /// (`worktree/branches`, `worktree/create`'s `base`, P613).
     #[serde(default)]
     pub worktree_base: bool,
+    /// The daemon stores and fires schedules (`schedule/*`, P627).
+    #[serde(default)]
+    pub schedules: bool,
+    /// The daemon runs schedules on forge events (P627).
+    #[serde(default)]
+    pub schedule_forge_events: bool,
     /// The daemon finds and probes RDP endpoints (`desktop/endpoints`, `desktop/probe`, docs/18-desktop.md).
     #[serde(default)]
     pub remote_desktop: bool,

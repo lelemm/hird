@@ -123,7 +123,7 @@ Review any change that touches one of these with the matching rules below.
     listener** in `hirdd`; **an artefact HIRD ships that runs inside the user's browser** with
     the `debugger` permission; a per-profile pairing secret on disk; agents driving a signed-in
     browser profile with no client attached.
-16. **Schedules** (*Proposed*, P627, not built; [07](07-ui.md#schedules-tab)): a prompt the
+16. **Schedules** (*Proposed*, P627, built in slices — days and an hour, `propose_schedule`, and forge events on GitHub; [07](07-ui.md#schedules-tab)): a prompt the
     user saved starts a turn on a target with nobody present, at a time or on a forge event
     that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
     new MCP tool, `propose_schedule`; the user saves it.
@@ -457,6 +457,27 @@ inspection executes catalog files, and neither alters a loaded revision.
 Not built. These are the rules the designs are proposed with; they bind once the decisions are
 confirmed.
 
+- **Schedules (P627).** *Slice 1 built:* `schedule/save`, `setPaused`, `runNow` and `delete`
+  are host-to-daemon requests from an attached client, each with an operation id; no MCP tool
+  and no agent message reaches them, and the hub refuses them to a `hirdd` without the
+  `schedules` feature. `hirdd` refuses a never-ask mode on save. A schedule's file lives in
+  the HIRD home on the target, user-only like the journal. *Slice 2 built:* `propose_schedule`
+  takes only `title`, `days`, `hour`, `minute`, `prompt`, `runMode` and `mode`; any other
+  argument (`from`, `threadId`, `instance`, `cwd`, `proposedBy`, …) is refused, and the
+  instance, folder, project, model and effort are stamped by `hirdd` from the calling thread
+  its ticket authenticates. A `mode` above the thread's tier is refused, and so is a never-ask
+  mode (N37). The proposal is a `scheduleProposal` request: journaled, kept across turn end
+  and restart, never answered by HIRD; only `request/respond` from a client resolves it, and
+  the outcome reaches the proposing agent as a notice from HIRD. The user's own edit is not
+  limited to the proposing thread's tier (it is the user's choice), but never-ask is still
+  refused. *Slice 5 built:* forge events are read on GitHub only, through the `gh` login the
+  pull-request badges already use, at most every five minutes per schedule, under the badges'
+  limiter and rate-limit pause; nothing listens. The branch is one argv element (a GraphQL
+  variable), never shell text. What an event carries reaches the agent only after the user's
+  saved prompt, inside a block labelled as forge data written by other people; every value is
+  one line with line breaks, control characters and brackets removed and cut at 300 bytes, so
+  it cannot close the block. The transcript shows it on the run's divider, never as the user's
+  message. A harness that replays its own record of the turn may show the block inside it.
 - **Schedules (P627).** A schedule exists only by the user's action from an attached client.
   An agent can propose one with the `hird` tool `propose_schedule`, authenticated by its
   ticket like every mesh tool. The proposal is a request to the user, journaled and never
@@ -467,7 +488,10 @@ confirmed.
   a tier above its proposing thread's, and no agent message can save, edit, run, pause or
   delete a schedule. What a forge event carries (titles, comments, branch names) is untrusted
   input: it reaches the agent marked as forge data, never as the user's words, and never
-  unquoted on a command line. A never-ask mode cannot be saved in a schedule (N37). A run
+  unquoted on a command line. A never-ask mode cannot be saved in a schedule (N37). Nor can no mode on an instance that does not
+  say which mode it starts in: a harness configured outside HIRD to never ask (Codex with
+  `approval_policy = never` and full access) would otherwise run unattended in it; a run whose
+  mode cannot be named is not started. A run
   cannot answer an approval or a question. Reading events uses the target's existing forge
   login and opens no listener.
 - **Project default tier (P628).** The stored tier is never `fullAccess`: `hirdd` refuses any

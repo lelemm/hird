@@ -77,6 +77,13 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
     let new = button(ui, cell(y), "new", hird_core::sidebar::NEW_TIP, icon::ADD);
     crate::sidebar::new_menu_popup(app, &new, actions);
     y += CELL;
+    // The Schedules tab (P627): opens the sidebar (or its drawer) on the schedules.
+    let schedules = button(ui, cell(y), "schedules", &crate::commander::tip(app, "Schedules", Cmd::GoToSchedules), icon::CLOCK);
+    if schedules.clicked() {
+        app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
+        crate::sidebar::toggle(app, ui.ctx(), Some(schedules.id));
+    }
+    y += CELL;
     crate::nav::button(ui, app, cell(y), false, actions);
     y += CELL;
     crate::nav::button(ui, app, cell(y), true, actions);

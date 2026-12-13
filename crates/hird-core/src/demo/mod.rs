@@ -388,6 +388,37 @@ impl DemoHub {
         inner.set_state_now(key, ThreadState::NeedsAttention);
     }
 
+    /// A schedule's run opens `key`'s newest turn (P627): the divider `hirdd` journals before
+    /// the prompt, and the summary names the schedule.
+    pub fn schedule_run(&self, key: &ThreadKey, schedule: &str, text: &str) {
+        let mut inner = self.inner.borrow_mut();
+        let turn = inner.fleet.threads.get(key).and_then(|t| t.items.last().map(|i| i.turn_id.clone())).unwrap_or_else(|| "run-turn".into());
+        let notice = ItemBody::Notice(hird_protocol::NoticeItem {
+            notice_kind: hird_protocol::NoticeKind::Info, text: text.to_owned(), body: None, about: None,
+            details: Some(json!({ "type": "scheduleRun", "scheduleId": schedule, "manual": false })),
+        });
+        inner.emit_now(key, ThreadEvent::ItemCompleted(ItemEvent { item: done("schedule-run", turn.as_str(), notice) }));
+        if let Some(t) = inner.fleet.threads.get_mut(key) {
+            t.summary.schedule = Some(hird_protocol::ScheduleId::new(schedule));
+        }
+    }
+
+    /// The agent of `key` proposes a schedule (`propose_schedule`, P627): a pending
+    /// `scheduleProposal` request, as `hirdd` raises it. Returns its request id.
+    pub fn propose_schedule(&self, key: &ThreadKey, draft: hird_protocol::ScheduleDraft) -> String {
+        let mut inner = self.inner.borrow_mut();
+        let turn = inner.fleet.threads.get(key).and_then(|t| t.active_turn.clone()).unwrap_or_else(|| "proposal-turn".into());
+        let id = "sp-demo".to_owned();
+        let body = ItemBody::Request(hird_protocol::RequestItem {
+            dismiss_stops_turn: None, dismissible: None, request_id: id.as_str().into(), blocking: false,
+            state: RequestState::Pending, resolution: None,
+            body: hird_protocol::RequestBody::ScheduleProposal(hird_protocol::ScheduleProposalRequest { draft }),
+        });
+        inner.emit_now(key, ThreadEvent::ItemStarted(ItemEvent { item: item("proposal", turn.as_str(), ItemStatus::InProgress, body) }));
+        inner.set_state_now(key, ThreadState::NeedsAttention);
+        id
+    }
+
     /// A test question whose daemon can dismiss it, with or without an active turn.
     pub fn ask_dismissible_question(&self, key: &ThreadKey, stops_turn: bool) {
         let mut inner = self.inner.borrow_mut();
@@ -1475,6 +1506,10 @@ impl Inner {
                 }
                 self.ready.push_back(result(id, json!({ "branches": branches })));
             }
+            // Schedules (P627): kept in memory; a run is recorded, not started.
+            m::SCHEDULE_LIST | m::SCHEDULE_SAVE | m::SCHEDULE_SET_PAUSED | m::SCHEDULE_RUN_NOW | m::SCHEDULE_DELETE => {
+                self.schedule_call(id, target, method, &p);
+            }
             // A project's checkouts (P609): its folder on `main`, then what was created here.
             m::WORKTREE_LIST | m::WORKTREE_CREATE => {
                 let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -1854,7 +1889,7 @@ impl Inner {
     /// Whether a non-question request prevents sending into this turn.
     fn awaiting_user(&self, key: &ThreadKey) -> bool {
         self.fleet.threads.get(key).is_some_and(|t| t.items.iter().any(|i| matches!(&i.body, ItemBody::Request(r) if crate::hints::request_is_open(&r.state)
-            && !crate::hints::RequestKindWord::of(&r.body).is_question_or_form())))
+            && !crate::hints::RequestKindWord::of(&r.body).leaves_composer_free())))
     }
 
     /// `turn/start` while a turn runs, as `hirdd` answers it (D166): refused without
@@ -2063,6 +2098,26 @@ impl Inner {
             at: Some(crate::time::timestamp(base)),
             automatic: None,
         };
+        // A schedule proposal saved: `hirdd` saves the schedule (the user's edit, or as
+        // proposed) with its origin, and records which in the answer.
+        let mut response = response;
+        if let (RequestResponse::ScheduleProposal(answer), ItemBody::Request(req)) = (&mut response, &item_v.body)
+            && let hird_protocol::RequestBody::ScheduleProposal(proposed) = &req.body
+            && answer.decision == hird_protocol::ScheduleProposalDecision::Save
+        {
+            self.counter += 1;
+            let schedule = hird_protocol::Schedule {
+                id: hird_protocol::ScheduleId::new(format!("sch-{}", self.counter)),
+                draft: answer.draft.clone().unwrap_or_else(|| proposed.draft.clone()),
+                paused: false, next_run_at: Some(crate::time::timestamp(self.fleet.base + 3600)), thread_id: None, runs: vec![],
+                created_at: crate::time::timestamp(self.fleet.base),
+                proposal: Some(hird_protocol::ScheduleProposalOrigin { thread_id: key.thread.clone(), request_id: request_id.as_str().into() }),
+            };
+            answer.schedule_id = Some(schedule.id.clone());
+            self.fleet.schedules.entry(target.clone()).or_default().push(schedule.clone());
+            self.ready.push_back(routed(target, m::SCHEDULE_CHANGED, json!({ "schedule": schedule })));
+        }
+        let resolution = RequestResolution { answer: Some(response.clone()), ..resolution };
         let denied = matches!(&response, RequestResponse::Approval(a) if a.decision.starts_with("deny"));
         let k2 = key.clone();
         self.schedule(3, Pending::Event(k2.clone(), ThreadEvent::RequestChanged(RequestChangedEvent {
@@ -2193,6 +2248,71 @@ impl Inner {
     }
 
     /// `project/updated`, and every summary on the target again (their projects moved).
+    /// The demo's `schedule/*` (P627), as `hirdd` answers them: a never-ask mode is refused.
+    fn schedule_call(&mut self, id: RpcId, target: &TargetId, method: &str, p: &Value) {
+        use hird_protocol::{Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunOutcome};
+        let now = crate::time::timestamp(self.fleet.base);
+        let sid = p.get("id").and_then(Value::as_str).map(ScheduleId::new);
+        let list = self.fleet.schedules.entry(target.clone()).or_default();
+        let changed = |s: &Schedule| routed(target, m::SCHEDULE_CHANGED, json!({ "schedule": s }));
+        match method {
+            m::SCHEDULE_LIST => self.ready.push_back(result(id, json!({ "schedules": list }))),
+            m::SCHEDULE_SAVE => {
+                let Ok(draft) = serde_json::from_value::<ScheduleDraft>(p["draft"].clone()) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "draft is invalid"));
+                    return;
+                };
+                let never = draft.mode.as_ref().is_some_and(|mode| self.fleet.providers.get(target).into_iter().flatten()
+                    .filter(|d| d.instance == draft.instance).flat_map(|d| &d.modes).any(|x| &x.id == mode && x.never_asks()));
+                if never {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "A never-ask mode cannot be saved in a schedule (N37)."));
+                    return;
+                }
+                let list = self.fleet.schedules.entry(target.clone()).or_default();
+                // An event has no next run (P627).
+                let next = matches!(draft.when, hird_protocol::ScheduleWhen::Weekly(_)).then(|| crate::time::timestamp(self.fleet.base + 3600));
+                let s = match sid.and_then(|sid| list.iter_mut().find(|s| s.id == sid)) {
+                    Some(s) => {
+                        s.draft = draft;
+                        s.next_run_at = next;
+                        s.clone()
+                    }
+                    None => {
+                        self.counter += 1;
+                        let s = Schedule { id: ScheduleId::new(format!("sch-{}", self.counter)), draft, paused: false, next_run_at: next,
+                            thread_id: None, runs: vec![], created_at: now, proposal: None };
+                        list.push(s.clone());
+                        s
+                    }
+                };
+                self.ready.push_back(result(id, json!({ "schedule": s })));
+                self.ready.push_back(changed(&s));
+            }
+            _ => {
+                let Some(pos) = sid.and_then(|sid| list.iter().position(|s| s.id == sid)) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "no such schedule"));
+                    return;
+                };
+                if method == m::SCHEDULE_DELETE {
+                    let gone = list.remove(pos).id;
+                    self.ready.push_back(result(id, json!({})));
+                    self.ready.push_back(routed(target, m::SCHEDULE_CHANGED, json!({ "deleted": gone })));
+                    return;
+                }
+                let s = &mut list[pos];
+                if method == m::SCHEDULE_SET_PAUSED {
+                    s.paused = p.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                    s.next_run_at = (!s.paused).then(|| crate::time::timestamp(self.fleet.base + 3600));
+                } else {
+                    s.runs.insert(0, ScheduleRun { at: now, outcome: ScheduleRunOutcome::Started, thread_id: None, message: None, manual: true });
+                }
+                let s = s.clone();
+                self.ready.push_back(result(id, json!({ "schedule": s })));
+                self.ready.push_back(changed(&s));
+            }
+        }
+    }
+
     fn projects_changed(&mut self, target: &TargetId) {
         let projects = self.fleet.projects.get(target).cloned().unwrap_or_default();
         self.ready.push_back(routed(target, m::PROJECT_UPDATED, json!({ "projects": projects })));
@@ -2279,7 +2399,7 @@ impl Inner {
         let users = k(USERS);
         for t in &mut self.fleet.targets {
             if t.id == users.target {
-                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, target_browser: true, worktree_base: true, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
+                t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: true, file_view: true, file_bytes: true, terminal: true, budget_time_limit: false, worktrees: true, target_browser: true, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
             }
         }
         self.targets_changed();
@@ -2351,7 +2471,7 @@ impl Inner {
         t.state = ConnectionState {
             status,
             detail: detail.map(str::to_owned),
-            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, target_browser: false, worktree_base: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None }),
+            daemon: older.map(|b| DaemonSummary { build: b.to_owned(), older: true, schema_hash_matches: true, can_update: true, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: false, worktrees: false, target_browser: false, worktree_base: false, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None }),
             update: None,
         };
         if let Some(e) = enabled {
@@ -2523,7 +2643,7 @@ impl Inner {
                 }
                 // This hirdd can change the time limit (Capability::BudgetTimeLimit).
                 if let Some(t) = self.fleet.targets.iter_mut().find(|t| Some(&t.id) == root.target().as_ref()) {
-                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, target_browser: false, worktree_base: true, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
+                    t.state.daemon = Some(DaemonSummary { build: "demo".to_owned(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false, file_bytes: false, terminal: false, budget_time_limit: true, worktrees: true, target_browser: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, project_clone: false, terminal_unavailable_reason: None });
                 }
                 self.targets_changed();
                 // What the root's target says when its budget changes (D164).
