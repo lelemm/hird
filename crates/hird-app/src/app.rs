@@ -1157,6 +1157,7 @@ pub(crate) struct HubConn {
     /// When the device last said its network changed: for a while after, failed attempts
     /// do not stretch the wait (the VPN is still moving its tunnel to the new network).
     network_changed_at: Option<std::time::Instant>,
+    wake_candidate: Option<HubAttach>,
     pub mobile_vpn: bool,
     /// Remains set while reattaching, until a fresh hello confirms the hub setting.
     telemetry: bool,
@@ -1424,7 +1425,7 @@ fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate:
     ctx.request_repaint_after(HUB_RECOVERY_GRACE);
     let conn = HubConn {
         startup, attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
-        mobile_vpn: false, telemetry: false, events: Vec::new(), established: false,
+        wake_candidate: None, mobile_vpn: false, telemetry: false, events: Vec::new(), established: false,
         next_reattach: None, reattach_delay: REATTACH_FIRST, network_changed_at: None, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None, recovery_after,
     };
     (conn, backend)
@@ -3259,6 +3260,20 @@ impl HirdApp {
         }
     }
 
+    /// The screen woke after a long lock. Keep the notification-only
+    /// subscription until Android actually starts the activity (P703).
+    #[cfg(feature = "hub")]
+    pub(crate) fn screen_woke(&mut self) {
+        let Some(h) = &self.hub else { return };
+        if h.config.remote.is_none() || h.config.bridge.is_some() { return; }
+        if self.client.state.hub.attached && let Ok(link) = h.attach.lock() {
+            link.screen_woke();
+            return;
+        }
+        // A pre-sleep connect may still be waiting for the old path.
+        self.check_hub_link(true);
+    }
+
     /// The window came back into view, or the device's network changed (P618): a hub on
     /// another machine is probed if its link was quiet (after a network change, whatever it
     /// was doing), and a waiting reattach goes at once, from the first delay again.
@@ -3302,6 +3317,13 @@ impl HirdApp {
         } else {
             HubAttach::start_with_drafts(h.config.clone(), waker(&self.ctx))
         };
+        self.replace_attach(link);
+    }
+
+    #[cfg(feature = "hub")]
+    fn replace_attach(&mut self, link: HubAttach) {
+        let Some(h) = &mut self.hub else { return };
+        h.wake_candidate = None;
         let attach = Arc::new(Mutex::new(link));
         self.client.rebind(Box::new(SharedAttach(attach.clone())));
         h.attach = attach;
@@ -3504,6 +3526,32 @@ impl HirdApp {
         }
         if status == LinkStatus::Connected {
             self.client.set_link_checking(unanswered.is_some_and(|d| d >= CHECKING_AFTER));
+        }
+        // Give a healthy path the first second exclusively. After that a
+        // second TCP path can prove itself, without shortening P700's grace
+        // when the whole VPN is down. At most one attempt per wake probe.
+        if status != LinkStatus::Connected || !h.attach.lock().is_ok_and(|a| a.waking()) {
+            h.wake_candidate = None;
+        } else if unanswered.is_some_and(|d| d >= CHECKING_AFTER)
+            && let Some(address) = &h.config.remote
+        {
+            let candidate = h.wake_candidate.get_or_insert_with(||
+                HubAttach::wake_candidate(address.clone(), waker(&self.ctx)));
+            if candidate.status() == LinkStatus::Connected
+                && let Some(age) = h.attach.lock().ok().and_then(|a| a.retire_for_wake())
+            {
+                if h.telemetry {
+                    h.events.push(hird_protocol::attach::DiagnosticEvent {
+                        at_ms: chrono::Utc::now().timestamp_millis(), kind: hird_protocol::attach::DiagnosticKind::Retry,
+                        value: age.as_millis() as i64, detail: 1,
+                    });
+                }
+                h.lost_since = Some(std::time::Instant::now());
+                self.ui.composer_history_loading = None;
+                let winner = h.wake_candidate.take().unwrap();
+                self.replace_attach(winner);
+                return;
+            }
         }
         if let Some(d) = &mut self.desk_hubs {
             if let Some(build) = self.client.state.hub.build.as_deref() {

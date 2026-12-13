@@ -140,7 +140,7 @@ pub const SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Methods whose messages may carry a secret (an answer to a secret question or form field, an
 /// SSH password). A message frame naming one never enters the compressed context.
-pub const SECRET_METHODS: [&str; 5] = ["\"desktop/entraSignIn\"", "\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\"", "\"providerInstance/signInCode\""];
+pub const SECRET_METHODS: [&str; 6] = ["\"desktop/entraSignIn\"", "\"request/respond\"", "\"inbox/respond\"", "\"hub/ssh/signIn\"", "\"hub/desktop/answer\"", "\"providerInstance/signInCode\""];
 
 fn data_stream(frame: &[u8]) -> Option<StreamId> {
     if frame.get(LENGTH_PREFIX) != Some(&KIND_DATA) {

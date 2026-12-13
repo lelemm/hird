@@ -1305,6 +1305,11 @@ export interface DesktopEndpoint {
    */
   kind: DesktopEndpointKind;
   /**
+   * SHA-256 of the desktop machine's identity (Windows' `MachineGuid`, or `/etc/machine-id`),
+   * so the hub can tell two targets reach the same machine (docs/18-desktop.md, P698).
+   */
+  machineId?: string | null;
+  /**
    * TCP port for `tunnel/open`.
    */
   port: number;

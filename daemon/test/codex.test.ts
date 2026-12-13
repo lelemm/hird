@@ -2006,6 +2006,9 @@ test("codex maintenance (P633, P674): versions from Codex itself; the steps each
   } finally {
     await fake.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("P630: a turn that Codex ends with usageLimitExceeded reports the limit and the used-up window's reset", async () => {
   const r = await rig();
   try {

@@ -369,7 +369,7 @@ pub fn command_allowed(stale_frame: bool, command: &str) -> bool {
         | "shell.systemTheme" | "shell.inputMode" | "shell.platform" | "shell.browserHost"
         | "shell.customFonts" | "shell.requestFeed" | "shell.requestOpen" | "shell.requestAction"
         | "shell.startupSurface" | "shell.runningCommandsExpanded" | "shell.network"
-        | "shell.networkState" | "shell.diagnostics")
+        | "shell.networkState" | "shell.wake" | "shell.diagnostics")
 }
 
 #[cfg(test)]
@@ -555,6 +555,7 @@ mod tests {
             assert!(command_allowed(false, cmd));
         }
         assert!(command_allowed(true, "shell.visible"));
+        assert!(command_allowed(true, "shell.wake"));
         assert!(frame_command_allowed(true, None, 1, "shell.runningCommandsExpanded"));
         assert!(!frame_command_allowed(true, None, 1, "composer.action"));
         assert!(!frame_command_allowed(false, Some(0), 1, "sidebar.action"));

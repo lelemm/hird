@@ -3510,7 +3510,18 @@ impl Client {
         if !self.state.hub.attached {
             return; // the next hello says so
         }
-        self.request(attach::names::CLIENT_VISIBILITY, json!(attach::ClientVisibilityParams { background }), Call::Visibility);
+        let resume = if background { None } else {
+            self.state.selected_thread().and_then(|key| {
+                let t = self.state.transcripts.get(key)?;
+                if !t.is_loaded() || self.history_opening(key) || self.needs_subscription(key) {
+                    return None;
+                }
+                Some(attach::ResumeView {
+                    target: key.target.clone(), thread_id: key.thread.clone(), position: t.position?,
+                })
+            })
+        };
+        self.request(attach::names::CLIENT_VISIBILITY, json!(attach::ClientVisibilityParams { background, resume }), Call::Visibility);
         if !background {
             let targets: Vec<TargetId> = self.state.targets.iter().filter(|t| t.connected()).map(|t| t.entry.id.clone()).collect();
             for t in targets {
