@@ -504,7 +504,9 @@ Only a viewer that omitted the offer gets the bitmap composited into its picture
 
 The client hides the system pointer over the remote surface. The mouse, virtual trackpad and
 real touch update one cursor immediately, in desktop pixels. The server can hide it, restore
-the default arrow or supply an RGBA bitmap and hotspot. Position and shape travel independently
+the default arrow or supply an RGBA bitmap and hotspot. When Windows hides the pointer
+after a direct touch, a local ring marks the last contact until the input tool changes or
+the server moves the pointer. Position and shape travel independently
 of picture acknowledgements. A shape change alone leaves local motion intact. The hub forwards
 movement to other viewers and accepts server repositioning. To avoid snapping back on delayed
 echoes, it ignores server positions matching the last 256 local moves for up to two seconds.

@@ -76,6 +76,7 @@ pub(super) struct Input {
     pub zoom: f32,
     pub pan: Vec2,
     cursor: Option<Vec2>,
+    local_touch: bool,
     shape: Option<Shape>,
     touchscreen: bool,
     fingers: std::collections::BTreeMap<u64, Pos2>,
@@ -559,6 +560,7 @@ impl Input {
     ) {
         if let Some(update) = update {
             if let Some([x, y]) = update.position {
+                self.local_touch = false;
                 self.cursor = Some(vec2(f32::from(x), f32::from(y)));
             }
             if let Some(shape) = update.shape {
@@ -610,6 +612,7 @@ pub(super) fn pointer(
                     focus = true;
                     s.touchscreen = true;
                     if app.client.desktops.direct_touch {
+                        s.local_touch = phase != TouchPhase::Cancel;
                         s.cursor = Some(point(pos));
                         let finger = contact(s, id.0, phase, point(pos));
                         out.push(InputEvent::Touch {
@@ -621,6 +624,7 @@ pub(super) fn pointer(
                 }
                 Event::PointerMoved(pos) if !touching && (inside(pos) || s.drag) => {
                     s.cursor = Some(point(pos));
+                    s.local_touch = false;
                     s.touchscreen = false;
                     let p = point(pos);
                     if app.ui.desktop.layout.actual {
@@ -639,6 +643,7 @@ pub(super) fn pointer(
                 } if !touching && (inside(pos) || s.drag) => {
                     let p = point(pos);
                     s.cursor = Some(p);
+                    s.local_touch = false;
                     focus |= pressed;
                     s.drag = pressed;
                     let button = match button {
@@ -696,7 +701,13 @@ pub(super) fn pointer(
     }
     if let (Some(cursor), Some(shape)) = (s.cursor, &s.shape) {
         let at = rect.min + cursor / screen * rect.size();
-        shape.paint(&ui.painter().with_clip_rect(hit), at, rect.size() / screen);
+        let painter = ui.painter().with_clip_rect(hit);
+        if s.local_touch && matches!(shape, Shape::Hidden) {
+            painter.circle_stroke(at, 6., egui::Stroke::new(3., egui::Color32::BLACK));
+            painter.circle_stroke(at, 6., egui::Stroke::new(1., egui::Color32::WHITE));
+        } else {
+            shape.paint(&painter, at, rect.size() / screen);
+        }
     }
     if s.touchscreen && block.is_none_or(|b| b.height() <= 40.) {
         key_row(ui, s, area, &mut out);
