@@ -88,7 +88,8 @@ pub(super) fn draft(app: &HirdApp, id: u64, v: &mut Value) {
     let state = &app.client.state;
     let Some(d) = state.new_threads.iter().find(|d| d.id == id) else { return };
     let Some(form) = d.schedule.as_ref() else { return };
-    let zone_name = state.hub.effective_time_zone.clone().unwrap_or_default();
+    // The zone its hour is in: the saved schedule's, else the hub's (a new one).
+    let zone_name = sched::form_zone(state, form).unwrap_or_default();
     let zone = state.hub.effective_time_zone.as_deref().and_then(hird_core::time::Zone::named).unwrap_or_else(crate::app::host_zone);
     let header = sched::header(state, d, zone);
     let days = {
