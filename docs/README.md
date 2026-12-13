@@ -20,7 +20,8 @@ Read in order the first time; each doc stands alone afterwards.
 15. [Hub transfer](15-hub-transfer.md) — *Confirmed*: move the hub to another target and switch between saved hubs on desktop
 16. [External dialogs](16-external-dialogs.md) — *Confirmed*: a local channel for apps to request user input
 17. [Updates](17-updates.md) — *Confirmed*: one update experience for every UI and hub
-18. [Installing HIRD](install.md) — Linux desktop and hub, and the Windows per-user setup
+18. [Remote desktop](18-desktop.md) — *Proposed*: an RDP desktop the target reaches, in a tab, signing in the way the server accepts
+19. [Installing HIRD](install.md) — Linux desktop and hub, and the Windows per-user setup
 
 Reference:
 
@@ -33,6 +34,8 @@ Reference:
 - [Screens](design/screens.md) — every screen, its mockups, and the design review.
 - [Harness surfaces](research/harness-surfaces.md) — what Codex and Claude Code actually expose,
   verified against installed versions.
+- [Browser on the target spike](research/browser-on-target-spike.md) — what Chrome and Edge's
+  DevTools, a phone's link and a Wayland desktop allow, measured for P622–P625.
 - [Project icon research](research/project-icons.md) — native image tools, temporary sessions,
   and the current image pipeline.
 - [Codex design review](research/codex-review-2026-11-20.md) — an independent review of the

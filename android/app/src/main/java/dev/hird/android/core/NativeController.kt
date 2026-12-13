@@ -41,5 +41,8 @@ object NativeController {
     /** Computes update offers across this phone's saved hub controllers. */
     external fun updateOffers(ownBuild: String, hubsJson: String, latestBuild: String?): String
 
+    /** Formats the ongoing notification across this phone's saved hub controllers. */
+    external fun ongoing(hubsJson: String): String
+
     external fun stop(handle: Long)
 }

@@ -98,12 +98,36 @@ impl Default for Ordering {
     }
 }
 
+fn at_work(mark: Mark) -> bool {
+    matches!(mark, Mark::Running | Mark::Waiting | Mark::Background)
+}
+
+/// The unfiltered sidebar and its workers, once per thread, independent of grouping.
+/// A turn's unseen bit can outlive the start of a new turn. Count only finished rows.
+pub fn activity_counts(state: &AppState, map: &AttentionMap) -> hird_protocol::attach::ActivityCounts {
+    let mut counts = hird_protocol::attach::ActivityCounts::default();
+    for (key, record) in &state.threads {
+        if record.summary.archived || state.is_dismissed(key) { continue; }
+        let row = display(state, map, key);
+        if at_work(row.mark) {
+            if worker_family::is_worker(&record.summary) {
+                counts.workers += 1;
+            } else {
+                counts.running += 1;
+            }
+        } else if row.unseen && matches!(row.mark, Mark::Idle | Mark::Done | Mark::Failed) {
+            counts.unread += 1;
+        }
+    }
+    counts
+}
+
 /// Under "Show only running" (D129): running threads (and those waiting on another agent or
 /// on their background processes, which are at work), plus whatever the float choices keep
 /// at the top.
 fn shown_when_running_only(state: &AppState, map: &AttentionMap, key: &ThreadKey, ordering: Ordering) -> bool {
     let d = display(state, map, key);
-    matches!(d.mark, Mark::Running | Mark::Waiting | Mark::Background)
+    at_work(d.mark)
         || (ordering.needs_first && d.attention.is_some())
         || (ordering.unseen_first && d.unseen)
 }

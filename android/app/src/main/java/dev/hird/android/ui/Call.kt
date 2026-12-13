@@ -142,7 +142,7 @@ fun CallButton(composer: JsonObject, key: String, editable: Boolean) {
 @Composable
 fun CallBanner() {
     val phase = CallManager.phase
-    if (!phase.live) return
+    if (!phase.live) return CallErrorBar()
     val c = LocalHird.current
     val type = LocalType.current
     val metrics = LocalMetrics.current
@@ -154,11 +154,12 @@ fun CallBanner() {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(metrics.s),
     ) {
-        val tint = if (phase == CallPhase.Active) c.success else c.muted
+        val tint = if (phase == CallPhase.Active && !CallManager.reconnecting) c.success else c.muted
         Icon(YIcon.Phone, tint, size = metrics.icon)
         Column(Modifier.weight(1f)) {
-            val label = when (phase) {
-                CallPhase.Active -> if (CallManager.muted) "In a call · muted" else "In a call"
+            val label = when {
+                CallManager.reconnecting -> "Reconnecting…"
+                phase == CallPhase.Active -> if (CallManager.muted) "In a call · muted" else "In a call"
                 else -> "Connecting…"
             }
             T(label, type.rowTitle, tint, maxLines = 1)
@@ -170,18 +171,20 @@ fun CallBanner() {
     }
 }
 
-/** The former composer bar only retains failures; live controls are in the standalone call UI. */
+/** A failure still reaches the user after minimizing a call or switching hubs. */
 @Composable
-fun CallErrorBar(openKey: String?, resumable: Boolean) {
-    if (CallManager.phase != CallPhase.Failed || CallManager.dismissed ||
-        (resumable && CallManager.key == openKey && CallManager.hubKey == dev.hird.android.core.HirdRuntime.selectedKey)) return
+private fun CallErrorBar() {
+    val context = LocalContext.current
     val c = LocalHird.current
     val metrics = LocalMetrics.current
     Row(Modifier.fillMaxWidth().padding(horizontal = metrics.gutter, vertical = metrics.xs)
         .clip(RoundedCornerShape(metrics.controlRadius)).background(c.input).padding(metrics.s),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.s)) {
         Icon(YIcon.Phone, c.failure, size = metrics.icon)
-        T(CallManager.error ?: "The call failed.", LocalType.current.ui, c.failure, modifier = Modifier.weight(1f))
+        T(CallManager.error ?: "The call failed.", LocalType.current.ui, c.failure, maxLines = 2,
+            modifier = Modifier.weight(1f).clickable(onClickLabel = "Call details") {
+                dev.hird.android.notify.CallActivity.open(context)
+            })
         TextAction("Dismiss") { CallManager.dismiss() }
     }
 }

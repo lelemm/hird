@@ -941,6 +941,7 @@ mod tests {
             project_clone: false,
             worktrees: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
+            remote_desktop: false,
             terminal_unavailable_reason: None,
         });
         (client, hub, Browsers::default(), key)

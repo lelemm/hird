@@ -284,6 +284,8 @@ pub mod names {
     /// list changed, as the entries added, changed and removed ([`super::RequestFeedPatch`],
     /// P620).
     pub const NOTIFICATIONS_REQUESTS_PATCH: &str = "hub/notifications/requestsPatch";
+    /// Hub → an activityCounts subscriber (P711). A complete, coalesced snapshot.
+    pub const NOTIFICATIONS_ACTIVITY: &str = "hub/notifications/activity";
     /// Window → hub. Answer or open one feed entry ([`super::FeedRespondParams`]).
     pub const NOTIFICATIONS_RESPOND: &str = "hub/notifications/respond";
     /// Terminal open on the selected target.
@@ -330,6 +332,8 @@ pub mod names {
     pub const USER_ACTIVITY: &str = "hub/userActivity";
     /// Hub → selected Android window: an incoming call, or null to withdraw it.
     pub const AGENT_CALL_INCOMING: &str = "hub/voiceCall/incoming";
+    /// Window → hub: Answer was tapped. Reserve the invitation while preparing the offer.
+    pub const AGENT_CALL_ANSWER: &str = "hub/voiceCall/answerIncoming";
     /// Window → hub: decline or dismiss the matching incoming invitation.
     pub const AGENT_CALL_DISMISS: &str = "hub/voiceCall/dismissIncoming";
 
@@ -606,6 +610,31 @@ pub struct BrowserHostState {
     pub pc_available: bool,
 }
 
+/// Fixed vocabulary for phone connection diagnostics (P700). No free-form fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DiagnosticEvent {
+    pub at_ms: i64,
+    pub kind: DiagnosticKind,
+    pub value: i64,
+    pub detail: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiagnosticKind {
+    Attached, Retry, Probe, Answered, RoundTrip, Timeout, Eof, ReadError, WriteError,
+    DecodeError, EncodeError, App, Service, Network, Power,
+}
+
+/// `hub/notifications/activity` (P711). Attention keeps its immediate P620 path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityCounts {
+    pub running: usize,
+    pub workers: usize,
+    pub unread: usize,
+}
+
 /// `hub/hello` params.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -630,6 +659,12 @@ pub struct HelloParams {
     /// reminder's list arrives as the entries that changed. Absent: the whole list each time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_feed_patches: Option<bool>,
+    /// Send the ongoing notification's activity counts (P711).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_counts: Option<bool>,
+    /// This phone can report its private connection history when enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_diagnostics: Option<bool>,
     /// Stream compression the client can send and receive in `0x03` frames, most preferred
     /// first (docs/03-protocol.md#compressed-frames). `HubClient` adds it to every hello.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -768,8 +803,10 @@ pub struct PackedRows {
     pub partial: Vec<u32>,
 }
 
+type PackedDefault = (&'static str, fn() -> Value);
+
 /// Fields a summary always serializes, at the value [`pack_rows`] leaves out.
-pub const PACK_DEFAULTS: &[(&str, fn() -> Value)] = &[
+pub const PACK_DEFAULTS: &[PackedDefault] = &[
     ("archived", || Value::Bool(false)),
     ("fast", || Value::Bool(false)),
     ("children", || Value::from(0)),
@@ -831,7 +868,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
             }
         }
         if lean {
-            out.partial.push(i as u32);
+            out.partial.push(u32::try_from(i).expect("row index fits the wire message"));
         }
         out.rows.push(packed);
     }
@@ -840,7 +877,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
 
 /// `v` with its repeated objects and long strings replaced by references to `table`.
 fn share_inside(v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>) -> Value {
-    let mut share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
+    let share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
         let text = serde_json::to_string(v).unwrap_or_default();
         let next = table.len() as i64;
         let i = *index.entry(text).or_insert_with(|| { table.push(v.clone()); next });
@@ -1293,6 +1330,9 @@ pub struct DaemonSummary {
     /// The daemon runs schedules on forge events (P627).
     #[serde(default)]
     pub schedule_forge_events: bool,
+    /// The daemon finds and probes RDP endpoints (`desktop/endpoints`, `desktop/probe`, docs/18-desktop.md).
+    #[serde(default)]
+    pub remote_desktop: bool,
     /// Reason the native terminal backend could not load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_unavailable_reason: Option<String>,
@@ -1888,7 +1928,7 @@ mod request_feed_patch_tests {
         assert_eq!((patch.base, patch.revision), (4, 5));
         assert_eq!(patch.set, vec![item("c", 3, "C2"), item("d", 4, "D")]);
         assert_eq!(patch.remove, vec![item("b", 2, "B").location]);
-        let mut held = old.clone();
+        let mut held = old;
         assert!(held.apply(&patch));
         assert_eq!(held, new);
         // Not its base: nothing changes.

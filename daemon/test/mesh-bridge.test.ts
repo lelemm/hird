@@ -107,7 +107,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     assert.equal(unknown.error.code, -32601);
     const list = await mcp.request("tools/list", {});
     const names = list.result.tools.map((x: any) => x.name).sort();
-    assert.deepEqual(names, ["browser_click", "browser_close", "browser_console", "browser_eval", "browser_list", "browser_navigate", "browser_network", "browser_open", "browser_press", "browser_screenshot", "browser_snapshot", "browser_type", "create_skill", "decide_worker_plan", "find_thread", "import_theme", "list_models", "list_skills", "list_targets", "list_themes", "list_threads", "load_skill", "notify_when_done", "pr_checks", "pr_comments", "pr_create", "pr_get", "pr_list", "pr_reply", "pr_rerun_checks", "present_artifact", "preview_theme", "propose_schedule", "read_skill", "read_thread", "remove_skill", "select_theme", "send_message", "settle_thread", "spawn_thread", "stop_all", "stop_thread", "update_skill", "wait", "wake_me_in", "whoami"]);
+    assert.deepEqual(names, ["browser_click", "browser_close", "browser_console", "browser_eval", "browser_list", "browser_navigate", "browser_network", "browser_open", "browser_press", "browser_screenshot", "browser_snapshot", "browser_type", "connection_diagnostics", "create_skill", "decide_worker_plan", "find_thread", "import_theme", "list_models", "list_skills", "list_targets", "list_themes", "list_threads", "load_skill", "notify_when_done", "pr_checks", "pr_comments", "pr_create", "pr_get", "pr_list", "pr_reply", "pr_rerun_checks", "present_artifact", "preview_theme", "propose_schedule", "read_skill", "read_thread", "remove_skill", "select_theme", "send_message", "settle_thread", "spawn_thread", "stop_all", "stop_thread", "update_skill", "wait", "wake_me_in", "whoami"]);
     const who = await mcp.request("tools/call", { name: "whoami", arguments: {}, _meta: { threadId: native } });
     assert.equal(who.result.isError, undefined);
     assert.match(who.result.content[0].text, new RegExp(`Address: local/${threadId}`));
@@ -118,7 +118,48 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     const offline = await browser("browser_list");
     assert.equal(offline.result.isError, true);
     assert.match(offline.result.content[0].text, /No HIRD window is open/);
+    const noHub = await browser("connection_diagnostics");
+    assert.equal(noHub.result.isError, true);
+    assert.match(noHub.result.content[0].text, /unavailable from this hub/);
     await c.request("mesh/roster", { selfId: "target", selfName: "test", targets: [] });
+    const diagnostics = async (args: object, page: object) => {
+      const start = c.messages.length;
+      const pending = browser("connection_diagnostics", args);
+      const req = await until(() => c.messages.slice(start).find(m => m.type === "request" && m.method === "mesh/query"));
+      assert.ok(req.type === "request");
+      assert.deepEqual(req.params, { caller: `target/${threadId}`, target: "target", query: { tool: "connectionDiagnostics", ...args } });
+      c.sendRaw(encodeMessageFrame(encodeMessage({ type: "response", id: req.id, result: { tool: "connectionDiagnostics", ...page } })));
+      return (await pending).result;
+    };
+    const clients = [{ client: 3, online: true, capable: true }];
+    const events = [
+      { atMs: 101, source: "hub", kind: "stall", value: 300, detail: 2 },
+      { atMs: 100, source: "phone", kind: "timeout", value: 600, detail: 1 },
+    ];
+    const cursor = "3.100.2";
+    const page = { client: 3, enabled: true, status: "fresh", clients, events, cursor };
+    const fresh = await diagnostics({ fresh: true, limit: 2 }, {
+      ...page, path: "private", clients: [{ ...clients[0], name: "private" }],
+      events: events.map(e => ({ ...e, text: "private" })),
+    });
+    assert.equal(fresh.isError, undefined);
+    assert.deepEqual(JSON.parse(fresh.content[0].text), page);
+    const retained = { client: 3, enabled: true, status: "offline", clients: [{ ...clients[0], online: false }], events: [{ ...events[1], atMs: 99 }] };
+    for (const args of [{ client: 3, cursor }, { client: 3, fresh: true }]) {
+      const result = await diagnostics(args, retained);
+      assert.equal(result.isError, undefined);
+      assert.deepEqual(JSON.parse(result.content[0].text), retained);
+    }
+    for (const invalid of [{ events: [{ ...events[0], kind: "private" }] }, { cursor: "private" }, { status: "private" }, { events }]) {
+      const result = await diagnostics({ limit: 1 }, { ...retained, ...invalid });
+      assert.equal(result.isError, true);
+      assert.doesNotMatch(result.content[0].text, /private/);
+    }
+    const beforeInvalid = c.messages.length;
+    for (const args of [{ limit: 0 }, { limit: 51 }, { limit: 1.5 }, { fresh: "true" }, { client: -1 }, { target: "other" }, { cursor: "bad" }, { cursor, fresh: true }]) {
+      assert.equal((await browser("connection_diagnostics", args)).result.isError, true);
+    }
+    assert.ok(!c.messages.slice(beforeInvalid).some(m => m.type === "request" && m.method === "mesh/query"));
     const settleStart = c.messages.length;
     const invalidSettle = await browser("settle_thread", { threadId: "someone-else" });
     assert.equal(invalidSettle.result.isError, true);
