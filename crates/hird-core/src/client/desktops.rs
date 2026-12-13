@@ -47,6 +47,7 @@ impl Client {
             n::DESKTOP_OPEN,
             json!(DesktopOpenParams {
                 atomic_pictures: true,
+                adaptive_tiles: true,
                 client_pointer: true,
                 desktop,
                 width: size.width,
@@ -219,7 +220,7 @@ impl Client {
         if (self.desktops.stream == Some(stream)
             || self.desktops.opening
                 && (self.desktops.frames.len() < 4 || self.desktops.frames.contains_key(&stream)))
-            && DesktopFrame::decode(&bytes).is_some()
+            && (DesktopFrame::decode(&bytes).is_some() || DesktopFrame::tile_piece(&bytes))
         {
             self.desktops
                 .frames

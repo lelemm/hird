@@ -1,5 +1,52 @@
 use hird_protocol::attach::DesktopFrame;
 
+/// The decoder lives exactly as long as the viewer. Only the worker holds
+/// its lock while decoding, including when a different desktop opens.
+pub(crate) type Decoder = std::sync::Arc<std::sync::Mutex<hird_desktop_codec::Decoder>>;
+
+pub(crate) fn picture(
+    decoder: &mut hird_desktop_codec::Decoder,
+    bands: &[Vec<u8>],
+) -> Option<(DesktopFrame, Vec<u8>)> {
+    if !DesktopFrame::tile_piece(bands.first()?) {
+        return decode(bands);
+    }
+    let mut size = 0usize;
+    for (i, band) in bands.iter().enumerate() {
+        if !DesktopFrame::tile_piece(band)
+            || (band[0] == DesktopFrame::TILES_END) != (i + 1 == bands.len())
+        {
+            return None;
+        }
+        size = size.checked_add(band.len() - 1)?;
+        if size > hird_desktop_codec::MAX_PAYLOAD {
+            return None;
+        }
+    }
+    let patch = if bands.len() == 1 {
+        decoder.decode(&bands[0][1..])
+    } else {
+        let mut payload = Vec::with_capacity(size);
+        for b in bands {
+            payload.extend_from_slice(&b[1..]);
+        }
+        decoder.decode(&payload)
+    }
+    .ok()?;
+    let a = patch.area;
+    Some((
+        DesktopFrame {
+            screen_width: patch.width,
+            screen_height: patch.height,
+            x: a.left,
+            y: a.top,
+            width: a.right - a.left,
+            height: a.bottom - a.top,
+        },
+        patch.rgba,
+    ))
+}
+
 /// Worker-side decode for either renderer. The payload must fill exactly the
 /// announced dirty rectangle. Never size an allocation from zstd metadata.
 pub(crate) fn decode(bands: &[Vec<u8>]) -> Option<(DesktopFrame, Vec<u8>)> {
@@ -10,8 +57,12 @@ pub(crate) fn decode(bands: &[Vec<u8>]) -> Option<(DesktopFrame, Vec<u8>)> {
     let mut bottom = header.y;
     for (i, band) in bands.iter().enumerate() {
         let (h, _) = DesktopFrame::decode(band)?;
-        if h.height == 0 || h.y != bottom || h.x != header.x || h.width != header.width
-            || h.screen_width != header.screen_width || h.screen_height != header.screen_height
+        if h.height == 0
+            || h.y != bottom
+            || h.x != header.x
+            || h.width != header.width
+            || h.screen_width != header.screen_width
+            || h.screen_height != header.screen_height
             || (band[0] == DesktopFrame::KIND_MORE) != (i + 1 < bands.len())
         {
             return None;
@@ -26,7 +77,11 @@ pub(crate) fn decode(bands: &[Vec<u8>]) -> Option<(DesktopFrame, Vec<u8>)> {
         let (h, payload) = DesktopFrame::decode(band)?;
         let offset = usize::from(h.y - header.y) * stride;
         let len = usize::from(h.height) * stride;
-        if decoder.decompress_to_buffer(payload, &mut rgba[offset..offset + len]).ok()? != len {
+        if decoder
+            .decompress_to_buffer(payload, &mut rgba[offset..offset + len])
+            .ok()?
+            != len
+        {
             return None;
         }
     }
@@ -36,10 +91,43 @@ pub(crate) fn decode(bands: &[Vec<u8>]) -> Option<(DesktopFrame, Vec<u8>)> {
 mod frame_tests {
     use super::*;
     #[test]
+    fn tile_pictures_share_only_their_viewers_exact_reference() {
+        let mut enc = hird_desktop_codec::Encoder::default();
+        let mut dec = hird_desktop_codec::Decoder::default();
+        let area = hird_desktop_codec::Rect {
+            left: 0,
+            top: 0,
+            right: 64,
+            bottom: 64,
+        };
+        let mut pack = |source: &[u8]| {
+            let mut piece = vec![DesktopFrame::TILES_END];
+            piece.extend(enc.encode(64, 64, area, source, false).unwrap().unwrap());
+            piece
+        };
+        let mut source = vec![255; 64 * 64 * 4];
+        let first = pack(&source);
+        assert_eq!(picture(&mut dec, &[first]).unwrap().1, source);
+        source[4] = 0;
+        let delta = pack(&source);
+        assert!(picture(&mut Default::default(), std::slice::from_ref(&delta)).is_none());
+        assert_eq!(picture(&mut dec, &[delta]).unwrap().1, source);
+        assert!(picture(&mut dec, &[vec![DesktopFrame::TILES_MORE, 0]]).is_none());
+    }
+
+    #[test]
     fn bands_must_fill_one_contiguous_rectangle() {
         let band = |y, more, value| {
             let mut b = Vec::new();
-            DesktopFrame { screen_width: 12, screen_height: 10, x: 3, y, width: 4, height: 2 }.encode_header(&mut b);
+            DesktopFrame {
+                screen_width: 12,
+                screen_height: 10,
+                x: 3,
+                y,
+                width: 4,
+                height: 2,
+            }
+            .encode_header(&mut b);
             if more {
                 b[0] = DesktopFrame::KIND_MORE;
             }

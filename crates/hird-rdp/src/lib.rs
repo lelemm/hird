@@ -254,6 +254,22 @@ pub(crate) struct Shared {
     pub(crate) closing: AtomicBool,
 }
 
+/// Read-only handle for a picture worker. It cannot keep the RDP session alive.
+pub struct ScreenReader(Arc<Shared>);
+
+impl fmt::Debug for ScreenReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScreenReader").finish_non_exhaustive()
+    }
+}
+
+impl ScreenReader {
+    /// Only copy the requested pixels under the lock. Compress after returning.
+    pub fn read<R>(&self, f: impl FnOnce(&Screen) -> R) -> R {
+        f(&lock(&self.0.screen))
+    }
+}
+
 /// One RDP session. Dropping it closes the session.
 pub struct Session {
     shared: Arc<Shared>,
@@ -356,6 +372,10 @@ impl Session {
 
     pub fn status(&self) -> Status {
         lock(&self.shared.status).clone()
+    }
+
+    pub fn screen_reader(&self) -> ScreenReader {
+        ScreenReader(self.shared.clone())
     }
 
     /// Runs `f` with the screen locked. Keep it short: the session thread waits meanwhile.
