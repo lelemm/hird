@@ -126,6 +126,7 @@ const CATALOGUE: &[(&str, &[&str])] = &[
     ("Enable / disable a target…", &["target-enable"]),
     ("Add an SSH target… / Add WSL…", &["add-ssh", "add-wsl"]),
     ("Refresh providers and models…", &["refresh-providers"]),
+    ("Browser on the machine…", &["browser-on-machine"]),
     ("Toggle terminal panel", &["toggle-terminal-panel"]),
     ("New terminal", &["new-terminal"]),
     ("New terminal with shell…", &["new-terminal-with-shell"]),

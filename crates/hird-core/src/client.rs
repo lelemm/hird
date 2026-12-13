@@ -119,6 +119,8 @@ pub mod hub_names {
 /// What an outstanding request was for.
 #[derive(Clone, Debug, PartialEq)]
 enum Call {
+    /// The browser on the target (P638).
+    TargetBrowser(target_browser::TbCall),
     /// `hub/inbox/list` (P418).
     Inboxes,
     /// An import through the hub (P445, `client/imports.rs`): a theme; a font's blob begun,
@@ -329,6 +331,7 @@ mod running_commands;
 mod schedules;
 pub use schedules::ScheduleAction;
 mod ssh;
+mod target_browser;
 mod uploads;
 mod wsl;
 
@@ -812,6 +815,21 @@ impl Client {
         self.browser_input = None;
         self.browser_revocations.extend(self.browser_hosts.keys().cloned());
         self.browser_hosts.clear();
+        // Browser notifications are live only. Refresh once after reattaching, even if
+        // a query had no reply. Keep thread snapshots for the ended cast until refreshed.
+        let tb = &mut self.state.target_browser;
+        tb.lists.clear();
+        tb.asked_lists.clear();
+        tb.asked_threads.clear();
+        // Detaching makes the hub close these casts. Keep the last picture and the reason
+        // until Show again, but never flush input or an acknowledgement to the old id.
+        for cast in self.state.target_browser.casts.values_mut() {
+            cast.ended.get_or_insert_with(|| "The connection to the hub was lost.".into());
+            cast.input.clear();
+            cast.new_viewport = None;
+            cast.drawing = None;
+            cast.frame = None;
+        }
         self.state.hub.reconnecting = true;
         self.state.project_icons = None;
         self.state.hub.outcome = HelloOutcome::Pending;
@@ -1716,6 +1734,7 @@ impl Client {
 
     fn on_result(&mut self, call: Call, result: Value) {
         match call {
+            Call::TargetBrowser(c) => self.on_target_browser_result(c, result),
             Call::ProjectIcon(id) => self.project_icon_replies.push((id, Ok(result))),
             Call::ProjectIconStatus(id, op_id) => {
                 // Apply status on intake, not after pump: a progress notification following
@@ -2588,6 +2607,7 @@ impl Client {
             self.state.focus_item = None;
         }
         match call {
+            Call::TargetBrowser(c) => self.on_target_browser_error(c, error),
             Call::Advisory => {}
             Call::IndexGet(key) => self.resync_target(&key.target),
             Call::WakeStop(key) => {
@@ -3363,6 +3383,10 @@ impl Client {
 
     fn on_routed(&mut self, n: RoutedNotification) {
         let target = n.target;
+        if n.method.starts_with("targetBrowser/") {
+            self.on_target_browser_note(&target, &n.method, n.params);
+            return;
+        }
         match n.method.as_str() {
             m::TARGET_TELEMETRY => {
                 if let Ok(snapshot) = serde_json::from_value::<hird_protocol::TargetTelemetry>(n.params)

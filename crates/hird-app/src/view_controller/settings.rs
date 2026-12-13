@@ -24,6 +24,7 @@ mod auxiliary;
 mod hubs;
 mod targets;
 pub(super) mod projects;
+mod browsers;
 
 const REPOSITORY: &str = "https://github.com/lelemm/hird";
 
@@ -113,6 +114,10 @@ fn settings_target<'a>(app: &'a HirdApp, target: Option<&'a TargetId>) -> Option
 pub(super) fn upkeep(app: &mut HirdApp, target: Option<&TargetId>) {
     crate::settings::targets::poll_import(app);
     projects::upkeep(app);
+    if app.ui.settings && app.ui.settings_page == Page::Browsers {
+        let targets: Vec<_> = app.client.state.targets.iter().map(|t| t.entry.id.clone()).collect();
+        for id in targets { app.client.target_browser_refresh(&id); }
+    }
     let mut actions = Vec::new();
     if let Some(s) = &mut app.ui.set.ssh
         && let Phase::Ready(record) = &s.setup.phase
@@ -222,6 +227,7 @@ pub(super) fn view(app: &HirdApp, target: Option<&TargetId>) -> Value {
     let content = match page {
         Page::Targets if app.ui.platform != hird_core::input::Platform::Android => targets::view(app),
         Page::Targets => targets(app),
+        Page::Browsers => browsers::view(app),
         Page::Projects => projects::view(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::settings_view(app),
@@ -1812,6 +1818,9 @@ pub(super) fn command(
     }
     let id = string(p, "id");
     let values = &p["values"];
+    if id.starts_with("browsers.") {
+        return browsers::command(app, id, values);
+    }
     if id.starts_with("projects.") {
         return projects::command(app, id, values);
     }

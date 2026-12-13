@@ -1436,6 +1436,10 @@ pub struct DaemonSummary {
     /// `worktree/create`, P609).
     #[serde(default)]
     pub worktrees: bool,
+    /// The daemon reaches the target's own browsers through HIRD's extension
+    /// (`targetBrowser/*`, P638).
+    #[serde(default)]
+    pub target_browser: bool,
     /// The daemon lists a project's branches and starts a new worktree from one
     /// (`worktree/branches`, `worktree/create`'s `base`, P613).
     #[serde(default)]

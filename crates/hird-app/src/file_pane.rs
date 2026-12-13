@@ -21,6 +21,9 @@ pub(crate) enum TabKind {
     Diff(String),
     /// A terminal session ([`crate::terminal::Terminals`]).
     Terminal(u64),
+    /// A tab of the thread's browser on its target (P638), by `hirdd`'s tab id; empty: a new
+    /// tab there whose address the user has not entered yet.
+    TargetBrowser(String),
 }
 
 impl TabKind {
@@ -688,7 +691,7 @@ mod tests {
             terminal: false,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false,
+            worktrees: false, target_browser: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
             terminal_unavailable_reason: None,

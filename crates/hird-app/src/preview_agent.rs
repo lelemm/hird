@@ -1179,6 +1179,29 @@ pub(crate) mod scripts {
 }"#;
 }
 
+/// The target browser (P638) runs the same page scripts from `hirdd`; a copy lives in
+/// `daemon/src/browser/page-scripts.ts`, and this keeps the two equal.
+#[cfg(test)]
+mod target_browser_scripts {
+    #[test]
+    fn target_browser_page_scripts_match() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../daemon/src/browser/page-scripts.ts");
+        let text = std::fs::read_to_string(&path).expect("daemon/src/browser/page-scripts.ts");
+        let get = |name: &str| -> String {
+            let prefix = format!("export const {name} = ");
+            let line = text.lines().find(|l| l.starts_with(&prefix)).unwrap_or_else(|| panic!("{name} missing"));
+            let json = line[prefix.len()..].trim_end_matches(';');
+            serde_json::from_str(json).unwrap_or_else(|e| panic!("{name}: {e}"))
+        };
+        use super::scripts::*;
+        assert_eq!(get("RESOLVE_JS"), RESOLVE_JS, "RESOLVE_JS differs; regenerate page-scripts.ts");
+        assert_eq!(get("CENTER_JS"), *CENTER_JS, "CENTER_JS differs");
+        assert_eq!(get("RECT_JS"), *RECT_JS, "RECT_JS differs");
+        assert_eq!(get("FOCUS_JS"), *FOCUS_JS, "FOCUS_JS differs");
+        assert_eq!(get("SNAPSHOT_JS"), SNAPSHOT_JS, "SNAPSHOT_JS differs");
+    }
+}
+
 #[cfg(all(test, feature = "preview"))]
 mod tests {
     use super::engine::*;
@@ -1355,7 +1378,7 @@ mod tests {
                 terminal: false,
                 budget_time_limit: false,
                 project_clone: false,
-                worktrees: false,
+                worktrees: false, target_browser: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
                 terminal_unavailable_reason: None,

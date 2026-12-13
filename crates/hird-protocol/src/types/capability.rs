@@ -90,6 +90,9 @@ open_enum! {
         /// As a daemon feature: `hirdd` implements `worktree/branches` and `worktree/create`'s
         /// `base` (P613).
         WorktreeBase = "worktreeBase",
+        /// As a daemon feature: `hirdd` implements `targetBrowser/*` (P638): the user's own browsers
+        /// on the target, through HIRD's extension, and agents' `browser_*` tools through them.
+        TargetBrowser = "targetBrowser",
         /// As a daemon feature: `hirdd` stores a project's default permission tier and answers
         /// `project/setDefaultTier` (P628, proposed).
         ProjectDefaultTier = "projectDefaultTier",

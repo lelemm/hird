@@ -212,6 +212,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         }
         let title = match (&r.body, &perm) {
             (_, Some(_)) => "This agent wants to work with other agents".to_owned(),
+            (RequestBody::BrowserPermission(_), _) => requests::BROWSER_PERMISSION_TITLE.to_owned(),
             (RequestBody::Approval(a), _) => requests::approval_title(a).to_owned(),
             (RequestBody::Question(_), _) => requests::QUESTION_TITLE.to_owned(),
             (RequestBody::Form(_), _) => "Form".to_owned(),
@@ -318,6 +319,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     (RequestBody::Question(q), _) => question_body(ui, v, viewing, key, r, q, item, actions),
                     (RequestBody::Dialog(d), _) => dialog_body(ui, v, viewing, key, r, d, actions),
                     (RequestBody::ScheduleProposal(_), _) => proposal_body(ui, v, viewing, key, r, item, actions),
+                    (RequestBody::BrowserPermission(b), _) => browser_permission_body(ui, v, viewing, key, r, b, &target, item, actions),
                     (RequestBody::Form(f), _) => {
                         ui.label(&f.message);
                         ui.label(widgets::secondary("This form must be answered in the harness itself.", &p));
@@ -552,6 +554,9 @@ fn body_summary(ui: &mut egui::Ui, v: &View<'_>, r: &RequestItem, perm: Option<&
             for qq in &q.questions {
                 ui.label(&qq.text);
             }
+        }
+        (RequestBody::BrowserPermission(b), _) => {
+            ui.label(format!("{} · {}\n{}", b.browser, b.profile, b.summary));
         }
         _ => {
             ui.label(widgets::secondary("A request", &p));
@@ -911,6 +916,51 @@ fn proposal_body(
                 actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response, summary });
             }
         }
+    }
+}
+
+/// An agent asks to use a browser profile on its machine (P680): Allow or Deny, nothing else.
+#[allow(clippy::too_many_arguments)]
+fn browser_permission_body(
+    ui: &mut egui::Ui,
+    v: &mut View<'_>,
+    viewing: &ThreadKey,
+    key: &ThreadKey,
+    r: &RequestItem,
+    b: &hird_protocol::BrowserPermissionRequest,
+    machine: &str,
+    item: &hird_protocol::Item,
+    actions: &mut Vec<Action>,
+) {
+    let p = v.p;
+    ui.label(requests::browser_permission_text(b, machine, true));
+    ui.add_space(8.0);
+    let buttons = [GroupButton::new(Primary, "Allow", Some("Enter")), GroupButton::new(Quiet, "Deny", Some("Esc"))];
+    let group = ux::action_group(ui, &p, &buttons, Some((0, 1)), None);
+    if v.ui.focus_card.as_ref() == Some(&item.id) && focus_actions(ui, &group.decisions) {
+        v.ui.focus_card = None;
+    }
+    let mut allow = None;
+    let mut focused = false;
+    for (index, button) in group.decisions {
+        let id = ["allow", "deny"][index];
+        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.browser:{id}", r.request_id),
+            crate::anchors::Anchor { visual: button.rect, hit: Some(button.rect), text: None });
+        if button.has_focus() {
+            focused = ux::fully_visible(&button);
+            ui.memory_mut(|m| m.set_focus_lock_filter(button.id, egui::EventFilter { escape: true, ..Default::default() }));
+        }
+        if button.clicked() {
+            allow = Some(index == 0);
+        }
+    }
+    if focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        allow = Some(false);
+    }
+    if let Some(allow) = allow {
+        let response = hird_protocol::RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow });
+        let summary = if allow { "Allowed" } else { "Denied" }.to_owned();
+        actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response, summary });
     }
 }
 

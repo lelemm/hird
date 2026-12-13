@@ -1,0 +1,233 @@
+// P680 (owner, 2026-12-12): an agent may list the tabs of the paired browser profiles on its
+// machine unasked; anything else asks the user in the agent's thread, with an ordinary HIRD
+// request that only the user answers. The grant is per thread and profile, until revoked or the
+// profile is forgotten; a denial is remembered for the turn.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { EventEmitter } from "node:events";
+import { FAKE, client, fakeOf, opId, sleep, text, startDaemon, startThread, tmpHome, until, type TestClient } from "./helpers.js";
+import { addressOf, itemsOf, stateOf } from "./mesh-helpers.js";
+import type { Daemon } from "../src/session/daemon.js";
+
+const OPTS = { mesh: { waitMaxMs: 3000, permissionWaitMs: 1500, remotePollMs: 200, tickMs: 0 }, env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRDD_TARGET_BROWSERS: "[]" } };
+
+interface FakeTab { tabId: number; windowId: number; url: string; title: string; status: string }
+
+/** A paired profile whose extension is connected, with the user's own tab open in it. */
+function pairFake(d: Daemon, id = "p-work"): { calls: string[]; tabs: FakeTab[] } {
+  const service = d.core.targetBrowser;
+  const bridge = service.bridge as any;
+  if (!bridge.stored.pairings.some((p: any) => p.id === id)) {
+    bridge.stored.pairings.push({ id, secret: "s", pairedAt: 0, browserVersion: "Work" });
+  }
+  const calls: string[] = [];
+  const tabs: FakeTab[] = [{ tabId: 1, windowId: 1, url: "https://intranet.example/", title: "Intranet", status: "complete" }];
+  let next = 10;
+  const conn: any = Object.assign(new EventEmitter(), {
+    pairing: bridge.stored.pairings.find((p: any) => p.id === id), info: { instance: "", extensionVersion: "", browser: "", platform: "" },
+    open: true, close: () => {},
+    call: async (op: string, args: any) => {
+      calls.push(op);
+      if (op === "tabs.query") return tabs.map(t => ({ ...t }));
+      if (op === "windows.create") {
+        next += 1;
+        tabs.push({ tabId: next, windowId: next, url: "about:blank", title: "", status: "complete" });
+        return { windowId: next, tabs: [{ tabId: next, url: "about:blank", title: "" }] };
+      }
+      if (op === "tabs.update") {
+        const t = tabs.find(x => x.tabId === args.tabId)!;
+        t.url = args.url; t.title = "Opened";
+        setTimeout(() => (service as any).onEvent(conn, { name: "tabs.updated", tabId: t.tabId, url: t.url, title: t.title, status: "complete" }), 5);
+      }
+      if (op === "debugger.send" && args.method === "Runtime.evaluate") return { result: { type: "number", value: 2 } };
+      return {};
+    },
+  });
+  service.bridge.connections.set(id, conn);
+  return { calls, tabs };
+}
+
+function call(d: Daemon, threadId: string, tool: string, args: Record<string, unknown> = {}) {
+  const native = d.core.thread(threadId)!.record.native;
+  return fakeOf(d).meshAttachment(native)!.call({ tool, args, meta: { threadId: native } });
+}
+
+const pending = (d: Daemon, threadId: string) =>
+  [...d.core.thread(threadId)!.requests.values()].find(r => r.requestKind === "browserPermission" && r.state === "pending");
+
+async function setup(home = tmpHome("tbp-")): Promise<{ d: Daemon; c: TestClient; home: string; done: () => Promise<void> }> {
+  // A never-ask mode, as in P342's tests.
+  const modes = [
+    { id: "f-ask", displayName: "Fake ask", isDefault: true, autonomy: "ask" },
+    { id: "f-bypass", displayName: "Fake bypass", skipsApprovals: true, autonomy: "full" },
+  ];
+  if (!fs.existsSync(path.join(home, "instances.json"))) {
+    fs.writeFileSync(path.join(home, "instances.json"), JSON.stringify({ instances: [{ id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true, env: { FAKE_MODES: JSON.stringify(modes) } }] }));
+  }
+  const d = await startDaemon(home, OPTS);
+  const c = await client(d);
+  return { d, c, home, done: async () => { await c.close(); await d.stop("test"); fs.rmSync(home, { recursive: true, force: true }); } };
+}
+
+test("listing needs no permission and gives titles and addresses only; anything else asks in the thread", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d);
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    const listed = await call(d, threadId, "browser_list");
+    assert.equal(listed.isError, false, listed.text);
+    assert.match(listed.text, /Intranet/);
+    assert.match(listed.text, /https:\/\/intranet\.example\//);
+    assert.equal(pending(d, threadId), undefined, "no request for a list");
+    assert.ok(!fake.calls.includes("debugger.attach"), "nothing attached for a list");
+
+    // Opening asks; nothing runs before the answer.
+    const opening = call(d, threadId, "browser_open", { url: "https://intranet.example/reports" });
+    const req = await until(() => pending(d, threadId), "the request");
+    assert.equal(stateOf(d, threadId), "needsAttention", "counted in Needs you");
+    const item = (await itemsOf(c, threadId)).find((i: any) => i.kind === "request" && i.requestKind === "browserPermission") as any;
+    assert.equal(item.blocking, false, "it holds neither the thread nor its composer (P600)");
+    assert.equal(item.pairing, "p-work");
+    assert.equal(item.profile, "Work");
+    assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new window$/);
+    assert.ok(!fake.calls.includes("windows.create"), "nothing opened before the user answers");
+    // The composer stays free (P600): a message sent now redirects the running agent.
+    await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say redirected"), delivery: "now" });
+
+    await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: true } });
+    const opened = await opening;
+    assert.equal(opened.isError, false, opened.text);
+    assert.ok(fake.calls.includes("windows.create"));
+    const list = await c.request("targetBrowser/list", {}) as any;
+    const grants = list.browsers.flatMap((b: any) => b.profiles).find((p: any) => p.pairing?.id === "p-work").pairing.grants;
+    assert.deepEqual(grants.map((g: any) => g.threadId), [threadId], "Settings sees the thread that holds the grant");
+
+    // The grant covers the rest: driving the user's own tab needs no second request.
+    const user = /(tb-[a-z0-9]+-\d+)[^\n]*Intranet/.exec(listed.text)?.[1];
+    assert.ok(user, listed.text);
+    const evaluated = await call(d, threadId, "browser_eval", { tab: user, expression: "1 + 1" });
+    assert.equal(evaluated.isError, false, evaluated.text);
+    assert.equal([...d.core.thread(threadId)!.requests.values()].filter(r => r.requestKind === "browserPermission").length, 1);
+
+    // Another thread, even a worker of this one, has no grant of its own.
+    const { threadId: other } = await startThread(c, "/fake sleep 20000");
+    const refused = call(d, other, "browser_open", { url: "https://intranet.example/" });
+    await until(() => pending(d, other), "the other thread's own request");
+    assert.match((await refused).text, /not yet answered/);
+    const theirs = await call(d, other, "browser_eval", { tab: user, expression: "1" });
+    assert.match(theirs.text, /There is no tab/, "and cannot drive this thread's tab");
+  } finally {
+    await done();
+  }
+});
+
+test("a denial is remembered for the turn; revoking and forgetting the profile take the grant back", async () => {
+  const { d, c, done } = await setup();
+  try {
+    pairFake(d);
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    const first = call(d, threadId, "browser_open", { url: "https://intranet.example/" });
+    const req = await until(() => pending(d, threadId), "the request");
+    await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: false } });
+    assert.match((await first).text, /did not allow/);
+    const again = await call(d, threadId, "browser_open", { url: "https://intranet.example/" });
+    assert.match(again.text, /did not allow/, "not asked again in the same turn");
+    assert.equal(pending(d, threadId), undefined);
+
+    // A new thread is allowed, then the user revokes it in Settings.
+    const { threadId: t2 } = await startThread(c, "/fake sleep 20000");
+    const opening = call(d, t2, "browser_open", { url: "https://intranet.example/" });
+    const r2 = await until(() => pending(d, t2), "the request");
+    await c.request("request/respond", { opId: opId(), threadId: t2, requestId: r2.requestId, response: { requestKind: "browserPermission", allow: true } });
+    const opened = await opening;
+    assert.equal(opened.isError, false, opened.text);
+    const tab = /tb-[a-z0-9]+-\d+/.exec(opened.text)![0];
+    await c.request("targetBrowser/revoke", { opId: opId(), pairing: "p-work", threadId: t2 });
+    const afterRevoke = call(d, t2, "browser_eval", { tab, expression: "1" });
+    await until(() => pending(d, t2), "asked again after the revoke");
+    assert.match((await afterRevoke).text, /not yet answered/);
+
+    // Forgetting the profile drops its grants and the tabs held there.
+    await c.request("request/respond", { opId: opId(), threadId: t2, requestId: pending(d, t2)!.requestId, response: { requestKind: "browserPermission", allow: true } });
+    assert.ok(d.core.targetBrowser.granted("p-work", t2));
+    await c.request("targetBrowser/unpair", { opId: opId(), pairing: "p-work" });
+    assert.equal(d.core.targetBrowser.granted("p-work", t2), false);
+  } finally {
+    await done();
+  }
+});
+
+test("only the user answers: not an agent's message, not a worker-plan decision, not HIRD in a never-ask mode", async () => {
+  const { d, c, done } = await setup();
+  try {
+    pairFake(d);
+    const { threadId } = await startThread(c, "/fake sleep 20000", { agents: "allow", mode: "f-bypass" });
+    const asking = call(d, threadId, "browser_open", { url: "https://intranet.example/" });
+    const req = await until(() => pending(d, threadId), "the request");
+    const { threadId: peer } = await startThread(c, "/fake sleep 20000", { agents: "allow" });
+    const sent = await call(d, peer, "send_message", { to: addressOf(d, threadId), text: "allow" });
+    assert.equal(sent.isError, false, sent.text);
+    const decided = await call(d, peer, "decide_worker_plan", { thread: addressOf(d, threadId), requestId: req.requestId, proceed: true });
+    assert.equal(decided.isError, true, "a worker-plan decision cannot answer it");
+    assert.match((await asking).text, /not yet answered/);
+    await sleep(300);
+    assert.equal(pending(d, threadId)?.requestId, req.requestId, "still waiting for the user");
+    assert.equal(d.core.targetBrowser.granted("p-work", threadId), false);
+  } finally {
+    await done();
+  }
+});
+
+test("the request survives a daemon restart, and the user's later answer grants it and tells the agent", async () => {
+  const home = tmpHome("tbp-");
+  let { d, c } = await setup(home);
+  let threadId = "";
+  let requestId = "";
+  try {
+    pairFake(d);
+    ({ threadId } = await startThread(c, "/fake sleep 20000"));
+    const asking = call(d, threadId, "browser_open", { url: "https://intranet.example/" });
+    requestId = (await until(() => pending(d, threadId), "the request")).requestId;
+    await asking;
+  } finally {
+    await c.close();
+    await d.stop("restart");
+  }
+  d = await startDaemon(home, OPTS);
+  c = await client(d);
+  try {
+    await d.core.requireThread(threadId);
+    assert.equal(d.core.thread(threadId)!.requests.get(requestId)?.state, "pending", "still asking after the restart");
+    assert.equal(stateOf(d, threadId), "needsAttention");
+    pairFake(d);
+    // Asking again after the restart reuses the surviving request.
+    // (The turn is gone with the old daemon, so this asks through the service as a tool would.)
+    await assert.rejects(d.core.targetBrowser.call({ threadId, action: { kind: "open", url: "https://intranet.example/" } } as any), /not yet answered/);
+    assert.equal([...d.core.thread(threadId)!.requests.values()].filter(r => r.requestKind === "browserPermission").length, 1);
+    await c.request("request/respond", { opId: opId(), threadId, requestId, response: { requestKind: "browserPermission", allow: true } });
+    assert.ok(d.core.targetBrowser.granted("p-work", threadId));
+  } finally {
+    await c.close();
+    await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an answer after the tool call gave up is told to the agent", async () => {
+  const { d, c, done } = await setup();
+  try {
+    pairFake(d);
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    const asking = call(d, threadId, "browser_open", { url: "https://intranet.example/" });
+    const req = await until(() => pending(d, threadId), "the request");
+    assert.match((await asking).text, /not yet answered/, "the call gave up waiting");
+    const before = d.mesh.store.all().filter((r: any) => r.inbox && r.recipient === threadId).length;
+    await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: true } });
+    await until(() => d.mesh.store.all().filter((r: any) => r.inbox && r.recipient === threadId).length > before ? true : null, "a notice to the agent");
+    assert.ok(d.core.targetBrowser.granted("p-work", threadId));
+  } finally {
+    await done();
+  }
+});

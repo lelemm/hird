@@ -38,6 +38,9 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("schedule-proposal", "schedule-proposal"),
     ("schedule-run", "schedule-run"),
     ("schedules-strip", "schedules-strip"),
+    ("target-browser-tab", "target-browser-tab"),
+    ("target-browser-settings", "target-browser-settings"),
+    ("browser-permission", "browser-permission"),
     ("wake-active", "wake-active"),
     ("wake-ended", "wake-ended"),
     ("wake-divider", "wake-divider"),
@@ -1260,6 +1263,18 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         schedules_fixture(app, id == "schedules-draft");
         return;
     }
+    if matches!(id, "target-browser-tab" | "target-browser-settings") {
+        setup(app, "03");
+        target_browser_fixture(app, id == "target-browser-settings");
+        return;
+    }
+    if id == "browser-permission" {
+        setup(app, "03");
+        browser_permission_fixture(app);
+        app.ui.scroll_to = Some("request:bp-demo".into());
+        app.ui.scroll_end = false;
+        return;
+    }
     if matches!(id, "wake-active" | "wake-ended" | "wake-divider" | "wake-divider-ended" | "wake-divider-static") {
         setup(app, if id == "wake-active" { "143@process" } else { "03" });
         wake_fixture(app, id);
@@ -1279,7 +1294,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 terminal: false,
                 budget_time_limit: false,
                 project_clone: false,
-                worktrees: false,
+                worktrees: false, target_browser: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
                 terminal_unavailable_reason: None,
@@ -1698,7 +1713,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
                 let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
                     build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
-                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
+                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
                 });
                 d.worktrees = true;
                 d.worktree_base = true;
@@ -3616,7 +3631,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             terminal: false,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false,
+            worktrees: false, target_browser: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
             terminal_unavailable_reason: None,
@@ -3745,7 +3760,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             terminal: true,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false,
+            worktrees: false, target_browser: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
             terminal_unavailable_reason: None,
@@ -3935,4 +3950,55 @@ fn proposal_fixture(app: &mut HirdApp) {
     app.pump_demo();
     app.open(&k, None);
     app.ui.scroll_end = true;
+}
+
+/// The browser on the target (P638) against the demo hub: the open thread uses the paired "Work"
+/// profile of Edge on its machine and has one tab there, cast with the demo page; or Settings →
+/// Browsers for that machine.
+fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
+    let key = app.client.state.selected_thread().expect("a thread").clone();
+    if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target) {
+        let mut d = t.entry.state.daemon.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({
+            "build": "demo", "older": false, "schemaHashMatches": true })).expect("summary"));
+        d.target_browser = true;
+        t.entry.state.daemon = Some(d);
+    }
+    app.client.target_browser_refresh(&key.target);
+    if settings {
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Browsers;
+        app.client.target_browser_pair(&key.target);
+        return;
+    }
+    app.client.target_browser_use(&key, Some("p-demo-work"));
+    app.client.target_tab_open(&key, "http://localhost:3000/customers");
+    app.browsers.target_new_tab(&key);
+    // The offscreen renderer does not run `logic()`, where the window mirrors the thread's tabs.
+    for _ in 0..3 {
+        if let Some(h) = &app.demo { h.drain(); }
+        app.pump_demo();
+    }
+    let state = app.client.state.target_browser.threads.get(&key).cloned();
+    app.browsers.sync_target(&key, state.as_ref());
+}
+
+/// P680: an agent asks to use a paired browser profile on the thread's machine.
+pub(crate) fn browser_permission_fixture(app: &mut HirdApp) -> hird_protocol::RequestId {
+    use hird_protocol::{BrowserPermissionRequest, Item, ItemBody, ItemId, ItemStatus, RequestBody, RequestId, RequestItem, RequestState};
+    let key = app.client.state.selected_thread().expect("a thread").clone();
+    let t = app.client.state.transcripts.get_mut(&key).expect("its transcript");
+    let turn = t.items().last().map(|i| i.turn_id.clone()).expect("a turn");
+    let request_id = RequestId::new("bp-demo");
+    t.upsert(Item {
+        id: ItemId::new("request:bp-demo"), turn_id: turn, status: ItemStatus::InProgress, started_at: None, completed_at: None,
+        body: ItemBody::Request(RequestItem {
+            dismiss_stops_turn: None, dismissible: None, request_id: request_id.clone(), blocking: false,
+            state: RequestState::Pending, resolution: None,
+            body: RequestBody::BrowserPermission(BrowserPermissionRequest {
+                pairing: "p-demo-work".into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
+                summary: "Open https://crm.contoso.example/customers in a new window".into(),
+            }),
+        }),
+    }, u64::MAX / 2);
+    request_id
 }

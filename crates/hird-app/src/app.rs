@@ -3370,8 +3370,8 @@ impl HirdApp {
         h.attach = attach;
         h.prefs_loaded = false;
         h.prefs_asked = false;
-        self.browsers.reset();
-        self.preview_ui = Default::default();
+        self.browsers.reattach();
+        self.preview_ui.reattach();
         self.browser_agent = Default::default();
     }
 
@@ -3445,8 +3445,13 @@ impl HirdApp {
         };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
-        self.browsers.reset();
-        self.preview_ui = Default::default();
+        if reconnecting {
+            self.browsers.reattach();
+            self.preview_ui.reattach();
+        } else {
+            self.browsers.reset();
+            self.preview_ui = Default::default();
+        }
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
         self.ui.transfer_asked = false;
@@ -3770,8 +3775,8 @@ impl HirdApp {
                     let attach = Arc::new(Mutex::new(HubAttach::restart(h.config.clone(), waker(&self.ctx))));
                     h.attach = attach.clone();
                     h.restarted = true;
-                    self.browsers.reset();
-                    self.preview_ui = Default::default();
+                    self.browsers.reattach();
+                    self.preview_ui.reattach();
                     self.browser_agent = Default::default();
                     self.client.expect_hub(h.config.expected_hub_id.clone());
                     self.client.rebind(Box::new(SharedAttach(attach)));
@@ -4471,6 +4476,7 @@ impl eframe::App for HirdApp {
             ctx.request_repaint_after(delay);
         }
         self.preview_ui.sync(&self.browsers, visible.as_ref());
+        crate::preview_ui::target::upkeep(self, visible.as_ref());
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         #[cfg(feature = "preview")]
         {
@@ -6081,7 +6087,7 @@ pub(crate) mod tests {
                 terminal: true,
                 budget_time_limit: false,
                 project_clone: false,
-                worktrees: false,
+                worktrees: false, target_browser: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
                 terminal_unavailable_reason: None,
