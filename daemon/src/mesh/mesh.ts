@@ -7,6 +7,7 @@ import { recordTime } from "../util/load.js";
 // with no hub (D73). Only work that involves another target goes through the hub, over the
 // one connection the hub holds to this target.
 
+import { connectionDiagnostics } from "./connection-diagnostics.js";
 import { Catalog, parseCatalogEdit } from "./catalog.js";
 import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsResult } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
@@ -858,7 +859,7 @@ export class Mesh implements CoreMeshHooks {
     if (!hub || hub.isClosed || signal?.aborted) throw new ToolError("The HIRD hub is unavailable.");
     const opId = randomUUID(), requestId = `mq-${opId}`;
     const statusParams: AgentCallStatusParams = { threadId: rt.id, opId };
-    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm the result. Do not call again automatically." };
+    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm whether the call connected. Do not claim the user answered or that a conversation started. Do not call again automatically." };
     const submit = async (confirm: boolean) => {
       const params: AgentCallParams = {
         ...statusParams, reason, title: clip(rt.record.titleOverride || rt.record.generatedTitle || rt.record.title || rt.id, 120),
@@ -867,6 +868,7 @@ export class Mesh implements CoreMeshHooks {
       try {
         return await hub.requestHost("mesh/agentCall", params, 10_000) as AgentCallResult;
       } catch (e) {
+        // A lost reply may still have rung the phone. Look up the operation only.
         if (hub.isClosed || (e instanceof RpcError && ["connection_closed", "timeout"].includes(e.code))) return null;
         throw e;
       }
@@ -888,19 +890,26 @@ export class Mesh implements CoreMeshHooks {
       if (!allowed || signal?.aborted || this.hub !== hub || hub.isClosed) throw new ToolError("Call authorization cancelled.");
       result = await submit(true);
     }
-    if (!result) return JSON.stringify(unknown);
     // Poll only this operation over the original link. Never replay a submission.
-    // The margin lets the last lookup observe the hub's 45-second expiry.
-    const deadline = performance.now() + 48_000;
-    while (result.status === "ringing") {
+    // The phone can claim at 45 s, then take 45 s to connect. Leave a final
+    // lookup margin. An unacknowledged submission may also have an outcome.
+    const deadline = performance.now() + 93_000;
+    let lookupTimeout = 2_000;
+    while (!result || result.status === "ringing") {
       if (signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub || performance.now() >= deadline) {
         return JSON.stringify(unknown);
       }
       try {
         await delay(500, undefined, { signal });
-        if (rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
-        result = await hub.requestHost("mesh/agentCallStatus", statusParams, 2_000) as AgentCallResult;
-      } catch {
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining <= 0 || signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
+        result = await hub.requestHost("mesh/agentCallStatus", statusParams, Math.min(lookupTimeout, remaining)) as AgentCallResult;
+      } catch (e) {
+        if (e instanceof RpcError && e.code === "timeout") {
+          // A slow link may need as long as the original submission for every read.
+          lookupTimeout = 10_000;
+          continue;
+        }
         return JSON.stringify(unknown);
       }
     }
@@ -919,8 +928,8 @@ export class Mesh implements CoreMeshHooks {
       return JSON.stringify({ ...result, userInstruction: "I will call back later. Do not call me again for this request." });
     }
     return JSON.stringify({ ...result, note: result.status === "answered"
-      ? "The user answered; connection is not guaranteed. Do not repeat the call automatically."
-      : "The user did not answer this call. Do not repeat it automatically." });
+      ? "HIRD reported the call answered. This does not confirm that audio was heard or that the call is still active. Do not repeat the call automatically."
+      : "HIRD did not confirm a connected call. Do not repeat it automatically." });
   }
 
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {
@@ -1012,6 +1021,8 @@ export class Mesh implements CoreMeshHooks {
         case "whoami":
           text = this.whoami(rt);
           break;
+        case "connection_diagnostics":
+          return await connectionDiagnostics(a, query => this.hubQuery(this.addressOf(rt.id), this.selfId(), query));
         case "list_targets":
           text = await this.listTargets(rt);
           break;

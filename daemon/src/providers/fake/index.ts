@@ -1495,7 +1495,7 @@ export const fakeProviderFactory: ProviderFactory = {
       sideChat: env.FAKE_BTW === "1",
       modes: modesFrom(env.FAKE_MODES),
       ...(env.FAKE_TRANSCRIBE === "ready" || env.FAKE_TRANSCRIBE === "refused" ? { transcribe: env.FAKE_TRANSCRIBE } : {}),
-      voiceCall: (env.FAKE_VOICE_CALL ?? process.env.HIRD_FAKE_VOICE_CALL) === "1",
+      voiceCall: (env.FAKE_VOICE_CALL ?? ctx.env.HIRD_FAKE_VOICE_CALL) === "1",
     });
   },
   // The harness home (P300) is the fake's store folder, `FAKE_STORE`.
