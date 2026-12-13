@@ -286,6 +286,8 @@ pub mod names {
     /// list changed, as the entries added, changed and removed ([`super::RequestFeedPatch`],
     /// P620).
     pub const NOTIFICATIONS_REQUESTS_PATCH: &str = "hub/notifications/requestsPatch";
+    /// Hub → an activityCounts subscriber (P711). A complete, coalesced snapshot.
+    pub const NOTIFICATIONS_ACTIVITY: &str = "hub/notifications/activity";
     /// Window → hub. Answer or open one feed entry ([`super::FeedRespondParams`]).
     pub const NOTIFICATIONS_RESPOND: &str = "hub/notifications/respond";
     /// Terminal open on the selected target.
@@ -649,6 +651,14 @@ pub enum DiagnosticKind {
     DecodeError, EncodeError, App, Service, Network, Power,
 }
 
+/// `hub/notifications/activity` (P711). Attention keeps its immediate P620 path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityCounts {
+    pub running: usize,
+    pub workers: usize,
+    pub unread: usize,
+}
+
 /// `hub/hello` params.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -673,6 +683,9 @@ pub struct HelloParams {
     /// reminder's list arrives as the entries that changed. Absent: the whole list each time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_feed_patches: Option<bool>,
+    /// Send the ongoing notification's activity counts (P711).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_counts: Option<bool>,
     /// This phone can report its private connection history when enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_diagnostics: Option<bool>,

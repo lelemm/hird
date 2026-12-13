@@ -882,6 +882,18 @@ pub struct ThreadWake {
     pub remaining: u32,
     /// Wakes requested when the schedule was created.
     pub total: u32,
+    /// Why HIRD wakes the thread. Absent: the thread asked for it (`wake_me_in`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<WakeReason>,
+}
+
+open_enum! {
+    /// Why a schedule wakes its thread, when it was not the thread's own `wake_me_in`.
+    pub enum WakeReason fallback Unknown {
+        /// The thread's turn stopped on its account's usage limit and its instance resumes at
+        /// the reset (P630). One wake, at the reset time the harness reported.
+        LimitReset = "limitReset",
+    }
 }
 
 /// `thread/wakeStop` stops the indicated schedule, including a wake queued for delivery.
