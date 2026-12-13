@@ -2745,6 +2745,9 @@ impl HirdApp {
                 Action::DeleteSchedule(key) => self.client.delete_schedule(&key),
                 Action::EditProposal(key, request) => {
                     if let Some(id) = self.client.edit_proposal(&key, &request) {
+                        // A proposal may be edited from the thread beside a desktop: a schedule
+                        // draft shows in the Schedules place, not under the desktop.
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
                         self.show_new_draft(id);
                     }
                 }
