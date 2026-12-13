@@ -2498,6 +2498,7 @@ dependencies = [
  "fontdb",
  "hird-code",
  "hird-core",
+ "hird-desktop-codec",
  "hird-executable",
  "hird-hub",
  "hird-preview",
@@ -2550,6 +2551,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hird-desktop-codec"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "proptest",
+ "thiserror 2.0.21",
+ "zstd",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "hird-executable"
 version = "0.1.0"
 dependencies = [
@@ -2566,6 +2579,7 @@ dependencies = [
  "fontdb",
  "fs4",
  "hird-core",
+ "hird-desktop-codec",
  "hird-executable",
  "hird-protocol",
  "hird-rdp",

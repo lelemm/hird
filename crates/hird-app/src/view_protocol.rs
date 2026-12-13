@@ -58,8 +58,8 @@ pub struct Options {
     pub custom_fonts: bool,
 }
 
-/// One compressed tile in flight per viewer. Only a wake travels through the frame queue.
-pub(crate) type Picture = std::sync::Arc<Mutex<Option<(hird_protocol::StreamId, Vec<u8>)>>>;
+/// One compressed picture in flight per viewer. Only a wake travels through the frame queue.
+pub(crate) type Picture = std::sync::Arc<Mutex<Option<(hird_protocol::StreamId, Vec<Vec<u8>>, crate::desktop_frame::Decoder)>>>;
 
 /// One controller, running on its own thread. Every method takes `&self` and the type is
 /// `Sync`, so one controller can be shared between a thread that waits for frames and one that
@@ -177,14 +177,16 @@ impl ViewController {
     /// Called on the Android frame reader, never the renderer. The stream id
     /// identifies the viewer even if a late frame races a switch of desktop.
     pub fn desktop_tile(&self) -> Option<([u8; 16], Vec<u8>)> {
-        let (stream, bytes) = self.picture.lock().ok()?.take()?;
-        let Some((_, pixels)) = crate::desktop_frame::decode(&bytes) else {
+        let (stream, bytes, decoder) = self.picture.lock().ok()?.take()?;
+        let Some((rect, pixels)) = crate::desktop_frame::picture(&mut *decoder.lock().ok()?, &bytes) else {
             let _ = self.command(&json!({"command":"desktop.invalid","payload":{"stream":stream}}).to_string());
             return None;
         };
         let mut header = [0; 16];
         header[..4].copy_from_slice(&stream.0.to_le_bytes());
-        header[4..].copy_from_slice(&bytes[1..13]);
+        let mut encoded = Vec::with_capacity(13);
+        rect.encode_header(&mut encoded);
+        header[4..].copy_from_slice(&encoded[1..]);
         Some((header, pixels))
     }
 

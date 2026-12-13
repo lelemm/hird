@@ -8,8 +8,8 @@ struct Patch {
     header: DesktopFrame,
     image: egui::ColorImage,
 }
-fn decode(bytes: &[u8], previous: Option<[usize; 2]>) -> Option<Patch> {
-    let (header, rgba) = crate::desktop_frame::decode(bytes)?;
+fn decode(decoder: &mut hird_desktop_codec::Decoder, bytes: &[Vec<u8>], previous: Option<[usize; 2]>) -> Option<Patch> {
+    let (header, rgba) = crate::desktop_frame::picture(decoder, bytes)?;
     let [w, h] = [header.width as usize, header.height as usize];
     let size = [header.screen_width as usize, header.screen_height as usize];
     let image = egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
@@ -29,12 +29,12 @@ fn decode(bytes: &[u8], previous: Option<[usize; 2]>) -> Option<Patch> {
     Some(Patch { header, image })
 }
 struct Worker {
-    send: Sender<Vec<u8>>,
+    send: Sender<Vec<Vec<u8>>>,
     recv: Receiver<Option<Patch>>,
 }
 impl Worker {
     fn start(ctx: egui::Context) -> Option<Self> {
-        let (send, rx) = mpsc::channel::<Vec<u8>>();
+        let (send, rx) = mpsc::channel::<Vec<Vec<u8>>>();
         let (tx, recv) = mpsc::channel();
         std::thread::Builder::new()
             .name("desktop-picture".into())
@@ -42,8 +42,9 @@ impl Worker {
                 // Several rows of tiles may already be queued before the UI
                 // creates its texture. Only the first allocates a full screen.
                 let mut previous = None;
+                let mut decoder = Default::default();
                 while let Ok(bytes) = rx.recv() {
-                    let patch = decode(&bytes, previous);
+                    let patch = decode(&mut decoder, &bytes, previous);
                     if let Some(p) = &patch {
                         previous =
                             Some([p.header.screen_width.into(), p.header.screen_height.into()]);
@@ -175,7 +176,7 @@ mod tests {
         .encode_header(&mut bytes);
         bytes.extend(zstd::bulk::compress(&[255; 16], 1).unwrap());
         for previous in [None, Some([8, 8])] {
-            let image = decode(&bytes, previous).unwrap().image;
+            let image = decode(&mut Default::default(), std::slice::from_ref(&bytes), previous).unwrap().image;
             assert_eq!(image.size, [4, 3]);
             for (at, pixel) in image.pixels.iter().enumerate() {
                 let expected = if [5, 6, 9, 10].contains(&at) {
@@ -186,7 +187,7 @@ mod tests {
                 assert_eq!(*pixel, expected);
             }
         }
-        let patch = decode(&bytes, Some([4, 3])).unwrap();
+        let patch = decode(&mut Default::default(), &[bytes], Some([4, 3])).unwrap();
         assert_eq!(patch.image.size, [2, 2]);
         assert_eq!([patch.header.x, patch.header.y], [1, 1]);
     }

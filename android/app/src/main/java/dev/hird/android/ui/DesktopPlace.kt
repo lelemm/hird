@@ -137,6 +137,7 @@ internal fun DesktopPlace(
                         v.direct = direct
                         v.covered = with(density) { (bottom + rowHeight).roundToPx() - (h - areaHeight) }.coerceAtLeast(0)
                         store.desktopTile?.takeIf { it.stream == stream }?.let(v::present)
+                        store.desktopPointer?.takeIf { it.stream == stream }?.let(v::updatePointer)
                     })
             }
             val bar = Modifier.align(Alignment.BottomStart).padding(bottom = bottom).width(maxWidth - dockWidth)

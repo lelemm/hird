@@ -390,6 +390,8 @@ pub mod names {
     /// Hub → one window: its picture stream now shows another entry's session (the same
     /// machine reached another way); the window selects that entry.
     pub const DESKTOP_MOVED: &str = "hub/desktop/moved";
+    /// Hub → one opted-in window: cursor state, independent of pictures.
+    pub const DESKTOP_POINTER: &str = "hub/desktop/pointer";
     /// Window → hub: probe and save a typed address (`DesktopRef`), or refresh one.
     pub const DESKTOP_ADD: &str = "hub/desktop/add";
     /// Window → hub: forget a saved desktop and its pin (`DesktopRef`).

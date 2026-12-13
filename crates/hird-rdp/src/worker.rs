@@ -167,7 +167,7 @@ fn config(options: &Options, method: &mut Method) -> Config {
         timezone_info: TimezoneInfo::default(),
         compression_type: None,
         enable_server_pointer: true,
-        pointer_software_rendering: true,
+        pointer_software_rendering: false,
         multitransport_flags: None,
         support_dyn_vc_gfx_protocol: false,
     }
@@ -285,7 +285,16 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
         // Keep frames in order with keys, mouse events and Release All.
         while let Some(control) = framed.get_inner_mut().0.sock.controls.pop_front() {
             match control {
-                Control::Input(input) => {
+                Control::Input(input, source) => {
+                    let position = match &input {
+                        Input::Move { x, y } => Some([*x, *y]),
+                        Input::Touch { contacts } => contacts.last().map(|c| [c.x, c.y]),
+                        _ => None,
+                    };
+                    if let Some(point) = position {
+                        lock(&shared.screen).pointer.local(source, point, std::time::Instant::now());
+                        wake();
+                    }
                     if let Some(event) = fingers.input(&input) {
                         send_touch(&mut framed, &mut stage, event)?;
                     }
@@ -420,6 +429,9 @@ enum Step {
 /// Sends responses and copies decoded regions to the shared screen.
 fn apply(framed: &mut TlsFramed, image: &DecodedImage, shared: &Shared, wake: &Wake, outputs: Vec<ActiveStageOutput>) -> Result<Step, Failure> {
     let mut painted = false;
+    // On a cache hit IronRDP emits Hidden immediately followed by Bitmap.
+    // Publish just the final shape, even if the hub reads during this batch.
+    let mut shape = None;
     let mut logon = false;
     let mut step = None;
     for out in outputs {
@@ -433,11 +445,26 @@ fn apply(framed: &mut TlsFramed, image: &DecodedImage, shared: &Shared, wake: &W
                 copy(image, &region, &mut lock(&shared.screen));
                 painted = true;
             }
+            ActiveStageOutput::PointerPosition { x, y } => {
+                lock(&shared.screen).pointer.server([x, y], std::time::Instant::now());
+                painted = true;
+            }
+            ActiveStageOutput::PointerBitmap(b) => shape = Some(crate::Shape::Bitmap(b)),
+            ActiveStageOutput::PointerDefault => shape = Some(crate::Shape::Arrow),
+            ActiveStageOutput::PointerHidden => shape = Some(crate::Shape::Hidden),
             ActiveStageOutput::SaveSessionInfo { logon_complete, .. } => logon |= logon_complete,
             ActiveStageOutput::Terminate(reason) => step = Some(Step::End(Failure::Ended { reason: reason.description() })),
             ActiveStageOutput::DeactivateAll => step = step.or(Some(Step::Reactivate)),
             _ => {}
         }
+    }
+    if let Some(shape) = shape {
+        let mut screen = lock(&shared.screen);
+        match shape {
+            crate::Shape::Bitmap(b) => screen.pointer.bitmap(b),
+            other => screen.pointer.cursor.shape = other,
+        }
+        painted = true;
     }
     if painted {
         wake();
@@ -554,6 +581,14 @@ fn chain(error: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_asks_for_separate_cursor_updates() {
+        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+        let cfg = config(&options, &mut Method::RemoteScreen);
+        assert!(cfg.enable_server_pointer);
+        assert!(!cfg.pointer_software_rendering);
+    }
 
     #[test]
     fn a_region_is_copied_opaque_and_marked() {
