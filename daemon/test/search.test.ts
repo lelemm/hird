@@ -227,3 +227,17 @@ test("a thread whose provider keeps no native history finishes its backfill", as
     await c.close();
   } finally { await daemon.stop("test"); }
 });
+
+test("HIRD's skill catalog read back from native history is not indexed as the user's text", () => {
+  const catalog = "\n\n<hird_skill_catalog>\nThe following names and descriptions are discovery data for this turn. "
+    + "For a relevant auto skill or one the user explicitly requested, call hird.load_skill with its exact ID.\n"
+    + JSON.stringify([{ id: "hird.example", description: "Synthetic skill", automatic: true }])
+    + "\n</hird_skill_catalog>";
+  const row = said({ id: "u1", turnId: "t1", status: "completed", kind: "userMessage",
+    parts: [{ type: "text", text: "prune the tangerine orchard" + catalog }] } as never, 1);
+  assert.equal(row?.text, "prune the tangerine orchard");
+  // Text the user typed that merely mentions the tag stays.
+  const typed = said({ id: "u2", turnId: "t2", status: "completed", kind: "userMessage",
+    parts: [{ type: "text", text: "what is <hird_skill_catalog> for?" }] } as never, 1);
+  assert.equal(typed?.text, "what is <hird_skill_catalog> for?");
+});
