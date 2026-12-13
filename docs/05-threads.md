@@ -845,9 +845,13 @@ then reads **Resume thread discovery for this project**, which turns discovery b
 <a id="full-text-search-proposed-p631"></a>
 ### Full-text search (P631)
 
+**Built** (owner, 2026-12-13: "real implementation, not the spike"; P631, P664–P667).
 `hirdd` answers `search/text` when it announces `textSearch`. The target stores the
-index beside its journals and returns bounded pages. The interface and mesh experience
-below describe the intended clients of this target method.
+index beside its journals and returns bounded pages. The hub fans a search out to the
+targets (`hub/threads/findText`), the sidebar shows the answers under **In conversations**
+([07](07-ui.md#sidebar)), and agents search with the `search_threads` mesh tool
+([10](10-agent-mesh.md)). The indexer is a child process of `hirdd` at nice 19; queries run on
+a normal-priority worker thread with a read-only connection, never on the main thread.
 
 A query is at most 256 UTF-8 bytes. Only words count, quoted separately and joined
 with AND. Punctuation, quotes and operators have no special meaning. A page stops at
@@ -865,7 +869,10 @@ pages. Codex summaries for available threads precede full pages on the same prov
 connection. The child reads Claude sessions through the Agent SDK. When session
 messages lack timestamps, native-only items use their order ending at the thread's
 last activity. Journal timestamps take precedence. The indexer commits each page
-and its resume cursor together. Unavailable stores stay incomplete.
+and its resume cursor together. A store that is unavailable for now (the harness offline,
+the store away) is retried a minute later and its thread stays incomplete meanwhile. A
+thread whose provider keeps no native history, or whose instance is gone, is complete once
+its journal is read.
 
 - **What is indexed:** what was said. That is user messages, agent messages, agent-to-agent
   messages, proposed plans, and titles. **Tool output is not indexed.** Commands and file paths of tool calls
@@ -881,7 +888,7 @@ and its resume cursor together. Unavailable stores stay incomplete.
   incomplete and held only 277 user messages. The harness stores held 6.7 MB of said text:
   2.1 MB in 1.3 GB of Codex history, 4.6 MB in 488 MB of Claude Code sessions. So the harness
   read is needed. Each item is indexed as it is journaled, so that read happens once per
-  thread, as a backfill (*Proposed,* P666).
+  thread, as a backfill (P666).
 - **A query** uses `hub/threads/findText { query, prefix?, target?, cursor? }`. The sidebar
   can show title matches immediately from the cache. For **In conversations**, the hub
   asks one target or all of them and returns one merged page after the answers or the
@@ -893,7 +900,7 @@ and its resume cursor together. Unavailable stores stay incomplete.
   and `notSearched` with target ids and reasons (offline, unsupported, late or failed).
   A single-use cursor is bound to the caller and query options for up to five minutes.
   The hub resumes only targets with more pages and suppresses repeat threads.
-- **Order: newest first, one row per thread** (*Proposed,* P665). The row shows the thread's
+- **Order: newest first, one row per thread** (P665). The row shows the thread's
   newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
   grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
   p95 of 18 ms, and 137–159 ms for a prefix. The user's words are never read as query syntax.
