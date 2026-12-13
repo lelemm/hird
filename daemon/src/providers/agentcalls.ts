@@ -81,6 +81,7 @@ const MESH_KIND: Record<string, AgentCallKind> = {
   notify_when_done: "notify",
   list_threads: "list",
   find_thread: "list",
+  search_threads: "list",
 };
 
 /** The messages a `wait` handed over: `--- result from L (address A, id M):` then the text. */
@@ -145,6 +146,7 @@ export function meshAgentCall(tool: string, args: Json, result: string | null, i
       break;
     case "list_threads":
     case "find_thread":
+    case "search_threads":
       call.text = str(args.query);
       break;
   }
@@ -195,6 +197,7 @@ export function meshAgentCall(tool: string, args: Json, result: string | null, i
     case "read_thread":
     case "list_threads":
     case "find_thread":
+    case "search_threads":
       call.result = result;
       break;
     case "stop_thread":

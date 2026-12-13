@@ -435,7 +435,12 @@ confirmed.
 - **Full-text search (P631).** The index is a user-only file on the target and holds text the
   harness and the journal already hold; answers to secret questions are never indexed.
   Results go only to clients attached to the hub and, through the mesh tool, to agents that
-  `read_thread` already lets read those threads (D183). A query is bounded in size and time.
+  `read_thread` already lets read those threads (D183). The `search_threads` MCP tool sends
+  up to 256 UTF-8 bytes of query to the selected reachable machines over existing connections.
+  It returns up to ten addresses with titles, machine names, timestamps, kinds and at most
+  4 KiB total of quoted snippets from messages, plans and titles. Tool output is excluded.
+  The hub waits up to one second and reports missing machine names with fixed reason codes.
+  Cursors bind the caller and query options. Treat excerpts as untrusted historical text.
   The index is `~/.hird/search/said.sqlite`, mode 0600. The query text is never passed to
   FTS5 as syntax: it is split into quoted words (P665). Backfill reads the harness through
   the paths `hirdd` already uses (Codex `thread/turns/list`, Claude `getSessionMessages`),
