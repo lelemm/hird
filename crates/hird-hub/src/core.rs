@@ -5,7 +5,9 @@
 mod attach_tunnel;
 mod browser;
 mod catalog_changes;
+mod diagnostics;
 mod host_update;
+mod activity;
 mod index_feed;
 mod inbox;
 mod notifications;
@@ -20,12 +22,14 @@ mod telemetry;
 mod stream;
 mod terminal;
 mod transfer;
+mod tunnel;
 mod upload_preview;
 mod uploads;
 mod voice;
 mod voice_call;
 mod agent_call;
 
+use tunnel::TunnelOwner;
 pub use uploads::UploadLimits;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -96,19 +100,21 @@ const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub(crate) enum CoreEvent {
+    Activity(Result<attach::ActivityCounts, String>),
     NotificationAction(u64, String),
     NotificationDestination(attach::NotificationOpen, Vec<Key>),
     PendingModes(TargetId, u64, Vec<hird_protocol::ThreadSetModeParams>),
     /// A window connected; `remote`: over Tailscale, admitted as this host's own login.
-    /// `socket`: a handle on a TCP attach's socket, for its keepalive (P620).
-    Attached { client: ClientKey, tx: crate::attach_writer::Sender, remote: bool, socket: Option<socket2::Socket> },
+    /// Remote metadata carries the keepalive socket and current path (P620, P701).
+    Attached { client: ClientKey, tx: crate::attach_writer::Sender, remote: Option<crate::tailnet::Remote> },
     /// Raw interactive input from a window.
     ClientData { client: ClientKey, stream: StreamId, bytes: Vec<u8> },
     /// A message from a window.
     FromClient { client: ClientKey, message: Message, queued_at: Instant },
     LoadDumpFinished,
     /// A window went away.
-    Detached { client: ClientKey },
+    Detached { client: ClientKey, reason: crate::server::Disconnect },
+    PeerPaths(crate::tailnet::PeerPaths),
     /// Something happened on a target connection (supervisor id, generation).
     Conn { target: TargetId, supervisor: u64, generation: u64, event: ConnEvent },
     /// A batch of a thread's events is committed.
@@ -267,7 +273,10 @@ struct Client {
     icon_chunk_pending: bool,
     /// Attached over Tailscale (admitted as this host's login), not the local socket.
     remote: bool,
+    link: diagnostics::Link,
     view_lease: Option<String>,
+    /// A later hello reclaimed this run. Old in-flight bytes can still arrive.
+    dictation_superseded: bool,
     message_device: Option<hird_protocol::MessageDevice>,
     last_user_activity: Option<Instant>,
     viewer_connection: String,
@@ -286,6 +295,8 @@ struct Client {
     browser_watch: Option<Key>,
     /// Applies `hub/index/patch` (P619).
     index_patches: bool,
+    /// Last snapshot for a client that opted in (P711).
+    activity: Option<activity::Subscription>,
     /// Reads a full listing packed, served from the cache (P619).
     packed_index: bool,
     /// In the background (`hub/client/visibility`, P619).
@@ -358,9 +369,7 @@ enum Pending {
     Voice { client: ClientKey, id: RpcId, ask: voice::VoiceAsk },
     /// A `voiceCall/*` request from a window (or the hub's own hang-up).
     VoiceCall { client: ClientKey, id: RpcId, ask: voice_call::CallAsk },
-    PreviewOpen { socket: u64 },
-    /// `tunnel/open` for a window's tunnel over its attach connection (P380).
-    AttachTunnel { client: ClientKey, id: RpcId },
+    TunnelOpen { owner: TunnelOwner, opaque: bool },
     /// `daemon/handover`; **Update now** answers the window that asked.
     Handover { reply: Option<(ClientKey, RpcId)> },
     /// `provider/rateLimits` (D161).
@@ -430,6 +439,7 @@ struct Conn {
     /// This connection's instances as the transcriber choice needs them (capabilities folded,
     /// models dropped): docs/plan/voice.md, P392.
     transcribers: Vec<hird_protocol::ProviderDescriptor>,
+    opaque: hird_protocol::compress::OpaqueStreams,
     preview_streams: HashMap<StreamId, u64>,
     /// Target stream → attach stream, for windows' tunnels (P380).
     attach_tunnels: HashMap<StreamId, StreamId>,
@@ -640,6 +650,7 @@ pub(crate) struct Core {
     worker: Worker,
     tx: mpsc::UnboundedSender<CoreEvent>,
     clients: HashMap<ClientKey, Client>,
+    diagnostics: diagnostics::Diagnostics,
     targets: BTreeMap<TargetId, Target>,
     /// Threads some window has open, and which windows.
     open: HashMap<Key, BTreeSet<ClientKey>>,
@@ -660,6 +671,7 @@ pub(crate) struct Core {
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
     index_feed: index_feed::IndexFeed,
+    activity: activity::Feed,
     /// Each target's instances whose last scan was incomplete, from the hub's own sync.
     stale_instances: HashMap<TargetId, Vec<hird_protocol::InstanceId>>,
     batch: BTreeMap<Key, Vec<ThreadEventParams>>,
@@ -817,6 +829,7 @@ impl Core {
             worker,
             tx,
             clients: HashMap::new(),
+            diagnostics: diagnostics::Diagnostics::default(),
             targets: BTreeMap::new(),
             open: HashMap::new(),
             applied: HashMap::new(),
@@ -829,6 +842,7 @@ impl Core {
             notifications: Default::default(),
             thread_states,
             index_feed: Default::default(),
+            activity: Default::default(),
             stale_instances: HashMap::new(),
             batch: BTreeMap::new(),
             in_flight: loaded.in_flight,
@@ -960,7 +974,9 @@ impl Core {
             CoreEvent::RetentionTarget { target, method, input, reply } => self.retention_target_call(target, method, input, reply),
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
             CoreEvent::NotificationDestination(open, lineage) => self.show_notification_destination(open, &lineage),
-            CoreEvent::Attached { client, tx, remote, socket } => {
+            CoreEvent::Attached { client, tx, remote } => {
+                let is_remote = remote.is_some();
+                let (socket, path) = remote.map(|r| (r.socket, r.path)).unwrap_or_default();
                 self.clients.insert(
                     client,
                     Client {
@@ -968,8 +984,10 @@ impl Core {
                         hello: Hello::None,
                         icon_read_pending: false,
                         icon_chunk_pending: false,
-                        remote,
+                        remote: is_remote,
+                        link: diagnostics::Link::new(path),
                         view_lease: None,
+                        dictation_superseded: false,
                         message_device: None,
                         last_user_activity: None,
                         viewer_connection: new_id("view"),
@@ -984,6 +1002,7 @@ impl Core {
                         outbox: stream::Outbox::default(),
                         browser_watch: None,
                         index_patches: false,
+                        activity: None,
                         packed_index: false,
                         background: false,
                         socket,
@@ -1012,7 +1031,11 @@ impl Core {
                 self.window_service.record(started.elapsed());
             }
             CoreEvent::LoadDumpFinished => self.load_dump_pending = false,
-            CoreEvent::Detached { client } => self.on_detached(client),
+            CoreEvent::Detached { client, reason } => {
+                self.diagnostic_detach(client, reason);
+                self.on_detached(client);
+            }
+            CoreEvent::PeerPaths(paths) => self.diagnostic_paths(&paths),
             CoreEvent::Conn { target, supervisor, generation, event } => self.on_conn(&target, supervisor, generation, event),
             CoreEvent::Committed { target, thread, events, position } => self.on_committed(&target, thread, events, position),
             CoreEvent::AckCheckpoint(result) => self.on_ack_checkpoint(result),
@@ -1066,6 +1089,7 @@ impl Core {
                 self.respond_peer(&source, generation, id, names::MESH_SETTLE_THREAD, outcome);
             }
             CoreEvent::Broadcast(message) => self.broadcast(&message),
+            CoreEvent::Activity(result) => self.activity_ready(result),
             CoreEvent::IndexUpdated { target, thread, token } => self.index_updated(target, thread, token),
             CoreEvent::IndexRemoved { target, removed } => self.index_removed(target, removed),
             CoreEvent::IndexChanged(target) => {
@@ -1321,6 +1345,9 @@ impl Core {
                     self.reply(client, id, outcome);
                 }
             }
+            Message::Notification { method, params } if method == ext::names::DIAGNOSTICS_EVENTS => {
+                self.diagnostic_events(client, params);
+            }
             Message::Notification { method, params } if method == attach::names::BROWSER_HOST => {
                 if let Ok(update) = parse(params) {
                     self.browser_host_update(client, update);
@@ -1369,7 +1396,8 @@ impl Core {
             let result = self.on_hello(client, params);
             let compression = result.as_ref().ok().and_then(|r| r["compression"].as_str()).and_then(hird_protocol::compress::Algorithm::parse);
             let reports = self.cfg.host_update_report.is_some() || self.cfg.platform_update_report.is_some();
-            if compression.is_none() && !reports {
+            let configure = result.is_ok() && hello == Hello::None && self.clients.get(&client).is_some_and(|c| c.link.capable);
+            if compression.is_none() && !reports && !configure {
                 return Some(result);
             }
             // Agreed: a plain notice names the algorithm, then everything is compressed, the
@@ -1382,6 +1410,7 @@ impl Core {
             }
             // The answer first, then how the last update ended.
             self.reply(client, id.clone(), result);
+            if configure { self.diagnostic_config(client); }
             if reports {
                 self.host_update_report(client);
             }
@@ -1731,6 +1760,7 @@ impl Core {
                 if let Some(settings) = p.notifications { self.settings.hub.notifications = settings; }
                 if let Some(policy) = p.agent_call_policy { self.settings.hub.agent_call_policy = policy; }
                 if let Some(periods) = &p.agent_call_quiet_periods { self.settings.hub.agent_call_quiet_periods = periods.clone(); }
+                if let Some(on) = p.diagnostic_telemetry { self.settings.hub.diagnostic_telemetry = on; }
                 if let Some(on) = p.auto_settle_on_pr_merge {
                     if on != self.settings.hub.auto_settle_on_pr_merge {
                         self.settings.hub.auto_settle_on_pr_merge = on;
@@ -1752,6 +1782,7 @@ impl Core {
                     self.settings.hub = previous;
                     return Err(e);
                 }
+                if self.settings.hub.diagnostic_telemetry != previous.diagnostic_telemetry { self.diagnostic_setting_changed(); }
                 if p.time_zone.is_some() {
                     self.agent_call_quiet_changed();
                     self.broadcast(&Message::notification("hub/timeZone", json!({"configured": self.settings.hub.time_zone, "effective":self.settings.hub.effective_time_zone()})));
@@ -1864,6 +1895,7 @@ impl Core {
             name if name.starts_with("hub/terminal/") => self.terminal_request(client, id, name, params),
             name if name.starts_with("hub/voice/") => self.voice_request(client, id, name, params),
             attach::names::USER_ACTIVITY => { self.agent_call_user_activity(client); Some(Ok(json!({}))) },
+            attach::names::AGENT_CALL_ANSWER => Some(self.agent_call_answer(client, params)),
             attach::names::AGENT_CALL_DISMISS => Some(self.agent_call_dismiss(client, params)),
             name if name.starts_with("hub/voiceCall/") => self.voice_call_request(client, id, name, params),
             attach::names::PREVIEW_TUNNEL => match parse(params) {
@@ -2005,8 +2037,10 @@ impl Core {
             std::cmp::Ordering::Greater => Hello::HubOutdated,
             std::cmp::Ordering::Less => Hello::WindowOutdated,
         };
+        let first = self.clients.get(&client).is_some_and(|c| c.hello == Hello::None);
         if let Some(c) = self.clients.get_mut(&client) {
-            if c.hello == Hello::None && state == Hello::Attached {
+            c.hello = state;
+            if first && state == Hello::Attached {
                 c.message_device = hello.message_device.filter(|device| {
                     let name = &device.hostname;
                     !name.is_empty() && name.len() <= 253 && name.trim() == name
@@ -2014,7 +2048,13 @@ impl Core {
                         && matches!(device.kind, hird_protocol::MessageClientKind::Egui | hird_protocol::MessageClientKind::Android)
                 });
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
+                c.link.capable = hello.connection_diagnostics == Some(true);
+                self.diagnostics.register(client, c);
                 c.index_patches = hello.index_patches == Some(true);
+                if hello.activity_counts == Some(true) {
+                    c.activity = Some(Default::default());
+                    self.activity.dirty = true;
+                }
                 c.packed_index = hello.packed_index == Some(true);
                 c.feed_patches = hello.request_feed_patches == Some(true);
                 c.background = hello.background == Some(true);
@@ -2022,7 +2062,6 @@ impl Core {
                 let ms = hello.stream_coalesce_ms.unwrap_or(if c.remote { REMOTE_COALESCE_MS } else { 0 });
                 c.outbox.window = Duration::from_millis(u64::from(ms.min(500)));
             }
-            c.hello = state;
         }
         if state == Hello::Attached && self.clients.get(&client).is_some_and(|c| !c.background) {
             self.send_telemetry_snapshots(client);
@@ -2030,7 +2069,7 @@ impl Core {
         // The same window run attaching again: its old connection is dead even if this hub
         // has not seen it close (a phone's stalled link, P618). Its dictations end now, so the
         // window can start them again on this connection (one per thread on a target).
-        if state == Hello::Attached
+        if first && state == Hello::Attached
             && let Some(lease) = self.clients.get(&client).and_then(|c| c.view_lease.clone())
         {
             let old: Vec<ClientKey> = self.clients.iter()
@@ -2038,6 +2077,7 @@ impl Core {
                 .map(|(k, _)| *k)
                 .collect();
             for k in old {
+                if let Some(c) = self.clients.get_mut(&k) { c.dictation_superseded = true; }
                 self.voice_window_closed(k);
             }
         }
@@ -2172,6 +2212,7 @@ impl Core {
         if t.state == new {
             return;
         }
+        self.activity.dirty = true;
         t.state = new.clone();
         let step = match new.status {
             ConnectionStatus::Connecting => "connecting",
@@ -2274,6 +2315,7 @@ impl Core {
             self.send_kept(&t);
         }
         if !views.is_empty() {
+            self.activity.dirty = true;
             self.notify_all(ext::names::VIEW_CHANGED, to_value(&ext::ViewChangedParams { views }));
         }
     }
@@ -2288,6 +2330,7 @@ impl Core {
     /// A thread is gone from its target: its pin and mute go with it.
     fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) {
         let key = (target.clone(), thread.clone());
+        self.activity.budgets.remove(&hird_protocol::Address::new(target, thread));
         self.notifications.labels.remove(&key);
         self.notifications.snapshot(&key, &[]);
         self.release(NOTIFICATION_CLIENT, &key);
@@ -2533,6 +2576,7 @@ impl Core {
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
         self.index_target_removed(&p.id);
+        self.activity.budgets.retain(|root, _| root.target().as_ref() != Some(&p.id));
         self.browser_target_removed(&p.id);
         let id = p.id.clone();
         self.notifications.remove_target(&id);
@@ -2623,6 +2667,7 @@ impl Core {
                     terminal_streams: HashMap::new(),
                     voice_streams: HashMap::new(),
                     transcribers: Vec::new(),
+                    opaque: Default::default(),
                     preview_streams: HashMap::new(),
                     attach_tunnels: HashMap::new(),
                     subs: HashMap::new(),
@@ -2736,7 +2781,10 @@ impl Core {
                 Pending::IconGeneration(_) => {}, // status is read on reconnect, never retry the turn
                 Pending::Terminal { client, id, .. } => self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "target disconnected before answering terminal request"))),
                 Pending::Voice { ask: voice::VoiceAsk::Quiet, .. } => {}
-                Pending::Voice { client, id, ask: voice::VoiceAsk::Start(_) } => {
+                Pending::Voice { client, id, ask: voice::VoiceAsk::Start(opening) } => {
+                    if let Some(next) = opening.waiting {
+                        self.reply(next.client, next.id, Err(err(ErrorCode::TargetOffline, "the target disconnected before dictation could resume")));
+                    }
                     self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "the connection dropped before the dictation started; it may have started and ended")));
                 }
                 Pending::Voice { client, id, ask: voice::VoiceAsk::Stream } => self.reply(client, id, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped"))),
@@ -2812,7 +2860,8 @@ impl Core {
             conn.writer_load.queue.push();
             let len = bytes.len();
             conn.writer_load.queued_bytes.fetch_add(len, Ordering::Relaxed);
-            let compress = conn.session.compression();
+            // Capture the decision before a close can release the id while this frame waits.
+            let compress = conn.session.compression().filter(|_| !conn.opaque.contains_frame(&bytes));
             if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at, control, compress }).is_err() {
                 conn.writer_load.queue.cancel();
                 conn.writer_load.queued_bytes.fetch_sub(len, Ordering::Relaxed);
@@ -2879,6 +2928,7 @@ impl Core {
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
+        let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
         let new = ConnectionState {
@@ -2899,6 +2949,7 @@ impl Core {
                 worktrees,
                 worktree_base,
                 schedules,
+                remote_desktop,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
             update: None,
@@ -3154,6 +3205,9 @@ impl Core {
                     }
                 }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
+                if m == names::MESH_BUDGET && let Ok(result) = &outcome {
+                    self.activity.budget(id, result);
+                }
                 if outcome.is_ok() && let Some(thread) = user_message {
                     let target = id.clone();
                     self.worker.submit(move |s| match s.drafts.unsettle_on_send(&target, &thread) {
@@ -3270,10 +3324,9 @@ impl Core {
             Pending::UploadPreview(read) => self.on_preview_chunk(id, read, outcome),
             Pending::IconGeneration(ask) => self.icon_generation_response(id, ask, outcome),
             Pending::Terminal { client, id: rid, terminal } => self.terminal_response(id, client, rid, method, terminal, outcome),
-            Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, &ask, outcome),
+            Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, ask, outcome),
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
-            Pending::PreviewOpen { socket } => self.preview_opened(id, socket, outcome),
-            Pending::AttachTunnel { client, id: rid } => self.attach_tunnel_opened(id, client, rid, outcome),
+            Pending::TunnelOpen { owner, opaque } => self.tunnel_opened(id, owner, opaque, outcome),
             Pending::Receipt { message_id, receipt } => {
                 if outcome.is_ok() {
                     self.worker.submit(move |s| {
@@ -3445,6 +3498,9 @@ impl Core {
                 self.broadcast(&Self::routed_notification(id, &method, params));
             }
             Inbound::Other { method, params } => {
+                if method == names::MESH_BUDGET_CHANGED {
+                    self.activity.budget(id, &params);
+                }
                 if !self.inbox_notification(id, &method, &params) {
                     self.broadcast(&Self::routed_notification(id, &method, params));
                 }
@@ -4084,6 +4140,8 @@ impl Core {
             }
             name if name.starts_with("terminal/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub terminal methods"))),
             name if name.starts_with("voice/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice methods"))),
+            // Desktops belong to the hub (P698): an Entra token or a probe never reaches a window.
+            name if name.starts_with("desktop/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub desktop methods"))),
             name if name.starts_with("voiceCall/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice call methods"))),
             names::INITIALIZE | names::MESH_RELAY | names::MESH_DELIVER | names::MESH_RECEIPT | names::MESH_DELIVERY_RECEIPT | names::MESH_ROSTER | names::TUNNEL_OPEN => {
                 return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, format!("{method} is handled by the hub itself"))));
@@ -4516,6 +4574,10 @@ impl Core {
         if params.caller.target().as_ref() != Some(source) {
             let e = err(ErrorCode::PolicyDenied, "the calling thread does not belong to this target");
             self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(e));
+            return;
+        }
+        if let hird_protocol::MeshQuery::ConnectionDiagnostics(query) = &params.query {
+            self.diagnostic_query(source, generation, peer_id, query);
             return;
         }
         // Questions about the whole fleet are answered here, from the hub's own index.
@@ -4992,12 +5054,14 @@ impl Core {
             self.send_request_feed();
         }
         self.index_tick(now);
+        self.activity_tick(now);
         self.voice_call_tick(now);
         self.agent_call_tick(now);
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);
         self.icon_tick(now);
         self.expire_mesh_queries(now);
+        self.diagnostic_tick(now);
         self.expire_family_forecasts(now);
         self.poll_family_read_back(now);
         // Acknowledge what is committed.

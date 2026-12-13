@@ -17,7 +17,25 @@ use crate::app::HirdApp;
 pub(crate) struct VoiceCallUi {
     last: Option<CallOutcome>,
     /// A start the controller refused (or hird-core did), for its thread.
-    refused: Option<(ThreadKey, String)>,
+    pub(crate) refused: Option<(ThreadKey, String)>,
+    /// Renderer-local identity so repeated failures with identical text still change the frame.
+    pub(crate) attempt: Option<(ThreadKey, String)>,
+}
+
+/// Call actions from Telecom are independent of the selected thread and startup snapshot.
+/// The controller still validates the thread and invitation before forwarding any offer.
+pub(crate) fn live_command(app: &HirdApp, command: &str, payload: &Value) -> bool {
+    let id = match command {
+        "shell.answerAgentCall" | "shell.dismissAgentCall" => &payload["id"],
+        "shell.voiceCallStart" => &payload["incomingCallId"],
+        "shell.voiceCallEnd" | "shell.voiceCallPause" | "shell.voiceCallReady" => {
+            return app.voice_call.attempt.as_ref().is_some_and(|(key, id)| {
+                payload["attemptId"] == *id && app.client.voice_call().is_some_and(|c| &c.key == key)
+            });
+        }
+        _ => return false,
+    };
+    id.is_string() && app.client.incoming_agent_call.as_ref().is_some_and(|p| p["id"] == *id)
 }
 
 /// Where a composer's call is, as the renderers name it.
@@ -133,6 +151,9 @@ pub(crate) fn shell_view(app: &HirdApp) -> Option<Value> {
         .or_else(|| app.voice_call.last.as_ref().map(|o| &o.key))?;
     let mut result = view(app, key)?;
     result["key"] = json!(format!("thread:{key}"));
+    if let Some((_, id)) = app.voice_call.attempt.as_ref().filter(|(k, _)| k == key) {
+        result["attemptId"] = json!(id);
+    }
     Some(result)
 }
 
