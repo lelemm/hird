@@ -99,6 +99,8 @@ struct State {
     hidden: Vec<ThreadSummary>,
     lookups: Vec<String>,
     hold_mesh_reads: bool,
+    text_page: Option<Value>,
+    searches: Vec<Value>,
     held_mesh_reads: Vec<(u64, Message)>,
     hold_thread_open: Option<ThreadId>,
     held_thread_open: Option<(u64, Message, Vec<Message>)>,
@@ -595,6 +597,14 @@ impl FakeDaemon {
         self.lock().lookups.clone()
     }
 
+    pub fn text_page(&self, page: Value) {
+        self.lock().text_page = Some(page);
+    }
+
+    pub fn searches(&self) -> Vec<Value> {
+        self.lock().searches.clone()
+    }
+
     /// Hold mesh read replies while the target remains available for other traffic.
     pub fn hold_mesh_reads(&self) {
         self.lock().hold_mesh_reads = true;
@@ -906,7 +916,7 @@ impl FakeDaemon {
                         return;
                     }
                 }
-                if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY) {
+                if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY | names::SEARCH_TEXT) {
                     let mut s = self.lock();
                     if s.hold_mesh_reads {
                         s.held_mesh_reads.push((conn_id, reply));
@@ -1372,6 +1382,10 @@ impl FakeDaemon {
                 Ok(json!({}))
             }
             names::DISCOVERY_CAPS => Ok(json!({ "caps": s.caps.clone().unwrap_or_default() })),
+            names::SEARCH_TEXT => {
+                s.searches.push(params);
+                s.text_page.clone().ok_or_else(|| ErrorObject::new(ErrorCode::InternalError, "private index error"))
+            }
             names::THREAD_LOOKUP => {
                 let p: hird_protocol::ThreadLookupParams =
                     serde_json::from_value(params).map_err(bad)?;

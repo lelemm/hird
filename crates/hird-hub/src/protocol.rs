@@ -56,6 +56,8 @@ pub mod names {
     /// Window → hub: find threads across every target in the cached index, by id or by a
     /// fuzzy title match, one page at a time ([`crate::find`]).
     pub const THREADS_FIND: &str = "hub/threads/find";
+    /// Window → hub `{ query, prefix?, target?, cursor? }`: full-text hits, backfill and missed targets.
+    pub const THREADS_FIND_TEXT: &str = "hub/threads/findText";
     /// Window → hub `{ id, target? }`: find a thread by id on every connected target (or one),
     /// asking each `hirdd` — which asks its harnesses — when no index has it
     /// (`thread/lookup`). Result: [`LookupResult`].

@@ -8,7 +8,7 @@
 //! - `listTargets` — `list_targets`: names, reachability, and how many threads are active on
 //!   each (from the cached index). Names and counts only, never the threads.
 //!
-//! For the live `connectionDiagnostics` query see `core/diagnostics.rs`.
+//! For live queries see `core/diagnostics.rs` and `core/text_search.rs`.
 //! Everything here is pure: the core gathers the cached rows and calls these.
 
 use hird_protocol::{
@@ -84,6 +84,28 @@ pub fn find_reply(page: &FindResult, labels: &dyn Fn(&TargetId) -> Option<Target
         cursor: page.cursor.clone(),
         unanswered_targets: (!unanswered_targets.is_empty()).then_some(unanswered_targets),
     }
+}
+
+/// A bounded text page for an agent. Only public target labels and fixed failure reasons
+/// cross this boundary, never target errors or the full cached summary.
+pub(crate) fn text_reply(
+    rows: impl Iterator<Item = (TargetId, ThreadSummary, hird_protocol::TextHit)>,
+    cursor: Option<String>,
+    missed: std::collections::BTreeMap<TargetId, &'static str>,
+    names: &std::collections::HashMap<TargetId, TargetName>,
+) -> hird_protocol::SearchTextReply {
+    let results = rows.map(|(target, summary, h)| {
+        let labels = TargetLabels { name: names.get(&target).cloned(), reachable: true, providers: vec![] };
+        hird_protocol::FoundTextInfo {
+            thread: thread_info(&target, &summary, Some(&labels)),
+            kind: h.kind, at: h.at, snippet: h.snippet,
+        }
+    }).collect();
+    let not_searched = (!missed.is_empty()).then(|| missed.into_iter().map(|(id, reason)| hird_protocol::NotSearched {
+        target: names.get(&id).cloned().unwrap_or_else(|| TargetName::new(id.as_str())),
+        reason: reason.into(),
+    }).collect());
+    hird_protocol::SearchTextReply { results, cursor, not_searched }
 }
 
 /// Whether a thread counts as active for `list_targets`.
