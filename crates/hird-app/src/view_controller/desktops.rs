@@ -209,4 +209,32 @@ mod tests {
         assert!(app.client.desktops.stream.is_none());
         assert!(!app.client.desktops.keyboard);
     }
+    // A pill or "Open worker" link in the chat beside a desktop opens another thread: the
+    // desktop stays, and its chat follows (egui reads the desktop's thread, Android matches it
+    // against the shell's thread).
+    #[test]
+    fn a_thread_opened_from_the_desktop_chat_becomes_its_chat() {
+        use hird_core::demo::threads;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        sidebar_view::command(&mut app, &ctx, "sidebar.action", &json!({"action":"tab.desktops"})).unwrap();
+        let desktop: DesktopEntry = serde_json::from_value(json!({
+            "target":"devbox","host":"workstation","port":3389,"kind":"typed",
+            "state":"needsPassword","userName":"local","method":"nla","saved":true
+        }))
+        .unwrap();
+        let id = desktop.desktop.clone();
+        app.client.desktops.entries.insert(id.clone(), desktop);
+        let mut area = None;
+        command(&mut app, "desktop.select", &json!({"id":id}), &mut area);
+        let first = threads::orchestrator();
+        command(&mut app, "desktop.chat", &json!({"id":id,"thread":first.address(),"shown":true}), &mut area);
+        assert_eq!(app.client.desktops.thread(), Some(&first));
+        let worker = threads::index();
+        app.apply(vec![crate::app::Action::OpenAt(worker.clone(), None)]);
+        assert_eq!(app.ui.sidebar_tab, hird_core::schedules::SidebarTab::Desktops);
+        assert_eq!(app.client.desktops.selected.as_ref(), Some(&id));
+        assert_eq!(app.client.desktops.thread(), Some(&worker));
+        assert_eq!(selected_thread(&app), Some(&worker));
+    }
 }

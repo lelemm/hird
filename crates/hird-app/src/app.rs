@@ -2598,6 +2598,13 @@ impl HirdApp {
                 }
                 Action::TypeHere => self.type_here(),
                 Action::OpenAt(k, i) => {
+                    // A pill or worker link in the chat beside a desktop: that chat follows to
+                    // the opened thread, and the desktop stays (P698).
+                    if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops
+                        && let Some(id) = self.client.desktops.selected.clone()
+                    {
+                        self.client.desktops.threads.insert(id, k.clone());
+                    }
                     self.client.browser_interaction(Some(&k));
                     self.open(&k, i);
                 }
