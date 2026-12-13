@@ -45,6 +45,16 @@ open_enum! {
     pub enum ErrorCode fallback Unknown {
         /// The two sides have no protocol version in common. Frozen core.
         ProtocolUnsupported = "protocol_unsupported",
+        /// Target cannot host the sign-in page. Data contains `reason`.
+        EntraNotEligible = "entra_not_eligible",
+        /// PowerShell policy or the WebView runtime prevents sign-in. Data contains `reason`.
+        EntraPolicyBlocked = "entra_policy_blocked",
+        /// The page needs interaction.
+        EntraNeedsUser = "entra_needs_user",
+        /// Data contains `error`, `error_description` and, if present, `aadsts`.
+        EntraAuthority = "entra_authority",
+        /// The user closed the sign-in window or cancelled.
+        EntraCancelled = "entra_cancelled",
         /// The instance cannot be reached.
         ProviderUnavailable = "provider_unavailable",
         /// A `providerInstance/update` would point the instance at another store and lacks

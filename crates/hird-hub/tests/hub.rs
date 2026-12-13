@@ -560,6 +560,9 @@ fn routed_requests_pass_through_and_the_cache_answers_while_offline() {
     assert_eq!(ping, json!({}));
     let e = c.routed(&target, "initialize", json!({})).unwrap_err();
     assert_eq!(e.code.as_str(), codes::NOT_ROUTABLE);
+    // An Entra token must never cross to a window (P693).
+    let e = c.routed(&target, "desktop/entraSignIn", json!({ "resource": "r", "reqCnf": "k" })).unwrap_err();
+    assert_eq!(e.code.as_str(), codes::NOT_ROUTABLE);
     let e = c.routed(&hird_protocol::TargetId::new("nope"), "ping", json!({})).unwrap_err();
     assert_eq!(e.code.as_str(), "target_unknown");
 
