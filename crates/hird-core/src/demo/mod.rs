@@ -295,6 +295,7 @@ impl DemoHub {
             thread_family_retention: None,
             thread_family_delete: None,
             thread_wake: None,
+            finish_notice: Some(true),
             tailnet_machines: None,
             message_source: None,
             latest_family_retention: None,
@@ -760,7 +761,7 @@ impl Inner {
                         json!({
                             "target": k.target, "threadId": k.thread, "pinned": v.pinned, "settled": v.settled, "muted": v.muted,
                             "mutedUntil": v.muted_until.map(crate::time::format_rfc3339), "dismissed": v.dismissed,
-                            "unseen": v.unseen,
+                            "unseen": v.unseen, "finishNotice": v.finish_notice,
                         })
                     })
                     .collect();
@@ -941,6 +942,9 @@ impl Inner {
             }
             if let Some(u) = params.get("mutedUntil") {
                 v.muted_until = u.as_str().and_then(crate::time::parse_rfc3339);
+            }
+            if let Some(n) = params.get("finishNotice") {
+                v.finish_notice = n.as_str().map(hird_protocol::attach::FinishNotice::from);
             }
         }
     }
