@@ -112,17 +112,55 @@ whether phones can reach the hub there:
 
 ### Other machines on the tailnet (Proposed, P632)
 
-**Proposed** (owner's idea, 2026-12-11). Not built. Today only a target can take the hub. The
-list in **Transfer hub to…**, and installing a hub on another machine, gain a second group,
-**Other machines on your tailnet**: the machines of this hub's own Tailscale login that are
-online and run Linux or Windows, from `tailscale status`.
+**Proposed** (owner's idea, 2026-12-11). **Built, awaiting the owner's confirmation.** Only a
+target can take the hub. The **Transfer hub** section (Settings → Advanced, the one place a
+hub is installed on another machine) has a second group, **Other machines on your tailnet**:
+the machines of this hub's own Tailscale login that are online and run Linux or Windows, from
+`tailscale status --json` on the hub's computer.
 
-- Choosing one opens **Add an SSH connection** ([07](07-ui.md#adding-an-ssh-connection)) with
-  its name filled in: host-key confirmation, sign-in and key setup as for any SSH target.
+- **Which machines** (`hird_hub::tailnet::parse_machines`): every `Peer` whose `UserID` is
+  `Self.UserID`, or whose login is this host's login (without case); `Online` true; no ACL
+  `Tags`; not `ShareeNode` (shared in from another tailnet); `OS` `linux` or `windows`; with
+  at least one Tailscale address. A machine that an SSH target already names, by its
+  `HostName`, its MagicDNS name or that name's first label, or one of its addresses, is left
+  out. Each is listed with its name, its OS, and the host the form gets: the MagicDNS name when
+  the tailnet reports MagicDNS on (`CurrentTailnet.MagicDNSEnabled`), else its first IPv4
+  address. A machine that advertises SSH host keys (`sshHostKeys`) is marked *Tailscale SSH*.
+- **Choosing one** opens **Add an SSH connection** ([07](07-ui.md#adding-an-ssh-connection))
+  on Settings → Targets with its name and host filled in. Nothing is contacted until the user
+  presses **Setup**: host-key confirmation, sign-in and key setup as for any SSH target. The
+  window accepts only a host the hub listed.
 - Once it is a target, everything above applies unchanged: the same eligibility, the same
   warnings, the same transfer. No second way of copying a hub is added (invariant 1).
-- Tailscale lists the machines and still decides nothing about eligibility.
-- **Verify:** whether Tailscale SSH on that machine can stand in for the key setup.
+- Tailscale lists the machines and still decides nothing about eligibility. If Tailscale is
+  missing, stopped or logged out on the hub's computer, the group says so in one line and the
+  targets are judged as before.
+- **Protocol.** Additive: `hub/hello` answers `tailnetMachines: true`, and
+  `hub/transfer/candidates` adds `tailnet: { machines: [{ name, host, os, tailscaleSsh? }],
+  unavailable? }`. A window shows the group only when the hub announced it. egui and Android
+  draw it from the same view (`hird_core::settings::hubs::TailnetView`).
+
+**Tailscale SSH (the verification, 2026-12-12, Tailscale 1.104.7 and OpenSSH 10.6p2 on
+Arch).** A machine with Tailscale SSH (`tailscale set --ssh`: *"run an SSH server, permitting
+access per tailnet admin's declared policy"*) answers port 22 on its Tailscale addresses itself.
+Its server authenticates the connection by its Tailscale identity under the tailnet's SSH
+policy, not by a key or password: `tailscaled` carries the `NoClientAuth` path of its SSH
+server and has no `authorized_keys` handling. OpenSSH's client tries the `none` method first, so
+`ssh -o BatchMode=yes` gets in with no key when the policy's action is `accept`. **So it stands
+in for the key setup with no new code:** step 2 of the setup (log in without a password) works,
+the connection is ready at once, and HIRD records *access already in place* and installs no key
+(nothing to revoke). Limits, from the same sources: a policy with action `check` asks for a
+fresh browser sign-in (its `holdAndDelegate` / recheck path), which a batch session cannot
+give, so the setup fails there and the user signs in with a password or key as for any server
+(Tailscale SSH then still intercepts port 22 on the tailnet address, so use a host that reaches
+the machine's own `sshd`); and the hub's later reconnects need the policy to keep accepting.
+The installed CLI also names platforms where the server does not run (Synology, QNAP); the
+Windows client was not inspected here. On the owner's tailnet that day no machine advertised
+`sshHostKeys`. Every Linux machine answered port 22 with its own OpenSSH and refused the `none`
+method, so a key setup was needed there. `tailscale ssh` to such a machine refuses outright:
+it checks strictly against host keys that the machine never advertised. So HIRD fills the form
+with the machine's name and uses the system `ssh`, never `tailscale ssh`. HIRD stores nothing for it (invariant 12) and opens no
+extra session (invariant 1). The *Tailscale SSH* mark is information only.
 
 ## How it works (P409)
 
@@ -533,7 +571,9 @@ stuck, with why, without asking again. Settings → Targets lists it in its own 
 section ([07 UI](07-ui.md#targets)).
 
 Attach (window/phone ⇄ hub):
-- `hub/transfer/candidates {}` → `{ candidates: [{ targetId, label, eligible, reason?, warning? }] }`
+- `hub/transfer/candidates {}` → `{ candidates: [{ targetId, label, eligible, reason?, warning? }],
+  tailnet?: { machines: [{ name, host, os, tailscaleSsh? }], unavailable? } }` — `tailnet` from a
+  hub whose hello said `tailnetMachines: true` ([P632](#other-machines-on-the-tailnet-proposed-p632)).
 - `hub/transfer/start { opId, targetId }` → `{ }` once accepted; then progress notifications.
 - `hub/transfer/confirm { opId, accept }` → `{ }` once the waiting route decision is accepted.
   A mismatched or completed operation id is refused.

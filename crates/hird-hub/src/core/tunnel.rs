@@ -10,6 +10,8 @@ use super::{ClientKey, Conn, Core, ErrorCode, ErrorObject, Pending, RpcId, Targe
 pub(super) enum TunnelOwner {
     Preview { socket: u64 },
     Attach { client: ClientKey, id: RpcId },
+    /// A desktop's session (docs/18-desktop.md): opaque, RDP inside TLS.
+    Desktop { desktop: hird_protocol::attach::DesktopRef, attempt: u64 },
 }
 
 impl Core {
@@ -31,6 +33,7 @@ impl Core {
         match owner {
             TunnelOwner::Preview { socket } => self.preview_opened(target, socket, opened),
             TunnelOwner::Attach { client, id } => self.attach_tunnel_opened(target, client, id, opened),
+            TunnelOwner::Desktop { desktop, attempt } => self.desktop_tunnel_opened(target, &desktop, attempt, opened),
         }
     }
 }

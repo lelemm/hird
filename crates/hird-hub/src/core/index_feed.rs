@@ -208,7 +208,8 @@ impl Core {
     }
 
     /// `hub/client/visibility`.
-    pub(super) fn client_visibility(&mut self, client: super::ClientKey, background: bool) -> attach::ClientVisibilityResult {
+    pub(super) fn client_visibility(&mut self, client: super::ClientKey, params: attach::ClientVisibilityParams) -> attach::ClientVisibilityResult {
+        let attach::ClientVisibilityParams { background, resume } = params;
         let Some(c) = self.clients.get_mut(&client) else { return Default::default() };
         let was = std::mem::replace(&mut c.background, background);
         c.follow_background();
@@ -226,8 +227,19 @@ impl Core {
         c.index_stale.clear();
         // Their live events stay held until the window's resubscription has sent the catch-up
         // (`hold`), so nothing newer than the gap arrives ahead of it.
-        let missed: Vec<_> = c.missed_events.drain().filter(|key| c.subs.contains(key)).collect();
+        let mut missed: Vec<_> = c.missed_events.drain().filter(|key| c.subs.contains(key)).collect();
         c.resuming.extend(missed.iter().cloned());
+        // A visibility hint can only shorten a replay the client is already
+        // owed. It cannot subscribe to a new thread or bypass a reset.
+        if let Some(view) = resume {
+            let key = (view.target, view.thread_id);
+            if let Some(index) = missed.iter().position(|k| *k == key)
+                && self.replay_since(client, &key, view.position)
+            {
+                missed.swap_remove(index);
+                if let Some(c) = self.clients.get_mut(&client) { c.resuming.remove(&key); }
+            }
+        }
         let mut resubscribe: Vec<attach::ThreadRef> = missed.into_iter()
             .map(|(target, thread_id)| attach::ThreadRef { target, thread_id })
             .collect();
