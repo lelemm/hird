@@ -129,7 +129,7 @@ fn config(options: &Options, method: &mut Method) -> Config {
     Config {
         desktop_size: DesktopSize { width: options.width, height: options.height },
         monitor_layout: None,
-        desktop_scale_factor: 0,
+        desktop_scale_factor: options.scale.filter(|s| (100..=500).contains(s)).unwrap_or(0),
         desktop_physical_size: None,
         desktop_orientation: None,
         device_scale_factor: None,
@@ -297,7 +297,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                         }
                     }
                 }
-                Control::Resize { width, height } => resize(&mut framed, &mut stage, width, height)?,
+                Control::Resize { width, height, scale } => resize(&mut framed, &mut stage, width, height, scale)?,
                 Control::Visible(visible) => show(&mut framed, &stage, &activation, visible)?,
             }
         }
@@ -313,9 +313,9 @@ fn send_touch(framed: &mut TlsFramed, stage: &mut ActiveStage, event: ironrdp_rd
 }
 
 /// Asks for a new size over Display Control; ignored until the channel is ready.
-fn resize(framed: &mut TlsFramed, stage: &mut ActiveStage, width: u16, height: u16) -> Result<(), Failure> {
+fn resize(framed: &mut TlsFramed, stage: &mut ActiveStage, width: u16, height: u16, scale: Option<u32>) -> Result<(), Failure> {
     let (w, h) = MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
-    if let Some(frame) = stage.encode_resize(w, h, None, None) {
+    if let Some(frame) = stage.encode_resize(w, h, scale.filter(|s| (100..=500).contains(s)), None) {
         let frame = frame.map_err(|e| Failure::Other(format!("The resize could not be sent: {e}")))?;
         framed.write_all(&frame).map_err(|e| Failure::Other(format!("The connection to the remote desktop failed: {e}")))?;
     }
