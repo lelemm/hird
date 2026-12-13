@@ -8,6 +8,7 @@ mod catalog_changes;
 mod desktop;
 mod diagnostics;
 mod host_update;
+mod activity;
 mod index_feed;
 mod inbox;
 mod notifications;
@@ -100,6 +101,7 @@ const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub(crate) enum CoreEvent {
+    Activity(Result<attach::ActivityCounts, String>),
     NotificationAction(u64, String),
     NotificationDestination(attach::NotificationOpen, Vec<Key>),
     PendingModes(TargetId, u64, Vec<hird_protocol::ThreadSetModeParams>),
@@ -296,6 +298,8 @@ struct Client {
     browser_watch: Option<Key>,
     /// Applies `hub/index/patch` (P619).
     index_patches: bool,
+    /// Last snapshot for a client that opted in (P711).
+    activity: Option<activity::Subscription>,
     /// Reads a full listing packed, served from the cache (P619).
     packed_index: bool,
     /// In the background (`hub/client/visibility`, P619).
@@ -676,6 +680,7 @@ pub(crate) struct Core {
     notifications: notifications::Notifications,
     thread_states: HashMap<Key, ThreadState>,
     index_feed: index_feed::IndexFeed,
+    activity: activity::Feed,
     /// Each target's instances whose last scan was incomplete, from the hub's own sync.
     stale_instances: HashMap<TargetId, Vec<hird_protocol::InstanceId>>,
     batch: BTreeMap<Key, Vec<ThreadEventParams>>,
@@ -847,6 +852,7 @@ impl Core {
             notifications: Default::default(),
             thread_states,
             index_feed: Default::default(),
+            activity: Default::default(),
             stale_instances: HashMap::new(),
             batch: BTreeMap::new(),
             in_flight: loaded.in_flight,
@@ -1007,6 +1013,7 @@ impl Core {
                         outbox: stream::Outbox::default(),
                         browser_watch: None,
                         index_patches: false,
+                        activity: None,
                         packed_index: false,
                         background: false,
                         socket,
@@ -1093,6 +1100,7 @@ impl Core {
                 self.respond_peer(&source, generation, id, names::MESH_SETTLE_THREAD, outcome);
             }
             CoreEvent::Broadcast(message) => self.broadcast(&message),
+            CoreEvent::Activity(result) => self.activity_ready(result),
             CoreEvent::IndexUpdated { target, thread, token } => self.index_updated(target, thread, token),
             CoreEvent::IndexRemoved { target, removed } => self.index_removed(target, removed),
             CoreEvent::IndexChanged(target) => {
@@ -1616,7 +1624,7 @@ impl Core {
             attach::names::INDEX_ROWS => self.index_rows(client, id, params),
             attach::names::INDEX_GET => Some(parse::<attach::ThreadRef>(params).map(|t| to_value(&self.index_get(client, &t)))),
             attach::names::CLIENT_VISIBILITY => Some(parse::<attach::ClientVisibilityParams>(params)
-                .map(|p| to_value(&self.client_visibility(client, p.background)))),
+                .map(|p| to_value(&self.client_visibility(client, p)))),
             attach::names::NOTIFICATIONS_SUBSCRIBE => {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.feed = true;
@@ -2057,6 +2065,10 @@ impl Core {
                 c.link.capable = hello.connection_diagnostics == Some(true);
                 self.diagnostics.register(client, c);
                 c.index_patches = hello.index_patches == Some(true);
+                if hello.activity_counts == Some(true) {
+                    c.activity = Some(Default::default());
+                    self.activity.dirty = true;
+                }
                 c.packed_index = hello.packed_index == Some(true);
                 c.feed_patches = hello.request_feed_patches == Some(true);
                 c.background = hello.background == Some(true);
@@ -2102,6 +2114,7 @@ impl Core {
             thread_family_delete: Some(true),
             message_source: Some(true),
             thread_wake: Some(true),
+            tailnet_machines: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
             compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
         }))
@@ -2214,6 +2227,7 @@ impl Core {
         if t.state == new {
             return;
         }
+        self.activity.dirty = true;
         t.state = new.clone();
         let step = match new.status {
             ConnectionStatus::Connecting => "connecting",
@@ -2316,6 +2330,7 @@ impl Core {
             self.send_kept(&t);
         }
         if !views.is_empty() {
+            self.activity.dirty = true;
             self.notify_all(ext::names::VIEW_CHANGED, to_value(&ext::ViewChangedParams { views }));
         }
     }
@@ -2330,6 +2345,7 @@ impl Core {
     /// A thread is gone from its target: its pin and mute go with it.
     fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) {
         let key = (target.clone(), thread.clone());
+        self.activity.budgets.remove(&hird_protocol::Address::new(target, thread));
         self.notifications.labels.remove(&key);
         self.notifications.snapshot(&key, &[]);
         self.release(NOTIFICATION_CLIENT, &key);
@@ -2575,6 +2591,7 @@ impl Core {
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
         self.index_target_removed(&p.id);
+        self.activity.budgets.retain(|root, _| root.target().as_ref() != Some(&p.id));
         self.browser_target_removed(&p.id);
         let id = p.id.clone();
         self.notifications.remove_target(&id);
@@ -3205,6 +3222,9 @@ impl Core {
                     }
                 }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
+                if m == names::MESH_BUDGET && let Ok(result) = &outcome {
+                    self.activity.budget(id, result);
+                }
                 if outcome.is_ok() && let Some(thread) = user_message {
                     let target = id.clone();
                     self.worker.submit(move |s| match s.drafts.unsettle_on_send(&target, &thread) {
@@ -3498,6 +3518,9 @@ impl Core {
                 self.broadcast(&Self::routed_notification(id, &method, params));
             }
             Inbound::Other { method, params } => {
+                if method == names::MESH_BUDGET_CHANGED {
+                    self.activity.budget(id, &params);
+                }
                 if !self.inbox_notification(id, &method, &params) {
                     self.broadcast(&Self::routed_notification(id, &method, params));
                 }
@@ -3907,16 +3930,22 @@ impl Core {
     /// live events, so nothing it is sent can arrive ahead of what it missed.
     fn catch_up(&mut self, client: ClientKey, key: &Key, request: &ThreadSubscribeParams) {
         let (Some(epoch), Some(after)) = (request.epoch, request.after_seq) else { return };
-        let Some(head) = self.committed.get(key).copied() else { return };
-        if head.epoch != epoch || after >= head.seq {
-            return;
+        if self.replay_since(client, key, JournalPosition { epoch, seq: after }) {
+            self.caught_up.insert((client, key.clone()), after);
         }
-        let Some(missed) = self.rings.since(key, epoch, after, head) else { return };
-        self.caught_up.insert((client, key.clone()), after);
+    }
+
+    /// Replay only a complete gap. Both subscribe and the foreground transition
+    /// run on the core loop, before newer live events can pass the replay.
+    fn replay_since(&mut self, client: ClientKey, key: &Key, position: JournalPosition) -> bool {
+        let Some(head) = self.committed.get(key).copied() else { return false };
+        if head.epoch != position.epoch || position.seq >= head.seq { return false; }
+        let Some(missed) = self.rings.since(key, position.epoch, position.seq, head) else { return false };
         if let Some(c) = self.clients.get_mut(&client) {
             c.outbox.replayed(key, head.seq);
         }
         self.send_thread_events(client, &key.0, missed);
+        true
     }
 
     /// The answer to a window's subscription: `replay` from its own position when it was
@@ -4213,6 +4242,9 @@ impl Core {
         }
         if method == names::PROJECT_CHANGE_FOLDER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectChangeFolder)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target does not support changing project folders.")));
+        }
+        if method == names::PROJECT_SET_DEFAULT_TIER && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectDefaultTier)) {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot keep a project's default mode; update it first.")));
         }
         if method == names::PROJECT_CLONE && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone)) {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This target's hirdd cannot clone repositories; update it first.")));
@@ -5051,6 +5083,7 @@ impl Core {
             self.send_request_feed();
         }
         self.index_tick(now);
+        self.activity_tick(now);
         self.voice_call_tick(now);
         self.desktops_tick(now);
         self.agent_call_tick(now);

@@ -549,6 +549,7 @@ pub fn metrics() -> Value {
         "agentsPill": { "shortHeight": 420.0, "width": crate::agents::PILL_WIDTH, "radius": crate::agents::PILL_WIDTH / 2.0,
             "padding": (crate::agents::PILL_WIDTH - row::ICON_HIT) / 2.0 - line::HAIRLINE,
             "harness": crate::agents::PILL_ICON,
+            "count": crate::agents::PILL_COUNT, "denominator": crate::agents::PILL_DENOMINATOR,
             "corner": text::UI.size + 2.0 * space::HAIR,
             "row": crate::agents::PILL_ROW, "label": crate::agents::GLYPH_H,
             "ruleMargin": (crate::agents::SEP_H - line::HAIRLINE) / 2.0,

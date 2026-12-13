@@ -12,7 +12,7 @@ use support::{Client, FakeDaemon, Home, RunningHub, wait_until};
 use hird_hub::client::HubClient;
 use hird_hub::protocol::names as ext;
 use hird_hub::settings::Settings;
-use hird_hub::tailnet::{Tailnet, ThisNode};
+use hird_hub::tailnet::{Tailnet, TailnetPeer, ThisNode};
 use hird_hub::transfer::{HubAsset, TransferHost, UNREACHABLE_FIELD, WslService};
 use hird_hub::{ExitReason, HubConfig, HubError};
 use hird_protocol::attach::{self, HubMoved, HubTransferCandidatesResult, HubTransferProgress, TargetEntry, TargetTransport, hub_transfer};
@@ -231,6 +231,71 @@ fn every_target_is_listed_with_why_it_cannot_take_the_hub() {
     // Asking to move there anyway is refused at once.
     let e = c.call(attach::names::TRANSFER_START, json!({ "opId": "op-1", "targetId": x })).unwrap_err();
     assert_eq!(e.code.as_str(), hub_transfer::codes::NOT_ELIGIBLE);
+    hub.shutdown();
+}
+
+/// A tailnet whose other machines the test sets (P632).
+struct MachinesTailnet(Arc<Mutex<Result<Vec<TailnetPeer>, String>>>);
+
+impl Tailnet for MachinesTailnet {
+    fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>> {
+        FakeTailnet.this_node()
+    }
+    fn login_of(&self, peer: IpAddr) -> BoxFuture<'static, Result<String, String>> {
+        FakeTailnet.login_of(peer)
+    }
+    fn machines(&self) -> BoxFuture<'static, Result<Vec<TailnetPeer>, String>> {
+        let answer = self.0.lock().unwrap().clone();
+        Box::pin(async move { answer })
+    }
+}
+
+fn peer(name: &str, dns: &str, ip: [u8; 4], tailscale_ssh: bool) -> TailnetPeer {
+    TailnetPeer { name: name.into(), dns_name: Some(dns.into()), addresses: vec![IpAddr::from(ip)], os: "linux".into(), tailscale_ssh }
+}
+
+/// P632: the machines of the hub's tailnet that are not targets yet are listed beside the
+/// targets; listing one grants nothing, and the targets are judged exactly as before.
+#[test]
+fn other_machines_of_the_tailnet_are_listed_and_grant_nothing() {
+    let s = setup();
+    let machines = Arc::new(Mutex::new(Ok(vec![
+        // x is already a target (its SSH host is this machine's MagicDNS name): not listed again.
+        peer("x", "x.example", [100, 64, 0, 2], false),
+        peer("spare", "spare.tail0.ts.net", [100, 64, 0, 3], true),
+    ])));
+    let mut cfg = config(&s, HUB);
+    cfg.tailnet = Arc::new(MachinesTailnet(machines.clone()));
+    let hub = s.home.start_with(cfg);
+    let c = Client { link: HubClient::connect(&hub.socket).unwrap() };
+    let hello = c.call(attach::names::HELLO, json!({ "build": HUB })).expect("hello");
+    assert_eq!(hello["tailnetMachines"], json!(true), "the capability is announced in hub/hello");
+    let (x, y, here, w) = targets(&c);
+
+    let r = candidates(&c);
+    assert_eq!(reason(&r, &x), None, "eligibility of targets is unchanged");
+    assert_eq!(reason(&r, &y).as_deref(), Some("Update HIRD on that target first."));
+    assert_eq!(r.candidates.len(), 4, "a tailnet machine is not a candidate: {:?}", [&x, &y, &here, &w]);
+    let group = r.tailnet.expect("the tailnet group");
+    assert_eq!(group.unavailable, None);
+    assert_eq!(group.machines, vec![attach::HubTailnetMachine {
+        name: "spare".into(), host: "spare.tail0.ts.net".into(), os: "linux".into(), tailscale_ssh: true,
+    }]);
+    // Being on the tailnet grants nothing: there is no target by that name to move to.
+    let e = c.call(attach::names::TRANSFER_START, json!({ "opId": "op-tailnet", "targetId": "spare" }));
+    assert!(e.is_err(), "no target named spare: {e:?}");
+    assert!(calls(&s.x).iter().all(|m| m == names::HUB_HOST_PROBE), "nothing but the probe reached x");
+
+    // Once added as an SSH target with that name, it leaves the group.
+    add(&c, "spare", &json!({ "kind": "ssh", "host": "100.64.0.3" }));
+    let group = candidates(&c).tailnet.unwrap();
+    assert!(group.machines.is_empty(), "named by its address: {group:?}");
+
+    // Tailscale stopped on the hub's computer: the group says why, the targets are still judged.
+    *machines.lock().unwrap() = Err("Tailscale is not running on this host (state: Stopped).".into());
+    let r = candidates(&c);
+    assert_eq!(reason(&r, &x), None);
+    assert_eq!(r.tailnet.unwrap().unavailable.as_deref(), Some("Tailscale is not running on this host (state: Stopped)."));
     hub.shutdown();
 }
 

@@ -34,6 +34,7 @@ import type {
   Timestamp,
   TokenUsage,
   TranscriptionOffer,
+  HarnessMaintenance,
   TurnId,
   TurnOrigin,
   TurnStatus,
@@ -162,6 +163,11 @@ export interface ProbeResult {
    */
   transcription?: TranscriptionOffer | null;
   imageGenerationBackend?: string;
+  /**
+   * What the user can do to the harness from Settings (P633, *Proposed*), with the
+   * `harnessSignIn` / `harnessUpdate` / `harnessDaemonRestart` capabilities that offer it.
+   */
+  maintenance?: HarnessMaintenance | null;
 }
 
 export interface StartThreadParams {
@@ -406,6 +412,12 @@ export type ProviderEvent =
       error?: string | null;
       usage?: TokenUsage | null;
       at?: Timestamp;
+      /**
+       * The account's usage limit ended this turn (`limitReached`, P630), as the harness
+       * reported it distinctly from other failures. `resetsAt`: when the limit resets, as the
+       * harness reported it; absent when it did not say.
+       */
+      limit?: { resetsAt?: Timestamp | null };
       persisted?: (error?: unknown) => void;
     }
   | { type: "itemStarted"; thread: NativeId; item: Item }
@@ -498,6 +510,13 @@ export interface HarnessProvider {
   /** One private, tool-free text completion, kept outside the conversation index. */
   completeEphemeral?(model: string, input: string, options: { effort: string; instructions: string }, signal: AbortSignal): Promise<string | null>;
   explainCommand?(model: string, command: string, signal?: AbortSignal): Promise<string | null>;
+  /**
+   * The harness's own command for a maintenance action on this instance (P633), or null when
+   * it has none. Run by `hirdd` only on the user's click (`providerInstance/maintain`).
+   */
+  maintenanceCommand?: import("./maintenance.js").MaintenanceCommands;
+  /** A maintenance step finished well (an update may have moved the harness): look again. */
+  maintenanceDone?(): void;
   /** Install, sign-in, backend, models. Called at start, on `provider/refresh`, on `descriptorChanged`. */
   probe(): Promise<ProbeResult>;
   /** One page of the conversation listing, for the thread index (see `ScanRequest`). */

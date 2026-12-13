@@ -344,11 +344,12 @@ pub struct FeatureSet {
     missing_project_icon_read: bool,
     missing_request_dismiss: bool,
     missing_schedules: bool,
+    missing_project_default_tier: bool,
 }
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_remote_desktop: false, missing_entra_sign_in: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_schedules: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_remote_desktop: false, missing_entra_sign_in: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_project_default_tier: false, missing_schedules: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -383,6 +384,7 @@ impl FeatureSet {
         self.missing_message_source = !features.contains(&Capability::MessageSource);
         self.missing_thread_family_delete = !features.contains(&Capability::ThreadFamilyDelete);
         self.missing_schedules = !features.contains(&Capability::Schedules);
+        self.missing_project_default_tier = !features.contains(&Capability::ProjectDefaultTier);
         self
     }
 
@@ -394,6 +396,7 @@ impl FeatureSet {
         if method.starts_with("terminal/") { self.missing_terminal = true; }
         if method == crate::methods::names::PROJECT_ICON_GENERATE { self.missing_project_icon_generate = true; }
         if method == crate::methods::names::PROJECT_CLONE { self.missing_project_clone = true; }
+        if method == crate::methods::names::PROJECT_SET_DEFAULT_TIER { self.missing_project_default_tier = true; }
         if matches!(method, crate::methods::names::DESKTOP_ENTRA_SIGN_IN | crate::methods::names::DESKTOP_ENTRA_SIGN_IN_REMOVE) {
             self.missing_entra_sign_in = true;
         } else if method.starts_with("desktop/") {
@@ -457,6 +460,7 @@ impl FeatureSet {
             || self.missing_thread_wake && *capability == Capability::ThreadWake
             || self.missing_project_change_folder && *capability == Capability::ProjectChangeFolder
             || self.missing_project_clone && *capability == Capability::ProjectClone
+            || self.missing_project_default_tier && *capability == Capability::ProjectDefaultTier
             || self.missing_worktrees && *capability == Capability::Worktrees
             || self.missing_entra_sign_in && *capability == Capability::EntraSignIn
             || self.missing_remote_desktop && *capability == Capability::RemoteDesktop

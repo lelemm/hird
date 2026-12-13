@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import dev.hird.android.BuildConfig
@@ -34,7 +35,20 @@ internal object PhoneState {
         for (rt in HirdRuntime.running.values) rt.diagnostics?.event(event)
     }
 
-    fun visible(on: Boolean) = emit(LinkEvent(System.currentTimeMillis(), "app", if (on) 1 else 0))
+    private val wake = ScreenWake()
+    private var powerManager: PowerManager? = null
+
+    private fun screenOn() {
+        if (wake.consume(SystemClock.elapsedRealtime())) {
+            // Keep the hub in notification mode until onStart actually shows it.
+            HirdRuntime.controller?.send("shell.wake")
+        }
+    }
+
+    fun visible(on: Boolean) {
+        if (on) screenOn() else wake.hidden(SystemClock.elapsedRealtime(), powerManager?.isInteractive == false)
+        emit(LinkEvent(System.currentTimeMillis(), "app", if (on) 1 else 0))
+    }
 
     fun service(running: Boolean) {
         if (running == service) return
@@ -45,6 +59,7 @@ internal object PhoneState {
     fun watchPower(context: Context) {
         if (watching) return
         val manager = context.getSystemService(PowerManager::class.java) ?: return
+        powerManager = manager
         fun update() {
             val bits = (if (manager.isDeviceIdleMode) 1L else 0L) or (if (manager.isPowerSaveMode) 2L else 0L)
             if (bits == power?.value) return
@@ -53,10 +68,23 @@ internal object PhoneState {
             emit(event)
         }
         val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = update()
+            override fun onReceive(context: Context, intent: Intent) {
+                val code = when (intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> 4L
+                    Intent.ACTION_SCREEN_ON -> 5L
+                    Intent.ACTION_USER_PRESENT -> 6L
+                    else -> return update()
+                }
+                emit(LinkEvent(System.currentTimeMillis(), "app", code))
+                if (code == 4L) wake.off(SystemClock.elapsedRealtime(), HirdRuntime.shown)
+                else screenOn()
+            }
         }
         val filter = IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED).apply {
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
         }
         watching = runCatching {
             ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -96,5 +124,31 @@ internal object PhoneState {
         network = event
         if (mobileVpn != before) HirdRuntime.broadcast("shell.networkState", mapOf("mobileVpn" to mobileVpn))
         emit(event)
+    }
+}
+
+// onStop and SCREEN_OFF may arrive in either order. elapsedRealtime includes
+// deep sleep. Only the app that was in view needs to warm its selected hub.
+internal class ScreenWake {
+    private var hiddenAt: Long? = null
+    private var offAt: Long? = null
+
+    fun hidden(now: Long, screenOff: Boolean) {
+        hiddenAt = now
+        if (screenOff && offAt == null) offAt = now
+    }
+
+    fun off(now: Long, shown: Boolean) {
+        if (shown || hiddenAt?.let { now - it <= 2_000 } == true) {
+            if (offAt == null) offAt = now
+        }
+        hiddenAt = null
+    }
+
+    fun consume(now: Long): Boolean {
+        val start = offAt ?: return false
+        offAt = null
+        hiddenAt = null
+        return now - start >= 10_000
     }
 }

@@ -128,12 +128,17 @@ import type {
   ProjectResolveParams,
   ProjectResolveResult,
   ProjectResult,
+  ProjectSetDefaultTierParams,
   ProjectSetDiscoveryParams,
   ProviderInstanceAddParams,
   ProviderInstanceListResult,
+  ProviderInstanceMaintainParams,
+  ProviderInstanceMaintainResult,
+  ProviderInstanceMaintenanceParams,
   ProviderInstanceRemoveParams,
   ProviderInstanceResult,
   ProviderInstanceSetModelEnabledParams,
+  ProviderInstanceSignInCodeParams,
   ProviderInstanceUpdateParams,
   ProviderListResult,
   ProviderRateLimitsParams,
@@ -299,6 +304,8 @@ export const METHODS = {
   PROVIDER_MODEL_BEST_USE_SET: "provider/modelBestUse/set",
   PROVIDER_INSTANCE_LIST: "providerInstance/list",
   PROVIDER_INSTANCE_SET_MODEL_ENABLED: "providerInstance/setModelEnabled",
+  PROVIDER_INSTANCE_MAINTAIN: "providerInstance/maintain",
+  PROVIDER_INSTANCE_SIGN_IN_CODE: "providerInstance/signInCode",
   PROVIDER_INSTANCE_ADD: "providerInstance/add",
   PROVIDER_INSTANCE_UPDATE: "providerInstance/update",
   PROVIDER_INSTANCE_REMOVE: "providerInstance/remove",
@@ -416,6 +423,7 @@ export const METHODS = {
   PROJECT_RENAME: "project/rename",
   PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
+  PROJECT_SET_DEFAULT_TIER: "project/setDefaultTier",
   PROJECT_DELETE: "project/delete",
   WORKTREE_LIST: "worktree/list",
   WORKTREE_CREATE: "worktree/create",
@@ -444,6 +452,7 @@ export const METHODS = {
 /** Every notification method name. */
 export const NOTIFICATIONS = {
   PROVIDER_UPDATED: "provider/updated",
+  PROVIDER_INSTANCE_MAINTENANCE: "providerInstance/maintenance",
   THREAD_UPDATED: "thread/updated",
   THREAD_PATCHED: "thread/patched",
   THREAD_REMOVED: "thread/removed",
@@ -566,6 +575,10 @@ export interface RequestMap {
   "providerInstance/list": { params: Empty; result: ProviderInstanceListResult };
   /**  */
   "providerInstance/setModelEnabled": { params: ProviderInstanceSetModelEnabledParams; result: Empty };
+  /** Run a harness's own sign-in, updater or daemon restart, on the user's click only */
+  "providerInstance/maintain": { params: ProviderInstanceMaintainParams; result: ProviderInstanceMaintainResult };
+  /** The code a sign-in page showed, for a sign-in that asked for one. */
+  "providerInstance/signInCode": { params: ProviderInstanceSignInCodeParams; result: Empty };
   /** Add a provider instance. */
   "providerInstance/add": { params: ProviderInstanceAddParams; result: ProviderInstanceResult };
   /** Change a provider instance (a patch). */
@@ -800,6 +813,8 @@ export interface RequestMap {
   "project/changeFolder": { params: ProjectChangeFolderParams; result: ProjectResult };
   /**  */
   "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
+  /** Set the permission tier a project's new threads start in (P628, `projectDefaultTier`). */
+  "project/setDefaultTier": { params: ProjectSetDefaultTierParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
   /** The checkouts of a project's repository on the target. */
@@ -852,6 +867,8 @@ export interface RequestMap {
 export interface NotificationMap {
   /** An instance's descriptor changed. */
   "provider/updated": ProviderUpdatedParams;
+  /** A sign-in the user started has ended (P633, *Proposed*). */
+  "providerInstance/maintenance": ProviderInstanceMaintenanceParams;
   /** A thread summary changed (including threads created outside HIRD). */
   "thread/updated": ThreadUpdatedParams;
   /** One summary changed, as the fields that differ (P619, client feature `indexPatches`). */
@@ -947,6 +964,8 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "provider/modelBestUse/set": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "providerInstance/setModelEnabled": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "providerInstance/maintain": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "providerInstance/signInCode": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/add": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/update": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/remove": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
@@ -1064,6 +1083,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/setDefaultTier": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "worktree/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "worktree/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
@@ -1098,6 +1118,7 @@ export interface NotificationInfo {
 /** Static facts about every notification. */
 export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: NotificationInfo } = {
   "provider/updated": { direction: "daemonToHost", class: "control" },
+  "providerInstance/maintenance": { direction: "daemonToHost", class: "control" },
   "thread/updated": { direction: "daemonToHost", class: "control" },
   "thread/patched": { direction: "daemonToHost", class: "control" },
   "thread/removed": { direction: "daemonToHost", class: "control" },

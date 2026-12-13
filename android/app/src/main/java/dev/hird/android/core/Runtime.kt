@@ -228,7 +228,6 @@ object HirdRuntime {
         val next = hubs.rename(id, label)
         if (next === hubs) return
         save(context, next)
-        dev.hird.android.notify.Notifier.renamed(context.applicationContext)
     }
 
     /** Removes a hub: its attach ends (never the hub), its notifications and data go. */

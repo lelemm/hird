@@ -126,10 +126,14 @@ Review any change that touches one of these with the matching rules below.
     user saved starts a turn on a target with nobody present, at a time or on a forge event
     that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
     new MCP tool, `propose_schedule`; the user saves it.
-17. **Harness maintenance** (*Proposed*, P633, not built): on the user's click `hirdd` runs a
-    harness's own updater and restarts its daemon.
-18. **Tailnet machines as hub candidates** (*Proposed*, P632, not built): the hub lists the
-    machines of its own Tailscale login and offers to add one as an SSH target.
+17. **Harness maintenance** (*Proposed*, P633, built): on the user's click `hirdd` runs a
+    harness's own sign-in, updater and daemon restart (`providerInstance/maintain`,
+    `providerInstance/signInCode`).
+18. **Tailnet machines as hub candidates** (*Proposed*, P632, built): the hub reads
+    `tailscale status --json` on its own computer and lists the other machines of its own
+    Tailscale login (online, untagged, not shared in, Linux or Windows) in
+    `hub/transfer/candidates`; choosing one only fills **Add an SSH connection**. No new
+    listener, session or command reaches the machine until the user runs the SSH setup.
 15. **Remote desktop** ([18](18-desktop.md), P690–P699): `desktop/endpoints` and `desktop/probe`
     make short TCP connections from the target to the host and port asked (an X.224 request per
     method and a TLS handshake, no credentials). The RDP session runs **in the hub**
@@ -211,7 +215,8 @@ No new listener, connection to a target or arbitrary probe destination is expose
   file an agent reads, a tool's output) shares the compressed context with whatever else flows in
   that direction, and the encrypted transport (SSH, WireGuard) still shows lengths. Messages that
   may carry a secret therefore never enter the context: a message frame naming
-  `request/respond`, `inbox/respond`, `desktop/entraSignIn` or `hub/ssh/signIn` is always written plain
+  `request/respond`, `inbox/respond`, `desktop/entraSignIn`, `hub/ssh/signIn` or
+  `providerInstance/signInCode` is always written plain
   (`hird_protocol::compress::SECRET_METHODS`, mirrored in `daemon/src/protocol/compression.ts`),
   and so is every fragment of an oversized JSON message (data stream `0`), whose method a
   fragment cannot show. Replies omit the method name, so the daemon marks Entra reply
@@ -426,23 +431,56 @@ confirmed.
   unquoted on a command line. A never-ask mode cannot be saved in a schedule (N37). A run
   cannot answer an approval or a question. Reading events uses the target's existing forge
   login and opens no listener.
-- **Project default tier (P628).** The stored tier is never `fullAccess`. HIRD still answers
-  no approval itself; the harness asks less.
+- **Project default tier (P628).** The stored tier is never `fullAccess`: `hirdd` refuses any
+  value but `harnessDefault`, `ask` and `auto`, and reads anything else found in `projects.json`
+  as `harnessDefault`; the wire type has no Full access value, and the window never picks a mode
+  that never asks for it (P649). Only the user's window sets it (`project/setDefaultTier`, an
+  operation id, never re-sent); no MCP tool reads or writes it, so an agent cannot raise the
+  tier of the threads after it. HIRD still answers no approval itself; the harness asks less.
 - **Tell me when it finishes (P629).** The notification names the thread and its state only,
   and its content is private on the lock screen, as a request's is.
-- **Resume at a limit (P630).** Off by default, per instance. The wake carries no new text
-  from anyone: it continues the user's own turn. It never answers a pending request.
+- **Resume at a limit (P630).** Off by default, per instance, set only through
+  `providerInstance/update` by an attached client, and refused for an instance without
+  `limitReached`. The wake carries no new text from anyone: HIRD hands the harness a fixed
+  notice of its own, attributed to HIRD, never presented as the user's. It is not scheduled
+  while a request waits for the user and never answers one. One wake per limit, at the reset
+  time the harness reported; a missing or past time schedules nothing, so a wrong time cannot
+  loop. It opens no listener and adds no remote command.
 - **Full-text search (P631).** The index is a user-only file on the target and holds text the
   harness and the journal already hold; answers to secret questions are never indexed.
   Results go only to clients attached to the hub and, through the mesh tool, to agents that
   `read_thread` already lets read those threads (D183). A query is bounded in size and time.
 - **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
-  the host key confirmed by the user. Being on the tailnet grants nothing by itself.
-- **Harness maintenance (P633).** Update, daemon restart and sign-in run only on the user's
-  action from an attached client, each with an operation id; never from an agent, a schedule
-  or a timer. The commands are the harness's own, with arguments HIRD builds; nothing in them
-  comes from a message or a page. HIRD installs no harness. The code an update brings is
-  chosen by the harness's updater, as when the user runs it in a terminal.
+  the host key confirmed by the user. Being on the tailnet grants nothing by itself: a listed
+  machine is not a candidate, `hub/transfer/start` cannot name it, and the window fills the
+  form only with a host the hub listed. Tagged, shared-in and other logins' machines are never
+  listed. Where Tailscale SSH lets the hub in by tailnet policy, the setup records *access
+  already in place* and HIRD installs and stores nothing (invariant 12).
+- **Harness maintenance (P633, built).** Update, daemon restart and sign-in run only on the
+  user's action from an attached client, through `providerInstance/maintain`, each with an
+  operation id in the operation log (a repeated id never runs the command again); never from an
+  agent, a schedule or a timer — the `hird` MCP tools have none of it (tested), and nothing in
+  `hirdd` calls it by itself. The commands are the harness's own (`codex login --device-auth`,
+  `codex update`, `codex app-server daemon update --yes`, `codex app-server daemon restart`,
+  `claude auth login`, `claude update`),
+  run with the executable and environment the instance already uses and arguments HIRD builds;
+  nothing in them comes from a message or a page, and no shell is involved. An update or a
+  restart runs only with `confirmed`, after the client showed the command and, for a restart,
+  the turns it would interrupt. HIRD installs no harness. The code an update brings is chosen
+  by the harness's updater, as when the user runs it in a terminal.
+  - *Sign-in.* The address the harness prints is opened in the client's browser: a target that
+    is not trusted could print any address, but it can already show the user any text; the
+    address opens only when the user clicks **Open sign-in page**, and `hirdd` takes only an
+    `https` address. The sign-in code the user pastes back (`providerInstance/signInCode`) is
+    written to that command's input only (on Android it is typed on a password keyboard: no
+    suggestions, nothing learned), is never logged or echoed in a result, and its frames stay
+    out of the shared compression context. One sign-in per instance runs at a time and ends after 15 minutes.
+  - *Restart, daemon package update.* They may interrupt every client of that Codex daemon,
+    HIRD's turns and other programs'; the confirmation lists the threads HIRD knows of and says
+    other programs are interrupted too. An update's steps run in order and a step that did not
+    finish stops the rest; a confirmation covers only the steps it showed. `--yes` replaces
+    Codex's own prompt with HIRD's confirmation; `--from-cli` (which pins a package) is never
+    passed.
 
 ### Compatibility code (invariant 5)
 

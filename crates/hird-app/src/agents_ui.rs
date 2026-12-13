@@ -8,7 +8,7 @@ use crate::anchors::PopupSurface as _;
 use egui::{self, Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use hird_core::agents::{AgentRow, AgentsPanel, BudgetLine, DockEntry, RanOut, Flow, Overflow, PanelInput, PanelMode, Relation, card_groups, clusters, docked_clusters, docked_entries, pill, sibling_rows};
 use hird_core::agents::{
-    BUDGET_H, CARD_MARGIN, CARD_W, GLYPH_H, SEP_H, budget_extra,
+    BUDGET_H, CARD_MARGIN, CARD_W, GLYPH_H, PILL_COUNT, PILL_DENOMINATOR, SEP_H, budget_extra,
     card_offset, pill_offset, pill_travel, PILL_RIGHT,
 };
 use hird_core::attention::Mark;
@@ -118,19 +118,23 @@ fn outlined_glyph(painter: &egui::Painter, center: egui::Pos2, size: f32, glyph:
 
 /// A pill member: its provider glyph, the unseen outline, and one state badge.
 pub(crate) fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, unseen: bool, p: &Palette) {
-    let radius = d * 0.62;
-    let stroke = 1.6;
-    if row.display.mark == Mark::Running {
-        crate::icons::spinner_arc(painter, c, radius, stroke, if unseen { p.unseen } else { p.text2 });
-    } else if unseen {
-        painter.circle_stroke(c, radius, Stroke::new(stroke, p.unseen));
-    }
+    activity_ring(painter, c, d, row.display.mark == Mark::Running, unseen, p);
     harness_mark(painter, c, d, row.kind.as_deref(), row.provider.as_deref(), row.finished, p);
     if let Some((g, attention)) = hird_core::agents::pill_corner(row) {
         let col = if attention { p.failed } else { p.text };
         let corner = c + vec2(d * 0.34, d * 0.34);
         let size = text::UI.size;
         outlined_glyph(painter, corner, size, g, col, p);
+    }
+}
+
+fn activity_ring(painter: &egui::Painter, c: egui::Pos2, d: f32, running: bool, unseen: bool, p: &Palette) {
+    let radius = d * 0.62;
+    let stroke = 1.6;
+    if running {
+        crate::icons::spinner_arc(painter, c, radius, stroke, if unseen { p.unseen } else { p.text2 });
+    } else if unseen {
+        painter.circle_stroke(c, radius, Stroke::new(stroke, p.unseen));
     }
 }
 
@@ -247,14 +251,22 @@ pub(crate) fn regions_for(thread: Rect, panel: &AgentsPanel, app: &HirdApp) -> (
 /// The pill's "more" item (D168), in `r`.
 fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
     let center = r.center();
-    if m.unseen > 0 { painter.circle_stroke(center, PILL_ICON * 0.62, Stroke::new(1.0, p.unseen)); }
+    activity_ring(painter, center, PILL_ICON, m.running > 0, m.unseen > 0, p);
     ux::glyph(painter, center, PILL_ICON, icon::BOT, p.text2);
     if m.needs_you > 0 {
         outlined_glyph(painter, center, 12.0, icon::NEEDS_YOU, p.failed, p);
     }
-    let count = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(14.0), p.text);
-    let origin = pos2(r.right() - count.size().x - 1.0, center.y - 2.0);
-    outlined_text(painter, origin, count, p);
+    let total = painter.layout_no_wrap(m.hidden.to_string(), theme::bold(if m.alive > 0 { PILL_DENOMINATOR } else { PILL_COUNT }), p.text2);
+    let right = r.right() + 2.0;
+    let origin = pos2(right - total.size().x, center.y + 7.0 - total.size().y / 2.0);
+    outlined_text(painter, origin, total, p);
+    if m.alive > 0 {
+        let alive = painter.layout_no_wrap(m.alive.to_string(), theme::bold(PILL_COUNT), p.text);
+        let slash = painter.layout_no_wrap("/".into(), theme::bold(PILL_DENOMINATOR), p.text2);
+        let x = origin.x - slash.size().x - 1.0;
+        outlined_text(painter, pos2(x, origin.y), slash, p);
+        outlined_text(painter, pos2(x - alive.size().x - 1.0, center.y + 7.0 - alive.size().y / 2.0), alive, p);
+    }
 }
 
 /// The single Related agents button in the title bar when the pill would cover the chat.
@@ -355,6 +367,8 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
     let telemetry = app.client.state.selected_thread().map(|key| telemetry_view(app,key));
     let telemetry_extra = telemetry.as_ref().map_or(0.0, resources::rail_height);
     let pl = pill(panel, pill_cap_for(thread.with_max_y((thread.bottom() - plan_extra - telemetry_extra).max(thread.top())), app.ui.pill_limit));
+    let totals = hird_core::agents::RailTotals::new(panel);
+    let summary = totals.description(pl.more.alive);
     let first_hidden = app.ui.card_to_hidden.then(|| {
         clusters(panel).into_iter().flat_map(|cluster| cluster.rows).find(|row| !pl.shows(row))
     }).flatten();
@@ -498,6 +512,11 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                     });
                 }
                 ui.add_space(space::XS);
+                // Hover replaces the rail immediately, before egui's tooltip delay.
+                if compact.is_none() && totals.total > 0 {
+                    ui.label(egui::RichText::new(&summary).font(ux::font(text::CAPTION)).color(p.text2));
+                    ui.add_space(space::XS);
+                }
                 if let Some(b) = &panel.budget {
                     // Its caption lines at the content edge.
                     any_focus |= ui.horizontal(|ui| {
@@ -561,13 +580,22 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                     let reopen = app.ui.pill_quiet.is_some()
                         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) | i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
                     let mut quiet_focused = false;
+                    // A parent may take the only slot. Keep one total even then.
+                    let header = pl.clusters.iter().position(|c| c.relation == Relation::Workers).unwrap_or(0);
                     for (i, c) in pl.clusters.iter().enumerate() {
                         if i > 0 {
                             hairline(ui, &p);
                         }
                         let (r, resp) = ui.allocate_exact_size(vec2(32.0, GLYPH_H), Sense::hover());
-                        relation_glyph(ui.painter(), r.center(), c.relation, &p);
-                        resp.on_hover_text(c.relation.heading());
+                        if i == header {
+                            let count = ui.painter().layout_no_wrap(totals.alive.to_string(), theme::bold(PILL_COUNT), p.text);
+                            relation_glyph(ui.painter(), r.center() - vec2(count.size().x / 2.0 + 1.0, 0.0), c.relation, &p);
+                            ui.painter().galley(r.center() + vec2(8.0, 0.0) - count.size() / 2.0, count, p.text);
+                            resp.on_hover_text(format!("{}\n{summary}", c.relation.heading()));
+                        } else {
+                            relation_glyph(ui.painter(), r.center(), c.relation, &p);
+                            resp.on_hover_text(c.relation.heading());
+                        }
                         for row in &c.rows {
                             let (_, r) = ui.allocate_space(vec2(CELL, PILL_ROW));
                             let resp = ui.interact(r, pill_row_id(icon), Sense::click());
@@ -620,7 +648,7 @@ fn floating_at(ctx: &egui::Context, app: &mut HirdApp, thread: Rect, panel: &Age
                             hairline(ui, &p);
                         }
                         let (r, resp) = ui.allocate_exact_size(vec2(CELL, PILL_ROW), Sense::click());
-                        let tip = format!("{} hidden agents · {} need you · {} unread", pl.more.hidden, pl.more.needs_you, pl.more.unseen);
+                        let tip = format!("{summary}\n{} hidden agents · {} need you · {} unread", pl.more.hidden, pl.more.needs_you, pl.more.unseen);
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
                         if resp.has_focus() { ux::focus_ring(ui.painter(), r, p.focus); }
                         if resp.on_hover_text(tip).clicked() {

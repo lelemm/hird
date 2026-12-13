@@ -7,7 +7,7 @@ import { recordTime } from "../util/load.js";
 // run of deltas for one item is collapsed into one `itemUpdated` snapshot whose `throughSeq`
 // names the last event it replaces (docs/03-protocol.md#backpressure).
 
-import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
+import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition, ProviderInstanceMaintainParams } from "../protocol/generated/types.js";
 import { discoverPorts } from "./preview-ports.js";
 import { entraJoined } from "./entra-windows.js";
 import { signIn, removeEntra } from "./entra.js";
@@ -194,6 +194,15 @@ export class ClientSession implements SessionHandler, ClientLink {
           core.setModelEnabled(str(p, "instance"), str(p, "model"), p.enabled);
           return {};
         });
+      case METHODS.PROVIDER_INSTANCE_MAINTAIN:
+        // The user's click in Settings (P633). One operation: a repeated id returns the first
+        // outcome and never runs the command again; an uncertain outcome is never re-sent.
+        return core.ops.run(method, p.opId, () => core.maintenance.maintain(p as unknown as ProviderInstanceMaintainParams));
+      case METHODS.PROVIDER_INSTANCE_SIGN_IN_CODE:
+        return core.ops.run(method, p.opId, async () => {
+          await core.maintenance.signInCode(str(p, "instance"), p.code);
+          return {};
+        });
       case METHODS.PROVIDER_INSTANCE_ADD:
         return core.ops.run(method, p.opId, async () => ({ instance: await core.registry.add(p as never) }));
       case METHODS.PROVIDER_INSTANCE_UPDATE:
@@ -280,6 +289,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.projectChangeFolder(p as never);
       case METHODS.PROJECT_SET_DISCOVERY:
         return core.projectSetDiscovery(p as never);
+      case METHODS.PROJECT_SET_DEFAULT_TIER:
+        return core.projectSetDefaultTier(p as never);
       case METHODS.WORKTREE_LIST:
         return core.worktreeList(p as never);
       case METHODS.WORKTREE_CREATE:

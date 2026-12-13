@@ -5,6 +5,7 @@
 // Models, efforts, and modes here are invented and obviously fake. Nothing else in hirdd
 // may hardcode a model.
 
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -23,6 +24,8 @@ import type {
   TurnStatus,
   HarnessSubagent,
   SubagentStatus,
+  HarnessMaintenance,
+  MaintenanceAction,
 } from "../../protocol/generated/types.js";
 import { Emitter } from "../../util/emitter.js";
 import { nowIso, readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
@@ -53,6 +56,7 @@ import type {
 import { chunks, parseScript, type Step } from "./script.js";
 import type { Dictation, DictationEvents, DictationOptions } from "../../voice/types.js";
 import { meshAgentCall } from "../agentcalls.js";
+import { newer, stepOf, type MaintenanceStepCommand } from "../maintenance.js";
 
 export const FAKE_KIND = "fake";
 
@@ -169,6 +173,13 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export interface FakeOptions {
+  /**
+   * `FAKE_HARNESS_CLI`: the name of a fake harness program on the instance's `PATH` (P633
+   * tests). With it the fake offers sign-in, update and a daemon restart, reads the versions
+   * from `<cli> version` (JSON `{cli, running, installed, latest}`), and runs `<cli> login`,
+   * `<cli> update` and `<cli> daemon restart` — the shape of a real harness's own commands.
+   */
+  harnessCli?: string;
   sideChat?: boolean;
   nativeFork: boolean;
   seed: boolean;
@@ -183,6 +194,8 @@ export interface FakeOptions {
   forceStop: boolean;
   /** Offer `threadMoveWorkingDirectory` (FAKE_MOVE_CWD=0: a harness that cannot change a conversation's folder). */
   moveCwd?: boolean;
+  /** Offer `limitReached` (P630; FAKE_LIMIT=0: a harness that does not report a limit distinctly). */
+  limitReached?: boolean;
   planMode?: boolean;
   /** The modes on offer (FAKE_MODES, JSON). */
   modes?: ModeInfo[];
@@ -368,9 +381,12 @@ export class FakeProvider implements HarnessProvider {
     if (this.options.steer) caps.push("steer");
     if (this.options.userShell !== false) caps.push("userShellCommand");
     if (this.options.moveCwd !== false) caps.push("threadMoveWorkingDirectory");
+    if (this.options.limitReached !== false) caps.push("limitReached");
     if (this.meshHooks) caps.push("meshTools");
     if (this.options.transcribe === "ready") caps.push("transcription");
     if (this.options.voiceCall) caps.push("voiceCall");
+    const maintenance = await this.maintenanceFacts();
+    caps.push(...maintenance.capabilities);
     const transcription = this.options.transcribe === "ready" ? { transcription: { format: FAKE_VOICE_FORMAT } }
       : this.options.transcribe === "refused" ? { transcription: { unavailable: "The fake transcribes only when FAKE_TRANSCRIBE=ready." } } : {};
     return {
@@ -385,7 +401,83 @@ export class FakeProvider implements HarnessProvider {
       models: MODELS,
       modelsComplete: true,
       modes: this.modes,
+      ...(maintenance.info ? { maintenance: maintenance.info } : {}),
     };
+  }
+
+  /** The fake harness program and the environment it runs with (`FAKE_HARNESS_CLI`). */
+  private harnessCli(): { file: string; env: NodeJS.ProcessEnv } | null {
+    const name = this.options.harnessCli;
+    if (!name) return null;
+    const env = { ...this.ctx.env, ...(this.ctx.config.env ?? {}) };
+    for (const dir of (env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+      const file = path.join(dir, name);
+      if (fs.existsSync(file)) return { file, env };
+    }
+    return null;
+  }
+
+  /** `<cli> version`: `{cli, running, installed, latest}`, the shape of Codex's own versions. */
+  private versions(cli: { file: string; env: NodeJS.ProcessEnv }): Promise<{ cli?: string; running?: string; installed?: string; latest?: string } | null> {
+    return new Promise((resolve) => {
+      execFile(cli.file, ["version"], { env: cli.env, timeout: 10_000 }, (err, stdout) => {
+        try { resolve(err ? null : JSON.parse(String(stdout))); } catch { resolve(null); }
+      });
+    });
+  }
+
+  /** As Codex (P674): the CLI, then the daemon package, each only when older than `latest`. */
+  private updateSteps(cli: { file: string; env: NodeJS.ProcessEnv }, v: { cli?: string; installed?: string; latest?: string } | null, timeoutMs: number): MaintenanceStepCommand[] {
+    const name = this.options.harnessCli!;
+    const steps: MaintenanceStepCommand[] = [];
+    const to = (from?: string) => (v?.latest && newer(v.latest, from) ? v.latest : null);
+    if (!v?.latest || !v.cli || newer(v.latest, v.cli)) {
+      steps.push({ part: "cli", file: cli.file, args: ["update"], env: cli.env, display: `${name} update`, timeoutMs, from: v?.cli ?? null, to: to(v?.cli) });
+    }
+    if (v?.installed && (!v.latest || newer(v.latest, v.installed))) {
+      steps.push({ part: "daemon", file: cli.file, args: ["daemon", "update", "--yes"], env: cli.env, display: `${name} daemon update --yes`, timeoutMs,
+        from: v.installed, to: to(v.installed), interruptsWork: true });
+    }
+    return steps;
+  }
+
+  private timeoutMs(cli: { env: NodeJS.ProcessEnv }): number {
+    return Number.parseInt(cli.env.FAKE_HARNESS_TIMEOUT_MS ?? "", 10) || 30_000;
+  }
+
+  private async maintenanceFacts(): Promise<{ capabilities: Capability[]; info: HarnessMaintenance | null }> {
+    const cli = this.harnessCli();
+    if (!cli) return { capabilities: [], info: null };
+    const v = await this.versions(cli);
+    const info: HarnessMaintenance = {
+      ...(v?.cli ? { cliVersion: v.cli } : {}),
+      ...(v?.installed ? { daemonPackage: v.installed } : {}),
+      updateParts: this.updateSteps(cli, v, this.timeoutMs(cli)).map(stepOf),
+    };
+    if (v?.latest && newer(v.latest, v.cli)) info.updateAvailable = v.latest;
+    if (v?.running && v.installed && newer(v.installed, v.running)) {
+      info.daemonRunning = v.running;
+      info.daemonInstalled = v.installed;
+    }
+    return { capabilities: ["harnessSignIn", "harnessUpdate", ...(v?.running ? ["harnessDaemonRestart" as const] : [])], info };
+  }
+
+  async maintenanceCommand(action: MaintenanceAction): Promise<MaintenanceStepCommand[] | null> {
+    const cli = this.harnessCli();
+    if (!cli) return null;
+    const timeoutMs = this.timeoutMs(cli);
+    const name = this.options.harnessCli!;
+    switch (action) {
+      case "signIn":
+        // A sign-in waits for the user as long as a real one (15 minutes), whatever the update's limit.
+        return [{ part: "cli", file: cli.file, args: ["login"], env: cli.env, display: `${name} login`, timeoutMs: 15 * 60_000, signIn: { userCode: /code:\s*([A-Z0-9-]+)/, acceptsCode: true } }];
+      case "update":
+        return this.updateSteps(cli, await this.versions(cli), timeoutMs);
+      case "restartDaemon":
+        return [{ part: "daemon", file: cli.file, args: ["daemon", "restart"], env: cli.env, display: `${name} daemon restart`, timeoutMs, interruptsWork: true }];
+      default:
+        return null;
+    }
   }
 
   /** Dictations handed to it (P392): the language asked for and the audio bytes taken. */
@@ -582,6 +674,7 @@ export class FakeProvider implements HarnessProvider {
     let pace = this.options.paceMs;
     let status: TurnStatus = "completed";
     let error: string | null = null;
+    let limit: { resetsAt: string | null } | null = null;
     let afterTurn: Array<() => void> = [];
     let mods: { crashOnAnswer: boolean; elsewhereMs: number | null; expireMs: number | null } = {
       crashOnAnswer: false,
@@ -722,6 +815,14 @@ export class FakeProvider implements HarnessProvider {
             status = "failed";
             error = step.message;
             throw new Error(step.message);
+          case "limit": {
+            // The account's usage limit (P630): reported distinctly only by a harness that can.
+            status = "failed";
+            error = "You've hit your usage limit.";
+            const resetsAt = step.resetSeconds === null ? null : new Date(Date.now() + step.resetSeconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+            if (this.options.limitReached !== false) limit = { resetsAt };
+            throw new Error(error);
+          }
           case "inUse":
             afterTurn.push(() => {
               this.setExternal(native, { external: true, holder: step.holder });
@@ -792,6 +893,7 @@ export class FakeProvider implements HarnessProvider {
       error,
       usage: { input: 120, output: 40, total: 160 },
       at: nowIso(),
+      ...(limit && status === "failed" ? { limit } : {}),
     });
     for (const f of afterTurn) f();
   }
@@ -1477,11 +1579,13 @@ export const fakeProviderFactory: ProviderFactory = {
       userShell: env.FAKE_USER_SHELL !== "0",
       forceStop: env.FAKE_FORCE_STOP !== "0",
       moveCwd: env.FAKE_MOVE_CWD !== "0",
+      limitReached: env.FAKE_LIMIT !== "0",
       planMode: env.FAKE_PLAN_MODE === "1",
       sideChat: env.FAKE_BTW === "1",
       modes: modesFrom(env.FAKE_MODES),
       ...(env.FAKE_TRANSCRIBE === "ready" || env.FAKE_TRANSCRIBE === "refused" ? { transcribe: env.FAKE_TRANSCRIBE } : {}),
       voiceCall: (env.FAKE_VOICE_CALL ?? ctx.env.HIRD_FAKE_VOICE_CALL) === "1",
+      ...(env.FAKE_HARNESS_CLI ? { harnessCli: env.FAKE_HARNESS_CLI } : {}),
     });
   },
   // The harness home (P300) is the fake's store folder, `FAKE_STORE`.

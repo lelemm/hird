@@ -251,10 +251,23 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   used-up budget counts as "needs you" only once it is idle, `budget_mark`). Every other index change (running, done, titles, volatile fields) waits for its
   return; for a thread whose change it skipped, the next one is a patch from what it holds. It gets no target telemetry, no `hub/index/changed`, and no live events of
   the threads it has open. Its sync token does not move meanwhile. Coming back, it syncs every
-  connected target from that token and subscribes again to the threads the answer lists; their
-  live events stay held until that subscription has sent what the window missed. The
+  connected target from that token. On foregrounding, the optional `resume` field carries
+  `{ target, threadId, position: { epoch, seq } }` for the selected, loaded conversation
+  (P703). If that client was already subscribed, missed events and the hub's ring
+  covers the gap, the hub sends the replay before answering visibility. Other missed
+  threads stay in `resubscribe`, including an epoch mismatch or an incomplete ring.
+  Live events stay held until each gap is covered in order. The
   desktop window is in the background while hidden in the tray, an Android hub controller while
   the app is stopped or the hub is not the one shown.
+- **Ongoing notification (P711).** A phone opts in with `activityCounts: true` in
+  `hub/hello`. Only that client gets `hub/notifications/activity { running, workers, unread }`.
+  The first snapshot establishes support. The hub coalesces index, connection and view
+  changes for the store worker to project with the sidebar rules at most once every 30 s.
+  The projection uses exhausted orchestration budgets from existing `mesh/budget` replies
+  and `mesh/budget/changed` events, so a paused root stays out of the unread count.
+  It sends only changed totals after the initial snapshot, with no index rows, sync token
+  changes or idle sends. Attention still follows the immediate P620 path above. A hub
+  without this extension ignores the option and the client keeps the previous wording.
 - **Telemetry on demand.** Target telemetry is read only while a window is in the foreground,
   and forwarded only on a change of what a window shows or every 30 s
   ([03](03-protocol.md#target-telemetry)).
@@ -401,7 +414,7 @@ starts on demand ([15](15-hub-transfer.md#into-this-pcs-wsl-p416)). Client metho
 
 | Attach message | Purpose |
 | --- | --- |
-| `hub/transfer/candidates {}` | Lists every target with its ID, label, eligibility and a reason when it cannot host the hub. |
+| `hub/transfer/candidates {}` | Lists every target with its ID, label, eligibility and a reason when it cannot host the hub; from a hub that announces `tailnetMachines`, also the other machines of its Tailscale login that are not targets yet (P632, [15](15-hub-transfer.md#other-machines-on-the-tailnet-proposed-p632)). |
 | `hub/transfer/start { opId, targetId }` | Starts one confirmed attempt and returns `{}` upon acceptance. |
 | `hub/transfer/progress { opId, targetId, phase, done?, total?, message? }` | Reports checking, installing, copying, handing over, moved or failed. Byte counts are optional. |
 | `hub/moved { hubId, address, hostName }` | Tells clients where to reattach and which saved hub to update. |
@@ -1063,6 +1076,14 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
    allow 12 s. On a mobile VPN, only after a successful hello, both allow 22 s for
    the tunnel to recover. That gives about 24.5 s from a silent send or 22 s from an
    explicit network change. Continued silence closes the socket and starts reattachment.
+
+   On [screen wake](14-android.md#screen-off-and-unlock-p703), the selected phone
+   controller can race a silent TCP socket with one candidate to the same saved hub.
+   The candidate sends only `hub/ping` before promotion. TCP connect alone proves too
+   little on a proxied path. The first incoming byte on the existing link disarms
+   promotion under the watchdog lock. A winning candidate uses the normal rebind,
+   hello identity and build checks, operation settlement and replay. There is still
+   one attached view and no additional target connection.
 
    Returning to the foreground or changing network immediately restarts a waiting
    reattach from its first delay. A network change also replaces an in-flight attempt.

@@ -10,17 +10,19 @@ internal data class LinkEvent(val atMs: Long, val kind: String, val value: Long,
     private fun reason(code: Long) = when (code) {
         0L -> "send"
         1L -> "foreground"
-        else -> "network change"
+        2L -> "network change"
+        else -> "screen wake"
     }
 
     fun description() = when (kind) {
         "attached" -> "Connected after $value ms"
-        "retry" -> "Retry in $value ms"
+        "retry" -> if (detail == 1L) "Replacement link answered after $value ms" else "Retry in $value ms"
         "probe" -> "Probe on ${reason(value)}"
         "answered" -> "First byte after $value ms"
         "roundTrip" -> "Round trip $value ms"
         "timeout" -> "Probe timed out after $value ms (${reason(detail)})"
-        "app" -> listOf("App in background", "App in foreground", "Client stopped", "Client started")[value.toInt()]
+        "app" -> listOf("App in background", "App in foreground", "Client stopped", "Client started",
+            "Screen off", "Screen on", "User present")[value.toInt()]
         "service" -> if (value == 1L) "Background service running" else "Background service stopped"
         "power" -> "Doze ${if (value and 1L != 0L) "on" else "off"} · Battery Saver ${if (value and 2L != 0L) "on" else "off"}"
         "network" -> if (value == 0L) "No default network" else buildList {
@@ -60,12 +62,14 @@ internal data class LinkEvent(val atMs: Long, val kind: String, val value: Long,
             val value = item["value"].long ?: return null
             val detail = item["detail"].long ?: return null
             val valid = when (kind) {
-                "app", "power" -> value in 0L..3L && detail == 0L
+                "app" -> value in 0L..6L && detail == 0L
+                "power" -> value in 0L..3L && detail == 0L
                 "service" -> value in 0L..1L && detail == 0L
                 "network" -> value in 0L..63L && detail in 0L..2L
-                "probe" -> value in 0L..2L && detail == 0L
-                "timeout" -> value >= 0 && detail in 0L..2L
-                "attached", "retry", "answered", "roundTrip", "eof", "readError", "writeError",
+                "probe" -> value in 0L..3L && detail == 0L
+                "timeout" -> value >= 0 && detail in 0L..3L
+                "retry" -> value >= 0 && detail in 0L..1L
+                "attached", "answered", "roundTrip", "eof", "readError", "writeError",
                 "decodeError", "encodeError" -> value >= 0 && detail == 0L
                 else -> false
             }

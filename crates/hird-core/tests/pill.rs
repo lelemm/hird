@@ -2,7 +2,7 @@
 //! docked panel's fold.
 
 use hird_core::agents::{
-    AgentRow, AgentsPanel, DOCK_FOLD_MIN, DockEntry, Liveness, PILL_MAX, Rail, Relation, Role, SpawnedBy, card_groups, clusters, docked_entries, more_label, pill, pill_cap, sibling_rows,
+    AgentRow, AgentsPanel, DOCK_FOLD_MIN, DockEntry, Liveness, PILL_MAX, Rail, RailTotals, Relation, Role, SpawnedBy, card_groups, clusters, docked_entries, more_label, pill, pill_cap, sibling_rows,
 };
 use hird_core::attention::{Mark, ThreadDisplay};
 
@@ -365,4 +365,29 @@ fn contextual_rail_reserves_room_for_resources() {
     assert!(pill_cap_for(200.0, DEFAULT_PILL_LIMIT) < DEFAULT_PILL_LIMIT);
     assert_eq!(pill_cap_for(2000.0, PILL_MAX), PILL_MAX);
     assert_eq!(pill_cap_for(2000.0, 1), 1);
+}
+
+#[test]
+fn rail_counts_hidden_activity_and_the_whole_orchestration() {
+    let workers = (0..33).map(|i| row("agent", Role::Worker, if i < 11 { Mark::Running } else { Mark::Done }, i, 0)).collect();
+    let p = panel(None, workers, Vec::new());
+    let counts = RailTotals::new(&p);
+    let more = pill(&p, 3).more;
+    assert_eq!((counts.alive, more.alive, more.running, more.hidden), (11, 8, 8, 30));
+    assert_eq!(counts.description(more.alive), "11 running · 8 not shown · 22 finished");
+
+    let mixed = thirty();
+    let counts = RailTotals::new(&mixed);
+    let more = pill(&mixed, 4).more;
+    assert_eq!((counts.alive, counts.running, more.alive, more.running), (6, 3, 2, 0));
+}
+
+#[test]
+fn rail_counts_with_no_live_workers_and_with_everyone_shown() {
+    let mut p = panel(None, vec![row("a", Role::Worker, Mark::Done, 0, 0), row("b", Role::Worker, Mark::Done, 1, 0)], Vec::new());
+    let more = pill(&p, 1).more;
+    assert_eq!((RailTotals::new(&p).alive, more.alive, more.hidden), (0, 0, 2));
+    p.workers[0].display.mark = Mark::Running;
+    let more = pill(&p, 2).more;
+    assert_eq!((RailTotals::new(&p).alive, more.alive, more.hidden), (1, 0, 0));
 }

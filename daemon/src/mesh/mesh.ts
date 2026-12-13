@@ -63,7 +63,7 @@ import { artifactBytes } from "../session/files.js";
 import { gitRunner } from "../session/git.js";
 import { normaliseRemote } from "../session/fsinfo.js";
 import { nowIso, randomId, sha256Hex } from "../util/fsx.js";
-import { clip, frameMessages, neutralise, safeLabel } from "./format.js";
+import { MESH_TOOLS_LOST_NOTICE, clip, frameMessages, neutralise, safeLabel } from "./format.js";
 import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
@@ -390,6 +390,8 @@ export class Mesh implements CoreMeshHooks {
   get hasPendingWake(): boolean { return this.wakes.pending; }
 
   cancelWake(rt: ThreadRuntime, wakeId?: string): void { this.wakes.stop(rt, wakeId); }
+
+  limitReached(rt: ThreadRuntime, resetsAt: number): void { this.wakes.limitReached(rt, this.rootOf(rt), resetsAt); }
 
   checkWakeEligibility(rt: ThreadRuntime): void { this.wakes.inaccessible(rt); }
 
@@ -2348,7 +2350,12 @@ export class Mesh implements CoreMeshHooks {
   /** The receipt a mailbox gives a message for a local recipient, as things stand. */
   private receiptFor(rt: ThreadRuntime, m: MeshMessage): Receipt {
     const q = (reason: ReceiptReason, detail: string): Receipt => ({ status: "queued", reason, detail });
-    if (rt.external.external) return q("inUseElsewhere", `the thread is open in ${rt.external.holder ?? "another program"}; HIRD delivers it when that program lets go`);
+    if (rt.external.external) {
+      const holder = rt.external.holder ?? "another program";
+      return q("inUseElsewhere", rt.external.takeOverBlocked
+        ? `${holder} is running a turn in the thread; HIRD delivers it when that turn ends and ${holder} lets go, or when the user takes the thread over in HIRD`
+        : `the thread is open in ${holder}; HIRD delivers it when that program lets go, or when the user takes the thread over in HIRD`);
+    }
     const hold = rt.committedRecord.hold;
     if (hold && !(m.kind === "message" && hold.by && this.normalise(hold.by) === this.normalise(m.from))) {
       return q("stopped", `the thread was stopped by ${hold.label}; it waits until ${hold.by ? "that agent" : "the user"} or the user sends it a message`);
@@ -3452,6 +3459,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   async turnStarted(rt: ThreadRuntime, _turnId: TurnId, origin: TurnOrigin): Promise<void> {
+    this.wakes.turnStarted(rt);
     if (origin === "mesh") {
       const root = this.pendingRoots.get(rt.id);
       this.pendingRoots.delete(rt.id);
@@ -3555,6 +3563,15 @@ export class Mesh implements CoreMeshHooks {
     if (item.kind === "agentMessage" && typeof (item as { text?: unknown }).text === "string" && item.turnId) {
       this.lastText.set(rt.id, { turnId: item.turnId, text: (item as { text: string }).text });
     }
+    if (item.kind === "notice" && item.id.startsWith(MESH_TOOLS_LOST_NOTICE)) this.toolsLost(rt);
+  }
+
+  /** A worker's harness continued a turn without the HIRD tools: its parent learns it cannot report yet. */
+  private toolsLost(rt: ThreadRuntime): void {
+    const tm = this.store.peekThread(rt.id);
+    if (!tm?.spawnedBy) return;
+    const worker = this.addressOf(rt.id);
+    this.notice(worker, tm.spawnedBy, `Your worker ${this.labelOf(worker)} lost its HIRD tools: its harness restarted and continued the worker's turn without them. Until that turn ends it cannot send you messages, wait, or spawn; it keeps working, and its last answer still reaches you. HIRD attaches the tools again when the turn ends, and messages you send meanwhile are delivered into the running turn.`, tm.spawnRoot ?? null);
   }
 
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void {

@@ -120,7 +120,7 @@ The mechanics that do not exist on a phone map to Android mechanics that do the 
 | Ctrl / Shift selection | A tap on the state mark; Select range and Select all |
 | Keyboard, Commander (P599) | **Ctrl+Space** on a hardware keyboard opens Commander. [Touch routes](design/android-parity.md#commander-and-touch-routes) use the thread list, menus, cards, composer and Settings. |
 | Back and forward | The system Back gesture; Forward and the history lists in ⋮ |
-| The tray | "Keep running in the background": a foreground service with the ongoing notification "HIRD · N need you" and **Quit** |
+| The tray | "Keep running in the background": a foreground service with the ongoing activity summary (P711) and **Quit** |
 | Sticky toasts | High-importance notifications with the same actions |
 | An integrator's dialog over the window (P418) | A dialog in a thread is its card, built from the layout tree (`DialogLayout`); one without a thread opens as a sheet from its row above the thread list or from its notification; Back or × closes it (a cancellation), **Later** hides it |
 | Side pane and divider | Tabs at compact width; the split at expanded width |
@@ -322,13 +322,14 @@ wakes the radio for seconds. So it gets only what changes something it shows out
 | --- | --- |
 | A request that needs the user, one answered elsewhere (its notification goes), a change of a request's text | At once, as a patch of the request list (`hub/notifications/requestsPatch`): the entries that changed, with the location, kind, short title, worker and the allow/deny ids the notification's buttons need |
 | The "N need you" count | At once: the index changes that can move it — a thread starts or stops needing the user, its writer changes, a new thread already needs the user — as patches |
+| Running threads, running workers and finished unread threads (P711) | A changed `hub/notifications/activity` snapshot at most once every 30 s, with no extra index rows |
 | An agent calling the user (`call_user`), the phone's own voice call | At once |
 | A hub moving, the answer to a notification's Allow once / Deny | At once |
 | Everything else of the index (running, done, titles, previews, git), target telemetry, live events of open conversations, `hub/index/changed` | Not sent; the phone syncs from its token when it comes back |
 | The phone's own saved-page refreshes | Not made; they resume in front |
 
 The controller does not rebuild its views for a message that changes none of the above: in
-the background it builds a frame only when the request list, the count, an incoming call, the
+the background it builds a frame only when the request list, the counts, an incoming call, the
 voice call or the hub's own entry (name, connection, a move) changed, or when the app sent a
 command. The attach's TCP keepalive waits 5 minutes on the phone's end (10 on the hub's)
 instead of 30 s ([02](02-architecture.md#attaching-over-tailscale)): with Tailscale each probe
@@ -336,9 +337,20 @@ also restarted 45 s of its own 3-second heartbeat, so the 30 s probes kept the r
 A request still arrives at once on a live link; a hub machine that died silently is noticed
 within about 5 minutes, and a network change at once (P618).
 
-On `onStart` the controller syncs each target's index from the token it had and subscribes
-again to the open conversations that missed events; the views it last showed stay on screen
-meanwhile.
+On `onStart` the controller syncs each target's index from the token it had and
+requests the selected conversation's missing events in the same round trip.
+The last screen stays usable while this runs.
+
+The foreground service shows **HIRD** with “2 need you · 3 running · 8 workers running ·
+4 finished unread”. Zero parts disappear. With all four zero it says “Keeping your agents
+in reach”. The sidebar's running filter includes waiting and background processes.
+A worker has a spawning parent or is a native subagent. The unread count includes idle,
+done and failed rows marked unseen. The counts cover the unfiltered list and workers,
+excluding archived and dismissed threads. In front the controller uses its current sidebar.
+In the background it uses the hub's three counts and still updates “need you” immediately.
+Rust sums saved hubs for the collapsed notification and names each in the expanded text.
+Tapping opens HIRD and **Quit** stops it. Updates stay silent on the low-importance
+private channel and respect lock-screen redaction.
 
 Measured with `crates/hird-app/tests/link_traffic.rs` (`a_phone_in_the_background`,
 `--ignored`): the Android controller in the background over the lossy proxy (75 ms each way,
@@ -356,6 +368,16 @@ approval every 20 s answered on another client 6 s later. Before → after P620:
 | `call_user` → the phone rings | 143 ms | 131 ms |
 | Back in front: open thread / list current | 0.35–0.48 s / 0.22 s | 0.41–0.72 s / 0.03–0.23 s |
 
+Remeasured for P711 on top of #55 with the same ignored test and a fresh fake-provider
+bundle. With a gap over 2 s defining a wake-up, busy traffic went from 21,600 B in
+128 s (610 KB/h, 593 wakes/h) to 21,553 B in 126 s (614 KB/h, 655 wakes/h).
+The three activity messages used 75 B on the wire and started three bursts. The test's
+ten concurrent “workers” are started as ordinary threads, so P620 already sent their
+root transitions in both runs. The first idle minute went from zero to one trailing
+31 B snapshot of the final counts (1,860 B/h and 60 wakes/h if extrapolated). No
+timer repeats it. A 60 s interval would halve the upper bound on activity sends from
+120 to 60 per hour at the cost of another 30 s of lag.
+
 Not in those numbers (below the application): the TCP keepalive. Before, both ends probed every
 30 s, and each probe kept Tailscale's 3-second heartbeat going for 45 s, so the radio of an
 idle phone never rested; after, at most one probe every 5 minutes from the phone and every
@@ -364,6 +386,40 @@ idle phone never rested; after, at most one probe every 5 minutes from the phone
 A fresh phone's first index is packed by the hub (P619,
 [02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833
 threads, 289 KB instead of 3.01 MB, with the rows' sidebar fields intact (measured before inactive rows kept their capped preview for the sidebar filter, which adds up to 200 characters per row before compression).
+
+### Screen off and unlock (P703)
+
+When HIRD was on screen at lock, the first screen-on signal after at least 10 s
+off sends `shell.wake` to the selected hub controller. The phone measures sleep
+with `elapsedRealtime`, which includes deep sleep. The normal Rust quiet clock
+can exclude suspend time. Android may send the screen-off broadcast just before
+or after `onStop`, so the receiver also accepts a stop within the previous 2 s.
+User-present and activity start are fallbacks for the same wake. Screen-on alone
+does not show content, mark anything read or switch the hub to foreground traffic.
+
+A waiting reconnect goes immediately. An established link gets a single
+`hub/ping`. After a second of silence, while the composer quietly indicates a
+check, try one new TCP path to that same address. It must answer a ping within
+3 s of connecting and beat the first incoming byte on the existing link.
+Failure leaves the original watchdog and its cellular VPN grace intact.
+On success the normal verified hello takes over. The phone never sends a
+second copy of an uncertain operation. No periodic application ping, wake lock
+or background alarm is added.
+
+At actual foregrounding, the phone includes the selected transcript position in
+`hub/client/visibility`. A complete replay from the hub ring saves a round trip
+even when the socket stayed healthy. An incomplete replay falls back to the
+existing subscribe/reset path. See [index forwarding](02-architecture.md#index-forwarding-and-background-windows-p619).
+
+**What the phone can show.** Compare screen off, Doze, network, screen on,
+probe, first byte, round trip and any retry/attach in [connection history](#connection-history-p702).
+A [foreground service and battery exemption](https://developer.android.com/training/monitoring-device-state/doze-standby)
+reduce Android restrictions. They do not pin the
+[mobile radio](https://developer.android.com/develop/connectivity/network-ops/network-access-optimization)
+in its active state. Android's [always-on VPN](https://developer.android.com/develop/connectivity/vpn#always-on)
+can keep the VPN service running. Tailscale still manages peer connectivity,
+including [relay fallback and path discovery](https://tailscale.com/docs/reference/derp-servers).
+A relay observation or a fresh handshake alone cannot identify why a packet was delayed.
 
 ## Startup
 
@@ -498,7 +554,9 @@ where the hub reads it, and the field says so.
   `schedulesTab` and `schedules` in the sidebar frame and `schedule` in a draft's composer
   frame (`view_controller/schedules.rs`).
 - **Project defaults (P628).** **Defaults…** in Settings → Projects opens as a modal dialog
-  over Settings, as the icon actions do ([07](07-ui.md#projects)).
+  over Settings, as the icon actions do ([07](07-ui.md#projects)). *Built:* the dialog lists the
+  tiers as radio rows with their lines, from the same descriptor as the egui plate; the row's
+  status says *Starts in Auto*.
 - **Tell me when it finishes (P629).** In a thread's menu. Its notification or ring reaches a
   phone in the background at once ([07](07-ui.md#tell-me-when-it-finishes)).
 
@@ -534,8 +592,13 @@ the expanded target resource list in its footer, including every measured volume
 The compact rail identifies each platform by icon and shows CPU, memory and disk icons beside numeric percentages; disk shows I/O pressure (Windows busy-time estimate), with capacity separately in the detailed volume list.
 Segmented meters remain in the expanded resource footer.
 CPU pressure, Memory and Disk pressure readings are centered within their columns. A short chat folds hardware into the sheet and retains a small square
-for warnings. The overflow harness carries the hidden count at bottom right, an unread
-ring, and the attention mark centered on the glyph. Tapping it opens the first hidden agent.
+for warnings. The workers branch shows the total alive across the rail. The overflow harness
+turns an arc while any hidden agent runs and keeps its unread ring and centered attention
+mark. Its count shows the hidden agents alive (running, waiting or needing you) over all
+hidden agents, including read completions, as **8**/30. With none alive only the muted
+total remains. Touch and hold the branch or overflow for the controller's activity summary.
+When a short viewport folds the entire group into the harness, every live agent counts
+as hidden. Tapping it opens the first hidden agent.
 The bounded resource footer uses the full width for one target. For WSL with a related
 Windows host, tabs switch between readings. The project volume and a distinct Git worktree volume remain visible with right-aligned Project location and Worktree location labels. Extra volumes expand below these using text-only Show more / Show fewer volumes actions, without chevrons. Short sheets use Show / Hide target resources.
 The footer respects the navigation inset and scrolls independently of the agent list.

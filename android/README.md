@@ -153,7 +153,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 | `ui/Hubs.kt` | The hub badge and its drop-down, and Settings → Hubs…. |
 | `ui/Connect.kt` | The connection screen (first launch, Add a hub) and the failed-connection screen. |
 | `ui/Strip.kt` | The strip at medium width (A04). |
-| `notify/Notifier.kt`, `notify/HirdService.kt` | A21: the foreground service ("Keep running in the background", `shell.trayOnClose`) with the ongoing "HIRD · N need you" and Quit; one sticky high-importance notification per thread that needs you, withdrawn when answered anywhere, summarised from two up. Every hub's controller is followed (P406): ids, groups and summaries are per hub, the hub's name is the subtext when there are several, Open and Allow once / Deny carry the hub and go to it (opening switches the window to it), and the ongoing notification sums the hubs with a line per hub. |
+| `notify/Notifier.kt`, `notify/HirdService.kt` | A21: the foreground service ("Keep running in the background", `shell.trayOnClose`) with the silent ongoing activity summary (P711) and Quit; one sticky high-importance notification per thread that needs you, withdrawn when answered anywhere, summarised from two up. Every hub's controller is followed (P406): ids, groups and summaries are per hub, the hub's name is the subtext when there are several, Open and Allow once / Deny carry the hub and go to it (opening switches the window to it), and the ongoing notification sums the hubs with a line per hub. |
 | `core/Updates.kt`, `core/UpdateCards.kt`, `core/AppUpdates.kt`, `ui/Updates.kt` | Releases and updates: build labels and APK selection, the update cards from the coordinator's offers (both unit-tested), the download and the installer, the cards and Settings → Check for updates. |
 | `core/PlatformBridge.kt` | A2's platform hooks (pickers, clipboard, URLs); `init` runs before the controller starts. |
 | `ui/SidePane.kt` | The side pane (A23, A24): its state (file documents in chunks, terminal screens, `filesChange`, paste confirmation, `terminalReadPaste`, notices), the tab strip (pinned Chat, icons, marks, overflow, full screen, Rename), the Files tree. |
@@ -258,10 +258,18 @@ echo help | socat - UNIX-CONNECT:/tmp/hird-emu/ctl   # one command per connectio
 ```
 
 Its commands create a project at its folder (`project <name>`, for schedules), start turns, streams, approvals and an agent's call in its threads (`viewed`, a
-120-turn transcript; `w0`…`w5`), stall, drop or cut the link (`stall`, `drop`, `offline`,
+120-turn transcript; `w0`…`w5`), send any request to the target (`rpc <method> <json>`, e.g.
+`providerInstance/add` for a fake instance with other `FAKE_*` options, or
+`providerInstance/update` with `onLimit`; `turn w0 /fake limit 70` then ends a turn on the usage
+limit, P630), stall, drop or cut the link (`stall`, `drop`, `offline`,
 `lossy`), and report what crossed it per method since a `mark` (`snap`), with chosen messages
 kept whole (`kept`, `full`: the hello, compression, dictation, `op/settle`, visibility,
 requests). `quit` ends it; remove its directory before the next run.
+With `HIRD_EMU_HARNESS=1` the fake instance also gets a fake harness CLI on its `PATH` (P633):
+**Update to 2.0.0…** (CLI and daemon package), **daemon still on 1.0.0 · Restart**, and a second,
+signed-out instance with **Sign in…** and an update that never finishes (uncertain after 3 s);
+every command it is given is appended to `$HIRD_EMU_DIR/harness*/cli.log`. Never the user's real
+Codex or Claude Code.
 
 For an ICE smoke test with the actual Android WebRTC library (no hub or provider needed), build
 and install the debug and instrumentation APKs, grant the debug app microphone permission, and
