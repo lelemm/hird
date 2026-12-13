@@ -351,6 +351,8 @@ interface PersistedState {
   storeKey?: string;
   /** Origin for client input IDs, including echoes after a cold restart. */
   inputOrigin?: string;
+  /** Continuations running without the HIRD tools, by thread (`ThreadState.meshToolsLost`, P712). */
+  toolsLost?: Record<string, string>;
 }
 
 export class ThreadInUseError extends Error {}
@@ -429,7 +431,8 @@ export class CodexProvider implements HarnessProvider {
     if (persisted !== undefined && (!recoveryObject(persisted) || !recoveryObject(persisted.ownTurns) ||
       (persisted.storeKey !== undefined && typeof persisted.storeKey !== "string") ||
       (persisted.inputOrigin !== undefined && (typeof persisted.inputOrigin !== "string" || !/^[\w-]{22}$/.test(persisted.inputOrigin))) ||
-      Object.values(persisted.ownTurns).some((turn) => typeof turn !== "string"))) {
+      Object.values(persisted.ownTurns).some((turn) => typeof turn !== "string") ||
+      (persisted.toolsLost !== undefined && (!recoveryObject(persisted.toolsLost) || Object.values(persisted.toolsLost).some((turn) => typeof turn !== "string"))))) {
       throw new RecoveryError(this.stateFile, "invalid Codex ownership snapshot");
     }
     this.persisted = persisted ?? { ownTurns: {} };
@@ -999,6 +1002,17 @@ export class CodexProvider implements HarnessProvider {
     if (r.thread.status) st.status = r.thread.status;
     st.model = r.model ?? r.thread.model ?? st.model;
     st.effort = r.reasoningEffort ?? r.thread.reasoningEffort ?? st.effort;
+    // A continuation without the HIRD tools, recorded before hirdd restarted (P712).
+    const lost = this.persisted.toolsLost?.[native];
+    if (lost && !st.meshToolsLost) {
+      st.meshToolsLost = lost;
+      if (!this.isActive(st.status)) {
+        // It ended while hirdd was away and the thread may still be loaded without the tools:
+        // let Codex unload it, then resume again so the tools attach.
+        this.releaseForReattach(st);
+        return this.resume(native, model, connection);
+      }
+    }
     return r.thread;
   }
 
@@ -2821,6 +2835,8 @@ export class CodexProvider implements HarnessProvider {
     // The continuation runs on the configuration Codex saved, without HIRD's per-thread MCP
     // servers. Say so in the transcript; the mesh tells the worker's parent (P442).
     st.meshToolsLost = turn.id;
+    (this.persisted.toolsLost ??= {})[st.native] = turn.id;
+    this.saveInNotification();
     const item: Item = { id: `${MESH_TOOLS_LOST_NOTICE}${turn.id}`, turnId: turn.id, status: "completed", kind: "notice", noticeKind: "warning",
       text: "Codex restarted and continued this turn without HIRD's tools: until it ends, this agent cannot send messages, wait for or spawn agents. HIRD attaches them again when this turn ends." };
     this.emit({ type: "itemStarted", thread: st.native, item });
@@ -2856,6 +2872,10 @@ export class CodexProvider implements HarnessProvider {
    */
   private releaseForReattach(st: ThreadState): void {
     delete st.meshToolsLost;
+    if (this.persisted.toolsLost?.[st.native] !== undefined) {
+      delete this.persisted.toolsLost[st.native];
+      this.saveInNotification();
+    }
     const conn = this.conn;
     if (!st.subscribed || !conn?.isOpen) return;
     st.subscribed = false;

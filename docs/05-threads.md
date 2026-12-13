@@ -664,6 +664,9 @@ those threads — and held its workers' mail behind them for over an hour.
   thread does not apply new configuration, so HIRD unsubscribes and lets Codex unload the
   thread. Its next resume waits for the unload (`thread/closed`; codex-cli 0.177.4 unloads a thread about 60 s after its last subscriber leaves; HIRD waits at most 90 s) and starts
   the MCP servers again with the thread's ticket.
+- The marker that a turn runs without the tools is saved with the turn's ownership
+  (`codex-state.json`), so a `hirdd` restart in between still reattaches them. If the turn ended
+  while `hirdd` was away, its first resume lets Codex unload the thread and resumes it again.
 - A running turn whose root HIRD never drove is still another client's (unchanged).
 
 ### Watching it

@@ -2112,3 +2112,47 @@ test("a second daemon restart during a continuation keeps the thread subscribed 
     await r.done();
   }
 });
+
+for (const when of ["running", "ended"] as const) {
+  test(`a continuation without the HIRD tools is remembered across a hirdd restart (${when})`, async () => {
+    const r = await rig();
+    let second: CodexProvider | undefined;
+    try {
+      await ownTurnThenDaemonRestart(r, "notified");
+      await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN));
+      await r.provider.dispose();
+      second = new CodexProvider(
+        { config: { id: "pi_codex_test", kind: "codex", enabled: true, backend: "auto" }, stateDir: path.join(r.dir, "state"), home: r.dir, env: {}, log: () => {} },
+        { socket: r.fake.socket, exec: failExec, reconnectMinMs: 20, reconnectMaxMs: 50 },
+      );
+      meshRig({ ...r, provider: second });
+      const events: ProviderEvent[] = [];
+      second.events.on((e) => events.push(e));
+      r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+      const unsubscribes = r.fake.requests("thread/unsubscribe").length;
+      const recovery = { id: RECOVERY_TURN, status: "inProgress", items: [], rootTurnId: TURN_ID };
+      if (when === "running") {
+        const active = { type: "active", activeFlags: [] };
+        r.fake.handlers.set("thread/read", (p) => ({ thread: { id: p.threadId, status: active, cwd: "/work/fixture" } }));
+        r.fake.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId, status: active, cwd: "/work/fixture" }, model: "model-1" }));
+        r.fake.handlers.set("thread/turns/list", () => ({ data: [recovery], nextCursor: null }));
+        assert.equal(await second.runningTurn(THREAD_ID, { ownedTurn: RECOVERY_TURN, storeKey: JSON.parse(fs.readFileSync(path.join(r.dir, "state", "codex-state.json"), "utf8")).storeKey }), RECOVERY_TURN);
+        r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { ...recovery, status: "completed" } } });
+        await until(() => r.fake.requests("thread/unsubscribe").length > unsubscribes);
+      } else {
+        idleThread(r.fake);
+        r.fake.handlers.set("turn/start", () => ({ turn: { id: "01a26cd7-40f5-7e41-81b7-ea669672aef8", status: "inProgress" } }));
+        const resumes = r.fake.requests("thread/resume").length;
+        const next = second.startTurn(THREAD_ID, input("report"), {});
+        await until(() => r.fake.requests("thread/unsubscribe").length > unsubscribes);
+        r.fake.push({ method: "thread/closed", params: { threadId: THREAD_ID } });
+        await next;
+        assert.equal(r.fake.requests("thread/resume").length, resumes + 2, "resumed again after the unload");
+        assert.ok(r.fake.requests("thread/resume").at(-1)!.params.config["mcp_servers.hird"]);
+      }
+    } finally {
+      await second?.dispose();
+      await r.done();
+    }
+  });
+}
