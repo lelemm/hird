@@ -133,7 +133,7 @@ pub(crate) fn when_line(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, rec
     let Some(form) = app.client.state.new_threads.iter().find(|d| d.id == draft_id).and_then(|d| d.schedule.clone()) else { return };
     let font = crate::theme::ui(text::SECTION.size);
     let days = sched::days_selector(&form.days);
-    let zone = app.client.state.hub.effective_time_zone.clone().unwrap_or_default();
+    let zone = sched::form_zone(&app.client.state, &form).unwrap_or_default();
     // Centred like the sentence under it: measured, then placed.
     let measure = |ui: &egui::Ui, t: &str, f: &egui::FontId| ui.fonts_mut(|x| x.layout_no_wrap(t.to_owned(), f.clone(), p.text).size().x);
     let pad = ui.spacing().button_padding.x * 2.0;
