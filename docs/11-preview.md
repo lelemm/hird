@@ -578,7 +578,10 @@ Intune-managed Cloud PC**, as is everything about that machine.
   JPEG is decoded off the UI thread, and the frame is acknowledged once it is drawn.
 - The toolbar has back, forward, reload or stop, and the address. A cast that ended, or whose
   window on the target is covered or minimized, says so over the last picture. Losing the
-  connection to the hub ends the cast. Once reconnected, **Show again** starts a new one.
+  connection to the hub ends the cast. Reattaching to that hub keeps the target tabs,
+  selection and last picture while the window refreshes the thread's tabs. **Show again**
+  starts a new cast. The window drops its local browser tabs on reattach and all tabs
+  when switching to a different hub.
 
 
 ### Frames and input (slice 2)

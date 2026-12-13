@@ -3279,8 +3279,8 @@ impl HirdApp {
         h.attach = attach;
         h.prefs_loaded = false;
         h.prefs_asked = false;
-        self.browsers.reset();
-        self.preview_ui = Default::default();
+        self.browsers.reattach();
+        self.preview_ui.reattach();
         self.browser_agent = Default::default();
     }
 
@@ -3354,8 +3354,13 @@ impl HirdApp {
         };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
-        self.browsers.reset();
-        self.preview_ui = Default::default();
+        if reconnecting {
+            self.browsers.reattach();
+            self.preview_ui.reattach();
+        } else {
+            self.browsers.reset();
+            self.preview_ui = Default::default();
+        }
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
         self.ui.transfer_asked = false;
@@ -3653,8 +3658,8 @@ impl HirdApp {
                     let attach = Arc::new(Mutex::new(HubAttach::restart(h.config.clone(), waker(&self.ctx))));
                     h.attach = attach.clone();
                     h.restarted = true;
-                    self.browsers.reset();
-                    self.preview_ui = Default::default();
+                    self.browsers.reattach();
+                    self.preview_ui.reattach();
                     self.browser_agent = Default::default();
                     self.client.expect_hub(h.config.expected_hub_id.clone());
                     self.client.rebind(Box::new(SharedAttach(attach)));

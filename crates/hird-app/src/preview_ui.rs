@@ -39,6 +39,12 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
+    /// Keep the last target picture behind the ended-cast notice on the same hub.
+    #[cfg(feature = "hub")]
+    pub(crate) fn reattach(&mut self) {
+        *self = Self { target: std::mem::take(&mut self.target), ..Default::default() };
+    }
+
     /// Whether the page of tab `id` asks one of its own dialogs (alert, confirm, prompt).
     pub(crate) fn page_dialog(&self, id: u64) -> bool {
         #[cfg(feature = "preview")]

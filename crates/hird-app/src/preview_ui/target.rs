@@ -176,7 +176,7 @@ pub(super) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64, nam
     if new_tab {
         return;
     }
-    if !connected {
+    if !connected && !app.client.state.target_browser.cast_of(key, name).is_some_and(|(_, c)| c.ended.is_some()) {
         notice(ui, rest, NOT_CONNECTED, &p);
         return;
     }
