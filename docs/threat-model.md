@@ -10,6 +10,15 @@ A finding is worth reporting when a change lets a party in the [actors](#actors)
 something its row says it cannot, or breaks one of the [rules](#rules-a-change-must-keep).
 Accepted risks are listed at the end and are not findings.
 
+## Conversation search on a target
+
+The derived `search/said.sqlite` file under HIRD_HOME holds plaintext conversation
+text, including retained history that may have fallen out of the journal. It has the
+same sensitivity and owner as the journal. The directory is private (0700), including
+SQLite WAL and shared memory files, and the database is 0600. Thread deletion removes
+its searchable rows. As with the journal, this is no guarantee of physical erasure.
+Only quoted words enter MATCH, with bound parameters for all user input.
+
 ## What HIRD is, for security purposes
 
 HIRD drives coding agents (Codex, Claude Code) that already run with the user's own privileges

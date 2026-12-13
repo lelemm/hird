@@ -1,0 +1,135 @@
+import type { DatabaseSync } from "node:sqlite";
+import { chmodSync, closeSync, mkdirSync, openSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import type { TextHitKind } from "../protocol/generated/types.js";
+
+export const kinds: TextHitKind[] = ["title", "user", "agent", "agentToAgent", "plan"];
+export interface Said {
+  key: string;
+  kind: TextHitKind;
+  at: number;
+  text: string;
+}
+export interface Batch {
+  thread: string;
+  rows: Said[];
+  stage?: number;
+  cursor?: string | null;
+  journal?: string;
+}
+
+export function indexPath(home: string) {
+  return join(home, "search", "said.sqlite");
+}
+
+// Only in the isolated indexer or reader. Node emits this on the next tick.
+export async function sqlite() {
+  const emit = process.emit;
+  process.emit = function (name: string, ...args: unknown[]) {
+    const warning = args[0];
+    if (name === "warning" && warning instanceof Error && warning.name === "ExperimentalWarning"
+        && /^SQLite is an experimental feature/.test(warning.message)) return true;
+    return Reflect.apply(emit, process, [name, ...args]);
+  } as typeof process.emit;
+  try {
+    return await import("node:sqlite");
+  } finally {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    process.emit = emit;
+  }
+}
+
+const layout = "said-1";
+export async function openIndex(home: string, load = sqlite) {
+  const { DatabaseSync } = await load();
+  const dir = join(home, "search");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const path = indexPath(home);
+  const open = () => {
+    closeSync(openSync(path, "a", 0o600));
+    chmodSync(path, 0o600);
+    return new DatabaseSync(path);
+  };
+  let db = open();
+  try {
+    db.exec("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    if (db.prepare("SELECT value FROM meta WHERE key='layout'").get()?.value !== layout) {
+      db.close();
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(path + suffix, { force: true });
+      db = open();
+      db.exec(`
+        BEGIN;
+        CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta VALUES ('layout','${layout}');
+        CREATE TABLE thread(id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL,
+          backfill INTEGER NOT NULL DEFAULT 0, cursor TEXT, journal TEXT);
+        CREATE TABLE item(id INTEGER PRIMARY KEY, thread INTEGER NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+          key TEXT NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(thread,key));
+        CREATE VIRTUAL TABLE said USING fts5(text, content='item', content_rowid='id',
+          tokenize='unicode61 remove_diacritics 2');
+        CREATE TRIGGER add_item AFTER INSERT ON item BEGIN
+          INSERT INTO said(rowid,text) VALUES(new.id,new.text);
+        END;
+        CREATE TRIGGER drop_item AFTER DELETE ON item BEGIN
+          INSERT INTO said(said,rowid,text) VALUES('delete',old.id,old.text);
+        END;
+        COMMIT;
+      `);
+    }
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
+    db.prepare("SELECT rowid FROM said WHERE said MATCH 'probe' LIMIT 1").get();
+    return new IndexStore(db);
+  } catch (error) {
+    try { db.close(); } catch { /* already closed */ }
+    throw error;
+  }
+}
+
+export class IndexStore {
+  private readonly insert;
+  private readonly existing;
+  private readonly remove;
+  private readonly register;
+  private readonly lookup;
+  private readonly advance;
+  constructor(readonly db: DatabaseSync) {
+    this.register = db.prepare("INSERT OR IGNORE INTO thread(key) VALUES(?)");
+    this.lookup = db.prepare("SELECT id,backfill,cursor,journal FROM thread WHERE key=?");
+    this.advance = db.prepare("UPDATE thread SET backfill=max(backfill,?), cursor=?, journal=coalesce(?,journal) WHERE id=?");
+    this.existing = db.prepare("SELECT id,text,kind FROM item WHERE thread=? AND key=?");
+    this.remove = db.prepare("DELETE FROM item WHERE id=?");
+    this.insert = db.prepare("INSERT INTO item VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING");
+  }
+
+  state(thread: string) {
+    return this.lookup.get(thread) as { id: number; backfill: number; cursor: string | null; journal: string | null } | undefined;
+  }
+
+  write(batches: Batch[], deleted: string[] = []) {
+    this.db.exec("BEGIN");
+    try {
+      for (const { thread, rows, stage, cursor, journal } of batches) {
+        this.register.run(thread);
+        const state = this.state(thread)!;
+        const id = BigInt(state.id);
+        for (const row of rows) {
+          const kind = kinds.indexOf(row.kind);
+          const old = this.existing.get(id, row.key);
+          // Native history can repeat a journal item or a summary. Journal wins.
+          if (old && ((stage !== undefined && stage >= 2) || (old.text === row.text && old.kind === kind))) continue;
+          if (old) this.remove.run(BigInt(old.id as number));
+          if (!row.text) continue;
+          let rid = BigInt(row.at) * 1024n;
+          while (!this.insert.run(rid, id, row.key, kind, row.at, row.text).changes) rid++;
+        }
+        if (stage !== undefined) this.advance.run(stage, journal ? state.cursor : cursor ?? null, journal ?? null, id);
+      }
+      for (const thread of deleted) this.db.prepare("DELETE FROM thread WHERE key=?").run(thread);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
