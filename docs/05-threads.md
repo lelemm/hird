@@ -872,7 +872,10 @@ last activity. Journal timestamps take precedence. The indexer commits each page
 and its resume cursor together. A store that is unavailable for now (the harness offline,
 the store away) is retried a minute later and its thread stays incomplete meanwhile. A
 thread whose provider keeps no native history, or whose instance is gone, is complete once
-its journal is read.
+its journal is read. A complete thread is read again when discovery finds the harness's own
+history newer than the newest indexed item by more than 10 s. That catches messages added
+while `hirdd` was stopped, or in an external conversation it does not follow. HIRD's own
+turns are indexed live and stay within that slack.
 
 - **What is indexed:** what was said. That is user messages, agent messages, agent-to-agent
   messages, proposed plans, and titles. **Tool output is not indexed.** Commands and file paths of tool calls
