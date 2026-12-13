@@ -280,12 +280,16 @@ fn options(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
 
 fn certificate(ui: &mut Ui, e: &DesktopEntry) {
     ui.set_max_width(360.);
-    if let Some(cert) = e.probe.as_ref().and_then(|p| p.certificate.as_ref()) {
+    if let Some(cert) = desktops::asked_certificate(e) {
         ui.label(cert.name.as_deref().unwrap_or(&e.desktop.host));
         if let Some(old) = &e.pinned
             && !old.eq_ignore_ascii_case(&cert.sha256)
         {
-            ui.strong("Certificate changed. Verify the new fingerprint before continuing.");
+            ui.strong(if e.presented.is_some() {
+                "The server presented another certificate when signing in. Verify the fingerprint before continuing."
+            } else {
+                "Certificate changed. Verify the new fingerprint before continuing."
+            });
             ui.label("Previous SHA-256");
             ui.monospace(old);
         }
@@ -320,7 +324,7 @@ fn step(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry, actions: &mut Vec<Acti
         NeedsCertificate => {
             ui.strong("Trust this server?");
             certificate(ui, e);
-            if let Some(cert) = e.probe.as_ref().and_then(|p| p.certificate.as_ref()) {
+            if let Some(cert) = desktops::asked_certificate(e) {
                 ui.horizontal(|ui| {
                     for (label, accept) in [("Accept", true), ("Reject", false)] {
                         if ui.button(label).clicked() {
@@ -377,7 +381,11 @@ fn step(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry, actions: &mut Vec<Acti
             ui.label("Waiting for the first picture…");
         }
         _ => {
-            if let Some(reason) = e.probe.as_ref().and_then(|p| p.reason.as_ref()) {
+            // The reason is often the failure itself, already shown above.
+            let shown = e.failure.as_ref().map(desktops::failure);
+            if let Some(reason) = e.probe.as_ref().and_then(|p| p.reason.as_ref())
+                && shown.as_ref() != Some(reason)
+            {
                 ui.label(reason);
             }
             if ui.button("Reconnect").clicked() {

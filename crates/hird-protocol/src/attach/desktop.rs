@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::macros::open_enum;
-use crate::types::{DesktopEndpointKind, DesktopMethod, DesktopProbeResult};
+use crate::types::{DesktopCertificate, DesktopEndpointKind, DesktopMethod, DesktopProbeResult};
 use crate::{StreamId, TargetId};
 
 /// Which desktop: the target that reaches it, and the host and port it reaches.
@@ -26,7 +26,8 @@ open_enum! {
         Idle = "idle",
         /// Choose how to sign in (more than one accepted method, none remembered).
         NeedsMethod = "needsMethod",
-        /// Accept the server's certificate: first contact with a typed address, or it changed.
+        /// Accept the server's certificate: first contact with a typed address, or it changed,
+        /// or a session was shown another one than the pinned (`presented`).
         NeedsCertificate = "needsCertificate",
         /// A user name and password.
         NeedsPassword = "needsPassword",
@@ -105,6 +106,10 @@ pub struct DesktopEntry {
     /// The pinned certificate's SHA-256.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<String>,
+    /// For `needsCertificate`, when a session was shown another certificate than the pinned
+    /// one: the certificate to decide about, instead of the probe's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presented: Option<DesktopCertificate>,
     pub state: DesktopState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<DesktopFailure>,

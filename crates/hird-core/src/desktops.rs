@@ -6,7 +6,7 @@ use crate::{
     row_view::{LeadMark, MetaItem, MetaKind, RowView},
     state::AppState,
 };
-use hird_protocol::{DesktopMethod, StreamId, TargetId, attach::*};
+use hird_protocol::{DesktopCertificate, DesktopMethod, StreamId, TargetId, attach::*};
 use std::{
     collections::{BTreeMap, VecDeque},
     time::{Duration, Instant},
@@ -157,6 +157,12 @@ impl Desktops {
         }
         refresh
     }
+}
+
+/// The certificate a `needsCertificate` step asks about: what a session was shown, else what the
+/// probe read.
+pub fn asked_certificate(entry: &DesktopEntry) -> Option<&DesktopCertificate> {
+    entry.presented.as_ref().or_else(|| entry.probe.as_ref().and_then(|p| p.certificate.as_ref()))
 }
 
 pub fn name(entry: &DesktopEntry) -> String {
