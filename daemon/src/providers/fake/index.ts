@@ -183,6 +183,8 @@ export interface FakeOptions {
   forceStop: boolean;
   /** Offer `threadMoveWorkingDirectory` (FAKE_MOVE_CWD=0: a harness that cannot change a conversation's folder). */
   moveCwd?: boolean;
+  /** Offer `limitReached` (P630; FAKE_LIMIT=0: a harness that does not report a limit distinctly). */
+  limitReached?: boolean;
   planMode?: boolean;
   /** The modes on offer (FAKE_MODES, JSON). */
   modes?: ModeInfo[];
@@ -368,6 +370,7 @@ export class FakeProvider implements HarnessProvider {
     if (this.options.steer) caps.push("steer");
     if (this.options.userShell !== false) caps.push("userShellCommand");
     if (this.options.moveCwd !== false) caps.push("threadMoveWorkingDirectory");
+    if (this.options.limitReached !== false) caps.push("limitReached");
     if (this.meshHooks) caps.push("meshTools");
     if (this.options.transcribe === "ready") caps.push("transcription");
     if (this.options.voiceCall) caps.push("voiceCall");
@@ -582,6 +585,7 @@ export class FakeProvider implements HarnessProvider {
     let pace = this.options.paceMs;
     let status: TurnStatus = "completed";
     let error: string | null = null;
+    let limit: { resetsAt: string | null } | null = null;
     let afterTurn: Array<() => void> = [];
     let mods: { crashOnAnswer: boolean; elsewhereMs: number | null; expireMs: number | null } = {
       crashOnAnswer: false,
@@ -722,6 +726,14 @@ export class FakeProvider implements HarnessProvider {
             status = "failed";
             error = step.message;
             throw new Error(step.message);
+          case "limit": {
+            // The account's usage limit (P630): reported distinctly only by a harness that can.
+            status = "failed";
+            error = "You've hit your usage limit.";
+            const resetsAt = step.resetSeconds === null ? null : new Date(Date.now() + step.resetSeconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+            if (this.options.limitReached !== false) limit = { resetsAt };
+            throw new Error(error);
+          }
           case "inUse":
             afterTurn.push(() => {
               this.setExternal(native, { external: true, holder: step.holder });
@@ -792,6 +804,7 @@ export class FakeProvider implements HarnessProvider {
       error,
       usage: { input: 120, output: 40, total: 160 },
       at: nowIso(),
+      ...(limit && status === "failed" ? { limit } : {}),
     });
     for (const f of afterTurn) f();
   }
@@ -1477,6 +1490,7 @@ export const fakeProviderFactory: ProviderFactory = {
       userShell: env.FAKE_USER_SHELL !== "0",
       forceStop: env.FAKE_FORCE_STOP !== "0",
       moveCwd: env.FAKE_MOVE_CWD !== "0",
+      limitReached: env.FAKE_LIMIT !== "0",
       planMode: env.FAKE_PLAN_MODE === "1",
       sideChat: env.FAKE_BTW === "1",
       modes: modesFrom(env.FAKE_MODES),

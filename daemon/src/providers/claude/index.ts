@@ -216,6 +216,8 @@ interface TurnState {
    * `shouldQuery: true` and the model answers in this same turn (`answering`).
    */
   shell?: { stop: AbortController; phase: "running" | "answering" };
+  /** An assistant message of this turn said `error: "rate_limit"` (P630). */
+  limited?: boolean;
   ended: Promise<void>;
   end: () => void;
 }
@@ -768,6 +770,9 @@ export class ClaudeProvider implements HarnessProvider {
       "nativeFileMentions",
       // accountInfo(), the usage report, and the stream's rate_limit_event (D161).
       "rateLimits",
+      // A turn the plan limit ended: the assistant message's `error: "rate_limit"`, and the
+      // `rejected` rate_limit_event's `resetsAt` (P630; SDK 0.3.346, Claude Code 2.1.332).
+      "limitReached",
     ];
   }
 
@@ -1430,7 +1435,9 @@ export class ClaudeProvider implements HarnessProvider {
     live.asking.clear();
     live.turn = null;
     if (live.pid !== null) this.children.setTurn(live.pid, null);
-    this.emit({ type: "turnCompleted", thread: live.native, turnId: turn.turnId, status, error, usage, at: new Date().toISOString() });
+    // The plan limit ended it (P630): say so, with when the limit resets if Claude Code said.
+    const limit = turn.limited && status !== "interrupted" ? { limit: { resetsAt: this.limits.limitReset() } } : {};
+    this.emit({ type: "turnCompleted", thread: live.native, turnId: turn.turnId, status, error, usage, at: new Date().toISOString(), ...limit });
     turn.end();
     this.touch(live);
     void this.refreshInfo(live.native);
@@ -1525,6 +1532,7 @@ export class ClaudeProvider implements HarnessProvider {
             return;
           }
         }
+        if (m.error === "rate_limit") turn.limited = true;
         live.translator.assistant(m.message as unknown as Record<string, unknown>, m.uuid, m.error ?? null);
         return;
       }

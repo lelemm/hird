@@ -158,6 +158,25 @@ that did not agree treats `0x03` as an unknown kind. When compression starts:
 - **Secrets stay out.** A message that names `request/respond`, `inbox/respond` or
   `hub/ssh/signIn` (an answer to a secret question or form field, an SSH password) is written as
   a plain frame in its place, never into the shared context ([threat model](threat-model.md)).
+- **Opaque data streams (P697).** The hub sets `opaque: true` on `tunnel/open` for an
+  encrypted stream such as RDP over TLS. Each sender writes that stream's data as ordinary
+  `0x02` frames outside the compressed stream until close. The hub can do the same for
+  already-compressed pictures (QOI) on the attach link. This saves compression work and keeps
+  the shared history available for JSON. Credit, framing and order are unchanged. The receiver
+  needs no stream list. An older `hirdd` ignores the field and can still compress its direction.
+  The field defaults to false and is omitted for preview tunnels, including SOCKS and forwards.
+  To measure JSON wire bytes with and without 1 MiB of interleaved noise, run
+  `cargo test -p hird-protocol --lib json_with_interleaved_tunnel -- --ignored --nocapture`.
+  With the daemon → hub settings, 64 synthetic thread events (14,316 bytes framed, one flush
+  each) and a 16 KiB random chunk before each event gave these JSON wire sizes. The counts
+  exclude the tunnel frames themselves.
+
+  | Algorithm | JSON alone | Tunnel compressed | Tunnel opaque |
+  | --- | ---: | ---: | ---: |
+  | zstd-d1 | 1,888 | 1,918 | 1,888 |
+  | zstd | 1,975 | 2,013 | 1,975 |
+  | deflate | 2,593 | 9,359 | 2,593 |
+
 - **Limits.** One `0x03` frame decompresses to at most 1 MiB + 4 bytes (one largest inner
   frame). A larger result, corrupt data, an ended stream, an empty payload, a piece that ends
   inside an inner frame, or a `0x03` frame inside a `0x03` frame is a fatal framing error: the
@@ -328,7 +347,7 @@ all are additive and older hubs may return method not found. See the
 | --- | --- |
 | `provider/list` | All provider instances on this target, each with a full [descriptor](04-providers.md#the-contract): status, backend in use, capabilities, models. |
 | `provider/refresh` | Force a re-probe of one instance or all (re-detect install, sign-in, models). |
-| `providerInstance/add` · `update` · `remove` | Manage instances: kind, optional name, endpoint settings such as a socket path. |
+| `providerInstance/add` · `update` · `remove` | Manage instances: kind, optional name, endpoint settings such as a socket path. `update` also takes `onLimit` (P630, *Proposed*): `nothing` (stored as absent, the default) or `resumeAtReset`, refused with `capability_missing` unless the instance reports `limitReached`. It changes no connection. |
 | → `provider/updated` | An instance's descriptor changed. Carries a monotonically increasing `revision`. |
 
 ### Threads
@@ -338,6 +357,7 @@ all are additive and older hubs may return method not found. See the
 | `thread/sync` | Incremental thread index ([below](#the-thread-index)). |
 | `discovery/caps` | Read the target's discovery configuration. An update with `opId` can set `autoDiscover` independently of cap enforcement. A daemon that supports the switch includes `autoDiscover` in its result and in `discovery/updated`. |
 | `project/setDiscovery` | `{ opId, projectId, enabled }` → `{ project }`: thread discovery off or back on for one project (P428, [05](05-threads.md#discovery-off-for-one-project-p428)). Kept in the target's `projects.json`; every project in `project/list` and `project/updated` carries `discovery: "enabled" \| "disabled"`. A project without the field comes from a `hirdd` that cannot change it, and the window offers nothing. |
+| `project/setDefaultTier` | Under the `projectDefaultTier` feature (P628, Proposed). `{ opId, projectId, tier }` → `{ project }`: the permission tier the project's new threads start in — `harnessDefault`, `ask` or `auto`; anything else (`fullAccess`, `readOnly`, an unknown value) is refused with `invalid_params`. Kept in the target's `projects.json` (only when not `harnessDefault`); every project in `project/list` and `project/updated` from such a `hirdd` carries `defaultTier`, and a stored value it would not accept reads as `harnessDefault`. The window picks a new thread's mode from it ([07](07-ui.md#projects)); `hirdd` changes no running thread and answers no approval. A hub refuses it with `capability_missing` to a `hirdd` without the feature. |
 | `thread/start` | Create a thread **and send its first message**, as one operation: instance, working directory, model, effort, mode, `fast` (D125), input. Returns the thread id and the first turn id. There is no separate "create empty thread" call: an abandoned draft should leave nothing behind, and one operation is one thing to make idempotent. |
 | `thread/read` | A page of items, newest first, with its journal position and attachment presence. Interactive reads set `maxItems`. The first page includes the compact, ordered `prompts` index and outstanding requests outside the page in `requiredItems`. Pending cards remain in a full read and in a bounded read’s `requiredItems` after their openings have been trimmed, using a verified journal checkpoint if the request ledger is unreadable. If the body cannot be verified, the thread still needs attention and the read shows an unreadable request with its original ID when known. `around` opens a window at a particular item. `cursor` and `newerCursor` identify the adjacent pages independently of live appends. Interactive reads can set `wholeTurns` to extend the item limit through the boundary turn. `messagesOnly` (P617) asks for user and agent messages only, without `prompts` or `requiredItems`, for a window's saved startup page; an older target ignores it. If the byte limit cuts it, `continuesTurn` signals that the adjacent page continues the boundary turn in the requested direction. A fresh egui open can display the cut and follow the older cursor in the background. Explicit item seeks and ordinary paging collect the boundary turn before displaying the new page. |
 | `item/read` | A further byte range of one large item's output. |
@@ -348,7 +368,7 @@ all are additive and older hubs may return method not found. See the
 | `thread/compact` | `{ opId, threadId }` → `{}` once the harness confirms context compaction. Requires `compact`, an idle thread without a pending request, and writer ownership. Queued messages wait. The journal retains prior messages and records the native compaction notice. |
 | `thread/delete` | `{ opId, threadId, alsoInHarness }` (D110). Removes HIRD's record and journal after any requested native delete succeeds. `alsoInHarness: true` (only under `threadDelete`) asks the harness to delete its session first. A failed native request can leave a partially removed native footprint. The planned family operation requires independent read-back. Absent means `false`. Without it, discovery leaves the session out until it is looked up by id. Followed by `thread/removed`. |
 | `thread/move` | `{ opId, threadId, project?, worktree? }` → `{ thread, workingDirectory? }` (D144). Lists the thread under another project of the **same target** (and optionally a checkout of its repository, by root); without `project` the placement is forgotten. `ThreadSummary.placement` carries it. Under the provider's `threadMoveWorkingDirectory` the agent's folder follows from its next turn, and `workingDirectory` names it; otherwise only the placement changes. Refused for an archived thread and one in use elsewhere (`thread_in_use`). Offered under `threadMove`. Followed by `thread/updated`. |
-| `thread/wakeStop` | `{ opId, threadId, wakeId }` → `{}` under `threadWake`. Cancels the named schedule, including a queued wake. If it has ended or been replaced, the request succeeds without affecting any newer schedule. The optional `ThreadSummary.wake` reports the schedule ID, remaining and total counts, its queued state, and the next deadline when known. |
+| `thread/wakeStop` | `{ opId, threadId, wakeId }` → `{}` under `threadWake`. Cancels the named schedule, including a queued wake. If it has ended or been replaced, the request succeeds without affecting any newer schedule. The optional `ThreadSummary.wake` reports the schedule ID, remaining and total counts, its queued state, and the next deadline when known. `reason: "limitReset"` marks the one wake HIRD keeps for a thread its usage limit stopped (P630); absent, the thread asked for it. |
 | → `thread/updated` · `thread/patched` · `thread/removed` | Index changes pushed while connected, including for threads created outside HIRD. `thread/patched` only under the client feature `indexPatches` ([the thread index](#the-thread-index), P619). |
 
 ### Turns
@@ -574,6 +594,7 @@ After a successful `hub/hello` with `connectionDiagnostics: true`, the hub sends
 
 `tunnel/open`, `tunnel/close`, and `preview/ports` forward a TCP port on the target over this
 connection for the web preview. Shapes and rules are in [11 Web preview](11-preview.md#tunnel-hird-protocol).
+The optional `opaque` flag on `tunnel/open` is described under [Compressed frames](#compressed-frames).
 All of it is additive.
 
 ### Later additions

@@ -2316,7 +2316,7 @@ mod tests {
         app.ui.platform = hird_core::input::Platform::Android;
         app.client.state.hub.thread_wake = true;
         app.client.state.threads.get_mut(&root).unwrap().summary.wake = Some(hird_protocol::ThreadWake {
-            id: "schedule".into(), remaining: 1, total: 1, queued: false, next_fire_at: None,
+            id: "schedule".into(), remaining: 1, total: 1, queued: false, next_fire_at: None, reason: None,
         });
         app.ui.focus_wake = Some((root.clone(), "schedule".into()));
         app.apply(vec![Action::OpenRequest(worker.clone())]);
