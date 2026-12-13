@@ -356,7 +356,8 @@ export class Daemon implements FrozenCoreHost {
   /** The connections that finished `initialize`: the hosts, which alone hold off an idle exit. */
   private hosts = new Set<ServerConnection>();
   /** When each connection was accepted (for the handshake grace). */
-  private acceptedAt = new WeakMap<ServerConnection, number>();
+  private handshakes = new Map<Duplex, number>();
+  private inHandshakeGrace = false;
   private connectionCount = 0;
   private idleTimer: NodeJS.Timeout | null = null;
   private handoverPending = false;
@@ -419,7 +420,6 @@ export class Daemon implements FrozenCoreHost {
     if (hubHostPlatform === "linux" || hubHostPlatform === "win32") {
       this.hubHost = new HubHost(config.env, () => this.core.uploads.allocateStream(), (l) => this.log(l), config.hubHost);
     }
-    this.core.activity.on(() => this.checkIdle());
     this.projectIconGeneration = new ProjectIconGeneration(config.home, this.core, persistence);
     for (const [method, handler] of this.projectIconGeneration.methods()) this.extraMethods.set(method, handler);
     // The agent mesh (WP7): its tools, mailbox, and the daemon side of the hub's relay.
@@ -470,7 +470,9 @@ export class Daemon implements FrozenCoreHost {
     const accept = (serving: Daemon, socket: net.Socket) => {
       serving.trackLocalLink(socket);
       void serving.ready.then(async () => {
+        serving.handshakes.set(socket, Date.now());
         const kind = await sniffConnection(socket);
+        if (kind !== "host" || serving.isStopping) serving.endHandshake(socket);
         if (serving.isStopping || !kind) {
           socket.destroy();
           return;
@@ -552,6 +554,9 @@ export class Daemon implements FrozenCoreHost {
         daemon.core.textSearch = new TextSearch(daemon.core, config.home, line => daemon!.log(line), config.searchBundle);
         await daemon.core.textSearch.start();
       }
+      // Mesh recovery emits activity before the capability probes finish. No
+      // host can initialize until ready, so only start counting idle time now.
+      daemon.core.activity.on(() => daemon!.checkIdle());
       daemon.markReady();
       daemon.resourceCoordinator?.start();
       void daemon.dumpLoad(daemon.load.lines());
@@ -642,6 +647,7 @@ export class Daemon implements FrozenCoreHost {
       this,
       (view) => {
         // `initialize` succeeded: from now on this connection is a host.
+        this.handshakes.delete(stream);
         if (!conn.isClosed) this.hosts.add(conn);
         setImmediate(() => this.checkIdle());
         return new ClientSession(this.core, view, n, {
@@ -656,7 +662,7 @@ export class Daemon implements FrozenCoreHost {
       (l) => this.log(`[conn ${n}] ${l}`),
     );
     this.connections.add(conn);
-    this.acceptedAt.set(conn, Date.now());
+    if (!this.handshakes.has(stream)) this.handshakes.set(stream, Date.now());
     conn.onClose(() => {
       this.connections.delete(conn);
       const pending = conn.waitForRequests();
@@ -666,6 +672,7 @@ export class Daemon implements FrozenCoreHost {
       if (wasHost) this.hadMigrationHost = true;
       // A connection that never initialized neither held the idle period nor ends it.
       if (wasHost) this.checkIdle();
+      else this.endHandshake(stream);
     });
     if (this.stopping) conn.close();
     return conn;
@@ -809,20 +816,34 @@ export class Daemon implements FrozenCoreHost {
     } else if (!idle && this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
+      this.inHandshakeGrace = false;
     }
+  }
+
+  // A probe that closes during grace must not buy another ten seconds.
+  private endHandshake(stream: Duplex): void {
+    this.handshakes.delete(stream);
+    if (!this.inHandshakeGrace || !this.idleTimer || this.stopping) return;
+    clearTimeout(this.idleTimer);
+    this.inHandshakeGrace = false;
+    this.armIdle(0);
   }
 
   private armIdle(ms: number): void {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
+      this.inHandshakeGrace = false;
       if (this.stopping) return;
       const now = this.core.busy();
       if (this.mesh.hasPendingWake || this.schedules?.active || this.hosts.size > 0 || this.core.channels.connected > 0 || now.runningTurns > 0 || now.pendingRequests > 0 || now.runningCommands > 0 || this.hubHost?.launching) return;
       // A connection still within its handshake grace may be a host about to initialize: give it
       // the rest of its grace, never more.
-      const youngest = Math.max(0, ...[...this.connections].filter((c) => !this.hosts.has(c)).map((c) => this.acceptedAt.get(c) ?? 0));
+      const youngest = Math.max(0, ...this.handshakes.values());
       const left = youngest + HANDSHAKE_GRACE_MS - Date.now();
-      if (left > 0) return this.armIdle(left);
+      if (left > 0) {
+        this.inHandshakeGrace = true;
+        return this.armIdle(left);
+      }
       void this.stop("idle", false);
     }, ms);
     this.idleTimer.unref?.();

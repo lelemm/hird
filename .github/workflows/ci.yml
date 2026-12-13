@@ -177,6 +177,33 @@ jobs:
       - name: Manifest script tests
         run: node --test scripts/make-manifest.test.mjs
 
+  windows-daemon:
+    name: Native Windows daemon and ConPTY
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      # Stage with the same POSIX scripts and line endings as the Linux release build.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: daemon/package-lock.json
+
+      - name: Bundle the daemon and stage the installer runtime
+        shell: bash
+        run: |
+          (cd daemon && npm ci && npm run build)
+          mkdir -p dist/stage
+          cp daemon/dist/hirdd.mjs daemon/dist/hirdd-mcp.mjs dist/stage/
+          sh scripts/stage-windows-runtime.sh dist/stage --runtime-only
+
+      - name: Test the native Windows daemon and staged ConPTY runtime
+        run: ./dist/stage/runtime/node.exe scripts/test-windows-local.mjs dist/stage/hirdd.mjs
+
   android:
     name: Android (unit tests, design metrics)
     runs-on: ubuntu-latest
