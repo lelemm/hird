@@ -237,6 +237,8 @@ export class Schedules {
   private readonly timers = new Map<string, () => void>();
   private readonly firing = new Set<string>();
   private serving = false;
+  /** Runs being started now (`fire`), drained before a stop quiesces the providers. */
+  private readonly launches = new Set<Promise<void>>();
 
   constructor(
     private readonly core: Core,
@@ -267,6 +269,11 @@ export class Schedules {
     this.serving = false;
     for (const cancel of this.timers.values()) cancel();
     this.timers.clear();
+  }
+
+  /** Waits for the runs already starting, so a stop does not cut a launch it accepted. */
+  async drain(): Promise<void> {
+    while (this.launches.size > 0) await Promise.allSettled([...this.launches]);
   }
 
   methods(): Map<string, MethodHandler> {
@@ -408,7 +415,13 @@ export class Schedules {
     await this.fire(id, false);
   }
 
-  private async fire(id: string, manual: boolean): Promise<void> {
+  private fire(id: string, manual: boolean): Promise<void> {
+    const launch = this.launch(id, manual);
+    this.launches.add(launch);
+    return launch.finally(() => this.launches.delete(launch));
+  }
+
+  private async launch(id: string, manual: boolean): Promise<void> {
     const at = new Date(this.clock.now()).toISOString();
     if (this.firing.has(id)) {
       this.record(id, {}, { at, outcome: "skipped", manual, message: "The previous run is still starting." });
@@ -421,7 +434,10 @@ export class Schedules {
       const draft = s.draft;
       const same = draft.runMode === "sameThread";
       const previous = same ? s.threadId : s.lastThreadId;
-      const rt = previous ? this.core.thread(previous) : undefined;
+      const found = previous ? this.core.thread(previous) : undefined;
+      // A thread moved to another folder since (thread/move) is not the schedule's any more:
+      // its prompt would run there. The run starts a new thread in the saved folder.
+      const rt = found && path.resolve(found.record.cwd) === path.resolve(draft.cwd) ? found : undefined;
       const continuing = same && rt && !unavailable(rt) ? rt : undefined;
       if (rt && !unavailable(rt) && stillRunning(rt)) {
         this.record(id, {}, { at, outcome: "skipped", manual, threadId: rt.id, message: "The previous run is still running." });

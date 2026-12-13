@@ -866,6 +866,8 @@ export class Daemon implements FrozenCoreHost {
       await Promise.all(this.disconnecting);
       await this.hubHost?.waitForLaunch();
       phaseFinished("connection and request drain");
+      // A schedule's run already starting finishes starting (and is recorded) first.
+      await this.schedules.drain();
       await this.mesh.drainDispatches();
       await this.core.quiesce();
       phaseFinished("session save and provider quiescence");

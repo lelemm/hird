@@ -696,8 +696,9 @@ runs at 03:30). The next due time is written before a run starts, and a run is n
   in it, with the saved model, effort and mode. Before the prompt the turn carries a notice,
   `Started by schedule · Weekdays 08:00` (`Run now` for a manual run), with
   `details: { type: "scheduleRun", scheduleId, title, manual }`. The thread's record and
-  `ThreadSummary.schedule` name the schedule. A continued thread that is gone or archived is
-  replaced by a new one, which the schedule continues from then on.
+  `ThreadSummary.schedule` name the schedule. A continued thread that is gone, archived, or
+  moved to another folder (`thread/move`) is replaced by a new one in the saved folder, which the
+  schedule continues from then on. A stop waits for a run already starting, so it is recorded.
 - **Skipped**, with the reason, while the previous run's thread still runs, starts, or has queued
   input; while a continued thread is stopped, waiting for an answer, or in use elsewhere; and
   when a due time was noticed more than 10 minutes late (the target slept, `hirdd` was not
