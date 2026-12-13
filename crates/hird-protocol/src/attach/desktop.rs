@@ -168,6 +168,10 @@ pub struct DesktopMovedParams {
 pub struct DesktopOpenParams {
     #[serde(flatten)]
     pub desktop: DesktopRef,
+    /// Accept KIND_MORE bands and acknowledge their complete picture only.
+    /// Without this offer every rectangle stands alone, including for pacing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub atomic_pictures: bool,
     /// The client's area in device pixels; the driving client's size is asked for.
     pub width: u16,
     pub height: u16,
@@ -316,8 +320,11 @@ pub struct DesktopFrame {
 }
 
 impl DesktopFrame {
-    /// The only frame kind: a zstd-compressed RGBA rectangle.
+    /// A standalone rectangle or the final band of a picture.
     pub const KIND_RECT: u8 = 1;
+    /// With atomicPictures only: another contiguous horizontal band follows.
+    /// Each band carries its own complete header and zstd payload.
+    pub const KIND_MORE: u8 = 2;
     pub const HEADER_LEN: usize = 13;
 
     pub fn encode_header(&self, out: &mut Vec<u8>) {
@@ -329,7 +336,7 @@ impl DesktopFrame {
 
     /// The header and the compressed payload after it; `None` if this is not a rectangle frame.
     pub fn decode(bytes: &[u8]) -> Option<(Self, &[u8])> {
-        if bytes.len() < Self::HEADER_LEN || bytes[0] != Self::KIND_RECT {
+        if bytes.len() < Self::HEADER_LEN || !matches!(bytes[0], Self::KIND_RECT | Self::KIND_MORE) {
             return None;
         }
         let at = |i: usize| u16::from_le_bytes([bytes[1 + 2 * i], bytes[2 + 2 * i]]);

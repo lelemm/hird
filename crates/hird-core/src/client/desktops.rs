@@ -46,6 +46,7 @@ impl Client {
         self.desktop_request(
             n::DESKTOP_OPEN,
             json!(DesktopOpenParams {
+                atomic_pictures: true,
                 desktop,
                 width: size.width,
                 height: size.height,
@@ -278,9 +279,15 @@ mod tests {
         client.desktop_reply(Request::Open, client.desktops.generation, Ok(answer));
         client.desktop_early_data(stream, tile(2));
         for y in 0..3 {
-            assert_eq!(client.desktops.take_frame(), Some((stream, tile(y))));
+            assert_eq!(client.desktops.take_frame(), Some((stream, vec![tile(y)])));
         }
         assert!(client.desktops.take_frame().is_none());
+        let mut first = tile(0);
+        first[0] = DesktopFrame::KIND_MORE;
+        client.desktop_early_data(stream, first.clone());
+        assert!(client.desktops.take_frame().is_none(), "a partial picture stays queued");
+        client.desktop_early_data(stream, tile(1));
+        assert_eq!(client.desktops.take_frame(), Some((stream, vec![first, tile(1)])));
     }
 
     #[test]

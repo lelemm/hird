@@ -433,8 +433,8 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 .update(&mut app, window_shown, wake_browser.clone(), &mut stdout)?
                 .and_then(|delay| Instant::now().checked_add(delay));
         }
-        // JNI owns one tile until the renderer draws and acknowledges it.
-        // Other tiles in the same picture wait in the shared stream FIFO.
+        // The frame reader decodes all bands into one patch. JNI owns it until
+        // the renderer draws and acknowledges the complete picture.
         if drawing != app.client.desktops.stream { drawing = None; }
         if window_shown && drawing.is_none() && let Some(tile) = app.client.desktops.take_frame() {
             drawing = Some(tile.0);

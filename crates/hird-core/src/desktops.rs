@@ -24,7 +24,7 @@ pub struct Desktops {
     pub threads: BTreeMap<DesktopRef, ThreadKey>,
     pub(crate) generation: u64,
     pub(crate) opening: bool,
-    // The hub paces whole pictures, but each tile has its own acknowledgement.
+    // A legacy hub sends each band as an independent picture.
     pub(crate) frames: BTreeMap<StreamId, VecDeque<Vec<u8>>>,
 }
 
@@ -123,9 +123,12 @@ impl Desktops {
         rows
     }
 
-    pub fn take_frame(&mut self) -> Option<(StreamId, Vec<u8>)> {
+    /// Pass a complete picture to the worker without copying its payload on the UI thread.
+    pub fn take_frame(&mut self) -> Option<(StreamId, Vec<Vec<u8>>)> {
         let stream = self.stream?;
-        Some((stream, self.frames.get_mut(&stream)?.pop_front()?))
+        let frames = self.frames.get_mut(&stream)?;
+        let last = frames.iter().position(|band| band.first() != Some(&DesktopFrame::KIND_MORE))?;
+        Some((stream, frames.drain(..=last).collect()))
     }
 
     /// A session starting or ending may change sameAs on *other* routes.

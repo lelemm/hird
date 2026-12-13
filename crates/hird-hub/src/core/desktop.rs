@@ -75,7 +75,8 @@ struct Store {
 struct Viewer {
     client: ClientKey,
     desktop: DesktopRef,
-    /// Frames of the last picture sent and not yet acknowledged (a picture may be several tiles).
+    atomic_pictures: bool,
+    /// Outstanding acknowledgements: one per picture, or one per band on legacy viewers.
     in_flight: u32,
     /// What changed since the last picture it got.
     dirty: Option<hird_rdp::Rect>,
@@ -287,9 +288,10 @@ fn encode_frames(screen: &hird_rdp::Screen, rect: hird_rdp::Rect) -> Vec<Vec<u8>
     let mut y = top;
     while y < bottom {
         let end = y.saturating_add(rows).min(bottom);
-        if let Some(f) = encode_frame(screen, hird_rdp::Rect { left, top: y, right, bottom: end }) {
-            frames.push(f);
-        }
+        let Some(f) = encode_frame(screen, hird_rdp::Rect { left, top: y, right, bottom: end }) else {
+            return Vec::new();
+        };
+        frames.push(f);
         y = end;
     }
     frames
@@ -312,6 +314,26 @@ fn encode_frame(screen: &hird_rdp::Screen, rect: hird_rdp::Rect) -> Option<Vec<u
     DesktopFrame { screen_width: screen.width, screen_height: screen.height, x: left, y: top, width: right - left, height: bottom - top }.encode_header(&mut out);
     out.extend_from_slice(&packed);
     Some(out)
+}
+
+/// The attach stream is ordered. The last band remains a standalone rectangle
+/// so a new client also understands a hub that ignored its offer.
+fn queue_picture(frames: Vec<Vec<u8>>, atomic: bool, mut send: impl FnMut(Vec<u8>) -> Result<(), ()>) -> u32 {
+    let mut frames = frames.into_iter();
+    let mut pending = 0;
+    while let Some(mut frame) = frames.next() {
+        let more = atomic && frames.len() > 0;
+        if more {
+            frame[0] = DesktopFrame::KIND_MORE;
+        }
+        if send(frame).is_err() {
+            break;
+        }
+        if !more {
+            pending += 1;
+        }
+    }
+    pending
 }
 
 fn union(a: Option<hird_rdp::Rect>, b: hird_rdp::Rect) -> hird_rdp::Rect {
@@ -556,7 +578,7 @@ impl Core {
         // One session per server: the same server reached another way joins the session it has.
         let desktop = if d.live.is_none() { self.desktops.alias_with_session(&p.desktop).unwrap_or_else(|| p.desktop.clone()) } else { p.desktop.clone() };
         let stream = self.next_attach_stream();
-        self.desktops.viewers.insert(stream, Viewer { client, desktop: desktop.clone(), in_flight: 0, dirty: None, width: p.width, height: p.height, scale: p.scale });
+        self.desktops.viewers.insert(stream, Viewer { client, atomic_pictures: p.atomic_pictures, desktop: desktop.clone(), in_flight: 0, dirty: None, width: p.width, height: p.height, scale: p.scale });
         let p = DesktopOpenParams { desktop, ..p.clone() };
         let desk = self.desktops.desks.get_mut(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         desk.unwatched_since = None;
@@ -945,11 +967,7 @@ impl Core {
             let client = v.client;
             let frames = live.session.with_screen(|s| encode_frames(s, rect));
             let Some(c) = self.clients.get(&client) else { continue };
-            // Count only what was queued: a picture that could not be sent is never awaited.
-            let sent = frames.into_iter().take_while(|f| c.tx.opaque_data(stream, f.clone()).is_ok()).count();
-            if let Some(v) = self.desktops.viewers.get_mut(&stream) {
-                v.in_flight = u32::try_from(sent).unwrap_or(u32::MAX);
-            }
+            v.in_flight = queue_picture(frames, v.atomic_pictures, |f| c.tx.opaque_data(stream, f));
         }
     }
 
@@ -1195,6 +1213,22 @@ mod tests {
         assert_eq!(next_step(&DesktopEndpointKind::ThisMachine, None, &Remembered::default(), None).0, Next::Probe);
         let none = probe(&[], "AA");
         assert!(matches!(next_step(&DesktopEndpointKind::ThisMachine, Some(&none), &Remembered::default(), None).0, Next::Fail(_)));
+    }
+
+    #[test]
+    fn atomic_viewers_acknowledge_only_complete_pictures() {
+        let frames = vec![vec![DesktopFrame::KIND_RECT]; 3];
+        for (atomic, expected) in [(true, [2, 2, 1]), (false, [1, 1, 1])] {
+            let mut kinds = Vec::new();
+            let pending = queue_picture(frames.clone(), atomic, |f| {
+                kinds.push(f[0]);
+                Ok(())
+            });
+            assert_eq!(kinds, expected);
+            assert_eq!(pending, if atomic { 1 } else { 3 });
+        }
+        assert_eq!(queue_picture(frames, true, |_| Err(())), 0);
+        assert_eq!(queue_picture(Vec::new(), true, |_| Ok(())), 0);
     }
 
     #[test]
