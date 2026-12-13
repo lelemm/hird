@@ -259,3 +259,43 @@ test("history the harness gained where hirdd did not see it is read again", asyn
   // Unknown threads are left alone.
   assert.deepEqual(await apply(store, { op: "native", thread: "nope", at }), []);
 });
+
+test("a disabled instance's threads stay pending until it is back, never marked complete", async t => {
+  const home = temp(t);
+  const daemon = await startDaemon(home, { searchBundle: bundle });
+  try {
+    const c = await TestClient.connect(daemon.socketPath);
+    assert.ok((await c.initialize()).features.includes("textSearch"));
+    const provider: HarnessProvider = fakeOf(daemon);
+    const reads: string[] = [];
+    provider.readHistoryForIndex = async (_thread, view) => {
+      reads.push(view);
+      return { rows: [], full: view === "full", cursor: null };
+    };
+    // Only the search service sees the instance as disabled (provider null, as the registry
+    // materialises a disabled instance); turns keep running on it.
+    const registry = daemon.core.registry;
+    const real = registry.get.bind(registry);
+    let disabled = true;
+    t.mock.method(registry, "get", (id: string) => {
+      const instance = real(id);
+      return disabled && instance && /search[\\/]service/.test(new Error().stack ?? "") ? { ...instance, provider: null } : instance;
+    });
+    const { threadId, turnId } = await startThread(c, "remember the word clementine");
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const query = (query: string) => c.request("search/text", { query });
+    await until(async () => (await query("clementine")).hits.length);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.ok((await query("clementine")).backfill, "still pending while disabled");
+    assert.equal(reads.length, 0);
+    disabled = false;
+    // The service retries delayed threads a minute later; skip the wait.
+    const service = daemon.core.textSearch!;
+    service["retryAt"] = 0;
+    service["schedule"]();
+    await until(async () => !(await query("clementine")).backfill, "backfill completes once enabled");
+    assert.ok(reads.includes("full"));
+    await c.close();
+  } finally { await daemon.stop("test"); }
+});

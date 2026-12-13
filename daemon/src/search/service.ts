@@ -208,18 +208,22 @@ export class TextSearch {
     queue.delete(thread);
     const rt = this.core.thread(thread);
     if (!rt || rt.deleted) return;
-    const provider = this.core.registry.get(rt.record.instance)?.provider;
-    if (!provider?.readHistoryForIndex) {
-      // No native history to read: the instance is gone, or its provider keeps none. What the
-      // journal held is all there is, so the thread counts as fully indexed rather than being
-      // retried for ever (and every answer reporting a backfill that never ends).
+    const instance = this.core.registry.get(rt.record.instance);
+    const provider = instance?.provider;
+    if (!instance || (provider && !provider.readHistoryForIndex)) {
+      // No native history to read: the instance was removed, or its provider keeps none. What
+      // the journal held is all there is, so the thread counts as fully indexed rather than
+      // being retried for ever (and every answer reporting a backfill that never ends).
       await writer.send({ op: "write", batches: [{ thread, rows: [], stage: 3, cursor: null }] });
       return;
     }
     try {
+      // A disabled instance (or a harness not installed for now) has no provider yet still has
+      // history: keep the thread pending and retry, never mark it complete.
+      if (!provider) throw new Error("provider unavailable");
       if (this.core.storeAway(rt)) throw new Error("store unavailable");
       const at = Date.parse(rt.committedRecord.updatedAt) || Date.now();
-      const page = await provider.readHistoryForIndex(rt.record.native, stage === 1 ? "summary" : "full", cursor, at);
+      const page = await provider.readHistoryForIndex!(rt.record.native, stage === 1 ? "summary" : "full", cursor, at);
       if (this.stopping || this.writer !== writer || rt.deleted) return;
       if (this.core.hasRunningTurn() || this.core.storeAway(rt) || this.core.registry.get(rt.record.instance)?.provider !== provider) return this.queue(next);
       for (const p of await writer.send({ op: "history", thread, page, at })) this.queue(p);
