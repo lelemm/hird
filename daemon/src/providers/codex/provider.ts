@@ -74,7 +74,7 @@ import { CompactionUnconfirmed } from "../types.js";
 import { connectBackend, planEndpoint, realExec, type EndpointPlan, type Exec } from "./backend.js";
 import { collabStatus, fastTier, subagentStatusOf, mapItem, mapModel, mapServerRequest, planState, skillPathKey, threadInfo, tokenUsage, turnStatus, usageDelta, type MappedRequest } from "./mapping.js";
 import { InputOutcomeUnknown } from "../types.js";
-import { scheduledWakeId, peerXml, supportsPeerInput } from "../../mesh/format.js";
+import { MESH_TOOLS_LOST_NOTICE, scheduledWakeId, peerXml, supportsPeerInput } from "../../mesh/format.js";
 import { CodexConnection, CodexRpcError, type ServerRequest } from "./rpc.js";
 import { CodexCommands } from "./commands.js";
 import { CodexRateLimits, type CodexAccountResponse, type CodexRateLimitSnapshot, type CodexRateLimitsResponse } from "./ratelimits.js";
@@ -279,6 +279,23 @@ interface ThreadState {
   call?: boolean;
   /** The last turn another client started (names the holder for a takeover, D140). */
   lastForeignTurn: TurnId | null;
+  /**
+   * Turns hirdd drove in this thread, with the native roots of their chains. A turn Codex
+   * starts by itself whose `rootTurnId` is one of them (its daemon restarted and continued the
+   * interrupted work, `daemon_recovery`) continues HIRD's own work: it is not another client.
+   */
+  ownRoots: Set<TurnId>;
+  /**
+   * A continuation Codex started by itself from the thread's saved configuration, without the
+   * per-thread HIRD MCP servers (verified on codex-cli 0.177.4: its `world_state` removes
+   * `mcp__hird`). When it ends, HIRD lets Codex unload the thread so the next resume attaches them.
+   */
+  meshToolsLost?: TurnId;
+  /** A continuation seen before the interrupted own turn's ending was journaled. */
+  pendingContinuation?: Turn;
+  /** The thread is being unloaded so its next resume reattaches the HIRD tools. */
+  reattach?: Promise<void>;
+  reattachDone?: () => void;
   /** turn/start or turn/steer in flight: events are held until we know whose turn it is. */
   starting: boolean;
   compact?: { item?: Item; legacy?: string; candidate?: Turn; finish: (error: Error | null) => void };
@@ -335,6 +352,8 @@ interface PersistedState {
 }
 
 export class ThreadInUseError extends Error {}
+
+const REATTACH_UNLOAD_MS = 90_000;
 
 // User-facing archive and delete review details (P612). The conversation's title precedes them.
 const HISTORY_MISSING = "Codex no longer has this conversation's saved history, so it cannot archive, restore or delete it. You can remove it from HIRD.";
@@ -748,6 +767,15 @@ export class CodexProvider implements HarnessProvider {
       }
       try {
         if (!st.subscribed) await this.resume(native, null, conn);
+        // A restarted Codex daemon ends the running own turn and may continue it as a new one:
+        // then the own turn's ending is recovered first, and the continuation adopted after it.
+        if (st.ownTurn && this.isActive(st.status) && !st.historyPending && !recoverInput && !st.pendingContinuation) {
+          const running = await this.latestTurn(conn, st);
+          if (running && running.id !== st.ownTurn && this.continuesOwnWork(st, running)) {
+            st.pendingContinuation = running;
+            st.historyPending = true;
+          }
+        }
         const turnId = st.ownTurn ?? st.foreignTurn;
         if (turnId && (st.historyPending || recoverInput || !this.isActive(st.status))) {
           st.historyPending = true;
@@ -756,6 +784,8 @@ export class CodexProvider implements HarnessProvider {
             continue;
           }
         }
+        // A restarted Codex daemon may already be continuing HIRD's interrupted turn.
+        await this.adoptRunningContinuation(conn, st);
       } catch (e) {
         this.ctx.log(`could not rejoin a Codex thread after reconnecting: ${(e as Error).message}`);
         this.resubscribe.add(native);
@@ -862,6 +892,7 @@ export class CodexProvider implements HarnessProvider {
         finishing: new Map(),
         foreignSeen: false,
         lastForeignTurn: null,
+        ownRoots: new Set(),
         starting: false,
         held: [],
         turnsSeen: new Set(),
@@ -945,6 +976,9 @@ export class CodexProvider implements HarnessProvider {
   private async resume(native: NativeId, model: string | null, connection?: CodexConnection): Promise<Thread> {
     const conn = connection ?? await this.ensure();
     const st = this.state(native);
+    // A resume of a loaded thread rejoins it and ignores the HIRD MCP config: wait for the
+    // unload that lets it attach (see `meshToolsLost`).
+    if (st.reattach) await st.reattach;
     const extras = await this.setup({ phase: "resume", thread: native, cwd: st.cwd });
     this.connectionStore(conn);
     // A moved thread (D144) is resumed in its new folder (`ThreadResumeParams.cwd`).
@@ -1436,6 +1470,9 @@ export class CodexProvider implements HarnessProvider {
     if (!st.subscribed) {
       const t = await this.resume(thread, null);
       if (this.isActive(t.status ?? null)) {
+        if (await this.adoptRunningContinuation(await this.ensure(), st).catch(() => false)) {
+          throw new ThreadInUseError("Codex is continuing this thread's interrupted turn");
+        }
         st.foreignSeen = true;
         this.publishControl(st);
         throw new ThreadInUseError("the Codex thread is running a turn started elsewhere");
@@ -1659,6 +1696,7 @@ export class CodexProvider implements HarnessProvider {
 
   private announceTurn(st: ThreadState, turnId: TurnId, origin: TurnOrigin, inputsPending: number): void {
     st.ownTurn = turnId;
+    st.ownRoots.add(turnId);
     st.ownOrigin = origin;
     st.ownInputsPending = inputsPending;
     st.turnsSeen.add(turnId);
@@ -1758,6 +1796,9 @@ export class CodexProvider implements HarnessProvider {
     if (!st.subscribed) {
       const t = await this.resume(thread, null);
       if (this.isActive(t.status ?? null)) {
+        if (await this.adoptRunningContinuation(await this.ensure(), st).catch(() => false)) {
+          throw new ThreadInUseError("Codex is continuing this thread's interrupted turn");
+        }
         st.foreignSeen = true;
         this.publishControl(st);
         throw new ThreadInUseError("the Codex thread is running a turn started elsewhere");
@@ -1922,6 +1963,7 @@ export class CodexProvider implements HarnessProvider {
       }
       await this.resume(native, null, conn);
       st.ownTurn = turn;
+      st.ownRoots.add(turn);
       st.turnsSeen.add(turn);
       st.ownInputsPending = 0;
     })().finally(() => {
@@ -2641,6 +2683,7 @@ export class CodexProvider implements HarnessProvider {
         if (st.status?.type === "notLoaded") {
           st.foreignSeen = false;
           st.subscribed = false;
+          st.reattachDone?.();
         }
         if (!this.isActive(st.status) && st.foreignTurn && !st.subscribed) st.foreignTurn = null;
         this.publishControl(st);
@@ -2653,6 +2696,7 @@ export class CodexProvider implements HarnessProvider {
         st.status = { type: "notLoaded" };
         st.subscribed = false;
         st.foreignSeen = false;
+        st.reattachDone?.();
         this.publishControl(st);
         return;
       }
@@ -2725,12 +2769,13 @@ export class CodexProvider implements HarnessProvider {
     return (typeof p.turnId === "string" && p.turnId) || st.ownTurn || st.foreignTurn || "";
   }
 
-  private observedTurn(st: ThreadState, turn: Turn, origin: "user" | "external"): void {
+  private observedTurn(st: ThreadState, turn: Turn, origin: TurnOrigin): void {
     st.usageAtStart = st.lastUsage;
     st.plan = null;
-    if (origin === "user") {
+    if (origin !== "external") {
       st.ownTurn = turn.id;
       st.ownOrigin = origin;
+      st.ownRoots.add(turn.id);
       try {
         this.markOwned(st.native, turn.id);
         this.saveInNotification();
@@ -2745,6 +2790,85 @@ export class CodexProvider implements HarnessProvider {
     }
     this.emit({ type: "turnStarted", thread: st.native, turnId: turn.id, origin, at: new Date().toISOString() });
     this.publishControl(st);
+  }
+
+  /**
+   * Codex started `turn` by itself to continue a chain of work HIRD started: its daemon
+   * restarted mid-turn and resumed the interrupted work (`daemon_recovery`, codex-cli 0.177).
+   * `Turn.rootTurnId` names the chain's first turn; it is positive evidence that no other
+   * client is involved, so the thread stays HIRD's (P111, D72).
+   */
+  private continuesOwnWork(st: ThreadState, turn: Turn): boolean {
+    const root = (turn as { rootTurnId?: string | null }).rootTurnId;
+    if (typeof root !== "string" || !root || root === turn.id) return false;
+    return st.ownRoots.has(root) || this.persisted.ownTurns[st.native] === root;
+  }
+
+  private adoptContinuation(st: ThreadState, turn: Turn): void {
+    delete st.pendingContinuation;
+    st.turnsSeen.add(turn.id);
+    const root = (turn as { rootTurnId?: string | null }).rootTurnId;
+    this.ctx.log(`Codex continued turn ${root} as ${turn.id} after its daemon restarted; HIRD keeps the thread`);
+    this.observedTurn(st, turn, st.ownOrigin === "external" ? "user" : st.ownOrigin);
+    if (!this.meshAttached) return;
+    // The continuation runs on the configuration Codex saved, without HIRD's per-thread MCP
+    // servers. Say so in the transcript; the mesh tells the worker's parent (P442).
+    st.meshToolsLost = turn.id;
+    const item: Item = { id: `${MESH_TOOLS_LOST_NOTICE}${turn.id}`, turnId: turn.id, status: "completed", kind: "notice", noticeKind: "warning",
+      text: "Codex restarted and continued this turn without HIRD's tools: until it ends, this agent cannot send messages, wait for or spawn agents. HIRD attaches them again when this turn ends." };
+    this.emit({ type: "itemStarted", thread: st.native, item });
+    this.emit({ type: "itemCompleted", thread: st.native, item });
+  }
+
+  /** The thread's running turn, as Codex lists it. */
+  private async latestTurn(conn: CodexConnection, st: ThreadState): Promise<Turn | null> {
+    const page = (await conn.request("thread/turns/list", { threadId: st.native, limit: 1, sortDirection: "desc", itemsView: "notLoaded" }, 4000)) as Paged<Turn>;
+    const turn = page.data?.[0];
+    return turn?.id && turn.status === "inProgress" ? turn : null;
+  }
+
+  /** After a resume finds the thread running a turn HIRD has not seen start. */
+  private async adoptRunningContinuation(conn: CodexConnection, st: ThreadState): Promise<boolean> {
+    if (st.foreignTurn || !this.isActive(st.status)) return false;
+    // An own turn still running, not one whose ending is being journaled, is the running turn.
+    if (st.ownTurn && !st.finishing.has(st.ownTurn)) return false;
+    const turn = st.pendingContinuation ?? await this.latestTurn(conn, st);
+    if (!turn || st.foreignTurn || st.turnsSeen.has(turn.id) || turn.id === st.ownTurn) return false;
+    if (!this.continuesOwnWork(st, turn)) return false;
+    // Adopted once the interrupted own turn's ending is journaled (`finishTurn`).
+    if (st.ownTurn) st.pendingContinuation = turn;
+    else this.adoptContinuation(st, turn);
+    return true;
+  }
+
+  /**
+   * The continuation that ran without the HIRD tools has ended: unsubscribe so Codex unloads
+   * the thread, because a resume of a loaded thread rejoins it without applying new config.
+   * The next resume waits for the unload (Codex unloads about 60 s after the last subscriber leaves; at most 90 s) and attaches the tools again.
+   */
+  private releaseForReattach(st: ThreadState): void {
+    delete st.meshToolsLost;
+    const conn = this.conn;
+    if (!st.subscribed || !conn?.isOpen) return;
+    st.subscribed = false;
+    let done!: () => void;
+    const unloaded = new Promise<void>((resolve) => { done = resolve; });
+    const finish = () => {
+      clearTimeout(timer);
+      if (st.reattach === unloaded) { delete st.reattach; delete st.reattachDone; }
+      done();
+    };
+    const timer = setTimeout(() => {
+      this.ctx.log(`Codex did not unload thread ${st.native} within 90 seconds; HIRD resumes it anyway, and its tools may still be missing`);
+      finish();
+    }, REATTACH_UNLOAD_MS);
+    timer.unref?.();
+    st.reattach = unloaded;
+    st.reattachDone = finish;
+    void conn.request("thread/unsubscribe", { threadId: st.native }).then((r) => {
+      const status = (r as { status?: string } | null)?.status;
+      if (status === "notLoaded" || status === "notSubscribed") finish();
+    }, () => finish());
   }
 
   private onThreadNotification(st: ThreadState, method: string, p: Record<string, unknown>): void {
@@ -2777,6 +2901,10 @@ export class CodexProvider implements HarnessProvider {
         } else if (st.call && !st.ownTurn) {
           // The voice call handed work to the thread: the user's own turn (docs/plan/voice-call.md).
           this.observedTurn(st, turn, "user");
+        } else if (this.continuesOwnWork(st, turn)) {
+          // The interrupted own turn's ending is journaled first (`afterReconnect`).
+          if (st.ownTurn && st.ownTurn !== turn.id) st.pendingContinuation = turn;
+          else this.adoptContinuation(st, turn);
         } else {
           this.observedTurn(st, turn, "external");
         }
@@ -3064,6 +3192,9 @@ export class CodexProvider implements HarnessProvider {
           delete this.persisted.ownTurns[native];
           this.saveInNotification();
         }
+        if (st.meshToolsLost === turnId) this.releaseForReattach(st);
+        const next = st.pendingContinuation;
+        if (next && next.id !== turnId) this.adoptContinuation(st, next);
       } else if (whose === "foreign" && st.foreignTurn === turnId) {
         st.foreignTurn = null;
         if (st.subscribed && this.conn?.isOpen) {

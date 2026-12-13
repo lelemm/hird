@@ -797,7 +797,7 @@ pending and the existing allowance in effect.
 | **Inside a `wait` call** | The message is returned as that call's result. No new turn. |
 | **Running a turn** (not waiting) | Offered for the next supported boundary. The mailbox keeps it until the turn ends if the harness cannot take it. |
 | **Waiting on an approval or question** | Queued. A message from an agent never answers a request meant for the user. |
-| **In use elsewhere** — including open but idle in a terminal | Stored in its mailbox, and the sender is told why it is waiting. HIRD does not write into a conversation another program holds. |
+| **In use elsewhere** — including open but idle in a terminal | Stored in its mailbox, and the sender is told why it is waiting and what releases it: the other program letting go (and, while it runs a turn there, that turn ending), or the user's **Take over**. HIRD does not write into a conversation another program holds. A turn Codex continues by itself after its daemon restarts is not "elsewhere" ([P712](05-threads.md#a-codex-daemon-that-restarts-mid-turn-p712)). |
 | **A thread HIRD has never held** (started elsewhere, now free) | HIRD takes it, gives it the one-time HIRD introduction, then delivers. |
 | **Evicted to save memory** | Its harness process is resumed, then as *idle*. |
 | **On a target that is offline** | Held by the hub and delivered on reconnect. The sender is told it is queued. |
@@ -1161,6 +1161,12 @@ calling thread in each call, so a single process can serve them all once Codex's
 sharing is available. A loopback HTTP endpoint is *not* an option — neither `hirdd` nor the hub
 listens on TCP. Codex's own "dynamic tools" would need no bridge at all, but they are
 experimental, and the owner asked for an MCP server.
+
+**A turn that lost its tools (P712).** When a restarted Codex daemon continues a worker's turn
+by itself, that turn runs without the `hird` server. The worker's transcript says so, and its
+parent gets a notice that the worker cannot message, wait or spawn until the turn ends. HIRD
+lets Codex unload the thread when the turn ends, so the next resume attaches the server again
+([05](05-threads.md#a-codex-daemon-that-restarts-mid-turn-p712)).
 
 Threads started **outside** HIRD do not have the server unless the user adds it to that
 harness's own configuration; settings offers to do that per provider instance. Such a thread
