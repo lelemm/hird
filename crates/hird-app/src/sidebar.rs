@@ -1131,7 +1131,8 @@ fn find_results(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, area: 
                 let machine = st.target_name(&key.target);
                 let mut stt = ux::interaction(&resp);
                 stt.selected = st.selected_thread() == Some(key);
-                ux::line_row(ui, &p, rect, stt, &ux::LineRow { lead: ux::Lead::Mark(mark), label: &s.title, trailing: Some((&machine, None)), depth: 0 });
+                let painted = ux::line_row(ui, &p, rect, stt, &ux::LineRow { lead: ux::Lead::Mark(mark), label: &s.title, trailing: Some((&machine, None)), depth: 0 });
+                ux_side::record_visible(ui, format!("sidebar.row.{key}"), painted);
                 if resp.clicked() {
                     actions.push(Action::Open(key.clone()));
                 }
@@ -1181,7 +1182,8 @@ fn conversation_row(ui: &mut egui::Ui, app: &mut HirdApp, hit: &sidebar_view::co
     ux::row_back(painter, &p, rect, st);
     let inner = rect.shrink2(vec2(row::PAD_X, space::S));
     let title = ux_side::elided(ui, &hit.title, &ux::font(text::UI), p.text, inner.width());
-    ux_side::put(painter, title, inner.left(), inner.top(), text::UI.line, p.text);
+    let ink = ux_side::put(painter, title, inner.left(), inner.top(), text::UI.line, p.text);
+    ux_side::record_visible(ui, format!("sidebar.conversation.{}", hit.key), Painted { visual: rect, hit: rect, text: Some(ink) });
     let font = ux::font(text::CAPTION);
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = inner.width();

@@ -8392,6 +8392,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn narrow_drawer_conversation_hit_opens_its_thread() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.layout_size = Some(egui::vec2(999.0, 600.0));
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "sidebar.bar.search");
+        keys(&ctx, &mut app, vec![egui::Event::Text("auth".into())]);
+        shell_draw_fixture(&mut app, &ctx);
+        let hit = threads::search();
+        shell_press_anchor(&mut app, &ctx, &format!("sidebar.conversation.{hit}"));
+        assert_eq!(app.client.state.selected_thread(), Some(&hit));
+        assert!(app.ui.sidebar_drawer.is_none());
+    }
+
+    #[test]
     fn narrow_drawer_filter_opens_the_exact_matching_thread() {
         crate::anchors::enable(true);
         let ctx = egui::Context::default();
