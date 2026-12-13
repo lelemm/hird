@@ -29,6 +29,14 @@ export type BrowserAuthorize = (threadId: string, ask: BrowserAsk) => Promise<vo
 const DIAGNOSTICS_MAX = 2000;
 const DETECT_CACHE_MS = 2000;
 
+interface OpenTab {
+  tabId: number;
+  windowId: number;
+  url: string;
+  title: string;
+  status: string;
+}
+
 interface AgentTab {
   name: string;
   threadId: string;
@@ -143,16 +151,23 @@ export class TargetBrowserService {
 
   /** Forget tabs closed while the extension was away, and refresh the rest. */
   private async reconcile(c: Connection): Promise<void> {
-    if (![...this.tabs.values()].some(t => t.pairing === c.pairing.id)) return;
-    let open: { tabId: number; url: string; title: string; status: string }[];
+    if (!Object.keys(c.pairing.owners ?? {}).length && ![...this.tabs.values()].some(t => t.pairing === c.pairing.id)) return;
+    let open: OpenTab[];
     try {
       open = await c.call("tabs.query", {}) as typeof open;
     } catch (e) {
       this.opts.log(`target browser: cannot list the tabs of a reconnected profile: ${(e as Error).message}`);
       return;
     }
+    if (!Array.isArray(open) || this.bridge.connections.get(c.pairing.id) !== c) return;
     const byId = new Map(open.map(t => [t.tabId, t]));
     this.bridge.pruneOwners(c.pairing.id, new Set(byId.keys()));
+    // A fresh daemon has no in-memory tabs. Restore only previously owned tabs
+    // confirmed by this profile, without attaching a debugger or waiting for an agent.
+    for (const o of open) {
+      const thread = this.bridge.owner(c.pairing.id, o.tabId);
+      if (thread) this.remember(c.pairing.id, o, thread);
+    }
     for (const [name, t] of this.tabs) {
       if (t.pairing !== c.pairing.id) continue;
       const now = byId.get(t.tabId);
@@ -313,11 +328,21 @@ export class TargetBrowserService {
     if (!this.granted(pairing, threadId)) throw new RpcError("policy_denied", "The user has not allowed this thread's agents to use this browser profile.");
   }
 
+  private remember(pairing: string, o: OpenTab, threadId: string): AgentTab {
+    const name = tabName(pairing, o.tabId);
+    const known = [...this.tabs.values()].find(t => t.pairing === pairing && t.tabId === o.tabId);
+    if (known) return known;
+    const tab: AgentTab = { name, threadId, pairing, tabId: o.tabId, windowId: o.windowId,
+      url: o.url, title: o.title, loading: o.status === "loading", busySeen: false, attached: false, events: [], seq: 0 };
+    this.tabs.set(name, tab);
+    return tab;
+  }
+
   /** Every tab of the connected profiles, titles and addresses only: what agents may read unasked. */
   private async listAll(): Promise<BrowserTab[]> {
     const out: BrowserTab[] = [];
     for (const conn of this.connected()) {
-      let open: { tabId: number; windowId: number; url: string; title: string; status: string }[];
+      let open: OpenTab[];
       try {
         open = await conn.call("tabs.query", {}) as typeof open;
       } catch {
@@ -328,13 +353,7 @@ export class TargetBrowserService {
       this.bridge.pruneOwners(conn.pairing.id, ids);
       for (const [name, t] of this.tabs) if (t.pairing === conn.pairing.id && !t.threadId && !ids.has(t.tabId)) this.tabs.delete(name);
       for (const o of open) {
-        let t = [...this.tabs.values()].find(x => x.pairing === conn.pairing.id && x.tabId === o.tabId);
-        if (!t) {
-          // Who drove it before hirdd restarted still does.
-          t = { name: tabName(conn.pairing.id, o.tabId), threadId: this.bridge.owner(conn.pairing.id, o.tabId) ?? "", pairing: conn.pairing.id, tabId: o.tabId, windowId: o.windowId,
-            url: o.url, title: o.title, loading: o.status === "loading", busySeen: false, attached: false, events: [], seq: 0 };
-          this.tabs.set(t.name, t);
-        }
+        const t = this.remember(conn.pairing.id, o, this.bridge.owner(conn.pairing.id, o.tabId) ?? "");
         if (o.url.startsWith("chrome-extension://") || o.url.startsWith("devtools://")) continue;
         out.push({ tab: t.name, url: o.url || t.url, title: o.title, loading: o.status === "loading" });
       }
@@ -419,6 +438,11 @@ export class TargetBrowserService {
   }
 
   // ── A thread's browser on the target, for the user (slice 2) ───────────────────────────
+
+  async threadTabs(threadId: string): Promise<TargetBrowserThreadState> {
+    await this.settled();
+    return this.threadState(threadId);
+  }
 
   threadState(threadId: string): TargetBrowserThreadState {
     const pairing = this.threadPairing.get(threadId);

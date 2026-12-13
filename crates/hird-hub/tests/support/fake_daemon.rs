@@ -121,6 +121,8 @@ struct State {
     voice_audio: BTreeMap<u32, Vec<u8>>,
     /// Every `voice/*` request, in order: method and params as received.
     voice_calls: Vec<(String, Value)>,
+    hold_voice_start: bool,
+    held_voice_start: Option<(u64, Message)>,
     next_voice: u32,
     /// Every `voiceCall/*` request, in order.
     call_requests: Vec<(String, Value)>,
@@ -705,6 +707,24 @@ impl FakeDaemon {
         self.lock().call_requests.clone()
     }
 
+    /// Hold the next start after the daemon has allocated its stream.
+    pub fn hold_voice_start(&self) {
+        self.lock().hold_voice_start = true;
+    }
+
+    pub fn voice_start_waiting(&self) -> bool {
+        self.lock().held_voice_start.is_some()
+    }
+
+    pub fn release_voice_start(&self) {
+        let mut s = self.lock();
+        if let Some((conn_id, reply)) = s.held_voice_start.take()
+            && let Some(conn) = s.conns.get(&conn_id)
+        {
+            let _ = conn.tx.send(frame(&reply));
+        }
+    }
+
     /// Every `voice/*` request received.
     pub fn voice_calls(&self) -> Vec<(String, Value)> {
         self.lock().voice_calls.clone()
@@ -885,6 +905,13 @@ impl FakeDaemon {
                 if hold {
                     self.lock().held_thread_open = Some((conn_id, reply, out));
                     return;
+                }
+                if method == names::VOICE_START {
+                    let mut s = self.lock();
+                    if std::mem::take(&mut s.hold_voice_start) {
+                        s.held_voice_start = Some((conn_id, reply));
+                        return;
+                    }
                 }
                 if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY) {
                     let mut s = self.lock();

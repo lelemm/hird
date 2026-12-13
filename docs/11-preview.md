@@ -558,7 +558,9 @@ Intune-managed Cloud PC**, as is everything about that machine.
   neither connected nor openable reads "Not running on the machine". **Use this device's
   browser instead** stops using it and closes the thread's tabs there. **Pair a browser
   profile…** opens Settings → Browsers.
-- **The Commander**: **Browser on the machine…** (`browser-on-machine`) lists the same profiles.
+- Opening **the Commander** requests the selected machine's profiles. **Browser on the
+  machine…** (`browser-on-machine`) shows a loading message until they arrive, then lists
+  the same profiles as the **+** menu.
 - **Settings → Browsers**: per target, the browser × profile list with whether the extension is
   installed, paired and connected; **Pair a browser profile** shows the one-time code with
   **Copy** and how long it lasts; per paired profile **Open** (when not running) and **Forget**,
@@ -569,6 +571,8 @@ Intune-managed Cloud PC**, as is everything about that machine.
 - **The tabs** of the thread there appear in its browser area, the user's and its agents'
   (an agent's added without changing the user's view). Each tab follows its own profile's
   connection, even before the user chooses a profile. Closing one closes it on the target.
+  On reattaching to the hub, the window refreshes profiles and tabs on first use. After
+  `hirdd` restarts it restores the thread's tabs when their profile reconnects.
 - **One cast per tab, in the client that shows it.** The window casts only the visible
   thread's active target tab; a tab no longer drawn is uncast at the end of that frame. The
   JPEG is decoded off the UI thread, and the frame is acknowledged once it is drawn.

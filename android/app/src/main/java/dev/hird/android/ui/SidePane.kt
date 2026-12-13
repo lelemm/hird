@@ -169,7 +169,7 @@ private fun item(id: String, label: String, enabled: Boolean = true, detail: Str
  * list, full screen, and ⊕.
  */
 @Composable
-fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Unit, adding: Boolean, side: SidePaneState? = null, setAdding: (Boolean) -> Unit) {
+fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Unit, adding: Boolean, side: SidePaneState? = null, modifier: Modifier = Modifier, setAdding: (Boolean) -> Unit) {
     val c = LocalHird.current
     val metrics = LocalMetrics.current
     val tabs = browser["tabs"].objects
@@ -178,7 +178,7 @@ fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Un
     var renaming by remember { mutableStateOf<TabInfo?>(null) }
     var overflow by remember { mutableStateOf(false) }
     val infos = tabs.map { Tabs.info(it) }
-    if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
+    if (tabs.isNotEmpty()) Row(modifier.fillMaxWidth().padding(start = metrics.xs), verticalAlignment = Alignment.CenterVertically) {
         // Chat stays pinned at the start, outside the scrolling tabs, with the thread's mark.
         SideTab(Tabs.info(JsonObject(mapOf("kind" to JsonPrimitive("chat")))).copy(title = "Chat", icon = dev.hird.android.ui.pane.TabIcon.Chat), showChat,
             dot = if (browser["chatMarked"].flag()) c.accent else null,

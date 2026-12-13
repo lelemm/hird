@@ -130,6 +130,16 @@ Review any change that touches one of these with the matching rules below.
     harness's own updater and restarts its daemon.
 18. **Tailnet machines as hub candidates** (*Proposed*, P632, not built): the hub lists the
     machines of its own Tailscale login and offers to add one as an SSH target.
+15. **Remote desktop** ([18](18-desktop.md), P690–P699): `desktop/endpoints` and `desktop/probe`
+    make short TCP connections from the target to the host and port asked (an X.224 request per
+    method and a TLS handshake, no credentials). The RDP session runs **in the hub**
+    (`hird-rdp`, IronRDP), which parses everything the RDP server sends, over one opaque
+    `tunnel/open`; clients get decoded pictures (zstd-compressed RGBA rectangles) and send input and sign-in answers over
+    the attach protocol (`hub/desktop/*`). When a server requires Entra and the target can host the page,
+    `desktop/entraSignIn` runs Windows' own `powershell.exe` with a script on its standard
+    input, which loads the WebView2 SDK that `hirdd` downloaded into `%LOCALAPPDATA%\HIRD` at a
+    pinned SHA-256, and redeems the sign-in code on the target. Certificate pins, remembered
+    choices and typed addresses are in the hub's `<data>/desktop/servers.json`.
 
 ## Rules a change must keep
 
@@ -156,6 +166,27 @@ A change that breaks one is a finding unless the same change adds a decision tha
 - Every local socket and pipe is user-only. A new one must set the mode (`0600` in a `0700`
   directory) or the pipe's security explicitly, never rely on the umask or a default
   descriptor that grants other users read/write.
+
+### Connection diagnostics (P701, P702)
+
+Any mesh agent, including one on a remote target, can use the read-only
+`connection_diagnostics` tool. Its result can enter that agent's transcript and provider.
+Even with **Diagnostic telemetry** off, the hub's in-memory history reveals recent client
+presence, timing, approximate traffic volumes, path type and failure categories. A client
+number is a hub-local selector, never a credential. Observed Tailscale endpoints and peer
+identities stay on the host. The phone sends no addresses, SSIDs, host names, peer keys or
+free-form strings. Events have fixed codes and numbers. No content, audio, paths or titles.
+
+An attached user can enable the shared setting. Phone reports then also reveal app and
+service activity, VPN and transport flags, power state and probe timings. The phone keeps
+the last 128 events per saved hub in app-private storage excluded from backup. It uploads
+only over a verified attach to that hub, on recovery or when asked. Turning the setting
+off clears the hub's phone samples and the phone's copy when it receives the setting.
+Existing tool responses in transcripts are unaffected. Agents cannot toggle the setting
+through the lookup. The hub caps history, pages and outstanding reads, checks the
+reporting session and request, and accepts only the typed event shape. Phone values and
+timestamps are client assertions, never authority for a user action or proof of failure.
+No new listener, connection to a target or arbitrary probe destination is exposed.
 
 ### Compressed frames (P616)
 
@@ -373,7 +404,9 @@ inspection executes catalog files, and neither alters a loaded revision.
   and waits for the user to show the tab again. The daemon limits the emulated viewport
   to 4096 CSS pixels per side and the device scale to 4, including on resize. A catch-up
   screenshot uses the same debugger connection, visible viewport and client routing as
-  streamed frames.
+  streamed frames. After a daemon restart, the profile must confirm which of its recorded
+  tab IDs are still open before HIRD restores them to their owning threads. This check
+  neither attaches the debugger nor grants an agent access.
 - **The user's input** (`targetBrowser/input`) reaches only the tab of a cast the client holds,
   as pointer, key and text events the browser dispatches; it is never logged. Choosing a
   profile for a thread (`targetBrowser/use`) does not open it to that thread's agents: they
@@ -437,6 +470,40 @@ confirmed.
 - A dictation's recording is kept in the controller's memory while the link is down (P618),
   bounded by the transcriber's limit and 16 MiB, and never written to disk.
 
+### Remote desktop (P690–P699)
+
+- The probe sends no credential and no input; it reads the server's answer and certificate and
+  closes. It reaches what the target reaches, as `tunnel/open` does, and nothing on the host.
+- An RDP password goes from the client to the hub in `hub/desktop/answer` (a secret method,
+  never compressed beside other content), is used once for CredSSP and dropped (invariant 12);
+  it is never stored, journaled, logged or sent to an agent, and a reconnect asks again. User
+  names may be remembered.
+- The Entra PoP key is made per sign-in and never leaves the hub's memory; only its
+  thumbprint (`req_cnf`) goes to the target. An authorization code from a client's browser goes
+  to the hub, which redeems it with the PKCE verifier it alone holds. The access token and Entra nonce are secrets:
+  `desktop/entraSignIn` is in `SECRET_METHODS` (never compressed beside other content), and
+  they are never journaled, logged, cached or shown.
+- The server certificate is checked by the session's own TLS verifier against the hub's pin.
+  A typed address needs the user's acceptance before any credential or token is sent; a changed
+  certificate stops before any credential. A discovered endpoint (loopback, the WSL host) pins
+  silently, because its last hop does not leave the target's machine.
+- The target-side Entra route runs only when the server requires Entra (the hub decides from the
+  probe and typed failures) and the target can host the page; `desktop/*` daemon methods are
+  refused in generic `hub/request` routing, so no window can obtain a token. It writes only
+  under `%LOCALAPPDATA%\HIRD\` (the SDK at a pinned hash, and a per-sign-in WebView profile deleted afterwards), runs nothing after the sign-in, and needs no
+  administrator. Removing the target, or **Remove sign-in files**, deletes it. It opens no
+  listener; its frames and input for an interactive sign-in go over the PowerShell process's
+  standard streams to `hirdd`.
+- Nothing is enabled on the desktop's machine: no Remote Desktop switch, firewall rule, service
+  or program. HIRD only tells the user what is missing.
+- The desktop's data frames are opaque (`opaque` tunnels) and travel uncompressed, as do its
+  pictures to clients.
+- Every client of the hub can see and drive every desktop session, as it can every thread: a
+  client is the user (attach is user-only, or the same Tailscale login). No thread id, agent
+  tool or MCP surface reaches a desktop.
+- What the user does inside the remote session is the user's; HIRD never answers the
+  server's own prompts ("another user is signed in") and never types for the user.
+
 ## Accepted risks (not findings)
 
 - Agents run with the user's privileges, can read anything the user can, and can reach the
@@ -457,6 +524,11 @@ confirmed.
   is no separate code signature on the manifest.
 - `pr_*` tools run without per-call approval with the target's existing `gh` / `az` login; merge
   and approve are not offered.
+- A malicious RDP server the user chose (or a typed address whose certificate the user
+  accepted) is parsed by IronRDP in the hub process; a parser flaw there is a client-side
+  risk of any RDP client. HIRD keeps IronRDP current and does not enable channels it does not
+  use (clipboard, drives, audio).
+- The first certificate of a discovered endpoint is trusted without asking (P695).
 - A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
   runs and see that target's threads; it must not be able to reach other targets or the host
   except through the mesh tools every agent has.

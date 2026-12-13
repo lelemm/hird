@@ -1254,6 +1254,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 project_clone: false,
                 worktrees: false, target_browser: false,
                 worktree_base: false,
+            remote_desktop: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -1670,7 +1671,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
                 let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
                     build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
-                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, worktree_base: true, terminal_unavailable_reason: None,
+                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, worktree_base: true, remote_desktop: false, terminal_unavailable_reason: None,
                 });
                 d.worktrees = true;
                 d.worktree_base = true;
@@ -3590,6 +3591,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             project_clone: false,
             worktrees: false, target_browser: false,
             worktree_base: false,
+            remote_desktop: false,
             terminal_unavailable_reason: None,
         });
     }
@@ -3718,6 +3720,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             project_clone: false,
             worktrees: false, target_browser: false,
             worktree_base: false,
+            remote_desktop: false,
             terminal_unavailable_reason: None,
         });
     }

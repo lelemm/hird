@@ -135,9 +135,6 @@ fn enabled_fixture(app: &mut HirdApp, cmd: Cmd) -> ThreadKey {
                 "build": "test", "older": false, "schemaHashMatches": true })).unwrap());
             d.target_browser = true;
             t.entry.state.daemon = Some(d);
-            app.client.target_browser_refresh(&key.target);
-            app.demo.as_ref().unwrap().drain();
-            app.pump_demo();
         }
         Cmd::Paste => {
             #[cfg(feature = "desktop")]
@@ -255,6 +252,13 @@ fn commander_catalogue_activates_every_enabled_command_by_keyboard_and_pointer()
                 let ctx = egui::Context::default();
                 let mut app = crate::app::tests::demo_app(&ctx);
                 let key = enabled_fixture(&mut app, def.cmd);
+                if def.cmd == Cmd::BrowserOnMachine {
+                    assert!(!app.client.state.target_browser.lists.contains_key(&key.target));
+                    app.ui.commander = Some(CommanderUi::at(None, None));
+                    frame(&mut app, &ctx, vec![], &mut Vec::new());
+                    app.demo.as_ref().unwrap().drain();
+                    app.pump_demo();
+                }
                 let mut palette = CommanderUi::at(None, None);
                 if matches!(def.cmd, Cmd::AllowOnce | Cmd::AllowSession | Cmd::Deny) {
                     palette.card = Some((key.clone(), "f5".into()));

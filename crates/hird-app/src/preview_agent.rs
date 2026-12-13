@@ -1380,6 +1380,7 @@ mod tests {
                 project_clone: false,
                 worktrees: false, target_browser: false,
                 worktree_base: false,
+            remote_desktop: false,
                 terminal_unavailable_reason: None,
             });
             let mut browsers = Browsers::default();
