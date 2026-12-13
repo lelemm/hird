@@ -10,6 +10,9 @@ use crate::attach::LinkStatus;
 pub(crate) use hird_core::settings::hubs::{HubRow, TransferChoice, TransferProgress, TransferView};
 use hird_core::settings::hubs::{MoveKind, confirm_text};
 
+/// Why a tailnet machine cannot open the SSH form now.
+pub(crate) const TAILNET_BUSY: &str = "Finish the SSH setup or Revoke that is running first.";
+
 /// Settings → Advanced → Hub → **Update HIRD on <pc>** (P403, P453): a window newer than the
 /// hub on another computer brings it to the window's build, the way the phone does.
 #[derive(Clone, Debug, PartialEq)]
@@ -249,8 +252,9 @@ impl HirdApp {
         let machine = hub.transfer_tailnet.as_ref().filter(|_| hub.tailnet_machines)
             .and_then(|g| g.machines.iter().find(|m| m.host == host))
             .ok_or("This machine is no longer listed. Refresh and try again.")?;
-        if self.ui.set.ssh.as_ref().is_some_and(|panel| panel.setup.work().is_some()) {
-            return Err("Finish the SSH setup that is running first.".into());
+        // A running setup or Revoke keeps its panel: replacing it would lose its outcome.
+        if crate::settings::targets::ssh_busy(self) {
+            return Err(TAILNET_BUSY.into());
         }
         let mut panel = crate::settings::SshPanel::new(self.now(), None);
         panel.name = machine.name.clone();

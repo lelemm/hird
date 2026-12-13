@@ -3205,6 +3205,18 @@ mod tests {
         assert!(command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.tailnetAdd", "values": { "host": "elsewhere" } })).is_err(),
             "only a listed machine fills the form");
         assert!(app.ui.set.ssh.is_none());
+        // A Revoke that is running keeps its panel: the machine waits until it is done.
+        {
+            use hird_core::ssh_setup::{Revoke, RevokePhase, SshConn};
+            let conn = SshConn { name: "box".into(), host: "box.example.com".into(), port: 22, user: "dev".into() };
+            let revoke = Revoke::start(conn, hird_core::demo::ssh::demo_line("box"), app.now(), app.ssh.as_mut());
+            assert_eq!(revoke.phase, RevokePhase::Working);
+            app.ui.set.revoke = Some(crate::settings::RevokePanel { target: TargetId::new("box"), revoke });
+            let refused = command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.tailnetAdd", "values": open["values"] }));
+            assert_eq!(refused.unwrap_err(), crate::app::hub_views::TAILNET_BUSY);
+            assert!(app.ui.set.revoke.is_some() && app.ui.set.ssh.is_none(), "the running Revoke is kept");
+            app.ui.set.revoke = None;
+        }
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hub.tailnetAdd", "values": open["values"] })).unwrap();
         let panel = app.ui.set.ssh.as_ref().expect("Add an SSH connection is open");
         assert_eq!((panel.name.as_str(), panel.host.as_str(), panel.port.as_str()), ("spare", "spare.tail0.ts.net", "22"));

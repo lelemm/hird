@@ -722,8 +722,7 @@ fn tailnet_group(ui: &mut egui::Ui, app: &mut HirdApp, view: &hird_core::setting
     if let Some(line) = &view.line {
         hubs::status(ui, &p, line, false);
     }
-    let busy = app.ui.set.ssh.as_ref().is_some_and(|panel| panel.setup.work().is_some())
-        .then_some("Finish the SSH setup that is running first.");
+    let busy = targets::ssh_busy(app).then_some(crate::app::hub_views::TAILNET_BUSY);
     for (index, machine) in view.machines.iter().enumerate() {
         let (clicked, _) = hubs::action_row(ui, &p, &format!("tailnetMachine.{index}"), &machine.name, Some(&machine.caption),
             Some((model::TAILNET_ADD, busy, false)));
