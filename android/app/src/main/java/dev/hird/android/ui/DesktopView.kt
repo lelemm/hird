@@ -17,6 +17,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.mutableStateMapOf
 import dev.hird.android.core.DesktopTile
+import dev.hird.android.core.DesktopPointer
 import kotlin.math.*
 
 internal typealias Event = Map<String, Any>
@@ -123,7 +124,18 @@ internal class DesktopView(context: Context, val keys: DesktopKeys) : View(conte
     private var left = 0f
     private var top = 0f
     private var scale = 1f
-    private var pointer = true
+    private var pointer: DesktopPointer? = null
+
+    fun updatePointer(next: DesktopPointer) {
+        if (next === pointer) return
+        next.position?.takeIf { it !== pointer?.position }?.let {
+            cx = it.x.toFloat()
+            cy = it.y.toFloat()
+        }
+        pointer = next
+        invalidate()
+    }
+
     private val ime get() = context.getSystemService(InputMethodManager::class.java)
 
     init {
@@ -205,8 +217,10 @@ internal class DesktopView(context: Context, val keys: DesktopKeys) : View(conte
         pending = tile
         val old = screen
         if (old?.width != tile.width || old.height != tile.height) {
-            cx = (old?.let { cx / it.width } ?: .5f) * tile.width
-            cy = (old?.let { cy / it.height } ?: .5f) * tile.height
+            if (old != null || pointer?.position == null) {
+                cx = (old?.let { cx / it.width } ?: .5f) * tile.width
+                cy = (old?.let { cy / it.height } ?: .5f) * tile.height
+            }
             screen = Bitmap.createBitmap(tile.width, tile.height, Bitmap.Config.ARGB_8888)
         }
         Canvas(screen!!).drawBitmap(tile.bitmap, tile.x.toFloat(), tile.y.toFloat(), null)
@@ -215,6 +229,8 @@ internal class DesktopView(context: Context, val keys: DesktopKeys) : View(conte
 
     override fun onDraw(canvas: Canvas) {
         val image = screen ?: return
+        cx = cx.coerceIn(0f, image.width - 1f)
+        cy = cy.coerceIn(0f, image.height - 1f)
         scale = min(width.toFloat() / image.width, height.toFloat() / image.height) * zoom
         fun pan(room: Int, size: Int, cursor: Float, previous: Float): Float {
             val extra = room - size * scale
@@ -230,17 +246,23 @@ internal class DesktopView(context: Context, val keys: DesktopKeys) : View(conte
         canvas.scale(scale, scale)
         canvas.drawBitmap(image, 0f, 0f, paint)
         canvas.restore()
-        if (pointer || !direct) {
+        val shape = pointer?.shape
+        if (shape != null && !shape.hidden) {
             canvas.save()
             canvas.translate(left + cx * scale, top + cy * scale)
-            canvas.scale(density, density)
-            paint.color = Color.BLACK
             paint.style = Paint.Style.FILL
-            canvas.drawPath(arrow, paint)
-            paint.color = Color.WHITE
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1f
-            canvas.drawPath(arrow, paint)
+            if (shape.bitmap != null) {
+                canvas.scale(scale, scale)
+                canvas.drawBitmap(shape.bitmap, -shape.hotX.toFloat(), -shape.hotY.toFloat(), paint)
+            } else {
+                canvas.scale(density, density)
+                paint.color = Color.BLACK
+                canvas.drawPath(arrow, paint)
+                paint.color = Color.WHITE
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1f
+                canvas.drawPath(arrow, paint)
+            }
             canvas.restore()
         }
         pending?.let {
@@ -262,7 +284,6 @@ internal class DesktopView(context: Context, val keys: DesktopKeys) : View(conte
     private var mouseButtons = 0
     private val buttons = arrayOf("left", "right", "middle", "back", "forward")
     private fun mouse(event: MotionEvent): Boolean {
-        pointer = true
         val events = mutableListOf(move((event.x - left) / scale, (event.y - top) / scale))
         buttons.forEachIndexed { index, name ->
             val bit = 1 shl index
@@ -313,7 +334,6 @@ internal class DesktopView(context: Context, val keys: DesktopKeys) : View(conte
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
         if (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return mouse(event)
-        pointer = !direct
         if (direct) {
             touch(event)
             return true

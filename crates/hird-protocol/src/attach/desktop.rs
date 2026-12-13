@@ -166,6 +166,9 @@ pub struct DesktopMovedParams {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopOpenParams {
+    /// Draw the cursor locally once the hub sends the initial pointer shape.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_pointer: bool,
     #[serde(flatten)]
     pub desktop: DesktopRef,
     /// The client's area in device pixels; the driving client's size is asked for.
@@ -174,6 +177,25 @@ pub struct DesktopOpenParams {
     /// A scale factor in percent (100–500) for Display Control, from the screen's density.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<u32>,
+}
+
+/// `hub/desktop/pointer`. A missing field leaves that part unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopPointerParams {
+    pub stream: StreamId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<[u16; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<DesktopPointerShape>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DesktopPointerShape {
+    Arrow,
+    Hidden,
+    /// Base64 straight-alpha RGBA, at most 384 × 384.
+    Bitmap { width: u16, height: u16, hotspot: [u16; 2], rgba: String },
 }
 
 /// `hub/desktop/open` result: pictures arrive on `stream` as [`DesktopFrame`]s.
@@ -357,6 +379,17 @@ mod tests {
         let mut outside = Vec::new();
         DesktopFrame { x: 1270, ..f }.encode_header(&mut outside);
         assert!(DesktopFrame::decode(&outside).is_none(), "a rectangle past the screen is refused");
+    }
+
+    #[test]
+    fn a_legacy_open_leaves_the_cursor_in_the_picture() {
+        let mut wire = serde_json::json!({"target":"a","host":"h","port":3389,"width":800,"height":600});
+        let mut open: DesktopOpenParams = serde_json::from_value(wire.clone()).unwrap();
+        assert!(!open.client_pointer);
+        assert_eq!(serde_json::to_value(&open).unwrap(), wire);
+        open.client_pointer = true;
+        wire["clientPointer"] = true.into();
+        assert_eq!(serde_json::to_value(open).unwrap(), wire);
     }
 
     #[test]

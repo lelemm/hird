@@ -46,6 +46,7 @@ impl Client {
         self.desktop_request(
             n::DESKTOP_OPEN,
             json!(DesktopOpenParams {
+                client_pointer: true,
                 desktop,
                 width: size.width,
                 height: size.height,
@@ -54,6 +55,18 @@ impl Client {
             Request::Open,
         );
     }
+    pub(super) fn desktop_pointer(&mut self, mut update: DesktopPointerParams) {
+        // Open replies and pointer notifications share the ordered RPC channel.
+        if Some(update.stream) != self.desktops.stream {
+            return;
+        }
+        if let Some(previous) = self.desktops.pointer.take() {
+            update.position = update.position.or(previous.position);
+            update.shape = update.shape.or(previous.shape);
+        }
+        self.desktops.pointer = Some(update);
+    }
+
     pub fn desktop_answer(&mut self, answer: DesktopAnswer) {
         if let Some(desktop) = self.desktops.selected.clone() {
             self.desktop_request(
@@ -122,6 +135,7 @@ impl Client {
         self.desktops.direct_touch = false;
         self.desktops.opening = false;
         self.desktops.frames.clear();
+        self.desktops.pointer = None;
         self.desktops.error = None;
         self.desktops.resize = Default::default();
         if let Some(stream) = self.desktops.stream.take() {
@@ -248,6 +262,20 @@ mod tests {
         client.desktop_moved(DesktopMovedParams { stream: StreamId(7), desktop: entry });
         assert_eq!(client.desktops.selected, Some(first.clone()));
         assert_eq!(client.desktops.entries.get(&second).and_then(|e| e.same_as.clone()), Some(first));
+    }
+
+    #[test]
+    fn desktop_pointer_coalesces_only_on_the_active_stream() {
+        let mut client = Client::new(Box::new(Capture(Default::default())), "test", ClientId::new("pointer"));
+        let stream = StreamId(2);
+        client.desktops.stream = Some(stream);
+        let shape = Some(DesktopPointerShape::Arrow);
+        client.desktop_pointer(DesktopPointerParams { stream, position: None, shape: shape.clone() });
+        for s in [2_u16, 3] {
+            client.desktop_pointer(DesktopPointerParams { stream: StreamId(u32::from(s)), position: Some([s, 0]), shape: None });
+        }
+        assert_eq!(client.desktops.take_pointer(), Some(DesktopPointerParams { stream, position: Some([2, 0]), shape }));
+        assert!(client.desktops.take_pointer().is_none());
     }
 
     #[test]
