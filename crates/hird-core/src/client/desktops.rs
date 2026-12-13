@@ -128,6 +128,31 @@ impl Client {
             self.hide_stream(stream);
         }
     }
+    /// The shown desktop is `entry`'s session: an open joined a live session through another
+    /// route, or the hub moved this stream there. All answers, disconnect and the local thread
+    /// preference now use its primary key.
+    fn desktop_adopt(&mut self, entry: DesktopEntry) {
+        let key = entry.desktop.clone();
+        if let Some(requested) = self.desktops.selected.replace(key.clone())
+            && requested != key
+        {
+            if let Some(e) = self.desktops.entries.get_mut(&requested) {
+                e.same_as = Some(key.clone());
+            }
+            if let Some(thread) = self.desktops.threads.get(&requested).cloned() {
+                self.desktops.threads.insert(key.clone(), thread);
+            }
+        }
+        self.desktops.entries.insert(key, entry);
+    }
+
+    /// `hub/desktop/moved`: the hub joined this window's stream to the same machine's session.
+    pub(super) fn desktop_moved(&mut self, p: DesktopMovedParams) {
+        if self.desktops.stream == Some(p.stream) {
+            self.desktop_adopt(p.desktop);
+        }
+    }
+
     pub(super) fn desktop_reply(
         &mut self,
         request: Request,
@@ -159,24 +184,9 @@ impl Client {
             }
             Request::Open => match serde_json::from_value::<DesktopOpenResult>(value) {
                 Ok(p) if current => {
-                    // Open may join a live session through a different route. All answers,
-                    // disconnect and the local thread preference now use its primary key.
-                    let key = &p.desktop.desktop;
-                    if let Some(requested) = self.desktops.selected.replace(key.clone())
-                        && requested != *key
-                    {
-                        if let Some(e) = self.desktops.entries.get_mut(&requested) {
-                            e.same_as = Some(key.clone());
-                        }
-                        if let Some(thread) = self.desktops.threads.get(&requested).cloned() {
-                            self.desktops.threads.insert(key.clone(), thread);
-                        }
-                    }
+                    self.desktop_adopt(p.desktop);
                     self.desktops.stream = Some(p.stream);
                     self.desktops.frames.retain(|s, _| *s == p.stream);
-                    self.desktops
-                        .entries
-                        .insert(p.desktop.desktop.clone(), p.desktop);
                 }
                 Ok(p) => self.hide_stream(p.stream),
                 Err(_) if current => {
@@ -222,6 +232,24 @@ mod tests {
             None
         }
     }
+    #[test]
+    fn a_moved_stream_selects_the_session_it_joined() {
+        let mut client = Client::new(Box::new(Capture(Default::default())), "test", ClientId::new("moved"));
+        let first: DesktopRef = serde_json::from_value(json!({"target":"a","host":"h","port":3389})).unwrap();
+        let second: DesktopRef = serde_json::from_value(json!({"target":"b","host":"h","port":3389})).unwrap();
+        let pending: DesktopEntry = serde_json::from_value(json!({"target":"b","host":"h","port":3389,"kind":"windowsHost","state":"needsPassword"})).unwrap();
+        client.desktops.entries.insert(second.clone(), pending);
+        client.desktops.selected = Some(second.clone());
+        client.desktops.stream = Some(StreamId(7));
+        let entry: DesktopEntry = serde_json::from_value(json!({"target":"a","host":"h","port":3389,"kind":"windowsHost","state":"connected"})).unwrap();
+        // Another window's stream: nothing changes here.
+        client.desktop_moved(DesktopMovedParams { stream: StreamId(8), desktop: entry.clone() });
+        assert_eq!(client.desktops.selected, Some(second.clone()));
+        client.desktop_moved(DesktopMovedParams { stream: StreamId(7), desktop: entry });
+        assert_eq!(client.desktops.selected, Some(first.clone()));
+        assert_eq!(client.desktops.entries.get(&second).and_then(|e| e.same_as.clone()), Some(first));
+    }
+
     #[test]
     fn all_tiles_survive_a_race_with_open() {
         let mut client = Client::new(

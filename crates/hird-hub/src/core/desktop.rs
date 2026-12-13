@@ -773,6 +773,15 @@ impl Core {
             }
             self.desktop_set(desktop, DesktopState::Idle, None);
             self.desktop_changed(&alias);
+            // Each window whose stream moved selects the session it now shows.
+            if let Some(entry) = self.desktops.entry(&alias) {
+                for s in moved {
+                    if let Some(client) = self.desktops.viewers.get(&s).map(|v| v.client) {
+                        let params = hird_protocol::attach::DesktopMovedParams { stream: s, desktop: entry.clone() };
+                        self.send_to(client, Message::notification(attach::names::DESKTOP_MOVED, to_value(&params)));
+                    }
+                }
+            }
             let _ = self.tx.send(CoreEvent::Desktop(Event::Wake(alias)));
             return;
         }

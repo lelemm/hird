@@ -381,6 +381,9 @@ pub mod names {
     pub const DESKTOP_LIST: &str = "hub/desktop/list";
     /// Hub → every window: one desktop changed or was removed.
     pub const DESKTOP_CHANGED: &str = "hub/desktop/changed";
+    /// Hub → one window: its picture stream now shows another entry's session (the same
+    /// machine reached another way); the window selects that entry.
+    pub const DESKTOP_MOVED: &str = "hub/desktop/moved";
     /// Window → hub: probe and save a typed address (`DesktopRef`), or refresh one.
     pub const DESKTOP_ADD: &str = "hub/desktop/add";
     /// Window → hub: forget a saved desktop and its pin (`DesktopRef`).

@@ -582,6 +582,7 @@ Attach protocol (client → hub), *Proposed*:
 | `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |
 | `hub/desktop/frameAck`, `hub/desktop/hide` | Pacing; this client no longer shows it |
 | `hub/desktop/disconnect` | End the session now |
+| `hub/desktop/moved` | Hub → the window concerned: its stream now shows the same machine's session reached another way; the window selects that entry |
 
 The daemon advertises `remoteDesktop` and, where eligible, `entraSignIn` in `initialize`'s
 features; a daemon without them answers `method_not_found`, which the dialect folds into a
