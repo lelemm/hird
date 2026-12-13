@@ -2549,6 +2549,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hird-desktop-codec"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "proptest",
+ "thiserror 2.0.21",
+ "zstd",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "hird-hub"
 version = "0.1.0"
 dependencies = [

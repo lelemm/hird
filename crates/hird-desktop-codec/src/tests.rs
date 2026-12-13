@@ -1,0 +1,266 @@
+use super::*;
+use proptest::prelude::*;
+
+fn screen(width: u16, height: u16) -> Rect {
+    Rect {
+        right: width,
+        bottom: height,
+        ..Rect::default()
+    }
+}
+
+fn noise(area: Rect, mut seed: u32) -> Vec<u8> {
+    let mut pixels = vec![255; area.bytes()];
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        pixel[..3].copy_from_slice(&seed.to_le_bytes()[..3]);
+    }
+    pixels
+}
+
+fn picture(enc: &mut Encoder, area: Rect, pixels: &[u8], refine: bool) -> Vec<u8> {
+    enc.encode(area.right, area.bottom, area, pixels, refine)
+        .unwrap()
+        .unwrap()
+}
+
+fn crop(area: Rect, pixels: &[u8], tile: Rect) -> Vec<u8> {
+    area.offsets(tile)
+        .flat_map(|i| pixels[i..i + tile.stride()].iter().copied())
+        .collect()
+}
+
+fn apply(area: Rect, pixels: &mut [u8], patch: &Patch) {
+    assert_eq!((patch.width, patch.height), (area.right, area.bottom));
+    assert_eq!(patch.rgba.len(), patch.area.bytes());
+    for (start, row) in area
+        .offsets(patch.area)
+        .zip(patch.rgba.chunks_exact(patch.area.stride()))
+    {
+        pixels[start..start + row.len()].copy_from_slice(row);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn lossless_round_trip(width in 1..190u16, height in 1..147u16, seed in any::<u32>(),
+                           edits in prop::collection::vec((any::<u16>(), any::<u16>(), any::<u8>()), 1..12)) {
+        let mut enc = Encoder::default();
+        let mut dec = Decoder::default();
+        let area = screen(width, height);
+        let mut source = noise(area, seed);
+        let mut display = dec.decode(&picture(&mut enc, area, &source, true)).unwrap().rgba;
+        prop_assert_eq!(&display, &source);
+        for (x, y, byte) in edits {
+            let index = usize::from(y % height) * area.stride() + 4 * usize::from(x % width);
+            source[index] ^= byte | 1;
+            let payload = picture(&mut enc, area, &source, false);
+            prop_assert_eq!(payload[6], XOR);
+            prop_assert_eq!(payload[7], 1);
+            apply(area, &mut display, &dec.decode(&payload).unwrap());
+            prop_assert_eq!(&display, &source);
+        }
+        prop_assert!(enc.encode(width, height, area, &source, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn only_lossless_cover_enables_delta(seed in 1..u32::MAX, offset in 0..4096usize) {
+        let area = screen(64, 64);
+        let mut enc = Encoder::default();
+        let mut dec = Decoder::default();
+        let mut source = noise(area, seed);
+        let initial = picture(&mut enc, area, &source, false);
+        prop_assert_eq!(initial[6], JPEG);
+        let patch = dec.decode(&initial).unwrap();
+        prop_assert!(patch.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        prop_assert!(enc.encode(64, 64, area, &source, false).unwrap().is_none());
+
+        source[offset * 4] ^= 1;
+        let motion = picture(&mut enc, area, &source, false);
+        prop_assert_eq!(motion[6], JPEG);
+        dec.decode(&motion).unwrap();
+        prop_assert_eq!(enc.refinement(), Some(area));
+        let cover = picture(&mut enc, area, &source, true);
+        prop_assert_eq!(cover[6], FULL);
+        prop_assert_eq!(dec.decode(&cover).unwrap().rgba, &source[..]);
+        prop_assert_eq!(enc.refinement(), None);
+
+        source[offset * 4] ^= 1;
+        let delta = picture(&mut enc, area, &source, false);
+        prop_assert_eq!(delta[6], XOR);
+        prop_assert_eq!(dec.decode(&delta).unwrap().rgba, source);
+
+        let mut receiver = Decoder::default();
+        prop_assert!(receiver.decode(&delta).is_err());
+        receiver.decode(&initial).unwrap();
+        prop_assert!(receiver.decode(&delta).is_err());
+    }
+}
+
+#[test]
+fn sparse_patch_preserves_a_lossy_hole_and_refines_latest_pixels() {
+    let area = screen(186, 64);
+    let mut source = noise(area, 42);
+    let mut enc = Encoder::default();
+    let mut dec = Decoder::default();
+    let mut display = dec
+        .decode(&picture(&mut enc, area, &source, false))
+        .unwrap()
+        .rgba;
+    let middle = Rect {
+        left: 64,
+        ..screen(128, 64)
+    };
+    let original = crop(area, &display, middle);
+    source[0] ^= 1;
+    source[700] ^= 1;
+    let payload = picture(&mut enc, area, &source, false);
+    assert_eq!(&payload[4..8], &[2, 0, JPEG, 2]);
+    assert_eq!(&payload[12..16], &[0, 0, 2, 0]);
+    let patch = dec.decode(&payload).unwrap();
+    assert_eq!(patch.area, area);
+    apply(area, &mut display, &patch);
+    assert_eq!(crop(area, &display, middle), original);
+
+    source[256] ^= 1;
+    for _ in 0..3 {
+        let tile = enc.refinement().unwrap();
+        assert!(tile.bytes() <= TILE_BYTES);
+        let payload = enc
+            .encode(186, 64, tile, &crop(area, &source, tile), true)
+            .unwrap()
+            .unwrap();
+        apply(area, &mut display, &dec.decode(&payload).unwrap());
+    }
+    assert_eq!(enc.refinement(), None);
+    assert_eq!(display, source);
+}
+
+#[test]
+fn mixed_batches_resize_and_transparency() {
+    let mut enc = Encoder::default();
+    let mut dec = Decoder::default();
+    for area in [screen(561, 276), screen(276, 561)] {
+        let mut source = noise(area, 42);
+        source[3] = 0;
+        let initial = picture(&mut enc, area, &source, false);
+        let mut display = dec.decode(&initial).unwrap().rgba;
+        assert_eq!(&display[..4], &source[..4]);
+        source[0] ^= 1;
+        source[260] ^= 1;
+        apply(
+            area,
+            &mut display,
+            &dec.decode(&picture(&mut enc, area, &source, true)).unwrap(),
+        );
+        assert_eq!(display, source);
+    }
+}
+
+#[test]
+fn invalid_crops_and_sizes() {
+    let mut enc = Encoder::default();
+    let area = screen(128, 64);
+    for bad in [
+        screen(0, 1),
+        screen(63, 1),
+        screen(8193, 1),
+        screen(1, 8193),
+    ] {
+        assert!(enc.encode(bad.right, bad.bottom, bad, &[], false).is_err());
+    }
+    assert!(
+        Encoder::default()
+            .encode(128, 64, screen(64, 64), &vec![0; TILE_BYTES], false)
+            .is_err()
+    );
+    assert_eq!(
+        Rect {
+            left: 63,
+            top: 1,
+            ..screen(u16::MAX, 66)
+        }
+        .align(128, 64),
+        area
+    );
+}
+
+#[test]
+fn reject_missing_duplicate_out_of_range_and_bad_lengths() {
+    let area = screen(128, 64);
+    let valid = picture(&mut Encoder::default(), area, &vec![0; area.bytes()], false);
+    for end in 0..valid.len() {
+        assert!(Decoder::default().decode(&valid[..end]).is_err());
+    }
+    for (i, value) in [
+        (0, 0),
+        (1, 33),
+        (4, 1),
+        (6, 3),
+        (7, 0),
+        (7, 33),
+        (11, 255),
+        (14, 0),
+        (14, 2),
+    ] {
+        let mut bad = valid.clone();
+        bad[i] = value;
+        assert!(Decoder::default().decode(&bad).is_err());
+    }
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    assert!(Decoder::default().decode(&trailing).is_err());
+    trailing[8] += 1;
+    assert!(Decoder::default().decode(&trailing).is_err());
+    let mut oversized = valid[..16].to_vec();
+    let compressed = zstd::bulk::compress(&vec![0; area.bytes() + 1], 1).unwrap();
+    oversized[8..12].copy_from_slice(&u32::try_from(compressed.len()).unwrap().to_le_bytes());
+    oversized.extend(compressed);
+    assert!(Decoder::default().decode(&oversized).is_err());
+}
+
+#[test]
+fn jpeg_must_match_the_group() {
+    let area = screen(64, 64);
+    let valid = picture(&mut Encoder::default(), area, &noise(area, 42), false);
+    let sof = valid.windows(2).position(|w| w == [255, 192]).unwrap();
+    for height in [1u16, 65, u16::MAX] {
+        let mut bad = valid.clone();
+        bad[sof + 5..sof + 7].copy_from_slice(&height.to_be_bytes());
+        assert!(Decoder::default().decode(&bad).is_err());
+    }
+}
+
+#[test]
+fn reject_jpeg_with_trailing_image() {
+    let area = screen(64, 64);
+    let mut payload = picture(&mut Encoder::default(), area, &noise(area, 42), false);
+    payload.extend_from_within(14..);
+    let length = u32::try_from(payload.len() - 14).unwrap();
+    payload[8..12].copy_from_slice(&length.to_le_bytes());
+    assert!(Decoder::default().decode(&payload).is_err());
+}
+
+#[test]
+fn a_resized_receiver_cannot_inherit_even_an_exact_base() {
+    let mut enc = Encoder::default();
+    let mut dec = Decoder::default();
+    let small = screen(64, 64);
+    let large = screen(128, 64);
+    let mut pixels = vec![255; large.bytes()];
+    let first = picture(&mut enc, large, &pixels, false);
+    dec.decode(&first).unwrap();
+    pixels[0] = 0;
+    let mut delta = picture(&mut enc, large, &pixels, false);
+    let mut resized = Encoder::default();
+    let cover = picture(&mut resized, small, &pixels[..small.bytes()], false);
+    dec.decode(&cover).unwrap();
+    assert!(dec.decode(&delta).is_err());
+    delta[..2].copy_from_slice(&64u16.to_le_bytes());
+    dec.decode(&first).unwrap();
+    assert!(dec.decode(&delta).is_err());
+}
