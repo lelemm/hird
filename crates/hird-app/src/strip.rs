@@ -87,12 +87,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
         app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
         crate::sidebar::toggle(app, ui.ctx(), Some(schedules.id));
     }
-    y += CELL;
-    let desktops = button(ui, cell(y), "desktops", &crate::commander::tip(app, "Desktops", Cmd::GoToDesktops), icon::MONITOR);
-    if desktops.clicked() {
-        app.ui.sidebar_tab = hird_core::schedules::SidebarTab::Desktops;
-        crate::sidebar::toggle(app, ui.ctx(), Some(desktops.id));
-    }
+    // Desktops has no cell of its own: the strip keeps its height on short windows, and the
+    // drawer's switch and Go to Desktops in the Commander reach it.
     y += CELL;
     crate::nav::button(ui, app, cell(y), false, actions);
     y += CELL;
