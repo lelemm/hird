@@ -127,8 +127,7 @@ async fn a_server_without_node_gets_the_private_runtime_over_the_same_connection
     // (the target may not download), so it crosses the one ssh stream with PUT runtime.
     let pkg = server.dir.join("pkg/node-v22.99.0-test/bin");
     std::fs::create_dir_all(&pkg).unwrap();
-    std::fs::write(pkg.join("node"), format!("#!/bin/sh\nexec '{}' \"$@\"\n", node.display())).unwrap();
-    std::fs::set_permissions(pkg.join("node"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hird_executable::write_script(&pkg.join("node"), format!("#!/bin/sh\nexec '{}' \"$@\"\n", node.display()), 0o755).unwrap();
     let archive = server.dir.join("rt.tar.gz");
     assert!(std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(server.dir.join("pkg")).arg(".").status().unwrap().success());
     let arch = String::from_utf8(std::process::Command::new("uname").arg("-m").output().unwrap().stdout).unwrap().trim().to_owned();

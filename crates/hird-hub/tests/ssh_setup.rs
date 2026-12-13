@@ -124,8 +124,7 @@ exec ssh "$@"
         log = log.display(),
         key = key.display()
     );
-    std::fs::write(&script, text).unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hird_executable::write_script(&script, text, 0o755).unwrap();
     script
 }
 

@@ -769,13 +769,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn the_cli_lists_machines_from_a_fake_tailscale() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let json = dir.path().join("status.json");
         std::fs::write(&json, tailnet_status().to_string()).unwrap();
         let exe = dir.path().join("tailscale");
-        std::fs::write(&exe, format!("#!/bin/sh\n[ \"$1 $2\" = \"status --json\" ] || exit 2\ncat '{}'\n", json.display())).unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hird_executable::write_script(&exe, format!("#!/bin/sh\n[ \"$1 $2\" = \"status --json\" ] || exit 2\ncat '{}'\n", json.display()), 0o755).unwrap();
         let cli = TailscaleCli { exe: Some(exe.into_os_string()) };
         let names: Vec<String> = cli.machines().await.unwrap().into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["alias", "box", "Laptop"]);

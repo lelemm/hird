@@ -110,5 +110,8 @@ png = "0.17"
 hird-transport = { path = "../hird-transport" }
 tokio = { version = "1.43", default-features = false, features = ["io-util", "rt", "time", "sync"] }
 
+[target.'cfg(unix)'.dependencies]
+hird-executable = { path = "../hird-executable" }
+
 [lints]
 workspace = true

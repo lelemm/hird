@@ -64,9 +64,7 @@ impl Scratch {
         let bin = paths.data_dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::copy(env!("CARGO_BIN_EXE_hird"), bin.join(su::PREVIOUS)).unwrap();
-        std::fs::write(bin.join(su::CURRENT), broken).unwrap();
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(bin.join(su::CURRENT), std::fs::Permissions::from_mode(0o755)).unwrap();
+        hird_executable::write_script(&bin.join(su::CURRENT), broken, 0o755).unwrap();
         hs::write_guard(&bin).unwrap();
         su::write_record(&paths.data_dir, &Record {
             op_id: OpId::new(format!("op-{case}")), from: hird_app::BUILD.into(), to: "0.0.1+999999".into(),

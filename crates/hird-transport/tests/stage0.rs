@@ -103,8 +103,6 @@ async fn installs_once_then_reuses_under_dash_and_bash_with_noise() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn wsl_imports_provider_directories_with_a_bounded_binary_clean_startup() {
-    use std::os::unix::fs::PermissionsExt;
-
     if !["bash", "timeout"].iter().all(|tool| {
         std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(tool).is_file()))
     }) {
@@ -115,7 +113,7 @@ async fn wsl_imports_provider_directories_with_a_bounded_binary_clean_startup() 
     let home = temp_dir("wsl-profile");
     let wsl = home.join("wsl.exe");
     let node = home.join("node");
-    std::fs::write(&wsl, r#"#!/bin/sh
+    hird_executable::write_script(&wsl, r#"#!/bin/sh
 [ "$1 $2 $3 $4 $5" = '-d Test -u fixture --exec' ] || exit 2
 shift 5
 HOME=$(dirname "$0")
@@ -123,16 +121,13 @@ export HOME
 unset CODEX_HOME CLAUDE_CONFIG_DIR
 if [ -f "$HOME/inherited" ]; then export CODEX_HOME=inherited; fi
 exec "$@" 2>"$HOME/startup.stderr"
-"#).unwrap();
-    std::fs::write(&node, r#"#!/bin/sh
+"#, 0o700).unwrap();
+    hird_executable::write_script(&node, r#"#!/bin/sh
 if [ "$1" = -e ]; then printf 99.0.0; exit; fi
 [ "$2" = connect ] || exit 3
 printf '%s\0%s\0' "${CODEX_HOME-<unset>}" "${CLAUDE_CONFIG_DIR-<unset>}"
 exec cat
-"#).unwrap();
-    for file in [&wsl, &node] {
-        std::fs::set_permissions(file, PermissionsExt::from_mode(0o700)).unwrap();
-    }
+"#, 0o700).unwrap();
     let mut config = WslConfig::new("Test", Some("fixture".into()), Some(DaemonBundle::new("0.1.0-test", ECHO_DAEMON.to_vec())));
     config.wsl_exe = wsl.into_os_string();
     config.env.push(("HIRD_HOME".into(), home.join("hird").display().to_string()));
@@ -323,8 +318,7 @@ fn fake_runtime(dir: &Path, node: &Path, broken: bool) -> hird_transport::Runtim
     let top = dir.join("pkg").join("node-v22.99.0-test").join("bin");
     std::fs::create_dir_all(&top).unwrap();
     let script = top.join("node");
-    std::fs::write(&script, format!("#!/bin/sh\nexec '{}' \"$@\"\n", node.display())).unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    hird_executable::write_script(&script, format!("#!/bin/sh\nexec '{}' \"$@\"\n", node.display()), 0o755).unwrap();
     let archive = dir.join("node-v22.99.0-test.tar.gz");
     let ok = std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(dir.join("pkg")).arg("node-v22.99.0-test").status().unwrap();
     assert!(ok.success());
