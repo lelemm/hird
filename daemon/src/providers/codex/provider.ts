@@ -293,6 +293,8 @@ interface ThreadState {
   meshToolsLost?: TurnId;
   /** A continuation seen before the interrupted own turn's ending was journaled. */
   pendingContinuation?: Turn;
+  /** That continuation's own ending, when it came before its adoption. */
+  pendingContinuationEnd?: Turn;
   /** The thread is being unloaded so its next resume reattaches the HIRD tools. */
   reattach?: Promise<void>;
   reattachDone?: () => void;
@@ -2805,12 +2807,17 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private adoptContinuation(st: ThreadState, turn: Turn): void {
+    const ended = st.pendingContinuationEnd?.id === turn.id ? st.pendingContinuationEnd : undefined;
     delete st.pendingContinuation;
+    delete st.pendingContinuationEnd;
     st.turnsSeen.add(turn.id);
     const root = (turn as { rootTurnId?: string | null }).rootTurnId;
     this.ctx.log(`Codex continued turn ${root} as ${turn.id} after its daemon restarted; HIRD keeps the thread`);
     this.observedTurn(st, turn, st.ownOrigin === "external" ? "user" : st.ownOrigin);
-    if (!this.meshAttached) return;
+    if (!this.meshAttached) {
+      if (ended) this.finishTurn(st, ended, "own");
+      return;
+    }
     // The continuation runs on the configuration Codex saved, without HIRD's per-thread MCP
     // servers. Say so in the transcript; the mesh tells the worker's parent (P442).
     st.meshToolsLost = turn.id;
@@ -2818,6 +2825,7 @@ export class CodexProvider implements HarnessProvider {
       text: "Codex restarted and continued this turn without HIRD's tools: until it ends, this agent cannot send messages, wait for or spawn agents. HIRD attaches them again when this turn ends." };
     this.emit({ type: "itemStarted", thread: st.native, item });
     this.emit({ type: "itemCompleted", thread: st.native, item });
+    if (ended) this.finishTurn(st, ended, "own");
   }
 
   /** The thread's running turn, as Codex lists it. */
@@ -2914,6 +2922,11 @@ export class CodexProvider implements HarnessProvider {
         const turn = p.turn as Turn | undefined;
         if (!turn?.id) return;
         this.commands.turnCompleted(native, turn.id);
+        // A continuation that ends before it is adopted ends right after its adoption.
+        if (st.pendingContinuation?.id === turn.id && turn.id !== st.ownTurn) {
+          st.pendingContinuationEnd = turn;
+          return;
+        }
         const whose = turn.id === st.ownTurn ? "own" : turn.id === st.foreignTurn ? "foreign" : null;
         if (!whose) return;
         if (whose === "own" && this.answerShellCommand(st, turn)) return;
@@ -3192,9 +3205,13 @@ export class CodexProvider implements HarnessProvider {
           delete this.persisted.ownTurns[native];
           this.saveInNotification();
         }
-        if (st.meshToolsLost === turnId) this.releaseForReattach(st);
-        const next = st.pendingContinuation;
-        if (next && next.id !== turnId) this.adoptContinuation(st, next);
+        const next = st.pendingContinuation && st.pendingContinuation.id !== turnId ? st.pendingContinuation : undefined;
+        // The chain goes on: stay subscribed to see the next continuation; it is released when it ends.
+        if (st.meshToolsLost === turnId) {
+          if (next) delete st.meshToolsLost;
+          else this.releaseForReattach(st);
+        }
+        if (next) this.adoptContinuation(st, next);
       } else if (whose === "foreign" && st.foreignTurn === turnId) {
         st.foreignTurn = null;
         if (st.subscribed && this.conn?.isOpen) {

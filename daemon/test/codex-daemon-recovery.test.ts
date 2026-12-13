@@ -60,10 +60,11 @@ test("a Codex worker continued by its restarted daemon keeps HIRD's mail and its
     fake.dropConnections();
     await until(() => rt.activeTurn === RECOVERY, "the continuation adopted as the worker's turn");
     assert.equal(rt.external.external, false, "no other Codex client holds the worker");
-    const journal = rt.journal!.entries().map(({ event }) => event);
-    assert.ok(journal.some((e) => e.type === "turnCompleted" && e.turnId === TURN && e.status === "interrupted"));
-    assert.ok(journal.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY));
-    assert.ok(journal.some((e) => e.type === "itemCompleted" && e.item.id === `mesh-tools-lost:${RECOVERY}`), "the transcript says the tools are gone");
+    const journal = () => rt.journal!.entries().map(({ event }) => event);
+    await until(() => journal().some((e) => e.type === "itemCompleted" && e.item.id === `mesh-tools-lost:${RECOVERY}`), "the transcript says the tools are gone");
+    const lifecycle = journal().filter((e) => e.type === "turnStarted" || e.type === "turnCompleted")
+      .map((e) => `${e.type}:${(e as { turnId: string }).turnId === TURN ? "own" : "continuation"}${e.type === "turnCompleted" ? `:${(e as { status: string }).status}` : ""}`);
+    assert.deepEqual(lifecycle, ["turnStarted:own", "turnCompleted:own:interrupted", "turnStarted:continuation"]);
 
     // The parent is told its worker cannot report yet.
     await until(() => d.mesh.store.all().some((r) => r.recipient === parent && /lost its HIRD tools/.test(r.message.text)), "the parent's notice");
