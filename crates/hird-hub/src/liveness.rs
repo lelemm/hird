@@ -55,6 +55,7 @@ struct Activity {
     waiting: Option<u64>,
     probe: Option<u64>,
     reason: i64,
+    waking: bool,
     mobile_vpn: bool,
     closed: bool,
     enabled: bool,
@@ -82,9 +83,14 @@ impl Activity {
         if let Some(start) = self.probe.take() {
             self.record(DiagnosticKind::Answered, now.saturating_sub(start), 0);
         }
+        self.waking = false;
         self.last_rx = now;
         self.waiting = None;
         self.reason = 0;
+    }
+
+    fn trigger(&self) -> i64 {
+        if self.waking && self.reason != 2 { 3 } else { self.reason }
     }
 
     fn step(&mut self, now: u64, t: Timing) -> Step {
@@ -94,7 +100,7 @@ impl Activity {
                 else if self.reason == 2 { t.network_dead.max(t.dead) } else { t.dead };
             let elapsed = now.saturating_sub(start);
             if elapsed < millis(grace) { return Step::Sleep(millis(grace) - elapsed); }
-            self.record(DiagnosticKind::Timeout, elapsed, self.reason);
+            self.record(DiagnosticKind::Timeout, elapsed, self.trigger());
             self.closed = true;
             return Step::Close;
         }
@@ -105,7 +111,7 @@ impl Activity {
         // Even if Android suspended the watchdog for longer than the whole
         // budget, give a real probe its full chance before closing the link.
         self.probe = Some(now);
-        self.record(DiagnosticKind::Probe, self.reason as u64, 0);
+        self.record(DiagnosticKind::Probe, self.trigger() as u64, 0);
         Step::Ping
     }
 }
@@ -189,6 +195,33 @@ impl Liveness {
         a.waiting.get_or_insert(now);
         a.reason = a.reason.max(if network_changed { 2 } else { 1 });
         self.wake();
+    }
+
+    // Android's elapsedRealtime includes deep sleep. Instant on Android may
+    // not, so a screen wake after a long lock bypasses the quiet-time test.
+    pub(crate) fn screen_woke(&self) {
+        let mut a = self.lock();
+        if a.closed { return; }
+        a.waking = true;
+        a.waiting.get_or_insert(self.now());
+        a.reason = a.reason.max(1);
+        self.wake();
+    }
+
+    pub(crate) fn waking(&self) -> bool {
+        let a = self.lock();
+        a.waking && !a.closed
+    }
+
+    // Only one side can win. A byte on the old link invalidates the candidate
+    // even if it arrived between polling the candidate and this final check.
+    pub(crate) fn retire_for_wake(&self) -> Option<Duration> {
+        let mut a = self.lock();
+        if !a.waking || a.closed { return None; }
+        let elapsed = self.now().saturating_sub(a.probe?);
+        a.closed = true;
+        self.wake();
+        Some(Duration::from_millis(elapsed))
     }
 
     pub(crate) fn failed(&self, kind: DiagnosticKind) {
@@ -296,6 +329,24 @@ mod tests {
         assert!(matches!(a.step(47_000, t), Step::Close));
         assert_eq!(a.events.back().unwrap().kind, DiagnosticKind::Timeout);
         assert_eq!(a.events.back().unwrap().detail, 2);
+    }
+
+    #[test]
+    fn wake_race_stops_on_the_first_byte_and_cannot_retire_a_later_probe() {
+        let l = Liveness::new();
+        let t = Timing::default();
+        l.screen_woke();
+        assert!(matches!(l.lock().step(1, t), Step::Ping));
+        assert!(l.waking());
+        assert!(l.received());
+        assert!(!l.waking());
+        l.check_now(true);
+        assert!(matches!(l.lock().step(2, t), Step::Ping));
+        assert_eq!(l.retire_for_wake(), None);
+        l.screen_woke();
+        assert!(l.retire_for_wake().is_some());
+        assert_eq!(l.retire_for_wake(), None);
+        assert!(!l.waking());
     }
 
     #[test]

@@ -129,7 +129,7 @@ fn config(options: &Options, method: &mut Method) -> Config {
     Config {
         desktop_size: DesktopSize { width: options.width, height: options.height },
         monitor_layout: None,
-        desktop_scale_factor: 0,
+        desktop_scale_factor: options.scale.filter(|s| (100..=500).contains(s)).unwrap_or(0),
         desktop_physical_size: None,
         desktop_orientation: None,
         device_scale_factor: None,
@@ -297,7 +297,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                         }
                     }
                 }
-                Control::Resize { width, height } => resize(&mut framed, &mut stage, width, height)?,
+                Control::Resize { width, height, scale } => resize(&mut framed, &mut stage, width, height, scale)?,
                 Control::Visible(visible) => show(&mut framed, &stage, &activation, visible)?,
             }
         }
@@ -313,9 +313,9 @@ fn send_touch(framed: &mut TlsFramed, stage: &mut ActiveStage, event: ironrdp_rd
 }
 
 /// Asks for a new size over Display Control; ignored until the channel is ready.
-fn resize(framed: &mut TlsFramed, stage: &mut ActiveStage, width: u16, height: u16) -> Result<(), Failure> {
+fn resize(framed: &mut TlsFramed, stage: &mut ActiveStage, width: u16, height: u16, scale: Option<u32>) -> Result<(), Failure> {
     let (w, h) = MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
-    if let Some(frame) = stage.encode_resize(w, h, None, None) {
+    if let Some(frame) = stage.encode_resize(w, h, scale.filter(|s| (100..=500).contains(s)), None) {
         let frame = frame.map_err(|e| Failure::Other(format!("The resize could not be sent: {e}")))?;
         framed.write_all(&frame).map_err(|e| Failure::Other(format!("The connection to the remote desktop failed: {e}")))?;
     }
@@ -490,6 +490,9 @@ fn encode(keys: &mut Database, inputs: &[Input]) -> Vec<ironrdp_pdu::input::fast
                 let code = Scancode::from_u16(scancode);
                 if down { Operation::KeyPressed(code) } else { Operation::KeyReleased(code) }
             }
+            Input::Unicode { character, down } => {
+                if down { Operation::UnicodeKeyPressed(character) } else { Operation::UnicodeKeyReleased(character) }
+            }
             Input::Touch { .. } => continue,
             Input::ReleaseAll => {
                 events.extend(keys.release_all());
@@ -565,6 +568,14 @@ mod tests {
         image = DecodedImage::new(PixelFormat::RgbA32, 8, 2);
         copy(&image, &InclusiveRectangle { left: 0, top: 0, right: 0, bottom: 0 }, &mut screen);
         assert_eq!((screen.width, screen.height, screen.rgba.len()), (8, 2, 64));
+    }
+
+    #[test]
+    fn text_goes_as_unicode_key_events() {
+        let mut keys = Database::new();
+        let events = encode(&mut keys, &[Input::Unicode { character: 'ç', down: true }, Input::Unicode { character: 'ç', down: false }]);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| matches!(e, ironrdp_pdu::input::fast_path::FastPathInputEvent::UnicodeKeyboardEvent(_, 0xE7))));
     }
 
     #[test]

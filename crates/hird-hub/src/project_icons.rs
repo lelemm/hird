@@ -528,7 +528,7 @@ mod tests {
     fn project(id:&str, origin:Option<&str>)->Project {
         Project{id:ProjectId::new(id),name:id.into(),folder:TargetPath::new("/demo"),repo:None,cross_target_key:None,
             icon_repo_identity:Some(origin.map(|o|ProjectIconRepoIdentity::Known{origin:o.into(),relative_folder:".".into()}).unwrap_or(ProjectIconRepoIdentity::Absent)),
-            created_at:Timestamp::new("2026-12-05T00:00:00Z"),discovery:None,folder_missing:Some(false)}
+            created_at:Timestamp::new("2026-12-05T00:00:00Z"),discovery:None,folder_missing:Some(false),default_tier:None}
     }
     fn expected(s:&Store,target:&TargetId,id:&str)->ProjectIconExpectation {
         let b=s.data.bindings.iter().find(|b|&b.registration.target==target && b.registration.project_id.as_str()==id).unwrap();
