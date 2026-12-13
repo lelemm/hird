@@ -262,6 +262,9 @@ export function parseDraft(raw: unknown): ScheduleDraft {
 }
 
 const NEVER_ASK = "A never-ask mode cannot be saved in a schedule (N37).";
+/** No mode saved, and the instance does not say which mode it starts in: it could be one that
+ * never asks, configured outside HIRD, and a run has nobody there to approve. */
+const UNKNOWN_MODE = "Choose a mode: this harness does not say which mode it starts in, and a schedule runs with nobody there to approve.";
 
 function unavailable(rt: ThreadRuntime | undefined): boolean {
   return !rt || rt.deleted || rt.record.archived === true
@@ -850,8 +853,10 @@ export class Schedules {
       const mode = modes.find((m) => m.id === draft.mode);
       if (!mode) throw invalid(`${instance.descriptor.displayName} has no mode ${draft.mode}`);
       if (neverAsks(mode)) throw new RpcError("policy_denied", NEVER_ASK);
-    } else if (neverAsks(modes.find((m) => m.isDefault))) {
-      throw new RpcError("policy_denied", `${NEVER_ASK} Choose a mode: this harness starts in one by default.`);
+    } else {
+      const start = modes.find((m) => m.isDefault);
+      if (!start) throw new RpcError("policy_denied", UNKNOWN_MODE);
+      if (neverAsks(start)) throw new RpcError("policy_denied", `${NEVER_ASK} Choose a mode: this harness starts in one by default.`);
     }
   }
 
@@ -874,6 +879,8 @@ export class Schedules {
     const modes: ModeInfo[] = [...(continuing?.effective?.modes ?? []), ...(this.core.registry.get(draft.instance)?.descriptor.modes ?? [])];
     const id = draft.mode ?? (continuing ? this.core.threadModeNow(continuing) : undefined);
     const mode = id ? modes.find((m) => m.id === id) : modes.find((m) => m.isDefault);
+    // A mode HIRD cannot name now may be one that never asks: the run is not started.
+    if (!mode) return draft.mode ? `The saved mode ${draft.mode} is not offered any more. Choose a mode.` : UNKNOWN_MODE;
     return neverAsks(mode) ? `${NEVER_ASK} The ${draft.mode ? "saved" : continuing ? "thread's" : "default"} mode now skips approvals.` : undefined;
   }
 

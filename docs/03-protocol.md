@@ -684,7 +684,9 @@ change, run, pause or delete one.
 | Method | Purpose |
 | --- | --- |
 | `schedule/list` | `{}` → `{ schedules }`, oldest first. Each has its saved `draft`, `paused`, `nextRunAt` (absent while paused, and always for a [forge *when*](#schedule-forge-events)), the `threadId` a **Continue the same thread** schedule continues, and its last 20 `runs`, newest first. Read-only. |
-| `schedule/save` | `{ opId, id?, draft }` → `{ schedule }`. Without `id`, a new schedule; with one, its draft is replaced and its runs kept (a changed instance or a new-thread draft forgets the continued thread). The next run is computed from now. Refused with `invalid_params` for an empty prompt, no days or a day outside 1–7, an hour or minute out of range, an unknown time zone, a folder that does not exist, an unknown project or mode, or a *when* type the target cannot run; `instance_not_found` for an unknown instance; `policy_denied` for a mode the instance marks as never asking (tier `fullAccess`, or `skipsApprovals`), and for no mode when the instance's default mode is one (N37). A forge *when* has its own refusals ([below](#schedule-forge-events)). |
+| `schedule/save` | `{ opId, id?, draft }` → `{ schedule }`. Without `id`, a new schedule; with one, its draft is replaced and its runs kept (a changed instance or a new-thread draft forgets the continued thread). The next run is computed from now. Refused with `invalid_params` for an empty prompt, no days or a day outside 1–7, an hour or minute out of range, an unknown time zone, a folder that does not exist, an unknown project or mode, or a *when* type the target cannot run; `instance_not_found` for an unknown instance; `policy_denied` for a mode the instance marks as never asking (tier `fullAccess`, or `skipsApprovals`), and for no mode when the instance's default mode is one (N37) or when it marks no mode as the
+one a thread starts in (that mode could be a never-ask one configured outside HIRD). A run
+checks the same before it starts and fails, starting nothing, when its mode cannot be named. A forge *when* has its own refusals ([below](#schedule-forge-events)). |
 | `schedule/setPaused` | `{ opId, id, paused }` → `{ schedule }`. Resuming computes the next run from now (a forge schedule reads a new baseline); nothing missed while paused is caught up. |
 | `schedule/runNow` | `{ opId, id }` → `{ schedule }` once the run is recorded: `runs[0]` (with `manual: true`) says whether it started, was skipped or failed. A skip or a failure is a successful answer, not an error. It does not move `nextRunAt`. |
 | `schedule/delete` | `{ opId, id }` → `{}`. The threads its runs started stay, as ordinary threads. |
@@ -780,7 +782,8 @@ brackets removed, and at most 300 bytes, so nothing in it can end the block or s
 its own. The run's divider shows the same fields to the user: `body` is
 `Forge data from GitHub (not the user's words):` and the fields, and `details` adds
 `forgeEvents: [{ kind, repo, url, title, number?, branch?, sha?, failed?, author? }]`
-(and `forgeEventsNotShown` beyond 10).
+(and `forgeEventsNotShown` beyond 10). The window and Android draw the body's lines under the
+divider, muted and one line each (at most 8).
 
 **Schedule proposals** (slice 2, built in `hirdd`). An agent's `propose_schedule`
 ([10](10-agent-mesh.md#the-tools)) raises a request in its own thread:

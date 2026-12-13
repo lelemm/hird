@@ -894,14 +894,17 @@ impl Projection<'_> {
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
             Block::Wake { index } => {
                 let item = &items[index];
+                let mut details = Vec::new();
                 let (kind, label, actions) = match wake::row(item, self.app.zone) {
                     Some(wake::Row::Ended { label }) => ("wakeOutcome", label, vec![]),
                     // A schedule's run (P627): the same divider; it opens the schedule.
-                    Some(wake::Row::ScheduleRun { label, schedule }) => {
+                    Some(wake::Row::ScheduleRun { label, schedule, details: lines }) => {
                         let key = hird_core::schedules::ScheduleKey { target: self.key.target.clone(), id: schedule };
                         let actions = hird_core::schedules::find(&self.app.client.state, &key)
                             .map(|_| sidebar_view::action("openSchedule", "Open the schedule", true))
                             .into_iter().collect::<Vec<_>>();
+                        // What started a forge run, shown under the divider (P627).
+                        details = lines;
                         ("wakeDelivery", label, actions)
                     }
                     Some(wake::Row::Delivery { label, .. }) => {
@@ -912,7 +915,11 @@ impl Projection<'_> {
                     }
                     None => return,
                 };
-                self.push(json!({ "id": item.id, "kind": kind, "title": label, "actions": actions }), &item.turn_id);
+                let mut row = json!({ "id": item.id, "kind": kind, "title": label, "actions": actions });
+                if !details.is_empty() {
+                    row["details"] = json!(details);
+                }
+                self.push(row, &item.turn_id);
             }
             Block::Compaction { index, summary } => {
                 let item = &items[index];

@@ -43,12 +43,12 @@ const ALL_MODES = JSON.stringify([
 
 const isDivider = (item: Item) => item.kind === "notice" && (item.details as { type?: string } | undefined)?.type === "scheduleRun";
 
-async function setup(t: TestContext, extra: { idleTimeoutMs?: number } = {}) {
+async function setup(t: TestContext, extra: { idleTimeoutMs?: number; modes?: string } = {}) {
   const home = tmpHome("sched-");
   const cwd = mkdtempSync(path.join(os.tmpdir(), "sched-cwd-"));
   const clock = new Clock(MONDAY_0759);
   writeFileSync(path.join(home, "instances.json"), JSON.stringify({
-    instances: [{ id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true, env: { FAKE_MODES: ALL_MODES } }],
+    instances: [{ id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true, env: { FAKE_MODES: extra.modes ?? ALL_MODES } }],
   }));
   const options = { idleTimeoutMs: extra.idleTimeoutMs ?? 0, schedules: { clock } };
   let d: Daemon = await startDaemon(home, options);
@@ -268,6 +268,30 @@ test("a run renews the thread's own root even when its last turn belonged to ano
   await untilIdle(s.d, threadId);
   const after = await s.c.request("mesh/budget", { root });
   assert.equal(after.exhausted, false, "the run's own root, which it now belongs to, has the usual budget");
+});
+
+test("with no mode saved, a harness that does not say which mode it starts in is refused, on save and on a run", async (t) => {
+  // As Codex can be: no mode marked as the one a thread starts in, so it may be a never-ask
+  // configuration made outside HIRD.
+  const NO_DEFAULT = JSON.stringify([
+    { id: "fake-ask", displayName: "Fake: ask first", autonomy: "ask", tier: "ask" },
+    { id: "fake-full", displayName: "Fake: full access", autonomy: "full", tier: "fullAccess" },
+  ]);
+  const s = await setup(t, { modes: NO_DEFAULT });
+  await assert.rejects(s.save({ mode: undefined }), (e: unknown) => {
+    assert.ok(e instanceof RpcFailure);
+    assert.equal(e.error.code, "policy_denied");
+    assert.match(e.error.message, /does not say which mode it starts in/);
+    return true;
+  });
+  // With a mode chosen it is saved; a schedule stored before this rule, with none, does not run.
+  const saved = await s.save({ mode: "fake-ask" });
+  const stored = (s.d.schedules as unknown as { schedules: Map<string, { draft: ScheduleDraft }> }).schedules.get(saved.id)!;
+  stored.draft = { ...stored.draft, mode: undefined };
+  const run = (await s.runNow(saved.id)).runs![0]!;
+  assert.equal(run.outcome, "failed");
+  assert.match(run.message!, /does not say which mode it starts in/);
+  assert.equal(run.threadId, undefined, "no thread was started");
 });
 
 test("a never-ask mode is refused, and so is a malformed draft", async (t) => {

@@ -435,7 +435,10 @@ confirmed.
   a tier above its proposing thread's, and no agent message can save, edit, run, pause or
   delete a schedule. What a forge event carries (titles, comments, branch names) is untrusted
   input: it reaches the agent marked as forge data, never as the user's words, and never
-  unquoted on a command line. A never-ask mode cannot be saved in a schedule (N37). A run
+  unquoted on a command line. A never-ask mode cannot be saved in a schedule (N37). Nor can no mode on an instance that does not
+  say which mode it starts in: a harness configured outside HIRD to never ask (Codex with
+  `approval_policy = never` and full access) would otherwise run unattended in it; a run whose
+  mode cannot be named is not started. A run
   cannot answer an approval or a question. Reading events uses the target's existing forge
   login and opens no listener.
 - **Project default tier (P628).** The stored tier is never `fullAccess`: `hirdd` refuses any

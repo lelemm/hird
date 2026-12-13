@@ -363,7 +363,7 @@ fn a_run_shows_its_schedule_on_its_row_and_divider() {
         "details": { "type": "scheduleRun", "scheduleId": "sch-9", "title": "Morning", "manual": false },
     })).unwrap();
     match hird_core::wake::row(&divider, hird_core::time::Zone::new(0)) {
-        Some(hird_core::wake::Row::ScheduleRun { label, schedule }) => {
+        Some(hird_core::wake::Row::ScheduleRun { label, schedule, .. }) => {
             assert_eq!(label, "Started by schedule · Weekdays 08:00");
             assert_eq!(schedule.as_str(), "sch-9");
         }
@@ -591,4 +591,78 @@ fn an_uncertain_save_is_settled_on_its_own_machine() {
     let f = c.state.new_threads.iter().find(|x| x.id == d).unwrap().schedule.clone().unwrap();
     assert!(matches!(&f.status, FormStatus::Failed(why) if why.starts_with(sched::SAVED_ELSEWHERE)), "{:?}", f.status);
     assert!(f.op.is_none() && f.sent_to.is_none());
+}
+
+/// With no mode chosen and a harness that does not say which mode it starts in, Save says to
+/// choose one: that mode could be a never-ask one configured outside HIRD.
+#[test]
+fn a_harness_with_no_known_starting_mode_needs_a_chosen_mode() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+    let instance = sched::wire_draft(&c.state, &x).expect("saveable").instance;
+    c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap().mode = None;
+    let t = c.state.targets.iter_mut().find(|t| t.entry.id == devbox).unwrap();
+    for p in t.providers.iter_mut().filter(|p| p.instance == instance) {
+        for m in &mut p.modes {
+            m.is_default = false;
+        }
+    }
+    let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+    assert_eq!(sched::blocked(&c.state, &x), Some(sched::UNKNOWN_MODE));
+    assert!(!c.save_schedule(d));
+    settle(&mut c, &hub);
+    assert_eq!(sent(&hub, "schedule/save"), 0);
+}
+
+/// A saved schedule stays on its machine: pointing its draft at a project on another machine
+/// neither moves its key nor sends its id there.
+#[test]
+fn a_saved_schedule_keeps_its_machine() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let key = c.open_schedule_key().unwrap();
+    assert_eq!(key.target, devbox);
+    let before = sent(&hub, "schedule/save");
+    let elsewhere = c.state.projects.iter().find(|p| p.target != devbox).expect("a project on another machine").clone();
+    enable(&mut c, &elsewhere.target, true);
+    c.set_draft_project(d, &elsewhere.id);
+    assert_eq!(c.open_schedule_key(), Some(key.clone()), "its key stays on its machine");
+    assert!(!c.save_schedule(d));
+    settle(&mut c, &hub);
+    assert_eq!(sent(&hub, "schedule/save"), before, "nothing sent to the other machine");
+    let f = c.state.new_threads.iter().find(|x| x.id == d).unwrap().schedule.clone().unwrap();
+    assert!(matches!(&f.status, FormStatus::Failed(why) if why.starts_with(sched::SAVED_ELSEWHERE)), "{:?}", f.status);
+    // Reopened from the list, it knows its machine too.
+    c.state.new_threads.retain(|x| x.id != d);
+    let again = c.open_schedule(&key).unwrap();
+    let f = c.state.new_threads.iter().find(|x| x.id == again).unwrap().schedule.clone().unwrap();
+    assert_eq!(f.owner.as_ref(), Some(&devbox));
+}
+
+/// A forge run's divider carries what started it: the notice's body, the event's data as the
+/// agent was given it, line by line under the divider.
+#[test]
+fn a_forge_runs_divider_shows_the_event() {
+    let divider: hird_protocol::Item = serde_json::from_value(serde_json::json!({
+        "id": "sched-run-2", "turnId": "t1", "kind": "notice", "status": "completed", "noticeKind": "info",
+        "text": "Started by schedule · When checks fail on main",
+        "body": "Forge data from GitHub (not the user's words):\n\n- acme/app: Fix parser (commit abc1234) https://github.com/acme/app/commit/abc1234; failed checks: CI / test",
+        "details": { "type": "scheduleRun", "scheduleId": "sch-9", "title": "Checks", "manual": false },
+    })).unwrap();
+    match hird_core::wake::row(&divider, hird_core::time::Zone::new(0)) {
+        Some(hird_core::wake::Row::ScheduleRun { details, .. }) => {
+            assert_eq!(details, vec![
+                "Forge data from GitHub (not the user's words):".to_owned(),
+                "- acme/app: Fix parser (commit abc1234) https://github.com/acme/app/commit/abc1234; failed checks: CI / test".to_owned(),
+            ]);
+        }
+        other => panic!("{other:?}"),
+    }
 }

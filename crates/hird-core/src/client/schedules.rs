@@ -149,6 +149,13 @@ impl Client {
             self.respond(&key, &request, &response, summary.to_owned());
             return true;
         }
+        // A saved schedule stays on its machine: a project chosen on another one would send this
+        // machine's schedule id there. (An uncertain save is settled first, below, wherever it went.)
+        if form.op.is_none() && form.id.is_some() && form.owner.as_ref().is_some_and(|owner| owner != &target) {
+            let machine = self.state.target_name(form.owner.as_ref().unwrap());
+            self.schedule_save_failed(draft_id, format!("{} It is saved on {machine}: choose a project there to change it.", schedules::SAVED_ELSEWHERE));
+            return false;
+        }
         let mut body = json!({ "draft": wire });
         if let Some(id) = form.id.clone() {
             body["id"] = json!(id);
@@ -218,6 +225,7 @@ impl Client {
                 schedules::upsert(&mut self.state.schedules, &target, r.schedule);
                 if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft).and_then(|d| d.schedule.as_mut()) {
                     f.id = Some(id);
+                    f.owner = Some(target.clone());
                     if zone.is_some() {
                         f.zone = zone;
                     }
