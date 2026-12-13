@@ -7,6 +7,7 @@ import { recordTime } from "../util/load.js";
 // with no hub (D73). Only work that involves another target goes through the hub, over the
 // one connection the hub holds to this target.
 
+import { connectionDiagnostics } from "./connection-diagnostics.js";
 import { Catalog, parseCatalogEdit } from "./catalog.js";
 import type { CatalogSkillChangeParams, CatalogSkillChangeResult, CatalogSkillsResult } from "../protocol/generated/types.js";
 import { PR_TOOL_NAMES } from "../forge/tools.js";
@@ -61,7 +62,7 @@ import { artifactBytes } from "../session/files.js";
 import { gitRunner } from "../session/git.js";
 import { normaliseRemote } from "../session/fsinfo.js";
 import { nowIso, randomId, sha256Hex } from "../util/fsx.js";
-import { clip, frameMessages, neutralise, safeLabel } from "./format.js";
+import { MESH_TOOLS_LOST_NOTICE, clip, frameMessages, neutralise, safeLabel } from "./format.js";
 import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
@@ -388,6 +389,8 @@ export class Mesh implements CoreMeshHooks {
   get hasPendingWake(): boolean { return this.wakes.pending; }
 
   cancelWake(rt: ThreadRuntime, wakeId?: string): void { this.wakes.stop(rt, wakeId); }
+
+  limitReached(rt: ThreadRuntime, resetsAt: number): void { this.wakes.limitReached(rt, this.rootOf(rt), resetsAt); }
 
   checkWakeEligibility(rt: ThreadRuntime): void { this.wakes.inaccessible(rt); }
 
@@ -856,7 +859,7 @@ export class Mesh implements CoreMeshHooks {
     if (!hub || hub.isClosed || signal?.aborted) throw new ToolError("The HIRD hub is unavailable.");
     const opId = randomUUID(), requestId = `mq-${opId}`;
     const statusParams: AgentCallStatusParams = { threadId: rt.id, opId };
-    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm the result. Do not call again automatically." };
+    const unknown = { status: "outcomeUnknown", note: "HIRD could not confirm whether the call connected. Do not claim the user answered or that a conversation started. Do not call again automatically." };
     const submit = async (confirm: boolean) => {
       const params: AgentCallParams = {
         ...statusParams, reason, title: clip(rt.record.titleOverride || rt.record.generatedTitle || rt.record.title || rt.id, 120),
@@ -865,6 +868,7 @@ export class Mesh implements CoreMeshHooks {
       try {
         return await hub.requestHost("mesh/agentCall", params, 10_000) as AgentCallResult;
       } catch (e) {
+        // A lost reply may still have rung the phone. Look up the operation only.
         if (hub.isClosed || (e instanceof RpcError && ["connection_closed", "timeout"].includes(e.code))) return null;
         throw e;
       }
@@ -886,19 +890,26 @@ export class Mesh implements CoreMeshHooks {
       if (!allowed || signal?.aborted || this.hub !== hub || hub.isClosed) throw new ToolError("Call authorization cancelled.");
       result = await submit(true);
     }
-    if (!result) return JSON.stringify(unknown);
     // Poll only this operation over the original link. Never replay a submission.
-    // The margin lets the last lookup observe the hub's 45-second expiry.
-    const deadline = performance.now() + 48_000;
-    while (result.status === "ringing") {
+    // The phone can claim at 45 s, then take 45 s to connect. Leave a final
+    // lookup margin. An unacknowledged submission may also have an outcome.
+    const deadline = performance.now() + 93_000;
+    let lookupTimeout = 2_000;
+    while (!result || result.status === "ringing") {
       if (signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub || performance.now() >= deadline) {
         return JSON.stringify(unknown);
       }
       try {
         await delay(500, undefined, { signal });
-        if (rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
-        result = await hub.requestHost("mesh/agentCallStatus", statusParams, 2_000) as AgentCallResult;
-      } catch {
+        const remaining = Math.floor(deadline - performance.now());
+        if (remaining <= 0 || signal?.aborted || rt.deleted || hub.isClosed || this.hub !== hub) return JSON.stringify(unknown);
+        result = await hub.requestHost("mesh/agentCallStatus", statusParams, Math.min(lookupTimeout, remaining)) as AgentCallResult;
+      } catch (e) {
+        if (e instanceof RpcError && e.code === "timeout") {
+          // A slow link may need as long as the original submission for every read.
+          lookupTimeout = 10_000;
+          continue;
+        }
         return JSON.stringify(unknown);
       }
     }
@@ -917,8 +928,8 @@ export class Mesh implements CoreMeshHooks {
       return JSON.stringify({ ...result, userInstruction: "I will call back later. Do not call me again for this request." });
     }
     return JSON.stringify({ ...result, note: result.status === "answered"
-      ? "The user answered; connection is not guaranteed. Do not repeat the call automatically."
-      : "The user did not answer this call. Do not repeat it automatically." });
+      ? "HIRD reported the call answered. This does not confirm that audio was heard or that the call is still active. Do not repeat the call automatically."
+      : "HIRD did not confirm a connected call. Do not repeat it automatically." });
   }
 
   async callTool(rt: ThreadRuntime, call: MeshToolCall): Promise<MeshToolResult> {
@@ -1010,6 +1021,8 @@ export class Mesh implements CoreMeshHooks {
         case "whoami":
           text = this.whoami(rt);
           break;
+        case "connection_diagnostics":
+          return await connectionDiagnostics(a, query => this.hubQuery(this.addressOf(rt.id), this.selfId(), query));
         case "list_targets":
           text = await this.listTargets(rt);
           break;
@@ -2309,7 +2322,12 @@ export class Mesh implements CoreMeshHooks {
   /** The receipt a mailbox gives a message for a local recipient, as things stand. */
   private receiptFor(rt: ThreadRuntime, m: MeshMessage): Receipt {
     const q = (reason: ReceiptReason, detail: string): Receipt => ({ status: "queued", reason, detail });
-    if (rt.external.external) return q("inUseElsewhere", `the thread is open in ${rt.external.holder ?? "another program"}; HIRD delivers it when that program lets go`);
+    if (rt.external.external) {
+      const holder = rt.external.holder ?? "another program";
+      return q("inUseElsewhere", rt.external.takeOverBlocked
+        ? `${holder} is running a turn in the thread; HIRD delivers it when that turn ends and ${holder} lets go, or when the user takes the thread over in HIRD`
+        : `the thread is open in ${holder}; HIRD delivers it when that program lets go, or when the user takes the thread over in HIRD`);
+    }
     const hold = rt.committedRecord.hold;
     if (hold && !(m.kind === "message" && hold.by && this.normalise(hold.by) === this.normalise(m.from))) {
       return q("stopped", `the thread was stopped by ${hold.label}; it waits until ${hold.by ? "that agent" : "the user"} or the user sends it a message`);
@@ -3405,6 +3423,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   async turnStarted(rt: ThreadRuntime, _turnId: TurnId, origin: TurnOrigin): Promise<void> {
+    this.wakes.turnStarted(rt);
     if (origin === "mesh") {
       const root = this.pendingRoots.get(rt.id);
       this.pendingRoots.delete(rt.id);
@@ -3508,6 +3527,15 @@ export class Mesh implements CoreMeshHooks {
     if (item.kind === "agentMessage" && typeof (item as { text?: unknown }).text === "string" && item.turnId) {
       this.lastText.set(rt.id, { turnId: item.turnId, text: (item as { text: string }).text });
     }
+    if (item.kind === "notice" && item.id.startsWith(MESH_TOOLS_LOST_NOTICE)) this.toolsLost(rt);
+  }
+
+  /** A worker's harness continued a turn without the HIRD tools: its parent learns it cannot report yet. */
+  private toolsLost(rt: ThreadRuntime): void {
+    const tm = this.store.peekThread(rt.id);
+    if (!tm?.spawnedBy) return;
+    const worker = this.addressOf(rt.id);
+    this.notice(worker, tm.spawnedBy, `Your worker ${this.labelOf(worker)} lost its HIRD tools: its harness restarted and continued the worker's turn without them. Until that turn ends it cannot send you messages, wait, or spawn; it keeps working, and its last answer still reaches you. HIRD attaches the tools again when the turn ends, and messages you send meanwhile are delivered into the running turn.`, tm.spawnRoot ?? null);
   }
 
   requestRaised(rt: ThreadRuntime, rec: RequestRecord): void {

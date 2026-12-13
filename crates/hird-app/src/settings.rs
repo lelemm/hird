@@ -120,6 +120,9 @@ pub(crate) struct SettingsUi {
     pub edit: Option<(TargetId, InstanceId, String, String)>,
     /// An instance's harness home being edited (P300).
     pub home_edit: Option<(TargetId, InstanceId, String)>,
+    /// The code a sign-in page showed, being pasted (P633). A secret: dropped once sent or
+    /// when the sign-in no longer waits for it.
+    pub sign_in_code: std::collections::HashMap<(TargetId, InstanceId), crate::app::SecretCode>,
     pub model_guidance_panel: Option<(TargetId, InstanceId)>,
     pub model_guidance_edit: Option<ModelGuidanceEdit>,
     pub wsl_add_open: bool,
@@ -172,6 +175,9 @@ pub(crate) fn requested_dialogs(app: &HirdApp) -> impl Iterator<Item = String> {
     }
     if page == Some(Page::Providers) && app.client.state.home_confirm.is_some() {
         dialogs.push("providerHome");
+    }
+    if page == Some(Page::Providers) && app.client.state.maintain_confirm.is_some() {
+        dialogs.push(hird_core::settings::maintenance::CONFIRM_DIALOG);
     }
     if page == Some(Page::Skills) && app.catalog_settings.confirming_removal() {
         dialogs.push("removeSkill");
@@ -703,6 +709,33 @@ fn transfer_section(ui: &mut egui::Ui, app: &mut HirdApp, actions: &mut Vec<Acti
         }
         if let Some(message) = &progress.message {
             hubs::status(ui, &p, message, progress.failed);
+        }
+    }
+    if let Some(tailnet) = &view.tailnet {
+        tailnet_group(ui, app, tailnet);
+    }
+}
+
+/// **Other machines on your tailnet** (P632): each machine's action opens **Add an SSH
+/// connection** with it filled in; nothing is contacted until Setup.
+#[cfg(feature = "hub")]
+fn tailnet_group(ui: &mut egui::Ui, app: &mut HirdApp, view: &hird_core::settings::hubs::TailnetView) {
+    use hird_core::settings::hubs as model;
+
+    let p = app.p;
+    ui.add_space(space::L);
+    hubs::action_row(ui, &p, "tailnetMachines", model::TAILNET_TITLE, Some(model::TAILNET_DESCRIPTION), None);
+    if let Some(line) = &view.line {
+        hubs::status(ui, &p, line, false);
+    }
+    let busy = targets::ssh_busy(app).then_some(crate::app::hub_views::TAILNET_BUSY);
+    for (index, machine) in view.machines.iter().enumerate() {
+        let (clicked, _) = hubs::action_row(ui, &p, &format!("tailnetMachine.{index}"), &machine.name, Some(&machine.caption),
+            Some((model::TAILNET_ADD, busy, false)));
+        // The machine comes from the same answer and the button is off while a setup runs, so
+        // opening the form cannot fail here.
+        if clicked && app.open_tailnet_machine(&machine.host).is_ok() {
+            ui.ctx().request_repaint();
         }
     }
 }

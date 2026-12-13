@@ -90,3 +90,6 @@ export function supportsPeerInput(version: string | null | undefined, verified: 
   }
   return true;
 }
+
+/** Id prefix of a transcript notice that a harness continued a turn without the HIRD tools (the mesh tells the parent). */
+export const MESH_TOOLS_LOST_NOTICE = "mesh-tools-lost:";

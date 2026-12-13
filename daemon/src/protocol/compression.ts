@@ -42,7 +42,7 @@ export const MAX_COMPRESS_INPUT = MAX_FRAME_LEN - 16 * 1024;
 /** Frames written together share one `0x03` frame up to this many raw bytes. */
 export const GROUP_LIMIT = 16 * 1024;
 const TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
-const SECRET_METHODS = ['"request/respond"', '"inbox/respond"', '"hub/ssh/signIn"'];
+const SECRET_METHODS = ['"desktop/entraSignIn"', '"request/respond"', '"inbox/respond"', '"hub/ssh/signIn"', '"providerInstance/signInCode"'];
 
 /** Whether this Node's zstd takes a dictionary (newer than its first zstd release): tried once. */
 function dictionariesWork(): boolean {
@@ -76,17 +76,28 @@ export function choose(offered: unknown, available: readonly Algorithm[] = suppo
   return null;
 }
 
+// RPC responses (including errors) omit the method name. Preserve it as a
+// sensitivity flag until the scheduler hands the frame to the compressor.
+const secretReplies = new WeakSet<Buffer>();
+export function markSecret(frame: Buffer): void {
+  secretReplies.add(frame);
+}
+
 /** Whether an encoded frame must stay out of the shared context: a message naming a method
  * whose messages may carry a secret (an answer to a secret question, a password), or a
  * fragment of an oversized JSON message (data stream 0), which cannot be told apart from its
- * message's method; such messages are rare. */
-export function staysPlain(frame: Buffer): boolean {
+ * message's method. Opaque data streams bypass the compressor too (P697). */
+export function staysPlain(frame: Buffer, opaque?: ReadonlySet<number>): boolean {
+  if (secretReplies.has(frame)) return true;
   if (frame[LENGTH_PREFIX] === FRAME_KIND_DATA) {
-    return frame.length >= LENGTH_PREFIX + 5 && frame.readUInt32LE(LENGTH_PREFIX + 1) === 0;
+    if (frame.length < LENGTH_PREFIX + 5) return false;
+    const stream = frame.readUInt32LE(LENGTH_PREFIX + 1);
+    return stream === 0 || opaque?.has(stream) === true;
   }
   if (frame[LENGTH_PREFIX] !== FRAME_KIND_MESSAGE) return false;
   const body = frame.subarray(LENGTH_PREFIX + 1);
-  return SECRET_METHODS.some((m) => body.includes(m));
+  // Replies omit the method. Also protect a routed Entra result.
+  return body.includes('"aadNonce"') || SECRET_METHODS.some((m) => body.includes(m));
 }
 
 /** One zlib or zstd stream used call by call: each call's input in, each call's output out. */
@@ -172,6 +183,16 @@ class Engine {
 /** Wraps complete encoded frames in `0x03` frames. One per connection and direction. */
 export class FrameCompressor {
   private readonly engine: Engine;
+  private opaque = new Set<number>();
+
+  /** Keep this stream's data outside the shared context until close (P697). */
+  setOpaque(stream: number, opaque: boolean): void {
+    if (this.opaque.has(stream) === opaque) return;
+    // An in-flight encode may still be awaiting a flush before reaching this stream.
+    this.opaque = new Set(this.opaque);
+    if (opaque) this.opaque.add(stream);
+    else this.opaque.delete(stream);
+  }
 
   constructor(readonly algorithm: Algorithm) {
     this.engine = new Engine(algorithm, true);
@@ -179,6 +200,7 @@ export class FrameCompressor {
 
   /** The wire form of `frames` (each one complete encoded `0x01`/`0x02` frame), in order. */
   async encode(frames: readonly Buffer[]): Promise<Buffer[]> {
+    const opaque = this.opaque;
     const out: Buffer[] = [];
     let group: Buffer[] = [];
     let groupLen = 0;
@@ -189,7 +211,7 @@ export class FrameCompressor {
     };
     for (const frame of frames) {
       if (frame.length === 0) continue;
-      if (frame.length > MAX_COMPRESS_INPUT || staysPlain(frame)) {
+      if (frame.length > MAX_COMPRESS_INPUT || staysPlain(frame, opaque)) {
         await flush();
         out.push(frame);
         continue;

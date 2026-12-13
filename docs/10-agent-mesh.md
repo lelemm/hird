@@ -192,6 +192,7 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `ask_user_questions` | Ask the user 1–4 structured questions and wait for their answers when the current harness mode needs this tool ([below](#asking-the-user)). |
 | `present_artifact` | Present a user-requested generated document or image from this thread's working directory in the thread and its ancestors ([P358](#presenting-generated-files-p358-confirmed)). |
 | `whoami` | The caller's own address, title, provider, model, working directory, who spawned it, and its children. |
+| `connection_diagnostics` | Read a [phone and hub connection timeline](#connection-diagnostics) or request recent events from an attached phone. |
 | `list_targets` | The machines in this mesh: name, whether each is reachable, and how many threads are active there. Names and counts only — never the threads themselves. |
 | `list_models` | For a target: the provider instances, their enabled models and effort levels, and their permission modes. Codex and Claude models show **Best used as** from official guidance or a user edit. The tool omits models turned off in Settings, GPT‑5.x and earlier GPT models, Claude 4.x, and the 5.0 releases of Sonnet, Opus, and Fable. Worker creation resolves the selected ID against the live catalog. |
 | `list_threads` | A **small, scoped** list of threads — by default only the caller's own orchestration. See [listing is scoped and bounded](#listing-is-scoped-and-bounded). |
@@ -209,6 +210,35 @@ separate `hird_questions` MCP entry so it can wait with its own tool-call deadli
 | `read_project_icon` | Copy the project's native-aspect original and square PNG sizes to the caller's target. Defaults to the caller's project. For an app icon, feed those files into the app's icon build and let it package ICO, ICNS or other platform resources. See [reading a project icon](#reading-a-project-icon). |
 
 | `pr_list` · `pr_get` · `pr_create` · `pr_checks` · `pr_rerun_checks` · `pr_comments` · `pr_reply` | Pull requests of the caller's branch — see [pull requests](#pull-requests). |
+
+#### Connection diagnostics
+
+`connection_diagnostics` reads one merged page through the existing `mesh/query` link.
+With no arguments it reads retained events for the most recent capable phone,
+falling back to the most recent client. Events are newest first. The `clients` list gives up to 16 hub-local numbers and their `online` and `capable` flags.
+Pass one number as `client` to select that phone. Use `fresh: true` on the first page
+to ask the attached phone for recent measurements. The hub waits up to five seconds.
+An offline phone still returns retained events with `status: "offline"`. Other statuses
+are `cached`, `fresh`, `disabled`, `unsupported`, `timeout`, `busy` and `unknown`.
+An unreachable hub returns a tool error.
+
+Each page contains up to `limit` events (default 20, range 1–50). Pass the returned
+`cursor` unchanged with the same client and omit `fresh` to read older events.
+No cursor means the end of retained history. The tool cannot enable collection,
+change settings or clear history.
+
+Each event has Unix time `atMs`, `source` (`phone` or `hub`), an event code `kind`
+and two integers, `value` and `detail`. For example, a phone `timeout` records the
+probe age in milliseconds and its trigger (0 send, 1 foreground, 2 network change,
+3 screen wake). A `probe` carries the trigger in `value`. Phone `app` values are
+0 background, 1 foreground, 2 stopped, 3 started, 4 screen off, 5 screen on and
+6 user present. A `retry` with `detail: 1` records how many milliseconds the original
+probe had been outstanding when the replacement answered. A subsequent `attached`
+confirms hello. Screen-on can precede both unlock and foregrounding.
+A hub `stall` records milliseconds and queued packets. Compare these with phone
+`network` changes and hub `direct`, `derp` or `unknownPath` observations.
+The daemon accepts only known codes and numeric measurements, strips extra fields
+and withholds raw hub errors. No names, addresses, paths, text, keys or audio are returned.
 
 #### Scheduled wakes
 
@@ -241,6 +271,26 @@ Archiving, deleting or placing the thread on hold cancels its schedule. The user
 **Stop** for a running thread cancels the schedule as well. The scheduled-wake
 **Stop** in the [chat card](07-ui.md#scheduled-wake-card) cancels the outstanding
 schedule and leaves any already-started turn running.
+
+##### Resuming at the limit reset (P630)
+
+***Proposed**; built.* When a turn ends on its account's usage limit
+([04](04-providers.md#a-turn-ended-by-the-limit)) and the thread's instance is set to
+**Resume when it resets**, `hirdd` keeps one wake for the thread, due at the reset the harness
+reported, with `reason: "limitReset"`. It is the same durable schedule as above (saved on the
+target, fires with no hub, counts toward the orchestration's budget, cancelled by Archive,
+Delete, Hold, the user's Stop and the card's **Stop**), with these differences:
+
+- It is scheduled before the turn's ending is acknowledged, and only when no request in the
+  thread waits for the user. The wake never answers a request; a request raised later holds it
+  as any wake is held.
+- It carries no one's words: the harness receives HIRD's fixed notice, "The usage limit that
+  stopped this thread's last turn has reset. Continue the work from where it stopped.",
+  attributed to HIRD. No user message is added.
+- Any other turn that starts first (the user's, an agent's message) ends it as *no longer
+  needed*. A second limit replaces it. A `wake_me_in` schedule the thread already has is left as
+  it is, and no limit wake is added beside it.
+- With no reset time, or one already past, nothing is scheduled and the thread shows a warning.
 
 ##### P589 follow-up 1
 
@@ -752,7 +802,7 @@ pending and the existing allowance in effect.
 | **Inside a `wait` call** | The message is returned as that call's result. No new turn. |
 | **Running a turn** (not waiting) | Offered for the next supported boundary. The mailbox keeps it until the turn ends if the harness cannot take it. |
 | **Waiting on an approval or question** | Queued. A message from an agent never answers a request meant for the user. |
-| **In use elsewhere** — including open but idle in a terminal | Stored in its mailbox, and the sender is told why it is waiting. HIRD does not write into a conversation another program holds. |
+| **In use elsewhere** — including open but idle in a terminal | Stored in its mailbox, and the sender is told why it is waiting and what releases it: the other program letting go (and, while it runs a turn there, that turn ending), or the user's **Take over**. HIRD does not write into a conversation another program holds. A turn Codex continues by itself after its daemon restarts is not "elsewhere" ([P712](05-threads.md#a-codex-daemon-that-restarts-mid-turn-p712)). |
 | **A thread HIRD has never held** (started elsewhere, now free) | HIRD takes it, gives it the one-time HIRD introduction, then delivers. |
 | **Evicted to save memory** | Its harness process is resumed, then as *idle*. |
 | **On a target that is offline** | Held by the hub and delivered on reconnect. The sender is told it is queued. |
@@ -1116,6 +1166,12 @@ calling thread in each call, so a single process can serve them all once Codex's
 sharing is available. A loopback HTTP endpoint is *not* an option — neither `hirdd` nor the hub
 listens on TCP. Codex's own "dynamic tools" would need no bridge at all, but they are
 experimental, and the owner asked for an MCP server.
+
+**A turn that lost its tools (P712).** When a restarted Codex daemon continues a worker's turn
+by itself, that turn runs without the `hird` server. The worker's transcript says so, and its
+parent gets a notice that the worker cannot message, wait or spawn until the turn ends. HIRD
+lets Codex unload the thread when the turn ends, so the next resume attaches the server again
+([05](05-threads.md#a-codex-daemon-that-restarts-mid-turn-p712)).
 
 Threads started **outside** HIRD do not have the server unless the user adds it to that
 harness's own configuration; settings offers to do that per provider instance. Such a thread

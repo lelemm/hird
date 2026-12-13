@@ -3,6 +3,7 @@ import { HistoryReader } from "./history-reader.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { incomingBytes, StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
+import { HarnessMaintenance } from "./maintenance.js";
 import { BtwBroker } from "./btw.js";
 import type { BtwAccess, BtwPromoteParams, BtwPromoteResult, BtwSendParams, BtwSnapshot, BtwStartParams } from "../protocol/generated/types.js";
 
@@ -30,6 +31,7 @@ import type { ConnectionView } from "../protocol/connection.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type {
+  InterruptedTurn,
   AutomaticResolution,
   ControlChangedEvent,
   DiagnosticsGetResult,
@@ -124,7 +126,7 @@ import { iconRepoIdentity } from "./project-icon-identity.js";
 import { normaliseRemote, projectFolder } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { createWorktree, listBranches, listWorktrees, WORKTREE_ADD_TIMEOUT_MS, type CreateFailure } from "./worktrees.js";
-import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
+import { ProjectStore, isProjectDefaultTier, matchProject, projectRefFor, userProjectRef } from "./projects.js";
 import { FolderTrust } from "./trust.js";
 import { Limiter } from "../util/exec.js";
 import { loadLaunchHook, type LaunchIdentity } from "./worker-launch.js";
@@ -262,6 +264,8 @@ export interface CoreMeshHooks {
   turnCompleted(rt: ThreadRuntime, turnId: TurnId, at: string): void | Promise<void>;
   cancelWake?(rt: ThreadRuntime, wakeId?: string): void;
   checkWakeEligibility?(rt: ThreadRuntime): void;
+  /** The thread's turn stopped on its usage limit; wake it at `resetsAt` (ms, P630). */
+  limitReached?(rt: ThreadRuntime, resetsAt: number): void;
   /** Recovers durable mesh items missing from the retained journal. */
   transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[];
   /** An item reached its final state. */
@@ -497,6 +501,8 @@ export class Core {
   private quiescing?: Promise<boolean>;
   private providerInputFailed = false;
   readonly troubleshooter: Troubleshooter;
+  /** Sign in, update, restart a harness's daemon — on the user's click only (P633). */
+  readonly maintenance: HarnessMaintenance;
   readonly terminals = new Terminals(() => this.uploads.allocateStream(), () => this.activity.emit());
   /** Voice input streams (docs/plan/voice.md). */
   readonly voice = new VoiceSessions(() => this.uploads.allocateStream());
@@ -625,6 +631,17 @@ export class Core {
     this.registry.onEvent((instance, event, binding) => this.onProviderEvent(instance, event, binding));
     this.commandExplanations = new CommandExplanations(this.registry);
     this.troubleshooter = new Troubleshooter(this.registry);
+    this.maintenance = new HarnessMaintenance({
+      registry: this.registry,
+      interrupts: (instance) => this.maintenanceInterrupts(instance),
+      broadcast: (method, params) => this.broadcast(method, params),
+      reprobe: async (instance) => {
+        await this.registry.probe(instance);
+        const i = this.registry.get(instance);
+        if (i) await this.scanInstance(i);
+      },
+      log: opts.log,
+    });
     this.registry.onDescriptor((d) => {
       this.broadcast("provider/updated", { provider: d });
       if (this.journalMaintenanceReady && !this.admissionStopped) {
@@ -1770,6 +1787,23 @@ export class Core {
     });
   }
 
+  /**
+   * `project/setDefaultTier` (P628, proposed): the permission tier the project's new threads
+   * start in. Only `harnessDefault`, `ask` and `auto`; a never-ask tier cannot be a project's
+   * default. It changes nothing about running threads and answers no approval: the window picks
+   * a new thread's mode from it, and the harness asks as that mode asks.
+   */
+  async projectSetDefaultTier(p: { opId: string; projectId: string; tier: unknown }): Promise<{ project: Project }> {
+    return this.ops.run("project/setDefaultTier", p.opId, async () => {
+      if (!isProjectDefaultTier(p.tier)) throw notActed("invalid_params", "tier must be harnessDefault, ask or auto");
+      if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
+      const changed = await this.projects.setDefaultTier(p.projectId, p.tier);
+      const project = this.projects.list().find((x) => x.id === p.projectId)!;
+      if (changed) this.projectsChanged();
+      return { project };
+    });
+  }
+
   async projectDelete(p: { opId: string; projectId: string }): Promise<void> {
     await this.ops.run("project/delete", p.opId, async () => {
       const project = this.projects.get(p.projectId);
@@ -2300,6 +2334,28 @@ export class Core {
 
   broadcast(method: string, params: unknown): void {
     for (const c of this.clients) c.notify(method, params);
+  }
+
+  /**
+   * The turns a restart of this instance's daemon would interrupt (P633): every thread of an
+   * instance on the same store (one daemon serves it) with a running turn in HIRD, or known to
+   * be in use in another program. The confirmation lists them.
+   */
+  maintenanceInterrupts(instanceId: string): InterruptedTurn[] {
+    const key = this.registry.get(instanceId)?.descriptor.store.key ?? null;
+    const sameDaemon = new Set(this.registry.all()
+      .filter((i) => i.config.id === instanceId || (key !== null && i.descriptor.store.key === key))
+      .map((i) => i.config.id));
+    const out: InterruptedTurn[] = [];
+    for (const rt of this.threads.values()) {
+      if (rt.deleted || !sameDaemon.has(rt.record.instance)) continue;
+      const elsewhere = rt.external.external;
+      if (!rt.activeTurn && !elsewhere) continue;
+      // The title the thread list shows (the harness's own can start with HIRD's input blocks).
+      const title = this.summaryOf(rt).title ?? null;
+      out.push({ threadId: rt.id, ...(title ? { title } : {}), elsewhere });
+    }
+    return out;
   }
 
   busy(forHandover = false): { runningTurns: number; pendingRequests: number; runningCommands: number } {
@@ -8010,6 +8066,8 @@ ${plan.markdown}` : p.feedback!;
     if (ev.error) done.error = ev.error;
     if (ev.usage) done.usage = ev.usage;
     await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
+    // Scheduled with the ending, before it is acknowledged to the provider (P630).
+    if (ev.limit) await this.resumeAtLimit(rt, ev.turnId, ev.limit.resetsAt ?? null);
     ev.persisted?.();
     await this.settleStoppedQuestionDismissals(rt, ev.turnId);
     for (const rec of rt.requests.values()) {
@@ -8043,6 +8101,27 @@ ${plan.markdown}` : p.feedback!;
     if (rt.canDispatch()) this.afterIdle(rt);
     // A turn ended in this checkout: its git status may have changed.
     if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);
+  }
+
+  /**
+   * The account's usage limit ended this turn (P630). Only an instance set to **Resume when it
+   * resets**, and only a thread not waiting for an answer from the user, gets one wake at the
+   * reset the harness reported. HIRD never answers a pending request for it.
+   */
+  private async resumeAtLimit(rt: ThreadRuntime, turnId: TurnId, resetsAt: string | null): Promise<void> {
+    const inst = this.registry.get(rt.record.instance);
+    if (inst?.config.onLimit !== "resumeAtReset" || !(inst.descriptor.capabilities ?? []).includes("limitReached")) return;
+    if (rt.pendingRequestCount() > 0 || rt.deleted || rt.record.archived || rt.record.hold) return;
+    const at = resetsAt ? Date.parse(resetsAt) : NaN;
+    if (!Number.isFinite(at) || at <= Date.now()) {
+      await this.journalMeshNotice(rt, {
+        id: `notice:limit:${turnId}`, turnId, status: "completed", kind: "notice", noticeKind: "warning",
+        text: "HIRD will not resume this thread by itself: the harness did not say when the limit resets.",
+      });
+      return;
+    }
+    try { this.mesh?.limitReached?.(rt, at); }
+    catch (error) { this.opts.log(`limit wake for ${rt.id}: ${(error as Error).message}`); }
   }
 
   /** Item timestamps: when it appeared, and when it reached a final state ("Thought for 4s"). */
@@ -8425,6 +8504,7 @@ ${plan.markdown}` : p.feedback!;
     await this.spoolSweep;
     this.terminals.shutdown();
     this.voice.shutdown();
+    await this.maintenance.dispose();
     this.calls.shutdown();
     await this.gitStatus.close();
     await this.index.close(false);
@@ -8506,6 +8586,8 @@ ${plan.markdown}` : p.feedback!;
     this.terminals.shutdown();
     this.voice.shutdown();
     this.calls.shutdown();
+    // A sign-in waiting in the browser does not outlive this daemon (its op has already answered).
+    await this.maintenance.dispose();
     await this.gitStatus.close();
     let journalsSealed = providersQuiesced && !this.providerInputFailed;
     let legacyReplaySafe = true;

@@ -8,6 +8,7 @@
 //! - `listTargets` — `list_targets`: names, reachability, and how many threads are active on
 //!   each (from the cached index). Names and counts only, never the threads.
 //!
+//! For the live `connectionDiagnostics` query see `core/diagnostics.rs`.
 //! Everything here is pure: the core gathers the cached rows and calls these.
 
 use hird_protocol::{

@@ -32,6 +32,12 @@ import type {
   DaemonHandoverParams,
   DaemonHandoverResult,
   DaemonStatusResult,
+  DesktopEndpointsResult,
+  DesktopEntraSignInParams,
+  DesktopEntraSignInRemoveParams,
+  DesktopEntraSignInResult,
+  DesktopProbeParams,
+  DesktopProbeResult,
   DiagnosticsGetResult,
   DialogCloseParams,
   DialogOpenParams,
@@ -122,12 +128,17 @@ import type {
   ProjectResolveParams,
   ProjectResolveResult,
   ProjectResult,
+  ProjectSetDefaultTierParams,
   ProjectSetDiscoveryParams,
   ProviderInstanceAddParams,
   ProviderInstanceListResult,
+  ProviderInstanceMaintainParams,
+  ProviderInstanceMaintainResult,
+  ProviderInstanceMaintenanceParams,
   ProviderInstanceRemoveParams,
   ProviderInstanceResult,
   ProviderInstanceSetModelEnabledParams,
+  ProviderInstanceSignInCodeParams,
   ProviderInstanceUpdateParams,
   ProviderListResult,
   ProviderRateLimitsParams,
@@ -287,6 +298,8 @@ export const METHODS = {
   PROVIDER_MODEL_BEST_USE_SET: "provider/modelBestUse/set",
   PROVIDER_INSTANCE_LIST: "providerInstance/list",
   PROVIDER_INSTANCE_SET_MODEL_ENABLED: "providerInstance/setModelEnabled",
+  PROVIDER_INSTANCE_MAINTAIN: "providerInstance/maintain",
+  PROVIDER_INSTANCE_SIGN_IN_CODE: "providerInstance/signInCode",
   PROVIDER_INSTANCE_ADD: "providerInstance/add",
   PROVIDER_INSTANCE_UPDATE: "providerInstance/update",
   PROVIDER_INSTANCE_REMOVE: "providerInstance/remove",
@@ -376,6 +389,10 @@ export const METHODS = {
   BROWSER_CALL: "browser/call",
   TUNNEL_OPEN: "tunnel/open",
   PREVIEW_PORTS: "preview/ports",
+  DESKTOP_ENDPOINTS: "desktop/endpoints",
+  DESKTOP_PROBE: "desktop/probe",
+  DESKTOP_ENTRA_SIGN_IN: "desktop/entraSignIn",
+  DESKTOP_ENTRA_SIGN_IN_REMOVE: "desktop/entraSignInRemove",
   UPLOAD_BEGIN: "upload/begin",
   UPLOAD_END: "upload/end",
   UPLOAD_CANCEL: "upload/cancel",
@@ -400,6 +417,7 @@ export const METHODS = {
   PROJECT_RENAME: "project/rename",
   PROJECT_CHANGE_FOLDER: "project/changeFolder",
   PROJECT_SET_DISCOVERY: "project/setDiscovery",
+  PROJECT_SET_DEFAULT_TIER: "project/setDefaultTier",
   PROJECT_DELETE: "project/delete",
   WORKTREE_LIST: "worktree/list",
   WORKTREE_CREATE: "worktree/create",
@@ -423,6 +441,7 @@ export const METHODS = {
 /** Every notification method name. */
 export const NOTIFICATIONS = {
   PROVIDER_UPDATED: "provider/updated",
+  PROVIDER_INSTANCE_MAINTENANCE: "providerInstance/maintenance",
   THREAD_UPDATED: "thread/updated",
   THREAD_PATCHED: "thread/patched",
   THREAD_REMOVED: "thread/removed",
@@ -470,6 +489,11 @@ export const FROZEN_CORE_METHODS = [
 /** Every error code this build knows. Codes are open: keep unknown ones. */
 export const ERROR_CODES = {
   PROTOCOL_UNSUPPORTED: "protocol_unsupported",
+  ENTRA_NOT_ELIGIBLE: "entra_not_eligible",
+  ENTRA_POLICY_BLOCKED: "entra_policy_blocked",
+  ENTRA_NEEDS_USER: "entra_needs_user",
+  ENTRA_AUTHORITY: "entra_authority",
+  ENTRA_CANCELLED: "entra_cancelled",
   PROVIDER_UNAVAILABLE: "provider_unavailable",
   STORE_CHANGE: "store_change",
   NEEDS_AUTH: "needs_auth",
@@ -539,6 +563,10 @@ export interface RequestMap {
   "providerInstance/list": { params: Empty; result: ProviderInstanceListResult };
   /**  */
   "providerInstance/setModelEnabled": { params: ProviderInstanceSetModelEnabledParams; result: Empty };
+  /** Run a harness's own sign-in, updater or daemon restart, on the user's click only */
+  "providerInstance/maintain": { params: ProviderInstanceMaintainParams; result: ProviderInstanceMaintainResult };
+  /** The code a sign-in page showed, for a sign-in that asked for one. */
+  "providerInstance/signInCode": { params: ProviderInstanceSignInCodeParams; result: Empty };
   /** Add a provider instance. */
   "providerInstance/add": { params: ProviderInstanceAddParams; result: ProviderInstanceResult };
   /** Change a provider instance (a patch). */
@@ -717,6 +745,14 @@ export interface RequestMap {
   "tunnel/open": { params: TunnelOpenParams; result: TunnelOpenResult };
   /** Discover preview servers owned by the target user. */
   "preview/ports": { params: Empty; result: PreviewPortsResult };
+  /** The candidate RDP servers this target reaches, each probed (docs/18-desktop.md). */
+  "desktop/endpoints": { params: Empty; result: DesktopEndpointsResult };
+  /** Ask an RDP server what it accepts, one method at a time, without signing in. */
+  "desktop/probe": { params: DesktopProbeParams; result: DesktopProbeResult };
+  /** Host the Entra sign-in page on the target. Secret, never journaled or retried. */
+  "desktop/entraSignIn": { params: DesktopEntraSignInParams; result: DesktopEntraSignInResult };
+  /** Idempotently remove the per-user SDK and leftover WebView profiles. */
+  "desktop/entraSignInRemove": { params: DesktopEntraSignInRemoveParams; result: Empty };
   /** Declare an upload; returns its id and data stream, or that the content exists. */
   "upload/begin": { params: UploadBeginParams; result: UploadBeginResult };
   /** All bytes sent: verify the hash. */
@@ -765,6 +801,8 @@ export interface RequestMap {
   "project/changeFolder": { params: ProjectChangeFolderParams; result: ProjectResult };
   /**  */
   "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
+  /** Set the permission tier a project's new threads start in (P628, `projectDefaultTier`). */
+  "project/setDefaultTier": { params: ProjectSetDefaultTierParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
   /** The checkouts of a project's repository on the target. */
@@ -807,6 +845,8 @@ export interface RequestMap {
 export interface NotificationMap {
   /** An instance's descriptor changed. */
   "provider/updated": ProviderUpdatedParams;
+  /** A sign-in the user started has ended (P633, *Proposed*). */
+  "providerInstance/maintenance": ProviderInstanceMaintenanceParams;
   /** A thread summary changed (including threads created outside HIRD). */
   "thread/updated": ThreadUpdatedParams;
   /** One summary changed, as the fields that differ (P619, client feature `indexPatches`). */
@@ -900,6 +940,8 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "provider/modelBestUse/set": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "providerInstance/setModelEnabled": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "providerInstance/maintain": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "providerInstance/signInCode": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/add": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/update": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "providerInstance/remove": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
@@ -989,6 +1031,10 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "browser/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "tunnel/open": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "preview/ports": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "desktop/endpoints": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/probe": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/entraSignIn": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/entraSignInRemove": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "upload/begin": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/cancel": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
@@ -1013,6 +1059,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/changeFolder": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/setDefaultTier": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "worktree/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "worktree/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
@@ -1042,6 +1089,7 @@ export interface NotificationInfo {
 /** Static facts about every notification. */
 export const NOTIFICATION_INFO: { readonly [N in keyof NotificationMap]: NotificationInfo } = {
   "provider/updated": { direction: "daemonToHost", class: "control" },
+  "providerInstance/maintenance": { direction: "daemonToHost", class: "control" },
   "thread/updated": { direction: "daemonToHost", class: "control" },
   "thread/patched": { direction: "daemonToHost", class: "control" },
   "thread/removed": { direction: "daemonToHost", class: "control" },

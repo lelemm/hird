@@ -1,8 +1,11 @@
 package dev.hird.android.core
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -12,6 +15,8 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.InputDevice
+import android.view.MotionEvent
 import dev.hird.android.MainActivity
 import dev.hird.android.notify.TelecomCalls
 import org.webrtc.DataChannel
@@ -138,15 +143,29 @@ private class LocalAnswerer(context: Context) : AutoCloseable {
 }
 
 /** Actual HIRD WebRTC media readiness and Telecom route changes, with no provider needed. */
-internal fun Instrumentation.checkWebRtcCallRoute(): String {
+internal fun Instrumentation.checkWebRtcCallRoute(incoming: Boolean = false): String {
     val activity = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     val offer = AtomicReference<String>()
+    val attempt = AtomicReference<String>()
+    val invitation = "local-${java.util.UUID.randomUUID()}"
+    val events = java.util.concurrent.CopyOnWriteArrayList<String>()
     val store = ViewStore()
     val transport = object : FrameTransport {
         override fun start(onFrame: (String) -> Unit, onStatus: (String?) -> Unit) {}
         override fun send(json: String) {
             val command = FrameJson.parseToJsonElement(json)
-            if (command["command"].text == CallWire.START) offer.set(command["payload"]["sdpOffer"].text)
+            val payload = command["payload"]
+            when (command["command"].text) {
+                CallWire.ANSWER -> events.add("answer/" + payload["id"].text)
+                CallWire.START -> {
+                    events.add("start/" + payload["incomingCallId"].text)
+                    attempt.set(payload["attemptId"].text)
+                    offer.set(payload["sdpOffer"].text)
+                }
+                CallWire.READY -> events.add(if (payload["attemptId"].text == attempt.get())
+                    "ready/" + payload["connected"].flag() else "wrong attempt")
+                CallWire.END -> events.add("end")
+            }
         }
         override fun stop() {}
     }
@@ -160,16 +179,85 @@ internal fun Instrumentation.checkWebRtcCallRoute(): String {
         }
         error("Timed out waiting for $label; phase=${CallManager.phase}, output=${CallManager.output}, error=${CallManager.error}")
     }
+    // The heads-up notification can be the active window while the consent dialog
+    // is already visible. Compose exports virtual children under the app window.
+    fun appText(label: String): AccessibilityNodeInfo? {
+        fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null) return null
+            if (node.packageName?.toString() == targetContext.packageName &&
+                node.text?.toString() == label && node.isVisibleToUser) return node
+            for (i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
+            return null
+        }
+        return uiAutomation.windows.firstNotNullOfOrNull { find(it.root) } ?: find(uiAutomation.rootInActiveWindow)
+    }
     var answerer: LocalAnswerer? = null
     try {
-        runOnMainSync { TelecomCalls.outgoing(activity, hub, "thread:fixture/t1", "WebRTC route test") }
+        if (incoming) {
+            // Exercise the notification's actual Answer PendingIntent and consent path.
+            // This fixture requires an isolated emulator with microphone permission.
+            runOnMainSync {
+                TelecomCalls.updateIncoming(activity, hub, jsonOf(
+                    "id" to invitation, "threadId" to "fixture/t1", "title" to "Local test call",
+                    "agent" to "Fixture", "target" to "fixture", "reason" to "Incoming call smoke"))
+            }
+            val manager = targetContext.getSystemService(NotificationManager::class.java)
+            fun ring() = manager.activeNotifications.firstOrNull { it.notification.channelId == "hird.incoming_call" }
+            await("incoming notification") { ring() != null }
+            check(events.isEmpty()) { "Media started before Answer" }
+            val notification = checkNotNull(ring()).notification
+            val answerAction = notification.actions.firstOrNull { it.title.toString().contains("Answer", ignoreCase = true) }
+                ?: notification.actions.last()
+            uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply {
+                flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            }
+            answerAction.actionIntent.send()
+            await("Answer or consent dialog") {
+                if (events.isNotEmpty()) return@await true
+                val button = appText("Continue") ?: return@await false
+                val bounds = Rect().also { button.getBoundsInScreen(it) }
+                if (bounds.isEmpty) return@await false
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                        bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                    try { uiAutomation.injectInputEvent(event, true) } finally { event.recycle() }
+                }
+                events.isNotEmpty()
+            }
+        } else runOnMainSync { TelecomCalls.outgoing(activity, hub, "thread:fixture/t1", "WebRTC route test") }
         await("production ICE offer") { offer.get() != null }
+        check(!attempt.get().isNullOrBlank())
+        val expected = if (incoming) listOf("answer/$invitation", "start/$invitation") else listOf("start/null")
+        check(events == expected) { "Unexpected setup events $events" }
+        // A terminal frame for an earlier attempt on this thread must not close the new peer.
+        store.ingest(jsonOf("views" to mapOf("shell" to mapOf("voiceCall" to mapOf(
+            "key" to "thread:fixture/t1", "state" to "error", "attemptId" to "previous",
+            "error" to "Stale failure")))).toString())
+        runOnMainSync { check(CallManager.phase == CallPhase.Offering) }
         answerer = LocalAnswerer(targetContext)
         val answer = answerer.answer(offer.get())
         store.ingest(jsonOf("views" to mapOf("shell" to mapOf("voiceCall" to mapOf(
             "key" to "thread:fixture/t1", "state" to "connecting", "callId" to "local-answer",
-            "answer" to answer)))).toString())
+            "attemptId" to attempt.get(), "answer" to answer)))).toString())
         await("real ICE and data channel") { CallManager.phase == CallPhase.Active }
+        check(events == expected + "ready/true") { "Unexpected readiness events $events" }
+        if (incoming) {
+            await("active incoming call UI") {
+                appText("Connected") != null
+            }
+            await("incoming audio packets") { answerer.sentPackets() > 0 }
+            store.ingest(jsonOf("views" to mapOf("shell" to mapOf("voiceCall" to mapOf(
+                "key" to "thread:fixture/t1", "state" to "error", "attemptId" to attempt.get(),
+                "error" to "Fixture interruption")))).toString())
+            await("persistent interruption reason") {
+                CallManager.phase == CallPhase.Failed &&
+                    appText("Fixture interruption") != null
+            }
+            check(events == expected + "ready/true")
+            return "Incoming Telecom notification, Answer, local WebRTC audio, interruption UI passed"
+        }
         var lastPackets = 0L
         fun expect(output: CallOutput, device: Int) {
             await("confirmed Telecom $output") { CallManager.output == output }
@@ -218,7 +306,11 @@ internal fun Instrumentation.checkWebRtcCallRoute(): String {
         expect(CallOutput.Speaker, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
         return "Real HIRD WebRTC call + Telecom: speaker -> earpiece -> speaker; active throughout"
     } finally {
-        runOnMainSync { CallManager.end(); activity.finish() }
+        runOnMainSync {
+            if (incoming) TelecomCalls.updateIncoming(activity, hub, null)
+            CallManager.end()
+            activity.finish()
+        }
         answerer?.close()
     }
 }

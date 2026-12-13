@@ -110,6 +110,7 @@ impl Core {
         }
         self.flush_index(&target, now);
         let key = (target.clone(), removed.thread_id.clone());
+        self.activity.dirty = true;
         self.index_feed.sent.remove(&key);
         let message = Self::routed_notification(&target, names::THREAD_REMOVED, to_value(&removed).unwrap_or_default());
         for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached) {
@@ -120,6 +121,7 @@ impl Core {
 
     /// The hub synced a target itself: what it learned is what the windows will sync to.
     pub(super) fn index_synced(&mut self, target: &TargetId, changed: &[ThreadSummary], removed: &[ThreadId]) {
+        self.activity.dirty = true;
         self.flush_index(target, Instant::now());
         for s in changed {
             let hash = attach::summary_hash(s);
@@ -132,6 +134,7 @@ impl Core {
 
     /// A removed target: nothing it held is sent, and nothing is kept for it.
     pub(super) fn index_target_removed(&mut self, target: &TargetId) {
+        self.activity.dirty = true;
         self.index_feed.held.remove(target);
         self.index_feed.last_flush.remove(target);
         self.index_feed.sent.retain(|(t, _), _| t != target);
@@ -169,6 +172,7 @@ impl Core {
             self.index_feed.sent.insert(key, (thread, hash));
             return;
         }
+        self.activity.dirty = true;
         let attention = attention_changed(prev.as_ref().map(|(s, _)| s), &thread);
         let patch_from = |base: &ThreadSummary| {
             let (set, unset) = attach::summary_diff(base, &thread);
@@ -204,7 +208,8 @@ impl Core {
     }
 
     /// `hub/client/visibility`.
-    pub(super) fn client_visibility(&mut self, client: super::ClientKey, background: bool) -> attach::ClientVisibilityResult {
+    pub(super) fn client_visibility(&mut self, client: super::ClientKey, params: attach::ClientVisibilityParams) -> attach::ClientVisibilityResult {
+        let attach::ClientVisibilityParams { background, resume } = params;
         let Some(c) = self.clients.get_mut(&client) else { return Default::default() };
         let was = std::mem::replace(&mut c.background, background);
         c.follow_background();
@@ -222,8 +227,19 @@ impl Core {
         c.index_stale.clear();
         // Their live events stay held until the window's resubscription has sent the catch-up
         // (`hold`), so nothing newer than the gap arrives ahead of it.
-        let missed: Vec<_> = c.missed_events.drain().filter(|key| c.subs.contains(key)).collect();
+        let mut missed: Vec<_> = c.missed_events.drain().filter(|key| c.subs.contains(key)).collect();
         c.resuming.extend(missed.iter().cloned());
+        // A visibility hint can only shorten a replay the client is already
+        // owed. It cannot subscribe to a new thread or bypass a reset.
+        if let Some(view) = resume {
+            let key = (view.target, view.thread_id);
+            if let Some(index) = missed.iter().position(|k| *k == key)
+                && self.replay_since(client, &key, view.position)
+            {
+                missed.swap_remove(index);
+                if let Some(c) = self.clients.get_mut(&client) { c.resuming.remove(&key); }
+            }
+        }
         let mut resubscribe: Vec<attach::ThreadRef> = missed.into_iter()
             .map(|(target, thread_id)| attach::ThreadRef { target, thread_id })
             .collect();

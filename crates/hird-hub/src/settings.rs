@@ -52,6 +52,9 @@ pub struct HubSettings {
     /// client over Tailscale"). Off by default.
     #[serde(default)]
     pub tailscale_attach: bool,
+    /// Allow capable clients to upload connection diagnostics (P701).
+    #[serde(default)]
+    pub diagnostic_telemetry: bool,
     /// Automatically settle after a newly observed PR merge; off by default.
     #[serde(default)]
     pub auto_settle_on_pr_merge: bool,
@@ -90,7 +93,7 @@ fn default_idle_exit_secs() -> u64 {
 
 impl Default for HubSettings {
     fn default() -> Self {
-        Self { always: true, idle_exit_secs: DEFAULT_IDLE_EXIT_SECS, explanations: Default::default(), notifications: Default::default(), tailscale_attach: false, auto_settle_on_pr_merge: false, agent_call_policy: Default::default(), agent_call_quiet_periods: vec![], time_zone: None, auto_settle_epoch: None, extra: Map::new() }
+        Self { always: true, idle_exit_secs: DEFAULT_IDLE_EXIT_SECS, explanations: Default::default(), notifications: Default::default(), tailscale_attach: false, diagnostic_telemetry: false, auto_settle_on_pr_merge: false, agent_call_policy: Default::default(), agent_call_quiet_periods: vec![], time_zone: None, auto_settle_epoch: None, extra: Map::new() }
     }
 }
 

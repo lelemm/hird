@@ -814,6 +814,17 @@ fn a_phone_in_the_background() {
     f.drain_for(idle);
     wakeups("background idle", &pt.log_since(t1), idle);
 
+    // Compare a hypothetical 30 s keepalive with the same idle minute. Only
+    // this ignored experiment sends repeated wake checks (P703).
+    if std::env::var_os("HIRD_LT_WAKE").is_some() {
+        let start = Instant::now();
+        for _ in 0..2 {
+            f.command("shell.wake", json!({}));
+            f.drain_for(Duration::from_secs(30));
+        }
+        wakeups("background idle with two probes", &pt.log_since(start), start.elapsed());
+    }
+
     // An agent calls the user (`call_user`) while the phone is in the background: how soon the
     // phone rings (its frames carry `shell.incomingAgentCall`).
     rig.side.request_blocking("hub/settings/update", json!({ "agentCallPolicy": "always" }), Duration::from_secs(10)).unwrap();

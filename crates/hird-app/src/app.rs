@@ -838,6 +838,16 @@ impl CreateProject {
     }
 }
 
+/// A sign-in code (P633): a secret, never shown in a debug print or a log.
+#[derive(Clone)]
+pub(crate) struct SecretCode(pub String);
+
+impl std::fmt::Debug for SecretCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretCode(‹hidden›)")
+    }
+}
+
 /// What the user did this frame.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -1018,12 +1028,24 @@ pub(crate) enum Action {
     ConfirmInstanceHome,
     /// Keep the current harness home.
     CancelInstanceHome,
+    /// Sign in, update or restart a harness's daemon (P633), on the user's click; an update
+    /// or a restart asks for a confirmation first.
+    Maintain(TargetId, InstanceId, hird_protocol::MaintenanceAction),
+    /// Run the waiting update or restart (P633).
+    ConfirmMaintenance,
+    /// Do not run it.
+    CancelMaintenance,
+    /// Clear the maintenance line under an instance.
+    DismissMaintenance(TargetId, InstanceId),
+    /// The code a sign-in page showed (P633).
+    SignInCode(TargetId, InstanceId, SecretCode),
     UpdateInstance(TargetId, InstanceId, String, String),
     SessionDiscovery(TargetId, bool),
     InstanceEnabled(TargetId, InstanceId, bool),
     RemoveInstance(TargetId, InstanceId),
     OutsideTools(TargetId, InstanceId, bool),
     TrustFolders(TargetId, InstanceId, bool),
+    ResumeAtLimit(TargetId, InstanceId, bool),
     ModelBestUse(TargetId, InstanceId, hird_protocol::ModelId, hird_protocol::ModelId, Option<String>),
     ModelEnabled(TargetId, InstanceId, hird_protocol::ModelId, bool),
     ApprovalExplanationModel(TargetId, InstanceId, Option<hird_protocol::ModelId>),
@@ -1135,6 +1157,12 @@ pub(crate) struct HubConn {
     /// When the device last said its network changed: for a while after, failed attempts
     /// do not stretch the wait (the VPN is still moving its tunnel to the new network).
     network_changed_at: Option<std::time::Instant>,
+    wake_candidate: Option<HubAttach>,
+    pub mobile_vpn: bool,
+    /// Remains set while reattaching, until a fresh hello confirms the hub setting.
+    telemetry: bool,
+    pub events: Vec<hird_protocol::attach::DiagnosticEvent>,
+    established: bool,
     /// The SSH setup backend's requests and answers (`hub/ssh/*`).
     ssh: std::rc::Rc<std::cell::RefCell<crate::ssh_hub::SshBridge>>,
     /// A hub on another machine: this device keeps its own drafts (P393).
@@ -1147,6 +1175,20 @@ pub(crate) struct HubConn {
     /// Allow escape from cold startup even if the transport has not timed out yet.
     recovery_after: std::time::Instant,
 }
+
+#[cfg(feature = "hub")]
+impl HubConn {
+    fn record(&mut self, kind: hird_protocol::attach::DiagnosticKind, elapsed: std::time::Duration) {
+        if self.telemetry {
+            self.events.push(hird_protocol::attach::DiagnosticEvent {
+                at_ms: chrono::Utc::now().timestamp_millis(), kind, value: elapsed.as_millis() as i64, detail: 0,
+            });
+        }
+    }
+}
+
+#[cfg(feature = "hub")]
+const QUIET_RECONNECT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a hub that moved away from this PC may not answer before the window offers to
 /// start it here again: the new hub needs a moment to start after the hand-over.
@@ -1383,6 +1425,7 @@ fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate:
     ctx.request_repaint_after(HUB_RECOVERY_GRACE);
     let conn = HubConn {
         startup, attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
+        wake_candidate: None, mobile_vpn: false, telemetry: false, events: Vec::new(), established: false,
         next_reattach: None, reattach_delay: REATTACH_FIRST, network_changed_at: None, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None, recovery_after,
     };
     (conn, backend)
@@ -1999,6 +2042,9 @@ impl HirdApp {
                 || matches!(state.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. }) {
                 return None;
             }
+            if hub.established && !state.offer_recovery && !matches!(state.outcome, HelloOutcome::Rejected(_)) {
+                return None;
+            }
             let failed = matches!(status, LinkStatus::Failed(_) | LinkStatus::Closed)
                 || matches!(state.outcome, HelloOutcome::Rejected(_));
             if !failed && std::time::Instant::now() < hub.recovery_after {
@@ -2035,6 +2081,12 @@ impl HirdApp {
             || self.hub.as_ref().is_some_and(|h| h.lost_since.is_some());
         #[cfg(not(feature = "hub"))]
         false
+    }
+
+    pub(crate) fn diagnostic_events(&self) -> &[hird_protocol::attach::DiagnosticEvent] {
+        #[cfg(feature = "hub")]
+        if let Some(h) = &self.hub { return &h.events; }
+        &[]
     }
 
     pub(crate) fn hub_address(&self) -> Option<&str> {
@@ -2945,6 +2997,11 @@ impl HirdApp {
                 Action::InstanceHome(t, i, home) => self.client.set_instance_home(&t, &i, Some(&home), false),
                 Action::ConfirmInstanceHome => self.client.confirm_instance_home(),
                 Action::CancelInstanceHome => self.client.cancel_instance_home(),
+                Action::Maintain(t, i, a) => self.client.maintain_instance(&t, &i, a, false),
+                Action::ConfirmMaintenance => self.client.confirm_maintenance(),
+                Action::CancelMaintenance => self.client.cancel_maintenance(),
+                Action::DismissMaintenance(t, i) => self.client.dismiss_maintenance(&t, &i),
+                Action::SignInCode(t, i, code) => self.client.send_sign_in_code(&t, &i, &code.0),
                 Action::UpdateInstance(t, i, name, socket) => {
                     let name = name.trim().to_owned();
                     let socket = socket.trim().to_owned();
@@ -2955,6 +3012,7 @@ impl HirdApp {
                 Action::RemoveInstance(t, i) => self.client.remove_instance(&t, &i),
                 Action::OutsideTools(t, i, on) => self.client.set_outside_tools(&t, &i, on),
                 Action::TrustFolders(t, i, on) => self.client.set_trust_folders(&t, &i, on),
+                Action::ResumeAtLimit(t, i, on) => self.client.set_resume_at_limit(&t, &i, on),
                 Action::ModelBestUse(target, instance, model, expected, summary) => {
                     self.client.set_model_best_use(&target, instance, model, expected, summary);
                 }
@@ -3202,6 +3260,20 @@ impl HirdApp {
         }
     }
 
+    /// The screen woke after a long lock. Keep the notification-only
+    /// subscription until Android actually starts the activity (P703).
+    #[cfg(feature = "hub")]
+    pub(crate) fn screen_woke(&mut self) {
+        let Some(h) = &self.hub else { return };
+        if h.config.remote.is_none() || h.config.bridge.is_some() { return; }
+        if self.client.state.hub.attached && let Ok(link) = h.attach.lock() {
+            link.screen_woke();
+            return;
+        }
+        // A pre-sleep connect may still be waiting for the old path.
+        self.check_hub_link(true);
+    }
+
     /// The window came back into view, or the device's network changed (P618): a hub on
     /// another machine is probed if its link was quiet (after a network change, whatever it
     /// was doing), and a waiting reattach goes at once, from the first delay again.
@@ -3245,6 +3317,13 @@ impl HirdApp {
         } else {
             HubAttach::start_with_drafts(h.config.clone(), waker(&self.ctx))
         };
+        self.replace_attach(link);
+    }
+
+    #[cfg(feature = "hub")]
+    fn replace_attach(&mut self, link: HubAttach) {
+        let Some(h) = &mut self.hub else { return };
+        h.wake_candidate = None;
         let attach = Arc::new(Mutex::new(link));
         self.client.rebind(Box::new(SharedAttach(attach.clone())));
         h.attach = attach;
@@ -3445,7 +3524,35 @@ impl HirdApp {
         if let Some(d) = unanswered.filter(|d| *d < CHECKING_AFTER) {
             self.ctx.request_repaint_after(CHECKING_AFTER - d);
         }
-        self.client.set_link_checking(status == LinkStatus::Connected && unanswered.is_some_and(|d| d >= CHECKING_AFTER));
+        if status == LinkStatus::Connected {
+            self.client.set_link_checking(unanswered.is_some_and(|d| d >= CHECKING_AFTER));
+        }
+        // Give a healthy path the first second exclusively. After that a
+        // second TCP path can prove itself, without shortening P700's grace
+        // when the whole VPN is down. At most one attempt per wake probe.
+        if status != LinkStatus::Connected || !h.attach.lock().is_ok_and(|a| a.waking()) {
+            h.wake_candidate = None;
+        } else if unanswered.is_some_and(|d| d >= CHECKING_AFTER)
+            && let Some(address) = &h.config.remote
+        {
+            let candidate = h.wake_candidate.get_or_insert_with(||
+                HubAttach::wake_candidate(address.clone(), waker(&self.ctx)));
+            if candidate.status() == LinkStatus::Connected
+                && let Some(age) = h.attach.lock().ok().and_then(|a| a.retire_for_wake())
+            {
+                if h.telemetry {
+                    h.events.push(hird_protocol::attach::DiagnosticEvent {
+                        at_ms: chrono::Utc::now().timestamp_millis(), kind: hird_protocol::attach::DiagnosticKind::Retry,
+                        value: age.as_millis() as i64, detail: 1,
+                    });
+                }
+                h.lost_since = Some(std::time::Instant::now());
+                self.ui.composer_history_loading = None;
+                let winner = h.wake_candidate.take().unwrap();
+                self.replace_attach(winner);
+                return;
+            }
+        }
         if let Some(d) = &mut self.desk_hubs {
             if let Some(build) = self.client.state.hub.build.as_deref() {
                 d.saved.record_build(&d.saved.current().key(), build);
@@ -3535,6 +3642,16 @@ impl HirdApp {
         // changes network. Attach again, waiting longer after each failure, as a local window's
         // hub supervisor would; nothing that was in flight is re-sent (operation ids decide).
         if h.config.is_remote() {
+            use hird_protocol::attach::DiagnosticKind;
+            let previously_enabled = h.telemetry;
+            if let Some(enabled) = self.client.state.hub.diagnostic_telemetry {
+                h.telemetry = enabled;
+                if !enabled { h.events.clear(); }
+            }
+            if let Ok(link) = h.attach.lock() {
+                link.phone_link(h.mobile_vpn && self.client.state.hub.attached, h.telemetry, &mut h.events);
+            }
+            if h.events.len() > 32 { h.events.drain(..h.events.len() - 32); }
             let lost = matches!(status, LinkStatus::Closed | LinkStatus::Failed(_));
             // A refused hello (this phone is older than the hub) is final. A hub older than the
             // phone is attached again after a drop: the phone must reach it to ask for its own
@@ -3542,10 +3659,24 @@ impl HirdApp {
             let refused = matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. });
             if status == LinkStatus::Connected {
                 h.next_reattach = None;
-                h.reattach_delay = REATTACH_FIRST;
-                h.lost_since = None;
-            } else if lost && !refused {
-                let since = *h.lost_since.get_or_insert_with(std::time::Instant::now);
+                if self.client.state.hub.attached {
+                    if !previously_enabled || !h.established || h.lost_since.is_some() {
+                        h.record(DiagnosticKind::Attached, h.lost_since.map_or(std::time::Duration::ZERO, |i| i.elapsed()));
+                    }
+                    h.established = true;
+                    h.reattach_delay = REATTACH_FIRST;
+                    h.lost_since = None;
+                }
+            }
+            if lost && !refused {
+                h.lost_since.get_or_insert_with(std::time::Instant::now);
+            }
+            if let Some(since) = h.lost_since {
+                let remaining = QUIET_RECONNECT.saturating_sub(since.elapsed());
+                self.client.state.hub.offer_recovery = !h.established || remaining.is_zero();
+                if !self.client.state.hub.offer_recovery { self.ctx.request_repaint_after(remaining); }
+            }
+            if lost && !refused && let Some(since) = h.lost_since {
                 if self.desk_hubs.as_ref().is_some_and(DeskHubs::on_moved_hub) && since.elapsed() < RECLAIM_AFTER {
                     // Start the hub here again is offered once it has not answered for a while.
                     self.ctx.request_repaint_after(RECLAIM_AFTER - since.elapsed());
@@ -3559,13 +3690,16 @@ impl HirdApp {
                 match h.next_reattach {
                     Some(at) if now >= at => {
                         h.next_reattach = None;
-                        let settling = h.network_changed_at.is_some_and(|at| at.elapsed() < NETWORK_SETTLE);
+                        // A radio handoff may leave Android's default VPN and transports unchanged.
+                        let settling = h.network_changed_at.is_some_and(|at| at.elapsed() < NETWORK_SETTLE)
+                            || (h.established && h.mobile_vpn && since.elapsed() < NETWORK_SETTLE);
                         h.reattach_delay = (h.reattach_delay * 2).min(if settling { REATTACH_SETTLING_MAX } else { REATTACH_MAX });
                         self.start_reattach();
                         return;
                     }
                     Some(at) => self.ctx.request_repaint_after(at - now),
                     None => {
+                        h.record(DiagnosticKind::Retry, h.reattach_delay);
                         self.client.connection_lost();
                         self.ui.composer_history_loading = None;
                         h.next_reattach = Some(now + h.reattach_delay);
@@ -5908,6 +6042,7 @@ pub(crate) mod tests {
                 project_clone: false,
                 worktrees: false,
                 worktree_base: false,
+            remote_desktop: false,
                 terminal_unavailable_reason: None,
             });
         }
@@ -8292,6 +8427,7 @@ pub(crate) mod tests {
             (false, "close", egui::ViewportCommand::Close),
         ] {
             let ctx = egui::Context::default();
+            crate::titlebar::set_compositor_managed(&ctx, false);
             let mut app = demo_app(&ctx);
             crate::screenshot::setup(&mut app, "narrow-360-update");
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
@@ -8316,6 +8452,7 @@ pub(crate) mod tests {
     fn narrow_caption_actions_keep_their_hits_across_update_states_and_widths() {
         crate::anchors::enable(true);
         let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, false);
         let mut app = demo_app(&ctx);
         for size in [360.0, 540.0, 720.0, 959.0, 960.0, 999.0, 1000.0, 1280.0] {
             let mut slot = None;
@@ -8399,7 +8536,7 @@ pub(crate) mod tests {
         let draft = app.client.state.new_threads[0].id;
         let project = Project {
             id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
-            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None,
+            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None, default_tier: None,
             repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
         };
         app.client.state.projects.push(project.clone());
@@ -8628,6 +8765,7 @@ pub(crate) mod tests {
             ("feedback-960-dock", egui::vec2(960.0, 600.0), None),
         ] {
             let ctx = egui::Context::default();
+            crate::titlebar::set_compositor_managed(&ctx, false);
             let mut app = demo_app(&ctx);
             crate::screenshot::setup(&mut app, scene);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -9908,8 +10046,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn compositor_managed_caption_keeps_update_without_window_buttons_or_drag() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, true);
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "narrow-1400x900-update");
+        shell_draw_fixture(&mut app, &ctx);
+        let anchors = crate::anchors::snapshot(&ctx);
+        for id in ["titlebar.close", "titlebar.maximize", "titlebar.minimize"] {
+            assert!(!anchors.contains_key(id), "{id}");
+        }
+        assert_eq!(anchors["titlebar.update"].hit.unwrap().right(), 1400.0 - 8.0);
+        assert!(!drag_starts_window_move(&ctx, &mut app, egui::pos2(1000.0, 20.0)));
+    }
+
+    #[test]
     fn the_title_row_drags_the_window_but_not_from_its_controls() {
         let ctx = egui::Context::default();
+        crate::titlebar::set_compositor_managed(&ctx, false);
         let mut app = demo_app(&ctx);
         app.apply(vec![Action::Open(threads::billing())]);
         for _ in 0..3 {
