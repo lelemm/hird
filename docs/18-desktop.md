@@ -304,6 +304,19 @@ The server certificate is **pinned on first use**, as HIRD does for SSH host key
   time, so a change is not always an attack; the user decides.
 - The session checks the pin itself, in its TLS verifier: the probe's answer is a hint, not the
   check.
+- **When the session is shown another certificate than the pinned one, the user decides about
+  that one.** The hub stops before any credential is sent, goes to `needsCertificate` and gives
+  the entry the certificate the session saw (`presented`: its fingerprint and name); the step
+  shows it with the pinned one and offers **Accept** and **Reject**, as for a changed
+  certificate. This is not only an attack or a renewal: the probe reads the certificate with
+  `hirdd`'s TLS on the first accepted method, the session uses its own on the chosen one, and a
+  server may answer each with a different certificate (seen on 2026-12-13 on the owner's Windows
+  365 machine from a target on that Windows: the probe's certificate was pinned silently and
+  every session was refused, with only **Reconnect** to press).
+- Accepting a presented certificate pins it for the session and remembers the probe's own
+  beside it (`probed` in `servers.json`), so the next probe does not ask again about a
+  certificate no session will see. A third certificate, from the probe or from a session, is a
+  change and asks again. Accepting a certificate the probe read forgets the pair.
 
 CredSSP also binds the password to the certificate's public key, so a relay cannot reuse it; the
 pin protects the TLS-only and Entra methods, which have no such binding, and the user's view of

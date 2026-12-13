@@ -67,14 +67,18 @@ internal fun DesktopField(label: String, value: String, password: Boolean = fals
 
 @Composable
 internal fun DesktopCertificate(entry: JsonElement?) {
-    val cert = entry["probe"]["certificate"]
+    // What a session was shown is what is decided; else what the probe read.
+    val presented = entry["presented"]["sha256"].text != null
+    val cert = if (presented) entry["presented"] else entry["probe"]["certificate"]
     val c = LocalHird.current
     entry["pinned"].text?.let {
         T("Pinned SHA-256", color = c.muted)
         T(it)
     }
     cert["sha256"].text?.let {
-        if (entry["pinned"].text != null && it != entry["pinned"].text) T("The certificate has changed.", color = c.failure)
+        if (entry["pinned"].text != null && !it.equals(entry["pinned"].text, ignoreCase = true)) {
+            T(if (presented) "The server presented another certificate when signing in." else "The certificate has changed.", color = c.failure)
+        }
         T("Presented SHA-256", color = c.muted)
         T(it)
         cert["name"].text?.let { name -> T(name) }
@@ -129,7 +133,7 @@ internal fun DesktopSignIn(d: JsonElement, send: SendDesktop, answer: (Map<Strin
                     state == "needsCertificate" -> {
                         T("Trust this server?", LocalType.current.title)
                         DesktopCertificate(e)
-                        val sha = e["probe"]["certificate"]["sha256"].text
+                        val sha = e["presented"]["sha256"].text ?: e["probe"]["certificate"]["sha256"].text
                         fun trust(accept: Boolean) = answer(mapOf("kind" to "certificate", "sha256" to sha, "accept" to accept))
                         Row {
                             PrimaryButton("Accept", sha != null) { trust(true) }
@@ -164,7 +168,8 @@ internal fun DesktopSignIn(d: JsonElement, send: SendDesktop, answer: (Map<Strin
                     }
                     state == "connecting" -> T("Connecting…")
                     else -> {
-                        e["probe"]["reason"].text?.let { T(it) }
+                        // The reason is often the failure itself, already shown above.
+                        e["probe"]["reason"].text?.takeIf { it != d["failure"].text }?.let { T(it) }
                         PrimaryButton("Reconnect") { send("desktop.select", mapOf("id" to id)) }
                         if (e["saved"].flag()) TextAction("Forget address and certificate") {
                             send("desktop.remove", mapOf("id" to id))

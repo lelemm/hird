@@ -23,7 +23,7 @@ use hird_protocol::attach::{
 };
 use hird_protocol::methods::{DesktopEndpoints, DesktopEntraSignIn, DesktopProbe, StreamCredit, TunnelClose};
 use hird_protocol::{
-    DesktopEndpointKind, DesktopEndpointsResult, DesktopEntraSignInParams, DesktopMethod, DesktopProbeParams, DesktopProbeResult, DesktopReach, StreamCreditParams, StreamId, TargetId, TunnelCloseParams,
+    DesktopCertificate, DesktopEndpointKind, DesktopEndpointsResult, DesktopEntraSignInParams, DesktopMethod, DesktopProbeParams, DesktopProbeResult, DesktopReach, StreamCreditParams, StreamId, TargetId, TunnelCloseParams,
     TunnelOpenParams, TunnelOpenResult,
 };
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,10 @@ struct Remembered {
     user_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pinned: Option<String>,
+    /// The certificate the probe reads while the session is shown `pinned`, when they differ:
+    /// a server may present one certificate per sign-in method. Accepted together with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    probed: Option<String>,
     /// Typed by the user (kept even when the target does not list it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     saved: bool,
@@ -127,6 +131,9 @@ struct Desk {
     connect_attempt: u64,
     /// The machine's identity as its target reported it (hashed).
     machine_id: Option<String>,
+    /// The certificate a session was shown instead of the pinned one: the user is asked about
+    /// this one, not the probe's (P695). Only while `NeedsCertificate`.
+    presented: Option<DesktopCertificate>,
 }
 
 impl Desk {
@@ -136,12 +143,32 @@ impl Desk {
         if failure.as_ref().is_some_and(|f| f.seen_certificate.is_some()) {
             self.probe = None;
         }
+        if state != DesktopState::NeedsCertificate {
+            self.presented = None;
+        }
         self.state = state;
         self.failure = failure;
     }
 
+    /// Pins `sha256` if it is still the certificate being decided: what a session was shown,
+    /// else what the probe read. Accepting what the session was shown keeps the probe's own as
+    /// its pair, so the next probe does not ask again about a certificate no session will see.
+    fn accept_certificate(&mut self, sha256: String) -> bool {
+        let probed = self.probe.as_ref().and_then(|p| p.certificate.as_ref()).map(|c| c.sha256.clone());
+        let presented = self.presented.as_ref().map(|c| c.sha256.clone());
+        let deciding = presented.as_ref().or(probed.as_ref());
+        if !deciding.is_some_and(|s| s.eq_ignore_ascii_case(&sha256)) {
+            // An answer about another certificate decides nothing: the question stays as it is.
+            return false;
+        }
+        self.presented = None;
+        self.remembered.probed = presented.and(probed).filter(|p| !p.eq_ignore_ascii_case(&sha256));
+        self.remembered.pinned = Some(sha256);
+        true
+    }
+
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
-        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, machine_id: None }
+        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, machine_id: None, presented: None }
     }
 }
 
@@ -195,6 +222,8 @@ fn next_step(kind: &DesktopEndpointKind, probe: Option<&DesktopProbeResult>, rem
     };
     let pin = match &remembered.pinned {
         Some(p) if p.eq_ignore_ascii_case(&cert.sha256) => p.clone(),
+        // The pair the user accepted: the probe reads this one, the session is shown the pin.
+        Some(p) if remembered.probed.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&cert.sha256)) => p.clone(),
         // A changed certificate, or a typed address seen for the first time: ask (P695).
         Some(_) => return (Next::Certificate, None),
         None if *kind == DesktopEndpointKind::Typed => return (Next::Certificate, None),
@@ -404,6 +433,7 @@ impl Desktops {
             method: d.remembered.method.clone(),
             user_name: d.remembered.user_name.clone(),
             pinned: d.remembered.pinned.clone(),
+            presented: d.presented.clone(),
             state: d.state.clone(),
             failure: d.failure.clone(),
             width,
@@ -703,6 +733,7 @@ impl Core {
             && d.remembered.pinned.as_deref() != Some(pin.as_str())
         {
             d.remembered.pinned = Some(pin);
+            d.remembered.probed = None;
             self.desktops.save();
         }
     }
@@ -725,13 +756,15 @@ impl Core {
                 if d.state != DesktopState::NeedsCertificate {
                     return Err(err(ErrorCode::InvalidParams, "this desktop is not asking about a certificate"));
                 }
-                let seen = d.probe.as_ref().and_then(|p| p.certificate.as_ref()).map(|c| c.sha256.clone());
                 if !accept {
                     self.desktop_set(&desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::CertificateChanged, "The certificate was not trusted.")));
-                } else if seen.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&sha256)) {
-                    d.remembered.pinned = Some(sha256);
+                } else if d.accept_certificate(sha256) {
                     self.desktops.save();
                     self.desktop_advance(&desktop);
+                } else if d.presented.is_some() {
+                    // A late answer about the probe's certificate (another client's, or an older
+                    // prompt): the question about what the session was shown stays open.
+                    self.desktop_changed(&desktop);
                 } else {
                     // The certificate changed again since it was shown: probe and ask again.
                     d.probe = None;
@@ -910,6 +943,17 @@ impl Core {
                 hird_rdp::Status::Connecting => {}
                 hird_rdp::Status::Connected { .. } => self.desktop_set(desktop, DesktopState::Connected, None),
                 hird_rdp::Status::Closed(reason) => {
+                    // The session was shown another certificate than the pinned one, before any
+                    // credential: stop and ask about that one (P695). The probe's is only a hint.
+                    if let Some(hird_rdp::Failure::CertificateChanged { seen, name }) = &reason {
+                        let presented = DesktopCertificate { name: name.clone(), dns_names: Vec::new(), sha256: seen.clone(), not_after: None };
+                        self.desktop_end(desktop, None);
+                        if let Some(d) = self.desktops.desks.get_mut(desktop) {
+                            d.presented = Some(presented);
+                        }
+                        self.desktop_set(desktop, DesktopState::NeedsCertificate, None);
+                        return;
+                    }
                     // A policy that refuses the password path (NTLM, SEC_E_UNSUPPORTED_FUNCTION):
                     // the server requires Entra when it accepts it (P692, the owner's rule).
                     let ntlm_refused = matches!(reason, Some(hird_rdp::Failure::Credssp { status: 0x8009_0302, .. }));
@@ -1146,7 +1190,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hird_protocol::{DesktopCertificate, DesktopMethodAnswer};
+    use hird_protocol::DesktopMethodAnswer;
 
     fn probe(accepted: &[DesktopMethod], sha: &str) -> DesktopProbeResult {
         DesktopProbeResult {
@@ -1186,6 +1230,38 @@ mod tests {
         let p = probe(&[DesktopMethod::Nla], "BB");
         let pinned = Remembered { pinned: Some("AA".into()), ..Remembered::default() };
         assert_eq!(next_step(&DesktopEndpointKind::WindowsHost, Some(&p), &pinned, None).0, Next::Certificate);
+    }
+
+    #[test]
+    fn a_certificate_the_session_was_shown_is_the_one_decided_and_is_not_asked_again() {
+        // The probe read AA and it was pinned silently; the session was shown BB.
+        let mut d = Desk::new(DesktopEndpointKind::ThisMachine, Remembered { pinned: Some("AA".into()), ..Remembered::default() });
+        d.probe = Some(probe(&[DesktopMethod::Nla], "AA"));
+        d.presented = Some(DesktopCertificate { name: None, dns_names: vec![], sha256: "BB".into(), not_after: None });
+        d.set_state(DesktopState::NeedsCertificate, None);
+        assert!(d.presented.is_some() && d.probe.is_some(), "the question stays open with the probe");
+        // An answer about the probe's certificate is not an answer about the one presented.
+        let mut stale = Desk::new(DesktopEndpointKind::ThisMachine, d.remembered.clone());
+        stale.probe.clone_from(&d.probe);
+        stale.presented.clone_from(&d.presented);
+        assert!(!stale.accept_certificate("AA".into()));
+        assert_eq!(stale.remembered.pinned.as_deref(), Some("AA"), "nothing new is pinned");
+        assert_eq!(stale.presented.as_ref().map(|c| c.sha256.as_str()), Some("BB"), "and the question about BB stays open");
+        // Accepting BB pins it for the session and keeps AA as the probe's side of the pair.
+        assert!(d.accept_certificate("bb".into()));
+        assert_eq!((d.remembered.pinned.as_deref(), d.remembered.probed.as_deref()), (Some("bb"), Some("AA")));
+        let (next, pin) = next_step(&d.kind, d.probe.as_ref(), &d.remembered, None);
+        assert_eq!((next, pin.as_deref()), (Next::Password, Some("bb")), "the session is held to what it was shown");
+        // A third certificate from the probe is a change again.
+        assert_eq!(next_step(&d.kind, Some(&probe(&[DesktopMethod::Nla], "CC")), &d.remembered, None).0, Next::Certificate);
+        // Accepting a certificate the probe read ends the pair.
+        d.probe = Some(probe(&[DesktopMethod::Nla], "CC"));
+        assert!(d.accept_certificate("CC".into()));
+        assert_eq!((d.remembered.pinned.as_deref(), d.remembered.probed.as_deref()), (Some("CC"), None));
+        // Leaving the question drops what was presented.
+        d.presented = Some(DesktopCertificate { name: None, dns_names: vec![], sha256: "DD".into(), not_after: None });
+        d.set_state(DesktopState::Idle, None);
+        assert!(d.presented.is_none());
     }
 
     #[test]
