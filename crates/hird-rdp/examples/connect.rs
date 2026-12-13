@@ -201,7 +201,7 @@ fn main() {
     let socket = TcpStream::connect(addr).expect("connect");
     let mut reader = socket.try_clone().expect("clone");
     let mut writer = socket;
-    let options = hird_rdp::Options { server_name: host, width: 1280, height: 800, client_name: "hird-example".into(), certificate: std::env::var("HIRD_RDP_PIN").ok() };
+    let options = hird_rdp::Options { server_name: host, width: 1280, height: 800, client_name: "hird-example".into(), certificate: std::env::var("HIRD_RDP_PIN").ok(), scale: std::env::var("HIRD_RDP_SCALE").ok().and_then(|s| s.parse().ok()) };
     let mut session = hird_rdp::Session::start(options, method, Arc::new(|| {}));
     let mut script = std::env::var("HIRD_RDP_SCRIPT").map(|s| parse_script(&s)).unwrap_or_default();
     let mut next_at: Option<Instant> = None;

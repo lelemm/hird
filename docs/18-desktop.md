@@ -17,6 +17,15 @@ only with Microsoft Entra ID); "it needs to understand which way to go". So noth
 chosen by the kind of machine: HIRD asks the server what it accepts, chooses from that, and
 moves to the next way when a typed failure says this one cannot work.
 
+**Built so far:** the probe and endpoints (`hirdd`), the `hird-rdp` session (one accepted
+method, typed failures, pinning, reactivation, Display Control resize, Suppress Output,
+MS-RDPEI touch, Unicode text), opaque tunnels (P697), the target-hosted Entra page (`hirdd`),
+and the hub's desktop service (`hub/desktop/*`: discovery, probes, sign-in steps, Entra when
+required, sessions shared by every client, pictures, input, driver size, pins and choices in
+`<data>/desktop/servers.json`, one session per machine). **Not built yet:** the Desktops place
+in egui and on Android, the client-browser Entra route and its redemption by `hirdd`, the
+interactive Entra step through the cast, explicit **This is the same desktop as…**, Kerberos.
+
 ```
 egui window ─┐  hub/desktop/* (frames: zstd RGBA rectangles,      hub: hird-rdp (IronRDP), one session per desktop
 Android ─────┴─ pointer, keys, sign-in steps) ──attach──▶      │ tunnel/open (opaque)
