@@ -2259,3 +2259,46 @@ test("a refused release keeps the obligation to reattach the HIRD tools", async 
     await r.done();
   }
 });
+
+test("a failed history read at start-up keeps the interrupted turn owned until its continuation is found", async () => {
+  const r = await rig();
+  let second: CodexProvider | undefined;
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    // hirdd stops with the turn running: its saved ownership is what the next hirdd reads.
+    fs.mkdirSync(path.join(r.dir, "state2"));
+    fs.copyFileSync(path.join(r.dir, "state", "codex-state.json"), path.join(r.dir, "state2", "codex-state.json"));
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "interrupted", items: [] } } });
+    await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === TURN_ID));
+    await r.provider.dispose();
+    const state = () => JSON.parse(fs.readFileSync(path.join(r.dir, "state2", "codex-state.json"), "utf8"));
+    assert.equal(state().ownTurns[THREAD_ID], TURN_ID);
+    second = new CodexProvider(
+      { config: { id: "pi_codex_test", kind: "codex", enabled: true, backend: "auto" }, stateDir: path.join(r.dir, "state2"), home: r.dir, env: {}, log: () => {} },
+      { socket: r.fake.socket, exec: failExec, reconnectMinMs: 20, reconnectMaxMs: 50 },
+    );
+    const events: ProviderEvent[] = [];
+    second.events.on((e) => events.push(e));
+    let fail = true;
+    r.fake.handlers.set("thread/turns/list", () => fail ? rpcError(-32603, "busy") : ({ data: [
+      { id: RECOVERY_TURN, status: "completed", rootTurnId: TURN_ID, items: [{ id: "while-away", type: "agentMessage", text: "Done." }] },
+      { id: TURN_ID, status: "interrupted", items: [], rootTurnId: TURN_ID },
+    ], nextCursor: null }));
+    const scope = { ownedTurn: TURN_ID, storeKey: state().storeKey };
+    await assert.rejects(second.runningTurn(THREAD_ID, scope));
+    assert.equal(state().ownTurns[THREAD_ID], TURN_ID, "still owned after the failed read");
+    assert.ok(!events.some((e) => e.type === "turnCompleted"));
+    // The failure scheduled a rejoin: it reads the history again and adopts the chain.
+    fail = false;
+    await until(() => events.some((e) => e.type === "turnCompleted" && e.turnId === RECOVERY_TURN));
+    const order = events.filter((e) => e.type === "turnStarted" || e.type === "turnCompleted" || (e.type === "itemCompleted" && e.item.id === "while-away"))
+      .map((e) => e.type === "itemCompleted" ? "item" : `${e.type}:${(e as { turnId: string }).turnId === TURN_ID ? "own" : "continuation"}`);
+    assert.deepEqual(order, ["turnCompleted:own", "turnStarted:continuation", "item", "turnCompleted:continuation"]);
+  } finally {
+    await second?.dispose();
+    await r.done();
+  }
+});

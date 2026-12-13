@@ -1945,6 +1945,10 @@ export class CodexProvider implements HarnessProvider {
         recovery.nativeEnded = recorded;
         recovery.historyPending = true;
         try {
+          // Codex may have continued and finished it while hirdd was down (P712). The chain is
+          // read before the ending is recorded, so a failed read keeps the ownership to retry.
+          recovery.ownRoots.add(recorded);
+          await this.adoptChain(conn, recovery, recorded);
           if (!await this.recoverTurnHistory(conn, recovery, recorded)) {
             throw new Error("the Codex turn's completed history could not be recovered");
           }
@@ -1955,11 +1959,6 @@ export class CodexProvider implements HarnessProvider {
         }
         const ending = recovery.finishing.get(recorded);
         if (ending && !await ending) throw new Error("the Codex turn's ending could not be recorded");
-        // Codex may have continued and finished it while hirdd was down (P712): journal those too.
-        recovery.ownRoots.add(recorded);
-        await this.adoptChain(conn, recovery, recorded).catch((error: unknown) => {
-          this.ctx.log(`could not recover the Codex continuation after a restart: ${(error as Error).message}`);
-        });
         // The history recovery commits the ending before clearing retained ownership.
         return null;
       }
