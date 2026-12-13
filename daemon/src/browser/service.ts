@@ -137,6 +137,9 @@ export class TargetBrowserService {
       for (const [id, x] of this.casts) if (x.tab.pairing === c.pairing.id) void this.endCast(id, "The browser profile disconnected.");
       this.profileChanged(c.pairing.id);
     });
+    // A new browser run: Chrome may have given these tab ids to other tabs, so the tabs held
+    // from the previous run (their handles name it) are gone, whoever drove them.
+    for (const [name, t] of [...this.tabs]) if (t.pairing === c.pairing.id && name !== tabName(c, t.tabId)) this.forgetTab(name);
     // Events while it was away are lost: check the tabs it holds before serving them again.
     const r = this.reconcile(c).finally(() => {
       this.profileChanged(c.pairing.id);
