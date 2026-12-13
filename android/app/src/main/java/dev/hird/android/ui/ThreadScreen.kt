@@ -650,7 +650,7 @@ private fun threadLogo(sidebar: JsonElement?, threadId: String): Pair<String, an
  * it leaves; a swipe from the edge shows them for a moment (P626, a full-screen side tab).
  */
 @Composable
-private fun ImmersiveSystemBars() {
+internal fun ImmersiveSystemBars() {
     val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.DisposableEffect(view) {
         val window = (view.context as? android.app.Activity)?.window

@@ -117,7 +117,7 @@ fn outlined_glyph(painter: &egui::Painter, center: egui::Pos2, size: f32, glyph:
 }
 
 /// A pill member: its provider glyph, the unseen outline, and one state badge.
-fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, unseen: bool, p: &Palette) {
+pub(crate) fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, unseen: bool, p: &Palette) {
     activity_ring(painter, c, d, row.display.mark == Mark::Running, unseen, p);
     harness_mark(painter, c, d, row.kind.as_deref(), row.provider.as_deref(), row.finished, p);
     if let Some((g, attention)) = hird_core::agents::pill_corner(row) {

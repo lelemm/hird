@@ -109,7 +109,8 @@ pub(crate) struct UiState {
     pub settled_open: BTreeSet<String>,
     pub sidebar_discovery: hird_core::sidebar_discovery::Prefs,
     pub search: String,
-    /// **Threads | Schedules** at the top of the sidebar (P627).
+    pub desktop: crate::desktop_ui::View,
+    /// **Threads | Schedules | Desktops** at the top of the sidebar (P627, P698).
     pub sidebar_tab: hird_core::schedules::SidebarTab,
     pub muted_open: bool,
     /// In-memory disclosure for this UI instance, shared by every chat.
@@ -409,6 +410,7 @@ impl UiState {
             settled_open: BTreeSet::new(),
             sidebar_discovery: Default::default(),
             search: String::new(),
+            desktop: Default::default(),
             sidebar_tab: hird_core::schedules::SidebarTab::Threads,
             muted_open: false,
             commands_expanded: false,
@@ -907,10 +909,11 @@ pub(crate) enum Action {
     StartDraft(u64),
     Compact(ThreadKey),
     NewThread,
-    /// The sidebar's **Threads | Schedules** switch (P627).
+    /// The sidebar's **Threads | Schedules | Desktops** switch (P627).
     SidebarTab(hird_core::schedules::SidebarTab),
     /// **New** in the Schedules tab.
     NewSchedule,
+    Desktop(Option<hird_protocol::attach::DesktopRef>),
     /// A schedule's row.
     OpenSchedule(hird_core::schedules::ScheduleKey),
     /// A schedule draft's **Save**.
@@ -2533,6 +2536,7 @@ impl HirdApp {
 
     pub(crate) fn close_thread_views(&mut self) {
         self.save_startup(true);
+        self.client.desktop_hide();
         #[cfg(feature = "hub")]
         if self.hub.as_ref().is_some_and(|hub| {
             hub.attach.lock().is_ok_and(|attach| attach.status() == LinkStatus::Connected)
@@ -2586,6 +2590,9 @@ impl HirdApp {
                     }
                 }
                 Action::Open(k) => {
+                    if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+                    }
                     self.client.browser_interaction(Some(&k));
                     self.open(&k, None);
                 }
@@ -2595,6 +2602,9 @@ impl HirdApp {
                     self.open(&k, i);
                 }
                 Action::OpenRequest(k) => {
+                    if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+                    }
                     self.ui.focus_wake = None;
                     let copy = self.client.state.selected_thread()
                         .filter(|a| !self.ui.settings && self.browsers.chat_visible(a))
@@ -2716,6 +2726,7 @@ impl HirdApp {
                 }
                 Action::NewThread => self.new_thread(),
                 Action::SidebarTab(tab) => self.ui.sidebar_tab = tab,
+                Action::Desktop(key) => crate::desktop_ui::select(self, key),
                 Action::NewSchedule => {
                     self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
                     let id = self.client.new_schedule();
@@ -2734,6 +2745,9 @@ impl HirdApp {
                 Action::DeleteSchedule(key) => self.client.delete_schedule(&key),
                 Action::EditProposal(key, request) => {
                     if let Some(id) = self.client.edit_proposal(&key, &request) {
+                        // A proposal may be edited from the thread beside a desktop: a schedule
+                        // draft shows in the Schedules place, not under the desktop.
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Schedules;
                         self.show_new_draft(id);
                     }
                 }
@@ -2842,6 +2856,16 @@ impl HirdApp {
                 Action::NeedsNext => {
                     let map = hird_core::attention::AttentionMap::compute(&self.client.state);
                     let list = hird_core::sidebar::needs_you(&self.client.state, &map, self.now());
+                    let pending: Vec<_> = self.client.desktops.needs().cloned().collect();
+                    if !pending.is_empty() {
+                        let at = self.ui.desktop.next_need % (pending.len() + list.len());
+                        self.ui.desktop.next_need = at + 1;
+                        if let Some(key) = pending.get(at) {
+                            self.apply(vec![Action::Desktop(Some(key.clone()))]);
+                            continue;
+                        }
+                        self.ui.sidebar_tab = hird_core::schedules::SidebarTab::Threads;
+                    }
                     match self.ui.needs_cycle.next_entry(&list) {
                         Some(e) if e.dialog.is_some() => self.apply(vec![Action::OpenInboxDialog(e.key.target, e.dialog.unwrap_or_default())]),
                         Some(e) => self.apply(vec![Action::OpenRequest(e.key)]),
@@ -3956,6 +3980,12 @@ impl HirdApp {
     }
 
     pub(crate) fn open_composer(&self) -> Option<DraftRef> {
+        if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops
+            && (!self.ui.desktop.chat_shown || self.client.desktops.thread().is_none()
+                || (self.client.desktops.keyboard && self.ui.platform != hird_core::input::Platform::Android))
+        {
+            return None;
+        }
         match &self.client.state.selection {
             hird_core::state::Selection::Thread(k) if self.client.state.may_act(k) && !self.ui.settings => Some(DraftRef::Thread(k.clone())),
             hird_core::state::Selection::NewThread(id) if !self.ui.settings => Some(DraftRef::New(*id)),
@@ -4381,9 +4411,10 @@ impl HirdApp {
         // The tray (D127): show and quit requests, close-to-tray, the needs-you badge. This
         // runs while the window is hidden too (eframe calls only `logic` then).
         let state = &self.client.state;
+        let desktop_needs = self.client.desktops.needs().count();
         self.shell.upkeep(ctx, self.ui.tray_on_close, || {
             let map = AttentionMap::compute(state);
-            hird_core::sidebar::needs_you(state, &map, now).len()
+            hird_core::sidebar::needs_you(state, &map, now).len() + desktop_needs
         });
     }
 }
@@ -4410,14 +4441,16 @@ impl eframe::App for HirdApp {
         }
         #[cfg(all(windows, feature = "renderer-benchmark"))]
         crate::renderer_benchmark::input(self, _ctx, raw);
-        for e in &mut raw.events {
-            if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
-                let copy = (modifiers.command_only() && *key == Key::C) || *key == Key::Copy || (cfg!(windows) && modifiers.ctrl && *key == Key::Insert);
-                let cut = (modifiers.command_only() && *key == Key::X) || *key == Key::Cut || (cfg!(windows) && modifiers.shift && *key == Key::Delete);
-                if copy {
-                    *e = egui::Event::Copy;
-                } else if cut {
-                    *e = egui::Event::Cut;
+        if !self.client.desktops.keyboard {
+            for e in &mut raw.events {
+                if let egui::Event::Key { key, pressed: true, modifiers, .. } = e {
+                    let copy = (modifiers.command_only() && *key == Key::C) || *key == Key::Copy || (cfg!(windows) && modifiers.ctrl && *key == Key::Insert);
+                    let cut = (modifiers.command_only() && *key == Key::X) || *key == Key::Cut || (cfg!(windows) && modifiers.shift && *key == Key::Delete);
+                    if copy {
+                        *e = egui::Event::Copy;
+                    } else if cut {
+                        *e = egui::Event::Cut;
+                    }
                 }
             }
         }
@@ -4463,7 +4496,12 @@ impl eframe::App for HirdApp {
         if let Some(at)=self.project_icons.preview.as_ref().and_then(|p|p.expires_at).filter(|at|*at>std::time::Instant::now()) {
             ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
         }
-        if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
+        let hidden = self.shell.hidden || ctx.input(|i| i.viewport().minimized == Some(true));
+        if hidden {
+            crate::desktop_ui::suspend(self);
+        }
+        if hidden || !ctx.input(|i| i.focused) {
+            self.client.desktop_release();
             self.client.set_visible_requests(Vec::new());
         }
         let repaint = ctx.clone();
@@ -4471,7 +4509,7 @@ impl eframe::App for HirdApp {
         self.browsers.set_file_wake(move || file_repaint.request_repaint());
         self.browsers.check_runtime(move || repaint.request_repaint());
         self.browsers.poll_runtime();
-        let visible = self.client.state.selected_thread().filter(|_| !self.ui.settings && !self.shell.hidden && ctx.input(|i| i.viewport().visible() != Some(false))).cloned();
+        let visible = self.client.state.selected_thread().filter(|_| self.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && !self.ui.settings && !self.shell.hidden && ctx.input(|i| i.viewport().visible() != Some(false))).cloned();
         if let Some(delay) = self.browsers.tick(&mut self.client, visible.as_ref(), std::time::Instant::now()) {
             ctx.request_repaint_after(delay);
         }
@@ -4586,14 +4624,17 @@ impl HirdApp {
             crate::sidebar::fit_drawer(self, &ctx, window.width());
         }
         crate::preview_ui::fit_window(&ctx, self, window.width());
+        crate::desktop_ui::prepare(self, &ctx);
         // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
         crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
         if !self.startup_input_blocked() && !self.images.is_open() {
-            self.keyboard(&ctx);
-            self.run_shortcuts(&ctx, &mut actions);
+            if !self.client.desktops.keyboard {
+                self.keyboard(&ctx);
+                self.run_shortcuts(&ctx, &mut actions);
+            }
             crate::preview_ui::fit_window(&ctx, self, window.width());
             // A shortcut may have brought a dialog on screen (a terminal panel whose paste is
             // pending): from here the rest of the input is that dialog's.
@@ -4608,7 +4649,8 @@ impl HirdApp {
         if !self.startup_stale() { self.poll_local_update(); }
         let update_caption = self.updater.caption();
         let caption = crate::titlebar::layout(window, self, update_caption.is_some());
-        crate::titlebar::drag_area(ui, window, &caption);
+        let desktop_full = self.ui.desktop.layout.full;
+        if !desktop_full { crate::titlebar::drag_area(ui, window, &caption); }
         let surface = self.surface();
         let rest = egui::Rect::from_min_max(egui::pos2(window.left(), (window.top() + caption.height).min(window.bottom())), window.max);
         let mut card_update = None;
@@ -4664,9 +4706,11 @@ impl HirdApp {
             crate::shell::window_error_notice(&ctx, self, window, &mut actions);
         }
         crate::input_queue::notice(&ctx, &p);
-        if !self.startup_stale() { crate::titlebar::panes(ui, window, &caption, self); }
-        crate::titlebar::buttons(ui, window, &caption, &p);
-        let update_action = if self.startup_input_blocked() { None } else {
+        if !desktop_full {
+            if !self.startup_stale() && self.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops { crate::titlebar::panes(ui, window, &caption, self); }
+            crate::titlebar::buttons(ui, window, &caption, &p);
+        }
+        let update_action = if desktop_full || self.startup_input_blocked() { None } else {
             update_caption.and_then(|item| crate::titlebar::update(ui, window, &caption, &p, item)).or(card_update)
         };
         match update_action {

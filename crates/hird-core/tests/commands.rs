@@ -61,6 +61,7 @@ const CATALOGUE: &[(&str, &[&str])] = &[
     ("Commander", &["commander"]),
     ("Search threads", &["search-threads"]),
     ("Go to Schedules", &["go-to-schedules"]),
+    ("Go to Desktops", &["go-to-desktops"]),
     ("Find a thread…", &["find-thread"]),
     ("Next thread that needs you", &["needs-next"]),
     ("Jump to the bottom", &["jump-to-bottom"]),

@@ -58,6 +58,9 @@ pub struct Options {
     pub custom_fonts: bool,
 }
 
+/// One compressed tile in flight per viewer. Only a wake travels through the frame queue.
+pub(crate) type Picture = std::sync::Arc<Mutex<Option<(hird_protocol::StreamId, Vec<u8>)>>>;
+
 /// One controller, running on its own thread. Every method takes `&self` and the type is
 /// `Sync`, so one controller can be shared between a thread that waits for frames and one that
 /// sends commands and stops it.
@@ -66,6 +69,7 @@ pub struct ViewController {
     /// Unbounded, so sending a command never blocks; a relay thread feeds the loop's own
     /// bounded input (which its wakes share).
     commands: mpsc::Sender<Input>,
+    picture: Picture,
     frames: Mutex<mpsc::Receiver<String>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -126,6 +130,7 @@ impl ViewController {
     pub fn start(options: Options) -> io::Result<Self> {
         let connection = Connection::channel();
         let input = connection.sender();
+        let picture = connection.picture.clone();
         if options.browser_host {
             let _ = input.send(Input::Command(json!({ "command": "shell.browserHost", "payload": {} })));
         }
@@ -166,7 +171,21 @@ impl ViewController {
             };
             let _ = sink.frames.send(json!({ "stopped": { "error": error } }).to_string());
         })?;
-        Ok(Self { commands, frames: Mutex::new(frames), thread: Mutex::new(Some(thread)) })
+        Ok(Self { commands, picture, frames: Mutex::new(frames), thread: Mutex::new(Some(thread)) })
+    }
+
+    /// Called on the Android frame reader, never the renderer. The stream id
+    /// identifies the viewer even if a late frame races a switch of desktop.
+    pub fn desktop_tile(&self) -> Option<([u8; 16], Vec<u8>)> {
+        let (stream, bytes) = self.picture.lock().ok()?.take()?;
+        let Some((_, pixels)) = crate::desktop_frame::decode(&bytes) else {
+            let _ = self.command(&json!({"command":"desktop.invalid","payload":{"stream":stream}}).to_string());
+            return None;
+        };
+        let mut header = [0; 16];
+        header[..4].copy_from_slice(&stream.0.to_le_bytes());
+        header[4..].copy_from_slice(&bytes[1..13]);
+        Some((header, pixels))
     }
 
     /// Queues one UI command (`{"command": …, "payload": …}`). Never blocks.

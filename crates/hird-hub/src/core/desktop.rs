@@ -130,6 +130,16 @@ struct Desk {
 }
 
 impl Desk {
+    fn set_state(&mut self, state: DesktopState, failure: Option<DesktopFailure>) {
+        // A certificate can change between probe and connect. Re-probe on retry
+        // so the user sees the new fingerprint before another password prompt.
+        if failure.as_ref().is_some_and(|f| f.seen_certificate.is_some()) {
+            self.probe = None;
+        }
+        self.state = state;
+        self.failure = failure;
+    }
+
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
         Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, machine_id: None }
     }
@@ -422,8 +432,7 @@ impl Core {
 
     fn desktop_set(&mut self, desktop: &DesktopRef, state: DesktopState, failure: Option<DesktopFailure>) {
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
-            d.state = state;
-            d.failure = failure;
+            d.set_state(state, failure);
         }
         self.desktop_changed(desktop);
     }
@@ -762,8 +771,26 @@ impl Core {
                     v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
                 }
             }
+            // The session may have had no viewer (output suppressed, idle timer running): it has one now.
+            if !moved.is_empty()
+                && let Some(d) = self.desktops.desks.get_mut(&alias)
+            {
+                d.unwatched_since = None;
+                if let Some(l) = &d.live {
+                    l.session.set_visible(true);
+                }
+            }
             self.desktop_set(desktop, DesktopState::Idle, None);
             self.desktop_changed(&alias);
+            // Each window whose stream moved selects the session it now shows.
+            if let Some(entry) = self.desktops.entry(&alias) {
+                for s in moved {
+                    if let Some(client) = self.desktops.viewers.get(&s).map(|v| v.client) {
+                        let params = hird_protocol::attach::DesktopMovedParams { stream: s, desktop: entry.clone() };
+                        self.send_to(client, Message::notification(attach::names::DESKTOP_MOVED, to_value(&params)));
+                    }
+                }
+            }
             let _ = self.tx.send(CoreEvent::Desktop(Event::Wake(alias)));
             return;
         }
@@ -794,6 +821,7 @@ impl Core {
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
             d.live = Some(Live { session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting });
         }
+        self.desktop_viewers_restart(desktop);
         let params = TunnelOpenParams { host: Some(desktop.host.clone()), port: desktop.port, initial_credit: TUNNEL_CREDIT, opaque: true };
         let attempt = self.desktops.desks.get_mut(desktop).map_or(0, |d| {
             d.connect_attempt = d.connect_attempt.wrapping_add(1);
@@ -946,6 +974,7 @@ impl Core {
     /// Ends a desktop's session (and tunnel); `failure`: why, else it went back to idle.
     fn desktop_end(&mut self, desktop: &DesktopRef, why: Option<DesktopFailure>) {
         self.desktop_entra_forget(desktop);
+        self.desktop_viewers_restart(desktop);
         let Some(d) = self.desktops.desks.get_mut(desktop) else { return };
         let Some(live) = d.live.take() else {
             // A sign-in step in progress (password, certificate, Entra) ends too.
@@ -964,6 +993,15 @@ impl Core {
         }
         let state = if why.is_some() { DesktopState::Failed } else { DesktopState::Idle };
         self.desktop_set(desktop, state, why);
+    }
+
+    /// The session's pictures start over: nothing in flight is awaited any more (a client may
+    /// have dropped its decoder and those tiles), and the next session sends a whole picture.
+    fn desktop_viewers_restart(&mut self, desktop: &DesktopRef) {
+        for v in self.desktops.viewers.values_mut().filter(|v| &v.desktop == desktop) {
+            v.in_flight = 0;
+            v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
+        }
     }
 
     /// `hub/desktop/input`.
@@ -1141,6 +1179,10 @@ mod tests {
 
     #[test]
     fn a_changed_certificate_stops_before_any_credential() {
+        let mut d = Desk::new(DesktopEndpointKind::WindowsHost, Remembered::default());
+        d.probe = Some(probe(&[DesktopMethod::Nla], "AA"));
+        d.set_state(DesktopState::Failed, Some(failure_of(&hird_rdp::Failure::CertificateChanged { seen: "BB".into(), name: None })));
+        assert!(d.probe.is_none());
         let p = probe(&[DesktopMethod::Nla], "BB");
         let pinned = Remembered { pinned: Some("AA".into()), ..Remembered::default() };
         assert_eq!(next_step(&DesktopEndpointKind::WindowsHost, Some(&p), &pinned, None).0, Next::Certificate);

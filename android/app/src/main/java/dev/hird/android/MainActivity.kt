@@ -113,6 +113,7 @@ class MainActivity : ComponentActivity() {
     private val commanderApprovalFocus = dev.hird.android.ui.CommanderApprovalFocus()
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (currentFocus is dev.hird.android.ui.DesktopView) return super.dispatchKeyEvent(event)
         val ctl = controller
         if (ctl != null && ctl.store.stopped == null && !adding.value && !hubsOpen.value &&
             event.keyCode == KeyEvent.KEYCODE_SPACE && event.hasModifiers(KeyEvent.META_CTRL_ON) &&
@@ -550,7 +551,10 @@ private fun HirdApp(
                     val expanded = form == dev.hird.android.ui.FormFactor.Expanded
                     val listCoversChat = wideLayout && !expanded && fullListOnMedium
                     val drawer = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+                    val desktop = store.view("sidebar")["desktops"].takeUnless { origin.readOnly }
+                    var desktopChat by androidx.compose.runtime.remember(desktop != null) { mutableStateOf(false) }
                     val isThreadPaneVisible = when {
+                        desktop != null -> desktopChat && desktop["thread"]["id"].text == threadId
                         form == dev.hird.android.ui.FormFactor.Short -> true
                         wideLayout -> !listCoversChat
                         else -> screen == Screen.Thread
@@ -566,7 +570,14 @@ private fun HirdApp(
                         if (visibleThread != null) androidx.compose.runtime.withFrameNanos { }
                         send("shell.threadVisible", mapOf("id" to visibleThread))
                     }
-                    if (form == dev.hird.android.ui.FormFactor.Short) {
+                    if (desktop != null) {
+                        dev.hird.android.ui.DesktopPlace(form, store, desktop, navigate,
+                            chatVisible = { desktopChat = it },
+                            list = { close -> ListScreen(store.view("sidebar"), shell, navigate, openThread = {},
+                                onNeeds = { navigate("shell.needs", null) }, onClose = close) },
+                            chat = { thread(Modifier.fillMaxSize(), false, false, false,
+                                if (form == dev.hird.android.ui.FormFactor.Short) ({ navigate("desktop.hide", null) }) else null) })
+                    } else if (form == dev.hird.android.ui.FormFactor.Short) {
                         // Wide and short (P626): the thread takes the whole width; the list is a drawer
                         // opened from the header, closed by Back, a pick, or a tap outside it.
                         val scope = androidx.compose.runtime.rememberCoroutineScope()

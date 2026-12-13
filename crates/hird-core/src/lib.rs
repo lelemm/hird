@@ -34,6 +34,7 @@ pub mod components;
 pub mod controls;
 pub mod demo;
 pub mod design;
+pub mod desktops;
 pub mod dialog_view;
 pub mod dialogs;
 pub mod diff;
