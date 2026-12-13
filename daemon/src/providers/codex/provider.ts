@@ -2019,6 +2019,7 @@ export class CodexProvider implements HarnessProvider {
         if (!answer) throw new Error("Codex did not return a turn id");
         sh.answer = answer;
         st.ownTurn = answer;
+        st.ownRoots.add(answer);
         st.turnsSeen.add(answer);
         this.markOwned(st.native, answer);
         this.save();
@@ -2108,8 +2109,7 @@ export class CodexProvider implements HarnessProvider {
    * Rejoin as its owner, then journal its ending and adopt the continuations in order.
    */
   private async rejoinInterruptedChain(conn: CodexConnection, native: NativeId, owned: TurnId, named: boolean): Promise<boolean> {
-    const page = (await conn.request("thread/turns/list", { threadId: native, limit: 10, sortDirection: "desc", itemsView: "notLoaded" }, 4000)) as Paged<Turn>;
-    const data = page.data ?? [];
+    const data = await this.turnsDownTo(conn, native, owned);
     const at = data.findIndex((t) => t.id === owned);
     if (at <= 0 || data[at]!.status === "inProgress") return false;
     const roots = new Set([owned, (data[at] as { rootTurnId?: string | null }).rootTurnId].filter((r): r is string => !!r));
@@ -3022,8 +3022,7 @@ export class CodexProvider implements HarnessProvider {
    * found in its list: each is adopted in order, with its history (and ending) journaled.
    */
   private async adoptChain(conn: CodexConnection, st: ThreadState, interrupted: TurnId): Promise<void> {
-    const page = (await conn.request("thread/turns/list", { threadId: st.native, limit: 10, sortDirection: "desc", itemsView: "notLoaded" }, 4000)) as Paged<Turn>;
-    const data = page.data ?? [];
+    const data = await this.turnsDownTo(conn, st.native, interrupted);
     const at = data.findIndex((t) => t.id === interrupted);
     if (at <= 0 || st.foreignTurn || st.pendingContinuation) return;
     const root = (data[at] as { rootTurnId?: string | null }).rootTurnId;
@@ -3033,6 +3032,23 @@ export class CodexProvider implements HarnessProvider {
     if (!chain.length) return;
     st.pendingChain = chain;
     if (!st.ownTurn) this.adoptNextInChain(st);
+  }
+
+  /**
+   * The thread's turns, newest first, paged down to `anchor` (included). Without the anchor in
+   * Codex's history it is the whole list; a history too long to page through is an error, so the
+   * caller keeps what it owns and tries again.
+   */
+  private async turnsDownTo(conn: CodexConnection, native: NativeId, anchor: TurnId): Promise<Turn[]> {
+    const turns: Turn[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < 20; pages++) {
+      const page = (await conn.request("thread/turns/list", { threadId: native, limit: 20, sortDirection: "desc", itemsView: "notLoaded", ...(cursor ? { cursor } : {}) }, 4000)) as Paged<Turn>;
+      turns.push(...(page.data ?? []));
+      if (turns.some((t) => t.id === anchor) || !page.nextCursor || page.nextCursor === cursor) return turns;
+      cursor = page.nextCursor;
+    }
+    throw new Error("the Codex history is too long to find the interrupted turn");
   }
 
   private adoptNextInChain(st: ThreadState): void {

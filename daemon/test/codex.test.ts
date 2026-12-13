@@ -2378,3 +2378,27 @@ test("a failed history read at start-up keeps the interrupted turn owned until i
     await r.done();
   }
 });
+
+test("a continuation chain longer than one history page is adopted in full", async () => {
+  const r = await rig();
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    const chain = Array.from({ length: 25 }, (_, i) => ({ id: `01a26c90-0000-7000-8000-${String(100 + i).padStart(12, "0")}`, status: i === 24 ? "completed" : "interrupted", rootTurnId: TURN_ID, items: [] }));
+    const all = [...chain].reverse().concat([{ id: TURN_ID, status: "interrupted", rootTurnId: TURN_ID, items: [] }]);
+    r.fake.handlers.set("thread/turns/list", (p) => {
+      const start = p.cursor ? Number(p.cursor) : 0;
+      const limit = p.limit ?? 5;
+      return { data: all.slice(start, start + limit), nextCursor: start + limit < all.length ? String(start + limit) : null };
+    });
+    r.fake.dropConnections();
+    await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === chain[24]!.id), 10_000);
+    const started = r.events.filter((e) => e.type === "turnStarted").map((e) => (e as { turnId: string }).turnId);
+    assert.deepEqual(started, [TURN_ID, ...chain.map((t) => t.id)]);
+  } finally {
+    await r.done();
+  }
+});
