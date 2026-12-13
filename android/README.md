@@ -258,7 +258,10 @@ echo help | socat - UNIX-CONNECT:/tmp/hird-emu/ctl   # one command per connectio
 ```
 
 Its commands start turns, streams, approvals and an agent's call in its threads (`viewed`, a
-120-turn transcript; `w0`…`w5`), stall, drop or cut the link (`stall`, `drop`, `offline`,
+120-turn transcript; `w0`…`w5`), send any request to the target (`rpc <method> <json>`, e.g.
+`providerInstance/add` for a fake instance with other `FAKE_*` options, or
+`providerInstance/update` with `onLimit`; `turn w0 /fake limit 70` then ends a turn on the usage
+limit, P630), stall, drop or cut the link (`stall`, `drop`, `offline`,
 `lossy`), and report what crossed it per method since a `mark` (`snap`), with chosen messages
 kept whole (`kept`, `full`: the hello, compression, dictation, `op/settle`, visibility,
 requests). `quit` ends it; remove its directory before the next run.

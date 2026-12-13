@@ -390,6 +390,8 @@ export class Mesh implements CoreMeshHooks {
 
   cancelWake(rt: ThreadRuntime, wakeId?: string): void { this.wakes.stop(rt, wakeId); }
 
+  limitReached(rt: ThreadRuntime, resetsAt: number): void { this.wakes.limitReached(rt, this.rootOf(rt), resetsAt); }
+
   checkWakeEligibility(rt: ThreadRuntime): void { this.wakes.inaccessible(rt); }
 
   // ── Identity: addresses and labels ─────────────────────────────────────────────────
@@ -3416,6 +3418,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   async turnStarted(rt: ThreadRuntime, _turnId: TurnId, origin: TurnOrigin): Promise<void> {
+    this.wakes.turnStarted(rt);
     if (origin === "mesh") {
       const root = this.pendingRoots.get(rt.id);
       this.pendingRoots.delete(rt.id);

@@ -129,6 +129,16 @@ Review any change that touches one of these with the matching rules below.
     harness's own updater and restarts its daemon.
 18. **Tailnet machines as hub candidates** (*Proposed*, P632, not built): the hub lists the
     machines of its own Tailscale login and offers to add one as an SSH target.
+15. **Remote desktop** ([18](18-desktop.md), P690–P699): `desktop/endpoints` and `desktop/probe`
+    make short TCP connections from the target to the host and port asked (an X.224 request per
+    method and a TLS handshake, no credentials). The RDP session runs **in the hub**
+    (`hird-rdp`, IronRDP), which parses everything the RDP server sends, over one opaque
+    `tunnel/open`; clients get decoded pictures (zstd-compressed RGBA rectangles) and send input and sign-in answers over
+    the attach protocol (`hub/desktop/*`). When a server requires Entra and the target can host the page,
+    `desktop/entraSignIn` runs Windows' own `powershell.exe` with a script on its standard
+    input, which loads the WebView2 SDK that `hirdd` downloaded into `%LOCALAPPDATA%\HIRD` at a
+    pinned SHA-256, and redeems the sign-in code on the target. Certificate pins, remembered
+    choices and typed addresses are in the hub's `<data>/desktop/servers.json`.
 
 ## Rules a change must keep
 
@@ -198,6 +208,11 @@ No new listener, connection to a target or arbitrary probe destination is expose
   that list in the same change. Secret answers are already redacted before they are echoed back
   in a transcript. Residual risk: text a user types into an ordinary prompt and its echo in the
   transcript are compressed; they are not marked secret anywhere in the protocol.
+- **Opaque data (P697).** Each sender can keep a tunnel's encrypted bytes or a picture's
+  compressed bytes out of the shared history. The choice applies only to data on the selected
+  stream, expires at close and grants no additional access or credit. Plain frames still use
+  the same transport and frame limits. This is a performance hint: a peer can still compress
+  its direction and frame lengths remain visible. Secret methods must stay excluded independently.
 - The context never outlives the connection: nothing compressed is stored, and a reconnect
   starts fresh. The `zstd-d1` dictionary is a constant compiled into every build, so it is
   published: it is trained only on sanitized shapes (keys, protocol words, numbers; every other
@@ -389,8 +404,13 @@ confirmed.
   no approval itself; the harness asks less.
 - **Tell me when it finishes (P629).** The notification names the thread and its state only,
   and its content is private on the lock screen, as a request's is.
-- **Resume at a limit (P630).** Off by default, per instance. The wake carries no new text
-  from anyone: it continues the user's own turn. It never answers a pending request.
+- **Resume at a limit (P630).** Off by default, per instance, set only through
+  `providerInstance/update` by an attached client, and refused for an instance without
+  `limitReached`. The wake carries no new text from anyone: HIRD hands the harness a fixed
+  notice of its own, attributed to HIRD, never presented as the user's. It is not scheduled
+  while a request waits for the user and never answers one. One wake per limit, at the reset
+  time the harness reported; a missing or past time schedules nothing, so a wrong time cannot
+  loop. It opens no listener and adds no remote command.
 - **Full-text search (P631).** The index is a user-only file on the target and holds text the
   harness and the journal already hold; answers to secret questions are never indexed.
   Results go only to clients attached to the hub and, through the mesh tool, to agents that
@@ -417,6 +437,40 @@ confirmed.
 - A dictation's recording is kept in the controller's memory while the link is down (P618),
   bounded by the transcriber's limit and 16 MiB, and never written to disk.
 
+### Remote desktop (P690–P699)
+
+- The probe sends no credential and no input; it reads the server's answer and certificate and
+  closes. It reaches what the target reaches, as `tunnel/open` does, and nothing on the host.
+- An RDP password goes from the client to the hub in `hub/desktop/answer` (a secret method,
+  never compressed beside other content), is used once for CredSSP and dropped (invariant 12);
+  it is never stored, journaled, logged or sent to an agent, and a reconnect asks again. User
+  names may be remembered.
+- The Entra PoP key is made per sign-in and never leaves the hub's memory; only its
+  thumbprint (`req_cnf`) goes to the target. An authorization code from a client's browser goes
+  to the hub, which redeems it with the PKCE verifier it alone holds. The access token and Entra nonce are secrets:
+  `desktop/entraSignIn` is in `SECRET_METHODS` (never compressed beside other content), and
+  they are never journaled, logged, cached or shown.
+- The server certificate is checked by the session's own TLS verifier against the hub's pin.
+  A typed address needs the user's acceptance before any credential or token is sent; a changed
+  certificate stops before any credential. A discovered endpoint (loopback, the WSL host) pins
+  silently, because its last hop does not leave the target's machine.
+- The target-side Entra route runs only when the server requires Entra (the hub decides from the
+  probe and typed failures) and the target can host the page; `desktop/*` daemon methods are
+  refused in generic `hub/request` routing, so no window can obtain a token. It writes only
+  under `%LOCALAPPDATA%\HIRD\` (the SDK at a pinned hash, and a per-sign-in WebView profile deleted afterwards), runs nothing after the sign-in, and needs no
+  administrator. Removing the target, or **Remove sign-in files**, deletes it. It opens no
+  listener; its frames and input for an interactive sign-in go over the PowerShell process's
+  standard streams to `hirdd`.
+- Nothing is enabled on the desktop's machine: no Remote Desktop switch, firewall rule, service
+  or program. HIRD only tells the user what is missing.
+- The desktop's data frames are opaque (`opaque` tunnels) and travel uncompressed, as do its
+  pictures to clients.
+- Every client of the hub can see and drive every desktop session, as it can every thread: a
+  client is the user (attach is user-only, or the same Tailscale login). No thread id, agent
+  tool or MCP surface reaches a desktop.
+- What the user does inside the remote session is the user's; HIRD never answers the
+  server's own prompts ("another user is signed in") and never types for the user.
+
 ## Accepted risks (not findings)
 
 - Agents run with the user's privileges, can read anything the user can, and can reach the
@@ -437,6 +491,11 @@ confirmed.
   is no separate code signature on the manifest.
 - `pr_*` tools run without per-call approval with the target's existing `gh` / `az` login; merge
   and approve are not offered.
+- A malicious RDP server the user chose (or a typed address whose certificate the user
+  accepted) is parsed by IronRDP in the hub process; a parser flaw there is a client-side
+  risk of any RDP client. HIRD keeps IronRDP current and does not enable channels it does not
+  use (clipboard, drives, audio).
+- The first certificate of a discovered endpoint is trusted without asking (P695).
 - A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
   runs and see that target's threads; it must not be able to reach other targets or the host
   except through the mesh tools every agent has.
