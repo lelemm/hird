@@ -158,6 +158,25 @@ that did not agree treats `0x03` as an unknown kind. When compression starts:
 - **Secrets stay out.** A message that names `request/respond`, `inbox/respond` or
   `hub/ssh/signIn` (an answer to a secret question or form field, an SSH password) is written as
   a plain frame in its place, never into the shared context ([threat model](threat-model.md)).
+- **Opaque data streams (P697).** The hub sets `opaque: true` on `tunnel/open` for an
+  encrypted stream such as RDP over TLS. Each sender writes that stream's data as ordinary
+  `0x02` frames outside the compressed stream until close. The hub can do the same for
+  already-compressed pictures (QOI) on the attach link. This saves compression work and keeps
+  the shared history available for JSON. Credit, framing and order are unchanged. The receiver
+  needs no stream list. An older `hirdd` ignores the field and can still compress its direction.
+  The field defaults to false and is omitted for preview tunnels, including SOCKS and forwards.
+  To measure JSON wire bytes with and without 1 MiB of interleaved noise, run
+  `cargo test -p hird-protocol --lib json_with_interleaved_tunnel -- --ignored --nocapture`.
+  With the daemon → hub settings, 64 synthetic thread events (14,316 bytes framed, one flush
+  each) and a 16 KiB random chunk before each event gave these JSON wire sizes. The counts
+  exclude the tunnel frames themselves.
+
+  | Algorithm | JSON alone | Tunnel compressed | Tunnel opaque |
+  | --- | ---: | ---: | ---: |
+  | zstd-d1 | 1,888 | 1,918 | 1,888 |
+  | zstd | 1,975 | 2,013 | 1,975 |
+  | deflate | 2,593 | 9,359 | 2,593 |
+
 - **Limits.** One `0x03` frame decompresses to at most 1 MiB + 4 bytes (one largest inner
   frame). A larger result, corrupt data, an ended stream, an empty payload, a piece that ends
   inside an inner frame, or a `0x03` frame inside a `0x03` frame is a fatal framing error: the
@@ -574,6 +593,7 @@ After a successful `hub/hello` with `connectionDiagnostics: true`, the hub sends
 
 `tunnel/open`, `tunnel/close`, and `preview/ports` forward a TCP port on the target over this
 connection for the web preview. Shapes and rules are in [11 Web preview](11-preview.md#tunnel-hird-protocol).
+The optional `opaque` flag on `tunnel/open` is described under [Compressed frames](#compressed-frames).
 All of it is additive.
 
 ### Later additions

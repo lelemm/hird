@@ -18,7 +18,7 @@ import type {
 import { FROZEN_CORE_METHODS, METHODS, METHOD_INFO, NOTIFICATIONS, NOTIFICATION_INFO } from "./generated/constants.js";
 import type { MethodInfo } from "./generated/constants.js";
 import { FrameError, MAX_FRAME_LEN, encodeMessageFrame, type Frame } from "./frame.js";
-import { choose, markSecret, CompressedFrameDecoder, FrameCompressor, type Algorithm } from "./compression.js";
+import { choose, markSecret, CompressedFrameDecoder, FrameCompressor } from "./compression.js";
 import { encodeMessageFrames, MessageChunks } from "./message-chunks.js";
 import { decodeMessage, encodeMessage, MessageDecodeError, RpcError, type Message } from "./rpc.js";
 import { Scheduler, type TrafficClass } from "./scheduler.js";
@@ -67,7 +67,7 @@ export interface ConnectionView {
   backlogBytes(): number;
   /** Calls `listener` once, when the outbound backlog is below the low-water mark. */
   whenWritable(listener: () => void): void;
-  openStream(stream: number, credit: number, interactive?: boolean): void;
+  openStream(stream: number, credit: number, interactive?: boolean, opaque?: boolean): void;
   sendData(stream: number, bytes: Buffer, drained: () => void): void;
   cancelStream(stream: number): void;
   grantCredit(stream: number, bytes: number): void;
@@ -98,8 +98,8 @@ export class ServerConnection implements ConnectionView {
   private readonly decoder = new CompressedFrameDecoder();
   /** Inbound frames wait while a compressed one is being decompressed (wire order). */
   private inflating = false;
-  /** Agreed in `initialize`; the encoder exists once the answer has been written. */
-  private compression: Algorithm | null = null;
+  /** The encoder can register streams at initialize, but writes wait for the FIFO marker. */
+  private compressionStarted = false;
   private encoder: FrameCompressor | null = null;
   /** Raw bytes taken from the scheduler and being compressed now; nothing else is written meanwhile. */
   private compressing = 0;
@@ -466,8 +466,10 @@ export class ServerConnection implements ConnectionView {
     };
     // The host sends 0x03 only after it reads this answer; this side compresses only what is
     // written after the answer itself (the marker follows it in the FIFO control queue).
-    if (compression) this.decoder.enable(compression);
-    this.compression = compression;
+    if (compression) {
+      this.decoder.enable(compression);
+      this.encoder = new FrameCompressor(compression);
+    }
     this.reply({ type: "response", id, result }, "control");
     if (compression) this.scheduler.pushFrame("control", START_COMPRESSION);
     if (p.messageChunks === true) this.messageChunks = new MessageChunks();
@@ -524,8 +526,9 @@ export class ServerConnection implements ConnectionView {
     return this.notify(NOTIFICATIONS.THREAD_EVENT, params);
   }
 
-  openStream(stream: number, credit: number, interactive = false): void {
+  openStream(stream: number, credit: number, interactive = false, opaque = false): void {
     this.scheduler.openStream(stream, credit, interactive);
+    this.encoder?.setOpaque(stream, opaque);
   }
 
   sendData(stream: number, bytes: Buffer, drained: () => void): void {
@@ -535,6 +538,7 @@ export class ServerConnection implements ConnectionView {
 
   cancelStream(stream: number): void {
     this.scheduler.cancelStream(stream);
+    this.encoder?.setOpaque(stream, false);
   }
 
   grantCredit(stream: number, bytes: number): void {
@@ -556,10 +560,10 @@ export class ServerConnection implements ConnectionView {
       const next = this.scheduler.next();
       if (!next) break;
       if (next.bytes === START_COMPRESSION) {
-        this.encoder ??= new FrameCompressor(this.compression!);
+        this.compressionStarted = true;
         continue;
       }
-      if (this.encoder) {
+      if (this.compressionStarted) {
         this.flushCompressed(next);
         continue;
       }

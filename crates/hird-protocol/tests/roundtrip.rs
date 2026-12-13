@@ -238,11 +238,15 @@ fn run(extras: bool) {
     let mut unknown = 0;
     let mut check = |label: &str, seed: u64, param_schema: &Value, roundtrip: fn(Value) -> Result<Value, String>| {
         let mut generator = Gen::new(&defs, seed, extras);
-        let input = generator.value(param_schema);
+        let mut input = generator.value(param_schema);
         unknown += generator.unknown_seen;
         let output = roundtrip(input.clone()).unwrap_or_else(|err| {
             panic!("{label} (seed {seed}) did not decode: {err}\n{}", serde_json::to_string_pretty(&input).unwrap())
         });
+        // P697 accepts explicit false, but the canonical tunnel/open omits it.
+        if label == "tunnel/open params" && input["opaque"] == false {
+            input.as_object_mut().unwrap().remove("opaque");
+        }
         assert_eq!(
             normalise(&output),
             normalise(&input),
