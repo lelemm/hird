@@ -425,6 +425,50 @@ test("a continued thread is let go when the schedule's folder changes, also whil
   await untilIdle(s.d, raced.runs![0]!.threadId!);
 });
 
+test("a stop waits for a run already starting, which is recorded as started", async (t) => {
+  const s = await setup(t);
+  const saved = await s.save();
+  const core = s.d.core as unknown as { startThreadForSchedule: (p: unknown) => Promise<{ threadId: string }> };
+  const start = core.startThreadForSchedule.bind(core);
+  let entered = false;
+  let launched = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  core.startThreadForSchedule = async (p) => {
+    entered = true;
+    await gate;
+    const started = await start(p);
+    launched = true;
+    return started;
+  };
+  // Its answer is lost with the connection the restart closes; the run is read back after.
+  void s.runNow(saved.id).catch(() => undefined);
+  await until(() => entered || undefined, "the launch is under way");
+  setTimeout(release, 300);
+  await s.restart(() => assert.ok(launched, "the stop waited for the launch it had accepted"));
+  const run = (await s.list()).find((x) => x.id === saved.id)!.runs![0]!;
+  assert.equal(run.outcome, "started", JSON.stringify(run));
+  assert.ok(run.threadId);
+});
+
+test("a continued thread moved to another folder is replaced by a new thread in the saved one", async (t) => {
+  const s = await setup(t);
+  const saved = await s.save({ runMode: "sameThread", prompt: "/fake say Again" });
+  const first = (await s.runNow(saved.id)).runs![0]!.threadId!;
+  await untilIdle(s.d, first);
+  // The thread was moved (thread/move changes its working directory).
+  const elsewhere = mkdtempSync(path.join(os.tmpdir(), "sched-moved-"));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  s.d.core.thread(first)!.record.cwd = elsewhere;
+  const second = await s.runNow(saved.id);
+  const run = second.runs![0]!;
+  assert.equal(run.outcome, "started");
+  assert.notEqual(run.threadId, first, "not continued where it now is");
+  assert.equal(second.threadId, run.threadId, "the new thread is the one continued from now on");
+  assert.equal(path.resolve(s.d.core.thread(run.threadId!)!.record.cwd), path.resolve(s.cwd));
+  await untilIdle(s.d, run.threadId!);
+});
+
 test("a run skipped while another is starting keeps that launch's recovery marker", async (t) => {
   const s = await setup(t);
   const saved = await s.save();
