@@ -480,6 +480,11 @@ harness's names as before.
 | Codex | `codex:read-only` "Read only" → `ask`; `codex:auto` "Auto" → `auto`; `codex:full-access` "Full access" → `fullAccess` | codex-cli 0.172.0: `--sandbox` takes `read-only`, `workspace-write`, `danger-full-access`; `--ask-for-approval` `on-request`, `never`. Its preset texts: Read Only "Codex can read files in the current workspace. Approval is required to edit files or access the internet." (it asks: `ask`, not `readOnly`); Auto "Codex can read and edit files in the current workspace, and run commands. Approval is required to access the internet or edit other files."; Full Access "Codex can edit files outside this workspace and access the internet without asking for approval." Codex's *Approve for me* (auto-review) is not offered by `hirdd`. |
 | Fake | `fake-ask` → `ask`; `fake-auto` → `auto`; or whatever `FAKE_MODES` says | — |
 
+A project's default tier (P628, Proposed) uses the same declarations: a draft in the project
+starts in a mode of that tier chosen by `autonomy` (P649): in `auto` the highest the provider
+declares (Claude Code's classifier *Auto*; the owner's decision, 2026-12-12), in `ask` the
+lowest (*Ask before acting*; still Proposed) ([07](07-ui.md#projects)).
+
 Codex has no `readOnly` tier: a parent in Claude Code's Plan only gets a Codex worker in Codex's
 default mode, with a note, as before ([10](10-agent-mesh.md#the-workers-permission-mode)).
 
