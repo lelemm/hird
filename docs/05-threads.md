@@ -641,6 +641,41 @@ Two consequences, both accepted by the owner:
   use" holds where the harness can report it (Claude Code lists its live sessions) and not
   where it cannot (Codex).
 
+
+### A Codex daemon that restarts mid-turn (P712)
+
+*Proposed (P712).* Codex's managed daemon updates and restarts itself. When it does, a turn
+HIRD started ends *interrupted*, and the new daemon at once starts a turn of its own that
+continues the work (`daemon_recovery`; `Turn.rootTurnId` names the interrupted turn). On
+2026-12-12 HIRD read those turns as "another Codex client" — although nothing but HIRD drives
+those threads — and held its workers' mail behind them for over an hour.
+
+- **A turn whose `rootTurnId` is a turn HIRD drove is HIRD's own.** That is positive evidence
+  that no other client is involved (P111, D72). The thread stays writable. It shows the running
+  turn with the interrupted turn's origin. Messages for it are handled as for any running turn
+  of HIRD's (steered in, or queued until it ends). HIRD records the interrupted turn's ending
+  first, then adopts the continuation, whether it sees the continuation start, finds it running
+  when it reconnects, or finds it already ended (then its items and ending are journaled); if
+  Codex restarted more than once meanwhile, every continuation is adopted in order. If Codex
+  restarted while `hirdd` was down, the start-up check keeps the open turn, then records its
+  interrupted ending and adopts the continuation the same way, or journals it if it already ended. What
+  it wrote before HIRD rejoined is read from Codex's history. The turn's origin is saved with its
+  ownership, so a continuation after a `hirdd` restart keeps it (a mesh task stays the parent's).
+- **The continuation has no HIRD tools.** It runs on the thread's saved configuration, without
+  the per-thread `hird` and `hird_questions` MCP servers. The transcript gets a warning notice
+  saying so. A worker's parent gets a notice that its worker lost its HIRD tools and cannot
+  report until that turn ends; its last answer still reaches the parent as a result.
+- **HIRD attaches them again when the turn ends, without the user.** A resume of a loaded
+  thread does not apply new configuration, so HIRD unsubscribes and lets Codex unload the
+  thread. Its next resume waits for the unload (`thread/closed`; codex-cli 0.177.4 unloads a thread about 60 s after its last subscriber leaves; HIRD waits at most 90 s) and starts
+  the MCP servers again with the thread's ticket.
+- The marker that a turn runs without the tools is saved with the turn's ownership
+  (`codex-state.json`) until Codex has unloaded the thread, so a `hirdd` restart in between, or
+  during the unload wait, still reattaches them. If Codex refuses the release, the obligation
+  stays saved and the next resume releases the thread again. If the turn ended
+  while `hirdd` was away, its first resume lets Codex unload the thread and resumes it again.
+- A running turn whose root HIRD never drove is still another client's (unchanged).
+
 ### Watching it
 
 How live the view is depends on what the harness offers (`FollowExternal`):

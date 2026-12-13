@@ -2048,3 +2048,357 @@ test("P630: another Codex failure, even a transient rate limit, is not a usage l
     await r.done();
   }
 });
+
+// ── Codex daemon recovery (2026-12-12 incident) ──────────────────────────────────────────────
+// codex-cli 0.177.4 updated itself and restarted its daemon mid-turn. The new daemon aborted the
+// running turn ("interrupted") and started a `daemon_recovery` turn whose `rootTurnId` is the
+// aborted turn, from the thread's saved configuration: without HIRD's per-thread MCP servers.
+// HIRD read that turn as another Codex client's, held mail for it for over an hour, and never
+// let Codex reload the thread, so the worker could not report.
+
+const RECOVERY_TURN = "01a26c82-dd9d-7a20-9b76-060a0a959a25";
+
+function meshRig(r: Rig): void {
+  r.provider.attachMesh({ open: () => ({
+    ticket: "ticket", identity: "You are a worker", toolTimeoutSec: 60,
+    bind: () => {}, call: async () => ({ text: "", isError: false }), inProcessServer: () => null,
+    stdio: () => ({ command: "/fixture/hirdd", args: ["mcp"], env: { HIRD_MCP_TICKET: "ticket" } }),
+  }) });
+}
+
+async function ownTurnThenDaemonRestart(r: Rig, after: "listed" | "notified", origin: "user" | "mesh" = "user"): Promise<void> {
+  meshRig(r);
+  idleThread(r.fake);
+  r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+  await r.provider.startThread({ cwd: "/work/fixture" }, { ...input("go"), origin });
+  await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === TURN_ID));
+  // The daemon restarts: the own turn is aborted and, when listed, a continuation runs.
+  const aborted = { id: TURN_ID, status: "interrupted", items: [], rootTurnId: TURN_ID };
+  const recovery = { id: RECOVERY_TURN, status: "inProgress", items: [], rootTurnId: TURN_ID };
+  const status = after === "listed" ? { type: "active", activeFlags: [] } : { type: "idle" };
+  r.fake.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId, status, cwd: "/work/fixture" }, model: "model-1" }));
+  r.fake.handlers.set("thread/turns/list", () => ({ data: after === "listed" ? [recovery, aborted] : [aborted], nextCursor: null }));
+  r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+  const resumes = r.fake.requests("thread/resume").length;
+  r.fake.dropConnections();
+  await until(() => r.fake.requests("thread/resume").length > resumes);
+  await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === TURN_ID));
+  if (after === "notified") {
+    r.fake.push({ method: "thread/status/changed", params: { threadId: THREAD_ID, status: { type: "active", activeFlags: [] } } });
+    r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: recovery } });
+  }
+}
+
+for (const after of ["listed", "notified"] as const) {
+  test(`a Codex daemon's continuation of HIRD's interrupted turn stays HIRD's and gets the HIRD tools back (${after})`, async () => {
+    const r = await rig();
+    try {
+      await ownTurnThenDaemonRestart(r, after);
+      await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN));
+      const started = r.events.find((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN) as Extract<ProviderEvent, { type: "turnStarted" }>;
+      assert.equal(started.origin, "user", "the continuation keeps the interrupted turn's origin");
+      const control = await r.provider.control(THREAD_ID);
+      assert.equal(control.external, false, "no other Codex client is involved");
+      assert.equal(control.uncertain ?? false, false);
+      // The transcript says the turn runs without HIRD's tools (the mesh tells the parent).
+      const notice = r.events.find((e) => e.type === "itemCompleted" && e.item.id === `mesh-tools-lost:${RECOVERY_TURN}`);
+      assert.ok(notice, "a notice that the HIRD tools are missing");
+      // Its end releases the thread so Codex unloads it; the next resume attaches the tools.
+      r.fake.handlers.set("thread/turns/list", () => ({ data: [{ id: RECOVERY_TURN, status: "completed", items: [], rootTurnId: TURN_ID }], nextCursor: null }));
+      r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: RECOVERY_TURN, status: "completed", items: [] } } });
+      await until(() => r.fake.requests("thread/unsubscribe").length === 1);
+      const resumes = r.fake.requests("thread/resume").length;
+      r.fake.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId, status: { type: "idle" }, cwd: "/work/fixture" }, model: "model-1" }));
+      r.fake.handlers.set("turn/start", () => ({ turn: { id: "01a26cd7-40f5-7e41-81b7-ea669672aef8", status: "inProgress" } }));
+      const next = r.provider.startTurn(THREAD_ID, input("report to your parent"), {});
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(r.fake.requests("thread/resume").length, resumes, "no resume while Codex still has the thread loaded");
+      r.fake.push({ method: "thread/closed", params: { threadId: THREAD_ID } });
+      await next;
+      const resume = r.fake.requests("thread/resume").at(-1)!.params;
+      assert.equal(resume.config["mcp_servers.hird"].env.HIRD_MCP_TICKET, "ticket");
+    } finally {
+      await r.done();
+    }
+  });
+}
+
+test("a running turn whose root HIRD never drove is still another Codex client's", async () => {
+  const r = await rig();
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "completed", items: [] } } });
+    await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === TURN_ID));
+    r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: { id: RECOVERY_TURN, status: "inProgress", items: [], rootTurnId: "01a26c00-0000-7000-8000-000000000000" } } });
+    await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN));
+    const started = r.events.find((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN) as Extract<ProviderEvent, { type: "turnStarted" }>;
+    assert.equal(started.origin, "external");
+    assert.equal((await r.provider.control(THREAD_ID)).external, true);
+    assert.ok(!r.events.some((e) => e.type === "itemCompleted" && e.item.id.startsWith("mesh-tools-lost:")));
+  } finally {
+    await r.done();
+  }
+});
+
+test("a continuation that ends before the interrupted turn's ending is recorded still ends, in order", async () => {
+  const r = await rig();
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    const recovery = { id: RECOVERY_TURN, status: "inProgress", items: [], rootTurnId: TURN_ID };
+    r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: recovery } });
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { ...recovery, status: "completed" } } });
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "interrupted", items: [] } } });
+    await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === RECOVERY_TURN));
+    const order = r.events.filter((e) => (e.type === "turnStarted" || e.type === "turnCompleted") && [TURN_ID, RECOVERY_TURN].includes(e.turnId))
+      .map((e) => `${e.type}:${(e as { turnId: string }).turnId === TURN_ID ? "own" : "continuation"}`);
+    assert.deepEqual(order, ["turnStarted:own", "turnCompleted:own", "turnStarted:continuation", "turnCompleted:continuation"]);
+    await until(() => r.fake.requests("thread/unsubscribe").length === 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a second daemon restart during a continuation keeps the thread subscribed until the chain ends", async () => {
+  const r = await rig();
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    const second = "01a26c90-0000-7000-8000-000000000002";
+    r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: { id: RECOVERY_TURN, status: "inProgress", items: [], rootTurnId: TURN_ID } } });
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "interrupted", items: [] } } });
+    await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN));
+    r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: { id: second, status: "inProgress", items: [], rootTurnId: TURN_ID } } });
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: RECOVERY_TURN, status: "interrupted", items: [] } } });
+    await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === second));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(r.fake.requests("thread/unsubscribe").length, 0, "still subscribed while the chain runs");
+    assert.equal((await r.provider.control(THREAD_ID)).external, false);
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: second, status: "completed", items: [] } } });
+    await until(() => r.fake.requests("thread/unsubscribe").length === 1);
+  } finally {
+    await r.done();
+  }
+});
+
+for (const when of ["running", "ended"] as const) {
+  test(`a continuation without the HIRD tools is remembered across a hirdd restart (${when})`, async () => {
+    const r = await rig();
+    let second: CodexProvider | undefined;
+    try {
+      await ownTurnThenDaemonRestart(r, "notified", "mesh");
+      await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN));
+      await r.provider.dispose();
+      second = new CodexProvider(
+        { config: { id: "pi_codex_test", kind: "codex", enabled: true, backend: "auto" }, stateDir: path.join(r.dir, "state"), home: r.dir, env: {}, log: () => {} },
+        { socket: r.fake.socket, exec: failExec, reconnectMinMs: 20, reconnectMaxMs: 50 },
+      );
+      meshRig({ ...r, provider: second });
+      const events: ProviderEvent[] = [];
+      second.events.on((e) => events.push(e));
+      r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+      const unsubscribes = r.fake.requests("thread/unsubscribe").length;
+      const recovery = { id: RECOVERY_TURN, status: "inProgress", items: [], rootTurnId: TURN_ID };
+      if (when === "running") {
+        const active = { type: "active", activeFlags: [] };
+        r.fake.handlers.set("thread/read", (p) => ({ thread: { id: p.threadId, status: active, cwd: "/work/fixture" } }));
+        r.fake.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId, status: active, cwd: "/work/fixture" }, model: "model-1" }));
+        r.fake.handlers.set("thread/turns/list", () => ({ data: [recovery], nextCursor: null }));
+        assert.equal(await second.runningTurn(THREAD_ID, { ownedTurn: RECOVERY_TURN, storeKey: JSON.parse(fs.readFileSync(path.join(r.dir, "state", "codex-state.json"), "utf8")).storeKey }), RECOVERY_TURN);
+        // Codex restarts again: the next continuation still names the chain's first turn.
+        const again = "01a26c90-0000-7000-8000-000000000003";
+        r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: { id: again, status: "inProgress", items: [], rootTurnId: TURN_ID } } });
+        r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { ...recovery, status: "interrupted" } } });
+        await until(() => events.some((e) => e.type === "turnStarted" && e.turnId === again));
+        const started = events.find((e) => e.type === "turnStarted" && e.turnId === again) as Extract<ProviderEvent, { type: "turnStarted" }>;
+        assert.equal(started.origin, "mesh", "still HIRD's after the hirdd restart, for the same task");
+        assert.equal(r.fake.requests("thread/unsubscribe").length, unsubscribes, "subscribed while the chain runs");
+        r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: again, status: "completed", items: [] } } });
+        await until(() => r.fake.requests("thread/unsubscribe").length > unsubscribes);
+      } else {
+        idleThread(r.fake);
+        r.fake.handlers.set("turn/start", () => ({ turn: { id: "01a26cd7-40f5-7e41-81b7-ea669672aef8", status: "inProgress" } }));
+        const resumes = r.fake.requests("thread/resume").length;
+        const next = second.startTurn(THREAD_ID, input("report"), {});
+        await until(() => r.fake.requests("thread/unsubscribe").length > unsubscribes);
+        r.fake.push({ method: "thread/closed", params: { threadId: THREAD_ID } });
+        await next;
+        assert.equal(r.fake.requests("thread/resume").length, resumes + 2, "resumed again after the unload");
+        assert.ok(r.fake.requests("thread/resume").at(-1)!.params.config["mcp_servers.hird"]);
+      }
+    } finally {
+      await second?.dispose();
+      await r.done();
+    }
+  });
+}
+
+test("a continuation that ended before HIRD rejoined is journaled with its items and gets the tools back", async () => {
+  const r = await rig();
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    const recovery = { id: RECOVERY_TURN, status: "completed", rootTurnId: TURN_ID,
+      items: [{ id: "finished-while-away", type: "agentMessage", text: "Done while HIRD was away." }] };
+    r.fake.handlers.set("thread/turns/list", () => ({ data: [recovery, { id: TURN_ID, status: "interrupted", items: [], rootTurnId: TURN_ID }], nextCursor: null }));
+    r.fake.dropConnections();
+    await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === RECOVERY_TURN));
+    const order = r.events.filter((e) => e.type === "turnStarted" || e.type === "turnCompleted" || (e.type === "itemCompleted" && e.item.id === "finished-while-away"))
+      .map((e) => e.type === "itemCompleted" ? "item" : `${e.type}:${(e as { turnId: string }).turnId === TURN_ID ? "own" : "continuation"}`);
+    assert.deepEqual(order, ["turnStarted:own", "turnCompleted:own", "turnStarted:continuation", "item", "turnCompleted:continuation"]);
+    await until(() => r.fake.requests("thread/unsubscribe").length === 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("continuations Codex ran twice while HIRD was away are journaled in order", async () => {
+  const r = await rig();
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    const later = "01a26c90-0000-7000-8000-000000000004";
+    r.fake.handlers.set("thread/turns/list", () => ({ data: [
+      { id: later, status: "completed", rootTurnId: TURN_ID, items: [{ id: "second-item", type: "agentMessage", text: "Second." }] },
+      { id: RECOVERY_TURN, status: "interrupted", rootTurnId: TURN_ID, items: [{ id: "first-item", type: "agentMessage", text: "First." }] },
+      { id: TURN_ID, status: "interrupted", items: [], rootTurnId: TURN_ID },
+    ], nextCursor: null }));
+    r.fake.dropConnections();
+    await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === later));
+    const name = (id: string) => id === TURN_ID ? "own" : id === RECOVERY_TURN ? "first" : "second";
+    const order = r.events.filter((e) => e.type === "turnStarted" || e.type === "turnCompleted" || (e.type === "itemCompleted" && e.item.id.endsWith("-item")))
+      .map((e) => e.type === "itemCompleted" ? e.item.id : `${e.type}:${name((e as { turnId: string }).turnId)}`);
+    assert.deepEqual(order, ["turnStarted:own", "turnCompleted:own", "turnStarted:first", "first-item", "turnCompleted:first",
+      "turnStarted:second", "second-item", "turnCompleted:second"]);
+    await until(() => r.fake.requests("thread/unsubscribe").length === 1);
+  } finally {
+    await r.done();
+  }
+});
+
+test("the saved tools-lost marker outlives a hirdd restart during the unload wait", async () => {
+  const r = await rig();
+  try {
+    await ownTurnThenDaemonRestart(r, "notified");
+    await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN));
+    const state = () => JSON.parse(fs.readFileSync(path.join(r.dir, "state", "codex-state.json"), "utf8"));
+    assert.equal(state().toolsLost?.[THREAD_ID], RECOVERY_TURN);
+    r.fake.handlers.set("thread/turns/list", () => ({ data: [{ id: RECOVERY_TURN, status: "completed", items: [], rootTurnId: TURN_ID }], nextCursor: null }));
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: RECOVERY_TURN, status: "completed", items: [] } } });
+    await until(() => r.fake.requests("thread/unsubscribe").length === 1);
+    assert.equal(state().toolsLost?.[THREAD_ID], RECOVERY_TURN, "kept until Codex unloads the thread");
+    r.fake.push({ method: "thread/closed", params: { threadId: THREAD_ID } });
+    await until(() => state().toolsLost?.[THREAD_ID] === undefined);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a refused release keeps the obligation to reattach the HIRD tools", async () => {
+  const r = await rig();
+  try {
+    await ownTurnThenDaemonRestart(r, "notified");
+    await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN));
+    const state = () => JSON.parse(fs.readFileSync(path.join(r.dir, "state", "codex-state.json"), "utf8"));
+    r.fake.handlers.set("thread/unsubscribe", () => rpcError(-32603, "busy"));
+    r.fake.handlers.set("thread/turns/list", () => ({ data: [{ id: RECOVERY_TURN, status: "completed", items: [], rootTurnId: TURN_ID }], nextCursor: null }));
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: RECOVERY_TURN, status: "completed", items: [] } } });
+    await until(() => r.fake.requests("thread/unsubscribe").length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(state().toolsLost?.[THREAD_ID], RECOVERY_TURN, "the obligation stays saved");
+    // The next send releases it again, then resumes with the tools.
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: "01a26cd7-40f5-7e41-81b7-ea669672aef8", status: "inProgress" } }));
+    const next = r.provider.startTurn(THREAD_ID, input("report"), {});
+    await until(() => r.fake.requests("thread/unsubscribe").length === 2);
+    r.fake.push({ method: "thread/closed", params: { threadId: THREAD_ID } });
+    await next;
+    assert.ok(r.fake.requests("thread/resume").at(-1)!.params.config["mcp_servers.hird"]);
+    assert.equal(state().toolsLost?.[THREAD_ID], undefined);
+  } finally {
+    await r.done();
+  }
+});
+
+test("a failed history read at start-up keeps the interrupted turn owned until its continuation is found", async () => {
+  const r = await rig();
+  let second: CodexProvider | undefined;
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    // hirdd stops with the turn running: its saved ownership is what the next hirdd reads.
+    fs.mkdirSync(path.join(r.dir, "state2"));
+    fs.copyFileSync(path.join(r.dir, "state", "codex-state.json"), path.join(r.dir, "state2", "codex-state.json"));
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: TURN_ID, status: "interrupted", items: [] } } });
+    await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === TURN_ID));
+    await r.provider.dispose();
+    const state = () => JSON.parse(fs.readFileSync(path.join(r.dir, "state2", "codex-state.json"), "utf8"));
+    assert.equal(state().ownTurns[THREAD_ID], TURN_ID);
+    second = new CodexProvider(
+      { config: { id: "pi_codex_test", kind: "codex", enabled: true, backend: "auto" }, stateDir: path.join(r.dir, "state2"), home: r.dir, env: {}, log: () => {} },
+      { socket: r.fake.socket, exec: failExec, reconnectMinMs: 20, reconnectMaxMs: 50 },
+    );
+    const events: ProviderEvent[] = [];
+    second.events.on((e) => events.push(e));
+    let fail = true;
+    r.fake.handlers.set("thread/turns/list", () => fail ? rpcError(-32603, "busy") : ({ data: [
+      { id: RECOVERY_TURN, status: "completed", rootTurnId: TURN_ID, items: [{ id: "while-away", type: "agentMessage", text: "Done." }] },
+      { id: TURN_ID, status: "interrupted", items: [], rootTurnId: TURN_ID },
+    ], nextCursor: null }));
+    const scope = { ownedTurn: TURN_ID, storeKey: state().storeKey };
+    await assert.rejects(second.runningTurn(THREAD_ID, scope));
+    assert.equal(state().ownTurns[THREAD_ID], TURN_ID, "still owned after the failed read");
+    assert.ok(!events.some((e) => e.type === "turnCompleted"));
+    // The failure scheduled a rejoin: it reads the history again and adopts the chain.
+    fail = false;
+    await until(() => events.some((e) => e.type === "turnCompleted" && e.turnId === RECOVERY_TURN));
+    const order = events.filter((e) => e.type === "turnStarted" || e.type === "turnCompleted" || (e.type === "itemCompleted" && e.item.id === "while-away"))
+      .map((e) => e.type === "itemCompleted" ? "item" : `${e.type}:${(e as { turnId: string }).turnId === TURN_ID ? "own" : "continuation"}`);
+    assert.deepEqual(order, ["turnCompleted:own", "turnStarted:continuation", "item", "turnCompleted:continuation"]);
+  } finally {
+    await second?.dispose();
+    await r.done();
+  }
+});
+
+test("a continuation chain longer than one history page is adopted in full", async () => {
+  const r = await rig();
+  try {
+    meshRig(r);
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    const chain = Array.from({ length: 25 }, (_, i) => ({ id: `01a26c90-0000-7000-8000-${String(100 + i).padStart(12, "0")}`, status: i === 24 ? "completed" : "interrupted", rootTurnId: TURN_ID, items: [] }));
+    const all = [...chain].reverse().concat([{ id: TURN_ID, status: "interrupted", rootTurnId: TURN_ID, items: [] }]);
+    r.fake.handlers.set("thread/turns/list", (p) => {
+      const start = p.cursor ? Number(p.cursor) : 0;
+      const limit = p.limit ?? 5;
+      return { data: all.slice(start, start + limit), nextCursor: start + limit < all.length ? String(start + limit) : null };
+    });
+    r.fake.dropConnections();
+    await until(() => r.events.some((e) => e.type === "turnCompleted" && e.turnId === chain[24]!.id), 10_000);
+    const started = r.events.filter((e) => e.type === "turnStarted").map((e) => (e as { turnId: string }).turnId);
+    assert.deepEqual(started, [TURN_ID, ...chain.map((t) => t.id)]);
+  } finally {
+    await r.done();
+  }
+});

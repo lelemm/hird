@@ -558,6 +558,8 @@ test("a message to a thread in use elsewhere is stored, the sender is told, and 
     await until(() => d.core.thread(held)!.external.external, "held elsewhere");
     const r = await call(d, sender, "send_message", { to: addressOf(d, held), text: "/fake say finally" });
     assert.match(r.text, /^Queued .*open in a terminal/);
+    // The sender is told what releases it, including the user's Take over.
+    assert.match(r.text, /when that program lets go, or when the user takes the thread over in HIRD/);
     await sleep(200);
     assert.equal(fakeOf(d).turnLog(native(d, held)).length, 1, "HIRD does not write into a conversation another program holds");
     fakeOf(d).setExternal(native(d, held), { external: false });
