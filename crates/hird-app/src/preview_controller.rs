@@ -438,14 +438,35 @@ impl Browsers {
         id
     }
 
+    /// Replacing the link to the same hub invalidates local hosts and tunnels. Target tabs
+    /// belong to hirdd. Keep their ids and selection until the fresh thread snapshot arrives.
+    #[cfg(any(feature = "hub", test))]
+    pub(crate) fn reattach(&mut self) {
+        let areas = std::mem::take(&mut self.areas);
+        let next = self.next;
+        self.reset();
+        self.next = next;
+        for (key, mut area) in areas {
+            area.tabs.retain(|tab| matches!(tab.kind, TabKind::TargetBrowser(_)));
+            let Some(first) = area.tabs.first() else { continue };
+            let active = if area.tabs.iter().any(|t| t.id == area.active) { area.active } else { first.id };
+            self.areas.insert(key, BrowserArea {
+                tabs: area.tabs, active, last_pane: Some(active), ratio: area.ratio, full_screen: area.full_screen,
+                fitted_tabs: area.fitted_tabs, one_view: area.one_view, chat: area.chat, epoch: area.epoch,
+                ..Default::default()
+            });
+        }
+    }
+
     /// Mirror a thread's tabs in the browser on its target (P638) into its area: one tab per
     /// `hirdd` tab, titled from it. A new-tab placeholder becomes the first tab that appears;
     /// other new tabs (an agent's) are added without changing the user's view. Tabs gone there
     /// go here too; when the thread stops using the target, its placeholders go as well.
     pub(crate) fn sync_target(&mut self, key: &ThreadKey, state: Option<&hird_protocol::TargetBrowserThreadState>) {
-        // Not known yet (the answer to `use` is on its way): placeholders stay.
-        let using = state.is_none_or(|s| s.pairing.is_some());
-        let remote: Vec<hird_protocol::BrowserTab> = state.map(|s| s.tabs.clone()).unwrap_or_default();
+        // No snapshot yet (reattaching or waiting for `use`) says nothing about closed tabs.
+        let Some(state) = state else { return };
+        let using = state.pairing.is_some();
+        let remote = &state.tabs;
         let known = |area: &BrowserArea| area.tabs.iter().any(|t| matches!(t.kind, TabKind::TargetBrowser(_)));
         if remote.is_empty() && !self.areas.get(key).is_some_and(known) {
             return;
@@ -461,7 +482,7 @@ impl Browsers {
         }
         // Closed there already: nothing to ask `hirdd`.
         self.closed_target.retain(|(k, name)| k != key || remote.iter().any(|r| &r.tab == name));
-        for r in &remote {
+        for r in remote {
             let here = self.areas.get(key).and_then(|a| a.tabs.iter().find(|t| t.kind == TabKind::TargetBrowser(r.tab.clone())).map(|t| t.id));
             let id = match here {
                 Some(id) => id,
@@ -1113,6 +1134,43 @@ impl Browsers {
 mod tests {
     use super::*;
     use hird_core::demo::{Scenario, threads};
+
+    #[test]
+    fn target_tabs_survive_same_hub_reattach_only() {
+        let mut browsers = Browsers::default();
+        let key = ThreadKey::new("machine", "thread");
+        let local = browsers.insert(&key);
+        let first = browsers.insert(&key);
+        browsers.tab_mut(&key, first).unwrap().kind = TabKind::TargetBrowser("first".into());
+        let second = browsers.insert(&key);
+        browsers.tab_mut(&key, second).unwrap().kind = TabKind::TargetBrowser("second".into());
+        browsers.fit_window(&key, true, ViewFocus::Pane);
+        browsers.select(&key, second);
+        let other = ThreadKey::new("machine", "other");
+        let last = browsers.insert(&other);
+
+        browsers.reattach();
+        browsers.sync_target(&key, None);
+        assert!(browsers.tab(&key, local).is_none());
+        assert!(!browsers.areas.contains_key(&other));
+        assert_eq!(browsers.areas[&key].active, second);
+        assert!(!browsers.areas[&key].chat);
+        assert!(browsers.areas[&key].one_view);
+        assert!(browsers.insert(&other) > last);
+        assert!(browsers.closed_target.is_empty());
+
+        let state = hird_protocol::TargetBrowserThreadState {
+            thread_id: "thread".into(), pairing: None, connected: true, connected_tabs: None,
+            tabs: vec![hird_protocol::BrowserTab { tab: "second".into(), url: "http://x/".into(), title: "Back".into(), loading: false }],
+        };
+        browsers.sync_target(&key, Some(&state));
+        assert!(browsers.tab(&key, first).is_none());
+        assert_eq!(browsers.tab(&key, second).unwrap().title, "Back");
+        assert!(browsers.closed_target.is_empty());
+
+        browsers.reset(); // Another hub starts with no tabs, even for an identical thread key.
+        assert!(browsers.areas.is_empty());
+    }
 
     #[test]
     fn target_placeholder_waits_for_the_thread_state_and_becomes_its_first_tab() {
