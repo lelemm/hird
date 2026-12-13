@@ -325,6 +325,18 @@ pub mod exports {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_hird_android_core_NativeController_ongoing<'l>(
+        mut env: JNIEnv<'l>,
+        _this: JObject<'l>,
+        hubs: JString<'l>,
+    ) -> jstring {
+        guarded(&mut env, std::ptr::null_mut(), |env| {
+            let Some(hubs) = read(env, &hubs) else { return std::ptr::null_mut() };
+            frame(env, Some(hird_core::ongoing::notification(&hubs).to_string()))
+        })
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_hird_android_core_NativeController_updateOffers<'l>(
         mut env: JNIEnv<'l>,
         _this: JObject<'l>,

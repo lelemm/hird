@@ -255,6 +255,13 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   live events stay held until that subscription has sent what the window missed. The
   desktop window is in the background while hidden in the tray, an Android hub controller while
   the app is stopped or the hub is not the one shown.
+- **Ongoing notification (P711).** A phone opts in with `activityCounts: true` in
+  `hub/hello`. Only that client gets `hub/notifications/activity { running, workers, unread }`.
+  The first snapshot establishes support. The hub coalesces index, connection and view
+  changes for the store worker to project with the sidebar rules at most once every 30 s.
+  It sends only changed totals after the initial snapshot, with no index rows, sync token
+  changes or idle sends. Attention still follows the immediate P620 path above. A hub
+  without this extension ignores the option and the client keeps the previous wording.
 - **Telemetry on demand.** Target telemetry is read only while a window is in the foreground,
   and forwarded only on a change of what a window shows or every 30 s
   ([03](03-protocol.md#target-telemetry)).
