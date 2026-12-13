@@ -25,8 +25,8 @@ required, sessions shared by every client, pictures, input, driver size, pins an
 `<data>/desktop/servers.json`, one session per machine), and the Desktops place in egui
 (list, sign-in steps, picture, keys and pointer, thread panel docked or over it, full screen,
 dynamic resize), and on Android in portrait and landscape (pointer and touch modes, key row,
-docked and floating chat, density scale factor). **Not built yet:** the server's cursor shape on
-Android (an arrow is drawn), the client-browser Entra route and its redemption by `hirdd`, the
+docked and floating chat, density scale factor). Both viewers draw the server's cursor locally
+(P715). **Not built yet:** the client-browser Entra route and its redemption by `hirdd`, the
 interactive Entra step through the cast, explicit **This is the same desktop as…**, Kerberos.
 
 ```
@@ -481,6 +481,22 @@ third tab, the list, every sign-in step, the desktop with touch, the chat docked
 full screen and the dynamic resize, in **portrait and in landscape**, each designed on purpose.
 One controller model drives both clients.
 
+### Client cursor (P715, Proposed)
+
+Android and egui offer `clientPointer: true` on open. The hub sends an initial
+`hub/desktop/pointer` notification for that stream, including to a viewer joining a running
+session. This confirms the offer. A viewer on an older hub gets no confirmation and leaves the
+cursor to the picture. IronRDP decodes pointer changes separately from the shared screen.
+Only a viewer that omitted the offer gets the bitmap composited into its picture tiles.
+
+The client hides the system pointer over the remote surface. The mouse, virtual trackpad and
+real touch update one cursor immediately, in desktop pixels. The server can hide it, restore
+the default arrow or supply an RGBA bitmap and hotspot. Position and shape travel independently
+of picture acknowledgements. A shape change alone leaves local motion intact. The hub forwards
+movement to other viewers and accepts server repositioning. To avoid snapping back on delayed
+echoes, it ignores server positions matching the last 256 local moves for up to two seconds.
+An intentional server warp to one of those exact coordinates can therefore be missed.
+
 ### Two ways a finger drives the desktop
 
 The owner's decision of 2026-12-12 ("better to cover both"):
@@ -585,7 +601,8 @@ Attach protocol (client → hub), *Proposed*:
 | --- | --- |
 | `hub/desktop/list` | The desktops of every target and the saved typed ones, with their probe, remembered method and state; changes arrive as `hub/desktop/changed` |
 | `hub/desktop/add` / `remove` | Save or forget a typed address (and its pin) |
-| `hub/desktop/open` | `{ desktop, width, height, atomicPictures? }` → `{ stream }`: join or start the session; frames arrive on `stream` |
+| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures? }` → `{ stream, desktop }` joins or starts the session. Frames arrive on `stream`. |
+| `hub/desktop/pointer` | Hub → opted-in viewer, `{ stream, position?, shape? }`. Shape is `arrow`, `hidden` or `bitmap` with width, height, hotspot and base64 straight-alpha RGBA up to 384 × 384. |
 | `hub/desktop/answer` | A sign-in step: the method, a certificate decision, user name and password (a secret method), or the Entra code from the client's browser |
 | `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |
 | `hub/desktop/frameAck`, `hub/desktop/hide` | Pacing; this client no longer shows it |

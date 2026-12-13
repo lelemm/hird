@@ -188,6 +188,7 @@ private class TranscriptFrame {
  */
 @Stable
 class ViewStore {
+    internal var desktopPointer by mutableStateOf<DesktopPointer?>(null)
     internal var desktopTile by mutableStateOf<DesktopTile?>(null)
     private val views = HashMap<String, androidx.compose.runtime.MutableState<JsonElement?>>()
     private val main = Handler(Looper.getMainLooper())
@@ -239,6 +240,11 @@ class ViewStore {
 
     /** Called on the transport's thread for every frame line. */
     fun ingest(line: String) {
+        if (line.startsWith("{\"desktopPointer\"")) {
+            val update = DesktopPointer.decode(FrameJson.parseToJsonElement(line)["desktopPointer"]) ?: return
+            main.post { desktopPointer = update.mergedWith(desktopPointer) }
+            return
+        }
         dump?.runCatching {
             val views = FrameJson.parseToJsonElement(line)["views"]
             if (views["sidebar"]["desktops"].obj != null || views["composer"]["btwPrivate"].flag() || views["browser"]["btw"].obj != null) return@runCatching
@@ -250,6 +256,7 @@ class ViewStore {
         main.post {
             for ((name, value) in update.views) {
                 if (name == "composer" && localEdit?.matches(value) == false) localEdit = null
+                if (name == "sidebar" && value["desktops"]["stream"].long != desktopPointer?.stream) desktopPointer = null
                 if (name == "sidebar" && value["desktops"]["stream"].long != desktopTile?.stream) desktopTile = null
                 slot(name).value = debugFixture?.let { androidBugFixture(it, name, value) } ?: value
                 if (name == "shell") startupFrame = StartupFrame.from(value)

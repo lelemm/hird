@@ -22,6 +22,7 @@ pub struct Desktops {
     pub direct_touch: bool,
     pub resize: Resize,
     pub threads: BTreeMap<DesktopRef, ThreadKey>,
+    pub(crate) pointer: Option<DesktopPointerParams>,
     pub(crate) generation: u64,
     pub(crate) opening: bool,
     // A legacy hub sends each band as an independent picture.
@@ -29,6 +30,11 @@ pub struct Desktops {
 }
 
 impl Desktops {
+    /// Coalesced independently of picture delivery and acknowledgements.
+    pub fn take_pointer(&mut self) -> Option<DesktopPointerParams> {
+        self.pointer.take()
+    }
+
     pub fn current(&self) -> Option<&DesktopEntry> {
         self.entries.get(self.selected.as_ref()?)
     }

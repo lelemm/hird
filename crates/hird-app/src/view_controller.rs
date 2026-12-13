@@ -433,6 +433,9 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 .update(&mut app, window_shown, wake_browser.clone(), &mut stdout)?
                 .and_then(|delay| Instant::now().checked_add(delay));
         }
+        if window_shown && let Some(pointer) = app.client.desktops.take_pointer() {
+            write_frame(&mut stdout, &json!({"desktopPointer": pointer}))?;
+        }
         // The frame reader decodes all bands into one patch. JNI owns it until
         // the renderer draws and acknowledges the complete picture.
         if drawing != app.client.desktops.stream { drawing = None; }
