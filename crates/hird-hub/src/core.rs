@@ -5,6 +5,7 @@
 mod attach_tunnel;
 mod browser;
 mod catalog_changes;
+mod desktop;
 mod diagnostics;
 mod host_update;
 mod activity;
@@ -156,6 +157,8 @@ pub(crate) enum CoreEvent {
     /// A self-settlement committed to the view store; acknowledge only after persistence.
     MeshSettled { source: TargetId, generation: u64, id: RpcId, outcome: Result<Option<ext::ThreadView>, ErrorObject> },
     IconGeneration(project_icon_generation::Event),
+    /// A desktop session woke (docs/18-desktop.md).
+    Desktop(desktop::Event),
     /// Send to every attached window.
     Broadcast(Message),
     /// A `mesh/relay` is stored (or recognised as a duplicate).
@@ -371,6 +374,12 @@ enum Pending {
     /// A `voiceCall/*` request from a window (or the hub's own hang-up).
     VoiceCall { client: ClientKey, id: RpcId, ask: voice_call::CallAsk },
     TunnelOpen { owner: TunnelOwner, opaque: bool },
+    /// `desktop/endpoints` after the target connected.
+    DesktopEndpoints,
+    /// `desktop/probe`; `reply`: the window that added it.
+    DesktopProbe { desktop: hird_protocol::attach::DesktopRef, reply: Option<(ClientKey, RpcId)> },
+    /// `desktop/entraSignIn` for a desktop that requires Entra.
+    DesktopEntra { desktop: hird_protocol::attach::DesktopRef, attempt: u64 },
     /// `daemon/handover`; **Update now** answers the window that asked.
     Handover { reply: Option<(ClientKey, RpcId)> },
     /// `provider/rateLimits` (D161).
@@ -718,6 +727,7 @@ pub(crate) struct Core {
     voice_calls: voice_call::Calls,
     agent_calls: agent_call::AgentCalls,
     attach_tunnels: attach_tunnel::AttachTunnels,
+    desktops: desktop::Desktops,
     previews: preview::Previews,
     browser: browser::BrowserCalls,
     /// File reads and hashing.
@@ -889,6 +899,7 @@ impl Core {
             voice_calls: Default::default(),
             agent_calls: Default::default(),
             attach_tunnels: Default::default(),
+            desktops: Default::default(),
             previews: preview::Previews::default(),
             browser: browser::BrowserCalls::with_parents(parents),
             pool,
@@ -1238,6 +1249,7 @@ impl Core {
                 Err(error) => self.reply(client, id, Err(error)),
             },
             CoreEvent::Preview(event) => self.preview_event(event),
+            CoreEvent::Desktop(event) => self.desktop_event(event),
             CoreEvent::Ssh(event) => self.on_ssh(event),
         }
         self.flush_batches();
@@ -1333,6 +1345,7 @@ impl Core {
         self.voice_call_window_closed(client);
         self.agent_call_window_closed(client);
         self.attach_tunnels_client_gone(client);
+        self.desktops_client_gone(client);
         self.browser_window_closed(client);
         self.cancel_preview_reads(client);
         self.detach_views(client, &c);
@@ -1615,7 +1628,7 @@ impl Core {
             attach::names::INDEX_ROWS => self.index_rows(client, id, params),
             attach::names::INDEX_GET => Some(parse::<attach::ThreadRef>(params).map(|t| to_value(&self.index_get(client, &t)))),
             attach::names::CLIENT_VISIBILITY => Some(parse::<attach::ClientVisibilityParams>(params)
-                .map(|p| to_value(&self.client_visibility(client, p.background)))),
+                .map(|p| to_value(&self.client_visibility(client, p)))),
             attach::names::NOTIFICATIONS_SUBSCRIBE => {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.feed = true;
@@ -1898,6 +1911,7 @@ impl Core {
             },
             name if name.starts_with("hub/terminal/") => self.terminal_request(client, id, name, params),
             name if name.starts_with("hub/voice/") => self.voice_request(client, id, name, params),
+            name if name.starts_with("hub/desktop/") => self.desktop_request(client, id, name, params),
             attach::names::USER_ACTIVITY => { self.agent_call_user_activity(client); Some(Ok(json!({}))) },
             attach::names::AGENT_CALL_ANSWER => Some(self.agent_call_answer(client, params)),
             attach::names::AGENT_CALL_DISMISS => Some(self.agent_call_dismiss(client, params)),
@@ -2104,6 +2118,7 @@ impl Core {
             thread_family_delete: Some(true),
             message_source: Some(true),
             thread_wake: Some(true),
+            tailnet_machines: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
             compression: hello.compression.as_deref().and_then(hird_protocol::compress::choose).map(|a| a.name().to_owned()),
         }))
@@ -2753,6 +2768,7 @@ impl Core {
         self.preview_disconnected(id);
         self.icon_disconnected(id);
         self.attach_tunnels_target_gone(id);
+        self.desktops_target_gone(id);
         self.voice_target_closed(id);
         self.voice_call_target_closed(id);
         self.agent_call_target_closed(id);
@@ -3116,6 +3132,7 @@ impl Core {
         self.send::<ProviderList>(id, &hird_protocol::Empty {}, Pending::ProviderList);
         self.send::<ProjectList>(id, &hird_protocol::ProjectListParams {}, Pending::ProjectList);
         self.send::<DiscoveryCapsMethod>(id, &hird_protocol::DiscoveryCapsParams::default(), Pending::Discovery);
+        self.desktops_target_ready(id);
         let needs_fresh_legacy_index = self.targets.get(id).and_then(|target| target.conn.as_ref())
             .and_then(|conn| conn.legacy_retention.as_ref()).is_some_and(|index| !index.current);
         let token = if needs_fresh_legacy_index { SyncToken::default() } else { self.tokens.get(id).cloned().unwrap_or_default() };
@@ -3331,6 +3348,9 @@ impl Core {
             Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, ask, outcome),
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
             Pending::TunnelOpen { owner, opaque } => self.tunnel_opened(id, owner, opaque, outcome),
+            Pending::DesktopEndpoints => self.desktop_endpoints_answered(id, outcome),
+            Pending::DesktopProbe { desktop, reply } => self.desktop_probed(id, &desktop, reply, outcome),
+            Pending::DesktopEntra { desktop, attempt } => self.desktop_entra_answered(id, &desktop, attempt, outcome),
             Pending::Receipt { message_id, receipt } => {
                 if outcome.is_ok() {
                     self.worker.submit(move |s| {
@@ -3490,7 +3510,7 @@ impl Core {
                 self.terminal_event(id, &method, params);
             }
             Inbound::TunnelClose(p) => {
-                if !self.attach_tunnel_remote_closed(id, p.stream) {
+                if !self.attach_tunnel_remote_closed(id, p.stream) && !self.desktop_tunnel_closed(id, p.stream) {
                     self.preview_remote_close(id, p.stream);
                 }
             }
@@ -3917,16 +3937,22 @@ impl Core {
     /// live events, so nothing it is sent can arrive ahead of what it missed.
     fn catch_up(&mut self, client: ClientKey, key: &Key, request: &ThreadSubscribeParams) {
         let (Some(epoch), Some(after)) = (request.epoch, request.after_seq) else { return };
-        let Some(head) = self.committed.get(key).copied() else { return };
-        if head.epoch != epoch || after >= head.seq {
-            return;
+        if self.replay_since(client, key, JournalPosition { epoch, seq: after }) {
+            self.caught_up.insert((client, key.clone()), after);
         }
-        let Some(missed) = self.rings.since(key, epoch, after, head) else { return };
-        self.caught_up.insert((client, key.clone()), after);
+    }
+
+    /// Replay only a complete gap. Both subscribe and the foreground transition
+    /// run on the core loop, before newer live events can pass the replay.
+    fn replay_since(&mut self, client: ClientKey, key: &Key, position: JournalPosition) -> bool {
+        let Some(head) = self.committed.get(key).copied() else { return false };
+        if head.epoch != position.epoch || position.seq >= head.seq { return false; }
+        let Some(missed) = self.rings.since(key, position.epoch, position.seq, head) else { return false };
         if let Some(c) = self.clients.get_mut(&client) {
             c.outbox.replayed(key, head.seq);
         }
         self.send_thread_events(client, &key.0, missed);
+        true
     }
 
     /// The answer to a window's subscription: `replay` from its own position when it was
@@ -4151,7 +4177,7 @@ impl Core {
             }
             name if name.starts_with("terminal/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub terminal methods"))),
             name if name.starts_with("voice/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice methods"))),
-            // Desktops belong to the hub (P698): an Entra token or a probe never reaches a window.
+            // Desktops belong to the hub (P698); an Entra token never reaches a window.
             name if name.starts_with("desktop/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub desktop methods"))),
             name if name.starts_with("voiceCall/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice call methods"))),
             names::INITIALIZE | names::MESH_RELAY | names::MESH_DELIVER | names::MESH_RECEIPT | names::MESH_DELIVERY_RECEIPT | names::MESH_ROSTER | names::TUNNEL_OPEN => {
@@ -5070,6 +5096,7 @@ impl Core {
         self.index_tick(now);
         self.activity_tick(now);
         self.voice_call_tick(now);
+        self.desktops_tick(now);
         self.agent_call_tick(now);
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);

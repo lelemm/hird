@@ -57,4 +57,32 @@ class LinkHistoryTest {
         assertNull(LinkEvent.read(network.copy(detail = 5).json()))
         assertNull(LinkEvent.read(jsonOf("atMs" to 1, "kind" to "probe", "value" to "1", "detail" to 0)))
     }
+
+    @Test fun oneProbePerLongLockInEitherCallbackOrder() {
+        val wake = ScreenWake()
+        wake.off(100, shown = true)
+        wake.hidden(150, screenOff = true)
+        assertTrue(wake.consume(10_100))
+        assertFalse(wake.consume(10_101))
+        wake.hidden(20_000, screenOff = false)
+        wake.off(20_100, shown = false)
+        assertTrue(wake.consume(40_000))
+        wake.hidden(50_000, screenOff = true)
+        assertTrue(wake.consume(80_000)) // missed broadcast, onStart fallback
+        for (event in listOf(LinkEvent(1, "app", 4), LinkEvent(2, "app", 5),
+                LinkEvent(3, "app", 6), LinkEvent(4, "retry", 1400, 1))) {
+            assertEquals(event, LinkEvent.read(event.json()))
+            assertTrue(event.description().isNotBlank())
+        }
+    }
+
+    @Test fun shortLocksAndOtherAppsDoNotWakeTheLink() {
+        val wake = ScreenWake()
+        wake.off(0, shown = true)
+        assertFalse(wake.consume(9_999))
+        assertFalse(wake.consume(30_000))
+        wake.hidden(31_000, screenOff = false)
+        wake.off(60_000, shown = false)
+        assertFalse(wake.consume(120_000))
+    }
 }

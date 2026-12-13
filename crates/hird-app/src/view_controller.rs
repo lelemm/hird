@@ -1204,6 +1204,11 @@ fn dispatch(
             None
         }
         // The device's network came up or changed (Android's network callback, P618).
+        "shell.wake" => {
+            #[cfg(feature = "hub")]
+            app.screen_woke();
+            None
+        }
         "shell.networkState" => {
             #[cfg(feature = "hub")]
             if let Some(h) = &mut app.hub { h.mobile_vpn = payload["mobileVpn"] == true; }

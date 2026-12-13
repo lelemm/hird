@@ -337,9 +337,9 @@ also restarted 45 s of its own 3-second heartbeat, so the 30 s probes kept the r
 A request still arrives at once on a live link; a hub machine that died silently is noticed
 within about 5 minutes, and a network change at once (P618).
 
-On `onStart` the controller syncs each target's index from the token it had and subscribes
-again to the open conversations that missed events; the views it last showed stay on screen
-meanwhile.
+On `onStart` the controller syncs each target's index from the token it had and
+requests the selected conversation's missing events in the same round trip.
+The last screen stays usable while this runs.
 
 The foreground service shows **HIRD** with “2 need you · 3 running · 8 workers running ·
 4 finished unread”. Zero parts disappear. With all four zero it says “Keeping your agents
@@ -386,6 +386,40 @@ idle phone never rested; after, at most one probe every 5 minutes from the phone
 A fresh phone's first index is packed by the hub (P619,
 [02](02-architecture.md#index-forwarding-and-background-windows-p619)): on a live hub of 833
 threads, 289 KB instead of 3.01 MB, with the rows' sidebar fields intact (measured before inactive rows kept their capped preview for the sidebar filter, which adds up to 200 characters per row before compression).
+
+### Screen off and unlock (P703)
+
+When HIRD was on screen at lock, the first screen-on signal after at least 10 s
+off sends `shell.wake` to the selected hub controller. The phone measures sleep
+with `elapsedRealtime`, which includes deep sleep. The normal Rust quiet clock
+can exclude suspend time. Android may send the screen-off broadcast just before
+or after `onStop`, so the receiver also accepts a stop within the previous 2 s.
+User-present and activity start are fallbacks for the same wake. Screen-on alone
+does not show content, mark anything read or switch the hub to foreground traffic.
+
+A waiting reconnect goes immediately. An established link gets a single
+`hub/ping`. After a second of silence, while the composer quietly indicates a
+check, try one new TCP path to that same address. It must answer a ping within
+3 s of connecting and beat the first incoming byte on the existing link.
+Failure leaves the original watchdog and its cellular VPN grace intact.
+On success the normal verified hello takes over. The phone never sends a
+second copy of an uncertain operation. No periodic application ping, wake lock
+or background alarm is added.
+
+At actual foregrounding, the phone includes the selected transcript position in
+`hub/client/visibility`. A complete replay from the hub ring saves a round trip
+even when the socket stayed healthy. An incomplete replay falls back to the
+existing subscribe/reset path. See [index forwarding](02-architecture.md#index-forwarding-and-background-windows-p619).
+
+**What the phone can show.** Compare screen off, Doze, network, screen on,
+probe, first byte, round trip and any retry/attach in [connection history](#connection-history-p702).
+A [foreground service and battery exemption](https://developer.android.com/training/monitoring-device-state/doze-standby)
+reduce Android restrictions. They do not pin the
+[mobile radio](https://developer.android.com/develop/connectivity/network-ops/network-access-optimization)
+in its active state. Android's [always-on VPN](https://developer.android.com/develop/connectivity/vpn#always-on)
+can keep the VPN service running. Tailscale still manages peer connectivity,
+including [relay fallback and path discovery](https://tailscale.com/docs/reference/derp-servers).
+A relay observation or a fresh handshake alone cannot identify why a packet was delayed.
 
 ## Startup
 
@@ -570,8 +604,13 @@ the expanded target resource list in its footer, including every measured volume
 The compact rail identifies each platform by icon and shows CPU, memory and disk icons beside numeric percentages; disk shows I/O pressure (Windows busy-time estimate), with capacity separately in the detailed volume list.
 Segmented meters remain in the expanded resource footer.
 CPU pressure, Memory and Disk pressure readings are centered within their columns. A short chat folds hardware into the sheet and retains a small square
-for warnings. The overflow harness carries the hidden count at bottom right, an unread
-ring, and the attention mark centered on the glyph. Tapping it opens the first hidden agent.
+for warnings. The workers branch shows the total alive across the rail. The overflow harness
+turns an arc while any hidden agent runs and keeps its unread ring and centered attention
+mark. Its count shows the hidden agents alive (running, waiting or needing you) over all
+hidden agents, including read completions, as **8**/30. With none alive only the muted
+total remains. Touch and hold the branch or overflow for the controller's activity summary.
+When a short viewport folds the entire group into the harness, every live agent counts
+as hidden. Tapping it opens the first hidden agent.
 The bounded resource footer uses the full width for one target. For WSL with a related
 Windows host, tabs switch between readings. The project volume and a distinct Git worktree volume remain visible with right-aligned Project location and Worktree location labels. Extra volumes expand below these using text-only Show more / Show fewer volumes actions, without chevrons. Short sheets use Show / Hide target resources.
 The footer respects the navigation inset and scrolls independently of the agent list.

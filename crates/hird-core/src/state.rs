@@ -336,6 +336,9 @@ pub struct HubState {
     pub time_zone: Option<String>,
     pub effective_time_zone: Option<String>,
     pub thread_wake: bool,
+    /// The hub lists the other machines of its tailnet for **Transfer hub** (`hub/hello`'s
+    /// `tailnetMachines`, P632).
+    pub tailnet_machines: bool,
     /// The hub supports durable sending-device stamps.
     pub message_source: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
@@ -387,6 +390,9 @@ pub struct HubState {
     /// Where the hub can move (`hub/transfer/candidates`), once asked: every target, with
     /// whether it can take the hub and why not (docs/15-hub-transfer.md).
     pub transfer_candidates: Option<Result<Vec<hird_protocol::attach::HubTransferCandidate>, String>>,
+    /// The machines of the hub's tailnet that are not targets yet, from the same answer
+    /// (P632). `None` from an older hub, or before it answered.
+    pub transfer_tailnet: Option<hird_protocol::attach::HubTailnetMachines>,
     /// The transfer of this hub to another machine, as `hub/transfer/progress` last said.
     pub transfer: Option<HubTransfer>,
     /// The hub moved (`hub/moved`): where it is now. Kept until this client stops.
@@ -633,6 +639,12 @@ pub struct AppState {
     /// A harness-home change that leads to another store, waiting for the user's
     /// confirmation (P300). Never sent again on its own.
     pub home_confirm: Option<crate::settings::HomeConfirm>,
+    /// A harness update or daemon restart waiting for the user's confirmation (P633). Never
+    /// sent again on its own.
+    pub maintain_confirm: Option<crate::settings::maintenance::MaintenanceConfirm>,
+    /// Per (target, instance): the last harness maintenance the user started there (P633),
+    /// shown under the instance's row.
+    pub maintenance: std::collections::HashMap<(TargetId, InstanceId), crate::settings::maintenance::MaintenanceState>,
     /// SEAM (wire field missing): the WSL master switch (off by default). The hub settings
     /// carry no such field; window-local.
     pub wsl_on: bool,

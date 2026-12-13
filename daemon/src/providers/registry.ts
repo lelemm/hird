@@ -386,6 +386,7 @@ export class ProviderRegistry {
       // Who can take dictation, for any composer (P392); a ready offer goes with its capability.
       ...(result.imageGenerationBackend ? { imageGenerationBackend: result.imageGenerationBackend } : {}),
       ...(result.transcription ? { transcription: result.transcription } : {}),
+      ...(result.maintenance ? { maintenance: result.maintenance } : {}),
     });
   }
 
