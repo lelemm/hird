@@ -1414,6 +1414,8 @@ fn advanced(app: &HirdApp) -> Value {
                 "fields":[{"id":"agentCallPolicy", "label":"Calls from agents", "type":"choice", "action":"advanced.agentCallPolicy",
                     "value":state.hub.agent_call_policy, "options":[action("disabled","Disabled (hide tool)",true),action("ask","Require prior authorization",true),action("always","Allow when needed",true)]}]}),
         ].into_iter().chain(call_schedule_rows(&state.hub)).chain([
+            json!({"id":"diagnosticTelemetry", "detail":"Share phone connection events with this hub and its agents. Excludes messages, audio and addresses.",
+                "actions":[toggle("advanced.diagnosticTelemetry", "Diagnostic telemetry", state.hub.diagnostic_telemetry == Some(true), true)]}),
             json!({"id":"autoSettle", "detail":"Automatically settle threads on new pull request merges. Does not change existing merged threads.",
                 "actions":[toggle("advanced.autoSettle", "Auto settle on PR merge", state.hub.auto_settle_on_pr_merge, true)]}),
             json!({ "id": "error", "status": state.hub.last_error, "tone": "error" })
@@ -2203,6 +2205,10 @@ pub(super) fn command(
             if next != hub.agent_call_quiet_periods {
                 app.client.set_agent_call_quiet_periods(next);
             }
+            return Ok(());
+        }
+        "advanced.diagnosticTelemetry" => {
+            app.client.set_diagnostic_telemetry(checked(values)?);
             return Ok(());
         }
         "advanced.autoSettle" => {
