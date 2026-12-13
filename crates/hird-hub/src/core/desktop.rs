@@ -771,6 +771,15 @@ impl Core {
                     v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
                 }
             }
+            // The session may have had no viewer (output suppressed, idle timer running): it has one now.
+            if !moved.is_empty()
+                && let Some(d) = self.desktops.desks.get_mut(&alias)
+            {
+                d.unwatched_since = None;
+                if let Some(l) = &d.live {
+                    l.session.set_visible(true);
+                }
+            }
             self.desktop_set(desktop, DesktopState::Idle, None);
             self.desktop_changed(&alias);
             // Each window whose stream moved selects the session it now shows.
