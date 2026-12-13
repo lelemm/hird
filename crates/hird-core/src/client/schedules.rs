@@ -156,20 +156,23 @@ impl Client {
         // The same operation id until the target answers (invariant 10), and only ever with what
         // was first sent under it: a draft edited since an uncertain save first settles that save
         // (the target applies it once, or answers what it did), then goes as a new operation.
-        let (op, mut params, edited) = match (form.op.clone(), form.sent.clone()) {
+        // It is settled on the machine it went to, even when the draft's project is now on another.
+        let (op, mut params, to, edited) = match (form.op.clone(), form.sent.clone()) {
             (Some(op), Some(sent)) => {
-                let edited = sent != body;
-                (op, sent, edited)
+                let to = form.sent_to.clone().unwrap_or_else(|| target.clone());
+                let edited = sent != body || to != target;
+                (op, sent, to, edited)
             }
-            _ => (self.op_id(), body, false),
+            _ => (self.op_id(), body, target.clone(), false),
         };
         if let Some(f) = self.state.new_threads.iter_mut().find(|d| d.id == draft_id).and_then(|d| d.schedule.as_mut()) {
             f.status = FormStatus::Saving;
             f.op = Some(op.clone());
             f.sent = Some(params.clone());
+            f.sent_to = Some(to.clone());
         }
         params["opId"] = json!(op);
-        self.routed(&target, m::SCHEDULE_SAVE, params, Call::ScheduleSave { draft: draft_id, target: target.clone(), edited });
+        self.routed(&to, m::SCHEDULE_SAVE, params, Call::ScheduleSave { draft: draft_id, target: to.clone(), edited });
         true
     }
 
@@ -221,9 +224,16 @@ impl Client {
                     f.status = FormStatus::Editing;
                     f.op = None;
                     f.sent = None;
+                    f.sent_to = None;
                 }
-                // The earlier save is settled: now the draft as the user edited it.
-                if edited {
+                // The earlier save is settled: now the draft as the user edited it — on the same
+                // machine only. A schedule does not move to another one.
+                let moved = self.state.new_threads.iter().find(|d| d.id == draft).and_then(|d| d.target.clone())
+                    .is_some_and(|now| now != target);
+                if edited && moved {
+                    let machine = self.state.target_name(&target);
+                    self.schedule_save_failed(draft, format!("{} It is saved on {machine}: choose a project there to change it.", schedules::SAVED_ELSEWHERE));
+                } else if edited {
                     self.save_schedule(draft);
                 }
             }
@@ -253,6 +263,7 @@ impl Client {
                 {
                     f.op = None;
                     f.sent = None;
+                    f.sent_to = None;
                 }
                 self.schedule_save_failed(draft, text);
             }

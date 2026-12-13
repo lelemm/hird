@@ -566,3 +566,29 @@ fn the_continued_proposing_thread_is_in_the_runs() {
     // Its row is not marked as a run: the user started it.
     assert_eq!(sched::run_of(&c.state, &proposing), None);
 }
+
+/// An uncertain save is settled on the machine it went to, even after the draft's project was
+/// moved to another machine; the schedule is not carried over there.
+#[test]
+fn an_uncertain_save_is_settled_on_its_own_machine() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    hub.lose_next_answer();
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let elsewhere = c.state.projects.iter().find(|p| p.target != devbox).expect("a project on another machine").clone();
+    enable(&mut c, &elsewhere.target, true);
+    c.set_draft_project(d, &elsewhere.id);
+    assert_eq!(c.state.new_threads.iter().find(|x| x.id == d).unwrap().target.as_ref(), Some(&elsewhere.target));
+    assert!(c.save_schedule(d));
+    settle(&mut c, &hub);
+    let saves: Vec<_> = hub.requests().into_iter().filter(|(_, m, _)| m == "schedule/save").collect();
+    assert_eq!(saves.len(), 2, "{saves:?}");
+    assert_eq!(saves[1].0.as_ref(), Some(&devbox), "settled where it was sent");
+    assert_eq!(saves[1].2, saves[0].2, "with the same operation id and what it sent");
+    let f = c.state.new_threads.iter().find(|x| x.id == d).unwrap().schedule.clone().unwrap();
+    assert!(matches!(&f.status, FormStatus::Failed(why) if why.starts_with(sched::SAVED_ELSEWHERE)), "{:?}", f.status);
+    assert!(f.op.is_none() && f.sent_to.is_none());
+}

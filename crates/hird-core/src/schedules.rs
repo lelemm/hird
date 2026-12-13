@@ -39,6 +39,8 @@ pub const EMPTY_PROMPT: &str = "Write the prompt each run sends.";
 pub const NO_DAYS: &str = "Choose at least one day.";
 /// A schedule saves its prompt's text only.
 pub const NO_ATTACHMENTS: &str = "A schedule saves only the prompt's text. Remove the attachments and code excerpts first.";
+/// A saved schedule's draft was moved to a project on another machine.
+pub const SAVED_ELSEWHERE: &str = "A schedule stays on the machine it was saved on.";
 /// A proposal is saved on the machine of the thread that proposed it.
 pub const PROPOSAL_ELSEWHERE: &str = "A proposed schedule is saved on the machine that proposed it.";
 /// Plan Mode is on: a schedule's runs do not start in it.
@@ -122,6 +124,9 @@ pub struct ScheduleForm {
     /// What was sent under `op`: an uncertain save is settled with exactly this before an
     /// edited draft is sent as a new operation.
     pub sent: Option<serde_json::Value>,
+    /// The machine `sent` went to: an uncertain save is settled there, wherever the draft's
+    /// project is now.
+    pub sent_to: Option<hird_protocol::TargetId>,
     /// The time zone a saved schedule's hour is in. Kept when it is edited, so a change of the
     /// hub's zone does not move its runs; `None` for a new one, which takes the hub's.
     pub zone: Option<String>,
@@ -131,7 +136,7 @@ impl Default for ScheduleForm {
     fn default() -> Self {
         Self { id: None, title: String::new(), days: vec![1, 2, 3, 4, 5], hour: 8, minute: 0,
             run_mode: ScheduleRunMode::NewThread, status: FormStatus::Editing, op: None, proposal: None,
-            forge: None, branch: String::new(), sent: None, zone: None }
+            forge: None, branch: String::new(), sent: None, sent_to: None, zone: None }
     }
 }
 
