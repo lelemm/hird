@@ -638,6 +638,7 @@ pub fn row_view(state: &AppState, row: &ScheduleRow) -> crate::row_view::RowView
         lead: LeadMark { word: mark.word(), mark, fast: false, ultrafast: false },
         locked: false,
         forked: false,
+        bell: false,
         flow: None,
         state: None,
         trailing: row.right.clone(),
