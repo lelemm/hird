@@ -418,13 +418,13 @@ have it. There is no HIRD-owned profile as the default and no DevTools launch sw
 user's managed profiles refuse those (spike, item 4). Agents' `browser_*` tools work through it
 too, with no window or phone attached. egui and Android draw the same thing from the shared
 controller. Nothing may need an administrator or raise a firewall prompt. The extension ships
-in the GitHub release.
+in the GitHub release ([installation and updates](install.md#browser-extension)).
 
 **Built** (slice 1): the extension, `hirdd`'s side (listener, pairing, the browser × profile
 list, opening a profile, agents' tools) and the protocol. **Built** (slice 2): the cast and input
 in the shared controller and egui, the profile choice in the **+** menu and the Commander, and
-**Settings → Browsers**. **Built** (slice 3): [Android](14-android.md#browser-on-the-target-p622-p625-p638-p680-p681) uses the same profile choices, settings, permission cards and cast model. **Not built yet:** the release artefact
-(slice 4). Text marked
+**Settings → Browsers**. **Built** (slice 3): [Android](14-android.md#browser-on-the-target-p622-p625-p638-p680-p681) uses the same profile choices, settings, permission cards and cast model. **Built** (slice 4): the extension ships as a reproducible zip in every
+GitHub release, listed in `manifest.json` ([install](install.md#browser-extension)). Text marked
 *Proposed details* is HIRD's recommendation where the owner did not decide; the measurements
 behind this design <a id="verify-before-building"></a>are in the [spike](research/browser-on-target-spike.md#the-extension-design-p638-2026-12-12).
 
@@ -541,8 +541,9 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
 ### What a managed machine may forbid (spike, Edge 158)
 
 `DeveloperToolsAvailability = 2` lets the extension connect but every attach fails ("Cannot
-attach to this target"). `ExtensionInstallBlocklist = *`, `ExtensionInstallTypeBlocklist =
-command_line` and `ExtensionSettings` blocking the `debugger` permission keep it from loading.
+attach to this target"). `ExtensionInstallBlocklist = *` and `ExtensionSettings` blocking the
+`debugger` permission keep it from loading. `ExtensionInstallTypeBlocklist = command_line`
+blocks the spike's command-line load. Developer mode restrictions can prevent **Load unpacked**.
 The policy documentation says `DeveloperToolsAvailability`'s default (0) disallows DevTools
 "in the context of extensions installed by enterprise policy", which may refuse
 `chrome.debugger` to a **force-installed** copy. **Unverified until it runs on the owner's

@@ -7,12 +7,13 @@
 // HIRD_TEST_BROWSER names the program explicitly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { unzipSync } from "fflate";
 import { WebSocket } from "ws";
 import { address, consoleEntries, keyEvents, networkEntries } from "../src/browser/actions.js";
 import { base32, codeId } from "../src/browser/bridge.js";
@@ -51,10 +52,16 @@ test("console and network read after the cursor", () => {
   assert.deepEqual(networkEntries(events, 4).entries, []);
 });
 
-test("the extension's id is the one derived from its manifest key", () => {
-  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot(), "extension", "src", "manifest.json"), "utf8"));
-  const hex = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32);
-  assert.equal([...hex].map(c => String.fromCharCode(97 + parseInt(c, 16))).join(""), EXTENSION_ID);
+test("the packaged extension keeps hirdd's id across builds", async () => {
+  const build = await import(pathToFileURL(path.join(repoRoot(), "scripts", "build-extension.mjs")).href);
+  for (const id of ["1005", "1006"]) {
+    const { entries, version, versionName } = build.extensionFiles(id);
+    const zip = unzipSync(build.storedZip(entries));
+    const manifest = JSON.parse(Buffer.from(zip["manifest.json"]).toString("utf8"));
+    assert.equal(manifest.version, version);
+    assert.equal(manifest.version_name, versionName);
+    assert.equal(build.extensionId(manifest.key), EXTENSION_ID);
+  }
 });
 
 // ── The listener ───────────────────────────────────────────────────────────────────────────

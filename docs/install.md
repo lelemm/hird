@@ -326,6 +326,76 @@ existing systemd service. On Linux, removing **This PC** also disables and delet
    profile remains available for reinstall unless the user selected data removal. The user's
    own SSH configuration and each target's files remain in place.
 
+## Browser extension
+
+The optional **HIRD browser bridge** lets HIRD drive tabs in a profile you choose on the
+target machine. For WSL, use the Windows browser. You need no administrator rights if your
+browser allows unpacked extensions. **HIRD does not publish to any store.**
+
+1. From the same [GitHub release](https://github.com/lelemm/hird/releases) as HIRD, download
+   `hird-browser-extension-<version>-<id>.zip` and the release's `manifest.json`.
+2. Find `browser-extension` under `artifacts` in that JSON file. Check the zip's name,
+   byte count (`size`) and SHA-256 (`sha256`, ignoring letter case). Stop if the entry is
+   missing or anything differs. In the download folder, substitute your zip's name in the
+   commands below.
+
+   **Windows PowerShell**
+
+   ```powershell
+   (Get-Item .\hird-browser-extension-0.1.0-1005.zip).Length
+   Get-FileHash .\hird-browser-extension-0.1.0-1005.zip -Algorithm SHA256
+   ```
+
+   **Linux**
+
+   ```sh
+   wc -c hird-browser-extension-0.1.0-1005.zip
+   sha256sum hird-browser-extension-0.1.0-1005.zip
+   ```
+
+3. Extract the zip into a dedicated folder you control and will keep. The browser reads its
+   files there. The folder should directly contain the extension's own `manifest.json` and
+   `background.js`. Keep the downloaded release manifest outside it.
+4. In the profile you want to pair, follow the path for your browser and select that folder.
+   - [Chrome](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world)
+     — **Extensions** (puzzle piece) → **Manage Extensions** (`chrome://extensions`) →
+     **Developer mode** → **Load unpacked**.
+   - [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions-chromium/getting-started/extension-sideloading)
+     — **Settings and more** (…) → **Extensions** → **Manage extensions** (`edge://extensions`)
+     → **Developer mode** → **Load unpacked** → **Select Folder**.
+5. In HIRD builds with **Settings → Browsers**, request a pairing code for the target.
+   Within ten minutes, open **Extensions → HIRD browser bridge** in that profile, paste the
+   one-time code into the popup and click **Pair**. Repeat for each profile you choose.
+   [Agents on that target](11-preview.md#agents-browser-tools-through-it) can list paired
+   tabs' titles and addresses. Driving tabs requires your permission for that thread and profile.
+
+### Update the extension
+
+Neither HIRD nor the browser updates this unpacked copy. Download and verify the new zip as
+above, replace the contents of the same folder, then click **Reload** on the extension's card
+in each profile's extensions page. Avoid **Remove**. The unchanged
+[manifest key](https://developer.chrome.com/docs/extensions/reference/manifest/key) keeps the
+id `epdphlcmihhcbdglgplobajpclnfkfjk` across builds. Reload preserves the pairing in the
+profile's [local extension storage](https://developer.chrome.com/docs/extensions/reference/api/storage).
+Removing the extension clears it.
+
+### Managed browsers
+
+Your organization may restrict extensions. Ask the administrator if a policy prevents use.
+In the [Edge spike](research/browser-on-target-spike.md#the-extension-design-p638-2026-12-12),
+`DeveloperToolsAvailability = 2` prevented `chrome.debugger` from attaching even when the
+extension connected. `ExtensionInstallBlocklist = *` and `ExtensionSettings` blocking
+`debugger` prevented loading. Edge's [developer mode policy](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/extensiondevelopermodesettings)
+can disable **Load unpacked**. [ExtensionInstallTypeBlocklist](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/extensioninstalltypeblocklist)
+set to `command_line` blocks the command-line loading method used in the spike.
+
+A [store listing](https://developer.chrome.com/docs/extensions/develop/concepts/extensions-update-lifecycle)
+would provide automatic updates and have its own extension id. An administrator could
+[force-install](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/extensioninstallforcelist)
+a packaged extension by policy with an update source. For a different id, `hirdd` accepts
+additional ids in `HIRDD_TARGET_BROWSER_EXTENSION_IDS` (comma-separated). A new id requires
+pairing again. HIRD distributes the extension only as a GitHub zip.
+
 ## Pull request checks
 
 `.github/workflows/ci.yml` runs on every pull request and every push to `main`; a newer push to
@@ -336,7 +406,7 @@ are `#[ignore]` or skipped when `CI` is set).
 | --- | --- |
 | `rust` | Builds the daemon bundle, then `cargo clippy --workspace --all-targets` at the default lint levels (fails on clippy's deny-by-default lints and rustc errors, not on the workspace's warnings) and `cargo test --workspace`, which includes the generated-bindings and frozen-core checks of `hird-protocol`. |
 | `feature-builds` | `cargo check` of the headless hub (`--no-default-features --features hub`) and of `hird.exe` for `x86_64-pc-windows-gnu` with MinGW-w64, so `cfg(windows)` code is compiled on every change. |
-| `daemon` | `npm test` in `daemon/` (bundle, type check, tests) and the manifest script tests. |
+| `daemon` | Runs `npm test` in `daemon/` (bundle, type check, tests including the packaged extension id), compares two extension zips byte for byte and tests the manifest script. |
 | `android` | `android/check-design-metrics.sh` against the merge base, then `./gradlew :app:testDebugUnitTest` (JVM tests; no native library). |
 | `shell` | ShellCheck (every warning for the Linux installer scripts, errors only for the build scripts) and `scripts/test-linux-install.sh` with a stand-in binary. |
 
@@ -352,7 +422,7 @@ builds run again.
 | Job | Runs on | Does | Produces |
 | --- | --- | --- | --- |
 | `checks` | `ubuntu-latest` | Two parallel jobs run the full Rust workspace suite and the daemon and manifest suites. Rust test builds restore cached dependencies and use a profile without debug symbols. | test results |
-| `build` | `ubuntu-latest` | Runs alongside the checks. Builds the daemon bundle and runs `scripts/build-windows.sh` with MinGW-w64 and the `x86_64-pc-windows-gnu` Rust target. It caches Cargo's release dependencies separately from the Linux test cache. | `hird.exe` (window and hub, with `hirdd` embedded), `hirdd.mjs`, `hirdd-mcp.mjs`, the exe's `hird.ico` |
+| `build` | `ubuntu-latest` | Runs alongside the checks. Builds the daemon bundle and browser extension zip, then runs `scripts/build-windows.sh` with MinGW-w64 and the `x86_64-pc-windows-gnu` Rust target. It caches Cargo's release dependencies separately from the Linux test cache. | `hird.exe` (window and hub, with `hirdd` embedded), `hirdd.mjs`, `hirdd-mcp.mjs`, the exe's `hird.ico`, `hird-browser-extension-<version>-<id>.zip` |
 | `linux-hub` | `ubuntu-22.04` | Uses the same build id, embeds the daemon bundle, and builds with `--no-default-features --features hub`. | `hird-hub-linux-x86_64` |
 | `linux-desktop` | `ubuntu-22.04` | Builds the desktop with ALSA dictation capture and CEF support at the same build id. Packages the binary, launcher and icon. Stage the [Linux CEF runtime](../crates/hird-preview/README.md#dev-run-on-linux-x64) separately. | `hird-linux-x86_64.tar.gz` |
 | `installer` | `windows-latest` | `ISCC.exe installer\hird.iss` with the same `/D` defines as `scripts/build-installer.sh`. Inno Setup 6 is preinstalled on GitHub's Windows images (actions/runner-images lists it); the job installs it with Chocolatey only if it is missing | `hird-setup.exe` |
@@ -362,7 +432,8 @@ builds run again.
 A release holds `hird-setup.exe` (asset names keep to letters, digits,
 `.`, `-` and `_`, which GitHub never renames), `hird.exe`, `hird-hub-linux-x86_64`, `hird-linux-x86_64.tar.gz`, `hirdd.mjs`, `hirdd-mcp.mjs`,
 `hird-android-<version>-build.<id>.apk` (the Android app; signing and updating it are in
-[android/README.md](../android/README.md#releases-and-updates)), and `manifest.json`. Actions are pinned to commit SHAs.
+[android/README.md](../android/README.md#releases-and-updates)),
+`hird-browser-extension-<version>-<id>.zip` ([manual install](#browser-extension)), and `manifest.json`. Actions are pinned to commit SHAs.
 
 The Windows installer always uses the same filename, so the
 [latest installer link](https://github.com/lelemm/hird/releases/latest/download/hird-setup.exe)
@@ -400,7 +471,8 @@ sample the Rust parser is tested against):
     { "name": "hird-hub-linux-x86_64", "component": "hub-linux-x86_64", … },
     { "name": "hirdd.mjs", "component": "daemon", … },
     { "name": "hirdd-mcp.mjs", "component": "daemon-mcp", … },
-    { "name": "hird-android-0.1.0-build.1005.apk", "component": "android", … }
+    { "name": "hird-android-0.1.0-build.1005.apk", "component": "android", … },
+    { "name": "hird-browser-extension-0.1.0-1005.zip", "component": "browser-extension", … }
   ]
 }
 ```
