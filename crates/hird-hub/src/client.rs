@@ -447,6 +447,21 @@ impl HubClient {
         }
     }
 
+    /// Start an immediate check of the existing TCP link after screen-off.
+    pub fn screen_woke(&self) {
+        if let Some(l) = &self.liveness { l.screen_woke(); }
+    }
+
+    /// True until the first incoming byte or connection failure.
+    pub fn waking(&self) -> bool {
+        self.liveness.as_ref().is_some_and(|l| l.waking())
+    }
+
+    /// Commit a replacement that answered first. Drop this client on success.
+    pub fn retire_for_wake(&self) -> Option<Duration> {
+        self.liveness.as_ref()?.retire_for_wake()
+    }
+
     /// The window went to the background or came back (P620): a TCP attach probes an idle link
     /// after [`crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT`] instead of 30 s, so neither
     /// its own probes nor the Tailscale heartbeats each probe restarts keep the radio awake.

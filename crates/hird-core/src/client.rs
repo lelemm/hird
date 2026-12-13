@@ -1776,6 +1776,7 @@ impl Client {
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 self.state.hub.thread_wake = hello.thread_wake == Some(true);
+                self.state.hub.tailnet_machines = hello.tailnet_machines == Some(true);
                 self.state.hub.message_source = hello.message_source == Some(true);
                 // Only an unsettled result is reopened on attach. A settled one was shown to the
                 // window that ran it; reopening it on every attach showed it forever (owner, 2026-12-05).
@@ -2018,11 +2019,9 @@ impl Client {
                 }
             }
             Call::TransferCandidates => {
-                self.state.hub.transfer_candidates = Some(
-                    serde_json::from_value::<attach::HubTransferCandidatesResult>(result)
-                        .map(|r| r.candidates)
-                        .map_err(|_| "The hub's answer could not be read.".to_owned()),
-                );
+                let answer = serde_json::from_value::<attach::HubTransferCandidatesResult>(result);
+                self.state.hub.transfer_tailnet = answer.as_ref().ok().and_then(|r| r.tailnet.clone()).filter(|_| self.state.hub.tailnet_machines);
+                self.state.hub.transfer_candidates = Some(answer.map(|r| r.candidates).map_err(|_| "The hub's answer could not be read.".to_owned()));
             }
             Call::TransferStart(op) => {
                 if let Some(t) = self.state.hub.transfer.as_mut().filter(|t| t.op_id.as_ref() == Some(&op) && t.phase == HubTransferPhase::Requesting) {
@@ -2991,7 +2990,10 @@ impl Client {
                 }
                 self.refresh_host_update_notice();
             }
-            Call::TransferCandidates => self.state.hub.transfer_candidates = Some(Err(error.message.clone())),
+            Call::TransferCandidates => {
+                self.state.hub.transfer_tailnet = None;
+                self.state.hub.transfer_candidates = Some(Err(error.message.clone()));
+            }
             Call::TransferStart(op) => {
                 if let Some(t) = self.state.hub.transfer.as_mut().filter(|t| t.op_id.as_ref() == Some(&op) && t.phase == HubTransferPhase::Requesting) {
                     // Never sent again by itself (invariant 10): an unknown outcome is said.
@@ -3494,7 +3496,18 @@ impl Client {
         if !self.state.hub.attached {
             return; // the next hello says so
         }
-        self.request(attach::names::CLIENT_VISIBILITY, json!(attach::ClientVisibilityParams { background }), Call::Visibility);
+        let resume = if background { None } else {
+            self.state.selected_thread().and_then(|key| {
+                let t = self.state.transcripts.get(key)?;
+                if !t.is_loaded() || self.history_opening(key) || self.needs_subscription(key) {
+                    return None;
+                }
+                Some(attach::ResumeView {
+                    target: key.target.clone(), thread_id: key.thread.clone(), position: t.position?,
+                })
+            })
+        };
+        self.request(attach::names::CLIENT_VISIBILITY, json!(attach::ClientVisibilityParams { background, resume }), Call::Visibility);
         if !background {
             let targets: Vec<TargetId> = self.state.targets.iter().filter(|t| t.connected()).map(|t| t.entry.id.clone()).collect();
             for t in targets {
@@ -4588,7 +4601,8 @@ impl Client {
         if let Some(e) = &draft.effort {
             params["effort"] = json!(e);
         }
-        if let Some(md) = &draft.mode {
+        // The user's choice, else the project's default tier (P628) on this instance.
+        if let Some(md) = crate::project_defaults::draft_mode(&self.state, &chosen) {
             params["mode"] = json!(md);
         }
         if draft.plan_mode {
@@ -5067,6 +5081,20 @@ impl Client {
         let params = json!({ "opId": op, "projectId": p.wire_id, "name": name });
         self.routed(&p.target, m::PROJECT_RENAME, params,
             Call::TargetAction { target: p.target.clone(), action: "rename the project" });
+    }
+
+    /// Set the permission tier a project's new threads start in (`project/setDefaultTier`, P628);
+    /// `project/updated` brings the new state. Only for a project whose `hirdd` says it can, and
+    /// never Full access (the wire type has no such value). Returns the request id so a plate
+    /// can keep its draft and show a failure.
+    pub fn set_project_default_tier(&mut self, project_id: &str, tier: hird_protocol::ProjectDefaultTier) -> Option<RpcId> {
+        let p = self.state.projects.iter().find(|p| p.id == project_id && p.default_tier.is_some()).cloned()?;
+        let params = hird_protocol::ProjectSetDefaultTierParams {
+            op_id: self.op_id(),
+            project_id: p.wire_id.as_str().into(),
+            tier,
+        };
+        Some(self.project_registration_request(&p.target, m::PROJECT_SET_DEFAULT_TIER, &params))
     }
 
     /// Turn thread discovery off or back on for a project (`project/setDiscovery`, P428);

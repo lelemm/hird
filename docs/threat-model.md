@@ -128,8 +128,11 @@ Review any change that touches one of these with the matching rules below.
     new MCP tool, `propose_schedule`; the user saves it.
 17. **Harness maintenance** (*Proposed*, P633, not built): on the user's click `hirdd` runs a
     harness's own updater and restarts its daemon.
-18. **Tailnet machines as hub candidates** (*Proposed*, P632, not built): the hub lists the
-    machines of its own Tailscale login and offers to add one as an SSH target.
+18. **Tailnet machines as hub candidates** (*Proposed*, P632, built): the hub reads
+    `tailscale status --json` on its own computer and lists the other machines of its own
+    Tailscale login (online, untagged, not shared in, Linux or Windows) in
+    `hub/transfer/candidates`; choosing one only fills **Add an SSH connection**. No new
+    listener, session or command reaches the machine until the user runs the SSH setup.
 15. **Remote desktop** ([18](18-desktop.md), P690–P699): `desktop/endpoints` and `desktop/probe`
     make short TCP connections from the target to the host and port asked (an X.224 request per
     method and a TLS handshake, no credentials). The RDP session runs **in the hub**
@@ -433,8 +436,12 @@ confirmed.
   unquoted on a command line. A never-ask mode cannot be saved in a schedule (N37). A run
   cannot answer an approval or a question. Reading events uses the target's existing forge
   login and opens no listener.
-- **Project default tier (P628).** The stored tier is never `fullAccess`. HIRD still answers
-  no approval itself; the harness asks less.
+- **Project default tier (P628).** The stored tier is never `fullAccess`: `hirdd` refuses any
+  value but `harnessDefault`, `ask` and `auto`, and reads anything else found in `projects.json`
+  as `harnessDefault`; the wire type has no Full access value, and the window never picks a mode
+  that never asks for it (P649). Only the user's window sets it (`project/setDefaultTier`, an
+  operation id, never re-sent); no MCP tool reads or writes it, so an agent cannot raise the
+  tier of the threads after it. HIRD still answers no approval itself; the harness asks less.
 - **Tell me when it finishes (P629).** The notification names the thread and its state only,
   and its content is private on the lock screen, as a request's is.
 - **Resume at a limit (P630).** Off by default, per instance, set only through
@@ -449,7 +456,11 @@ confirmed.
   Results go only to clients attached to the hub and, through the mesh tool, to agents that
   `read_thread` already lets read those threads (D183). A query is bounded in size and time.
 - **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
-  the host key confirmed by the user. Being on the tailnet grants nothing by itself.
+  the host key confirmed by the user. Being on the tailnet grants nothing by itself: a listed
+  machine is not a candidate, `hub/transfer/start` cannot name it, and the window fills the
+  form only with a host the hub listed. Tagged, shared-in and other logins' machines are never
+  listed. Where Tailscale SSH lets the hub in by tailnet policy, the setup records *access
+  already in place* and HIRD installs and stores nothing (invariant 12).
 - **Harness maintenance (P633).** Update, daemon restart and sign-in run only on the user's
   action from an attached client, each with an operation id; never from an agent, a schedule
   or a timer. The commands are the harness's own, with arguments HIRD builds; nothing in them

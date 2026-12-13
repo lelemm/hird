@@ -229,7 +229,12 @@ change settings or clear history.
 
 Each event has Unix time `atMs`, `source` (`phone` or `hub`), an event code `kind`
 and two integers, `value` and `detail`. For example, a phone `timeout` records the
-probe age in milliseconds and its trigger (0 send, 1 foreground, 2 network change).
+probe age in milliseconds and its trigger (0 send, 1 foreground, 2 network change,
+3 screen wake). A `probe` carries the trigger in `value`. Phone `app` values are
+0 background, 1 foreground, 2 stopped, 3 started, 4 screen off, 5 screen on and
+6 user present. A `retry` with `detail: 1` records how many milliseconds the original
+probe had been outstanding when the replacement answered. A subsequent `attached`
+confirms hello. Screen-on can precede both unlock and foregrounding.
 A hub `stall` records milliseconds and queued packets. Compare these with phone
 `network` changes and hub `direct`, `derp` or `unknownPath` observations.
 The daemon accepts only known codes and numeric measurements, strips extra fields

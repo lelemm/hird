@@ -118,6 +118,10 @@ pub struct DesktopEndpoint {
     pub kind: DesktopEndpointKind,
     pub protocol: DesktopProtocol,
     pub probe: DesktopProbeResult,
+    /// SHA-256 of the desktop machine's identity (Windows' `MachineGuid`, or `/etc/machine-id`),
+    /// so the hub can tell two targets reach the same machine (docs/18-desktop.md, P698).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
 }
 
 /// `desktop/endpoints`: every candidate, probed; `reason` when there is none to try.
