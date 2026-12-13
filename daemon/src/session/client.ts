@@ -7,8 +7,11 @@ import { recordTime } from "../util/load.js";
 // run of deltas for one item is collapsed into one `itemUpdated` snapshot whose `throughSeq`
 // names the last event it replaces (docs/03-protocol.md#backpressure).
 
-import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
+import type { MessageSource, HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition, ProviderInstanceMaintainParams } from "../protocol/generated/types.js";
 import { discoverPorts } from "./preview-ports.js";
+import { entraJoined } from "./entra-windows.js";
+import { signIn, removeEntra } from "./entra.js";
+import { desktopEndpoints, probeDesktop, probeParams } from "./desktop.js";
 import { shells } from "./terminal-shells.js";
 import { Tunnels } from "./tunnels.js";
 import { METHODS, METHOD_INFO, NOTIFICATIONS } from "../protocol/generated/constants.js";
@@ -76,6 +79,7 @@ export class ClientSession implements SessionHandler, ClientLink {
   private pumpScheduled = false;
   private waitingWritable = false;
   private closed = false;
+  private readonly disconnected = new AbortController();
   private closeListeners: Array<() => void> = [];
 
   get subscriptionCount(): number {
@@ -190,6 +194,15 @@ export class ClientSession implements SessionHandler, ClientLink {
           core.setModelEnabled(str(p, "instance"), str(p, "model"), p.enabled);
           return {};
         });
+      case METHODS.PROVIDER_INSTANCE_MAINTAIN:
+        // The user's click in Settings (P633). One operation: a repeated id returns the first
+        // outcome and never runs the command again; an uncertain outcome is never re-sent.
+        return core.ops.run(method, p.opId, () => core.maintenance.maintain(p as unknown as ProviderInstanceMaintainParams));
+      case METHODS.PROVIDER_INSTANCE_SIGN_IN_CODE:
+        return core.ops.run(method, p.opId, async () => {
+          await core.maintenance.signInCode(str(p, "instance"), p.code);
+          return {};
+        });
       case METHODS.PROVIDER_INSTANCE_ADD:
         return core.ops.run(method, p.opId, async () => ({ instance: await core.registry.add(p as never) }));
       case METHODS.PROVIDER_INSTANCE_UPDATE:
@@ -276,6 +289,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.projectChangeFolder(p as never);
       case METHODS.PROJECT_SET_DISCOVERY:
         return core.projectSetDiscovery(p as never);
+      case METHODS.PROJECT_SET_DEFAULT_TIER:
+        return core.projectSetDefaultTier(p as never);
       case METHODS.WORKTREE_LIST:
         return core.worktreeList(p as never);
       case METHODS.WORKTREE_CREATE:
@@ -413,6 +428,21 @@ export class ClientSession implements SessionHandler, ClientLink {
         return this.tunnels.open(p);
       case METHODS.PREVIEW_PORTS:
         return { ports: await discoverPorts() };
+      case METHODS.DESKTOP_ENTRA_SIGN_IN:
+        return signIn(p, this.disconnected.signal);
+      case METHODS.DESKTOP_ENTRA_SIGN_IN_REMOVE:
+        return core.ops.run(method, p.opId, async () => {
+          await removeEntra();
+          return {};
+        });
+      case METHODS.DESKTOP_ENDPOINTS: {
+        const [result, joined] = await Promise.all([desktopEndpoints(), entraJoined()]);
+        return joined === undefined ? result : { ...result, entraJoined: joined };
+      }
+      case METHODS.DESKTOP_PROBE: {
+        const { host, port } = probeParams(p);
+        return probeDesktop(host, port);
+      }
       case METHODS.UPLOAD_BEGIN:
         if (p.dialog !== undefined) p.dialog = core.channels.validateUploadScope(p.dialog);
         return core.uploads.begin(p as never, this);
@@ -497,6 +527,7 @@ export class ClientSession implements SessionHandler, ClientLink {
       }
     }
     this.closed = true;
+    this.disconnected.abort();
     this.hooks.hubHost?.close(this.view, () => this.hooks.hubHostLaunchDone());
     this.core.terminals.drop(this.view);
     this.core.voice.drop(this.view);

@@ -15,6 +15,7 @@ pub mod auxiliary;
 pub mod agent_calls;
 pub mod hubs;
 pub mod keyboard;
+pub mod maintenance;
 pub mod preferences;
 pub mod skills;
 pub mod targets_page;
@@ -504,11 +505,22 @@ pub struct InstanceRow {
     /// The "Trust folders HIRD works in" switch (D147): shown only when the instance reports
     /// `folderTrust`; on unless its stored configuration turns it off.
     pub trust_folders: Option<bool>,
+    /// "When the limit is reached" (P630): shown only when the instance reports
+    /// `limitReached`; `true` is **Resume when it resets**, `false` **Do nothing** (the default).
+    pub resume_at_limit: Option<bool>,
     /// The "Harness home" setting (P300): shown only when the instance reports
     /// `configurableHome`.
     pub home: Option<HomeField>,
     /// Available model guidance editors on this instance.
     pub model_guidance: Vec<ModelGuidanceRow>,
+    /// Sign in, update, restart its daemon (P633): from capabilities, `maintenance` and status.
+    pub offers: Vec<maintenance::MaintenanceOffer>,
+    /// The last maintenance the user started here, under the row: one line, or one per step
+    /// (an update of the CLI then the daemon's package, P674). The last line carries a waiting
+    /// sign-in.
+    pub outcome: Vec<maintenance::OutcomeLine>,
+    /// A sign-in waits for the code its page shows: the field is shown.
+    pub wants_code: bool,
 }
 
 impl InstanceRow {
@@ -659,6 +671,9 @@ pub const PROVIDER_TOOLS: &str = "Offer HIRD tools outside HIRD";
 pub const PROVIDER_TOOLS_CAPTION: &str = "Edits this harness’s own configuration.";
 pub const PROVIDER_TRUST: &str = "Trust folders HIRD works in";
 pub const PROVIDER_TRUST_CAPTION: &str = "Trust project folders when HIRD starts a thread there.";
+/// "When the limit is reached" (P630), drawn as a switch: off is **Do nothing**.
+pub const PROVIDER_LIMIT: &str = "Resume when the limit resets";
+pub const PROVIDER_LIMIT_CAPTION: &str = "When this account reaches its usage limit, a thread it stopped resumes once at the reset. Off: do nothing.";
 pub const PROVIDER_HOME: &str = "Harness home";
 pub const PROVIDER_ADD_LABEL: &str = "Add";
 pub const PROVIDER_CANCEL_LABEL: &str = "Cancel";
@@ -797,10 +812,13 @@ pub fn providers_view(state: &AppState, target: &TargetId) -> Option<ProvidersVi
             if let Some(a) = &p.store.account {
                 facts.push(format!("account: {a}"));
             }
-            let status = match (&p.status, &p.status_message) {
+            // Not installed: how the harness says to install it; HIRD never installs one (P633).
+            let detail = maintenance::install_hint(p).or(p.status_message.as_deref());
+            let status = match (&p.status, detail) {
                 (ProviderStatus::Ready, _) | (_, None) => status_word(&p.status).to_owned(),
                 (_, Some(m)) => format!("{} · {m}", status_word(&p.status)),
             };
+            let last = state.maintenance.get(&(target.clone(), p.instance.clone()));
             let guidance_editable = p.capabilities.contains(&Capability::ModelBestUse);
             let availability = p.capabilities.contains(&Capability::ModelAvailability);
             let explanations = p.capabilities.contains(&Capability::CommandExplanations);
@@ -833,11 +851,16 @@ pub fn providers_view(state: &AppState, target: &TargetId) -> Option<ProvidersVi
                 enabled: config.is_none_or(|c| c.enabled),
                 outside_tools: state.outside_tools.contains(&(target.clone(), p.instance.clone())),
                 trust_folders: p.capabilities.contains(&Capability::FolderTrust).then(|| config.is_none_or(|c| c.trust_folders != Some(false))),
+                resume_at_limit: p.capabilities.contains(&Capability::LimitReached)
+                    .then(|| config.is_some_and(|c| c.on_limit == Some(hird_protocol::LimitAction::ResumeAtReset))),
                 home: p.capabilities.contains(&Capability::ConfigurableHome).then(|| HomeField {
                     set: config.and_then(|c| c.home.as_ref()).map(ToString::to_string),
                     effective: p.store.home.as_ref().map(ToString::to_string),
                 }),
                 model_guidance,
+                offers: maintenance::offers(p, last.is_some_and(maintenance::MaintenanceState::running), !t.connected()),
+                outcome: last.map(maintenance::MaintenanceState::lines).unwrap_or_default(),
+                wants_code: t.connected() && last.is_some_and(maintenance::MaintenanceState::wants_code),
             }
         })
         .collect();

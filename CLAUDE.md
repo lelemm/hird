@@ -51,8 +51,9 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
    thread read-only.
 10. **No blind retries.** State-changing requests carry an operation id; an uncertain outcome
     is shown to the user, never re-sent automatically.
-11. **`hirdd` may start a Codex daemon, never stop, restart, or update one.** Codex is driven
-    through its daemon only; there is no SDK fallback.
+11. **`hirdd` may start a Codex daemon; it stops, restarts or updates one only on the user's
+    explicit action, after showing what would be interrupted** (P633). Codex is driven through
+    its daemon only; there is no SDK fallback. HIRD never installs a harness.
 13. **Agent messages are durable, attributed, and visible.** Each hop writes to disk before
     acknowledging. `hirdd` stamps the sender; an agent cannot forge it. Every message appears in
     both transcripts. A message from an agent is never presented to another agent as coming

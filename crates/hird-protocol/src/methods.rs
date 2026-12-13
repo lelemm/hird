@@ -299,6 +299,13 @@ catalogue! {
             t::ProviderInstanceListParams => t::ProviderInstanceListResult, HostToDaemon, request Control, response Control;
         ProviderInstanceSetModelEnabled = "providerInstance/setModelEnabled" as PROVIDER_INSTANCE_SET_MODEL_ENABLED:
             t::ProviderInstanceSetModelEnabledParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Run a harness's own sign-in, updater or daemon restart, on the user's click only
+        /// (P633, *Proposed*). Refused when it comes from an agent.
+        ProviderInstanceMaintain = "providerInstance/maintain" as PROVIDER_INSTANCE_MAINTAIN:
+            t::ProviderInstanceMaintainParams => t::ProviderInstanceMaintainResult, HostToDaemon, request Control, response Control, op;
+        /// The code a sign-in page showed, for a sign-in that asked for one.
+        ProviderInstanceSignInCode = "providerInstance/signInCode" as PROVIDER_INSTANCE_SIGN_IN_CODE:
+            t::ProviderInstanceSignInCodeParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Add a provider instance.
         ProviderInstanceAdd = "providerInstance/add" as PROVIDER_INSTANCE_ADD:
             t::ProviderInstanceAddParams => t::ProviderInstanceResult, HostToDaemon, request Control, response Control, op;
@@ -572,6 +579,18 @@ catalogue! {
         /// Discover preview servers owned by the target user.
         PreviewPorts = "preview/ports" as PREVIEW_PORTS:
             t::Empty => t::PreviewPortsResult, HostToDaemon, request Control, response Bulk;
+        /// The candidate RDP servers this target reaches, each probed (docs/18-desktop.md).
+        DesktopEndpoints = "desktop/endpoints" as DESKTOP_ENDPOINTS:
+            t::Empty => t::DesktopEndpointsResult, HostToDaemon, request Control, response Control;
+        /// Ask an RDP server what it accepts, one method at a time, without signing in.
+        DesktopProbe = "desktop/probe" as DESKTOP_PROBE:
+            t::DesktopProbeParams => t::DesktopProbeResult, HostToDaemon, request Control, response Control;
+        /// Host the Entra sign-in page on the target. Secret, never journaled or retried.
+        DesktopEntraSignIn = "desktop/entraSignIn" as DESKTOP_ENTRA_SIGN_IN:
+            t::DesktopEntraSignInParams => t::DesktopEntraSignInResult, HostToDaemon, request Control, response Control;
+        /// Idempotently remove the per-user SDK and leftover WebView profiles.
+        DesktopEntraSignInRemove = "desktop/entraSignInRemove" as DESKTOP_ENTRA_SIGN_IN_REMOVE:
+            t::DesktopEntraSignInRemoveParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Declare an upload; returns its id and data stream, or that the content exists.
         UploadBegin = "upload/begin" as UPLOAD_BEGIN:
             t::UploadBeginParams => t::UploadBeginResult, HostToDaemon, request Control, response Control;
@@ -645,6 +664,9 @@ catalogue! {
 
         ProjectSetDiscovery = "project/setDiscovery" as PROJECT_SET_DISCOVERY:
             t::ProjectSetDiscoveryParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
+        /// Set the permission tier a project's new threads start in (P628, `projectDefaultTier`).
+        ProjectSetDefaultTier = "project/setDefaultTier" as PROJECT_SET_DEFAULT_TIER:
+            t::ProjectSetDefaultTierParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
         /// Delete a project; its folder and threads are untouched.
         ProjectDelete = "project/delete" as PROJECT_DELETE:
             t::ProjectDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;
@@ -713,6 +735,9 @@ catalogue! {
         /// An instance's descriptor changed.
         ProviderUpdated = "provider/updated" as PROVIDER_UPDATED:
             t::ProviderUpdatedParams, DaemonToHost, Control;
+        /// A sign-in the user started has ended (P633, *Proposed*).
+        ProviderInstanceMaintenance = "providerInstance/maintenance" as PROVIDER_INSTANCE_MAINTENANCE:
+            t::ProviderInstanceMaintenanceParams, DaemonToHost, Control;
         /// A thread summary changed (including threads created outside HIRD).
         ThreadUpdated = "thread/updated" as THREAD_UPDATED:
             t::ThreadUpdatedParams, DaemonToHost, Control;

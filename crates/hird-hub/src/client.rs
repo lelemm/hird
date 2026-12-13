@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use hird_protocol::StreamId;
+use hird_protocol::attach::{DiagnosticEvent, DiagnosticKind};
 use hird_protocol::compress::{self, Algorithm};
 use hird_protocol::frame::Frame;
 use hird_protocol::message_chunks;
@@ -172,7 +173,7 @@ impl HubClient {
                             Ok(n) => n,
                         };
                         decoder.push(&buf[..n]);
-                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
+                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading, None) {
                             break;
                         }
                     }
@@ -235,9 +236,8 @@ impl HubClient {
         // it says it is checking the connection while one is out a while.
         let waker = Arc::new(Mutex::new(waker));
         let probe_waker = waker.clone();
-        let wake = move || if let Ok(w) = waker.lock() { w() };
         let wake_probe = move || if let Ok(w) = probe_waker.lock() { w() };
-        let mut client = Self::start_watched(reader, stream, wake, Some(liveness.clone()))?;
+        let mut client = Self::start_watched(reader, stream, waker, Some(liveness.clone()))?;
         client.socket = Some(socket);
         client.closer = Some(Box::new(move || {
             let _ = closer.shutdown(std::net::Shutdown::Both);
@@ -289,13 +289,13 @@ impl HubClient {
         writer: impl Write + Send + 'static,
         waker: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
-        Self::start_watched(reader, writer, waker, None)
+        Self::start_watched(reader, writer, Arc::new(Mutex::new(waker)), None)
     }
 
     fn start_watched(
         mut reader: impl Read + Send + 'static,
         mut writer: impl Write + Send + 'static,
-        waker: impl Fn() + Send + 'static,
+        waker: Arc<Mutex<impl Fn() + Send + 'static>>,
         liveness: Option<Arc<crate::liveness::Liveness>>,
     ) -> std::io::Result<Self> {
         let connected = Arc::new(AtomicBool::new(true));
@@ -305,19 +305,27 @@ impl HubClient {
         let compression = Compression::default();
         let (reading, writing) = (compression.clone(), compression.clone());
         let alive = connected.clone();
+        let writing_activity = liveness.clone();
+        let on_write_failure = waker.clone();
+        let wake_writer = move || if let Ok(w) = on_write_failure.lock() { w() };
+        let waker = move || if let Ok(w) = waker.lock() { w() };
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         std::thread::Builder::new().name("hird-hub-client-write".into()).spawn(move || {
             let mut compressor = crate::attach_writer::BatchWriter::new(compress::CLIENT_TO_HUB);
             while let Some(first) = runtime.block_on(out_rx.recv()) {
                 let Some(frame) = next_write(&mut out_rx, first, &mut compressor, &writing) else {
+                    if let Some(l) = &writing_activity { l.failed(DiagnosticKind::EncodeError); }
                     alive.store(false, Ordering::SeqCst);
+                    wake_writer();
                     break;
                 };
                 if frame.is_empty() {
                     continue;
                 }
                 if writer.write_all(&frame).and_then(|()| writer.flush()).is_err() {
+                    if let Some(l) = &writing_activity { l.failed(DiagnosticKind::WriteError); }
                     alive.store(false, Ordering::SeqCst);
+                    wake_writer();
                     break;
                 }
             }
@@ -327,23 +335,22 @@ impl HubClient {
         std::thread::Builder::new().name("hird-hub-client-read".into()).spawn(move || {
             let mut decoder = message_chunks::Decoder::new(true);
             let mut buf = vec![0u8; 64 * 1024];
-            loop {
+            let cause = loop {
                 let n = match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break DiagnosticKind::Eof,
+                    Err(_) => break DiagnosticKind::ReadError,
                     Ok(n) => n,
                 };
-                if let Some(l) = &activity {
-                    l.received();
+                if activity.as_ref().is_some_and(|l| l.received()) {
+                    waker();
                 }
                 decoder.push(&buf[..n]);
-                if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading) {
-                    break;
+                if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading, activity.as_deref()) {
+                    break DiagnosticKind::DecodeError;
                 }
-            }
+            };
+            if let Some(l) = &activity { l.failed(cause); }
             alive.store(false, Ordering::SeqCst);
-            if let Some(l) = &activity {
-                l.shut();
-            }
             waker();
         })?;
         Ok(Self {
@@ -440,6 +447,21 @@ impl HubClient {
         }
     }
 
+    /// Start an immediate check of the existing TCP link after screen-off.
+    pub fn screen_woke(&self) {
+        if let Some(l) = &self.liveness { l.screen_woke(); }
+    }
+
+    /// True until the first incoming byte or connection failure.
+    pub fn waking(&self) -> bool {
+        self.liveness.as_ref().is_some_and(|l| l.waking())
+    }
+
+    /// Commit a replacement that answered first. Drop this client on success.
+    pub fn retire_for_wake(&self) -> Option<Duration> {
+        self.liveness.as_ref()?.retire_for_wake()
+    }
+
     /// The window went to the background or came back (P620): a TCP attach probes an idle link
     /// after [`crate::tailnet::BACKGROUND_KEEPALIVE_IDLE_CLIENT`] instead of 30 s, so neither
     /// its own probes nor the Tailscale heartbeats each probe restarts keep the radio awake.
@@ -458,6 +480,11 @@ impl HubClient {
     /// How long the link's probe has gone unanswered (P618): `None` when none is out.
     pub fn link_unanswered_for(&self) -> Option<Duration> {
         self.liveness.as_ref().and_then(|l| l.unanswered_for())
+    }
+
+    /// Adapt an established phone link to its path, and drain opt-in diagnostics.
+    pub fn phone_link(&self, mobile_vpn: bool, enabled: bool, events: &mut Vec<DiagnosticEvent>) {
+        if let Some(l) = &self.liveness { l.update(mobile_vpn, enabled, events); }
     }
 
     pub fn is_connected(&self) -> bool {
@@ -511,7 +538,7 @@ fn next_write(rx: &mut crate::attach_writer::Receiver, first: crate::attach_writ
 
 /// Hands every complete message in `decoder` to the reader side. False when the connection
 /// should end (garbage from the hub, or nobody listening any more).
-fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn(), compression: &Compression) -> bool {
+fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn(), compression: &Compression, activity: Option<&crate::liveness::Liveness>) -> bool {
     loop {
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
@@ -520,6 +547,7 @@ fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>,
                     continue;
                 }
                 if crate::liveness::is_probe_reply(&message) {
+                    if let Some(l) = activity { l.reply(&message); }
                     waker();
                     continue;
                 }

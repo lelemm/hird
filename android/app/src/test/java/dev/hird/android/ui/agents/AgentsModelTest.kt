@@ -73,6 +73,20 @@ class AgentsModelTest {
     }
 
     @Test
+    fun activityUsesTheSelectedCapAndSharedTotal() {
+        val view = json("""{"aliveTotal":11,"groups":[{"id":"workers","rows":[{"id":"a"},{"id":"b"}]}]}""")
+        val variant = json("""{"rowIds":["a"],"hidden":32,"alive":10,"running":10,"summary":"11 running · 10 not shown · 22 finished"}""")
+        val entries = pillEntries(view, variant)
+        val header = entries.first() as PillEntry.Cluster
+        val more = entries.last() as PillEntry.More
+        assertEquals(11, header.alive)
+        assertEquals(10, more.alive)
+        assertEquals(32, more.hidden)
+        assertTrue(more.running)
+        assertEquals(header.summary, more.summary)
+    }
+
+    @Test
     fun withoutCountsThePillComputesHiddenAndFirstHidden() {
         val v = json("""{"groups":[{"id":"workers","rows":[{"id":"a"},{"id":"b"},{"id":"c"}]}],"pill":{"rowIds":["a"]}}""")
         val more = pillEntries(v).last() as PillEntry.More

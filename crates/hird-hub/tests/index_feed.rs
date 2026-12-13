@@ -223,6 +223,43 @@ fn an_unchanged_reading_is_not_sent_again_until_the_refresh() {
 }
 
 #[test]
+fn returning_view_replays_in_the_visibility_round_trip_or_falls_back_on_a_gap() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("t");
+    setup(&fake, &home);
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("t").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    let emit = |id| fake.emit("t1", hird_protocol::ThreadEvent::ItemStarted(hird_protocol::ItemEvent {
+        item: support::fake_daemon::agent_item(id, "u1", "hi", hird_protocol::ItemStatus::Completed),
+    }));
+    let event_seqs = || c.drain().iter().filter_map(|m| routed(m, names::THREAD_EVENT))
+        .filter_map(|e| e["seq"].as_u64()).collect::<Vec<_>>();
+    let hide = || c.call(attach::names::CLIENT_VISIBILITY, json!({ "background": true })).unwrap();
+    let show = |position| c.call(attach::names::CLIENT_VISIBILITY, json!({
+        "background": false, "resume": { "target": target, "threadId": "t1", "position": position }
+    })).unwrap();
+    let pos = fake.head("t1");
+    hide();
+    let seq = emit("a1");
+    wait_until("committed", || fake.acks().iter().any(|a| a.seq.0 == seq));
+    assert!(event_seqs().is_empty());
+    assert_eq!(show(pos), json!({}));
+    assert_eq!(event_seqs(), [seq], "caught up by the visibility response");
+    let live = emit("a2");
+    wait_until("live without resubscribe", || event_seqs() == [live]);
+    hide();
+    let seq = emit("a3");
+    wait_until("new event committed", || fake.acks().iter().any(|a| a.seq.0 == seq));
+    let stale = hird_protocol::JournalPosition { epoch: hird_protocol::Epoch(pos.epoch.0 + 1), ..pos };
+    assert_eq!(show(stale)["resubscribe"], json!([{ "target": target, "threadId": "t1" }]));
+    assert!(event_seqs().is_empty());
+    hub.shutdown();
+}
+
+#[test]
 fn a_window_in_the_background_misses_live_events_and_is_told_to_subscribe_again() {
     let home = Home::new();
     let fake = FakeDaemon::new("t");

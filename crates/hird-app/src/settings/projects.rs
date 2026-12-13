@@ -11,7 +11,7 @@ use crate::{app::{Action,HirdApp},project_icons as icons,theme::Palette};
 use super::{heading, inline_plate, preference_toggle, quiet_setting_action};
 
 #[derive(Clone)]
-enum EditKind { Add, Rename(String), Folder(String) }
+enum EditKind { Add, Rename(String), Folder(String), Defaults(String, hird_protocol::ProjectDefaultTier) }
 
 #[derive(Clone)]
 struct Edit {
@@ -216,7 +216,7 @@ fn row(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,project:&Project,re
     let identity_right=if narrow {rect.right()} else {rect.right()-actions_width};
     let name_rect=Rect::from_min_max(pos2(icon.right()+8.,rect.top()+6.),pos2(identity_right-8.,rect.top()+26.));
     let caption_rect=name_rect.with_min_y(rect.top()+26.).with_max_y(rect.top()+42.);
-    let status=reason.or((project.folder_missing==Some(true)).then_some("Folder missing")).unwrap_or("");
+    let status=reason.or((project.folder_missing==Some(true)).then_some("Folder missing")).or(hird_core::project_defaults::status(project)).unwrap_or("");
     let status_w=crate::ux_side::width(ui,status,crate::ux::font(text::CAPTION));
     super::single_line(ui,name_rect.with_max_x((identity_right-status_w-12.).max(name_rect.left()+1.)),&project.name,hird_core::design::Type {bold:true,..text::UI},p.text,false);
     if !status.is_empty() {super::single_line(ui,name_rect,status,text::CAPTION,p.text2,true);}
@@ -244,6 +244,10 @@ fn row(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,project:&Project,re
             if ui.add_enabled(project.change_folder_supported,egui::Button::new("Change folder…")).on_disabled_hover_text("This target does not support changing the folder").clicked() {
                 flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Folder(project.id.clone()),name:project.name.clone(),folder:project.folder.clone(),suggested:String::new(),pending:None,error:None});ui.close();
             }
+            // P628: only for a project whose hirdd keeps a default tier.
+            if let Some(plate)=hird_core::project_defaults::plate(project) && ui.button(hird_core::project_defaults::MENU_ITEM).clicked() {
+                flow.edit=Some(Edit{target:project.target.clone(),kind:EditKind::Defaults(project.id.clone(),plate.current),name:project.name.clone(),folder:project.folder.clone(),suggested:String::new(),pending:None,error:None});ui.close();
+            }
             if ui.button("Remove project…").clicked() {flow.confirmation=Some(Confirm::Project(project.clone()));ui.close();}
         }).response.on_disabled_hover_text(reason.unwrap_or(""));
         crate::ux_side::record_visible(ui,format!("settings.projects.more.{}",project.id),crate::anchors::Anchor{visual:response.rect,hit:Some(response.rect),text:None});
@@ -270,10 +274,11 @@ fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow) {
         }
     }
     let reason=offline(app,&e.target);
+    if matches!(e.kind,EditKind::Defaults(..)) {defaults(ui,app,p,flow,e,reason);return;}
     if !matches!(e.kind,EditKind::Rename(_)) && reason.is_none() {crate::folder_picker::ensure_home(app,&e.target);}
     let home=hird_core::folder_picker::home(&app.client.state,&e.target).map(str::to_owned);
     if matches!(e.kind,EditKind::Add) {hird_core::folder_picker::follow_name(&mut e.name,&mut e.suggested,&e.folder,home.as_deref());}
-    let title=match e.kind {EditKind::Add=>"Add project",EditKind::Rename(_)=>"Rename project",EditKind::Folder(_)=>"Change folder"};
+    let title=match e.kind {EditKind::Add=>"Add project",EditKind::Rename(_)=>"Rename project",EditKind::Folder(_)=>"Change folder",EditKind::Defaults(..)=>hird_core::project_defaults::TITLE};
     let mut submit=false;
     let mut browse=false;
     let mut cancel=false;
@@ -312,6 +317,7 @@ fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow) {
             EditKind::Add=>("project/create",serde_json::json!({"opId":op,"name":e.name.trim(),"folder":folder})),
             EditKind::Rename(id)=>("project/rename",serde_json::json!({"opId":op,"name":e.name.trim(),"projectId":app.client.state.project(id).map(|p|&p.wire_id)})),
             EditKind::Folder(id)=>("project/changeFolder",serde_json::json!({"opId":op,"folder":folder,"projectId":app.client.state.project(id).map(|p|&p.wire_id)})),
+            EditKind::Defaults(..)=>return, // the defaults plate submits on its own
         };
         e.pending=Some(app.client.project_registration_request(&e.target,method,&params));
 
@@ -322,12 +328,47 @@ fn edit(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow) {
     if !cancel && !ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) {flow.edit=Some(e);}
 }
 
+/// **Defaults…** (P628): the project's **New threads start in** — Harness default, Ask or Auto,
+/// by tier, from the descriptor Android's dialog also uses. Full access is not offered.
+fn defaults(ui:&mut Ui,app:&mut HirdApp,p:&Palette,flow:&mut Flow,mut e:Edit,reason:Option<&str>) {
+    let EditKind::Defaults(project_id,mut tier)=e.kind.clone() else {return};
+    let Some(project)=app.client.state.project(&project_id).cloned() else {return};
+    let Some(plate)=hird_core::project_defaults::plate(&project) else {return};
+    let mut submit=false;
+    let mut cancel=false;
+    inline_plate(ui,p,"settings.projects.defaults",plate.title,|ui,p| {
+        ui.add_enabled_ui(e.pending.is_none(),|ui| {
+            ui.label(plate.field);
+            for option in &plate.options {
+                let response=ui.radio(tier==option.tier,option.label);
+                if response.clicked() {tier=option.tier.clone();}
+                crate::ux_side::record_visible(ui,format!("settings.projects.defaults.{}",option.key),crate::anchors::Anchor{visual:response.rect,hit:Some(response.rect),text:None});
+                ui.label(egui::RichText::new(option.detail).color(p.text2));
+            }
+            ui.label(egui::RichText::new(plate.note).color(p.text2));
+        });
+        if let Some(error)=&e.error {ui.label(egui::RichText::new(error).color(p.needs));}
+        ui.add_space(space::L);
+        ui.horizontal(|ui| {
+            let disabled=reason.or(e.pending.as_ref().map(|_|"Waiting for the target")).or((tier==plate.current).then_some("Nothing changed"));
+            submit=button(ui,p,hird_core::project_defaults::SAVE,"settings.projects.defaults.submit",disabled);
+            cancel=button(ui,p,"Cancel","settings.projects.defaults.cancel",None);
+        });
+    });
+    e.kind=EditKind::Defaults(project_id.clone(),tier.clone());
+    if submit {
+        e.error=None;
+        e.pending=app.client.set_project_default_tier(&project_id,tier);
+    }
+    if !cancel && !ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,egui::Key::Escape)) {flow.edit=Some(e);}
+}
+
 fn flow_id() -> Id { Id::new("settings-projects-flow") }
 
 /// Whether the editor plate edits a folder (Add project, Change folder): what the folder
 /// picker writes into.
 pub(crate) fn editing_folder(app: &HirdApp) -> bool {
-    app.ctx.data(|d| d.get_temp::<Flow>(flow_id())).is_some_and(|f| f.edit.is_some_and(|e| !matches!(e.kind,EditKind::Rename(_))))
+    app.ctx.data(|d| d.get_temp::<Flow>(flow_id())).is_some_and(|f| f.edit.is_some_and(|e| matches!(e.kind,EditKind::Add|EditKind::Folder(_))))
 }
 
 /// The folder picker's choice, into the editor plate's Folder (the name follows it in Add

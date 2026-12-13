@@ -5,10 +5,10 @@
 //! target granted, and what the target may send is what the client granted.
 
 use hird_protocol::attach::{PreviewTunnelCloseParams, PreviewTunnelParams, PreviewTunnelResult};
-use hird_protocol::methods::{StreamCredit, TunnelClose, TunnelOpen};
-use hird_protocol::{StreamCreditParams, StreamId, TargetId, TunnelCloseParams, TunnelOpenParams};
+use hird_protocol::methods::{StreamCredit, TunnelClose};
+use hird_protocol::{StreamCreditParams, StreamId, TargetId, TunnelCloseParams, TunnelOpenParams, TunnelOpenResult};
 
-use super::{ClientKey, Core, ErrorObject, HashMap, Message, Pending, RpcId, Target, Value, attach, names, to_value};
+use super::{ClientKey, Core, ErrorObject, HashMap, Message, TunnelOwner, RpcId, Target, Value, attach, names, to_value};
 
 /// At most this many tunnels per window.
 const MAX_PER_CLIENT: usize = 256;
@@ -34,9 +34,9 @@ impl Core {
         if self.attach_tunnels.streams.values().filter(|t| t.client == client).count() >= MAX_PER_CLIENT {
             return Some(Err(super::err(super::ErrorCode::InvalidParams, "too many tunnels for this window")));
         }
-        let pending = Pending::AttachTunnel { client, id: id.clone() };
-        let params = TunnelOpenParams { host: p.host, port: p.port, initial_credit: p.initial_credit };
-        if self.send::<TunnelOpen>(&p.target, &params, pending) {
+        let owner = TunnelOwner::Attach { client, id: id.clone() };
+        let params = TunnelOpenParams { host: p.host, port: p.port, initial_credit: p.initial_credit, opaque: false };
+        if self.open_tunnel(&p.target, &params, owner) {
             self.flush(&p.target);
             None
         } else {
@@ -45,8 +45,7 @@ impl Core {
     }
 
     /// The target answered `tunnel/open` for a window's tunnel.
-    pub(super) fn attach_tunnel_opened(&mut self, target: &TargetId, client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>) {
-        let opened = outcome.and_then(|wire| self.decode_typed::<TunnelOpen>(target, wire));
+    pub(super) fn attach_tunnel_opened(&mut self, target: &TargetId, client: ClientKey, id: RpcId, opened: Result<TunnelOpenResult, ErrorObject>) {
         let reply = match opened {
             Err(error) => Err(error),
             Ok(opened) if !self.clients.contains_key(&client) => {
@@ -54,17 +53,12 @@ impl Core {
                 return;
             }
             Ok(opened) => {
-                let Some(conn) = self.targets.get_mut(target).and_then(Target::ready_conn) else { return };
-                if let Err(e) = conn.session.open_stream(opened.stream, opened.initial_credit) {
-                    Err(super::err(super::ErrorCode::InternalError, e.to_string()))
-                } else {
-                    let stream = self.next_attach_stream();
-                    if let Some(conn) = self.targets.get_mut(target).and_then(Target::ready_conn) {
-                        conn.attach_tunnels.insert(opened.stream, stream);
-                    }
-                    self.attach_tunnels.streams.insert(stream, Tunnel { client, target: target.clone(), remote: opened.stream });
-                    Ok(to_value(&PreviewTunnelResult { stream, initial_credit: opened.initial_credit }))
+                let stream = self.next_attach_stream();
+                if let Some(conn) = self.targets.get_mut(target).and_then(Target::ready_conn) {
+                    conn.attach_tunnels.insert(opened.stream, stream);
                 }
+                self.attach_tunnels.streams.insert(stream, Tunnel { client, target: target.clone(), remote: opened.stream });
+                Ok(to_value(&PreviewTunnelResult { stream, initial_credit: opened.initial_credit }))
             }
         };
         self.reply(client, id, reply);
@@ -137,7 +131,7 @@ impl Core {
         let Some(t) = self.attach_tunnels.streams.remove(&stream) else { return };
         if let Some(conn) = self.targets.get_mut(&t.target).and_then(|x| x.conn.as_mut()) {
             conn.attach_tunnels.remove(&t.remote);
-            conn.session.cancel_stream(t.remote);
+            conn.cancel_tunnel(t.remote);
             if tell_target {
                 let _ = conn.session.notify::<TunnelClose>(&TunnelCloseParams { stream: t.remote, reason: None });
             }
@@ -150,7 +144,7 @@ impl Core {
 
     fn attach_tunnel_close_remote(&mut self, target: &TargetId, remote: StreamId) {
         if let Some(conn) = self.targets.get_mut(target).and_then(Target::ready_conn) {
-            conn.session.cancel_stream(remote);
+            conn.cancel_tunnel(remote);
             let _ = conn.session.notify::<TunnelClose>(&TunnelCloseParams { stream: remote, reason: None });
         }
         self.flush(target);
@@ -178,7 +172,7 @@ impl Core {
         loop {
             self.terminals.next = self.terminals.next.wrapping_add(1);
             let s = StreamId(self.terminals.next);
-            if s.0 != 0 && !self.terminals.streams.contains_key(&s) && !self.attach_tunnels.streams.contains_key(&s) && !self.voice.streams.contains_key(&s) {
+            if s.0 != 0 && !self.terminals.streams.contains_key(&s) && !self.attach_tunnels.streams.contains_key(&s) && !self.voice.streams.contains_key(&s) && !self.desktop_stream_used(s) {
                 return s;
             }
         }

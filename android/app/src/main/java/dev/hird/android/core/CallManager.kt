@@ -22,6 +22,7 @@ import dev.hird.android.notify.TelecomCalls
  */
 object CallManager {
     var phase by mutableStateOf(CallPhase.Idle); private set
+    var reconnecting by mutableStateOf(false); private set
     var closing by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
     /** [SystemClock.elapsedRealtime] when the call became active. */
@@ -46,9 +47,9 @@ object CallManager {
     private var peer: CallPeer? = null
     private var peerGeneration = 0L
     private var proximity: CallProximity? = null
-    private var incomingId: String? = null
+    internal var incomingId: String? = null; private set
     private var serviceId: String? = null
-    private var fed: Pair<String?, String?>? = null
+    private var attemptId = ""
     private val tick = Runnable { apply(machine.tick(now())) }
     private val frames: (FrameUpdate) -> Unit = { update -> onFrame(update) }
 
@@ -58,7 +59,19 @@ object CallManager {
     fun start(context: Context, key: String, title: String) {
         if (phase.live || closing) return
         val rt = HirdRuntime.selected ?: return
-        dev.hird.android.notify.TelecomCalls.outgoing(context, rt, key, title)
+        TelecomCalls.outgoing(context, rt, key, title)
+    }
+
+    internal fun startFailed(rt: HubRuntime, key: String, title: String, why: String) {
+        if (phase.live || closing) return
+        hubKey = rt.key
+        this.key = key
+        this.title = title
+        incomingId = null
+        lines = emptyList()
+        dismissed = false
+        machine.startFailed(why)
+        sync()
     }
 
     /** Telecom accepted the connection; it is now safe to open the microphone and peer. */
@@ -71,16 +84,18 @@ object CallManager {
         this.key = key
         this.title = title
         incomingId = invitation
-        serviceId = dev.hird.android.notify.TelecomCalls.activeId
+        serviceId = TelecomCalls.activeId
         lines = emptyList()
         muted = false
         dismissed = false
         val f = CallFrame.of(CallWire.callFor(key, ctl.store::view))
-        fed = f.state to f.error
+        attemptId = java.util.UUID.randomUUID().toString()
         ctl.store.listeners += frames
         apply(machine.start(key, f.state, now(), f.error, f.callId))
-        dev.hird.android.notify.CallActivity.open(context)
+        if (invitation == null) dev.hird.android.notify.CallActivity.open(context)
     }
+
+    internal fun telecomDisconnected() = apply(machine.telecomDisconnected())
 
     fun end() = apply(machine.end())
 
@@ -105,24 +120,31 @@ object CallManager {
     /** Retry releases the peer but preserves an active call; explicit Quit/Remove ends it. */
     fun controllerStopping(ctl: Controller, keepCall: Boolean = false) {
         if (ctl !== controller || !phase.live) return
-        if (keepCall && phase == CallPhase.Active) apply(machine.peerFailed("The hub connection was interrupted."))
+        if (keepCall) apply(machine.peerFailed("The hub connection was interrupted."))
         else end()
     }
 
     /** The call's hub's name, when the phone has more than one hub. */
     val hubName: String? get() = hubKey?.let { HirdRuntime.running[it]?.name }
 
-    /** Each published update: this call's `call` object, when its thread's composer is shown. */
-    @Suppress("UNUSED_PARAMETER")
+    /** The shell carries this call even while the chat is closed or the hub is hidden. */
     private fun onFrame(update: FrameUpdate) {
         val k = key ?: return
         val ctl = controller ?: return
+        if (update.stopped != null) {
+            apply(machine.peerFailed("The call controller stopped."))
+            return
+        }
+        if (!phase.live || phase == CallPhase.Preparing) return
         val call = CallWire.callFor(k, ctl.store::view) ?: return
         val f = CallFrame.of(call)
+        // The old thread can publish its last answer, transcript or failure while the
+        // next start is in flight. Older controllers omit the token and use the baseline.
+        if (f.attemptId != null && f.attemptId != attemptId) return
         lines = f.lines
-        f.answer?.let { apply(machine.answer(f.callId, it, now())) }
-        val state = f.state to f.error
-        if (state != fed) { fed = state; apply(machine.controller(f.state, f.error)) }
+        if (phase == CallPhase.Offering) f.answer?.let { apply(machine.answer(f.callId, it, now())) }
+        val effects = machine.controller(f.state, f.error, exactAttempt = f.attemptId == attemptId)
+        if (effects.isNotEmpty()) apply(effects)
     }
 
     private fun apply(effects: List<CallEffect>) {
@@ -131,11 +153,12 @@ object CallManager {
         for (fx in effects) when (fx) {
             CallEffect.CreateOffer -> open()
             is CallEffect.SendStart -> controller?.send(CallWire.START,
-                CallWire.startPayload(fx.key, fx.sdp, app?.let(VoiceLanguage::current)) + (incomingId?.let { mapOf("incomingCallId" to it) } ?: emptyMap()))
+                CallWire.startPayload(fx.key, fx.sdp, app?.let(VoiceLanguage::current)) + mapOf("attemptId" to attemptId) +
+                    (incomingId?.let { mapOf("incomingCallId" to it) } ?: emptyMap()))
             is CallEffect.ApplyAnswer -> peer?.applyAnswer(fx.sdp)
-            is CallEffect.SendEnd -> controller?.send(CallWire.END, CallWire.endPayload(fx.key))
-            is CallEffect.Media -> controller?.send(CallWire.READY, mapOf("key" to fx.key, "connected" to fx.connected))
-            is CallEffect.SendPause -> controller?.send(CallWire.PAUSE, CallWire.endPayload(fx.key))
+            is CallEffect.SendEnd -> controller?.send(CallWire.END, CallWire.endPayload(fx.key) + ("attemptId" to attemptId))
+            is CallEffect.Media -> controller?.send(CallWire.READY, mapOf("key" to fx.key, "connected" to fx.connected, "attemptId" to attemptId))
+            is CallEffect.SendPause -> controller?.send(CallWire.PAUSE, CallWire.endPayload(fx.key) + ("attemptId" to attemptId))
             CallEffect.ClosePeer -> close()
         }
         sync()
@@ -208,11 +231,12 @@ object CallManager {
 
     private fun sync() {
         phase = machine.phase
+        reconnecting = machine.reconnecting
         error = machine.error
         startedAt = machine.startedAt
         main.removeCallbacks(tick)
         machine.deadline?.let { main.postDelayed(tick, (it - now()).coerceAtLeast(0)) }
         if (phase.live) app?.let { CallService.update(it) }
-        dev.hird.android.notify.TelecomCalls.phaseChanged(phase)
+        TelecomCalls.phaseChanged(phase)
     }
 }

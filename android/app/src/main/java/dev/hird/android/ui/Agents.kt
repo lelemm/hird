@@ -3,6 +3,9 @@ package dev.hird.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -110,6 +113,9 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
     val c = LocalHird.current
     val small = LocalType.current.small
     val metrics = LocalMetrics.current
+    val countSize = metrics.number("agentsPill", "count", 14f).sp
+    val denominatorSize = metrics.number("agentsPill", "denominator", 11f).sp
+    val context = LocalContext.current
     val telemetry = view["telemetry"]
     val showMetrics = telemetry != null && (!compactMetrics || hasResourceAlert(telemetry))
     if (condensed && entries.isEmpty() && plan["latest"].int == null && !showMetrics) return
@@ -140,14 +146,27 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
             }
             PillEntry.Related -> T("⇄", small, c.muted, modifier = Modifier.padding(vertical = 2.dp))
             PillEntry.Rule -> Box(Modifier.padding(vertical = 4.dp).width(22.dp).height(1.dp).background(c.rule))
-            is PillEntry.Cluster -> T(e.glyph, small.copy(fontSize = 11.sp), c.muted)
+            is PillEntry.Cluster -> if (e.alive != null && e.summary != null) {
+                Row(Modifier.fillMaxWidth().heightIn(min = metrics.touch)
+                    .combinedClickable(onClick = { onOpen(false) }, onLongClick = {
+                        Toast.makeText(context, e.summary, Toast.LENGTH_LONG).show()
+                    }).semantics { contentDescription = "${e.label}, ${e.summary}" },
+                    horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    if (e.id == "workers") DesignIcon("branch", c.muted, size = metrics.icon)
+                    else T(e.glyph, small.copy(fontSize = denominatorSize), c.muted)
+                    T(e.alive.toString(), small.copy(fontSize = countSize), c.text, weight = FontWeight.Bold, maxLines = 1)
+                }
+            } else T(e.glyph, small.copy(fontSize = denominatorSize), c.muted)
             is PillEntry.Agent -> PillAgent(e)
             is PillEntry.More -> Box(Modifier.fillMaxWidth().heightIn(min = metrics.touch)
-                .clickable(onClickLabel = "Show hidden agents") { onOpen(true) }
-                .semantics { contentDescription = listOfNotNull("${e.hidden} hidden agents",
+                .combinedClickable(onClickLabel = "Show hidden agents", onClick = { onOpen(true) }, onLongClick = {
+                    Toast.makeText(context, e.summary ?: "${e.hidden} hidden agents", Toast.LENGTH_LONG).show()
+                })
+                .semantics { contentDescription = listOfNotNull("${e.hidden} hidden agents", e.summary,
                     "Needs you".takeIf { e.needsYou }, "Unread activity".takeIf { e.unseen }).joinToString(", ") },
                 contentAlignment = Alignment.Center) {
                 Box(Modifier.size(metrics.xxl), contentAlignment = Alignment.Center) {
+                    if (e.running) RunningSpinner(if (e.unseen) c.unread else c.text, size = metrics.xxl)
                     val ring = if (e.unseen) Modifier.border(metrics.hairline, c.unread, CircleShape) else Modifier
                     Box(Modifier.size(metrics.xl + metrics.xs).then(ring), contentAlignment = Alignment.Center) {
                         DesignIcon("bot", c.muted, size = metrics.xl)
@@ -155,8 +174,13 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
                             DesignIcon("needs-you", c.failure, size = metrics.m)
                         }
                     }
-                    T(e.hidden.toString(), small.copy(fontSize = small.fontSize * 0.85f, lineHeight = small.fontSize), c.text,
-                        Modifier.align(Alignment.BottomEnd).background(c.raised), weight = FontWeight.Bold, maxLines = 1)
+                }
+                Row(Modifier.align(Alignment.BottomCenter).background(c.raised), verticalAlignment = Alignment.CenterVertically) {
+                    if (e.alive > 0) {
+                        T(e.alive.toString(), small.copy(fontSize = countSize), c.text, weight = FontWeight.Bold, maxLines = 1)
+                    }
+                    T(if (e.alive > 0) "/${e.hidden}" else e.hidden.toString(),
+                        small.copy(fontSize = if (e.alive > 0) denominatorSize else countSize), c.muted, maxLines = 1)
                 }
             }
         }

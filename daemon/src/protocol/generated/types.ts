@@ -813,7 +813,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "worktrees" | "worktreeBase" | "projectDefaultTier" | "threadWake" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -1044,6 +1044,84 @@ export interface CommandStopParams {
 }
 
 /**
+ * A bounded page of connection events, answered by the hub.
+ */
+export interface ConnectionDiagnosticsQuery {
+  /**
+   * Hub-local client number. Defaults to the most recent capable phone.
+   */
+  client?: number | null;
+  /**
+   * Continue toward older events.
+   */
+  cursor?: string | null;
+  /**
+   * Ask the connected phone for recent events before reading.
+   */
+  fresh?: boolean | null;
+  /**
+   * Page size (default 20, maximum 50).
+   */
+  limit?: number | null;
+}
+
+/**
+ * The hub's merged timeline, including retained events while offline.
+ */
+export interface ConnectionDiagnosticsReply {
+  /**
+   * Selected client, if any.
+   */
+  client?: number | null;
+  /**
+   * Available client numbers and capabilities.
+   */
+  clients: DiagnosticClient[];
+  /**
+   * Present when older events are available.
+   */
+  cursor?: string | null;
+  /**
+   * Whether collection is enabled.
+   */
+  enabled: boolean;
+  /**
+   * One page of events.
+   */
+  events: ConnectionEvent[];
+  /**
+   * Outcome of the requested read or refresh.
+   */
+  status: string;
+}
+
+/**
+ * A connection measurement with fixed codes and numeric payloads only.
+ */
+export interface ConnectionEvent {
+  /**
+   * Unix time in milliseconds.
+   */
+  atMs: number;
+  /**
+   * Secondary state code.
+   */
+  detail: number;
+  /**
+   * Allowlisted event code.
+   */
+  kind: string;
+  /**
+   * Phone or hub.
+   */
+  source: string;
+  /**
+   * Measurement or state code.
+   */
+  value: number;
+}
+
+/**
  * How full the context window is.
  */
 export interface ContextUsage {
@@ -1191,6 +1269,181 @@ export type DeliveryHandling = "steered" | "nextBoundary" | "interruptedAndDeliv
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
 export type DeltaField = "text" | "reasoning" | "output";
+
+/**
+ * The server's TLS certificate, as the probe saw it.
+ */
+export interface DesktopCertificate {
+  /**
+   * The DNS names it lists, if any.
+   */
+  dnsNames?: string[];
+  /**
+   * The subject's common name: for Windows, its computer name.
+   */
+  name?: string | null;
+  /**
+   * When it expires (RFC 3339), if it could be read.
+   */
+  notAfter?: string | null;
+  /**
+   * SHA-256 of the DER certificate, `AB:CD:…`.
+   */
+  sha256: string;
+}
+
+/**
+ * A candidate RDP server `tunnel/open` can reach from this target.
+ */
+export interface DesktopEndpoint {
+  /**
+   * Host name or address for `tunnel/open`.
+   */
+  host: string;
+  /**
+   * Whose desktop it is.
+   */
+  kind: DesktopEndpointKind;
+  /**
+   * SHA-256 of the desktop machine's identity (Windows' `MachineGuid`, or `/etc/machine-id`),
+   * so the hub can tell two targets reach the same machine (docs/18-desktop.md, P698).
+   */
+  machineId?: string | null;
+  /**
+   * TCP port for `tunnel/open`.
+   */
+  port: number;
+  probe: DesktopProbeResult;
+  protocol: DesktopProtocol;
+}
+
+/**
+ * Whose desktop the endpoint shows (P690).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopEndpointKind = "windowsHost" | "thisMachine" | "typed";
+
+/**
+ * `desktop/endpoints`: every candidate, probed; `reason` when there is none to try.
+ */
+export interface DesktopEndpointsResult {
+  endpoints: DesktopEndpoint[];
+  /**
+   * Entra join of the Windows host running the sign-in page, if known. Informational only.
+   */
+  entraJoined?: boolean | null;
+  reason?: string | null;
+}
+
+/**
+ * P693. The hub decides when the RDP server needs Entra and supplies that
+ * server's resource. The target hosts the page even for a different machine.
+ */
+export interface DesktopEntraSignInParams {
+  authority?: string | null;
+  loginHint?: string | null;
+  /**
+   * Public confirmation of the hub's ephemeral PoP key.
+   */
+  reqCnf: string;
+  resource: string;
+}
+
+/**
+ * Remove the per-user SDK cache and sign-in profiles, even after eligibility changes.
+ */
+export interface DesktopEntraSignInRemoveParams {
+  opId: OpId;
+}
+
+/**
+ * One sign-in only. Never persist or forward to the window.
+ */
+export interface DesktopEntraSignInResult {
+  aadNonce: string;
+  accessToken: string;
+  resource: string;
+}
+
+/**
+ * A way to sign in to an RDP server (P691, P692).
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopMethod = "nla" | "entra" | "tls";
+
+/**
+ * The server's answer when offered one method alone.
+ */
+export interface DesktopMethodAnswer {
+  /**
+   * The server selected it.
+   */
+  accepted: boolean;
+  /**
+   * The RDP Negotiation Failure code when it refused (MS-RDPBCGR 2.2.1.2.2; 5 is
+   * `HYBRID_REQUIRED_BY_SERVER`).
+   */
+  failureCode?: number | null;
+  method: DesktopMethod;
+}
+
+/**
+ * `desktop/probe` params: the server to ask, as `tunnel/open` reaches it.
+ */
+export interface DesktopProbeParams {
+  host: string;
+  port: number;
+}
+
+/**
+ * What an endpoint is and what it accepts. Nothing was signed in to learn it.
+ */
+export interface DesktopProbeResult {
+  certificate?: DesktopCertificate | null;
+  /**
+   * One answer per method offered alone, when `reach` is `rdp`.
+   */
+  methods?: DesktopMethodAnswer[];
+  reach: DesktopReach;
+  /**
+   * What the user can do about it, when it is not usable.
+   */
+  reason?: string | null;
+}
+
+/**
+ * The remote desktop protocol an endpoint speaks. Only RDP exists; VNC would be a new value.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopProtocol = "rdp";
+
+/**
+ * What answered at an endpoint.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type DesktopReach = "rdp" | "notRdp" | "refused" | "timeout" | "unreachable";
+
+/**
+ * A client selectable without exposing its name or address.
+ */
+export interface DiagnosticClient {
+  /**
+   * Can supply phone events.
+   */
+  capable: boolean;
+  /**
+   * Hub-local number.
+   */
+  client: number;
+  /**
+   * Currently attached.
+   */
+  online: boolean;
+}
 
 /**
  * One section of a diagnostics report.
@@ -1717,7 +1970,7 @@ export type Epoch = number;
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ErrorCode = "protocol_unsupported" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
+export type ErrorCode = "protocol_unsupported" | "entra_not_eligible" | "entra_policy_blocked" | "entra_needs_user" | "entra_authority" | "entra_cancelled" | "provider_unavailable" | "store_change" | "needs_auth" | "capability_missing" | "thread_not_found" | "thread_in_use" | "turn_in_progress" | "turn_mismatch" | "outcome_unknown" | "upload_mismatch" | "upload_not_found" | "instance_not_found" | "model_unavailable" | "request_not_found" | "request_not_pending" | "limit_exceeded" | "policy_denied" | "target_unknown" | "target_offline" | "not_initialized" | "parse_error" | "invalid_request" | "method_not_found" | "connection_refused" | "no_window" | "invalid_params" | "internal_error";
 
 /**
  * The error object: `code`, `message`, `data`. Frozen core.
@@ -2566,6 +2819,53 @@ export type HandoverState = "scheduled" | "exiting";
 export type HandoverWhen = "idle" | "now";
 
 /**
+ * What an instance offers to maintain, with the facts its buttons show. Present only when the
+ * matching capability is (`harnessSignIn`, `harnessUpdate`, `harnessDaemonRestart`); the UI
+ * branches on the capabilities, never on the provider kind.
+ */
+export interface HarnessMaintenance {
+  /**
+   * The version of the harness's command-line program, as the harness reports it.
+   */
+  cliVersion?: string | null;
+  /**
+   * The daemon version a restart would run.
+   */
+  daemonInstalled?: string | null;
+  /**
+   * The version of the daemon package the harness manages (what a daemon start runs).
+   */
+  daemonPackage?: string | null;
+  /**
+   * The version of the harness's daemon that is running now, when a restart would move it
+   * to a newer installed one (`daemon_installed`). Absent: nothing to restart onto.
+   */
+  daemonRunning?: string | null;
+  /**
+   * For `notInstalled`: how the harness says to install it. HIRD never installs one.
+   */
+  installHint?: string | null;
+  /**
+   * A newer version the harness itself says is available (its own update check). Absent
+   * when it says none or cannot tell; **Update…** is then offered without a version.
+   */
+  updateAvailable?: string | null;
+  /**
+   * What **Update…** would change, one step per part, in the order they run (owner,
+   * 2026-12-12: the CLI and the daemon's package on one click). A part that is already
+   * current is left out; empty: nothing to update, no button.
+   */
+  updateParts?: MaintenanceStep[];
+}
+
+/**
+ * The part of a harness a maintenance step acts on.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type HarnessPart = "cli" | "daemon";
+
+/**
  * A conversation the **harness itself** started for one of its own agents (D151): a Claude
  * Code subagent (the `Agent` tool, a background agent, a workflow's agent) or a Codex
  * sub-agent (`spawn_agent`). Not a HIRD worker: the parent's harness runs it, inside the
@@ -3079,6 +3379,22 @@ export interface InstanceRateLimits {
 }
 
 /**
+ * A turn a restart would interrupt.
+ */
+export interface InterruptedTurn {
+  /**
+   * The thread is known to be in use elsewhere (another program drives it); otherwise the
+   * turn is HIRD's own.
+   */
+  elsewhere?: boolean;
+  threadId: ThreadId;
+  /**
+   * The thread's title, when it has one.
+   */
+  title?: string | null;
+}
+
+/**
  * One item of a turn: common fields plus the kind-specific body (flattened, so `kind` sits
  * next to `id` on the wire).
  *
@@ -3259,6 +3575,14 @@ export interface JournalPosition {
 }
 
 /**
+ * What `hirdd` does when a turn of the instance stops on its account's usage limit
+ * (P630), under the `limitReached` capability.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type LimitAction = "nothing" | "resumeAtReset";
+
+/**
  * `listModels`: the instances on the destination and their models.
  */
 export type ListModelsQuery = { [key: string]: unknown };
@@ -3315,6 +3639,52 @@ export interface ListThreadsReply {
    * How many threads matched in all, when the answer is paged.
    */
   total?: number | null;
+}
+
+/**
+ * One maintenance action, chosen by the user's click.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type MaintenanceAction = "signIn" | "update" | "restartDaemon";
+
+/**
+ * How a maintenance request ended.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type MaintenanceOutcomeKind = "needsConfirmation" | "done" | "failed" | "uncertain" | "signInStarted" | "notStarted";
+
+/**
+ * One recorded step of a maintenance action: one of the harness's own commands. An update may
+ * have two (the CLI, then the daemon's package); a step that fails or is uncertain stops the
+ * ones after it, which stay `notStarted`.
+ */
+export interface MaintenanceStep {
+  /**
+   * The command line, as shown to the user ("codex update").
+   */
+  command: string;
+  /**
+   * The version now, when known.
+   */
+  from?: string | null;
+  /**
+   * It may interrupt running work (a daemon package update): the confirmation lists the
+   * turns, as for a restart.
+   */
+  interruptsWork?: boolean;
+  /**
+   * In a result: how this step ended. Absent in a plan.
+   */
+  outcome?: MaintenanceOutcomeKind | null;
+  output?: string | null;
+  part: HarnessPart;
+  reason?: string | null;
+  /**
+   * The version it would bring, when the harness says.
+   */
+  to?: string | null;
 }
 
 /**
@@ -3776,7 +4146,9 @@ export type MeshQuery = ({
   tool: "findThreads";
 } & FindThreadsQuery) | ({
   tool: "listTargets";
-} & ListTargetsQuery);
+} & ListTargetsQuery) | ({
+  tool: "connectionDiagnostics";
+} & ConnectionDiagnosticsQuery);
 
 /**
  * `mesh/query`. Sent by the source `hirdd` to the hub with `target` = destination; the hub
@@ -3821,7 +4193,9 @@ export type MeshQueryResult = ({
   tool: "findThreads";
 } & FindThreadsReply) | ({
   tool: "listTargets";
-} & ListTargetsReply);
+} & ListTargetsReply) | ({
+  tool: "connectionDiagnostics";
+} & ConnectionDiagnosticsReply);
 
 /**
  * `mesh/receipt` (hub → source target): a relayed message moved on (for example it reached
@@ -4587,6 +4961,12 @@ export interface Project {
    */
   crossTargetKey?: string | null;
   /**
+   * The permission tier the project's new threads start in (P628, proposed). Always sent by
+   * a `hirdd` that has the `projectDefaultTier` feature (`harnessDefault` when none is set);
+   * absent from an older one, which then offers no way to set it.
+   */
+  defaultTier?: ProjectDefaultTier | null;
+  /**
    * Whether `hirdd` discovers conversations HIRD did not start in this project (P428).
    * Always sent by a `hirdd` that has `project/setDiscovery`; absent from an older one,
    * which then offers no way to change it.
@@ -4672,6 +5052,15 @@ export interface ProjectCreateParams {
    */
   opId: OpId;
 }
+
+/**
+ * The permission tier a project's new threads start in (P628), by tier (P437) so that it
+ * reads the same for every provider. Never `fullAccess`: a mode that never asks is
+ * confirmed on one thread each time (D71, N37), so it cannot be a project's default.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ProjectDefaultTier = "harnessDefault" | "ask" | "auto";
 
 /**
  * `project/delete`. The folder and the threads are untouched; the threads fall back to an
@@ -4956,13 +5345,34 @@ export interface ProjectResolveResult {
 }
 
 /**
- * Result of `project/create`, `project/rename` and `project/setDiscovery`.
+ * Result of `project/create`, `project/rename`, `project/setDiscovery` and
+ * `project/setDefaultTier`.
  */
 export interface ProjectResult {
   /**
    * The project after the change.
    */
   project: Project;
+}
+
+/**
+ * `project/setDefaultTier` (P628, proposed; under the `projectDefaultTier` feature): the
+ * permission tier the project's new threads start in. HIRD answers no approval itself: the
+ * tier only picks the mode a new thread's harness runs in.
+ */
+export interface ProjectSetDefaultTierParams {
+  /**
+   * Operation id.
+   */
+  opId: OpId;
+  /**
+   * The project.
+   */
+  projectId: ProjectId;
+  /**
+   * The tier; `harnessDefault` clears it. Anything else is refused.
+   */
+  tier: ProjectDefaultTier;
 }
 
 /**
@@ -5051,6 +5461,11 @@ export interface ProviderDescriptor {
    * Its kind. Display and diagnostics only — never branch on it.
    */
   kind: ProviderKind;
+  /**
+   * What the user can do to this instance's harness from Settings (P633, *Proposed*):
+   * sign in, update, restart its daemon. Present only with the matching capabilities.
+   */
+  maintenance?: HarnessMaintenance | null;
   /**
    * Models, fetched from the harness.
    */
@@ -5196,6 +5611,11 @@ export interface ProviderInstanceConfig {
    */
   name?: string | null;
   /**
+   * "When the limit is reached" (P630), under the `limitReached` capability. Absent:
+   * `nothing`.
+   */
+  onLimit?: LimitAction | null;
+  /**
    * "Trust folders HIRD works in" (D147): under the `folderTrust` capability, mark the
    * folder of a thread HIRD starts in a user's project as trusted in the harness. Absent:
    * on.
@@ -5211,6 +5631,75 @@ export interface ProviderInstanceListResult {
    * Every configured or implicit instance.
    */
   instances: ProviderInstanceConfig[];
+}
+
+/**
+ * `providerInstance/maintain`: run one maintenance action. Never sent by an agent, a schedule
+ * or a timer — only from a client, on the user's click.
+ */
+export interface ProviderInstanceMaintainParams {
+  action: MaintenanceAction;
+  /**
+   * The user saw the confirmation (what would be interrupted) and accepted it. Without it,
+   * an update or a restart answers `needsConfirmation` and runs nothing. A confirmed request
+   * carries a new operation id.
+   */
+  confirmed?: boolean;
+  instance: InstanceId;
+  opId: OpId;
+}
+
+/**
+ * The result of `providerInstance/maintain`.
+ */
+export interface ProviderInstanceMaintainResult {
+  /**
+   * `signInStarted`: the harness waits for a code the page shows, pasted back with
+   * `providerInstance/signInCode`.
+   */
+  acceptsCode?: boolean;
+  /**
+   * The command line that runs (or ran), as shown to the user ("codex update").
+   */
+  command?: string | null;
+  /**
+   * `needsConfirmation` for a restart, or an update with a step that `interruptsWork`: the
+   * turns it would interrupt, HIRD's own and those known to be in use elsewhere.
+   */
+  interrupts?: InterruptedTurn[];
+  outcome: MaintenanceOutcomeKind;
+  /**
+   * The last lines the command printed (no secrets: sign-in codes are not echoed back).
+   */
+  output?: string | null;
+  /**
+   * Why it failed, or why the outcome is uncertain.
+   */
+  reason?: string | null;
+  /**
+   * The steps, in order: in `needsConfirmation` what will run, in a result how each ended.
+   * The overall `outcome` is that of the last step that ran.
+   */
+  steps?: MaintenanceStep[];
+  /**
+   * `signInStarted`: the address to open in the client's browser.
+   */
+  url?: string | null;
+  /**
+   * `signInStarted`: a one-time code the user enters on that page (device sign-in).
+   */
+  userCode?: string | null;
+}
+
+/**
+ * `providerInstance/maintenance` (notification): a sign-in started by the user has ended.
+ * The instance is probed again, so its descriptor says whether it is signed in now.
+ */
+export interface ProviderInstanceMaintenanceParams {
+  action: MaintenanceAction;
+  instance: InstanceId;
+  outcome: MaintenanceOutcomeKind;
+  reason?: string | null;
 }
 
 /**
@@ -5247,6 +5736,16 @@ export interface ProviderInstanceSetModelEnabledParams {
    * The model ID advertised by this instance.
    */
   model: ModelId;
+  opId: OpId;
+}
+
+/**
+ * `providerInstance/signInCode`: the code the sign-in page showed, for a sign-in that asked
+ * for one (`acceptsCode`). Secret: never logged, never in a shared compression dictionary.
+ */
+export interface ProviderInstanceSignInCodeParams {
+  code: string;
+  instance: InstanceId;
   opId: OpId;
 }
 
@@ -5293,6 +5792,10 @@ export interface ProviderInstanceUpdateParams {
    * New name: absent = unchanged, `null` = remove the name.
    */
   name?: string | null;
+  /**
+   * New "When the limit is reached" choice (P630). `nothing` clears it.
+   */
+  onLimit?: LimitAction | null;
   /**
    * Operation id.
    */
@@ -8240,6 +8743,10 @@ export interface ThreadWake {
    */
   queued?: boolean;
   /**
+   * Why HIRD wakes the thread. Absent: the thread asked for it (`wake_me_in`).
+   */
+  reason?: WakeReason | null;
+  /**
    * Wakes still to run.
    */
   remaining: number;
@@ -8487,6 +8994,10 @@ export interface TunnelOpenParams {
    * Bytes granted to the peer for this direction.
    */
   initialCredit: number;
+  /**
+   * Keep this tunnel's data outside link compression in both directions (P697).
+   */
+  opaque?: boolean;
   /**
    * Target TCP port.
    */
@@ -9221,6 +9732,13 @@ export interface WaitTarget {
    */
   state: ThreadState;
 }
+
+/**
+ * Why a schedule wakes its thread, when it was not the thread's own `wake_me_in`.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type WakeReason = "limitReset";
 
 /**
  * Resolve the exact delegated plan exit of a direct worker.
