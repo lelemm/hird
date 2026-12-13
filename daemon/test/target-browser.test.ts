@@ -473,3 +473,27 @@ test("after hirdd restarts, a tab stays the thread's that drove it; another gran
   await assert.rejects(evalAs(second, "b", tab), /There is no tab/, "thread b cannot take a's tab");
   await evalAs(second, "a", tab);
 });
+
+test("a restarted hirdd brings back a thread's tabs when the profile reconnects, before any listing", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { EventEmitter } = await import("node:events");
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(() => service.close());
+  const pairing = { id: "p-abcdef1", secret: "s", pairedAt: 0, grants: [{ threadId: "a", grantedAt: 0 }], owners: { "7": "a" } };
+  (service.bridge as any).stored.pairings.push(pairing);
+  assert.equal(service.servesThread("a"), true, "routed here before the profile is back");
+  const conn = Object.assign(new EventEmitter(), {
+    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async (op: string, args: any) => {
+      if (op === "tabs.query") return [{ tabId: 7, windowId: 1, url: "https://x/", title: "X", status: "complete" }, { tabId: 8, windowId: 1, url: "https://y/", title: "Y", status: "complete" }];
+      if (op === "debugger.send" && args.method === "Runtime.evaluate") return { result: { type: "number", value: 1 } };
+      return {};
+    },
+  });
+  service.bridge.connections.set(pairing.id, conn as any);
+  service.bridge.emit("connected", conn);
+  const r = await service.call({ threadId: "a", action: { kind: "eval", tab: "tb-abcdef-7", expression: "1" } } as any) as any;
+  assert.equal(r.kind, "eval", "the old handle works without a listing first");
+  assert.equal(service.servesThread("b"), false);
+});
