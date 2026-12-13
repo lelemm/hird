@@ -24,7 +24,9 @@ and the hub's desktop service (`hub/desktop/*`: discovery, probes, sign-in steps
 required, sessions shared by every client, pictures, input, driver size, pins and choices in
 `<data>/desktop/servers.json`, one session per machine), and the Desktops place in egui
 (list, sign-in steps, picture, keys and pointer, thread panel docked or over it, full screen,
-dynamic resize). **Not built yet:** the Desktops place on Android, the client-browser Entra route and its redemption by `hirdd`, the
+dynamic resize), and on Android in portrait and landscape (pointer and touch modes, key row,
+docked and floating chat, density scale factor). **Not built yet:** the server's cursor shape on
+Android (an arrow is drawn), the client-browser Entra route and its redemption by `hirdd`, the
 interactive Entra step through the cast, explicit **This is the same desktop as…**, Kerberos.
 
 ```
@@ -599,6 +601,7 @@ missing feature, and Desktops lists that target's desktops as unavailable with t
 | Display Control comes up about 2.5 s after connecting; a resize from 1280×800 to 1024×768 shows its first frame at the new size **58 ms** after the request, through a Deactivate All and reactivation, without reconnecting | Same | 2026-12-12 |
 | TLS only: Windows' logon screen appears in the session; signing in there through the session's input reaches the user's desktop and the session continues | Same | 2026-12-12 |
 | Through a real hub and the egui window against the Windows 11 VM: certificate and password steps, the connected desktop, and the dynamic resize following the area — 1320×922 alone, 928×922 with the chat docked, 1208×962 full screen docked, 1600×962 full screen with the bubble; opening the floating chat kept the size | egui offscreen capture, temporary hub and daemon | 2026-12-12 |
+| Android phone and tablet emulators, portrait and landscape, through a real hub against the Windows 11 VM: list, password, connected desktop, pointer mode opening Start, docked chat (below in portrait, right in landscape), bubble and overlay, keyboard with the key row; direct touch opened Start on the tablet; rotation resized the remote; the density scale factor was honoured (taskbar about 120 px at 263 % on the phone, 96 px at 200 % on the tablet) | `yaac-phone` and `yaac-tablet` emulators | 2026-12-12 |
 | Reaching a WSL host's RDP without a firewall rule on an ordinary Windows; the "another user is signed in" prompt (needs a second account); clients sharing a session; Android; MS-RDPEI and the scale factor | Not yet | — |
 | The target route's real sign-in and token on an Entra-joined machine since the rework; in-process screencast in a managed WebView2 | Needs the owner's Cloud PC | — |
 | On the test VM (not joined): `dsregcmd` parsing, the WebView2 SDK download checked against its pin (a wrong pin refused), the WebView2 environment and control created over SSH, a synthetic redirect captured, the profile removed | `hirdd`'s sign-in host against the Windows 11 VM | 2026-12-12 |
