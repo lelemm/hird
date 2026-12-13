@@ -407,6 +407,7 @@ are `#[ignore]` or skipped when `CI` is set).
 | `rust` | Builds the daemon bundle, then `cargo clippy --workspace --all-targets` at the default lint levels (fails on clippy's deny-by-default lints and rustc errors, not on the workspace's warnings) and `cargo test --workspace`, which includes the generated-bindings and frozen-core checks of `hird-protocol`. |
 | `feature-builds` | `cargo check` of the headless hub (`--no-default-features --features hub`) and of `hird.exe` for `x86_64-pc-windows-gnu` with MinGW-w64, so `cfg(windows)` code is compiled on every change. |
 | `daemon` | Runs `npm test` in `daemon/` (bundle, type check, tests including the packaged extension id), compares two extension zips byte for byte and tests the manifest script. |
+| `windows-daemon` | Runs the installer smoke test with the pinned Windows Node and ConPTY runtime, covering startup, a UTF-8 terminal round trip, reattachment and restart. |
 | `android` | `android/check-design-metrics.sh` against the merge base, then `./gradlew :app:testDebugUnitTest` (JVM tests; no native library). |
 | `shell` | ShellCheck (every warning for the Linux installer scripts, errors only for the build scripts) and `scripts/test-linux-install.sh` with a stand-in binary. |
 
