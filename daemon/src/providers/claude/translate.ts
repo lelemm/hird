@@ -176,11 +176,13 @@ export function questionHistoryItem(toolUseId: string, turnId: TurnId, input: Js
 export function historyItems(
   messages: SessionMessage[],
   cwd: string | null,
-  opts: { subagent?: boolean; storeImage?: StoreToolImage; imageRange?: { start: number; end: number } } = {},
+  opts: { search?: boolean; subagent?: boolean; storeImage?: StoreToolImage; imageRange?: { start: number; end: number } } = {},
 ): Item[] {
   const items: Item[] = [];
   const byId = new Map<string, number>();
+  let timestamp: string | undefined;
   const put = (item: Item) => {
+    if (timestamp) item.completedAt = timestamp;
     const at = byId.get(item.id);
     if (at === undefined) {
       byId.set(item.id, items.length);
@@ -194,10 +196,14 @@ export function historyItems(
     // A subagent's own messages carry the Agent tool call they run under: kept only when reading
     // that subagent's transcript (D151).
     if (m.parent_tool_use_id && !opts.subagent) continue;
+    // Verified against a synthetic store using SDK 0.3.329. Its SessionMessage
+    // declaration omits timestamp, so accept it only when actually supplied.
+    if (opts.search) timestamp = str(obj(m).timestamp) ?? undefined;
     const message = obj(m.message);
     const content = message.content;
     if (m.type === "user") {
       if (isToolResultMessage(content)) {
+        if (opts.search) continue;
         // The structured result of a lone tool result, when the stored message kept it.
         const results = (content as Block[]).filter((b) => b.type === "tool_result");
         const raw = m as unknown as { toolUseResult?: unknown; tool_use_result?: unknown };
@@ -233,6 +239,7 @@ export function historyItems(
       const k = blockCount.get(msgId) ?? 0;
       blockCount.set(msgId, k + 1);
       const id = `${msgId}#${k}`;
+      if (opts.search && b.type !== "text") continue;
       switch (b.type) {
         case "text":
           put({ id, turnId, status: "completed", kind: "agentMessage", text: str(b.text) ?? "" });

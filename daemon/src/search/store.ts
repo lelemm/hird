@@ -5,6 +5,7 @@ import type { TextHitKind } from "../protocol/generated/types.js";
 
 export const kinds: TextHitKind[] = ["title", "user", "agent", "agentToAgent", "plan"];
 export interface Said {
+  turn?: string;
   key: string;
   kind: TextHitKind;
   at: number;
@@ -39,7 +40,7 @@ export async function sqlite() {
   }
 }
 
-const layout = "said-1";
+const layout = "said-2";
 export async function openIndex(home: string, load = sqlite) {
   const { DatabaseSync } = await load();
   const dir = join(home, "search");
@@ -65,7 +66,8 @@ export async function openIndex(home: string, load = sqlite) {
         CREATE TABLE thread(id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL,
           backfill INTEGER NOT NULL DEFAULT 0, cursor TEXT, journal TEXT);
         CREATE TABLE item(id INTEGER PRIMARY KEY, thread INTEGER NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
-          key TEXT NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, UNIQUE(thread,key));
+          key TEXT NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, turn TEXT, UNIQUE(thread,key));
+        CREATE INDEX received_turn ON item(thread, turn) WHERE turn IS NOT NULL;
         CREATE VIRTUAL TABLE said USING fts5(text, content='item', content_rowid='id',
           tokenize='unicode61 remove_diacritics 2');
         CREATE TRIGGER add_item AFTER INSERT ON item BEGIN
@@ -87,6 +89,7 @@ export async function openIndex(home: string, load = sqlite) {
 }
 
 export class IndexStore {
+  private readonly echo;
   private readonly insert;
   private readonly existing;
   private readonly remove;
@@ -94,12 +97,13 @@ export class IndexStore {
   private readonly lookup;
   private readonly advance;
   constructor(readonly db: DatabaseSync) {
+    this.echo = db.prepare("SELECT text FROM item WHERE thread=? AND kind=? AND turn=?");
     this.register = db.prepare("INSERT OR IGNORE INTO thread(key) VALUES(?)");
     this.lookup = db.prepare("SELECT id,backfill,cursor,journal FROM thread WHERE key=?");
     this.advance = db.prepare("UPDATE thread SET backfill=max(backfill,?), cursor=?, journal=coalesce(?,journal) WHERE id=?");
     this.existing = db.prepare("SELECT id,text,kind FROM item WHERE thread=? AND key=?");
     this.remove = db.prepare("DELETE FROM item WHERE id=?");
-    this.insert = db.prepare("INSERT INTO item VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING");
+    this.insert = db.prepare("INSERT INTO item VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING");
   }
 
   state(thread: string) {
@@ -114,14 +118,19 @@ export class IndexStore {
         const state = this.state(thread)!;
         const id = BigInt(state.id);
         for (const row of rows) {
+          // The authoritative meshReceived row carries the original text and
+          // attribution. Suppress its native prompt echo even when ids differ.
+          if (row.kind === "user" && row.turn && this.echo.all(id, kinds.indexOf("agentToAgent"), row.turn)
+              .some(m => row.text.includes(m.text as string))) continue;
           const kind = kinds.indexOf(row.kind);
           const old = this.existing.get(id, row.key);
           // Native history can repeat a journal item or a summary. Journal wins.
-          if (old && ((stage !== undefined && stage >= 2) || (old.text === row.text && old.kind === kind))) continue;
+          if (old && ((stage !== undefined && stage >= 1 && !journal) || (old.text === row.text && old.kind === kind))) continue;
           if (old) this.remove.run(BigInt(old.id as number));
           if (!row.text) continue;
-          let rid = BigInt(row.at) * 1024n;
-          while (!this.insert.run(rid, id, row.key, kind, row.at, row.text).changes) rid++;
+          const at = Math.trunc(row.at);
+          let rid = BigInt(at) * 1024n;
+          while (!this.insert.run(rid, id, row.key, kind, at, row.text, row.kind === "agentToAgent" ? row.turn ?? null : null).changes) rid++;
         }
         if (stage !== undefined) this.advance.run(stage, journal ? state.cursor : cursor ?? null, journal ?? null, id);
       }
