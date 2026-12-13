@@ -307,11 +307,16 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   // Stopping closes the thread's tabs there, as a host handoff does.
   assert.deepEqual((await service.use(thread2, undefined)).tabs, []);
 
-  // hirdd restarts: the extension finds the same port and secret, by itself.
+  // hirdd restarts: the extension finds the same port and secret, by itself. Losing hirdd, it
+  // let go of every tab it held under the debugger (nothing could undo HIRD's settings there).
+  const heldTab = [...(service as any).tabs.values()].find((x: any) => x.attached)?.tabId;
   await service.close();
   service = new TargetBrowserService({ home, env, log, broadcast });
   await service.start();
   await until("the extension to come back", () => service.available(), 90_000);
+  assert.notEqual(heldTab, undefined, "a tab was held when hirdd stopped");
+  const conn = [...service.bridge.connections.values()][0]!;
+  await assert.rejects(conn.call("debugger.detach", { tabId: heldTab }), /not attached|No/i, "already released");
   // The grant outlives the restart: no request this time (the new service has no way to ask).
   const again = await service.call({ threadId: thread, action: { kind: "open", url } } as any) as any;
   assert.equal(again.title, "Spike page");

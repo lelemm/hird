@@ -130,11 +130,28 @@ async function dial() {
     if (m.t === "ping") return send({ t: "pong" });
   };
   socket.onclose = async () => {
+    // Only HIRD's live connection may keep a tab under the debugger: without it, nothing can
+    // undo what HIRD set there (a phone's viewport, touch emulation), so let go of every tab.
+    if (ws === socket && state.verified) await releaseAll();
     if (ws === socket) { ws = null; ready = false; }
     const { pairing: p, pending: q } = await get(["pairing", "pending"]);
     if (p || q) { await setStatus("connecting", "HIRD is not reachable; trying again"); scheduleRetry(); }
   };
   socket.onerror = () => {};
+}
+
+// The tabs this extension holds under the debugger, in storage.session so a suspended
+// service worker still knows them.
+async function held(tabId, on) {
+  const { attached = [] } = await chrome.storage.session.get("attached");
+  const next = on ? [...new Set([...attached, tabId])] : attached.filter(t => t !== tabId);
+  await chrome.storage.session.set({ attached: next });
+}
+
+async function releaseAll() {
+  const { attached = [] } = await chrome.storage.session.get("attached");
+  for (const tabId of attached) await chrome.debugger.detach({ tabId }).catch(() => { /* already gone */ });
+  await chrome.storage.session.set({ attached: [] });
 }
 
 async function handshake(socket, use, nonce, m, state) {
@@ -206,8 +223,8 @@ const OPS = {
   },
   "windows.get": async a => { const w = await chrome.windows.get(a.windowId); return { windowId: w.id, state: w.state, focused: w.focused, width: w.width, height: w.height }; },
   "windows.update": async a => { const w = await chrome.windows.update(a.windowId, a.props || {}); return { windowId: w.id, state: w.state }; },
-  "debugger.attach": async a => { await chrome.debugger.attach({ tabId: a.tabId }, "1.3"); return {}; },
-  "debugger.detach": async a => { await chrome.debugger.detach({ tabId: a.tabId }); return {}; },
+  "debugger.attach": async a => { await chrome.debugger.attach({ tabId: a.tabId }, "1.3"); await held(a.tabId, true); return {}; },
+  "debugger.detach": async a => { await chrome.debugger.detach({ tabId: a.tabId }); await held(a.tabId, false); return {}; },
   "debugger.send": async a => (await chrome.debugger.sendCommand({ tabId: a.tabId }, a.method, a.params || {})) || {},
 };
 
@@ -223,7 +240,7 @@ async function call(socket, m) {
 }
 
 chrome.debugger.onEvent.addListener((src, method, params) => send({ t: "event", name: "debugger.event", tabId: src.tabId, method, params }));
-chrome.debugger.onDetach.addListener((src, reason) => send({ t: "event", name: "debugger.detach", tabId: src.tabId, reason }));
+chrome.debugger.onDetach.addListener((src, reason) => { void held(src.tabId, false); send({ t: "event", name: "debugger.detach", tabId: src.tabId, reason }); });
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url !== undefined || change.title !== undefined || change.status !== undefined) send({ t: "event", name: "tabs.updated", ...tabInfo(tab) });
 });

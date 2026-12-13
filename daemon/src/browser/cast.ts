@@ -346,9 +346,13 @@ export class Cast {
       });
     } else if (s.kind === "touch" && s.touch) {
       const tt = s.touch;
-      const type = tt.kind === "down" ? "touchStart" : tt.kind === "up" ? "touchEnd" : tt.kind === "cancel" ? "touchCancel" : "touchMove";
+      const points = tt.points.map(p => ({ x: p.x, y: p.y, id: p.id }));
+      // CDP: touchEnd and touchCancel carry no points. A finger lifted while others stay down is
+      // an update of those that remain; the last release is the end.
+      const type = tt.kind === "down" ? "touchStart" : tt.kind === "cancel" ? "touchCancel"
+        : tt.kind === "up" ? (points.length ? "touchMove" : "touchEnd") : "touchMove";
       await this.t.send("Input.dispatchTouchEvent", { type, modifiers: MODS(tt.modifiers),
-        touchPoints: tt.points.map(p => ({ x: p.x, y: p.y, id: p.id })) });
+        touchPoints: type === "touchEnd" || type === "touchCancel" ? [] : points });
     } else if (s.kind === "key" && s.key) {
       const k = s.key;
       // Printable text arrives as `text` samples; a key brings its own text only for keys that

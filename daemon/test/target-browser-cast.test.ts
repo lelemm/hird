@@ -306,3 +306,18 @@ test("Space is a key that types its space, so it also activates a focused button
   assert.equal(f.sent.filter(s => s.method === "Input.insertText").length, 0, "not typed twice");
   await c.stop();
 });
+
+test("a finger lifted while another stays down updates the rest; only the last release ends the touch", async () => {
+  const f = fake();
+  const c = new Cast("c1", "tb-1", f.target, viewport);
+  await c.start();
+  await c.input([
+    { kind: "touch", touch: { t: 5, kind: "down", points: [{ id: 0, x: 10, y: 20 }, { id: 1, x: 30, y: 20 }], modifiers: 0 } },
+    { kind: "touch", touch: { t: 6, kind: "up", points: [{ id: 1, x: 30, y: 20 }], modifiers: 0 } },
+    { kind: "touch", touch: { t: 7, kind: "up", points: [], modifiers: 0 } },
+  ], undefined);
+  await until(() => c.dispatched === 3);
+  const touches = f.sent.filter(s => s.method === "Input.dispatchTouchEvent").map(s => [s.params.type, s.params.touchPoints.length]);
+  assert.deepEqual(touches, [["touchStart", 2], ["touchMove", 1], ["touchEnd", 0]]);
+  await c.stop();
+});
