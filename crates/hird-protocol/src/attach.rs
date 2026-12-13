@@ -14,6 +14,8 @@
 
 pub mod project_icons;
 pub use project_icons::*;
+pub mod desktop;
+pub use desktop::*;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -377,6 +379,28 @@ pub mod names {
     pub const PREVIEW_CLOSE: &str = "hub/preview/close";
     /// Preview listener management.
     pub const PREVIEW_LIST: &str = "hub/preview/list";
+    /// Desktops (docs/18-desktop.md, P698). Window → hub: the hub's desktops.
+    pub const DESKTOP_LIST: &str = "hub/desktop/list";
+    /// Hub → every window: one desktop changed or was removed.
+    pub const DESKTOP_CHANGED: &str = "hub/desktop/changed";
+    /// Window → hub: probe and save a typed address (`DesktopRef`), or refresh one.
+    pub const DESKTOP_ADD: &str = "hub/desktop/add";
+    /// Window → hub: forget a saved desktop and its pin (`DesktopRef`).
+    pub const DESKTOP_REMOVE: &str = "hub/desktop/remove";
+    /// Window → hub: show a desktop here, starting its session if needed.
+    pub const DESKTOP_OPEN: &str = "hub/desktop/open";
+    /// Window → hub: a sign-in step's answer. A secret method (it may carry a password).
+    pub const DESKTOP_ANSWER: &str = "hub/desktop/answer";
+    /// Window → hub (interactive): input on an open desktop.
+    pub const DESKTOP_INPUT: &str = "hub/desktop/input";
+    /// Window → hub: this client's area changed.
+    pub const DESKTOP_RESIZE: &str = "hub/desktop/resize";
+    /// Window → hub: the last picture is drawn; send the next.
+    pub const DESKTOP_FRAME_ACK: &str = "hub/desktop/frameAck";
+    /// Window → hub: this client no longer shows it (its stream closes).
+    pub const DESKTOP_HIDE: &str = "hub/desktop/hide";
+    /// Window → hub: end the desktop's session now (`DesktopRef`).
+    pub const DESKTOP_DISCONNECT: &str = "hub/desktop/disconnect";
     /// Window → hub, first message: exchange builds.
     pub const HELLO: &str = "hub/hello";
     /// Hub → a window that offered compression in its hello, sent plain right before the hello
@@ -748,6 +772,18 @@ pub fn apply_index_patch(base: &crate::ThreadSummary, patch: &IndexPatch) -> Opt
 #[serde(rename_all = "camelCase")]
 pub struct ClientVisibilityParams {
     pub background: bool,
+    /// When returning, replay the selected live view in this round trip if possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<ResumeView>,
+}
+
+/// A position already applied by the returning window (P703).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeView {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
+    pub position: crate::JournalPosition,
 }
 
 /// `hub/client/visibility` result: the open threads whose live events this client missed
@@ -985,6 +1021,11 @@ pub struct HelloResult {
     /// Whether this hub relays pending wake schedules and accepts Stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_wake: Option<bool>,
+    /// `hub/transfer/candidates` also lists the other machines of this hub's Tailscale login
+    /// ([`HubTransferCandidatesResult::tailnet`], P632). Absent from an older hub: the client
+    /// shows no such group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet_machines: Option<bool>,
     /// Latest journaled family operation, including a result that settled while no window was attached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_family_retention: Option<HubThreadFamilyUpdate>,
@@ -1114,6 +1155,40 @@ pub struct HubTransferCandidate {
 #[serde(rename_all = "camelCase")]
 pub struct HubTransferCandidatesResult {
     pub candidates: Vec<HubTransferCandidate>,
+    /// The other machines of the hub's own Tailscale login, online and running Linux or
+    /// Windows, that are not targets yet (P632). Absent from an older hub. Listing one grants
+    /// nothing: the user adds it through the SSH setup, and only then is it judged like any
+    /// target in [`Self::candidates`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<HubTailnetMachines>,
+}
+
+/// The **Other machines on your tailnet** group of `hub/transfer/candidates` (P632).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMachines {
+    pub machines: Vec<HubTailnetMachine>,
+    /// Why no machine could be listed (Tailscale missing, stopped or logged out on the hub's
+    /// computer), in words for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
+/// One machine of the hub's tailnet that is not a target yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTailnetMachine {
+    /// Its name on the tailnet (`HostName`), to show.
+    pub name: String,
+    /// What the SSH form's Host field gets: the MagicDNS name when MagicDNS is on, else its
+    /// first Tailscale address.
+    pub host: String,
+    /// The operating system Tailscale reports (`linux`, `windows`).
+    pub os: String,
+    /// The machine runs Tailscale SSH (it advertises SSH host keys). Information only: the
+    /// SSH setup runs as for any server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tailscale_ssh: bool,
 }
 
 /// `hub/transfer/start` params: the selected destination and this attempt's operation id.

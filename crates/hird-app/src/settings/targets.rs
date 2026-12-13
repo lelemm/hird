@@ -775,7 +775,8 @@ pub(crate) fn poll_import(app: &mut HirdApp) {
     }
 }
 
-fn ssh_busy(app: &HirdApp) -> bool {
+/// An SSH setup or a Revoke is running: neither panel may be replaced.
+pub(crate) fn ssh_busy(app: &HirdApp) -> bool {
     app.ui
         .set
         .ssh
