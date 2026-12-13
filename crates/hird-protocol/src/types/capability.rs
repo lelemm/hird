@@ -23,6 +23,11 @@ open_enum! {
         HubHostRoutes = "hubHostRoutes",
         /// This target supports interactive PTY sessions.
         Terminal = "terminal",
+        /// `hirdd` answers `desktop/endpoints` and `desktop/probe`: where the graphical desktop of this machine (the
+        /// Windows host of a WSL distro, or this machine itself) accepts RDP (docs/18-desktop.md).
+        RemoteDesktop = "remoteDesktop",
+        /// The target can host the Microsoft Entra sign-in page for RDP.
+        EntraSignIn = "entraSignIn",
         /// Worktree file browser.
         FileView = "fileView",
         /// Bounded binary reads inside a worktree.
@@ -85,6 +90,9 @@ open_enum! {
         /// As a daemon feature: `hirdd` implements `worktree/branches` and `worktree/create`'s
         /// `base` (P613).
         WorktreeBase = "worktreeBase",
+        /// As a daemon feature: `hirdd` stores a project's default permission tier and answers
+        /// `project/setDefaultTier` (P628, proposed).
+        ProjectDefaultTier = "projectDefaultTier",
         ThreadWake = "threadWake",
         ThreadFamilyRetention = "threadFamilyRetention",
         /// The participant can close and reconcile native family Delete operations.
@@ -196,6 +204,12 @@ open_enum! {
         ContextUsage = "contextUsage",
         /// Reports rate limits.
         RateLimits = "rateLimits",
+        /// The harness reports a turn that its account's usage limit ended, distinctly from
+        /// other failures, and when that limit resets (Codex: `usageLimitExceeded` with the
+        /// exhausted window's `resetsAt`; Claude Code: an assistant `error: "rate_limit"` with a
+        /// `rejected` `rate_limit_event`). Settings then offers the instance's **When the limit
+        /// is reached** (`ProviderInstanceConfig.onLimit`, P630).
+        LimitReached = "limitReached",
         /// Can enumerate models.
         ModelList = "modelList",
         // Working with other agents

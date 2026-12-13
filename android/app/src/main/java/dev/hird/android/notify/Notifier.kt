@@ -14,7 +14,11 @@ import dev.hird.android.MainActivity
 import dev.hird.android.R
 import dev.hird.android.core.HubNotifyIds
 import dev.hird.android.core.HubRuntime
-import dev.hird.android.core.HubSummary
+import dev.hird.android.core.NativeController
+import dev.hird.android.core.FrameJson
+import dev.hird.android.core.jsonOf
+import dev.hird.android.core.toJson
+import dev.hird.android.core.list
 import dev.hird.android.core.HirdRuntime
 import dev.hird.android.core.flag
 import dev.hird.android.core.get
@@ -33,8 +37,8 @@ import kotlinx.serialization.json.JsonObject
 /**
  * Notifications drawn from the frames (A21):
  *
- * - the ongoing notification of the foreground service: `shell.trayTooltip` ("HIRD · 2 need
- *   you"), Open and Quit; it runs while `shell.trayOnClose` (Keep running in the background) is on;
+ * - the ongoing notification of the foreground service: the controllers' activity and requests,
+ *   Open and Quit. It runs while `shell.trayOnClose` (Keep running in the background) is on;
  * - one high-importance, sticky notification per thread that needs you (P355), with sound when
  *   the count grows, withdrawn as soon as the thread no longer needs you (answered anywhere);
  *   two or more are summarised as "N requests need you" with the three oldest previewed.
@@ -58,8 +62,7 @@ object Notifier {
     /** What one hub has on screen in the notification shade. */
     private class Feed(val rt: HubRuntime, val scope: CoroutineScope) {
         val slot get() = rt.hub?.slot ?: 0
-        var tooltip = "HIRD"
-        var needs = 0
+        var summary = jsonOf("needs" to 0, "name" to rt.name)
         var keep = true
         val shown = LinkedHashMap<String, Int>()
         val sounded = HashSet<String>()
@@ -78,11 +81,15 @@ object Notifier {
         feeds[rt.key] = feed
         val store = rt.store
         s.launch {
-            snapshotFlow { store.view("shell") }.distinctUntilChanged().collect { shell ->
-                feed.tooltip = shell["trayTooltip"].text ?: "HIRD"
-                feed.needs = shell["needs"].int ?: 0
-                feed.keep = shell["trayOnClose"].flag(true)
-                if (shell != null) service(context)
+            snapshotFlow { store.view("shell") to rt.name }.distinctUntilChanged().collect { (shell, name) ->
+                if (shell == null) return@collect
+                val summary = jsonOf("name" to name, "needs" to (shell["needs"].int ?: 0), "activity" to shell["activity"])
+                val keep = shell["trayOnClose"].flag(true)
+                if (summary != feed.summary || keep != feed.keep) {
+                    feed.summary = summary
+                    feed.keep = keep
+                    service(context)
+                }
             }
         }
         s.launch {
@@ -104,9 +111,6 @@ object Notifier {
                 }
         }
     }
-
-    /** A hub was renamed: the ongoing notification names it again (its requests follow by themselves). */
-    fun renamed(context: Context) = service(context)
 
     fun detach(context: Context, rt: HubRuntime) {
         val feed = feeds[rt.key]?.takeIf { it.rt === rt } ?: return
@@ -143,17 +147,26 @@ object Notifier {
     private fun many() = HirdRuntime.running.size > 1
 
     fun ongoing(context: Context): Notification {
-        val (title, lines) = HubSummary.ongoing(feeds.values.map { HubSummary.Entry(it.rt.name, it.needs, it.tooltip) })
-        val needs = feeds.values.sumOf { it.needs }
+        val hubs = feeds.values.map { it.summary }
+        val summary = if (NativeController.available) {
+            FrameJson.parseToJsonElement(NativeController.ongoing(toJson(hubs).toString()))
+        } else null
+        val title = summary["title"].text ?: "HIRD"
+        val text = summary["text"].text ?: "Keeping your agents in reach"
+        val lines = summary["lines"].list.map { it.str }
+        val needs = summary["needs"].int ?: 0
         val b = Notification.Builder(context, CH_ONGOING)
             .setSmallIcon(R.drawable.ic_stat_hird)
             .setContentTitle(title)
-            .setContentText(if (needs > 0) "Tap to open the next one" else "Keeping your agents in reach")
+            .setContentText(text)
+            .setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOngoing(true).setShowWhen(false).setNumber(needs)
             .setContentIntent(open(context, null, null, 0))
             .addAction(Notification.Action.Builder(null, "Quit", PendingIntent.getService(context, 1,
                 Intent(context, HirdService::class.java).setAction(HirdService.ACTION_QUIT), PendingIntent.FLAG_IMMUTABLE)).build())
-        if (lines.isNotEmpty()) b.setStyle(Notification.InboxStyle().setBigContentTitle(title).also { st -> lines.forEach { st.addLine(it) } })
+        b.setStyle(Notification.BigTextStyle().bigText(
+            if (lines.isEmpty()) text else lines.joinToString("\n")
+        ))
         return b.build()
     }
 
@@ -271,6 +284,9 @@ object Notifier {
     private fun channels(context: Context) {
         val m = manager(context)
         m.createNotificationChannel(NotificationChannel(CH_ONGOING, "Running in the background", NotificationManager.IMPORTANCE_LOW).apply {
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             description = "HIRD keeps the attach to the hub while no window is open"; setShowBadge(true)
         })
         m.createNotificationChannel(NotificationChannel(CH_REQUESTS, "Requests that need you", NotificationManager.IMPORTANCE_HIGH).apply {

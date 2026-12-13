@@ -304,6 +304,20 @@ pub enum HelloOutcome {
     },
 }
 
+impl HubState {
+    pub fn recovering(&self) -> bool {
+        self.reconnecting || self.link_checking
+    }
+
+    /// The Retry surface supersedes the composer's single quiet progress line.
+    pub fn connection_hint(&self) -> Option<&'static str> {
+        if self.offer_recovery { None }
+        else if self.reconnecting { Some("Reconnecting to the hub…") }
+        else if self.link_checking { Some("Checking the connection to the hub…") }
+        else { None }
+    }
+}
+
 /// The hub attachment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HubState {
@@ -315,11 +329,16 @@ pub struct HubState {
     pub thread_family_delete: bool,
     /// The hub automatically settles threads when a newly observed PR merges.
     pub auto_settle_on_pr_merge: bool,
+    pub diagnostic_telemetry: Option<bool>,
+    pub diagnostic_request: Option<u32>,
     pub agent_call_policy: hird_protocol::AgentCallPolicy,
     pub agent_call_quiet_periods: Vec<hird_protocol::AgentCallQuietPeriod>,
     pub time_zone: Option<String>,
     pub effective_time_zone: Option<String>,
     pub thread_wake: bool,
+    /// The hub lists the other machines of its tailnet for **Transfer hub** (`hub/hello`'s
+    /// `tailnetMachines`, P632).
+    pub tailnet_machines: bool,
     /// The hub supports durable sending-device stamps.
     pub message_source: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
@@ -327,6 +346,8 @@ pub struct HubState {
     /// The attach link's probe has gone unanswered a while (P618): the window says it is
     /// checking the connection until a byte arrives or the link is given up.
     pub link_checking: bool,
+    /// The controller has exhausted quiet automatic recovery.
+    pub offer_recovery: bool,
     /// How `hub/hello` ended.
     pub outcome: HelloOutcome,
     /// The hub's build.
@@ -351,6 +372,8 @@ pub struct HubState {
     /// The hub's request reminder as a list (`hub/notifications/subscribe`), for a client that
     /// draws its own notifications; `None` until subscribed (and from a hub without it).
     pub request_feed: Option<hird_protocol::attach::RequestFeed>,
+    /// Latest activity snapshot, absent until a supporting hub sends one.
+    pub activity: Option<hird_protocol::attach::ActivityCounts>,
     /// "Allow the Android client over Tailscale" (`tailscaleAttach`), once known.
     pub tailscale_attach: Option<bool>,
     /// Targets whose first thread index (`thread/sync`) has not answered since `hub/hello`:
@@ -367,6 +390,9 @@ pub struct HubState {
     /// Where the hub can move (`hub/transfer/candidates`), once asked: every target, with
     /// whether it can take the hub and why not (docs/15-hub-transfer.md).
     pub transfer_candidates: Option<Result<Vec<hird_protocol::attach::HubTransferCandidate>, String>>,
+    /// The machines of the hub's tailnet that are not targets yet, from the same answer
+    /// (P632). `None` from an older hub, or before it answered.
+    pub transfer_tailnet: Option<hird_protocol::attach::HubTailnetMachines>,
     /// The transfer of this hub to another machine, as `hub/transfer/progress` last said.
     pub transfer: Option<HubTransfer>,
     /// The hub moved (`hub/moved`): where it is now. Kept until this client stops.
@@ -778,6 +804,13 @@ impl AppState {
     /// Whether an edit, cancel or Send now of this window is in flight for a queued message.
     pub fn queue_busy(&self, key: &ThreadKey, queue_id: &str) -> bool {
         self.transcripts.get(key).is_some_and(|t| t.queue_busy.contains(queue_id))
+    }
+
+    /// Only fresh ordinary messages can wait locally for a verified link.
+    pub fn can_queue_offline(&self, key: &ThreadKey) -> bool {
+        self.hub.hub_id.is_some() && !self.queue_edits.contains_key(key)
+            && crate::header::shell_mode(self, key).is_none()
+            && !self.drafts.get(key).is_some_and(|d| crate::compose::is_compact_command(&d.text))
     }
 
     /// Whether this window may send, steer, and answer on a thread.

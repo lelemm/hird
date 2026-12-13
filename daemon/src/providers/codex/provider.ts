@@ -95,6 +95,7 @@ import {
   type ThreadStatus,
   type ThreadTokenUsage,
   type Turn,
+  isUsageLimit,
   type UserInput,
 } from "./wire.js";
 
@@ -252,6 +253,8 @@ function isHirdPeerOutput(item: ThreadItem): boolean {
 
 interface ThreadState {
   native: NativeId;
+  /** The turn the account's usage limit ended, from Codex's `error` notification (P630). */
+  limitedTurn?: string;
   /** This connection is subscribed (we started, resumed, or forked it on this connection). */
   subscribed: boolean;
   status: ThreadStatus | null;
@@ -1049,6 +1052,9 @@ export class CodexProvider implements HarnessProvider {
       "folderTrust",
       // `account/rateLimits/read` and `account/rateLimits/updated` (D161, codex-cli 0.170.0).
       "rateLimits",
+      // A turn ended by the account's usage limit: `TurnError.codexErrorInfo` is
+      // `usageLimitExceeded`, and the used-up window carries `resetsAt` (P630, codex-cli 0.172.0).
+      "limitReached",
     ];
     // `thread/shellCommand` (P344, codex-cli 0.170.0 and 0.172.0).
     if (this.offersShellCommand()) caps.push("userShellCommand");
@@ -3008,6 +3014,7 @@ export class CodexProvider implements HarnessProvider {
       case "error": {
         const err = (p.error ?? {}) as Record<string, unknown>;
         const retry = p.willRetry === true;
+        if (!retry && isUsageLimit(err) && typeof p.turnId === "string") st.limitedTurn = p.turnId;
         this.notice(st, p, retry ? "warning" : "error", String(err.message ?? "Codex reported an error"), { willRetry: retry, details: err.additionalDetails ?? null });
         return;
       }
@@ -3155,7 +3162,11 @@ export class CodexProvider implements HarnessProvider {
       }
     }
     let recoverFromNative = false;
-    const completion = this.emitTerminal({ type: "turnCompleted", thread: native, turnId, status: nativeStatus, error, usage, at: new Date().toISOString() }, () => {
+    const limited = nativeStatus === "failed" && (isUsageLimit(turn.error) || st.limitedTurn === turnId);
+    if (st.limitedTurn === turnId) delete st.limitedTurn;
+    const resetsAt = limited ? this.limits.exhaustedReset() : null;
+    const completion = this.emitTerminal({ type: "turnCompleted", thread: native, turnId, status: nativeStatus, error, usage, at: new Date().toISOString(),
+      ...(limited ? { limit: { resetsAt } } : {}) }, () => {
       if (st.promptBlock?.turnId === turnId) delete st.promptBlock;
       if (st.promptAccepted === turnId) delete st.promptAccepted;
       if (st.steerAdmission?.turnId === turnId) delete st.steerAdmission;

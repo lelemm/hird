@@ -58,6 +58,10 @@ pub(super) fn advanced(app: &HirdApp) -> Value {
     let send = selector_row("sendKey", shared::SEND_KEY, Some(source.send_key_caption),
         "sendKey", "advanced.sendKey", source.send_key);
     let mut hub = vec![toggle_row("hubAlways", "advanced.always", &source.always)];
+    hub.push(toggle_row("diagnosticTelemetry", "advanced.diagnosticTelemetry", &shared::Toggle {
+        name: "Diagnostic telemetry", caption: "Share phone connection events with this hub and its agents. Excludes messages, audio and addresses.",
+        on: app.client.state.hub.diagnostic_telemetry == Some(true), disabled: None,
+    }));
     hub.push(toggle_row("autoSettle", "advanced.autoSettle", &shared::Toggle {
         name: "Auto settle on PR merge", caption: "Automatically settle threads on new pull request merges. Does not change existing merged threads.",
         on: app.client.state.hub.auto_settle_on_pr_merge, disabled: None,
@@ -114,11 +118,34 @@ fn transfer_section(app: &HirdApp) -> Value {
     };
     // Progress keeps the existing action wiring while the transfer section is open.
     rows.extend(transfer_progress_row(view.progress));
+    if let Some(tailnet) = &view.tailnet {
+        rows.extend(tailnet_rows(tailnet));
+    }
     with(auxiliary_section("transfer", model::TRANSFER_TITLE, rows), json!({
         "inlineActions": true,
         "detail": model::TRANSFER_DESCRIPTION,
         "actions": [header_action("transfer", "refresh", "hub.transferRefresh", model::TRANSFER_REFRESH, None)],
     }))
+}
+
+/// **Other machines on your tailnet** (P632): a heading row, then one row per machine whose
+/// action opens **Add an SSH connection** with it filled in.
+#[cfg(feature = "hub")]
+fn tailnet_rows(view: &hird_core::settings::hubs::TailnetView) -> Vec<Value> {
+    use hird_core::settings::hubs as model;
+    let mut rows = vec![json!({ "id": "tailnetMachines", "anchor": "settings.row.tailnetMachines",
+        "label": model::TAILNET_TITLE, "detail": model::TAILNET_DESCRIPTION, "layout": "setting", "bold": true })];
+    if let Some(line) = &view.line {
+        rows.push(json!({ "id": "tailnetStatus", "layout": "settingContinuation", "detail": line }));
+    }
+    rows.extend(view.machines.iter().enumerate().map(|(index, m)| {
+        let id = format!("tailnetMachine.{index}");
+        let mut row = action_row(&id, &m.name, Some(&m.caption), "hub.tailnetAdd", model::TAILNET_ADD);
+        row["actions"][0]["values"] = json!({ "host": m.host });
+        row["bold"] = json!(false);
+        row
+    }));
+    rows
 }
 
 pub(super) fn about(app: &HirdApp) -> Value {

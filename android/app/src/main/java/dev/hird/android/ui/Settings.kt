@@ -246,6 +246,27 @@ private fun SettingsPage(view: JsonElement?, send: (String, Any?) -> Unit, pageT
                     SettingsRow(row, "$sid/${row["id"].str}/", drafts, send)
                 }
             }
+            if (view["page"].str == "advanced") {
+                val events = dev.hird.android.core.HirdRuntime.selected?.diagnostics?.timeline?.sortedBy { it.atMs }
+                if (events != null) {
+                    item("connection-history") {
+                        Column(Modifier.fillMaxWidth().padding(top = metrics.xl, bottom = metrics.s)) {
+                            T("Phone connection history", type.heading)
+                            T("Up to 128 events for this hub, newest first. Times are local to this phone. HIRD shares this history with the hub on reconnect or request.", type.small, c.muted)
+                        }
+                    }
+                    items(events.size) { index ->
+                        val event = events[events.lastIndex - index]
+                        val time = remember(event.atMs) {
+                            java.text.SimpleDateFormat("MMM d HH:mm:ss.SSS", Locale.getDefault()).format(java.util.Date(event.atMs))
+                        }
+                        Column(Modifier.fillMaxWidth().padding(vertical = metrics.xs)) {
+                            T(time, type.small, c.muted)
+                            T(event.description(), type.ui)
+                        }
+                    }
+                }
+            }
             if (view["page"].str == "advanced" && android.os.Build.VERSION.SDK_INT >= 34) item("phone-call-display") {
                 val context = LocalContext.current
                 Column(Modifier.fillMaxWidth().padding(top = metrics.xl)) {

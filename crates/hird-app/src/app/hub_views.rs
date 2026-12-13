@@ -10,6 +10,9 @@ use crate::attach::LinkStatus;
 pub(crate) use hird_core::settings::hubs::{HubRow, TransferChoice, TransferProgress, TransferView};
 use hird_core::settings::hubs::{MoveKind, confirm_text};
 
+/// Why a tailnet machine cannot open the SSH form now.
+pub(crate) const TAILNET_BUSY: &str = "Finish the SSH setup or Revoke that is running first.";
+
 /// Settings → Advanced → Hub → **Update HIRD on <pc>** (P403, P453): a window newer than the
 /// hub on another computer brings it to the window's build, the way the phone does.
 #[derive(Clone, Debug, PartialEq)]
@@ -236,7 +239,32 @@ impl HirdApp {
             _ => MoveKind::Server,
         };
         let confirm = picked_choice.map(|c| confirm_text(&c.label, kind(&c.target), c.warning.as_deref()));
-        TransferView { choices, picked, can_start, progress, confirm }
+        let tailnet = hub.transfer_tailnet.as_ref().filter(|_| hub.tailnet_machines && hub.attached)
+            .map(hird_core::settings::hubs::tailnet_view);
+        TransferView { choices, picked, can_start, progress, confirm, tailnet }
+    }
+
+    /// **Other machines on your tailnet** → a machine (P632): opens **Add an SSH connection**
+    /// with its name and host filled in, on Settings → Targets. Nothing is contacted until the
+    /// user presses Setup; the host must be one the hub listed.
+    pub(crate) fn open_tailnet_machine(&mut self, host: &str) -> Result<(), String> {
+        let hub = &self.client.state.hub;
+        let machine = hub.transfer_tailnet.as_ref().filter(|_| hub.tailnet_machines)
+            .and_then(|g| g.machines.iter().find(|m| m.host == host))
+            .ok_or("This machine is no longer listed. Refresh and try again.")?;
+        // A running setup or Revoke keeps its panel: replacing it would lose its outcome.
+        if crate::settings::targets::ssh_busy(self) {
+            return Err(TAILNET_BUSY.into());
+        }
+        let mut panel = crate::settings::SshPanel::new(self.now(), None);
+        panel.name = machine.name.clone();
+        panel.host = machine.host.clone();
+        crate::settings::targets::cancel_import(self);
+        self.ui.set.ssh = Some(panel);
+        self.ui.set.revoke = None;
+        self.ui.transfer_confirm = None;
+        self.apply(vec![super::Action::SettingsPage(hird_core::settings::Page::Targets)]);
+        Ok(())
     }
 
     /// While Settings → Advanced is shown, the hub is asked once where it could move.
@@ -710,6 +738,27 @@ pub(crate) mod tests {
         assert!(std::sync::Arc::ptr_eq(&app.hub.as_ref().unwrap().attach, &stuck), "back in view: the attempt goes on");
         app.check_hub_link(true);
         assert!(!std::sync::Arc::ptr_eq(&app.hub.as_ref().unwrap().attach, &stuck), "a network change starts a new one");
+    }
+
+    #[test]
+    fn automatic_recovery_keeps_the_retry_surface_hidden_until_the_grace_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let mut app = window(AttachConfig { remote: Some(address), ..local(dir.path()) });
+        wait(&mut app, "the attempt did not fail", |a| a.hub.as_ref().unwrap().next_reattach.is_some());
+        assert!(app.client.state.hub.offer_recovery, "first connection failed");
+        let h = app.hub.as_mut().unwrap();
+        h.established = true;
+        h.mobile_vpn = true;
+        h.lost_since = Some(Instant::now());
+        h.next_reattach = Some(Instant::now() + Duration::from_secs(60));
+        app.hub_upkeep();
+        assert!(!app.client.state.hub.offer_recovery);
+        assert!(app.client.state.hub.connection_hint().is_some());
+        app.hub.as_mut().unwrap().lost_since = Some(Instant::now() - super::super::QUIET_RECONNECT);
+        app.hub_upkeep();
+        assert!(app.client.state.hub.offer_recovery);
+        assert!(app.client.state.hub.connection_hint().is_none());
     }
 
     #[test]

@@ -579,6 +579,18 @@ catalogue! {
         /// Discover preview servers owned by the target user.
         PreviewPorts = "preview/ports" as PREVIEW_PORTS:
             t::Empty => t::PreviewPortsResult, HostToDaemon, request Control, response Bulk;
+        /// The candidate RDP servers this target reaches, each probed (docs/18-desktop.md).
+        DesktopEndpoints = "desktop/endpoints" as DESKTOP_ENDPOINTS:
+            t::Empty => t::DesktopEndpointsResult, HostToDaemon, request Control, response Control;
+        /// Ask an RDP server what it accepts, one method at a time, without signing in.
+        DesktopProbe = "desktop/probe" as DESKTOP_PROBE:
+            t::DesktopProbeParams => t::DesktopProbeResult, HostToDaemon, request Control, response Control;
+        /// Host the Entra sign-in page on the target. Secret, never journaled or retried.
+        DesktopEntraSignIn = "desktop/entraSignIn" as DESKTOP_ENTRA_SIGN_IN:
+            t::DesktopEntraSignInParams => t::DesktopEntraSignInResult, HostToDaemon, request Control, response Control;
+        /// Idempotently remove the per-user SDK and leftover WebView profiles.
+        DesktopEntraSignInRemove = "desktop/entraSignInRemove" as DESKTOP_ENTRA_SIGN_IN_REMOVE:
+            t::DesktopEntraSignInRemoveParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Declare an upload; returns its id and data stream, or that the content exists.
         UploadBegin = "upload/begin" as UPLOAD_BEGIN:
             t::UploadBeginParams => t::UploadBeginResult, HostToDaemon, request Control, response Control;
@@ -652,6 +664,9 @@ catalogue! {
 
         ProjectSetDiscovery = "project/setDiscovery" as PROJECT_SET_DISCOVERY:
             t::ProjectSetDiscoveryParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
+        /// Set the permission tier a project's new threads start in (P628, `projectDefaultTier`).
+        ProjectSetDefaultTier = "project/setDefaultTier" as PROJECT_SET_DEFAULT_TIER:
+            t::ProjectSetDefaultTierParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
         /// Delete a project; its folder and threads are untouched.
         ProjectDelete = "project/delete" as PROJECT_DELETE:
             t::ProjectDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;

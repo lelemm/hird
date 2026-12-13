@@ -124,7 +124,12 @@ window.
 
 The hub keeps no audio and no transcript: nothing is cached or written. If the window
 disconnects the hub sends `voice/cancel`; it does the same for the dictations of an earlier
-connection of the same window run when that run says hello again (`viewLease`, P618). If the target connection drops the hub sends the
+connection of the same window run when that run says hello again (`viewLease`, P618).
+The old socket can no longer start dictations. If a start already reached the target,
+the hub waits for the answer and cancels any stream it opened before forwarding a new
+start for the same lease, target and thread. Only one replacement waits there. It has
+its own operation id. A target disconnect fails it before dispatch. Voice calls have
+their own lifecycle. If the target connection drops the hub sends the
 window `hub/voice/ended` with an error. A window that overruns its credit has its dictation
 cancelled. `voice/*` is refused through `hub/request` ("use the hub voice methods").
 

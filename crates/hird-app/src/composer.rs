@@ -867,7 +867,9 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, k
                 }
                 ui.add_space(space::S);
                 // The hint: the queue's, an edit's, `!` mode's, or why sending waits.
-                let hint = if editing {
+                let hint = if let Some(progress) = app.client.state.hub.connection_hint() {
+                    Some(progress.to_owned())
+                } else if editing {
                     Some("Editing a queued message".to_owned())
                 } else if let Some(h) = dimmed_hint.as_ref().or(question_hint.as_ref()) {
                     Some(h.clone())
@@ -2071,7 +2073,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut HirdApp, id: u64, title_ri
             actions.push(Action::StartDraft(id));
         }
         if let Some(target) = &target_name {
-            let row = draft_row(&providers, target, &d);
+            let row = hird_core::controls::draft_row_in(&providers, target, &d, hird_core::project_defaults::draft_tier(&app.client.state, &d));
             control_row(ui, app, &row, &Target::Draft(id), actions);
         } else {
             terminal_control(ui, app, &Target::Draft(id));

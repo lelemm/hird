@@ -14,7 +14,7 @@
 // `rateLimitsByLimitId` is scoped, labelled with its `limitName` (or id).
 
 import type { RateLimitAccount, RateLimitWindow } from "../../protocol/generated/types.js";
-import { accountKey, fromUnixSeconds, mergeWindows, nowIso, sameReport, wholePercent, windowLabel, type RateLimitReport } from "../ratelimits.js";
+import { accountKey, exhaustedReset, fromUnixSeconds, mergeWindows, nowIso, sameReport, wholePercent, windowLabel, type RateLimitReport } from "../ratelimits.js";
 
 export interface CodexRateLimitWindow {
   usedPercent?: number | null;
@@ -130,6 +130,11 @@ export class CodexRateLimits {
     this.windows = mergeWindows(this.windows, next);
     this.at = nowIso(this.now());
     this.changed();
+  }
+
+  /** When the used-up windows reset (P630), from the last read and updates. */
+  exhaustedReset(): string | null {
+    return exhaustedReset(this.windows, this.now());
   }
 
   report(): RateLimitReport | null {

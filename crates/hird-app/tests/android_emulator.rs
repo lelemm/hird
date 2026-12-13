@@ -1,6 +1,6 @@
 //! A rig for checking the Android app itself on an emulator against a real hub (P616–P620): a
 //! real hub on a temporary socket, the real `hirdd` bundle on its fake provider (which also
-//! transcribes and takes voice calls) as the one target, and the shaped, tapped loopback proxy
+//! transcribes and can ring the phone, then refuses setup) as the one target, and the shaped, tapped loopback proxy
 //! of [`link::Link`] on a fixed port. The emulator reaches it at `10.0.2.2:<port>`:
 //!
 //! ```sh
@@ -85,7 +85,7 @@ impl Rig {
 
     fn new_thread(&mut self, text: &str) -> Result<String, String> {
         let op = self.op();
-        let p = json!({ "opId": op, "instance": self.instance, "cwd": self.cwd, "input": [{ "type": "text", "text": text }] });
+        let p = json!({ "opId": op, "instance": self.instance, "cwd": self.cwd, "agents": "allow", "input": [{ "type": "text", "text": text }] });
         Ok(self.routed("thread/start", p)?["threadId"].as_str().unwrap_or_default().to_owned())
     }
 
@@ -242,7 +242,7 @@ fn android_emulator_rig() {
 
     let link = Link::start_on(&format!("127.0.0.1:{port}"), socket.clone(), Shape::mobile());
     let tap = link.tap.clone();
-    *tap.keep.lock().unwrap() = ["hub/hello", "hub/compression", "voice", "op/settle", "visibility", "requestsPatch", "hub/ping", "notify hub/notifications/requests", "Call", "call", "hub/index/rows", "hub/view/get", "hub/subscribe", "thread/subscribe", "thread/sync"]
+    *tap.keep.lock().unwrap() = ["hub/notifications/activity", "hub/hello", "hub/compression", "voice", "op/settle", "visibility", "requestsPatch", "hub/ping", "notify hub/notifications/requests", "Call", "call", "hub/index/rows", "hub/view/get", "hub/subscribe", "thread/subscribe", "thread/sync"]
         .map(String::from)
         .to_vec();
     let lossy = Arc::new(AtomicBool::new(false));
@@ -284,8 +284,8 @@ fn android_emulator_rig() {
         let now = Instant::now();
         let out: String = match cmd.as_str() {
             "help" => "keep <key part> | mark [name] | snap [name] [rows] | kept [n] [filter] | full [n] [filter] | log <secs> | target [name] | stall <ms> | drop | offline 0|1 | lossy 0|1 | \
-                       threads | new <alias> <text> | turn <thread> <text> | stream <thread> <words> | approve <thread> [title] | call <thread> | \
-                       requests | allow <thread> <request> | count <thread> <needle> | quit\n".into(),
+                       threads | new <alias> <text> | turn <thread> <text> | rpc <method> <json> | stream <thread> <words> | approve <thread> [title] | call <thread> | \
+                       read-all | requests | allow <thread> <request> | count <thread> <needle> | quit\n".into(),
             "keep" => {
                 tap.keep.lock().unwrap().push(a.clone());
                 format!("keeping messages whose key contains {a:?}\n")
@@ -355,6 +355,11 @@ fn android_emulator_rig() {
                 Err(e) => format!("error {e}\n"),
             },
             "turn" => rig.turn(&a, &b).map_or_else(|e| format!("error {e}\n"), |v| format!("{v}\n")),
+            // Any request to the target, its params as JSON (e.g. adding a second fake instance).
+            "rpc" => match serde_json::from_str::<Value>(&b) {
+                Ok(params) => rig.routed(&a, params).map_or_else(|e| format!("error {e}\n"), |v| format!("{v}\n")),
+                Err(e) => format!("error params: {e}\n"),
+            },
             "stream" => {
                 let n: usize = b.parse().unwrap_or(600);
                 let text = format!("/fake pace 10\n/fake say STREAMGO {} STREAMEND", words("s", n));
@@ -367,6 +372,16 @@ fn android_emulator_rig() {
             "call" => rig
                 .turn(&a, "/fake mesh call_user {\"reason\":\"The deploy needs your decision\"}")
                 .map_or_else(|e| format!("error {e}\n"), |v| format!("{v}\n")),
+            "read-all" => {
+                let views = rig.side.request_blocking("hub/view/get", json!({}), Duration::from_secs(10)).unwrap();
+                let entries: Vec<_> = views["views"].as_array().unwrap().iter()
+                    .filter(|v| v["unseen"] == true)
+                    .map(|v| json!({ "target": v["target"], "threadId": v["threadId"], "unseen": false })).collect();
+                if !entries.is_empty() {
+                    rig.side.request_blocking("hub/view/setMany", json!({ "entries": entries }), Duration::from_secs(10)).unwrap();
+                }
+                format!("marked {} read\n", entries.len())
+            }
             "requests" => rig.requests.iter().map(|r| format!("{r}\n")).collect(),
             "allow" => {
                 let op = rig.op();
