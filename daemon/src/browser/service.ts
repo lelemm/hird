@@ -166,7 +166,7 @@ export class TargetBrowserService {
     // confirmed by this profile, without attaching a debugger or waiting for an agent.
     for (const o of open) {
       const thread = this.bridge.owner(c.pairing.id, o.tabId);
-      if (thread) this.remember(c.pairing.id, o, thread);
+      if (thread) this.remember(c, o, thread);
     }
     for (const [name, t] of this.tabs) {
       if (t.pairing !== c.pairing.id) continue;
@@ -329,8 +329,9 @@ export class TargetBrowserService {
     if (!this.granted(pairing, threadId)) throw new RpcError("policy_denied", "The user has not allowed this thread's agents to use this browser profile.");
   }
 
-  private remember(pairing: string, o: OpenTab, threadId: string): AgentTab {
-    const name = tabName(pairing, o.tabId);
+  private remember(conn: Connection, o: OpenTab, threadId: string): AgentTab {
+    const pairing = conn.pairing.id;
+    const name = tabName(conn, o.tabId);
     const known = [...this.tabs.values()].find(t => t.pairing === pairing && t.tabId === o.tabId);
     if (known) return known;
     const tab: AgentTab = { name, threadId, pairing, tabId: o.tabId, windowId: o.windowId,
@@ -354,7 +355,7 @@ export class TargetBrowserService {
       this.bridge.pruneOwners(conn.pairing.id, ids);
       for (const [name, t] of this.tabs) if (t.pairing === conn.pairing.id && !t.threadId && !ids.has(t.tabId)) this.tabs.delete(name);
       for (const o of open) {
-        const t = this.remember(conn.pairing.id, o, this.bridge.owner(conn.pairing.id, o.tabId) ?? "");
+        const t = this.remember(conn, o, this.bridge.owner(conn.pairing.id, o.tabId) ?? "");
         if (o.url.startsWith("chrome-extension://") || o.url.startsWith("devtools://")) continue;
         out.push({ tab: t.name, url: o.url || t.url, title: o.title, loading: o.status === "loading" });
       }
@@ -411,7 +412,7 @@ export class TargetBrowserService {
     const w = await conn.call("windows.create", { url: "about:blank", focused: false });
     const t0 = w.tabs?.[0];
     if (!t0) throw new RpcError("internal_error", "The browser did not open a window.");
-    const tab: AgentTab = { name: tabName(conn.pairing.id, t0.tabId), threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
+    const tab: AgentTab = { name: tabName(conn, t0.tabId), threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
       url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
     this.tabs.set(tab.name, tab);
     this.own(tab, threadId);
@@ -694,10 +695,11 @@ function summarize(action: BrowserAction, tab: AgentTab): string {
 }
 
 /**
- * A tab's handle: its pairing and the browser's own tab id, so the same tab keeps its handle
- * when `hirdd` restarts and a handle never moves to another tab (the browser does not reuse a
- * tab id while it runs).
+ * A tab's handle: its pairing, the browser run and the browser's own tab id, so the same tab
+ * keeps its handle when `hirdd` restarts, and a handle never moves to another tab: the browser
+ * does not reuse a tab id while it runs, and a new run gives every tab a new handle.
  */
-function tabName(pairing: string, tabId: number): string {
-  return `tb-${pairing.replace(/^p-/, "").slice(0, 6).toLowerCase()}-${tabId}`;
+function tabName(conn: Connection, tabId: number): string {
+  const run = (conn.info?.session ?? "").replace(/^s-/, "").slice(0, 4).toLowerCase() || "0";
+  return `tb-${conn.pairing.id.replace(/^p-/, "").slice(0, 6).toLowerCase()}${run}-${tabId}`;
 }
