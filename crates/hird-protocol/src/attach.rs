@@ -772,6 +772,18 @@ pub fn apply_index_patch(base: &crate::ThreadSummary, patch: &IndexPatch) -> Opt
 #[serde(rename_all = "camelCase")]
 pub struct ClientVisibilityParams {
     pub background: bool,
+    /// When returning, replay the selected live view in this round trip if possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<ResumeView>,
+}
+
+/// A position already applied by the returning window (P703).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeView {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
+    pub position: crate::JournalPosition,
 }
 
 /// `hub/client/visibility` result: the open threads whose live events this client missed

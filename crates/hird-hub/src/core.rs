@@ -1624,7 +1624,7 @@ impl Core {
             attach::names::INDEX_ROWS => self.index_rows(client, id, params),
             attach::names::INDEX_GET => Some(parse::<attach::ThreadRef>(params).map(|t| to_value(&self.index_get(client, &t)))),
             attach::names::CLIENT_VISIBILITY => Some(parse::<attach::ClientVisibilityParams>(params)
-                .map(|p| to_value(&self.client_visibility(client, p.background)))),
+                .map(|p| to_value(&self.client_visibility(client, p)))),
             attach::names::NOTIFICATIONS_SUBSCRIBE => {
                 if let Some(c) = self.clients.get_mut(&client) {
                     c.feed = true;
@@ -3928,16 +3928,22 @@ impl Core {
     /// live events, so nothing it is sent can arrive ahead of what it missed.
     fn catch_up(&mut self, client: ClientKey, key: &Key, request: &ThreadSubscribeParams) {
         let (Some(epoch), Some(after)) = (request.epoch, request.after_seq) else { return };
-        let Some(head) = self.committed.get(key).copied() else { return };
-        if head.epoch != epoch || after >= head.seq {
-            return;
+        if self.replay_since(client, key, JournalPosition { epoch, seq: after }) {
+            self.caught_up.insert((client, key.clone()), after);
         }
-        let Some(missed) = self.rings.since(key, epoch, after, head) else { return };
-        self.caught_up.insert((client, key.clone()), after);
+    }
+
+    /// Replay only a complete gap. Both subscribe and the foreground transition
+    /// run on the core loop, before newer live events can pass the replay.
+    fn replay_since(&mut self, client: ClientKey, key: &Key, position: JournalPosition) -> bool {
+        let Some(head) = self.committed.get(key).copied() else { return false };
+        if head.epoch != position.epoch || position.seq >= head.seq { return false; }
+        let Some(missed) = self.rings.since(key, position.epoch, position.seq, head) else { return false };
         if let Some(c) = self.clients.get_mut(&client) {
             c.outbox.replayed(key, head.seq);
         }
         self.send_thread_events(client, &key.0, missed);
+        true
     }
 
     /// The answer to a window's subscription: `replay` from its own position when it was
