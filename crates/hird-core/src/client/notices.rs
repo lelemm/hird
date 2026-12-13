@@ -7,9 +7,6 @@ use super::{Client, HostUpdatePhase, ThreadKey};
 /// A live condition and the subject that owns its lifetime.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NoticeCondition {
-    HubLink,
-    /// The attach link is being checked (its own condition: dismissing it never hides a loss).
-    HubLinkCheck,
     TargetLink(TargetId),
     DaemonRestart(TargetId),
     DaemonUpdateFailed(TargetId),
@@ -328,29 +325,19 @@ mod notice_tests {
     }
 
     #[test]
-    fn checking_the_hub_link_is_said_while_it_lasts_and_gives_way_to_a_loss() {
+    fn automatic_recovery_has_one_hint_and_no_dismissible_notice() {
         let mut c = client();
-        let checking = |c: &Client| c.errors.iter().filter(|n| n.condition == Some(NoticeCondition::HubLinkCheck)).count();
         c.set_link_checking(true);
-        c.set_link_checking(true);
-        assert_eq!(checking(&c), 1, "said once");
-        assert!(c.state.hub.link_checking);
-        c.set_link_checking(false);
-        assert_eq!(checking(&c), 0, "gone when the hub answers");
-        c.set_link_checking(true);
+        assert_eq!(c.state.hub.connection_hint(), Some("Checking the connection to the hub…"));
         c.connection_lost();
-        assert_eq!(checking(&c), 0, "the loss replaces it");
-        assert!(!c.state.hub.link_checking);
-        assert!(c.errors.iter().any(|n| n.condition == Some(NoticeCondition::HubLink)));
         c.set_link_checking(true);
-        assert_eq!(checking(&c), 0, "never while detached");
-    }
-
-    #[test]
-    fn hub_notice_clears_only_after_a_successful_hello() {
-        assert_occurrences(&mut client(), Client::connection_lost,
-            |c| c.on_result(Call::Hello, json!({ "build": "test", "targets": [] })),
-            NoticeCondition::HubLink);
+        assert_eq!(c.state.hub.connection_hint(), Some("Reconnecting to the hub…"));
+        assert!(c.window_notice().is_none());
+        c.state.hub.offer_recovery = true;
+        assert_eq!(c.state.hub.connection_hint(), None);
+        c.on_result(Call::Hello, json!({ "build": "test", "targets": [] }));
+        assert_eq!(c.state.hub.connection_hint(), None);
+        assert!(!c.state.hub.offer_recovery);
     }
 
     #[test]

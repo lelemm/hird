@@ -78,7 +78,10 @@ For language selection, hirdd sends one `developer` initial item:
 > Keep code identifiers, file names and commands exactly as they are.
 
 The name is the tag's English name (`Intl.DisplayNames`; the tag itself where there is none).
-Codex's prompt, the backing model's instructions, the model and the voice are untouched.
+The voice prompt, model and voice are unchanged.
+For all calls, hirdd sets `realtimeStartInstructions` and `realtimeEndInstructions` for the
+backing agent. Session creation is setup only. Neither it nor closure proves a conversation
+took place. The backing agent still handles voice delegations on the same thread.
 
 **Protocol.** `VoiceCallStartParams.language?` — a BCP-47 tag (2–3 letter language, optional
 subtags, at most 35 characters; anything else is `invalid_params`). Additive: `hirdd` announces
@@ -345,8 +348,18 @@ The phone identifies the hub, target, agent and exact thread, including when its
   range (Android uses a time picker). Multiple or overlapping ranges are allowed; equal start
   and end is invalid. A ring is refused during any range, or withdrawn if a range starts
   while ringing. A connected call is not ended by a quiet period setting change.
-- The invitation expires after 45 seconds. Accepting claims its exact ID, source and selected
-  Android client before forwarding SDP; only that successful provider start returns answered.
+- A ring expires after 45 seconds. Answer reserves that exact invitation on the selected
+  Android client before ICE gathering. Desktop activity and quiet periods withdraw only
+  unanswered rings. Setup has a separate 45-second limit from Answer, including ICE gathering,
+  provider setup and the phone's confirmation. For older phones the matching offer makes
+  the reservation. A duplicate Answer cannot extend it. Forwarding SDP still requires a
+  single successful claim matching the invitation ID, source, thread and selected phone.
+- The hub returns `answered` only after the provider has sent its answer **and** that phone
+  reports WebRTC ready for the matching call. This cannot guarantee audible speech.
+  A failed start, End before readiness or a media timeout returns `unavailable`. The hub
+  stops a timed-out session on an attached phone, including a late provider acceptance.
+  Losing the phone during setup leaves the result uncertain. A live session can be resumed
+  explicitly as above, without changing the original result.
   The exact accepted invitation also supplies its reason to the realtime session as startup
   context. The voice model is instructed to explain the reason at its first opportunity and
   consult the backing agent on the same thread for details, rather than asking the user to
@@ -374,7 +387,8 @@ The phone identifies the hub, target, agent and exact thread, including when its
   confirmed endpoint, not an independent AudioManager request.
 - The screen offers **Try again in 15 minutes**, **30 minutes**, **1 hour**, **I'll call back
   later**, and **Decline**. The original MCP call polls an operation-scoped result for the
-  invitation lifetime. A timed response explicitly instructs that caller to reuse
+  ringing and setup periods. A timed-out status read can be repeated on that same link.
+  HIRD never replays a submission. A timed response explicitly instructs that caller to reuse
   `wake_me_in` for the requested delay, then consider another call subject to the same policy
   and gates. No additional scheduler or automatic hub redial is introduced. Decline,
   no answer, uncertain outcome and “I'll call back later” do not authorize retries.
@@ -382,7 +396,9 @@ The phone identifies the hub, target, agent and exact thread, including when its
 Wire additions: `mesh/agentCallPolicy`, `mesh/agentCall` (op), `mesh/agentCallStatus`
 return hub policy, ring admission and typed result respectively. Attach notifications
 `hub/voiceCall/incoming` carry the invitation snapshot to the selected Android client only;
-`hub/voiceCall/dismissIncoming` responds to that exact ID with a finite choice.
+`hub/voiceCall/answerIncoming` reserves it and `hub/voiceCall/dismissIncoming` responds to that
+exact ID with a finite choice. Android's `shell.voiceCallStart` carries a local `attemptId`
+echoed in `shell.voiceCall` so two identical failures are distinguishable.
 `hub/voiceCall/start.incomingCallId` binds an accepted invitation to the normal start.
 No raw daemon call method is available via the generic window request envelope.
 

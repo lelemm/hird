@@ -49,6 +49,7 @@ class CallPeer(context: Context, private val listener: Listener) {
     private var gatherTimeout: ScheduledFuture<*>? = null
     @Volatile private var closed = false
     private var offered = false
+    private val readiness = CallReadiness()
     private val gathering = CallOfferGathering()
 
     /** Makes the peer, creates the offer and reports it through [Listener.onOffer] once gathered. */
@@ -134,10 +135,11 @@ class CallPeer(context: Context, private val listener: Listener) {
             override fun onBufferedAmountChange(previousAmount: Long) {}
             // The sideband (Codex's websocket) carries the events; nothing is read here.
             override fun onMessage(buffer: DataChannel.Buffer?) {}
-            override fun onStateChange() {
-                when (dc.state()) {
-                    DataChannel.State.OPEN -> if (!closed && p.iceConnectionState() in READY_ICE) listener.onConnected()
-                    DataChannel.State.CLOSED -> fail("The call's event channel closed.")
+            override fun onStateChange() = post {
+                if (closed) return@post
+                when (channel?.state()) {
+                    DataChannel.State.OPEN -> if (readiness.channelOpened()) listener.onConnected()
+                    DataChannel.State.CLOSING, DataChannel.State.CLOSED -> fail("The call's event channel closed.")
                     else -> {}
                 }
             }
@@ -183,12 +185,13 @@ class CallPeer(context: Context, private val listener: Listener) {
 
     private val observer = object : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
-        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) = post {
+            if (closed) return@post
             when (state) {
-                PeerConnection.IceConnectionState.DISCONNECTED -> if (!closed) listener.onLost()
+                PeerConnection.IceConnectionState.DISCONNECTED -> if (readiness.iceLost()) listener.onLost()
                 PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED ->
-                    if (!closed && channel?.state() == DataChannel.State.OPEN) listener.onConnected()
-                PeerConnection.IceConnectionState.FAILED -> fail("No network path to the call.")
+                    if (readiness.iceConnected()) listener.onConnected()
+                PeerConnection.IceConnectionState.FAILED, PeerConnection.IceConnectionState.CLOSED -> fail("No network path to the call.")
                 else -> {}
             }
         }
@@ -224,7 +227,6 @@ class CallPeer(context: Context, private val listener: Listener) {
     }
 
     companion object {
-        private val READY_ICE = setOf(PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED)
         /** Codex's voice host waits 15 s for the gathering. */
         const val GATHER_MS = 15_000L
         @Volatile private var initialized = false
