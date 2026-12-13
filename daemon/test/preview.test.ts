@@ -7,12 +7,13 @@ import * as net from "node:net";
 import { FrameDecoder } from "../src/protocol/frame.js";
 import { destination } from "../src/session/tunnels.js";
 import { linuxPorts, macPorts, windowsPorts } from "../src/session/preview-ports.js";
-import { client, startDaemon, tmpHome, until } from "./helpers.js";
+import { TestClient, startDaemon, tmpHome, until } from "./helpers.js";
 
-async function setup(t: TestContext, connection: (socket: net.Socket) => void) {
+async function setup(t: TestContext, connection: (socket: net.Socket) => void, compression: string[] = []) {
   const home = tmpHome();
   const daemon = await startDaemon(home);
-  const peer = await client(daemon);
+  const peer = await TestClient.connect(daemon.socketPath);
+  await peer.initialize("c_test", "test-host", false, [], compression);
   const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
     sockets.add(socket);
@@ -59,6 +60,24 @@ test("duplex echo pauses at zero credit and resumes across multiple windows", as
   assert.deepEqual(Buffer.concat(received), input);
   peer.notify("tunnel/close", { stream });
   await until(() => !sockets.size, "host close reaches socket");
+});
+
+test("only a tunnel opened opaque sends its banner outside negotiated compression", async (t) => {
+  const { peer, port } = await setup(t, s => s.end("banner"), ["deflate"]);
+  await assert.rejects(peer.request("tunnel/open", { port, initialCredit: 6, opaque: "true" }), { code: "invalid_params" });
+  const plain: number[] = [];
+  for (const opaque of [true, false]) {
+    const { stream } = await peer.request("tunnel/open", { port, initialCredit: 6, opaque });
+    if (opaque) plain.push(stream);
+    await until(() => peer.notifications.find(n => n.method === "tunnel/close" && n.params.stream === stream));
+  }
+  const outer = new FrameDecoder();
+  outer.push(Buffer.concat(peer.rawIn));
+  const streams: number[] = [];
+  for (let f = outer.nextOuter(true); f; f = outer.nextOuter(true)) {
+    if (f.kind === "data") streams.push(f.stream);
+  }
+  assert.deepEqual([...new Set(streams)], plain);
 });
 
 test("remote EOF follows the last credited data frame", async (t) => {
