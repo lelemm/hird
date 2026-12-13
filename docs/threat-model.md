@@ -158,7 +158,10 @@ A change that breaks one is a finding unless the same change adds a decision tha
   another address**, only while a browser profile is paired or a pairing code is waiting, and it
   accepts a connection only from the extension's `chrome-extension://<id>` origin and then only
   with the pairing secret (mutual HMAC, `hirdd` first). A change that binds it anywhere else, or
-  accepts a connection without both, is a finding. Any other `hirdd` listener stays forbidden.
+  accepts a connection without both, is a finding. What an unproven connection can cost is
+  bounded: at most four prove themselves at once (more are refused at the upgrade), each has
+  15 s, a message before the proof may be 16 KiB, and any message 32 MiB. Any other `hirdd`
+  listener stays forbidden.
   The hub listens on TCP only when `tailscaleAttach` is on, only on
   the addresses `tailscale status` reports for this host — never `0.0.0.0`, `::`, or a LAN
   address — and only after `tailscale whois` names the **same login** (case-insensitive). A
@@ -409,6 +412,9 @@ inspection executes catalog files, and neither alters a loaded revision.
   same target may read the titles and addresses of the paired profiles' tabs. That is the
   user's data: it stays on that target's agents (other targets' agents reach their own `hirdd`
   only), and each listing is recorded in the transcript as the tool call it is.
+- **What a page can make `hirdd` hold.** Console and network events of a tab HIRD drives are
+  kept in a bounded copy: strings cut at 4 KiB, arrays at 100 items, nesting at 8 levels, and
+  at most 2,000 events or 4 MiB per tab, the oldest dropped first.
 - **What HIRD reads.** The browser's `Local State` (profile names), each profile's preferences
   (whether the extension is installed) and the extension's own storage folder (to place a
   profile). Never cookies, passwords, history or another extension's data. It never copies a

@@ -61,6 +61,20 @@ export function noteBrowserRun(pairing: Pairing, session: string): void {
   pairing.ownersSession = session;
 }
 
+/** Frames and screenshots come from a paired extension; nothing near this is normal. */
+const MAX_PAYLOAD = 32 * 1024 * 1024;
+/** Connections that have not proved the pairing yet, at most at once. */
+const MAX_UNPROVEN = 4;
+/** The largest message before the proof (hello, auth): they are a few hundred bytes. */
+const MAX_UNPROVEN_MESSAGE = 16 * 1024;
+
+function size(raw: unknown): number {
+  if (Buffer.isBuffer(raw)) return raw.length;
+  if (Array.isArray(raw)) return raw.reduce((n, b) => n + (Buffer.isBuffer(b) ? b.length : 0), 0);
+  if (raw instanceof ArrayBuffer) return raw.byteLength;
+  return String(raw).length;
+}
+
 export class Connection extends EventEmitter {
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
@@ -108,6 +122,8 @@ export class Bridge extends EventEmitter {
   private servers: WebSocketServer[] = [];
   private starting: Promise<void> | null = null;
   readonly connections = new Map<string, Connection>();
+  /** Connections still proving themselves (see MAX_UNPROVEN). */
+  private unproven = 0;
   error: string | undefined;
 
   constructor(private readonly opts: BridgeOptions) {
@@ -152,8 +168,9 @@ export class Bridge extends EventEmitter {
     for (const host of hosts) {
       const ok = await new Promise<boolean>(resolve => {
         const wss = new WebSocketServer({
-          host, port, path: PATH, maxPayload: 64 * 1024 * 1024,
-          verifyClient: (info: { origin: string; req: IncomingMessage }) => this.originAllowed(info.origin),
+          host, port, path: PATH, maxPayload: MAX_PAYLOAD,
+          // A bounded number of connections may be proving themselves at once.
+          verifyClient: (info: { origin: string; req: IncomingMessage }) => this.originAllowed(info.origin) && this.unproven < MAX_UNPROVEN,
         });
         wss.once("listening", () => {
           const a = wss.address();
@@ -266,6 +283,9 @@ export class Bridge extends EventEmitter {
   }
 
   private accept(ws: WebSocket, _req: IncomingMessage): void {
+    this.unproven += 1;
+    let proving = true;
+    const proven = () => { if (proving) { proving = false; this.unproven -= 1; } };
     const hirddNonce = randomBytes(16).toString("hex");
     let key: string | null = null;
     let mode: "pairing" | "paired" | null = null;
@@ -281,6 +301,8 @@ export class Bridge extends EventEmitter {
       try { onMessage(raw); } catch (e) { this.opts.log(`target browser: dropped a connection: ${(e as Error).message}`); ws.terminate(); }
     });
     const onMessage = (raw: unknown) => {
+      // Before the proof, messages are a few short lines: anything bigger is not the extension.
+      if (!conn && size(raw) > MAX_UNPROVEN_MESSAGE) return ws.terminate();
       let m: any;
       try { m = JSON.parse(String(raw)); } catch { return ws.terminate(); }
       if (!m || typeof m !== "object" || Array.isArray(m) || typeof m.t !== "string") return ws.terminate();
@@ -332,6 +354,7 @@ export class Bridge extends EventEmitter {
         this.connections.get(pairing!.id)?.close();
         conn = new Connection(ws, pairing!, info);
         this.connections.set(pairing!.id, conn);
+        proven();
         ws.send(JSON.stringify({ t: "ready" }));
         const ping = setInterval(() => { try { ws.send(JSON.stringify({ t: "ping" })); } catch { /* closing */ } }, PING_MS);
         ping.unref?.();
@@ -344,6 +367,7 @@ export class Bridge extends EventEmitter {
       ws.terminate();
     };
     ws.on("close", () => {
+      proven();
       clearTimeout(handshakeTimer);
       if (conn) {
         if (this.connections.get(conn.pairing.id) === conn) this.connections.delete(conn.pairing.id);

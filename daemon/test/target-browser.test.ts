@@ -666,3 +666,63 @@ test("a browser restart while hirdd runs drops the tabs of the previous run", as
   const fresh = ((await service.call({ threadId: "a", action: { kind: "list" } } as any)) as any).tabs[0].tab;
   assert.notEqual(fresh, old);
 });
+
+test("the listener bounds what an unproven connection can cost", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  await service.start();
+  const { code } = await service.pair();
+  const port = code.split(":")[1];
+  const dial = () => new WebSocket(`ws://127.0.0.1:${port}/hird-browser`, { origin: `chrome-extension://${EXTENSION_ID}` });
+  const outcome = (ws: WebSocket) => new Promise<string>(r => {
+    ws.once("open", () => r("open"));
+    ws.once("unexpected-response", (_q, res) => r(String(res.statusCode)));
+    ws.once("error", () => r("error"));
+  });
+  // A big first message is not the extension's hello: the connection ends.
+  const big = dial();
+  assert.equal(await outcome(big), "open");
+  const closed = new Promise<void>(r => big.once("close", () => r()));
+  big.send("x".repeat(20 * 1024));
+  await closed;
+  // At most four may be proving themselves at once; the fifth is refused at the upgrade.
+  const held = [dial(), dial(), dial(), dial()];
+  assert.deepEqual(await Promise.all(held.map(outcome)), ["open", "open", "open", "open"]);
+  assert.equal(await outcome(dial()), "401");
+  for (const ws of held) ws.close();
+  await new Promise(r => setTimeout(r, 200));
+  const again = dial();
+  assert.equal(await outcome(again), "open", "room again once they left");
+  again.close();
+});
+
+test("a replaced pairing clears the threads that chose it; debugger events stay within a budget", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); });
+  const pairing: any = { id: "p-abcdef1", secret: "s", pairedAt: 0, grants: [{ threadId: "th", grantedAt: 0 }] };
+  (service.bridge as any).stored.pairings.push(pairing);
+  const { EventEmitter } = await import("node:events");
+  const conn = Object.assign(new EventEmitter(), {
+    pairing, info: { instance: "", session: "s-1", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async (op: string) => op === "tabs.query" ? [{ tabId: 7, windowId: 1, url: "https://x/", title: "X", status: "complete" }] : {},
+  });
+  service.bridge.connections.set(pairing.id, conn as any);
+  await service.use("th", pairing.id);
+  const tab = ((await service.call({ threadId: "th", action: { kind: "list" } } as any)) as any).tabs[0].tab;
+  const entry = (service as any).tabs.get(tab);
+  for (let i = 0; i < 50; i++) {
+    (service as any).onEvent(conn, { name: "debugger.event", tabId: 7, method: "Runtime.consoleAPICalled",
+      params: { type: "log", args: [{ type: "string", value: "y".repeat(1024 * 1024) }] } });
+  }
+  const kept = JSON.stringify(entry.events).length;
+  assert.ok(kept < 5 * 1024 * 1024, `kept ${kept} bytes`);
+  assert.ok(entry.events.length > 0);
+  assert.match(entry.events[0][1].params.args[0].value, /… \(1048576 characters\)$/);
+
+  service.bridge.emit("forgotten", pairing.id);
+  assert.equal(service.threadState("th").pairing, undefined, "the thread chooses again");
+  const saved = JSON.parse(fs.readFileSync(path.join(home, "target-browser-threads.json"), "utf8"));
+  assert.equal(saved.th, undefined, "and that is saved");
+});

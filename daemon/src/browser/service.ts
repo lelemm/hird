@@ -27,6 +27,27 @@ export interface BrowserAsk { pairing: string; browser: string; profile: string;
  */
 export type BrowserAuthorize = (threadId: string, ask: BrowserAsk) => Promise<void>;
 const DIAGNOSTICS_MAX = 2000;
+/** What a tab's console and network log may hold, in bytes of JSON. */
+const DIAGNOSTICS_BYTES = 4 * 1024 * 1024;
+/** Longer strings are cut, longer arrays shortened, deeper objects dropped, when stored. */
+const KEEP_STRING = 4096;
+const KEEP_ITEMS = 100;
+const KEEP_DEPTH = 8;
+
+/** A bounded copy of a debugger event's parameters. */
+export function shrink(v: unknown, depth: number): unknown {
+  if (typeof v === "string") return v.length > KEEP_STRING ? `${v.slice(0, KEEP_STRING)}… (${v.length} characters)` : v;
+  if (v === null || typeof v !== "object") return v;
+  if (depth >= KEEP_DEPTH) return "…";
+  if (Array.isArray(v)) return v.slice(0, KEEP_ITEMS).map(x => shrink(x, depth + 1));
+  const out: Record<string, unknown> = {};
+  let n = 0;
+  for (const [k, x] of Object.entries(v)) {
+    if (n++ >= KEEP_ITEMS) break;
+    out[k] = shrink(x, depth + 1);
+  }
+  return out;
+}
 const DETECT_CACHE_MS = 2000;
 
 interface OpenTab {
@@ -51,6 +72,9 @@ interface AgentTab {
   busySeen: boolean;
   attached: boolean;
   events: Diagnostic[];
+  /** The JSON size of `events`, and of each, for the byte budget. */
+  eventBytes?: number;
+  eventSizes?: number[];
   seq: number;
 }
 
@@ -88,7 +112,7 @@ export class TargetBrowserService {
     this.bridge.on("changed", () => this.changed());
     this.bridge.on("connected", (c: Connection) => this.onConnected(c));
     // A forgotten or replaced pairing takes its tabs, and their casts, with it.
-    this.bridge.on("forgotten", (id: string) => { for (const [name, t] of [...this.tabs]) if (t.pairing === id) this.forgetTab(name); });
+    this.bridge.on("forgotten", (id: string) => this.forgetPairing(id));
     this.threadsFile = path.join(opts.home, "target-browser-threads.json");
     try {
       const saved = JSON.parse(fs.readFileSync(this.threadsFile, "utf8")) as Record<string, string>;
@@ -237,7 +261,13 @@ export class TargetBrowserService {
 
   unpair(id: string): void {
     if (!this.bridge.unpair(id)) throw new RpcError("invalid_params", "There is no such pairing.");
-    for (const [name, t] of this.tabs) if (t.pairing === id) this.forgetTab(name);
+    this.forgetPairing(id);
+  }
+
+  /** A pairing forgotten, or replaced by pairing the profile again: its tabs, their casts, and
+   * the threads that chose it, which choose again. */
+  private forgetPairing(id: string): void {
+    for (const [name, t] of [...this.tabs]) if (t.pairing === id) this.forgetTab(name);
     let changed = false;
     for (const [thread, pairing] of [...this.threadPairing]) {
       if (pairing === id) { this.threadPairing.delete(thread); this.tabsChanged(thread); changed = true; }
@@ -671,8 +701,16 @@ export class TargetBrowserService {
       case "debugger.event":
         for (const x of this.casts.values()) if (x.tab === tab) x.cast.onEvent(m.method, m.params ?? {});
         if (typeof m.method === "string" && (m.method.startsWith("Network.") || m.method === "Runtime.consoleAPICalled" || m.method === "Runtime.exceptionThrown")) {
-          tab.events.push([++tab.seq, { method: m.method, params: m.params ?? {} }]);
-          if (tab.events.length > DIAGNOSTICS_MAX) tab.events.splice(0, tab.events.length - DIAGNOSTICS_MAX);
+          // A page decides how big its console lines are: keep a bounded copy, within a budget.
+          const params = shrink(m.params ?? {}, 0) as Record<string, any>;
+          const bytes = JSON.stringify(params).length;
+          tab.events.push([++tab.seq, { method: m.method, params }]);
+          tab.eventBytes = (tab.eventBytes ?? 0) + bytes;
+          tab.eventSizes = [...(tab.eventSizes ?? []), bytes];
+          while (tab.events.length > DIAGNOSTICS_MAX || (tab.eventBytes > DIAGNOSTICS_BYTES && tab.events.length > 1)) {
+            tab.events.shift();
+            tab.eventBytes -= tab.eventSizes.shift() ?? 0;
+          }
         }
         break;
     }
