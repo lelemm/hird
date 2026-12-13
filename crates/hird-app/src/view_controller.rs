@@ -30,6 +30,7 @@ mod browser;
 mod composer;
 pub(crate) use composer::TextUpdates;
 mod dialogs;
+mod desktops;
 mod files;
 mod header;
 mod inbox;
@@ -120,6 +121,7 @@ pub(crate) enum Input {
 pub(crate) struct Connection {
     sender: mpsc::SyncSender<Input>,
     receiver: mpsc::Receiver<Input>,
+    pub(crate) picture: crate::view_protocol::Picture,
 }
 
 impl Connection {
@@ -127,7 +129,7 @@ impl Connection {
     /// loop) through [`Connection::sender`].
     pub(crate) fn channel() -> Self {
         let (sender, receiver) = mpsc::sync_channel(64);
-        Self { sender, receiver }
+        Self { sender, receiver, picture: Default::default() }
     }
 
     pub(crate) fn sender(&self) -> mpsc::SyncSender<Input> {
@@ -149,14 +151,16 @@ impl Connection {
             }
             let _ = stdin_sender.send(Input::Closed);
         });
-        Self { sender, receiver }
+        Self { sender, receiver, picture: Default::default() }
     }
 }
 
 /// Runs the window controller until the input closes or the window quits. Each view frame is
 /// written to `stdout` as one line of JSON and flushed.
 pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: impl Write, startup_cache: bool) -> io::Result<()> {
-    let Connection { sender, receiver } = commands;
+    let Connection { sender, receiver, picture } = commands;
+    let mut area = None;
+    let mut drawing = None;
     let browser_dirty = Arc::new(AtomicBool::new(false));
     let wake_browser = {
         let sender = sender.clone();
@@ -270,6 +274,14 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     }
                 },
             );
+            if crate::desktop_ui::prepare_session(&mut app) && window_shown {
+                desktops::present(&mut app, area, &ctx);
+            } else {
+                // A backgrounded activity may keep the same measured viewport
+                // on resume. Retain that size while its selection survives.
+                if app.client.desktops.selected.is_none() { area = None; }
+                crate::desktop_ui::suspend(&mut app);
+            }
             app.persist_prefs();
             if let Some(image) = app.images.take_viewer_frame() {
                 write_frame(&mut stdout, &json!({ "imageViewer": image }))?;
@@ -421,6 +433,14 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 .update(&mut app, window_shown, wake_browser.clone(), &mut stdout)?
                 .and_then(|delay| Instant::now().checked_add(delay));
         }
+        // JNI owns one tile until the renderer draws and acknowledges it.
+        // Other tiles in the same picture wait in the shared stream FIFO.
+        if drawing != app.client.desktops.stream { drawing = None; }
+        if window_shown && drawing.is_none() && let Some(tile) = app.client.desktops.take_frame() {
+            drawing = Some(tile.0);
+            *picture.lock().expect("desktop tile") = Some(tile);
+            write_frame(&mut stdout, &json!({"desktopTile": true}))?;
+        }
         // A demo hub answers in place and has no waker: when the browser's requests (a folder,
         // a file, a diff) were answered just now, take another pass instead of waiting for input.
         if app.demo.is_some() && app.pump_demo() {
@@ -515,6 +535,18 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 if command == "shell.systemTheme" {
                     system_theme = Some(if payload["light"] == true { egui::Theme::Light } else { egui::Theme::Dark });
                     once = true;
+                    continue;
+                }
+                if command.starts_with("desktop.") {
+                    if window_shown && app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+                        if command == "desktop.ack" && drawing.is_some()
+                            && payload["stream"] == json!(drawing) && payload["id"] == json!(app.client.desktops.selected)
+                        {
+                            if let Some(stream) = drawing.take() { app.client.desktop_ack(stream); }
+                        } else {
+                            once |= desktops::command(&mut app, command, payload, &mut area);
+                        }
+                    }
                     continue;
                 }
                 if command.starts_with("browser.") || command.starts_with("files.") || command.starts_with("terminal.") {

@@ -98,11 +98,15 @@ fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
 }
 
 fn sections(app: &HirdApp, map: &AttentionMap) -> Vec<Section> {
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+        // The desktop search box filters desktops. The chat picker has its own query.
+        return crate::sidebar::sections_for_query(app, map, app.now(), "");
+    }
     crate::sidebar::window_sections(app, map, app.now())
 }
 
 fn search_enabled(app: &HirdApp) -> bool {
-    !hird_core::first_run::is_first_run(&app.client.state)
+    app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops || !hird_core::first_run::is_first_run(&app.client.state)
 }
 
 fn hub_find(app: &HirdApp) -> Option<&hird_core::state::FindState> {
@@ -128,7 +132,7 @@ pub(crate) fn search_deadline(app: &HirdApp) -> Option<Instant> {
 }
 
 pub(crate) fn upkeep_search(app: &mut HirdApp) {
-    if search_enabled(app) && app.uses_hub_search() {
+    if app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && search_enabled(app) && app.uses_hub_search() {
         app.client.find(&app.ui.search);
         app.client.find_text(&app.ui.search);
         if app.demo.is_some() && (app.client.state.find.as_ref().is_some_and(|f| f.loading)
@@ -833,6 +837,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
                     "provider": l.kind, "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": color,
                     "branch": l.branch, "location": sidebar::history_location(state, &r.key, s), "added": l.added, "modified": l.modified,
                     "deleted": l.deleted, "ahead": l.ahead, "behind": l.behind, "workers": l.workers,
+                    "schedule": hird_core::schedules::run_of(state, &r.key),
                 })
             });
             let display = r.display;
@@ -962,6 +967,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
     });
     // Threads | Schedules (P627).
     super::schedules::sidebar(app, &mut view);
+    super::desktops::sidebar(app, map, &mut view);
     view
 }
 

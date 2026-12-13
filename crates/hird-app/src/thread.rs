@@ -126,7 +126,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key
         ui.advance_cursor_after_rect(Rect::from_min_max(avail.min, pos2(avail.right(), lines.response.rect.bottom())));
         ui.add_space(-ui.spacing().item_spacing.y);
     }
-    if app.browsers.areas.contains_key(key) {
+    if app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && app.browsers.areas.contains_key(key) {
         let split_at = app.ui.chat_column.map(|r| r.right());
         if let Some(chat) = crate::preview_ui::layout(ui, app, map, key, split_at, pane_bottom) {
             app.ui.chat_column = Some(chat);
@@ -1636,7 +1636,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
             at_start: view_top <= 1.0 && t.older_cursor.is_none(),
             at_end: scroll_range - view_top <= 1.0 && !t.history_away && t.newer_cursor.is_none(),
         };
-        if !hird_core::shell_layout::reflow_chat(rail_area.width())
+        if app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && !hird_core::shell_layout::reflow_chat(rail_area.width())
             && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, &view, now, app.zone)
         {
             if t.item(&item).is_none() {

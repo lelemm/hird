@@ -24,7 +24,13 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
     ui.painter().rect_filled(full, 0.0, p.bg);
     let body_top = (full.top() + caption.height).min(full.bottom());
     let narrow = full.width() < NARROW;
-    let selected = app.client.state.selected_thread().cloned();
+    let desktops = app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops;
+    if desktops && app.ui.desktop.layout.full {
+        let preview = crate::desktop_ui::show(ui, app, full, map, now, actions);
+        finish_shell(ui, app, actions);
+        return preview;
+    }
+    let selected = app.client.state.selected_thread().filter(|_| !desktops).cloned();
     let side_w = app.ui.sidebar.shown(narrow);
     let strip = side_w <= hird_core::strip::STRIP_WIDTH;
     let side = egui::Rect::from_min_max(full.min, egui::pos2(full.left() + side_w, full.bottom()));
@@ -128,7 +134,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         Selection::Thread(k) if !app.ui.settings && !full_browser => vec![k.clone()],
         _ => Vec::new(),
     };
-    app.client.set_showing(showing);
+    if !desktops { app.client.set_showing(showing); }
     let (notice, strip_agents) = if app.ui.sidebar_drawer.is_some() {
         crate::strip::mark(ui, side);
         (None, None)
@@ -143,6 +149,14 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         });
         (None, None)
     };
+    if desktops {
+        let room = below(center);
+        let bottom = window_error_notice(ui.ctx(), app, room, actions).map_or(room.bottom(), |r| r.top());
+        let preview = crate::desktop_ui::show(ui, app, room.with_max_y(bottom), map, now, actions);
+        if !narrow { resize_edge(ui, app, side); }
+        finish_shell(ui, app, actions);
+        return preview;
+    }
     // The strip and the pane keep their full height. A strip notice shares the chat's
     // background at its foot, with its own band clear of the composer and transcript.
     if let Some(notice) = notice.filter(|_| !full_browser) {
@@ -364,6 +378,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         ui.ctx().request_repaint();
     }
 
+    finish_shell(ui, app, actions);
+    previewing
+}
+
+// The thread beside a desktop owns the same dialogs and request visibility as a main thread.
+fn finish_shell(ui: &mut egui::Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     rename_dialog(ui.ctx(), app, actions);
     create_project_dialog(ui.ctx(), app, actions);
     crate::folder_picker::show(ui.ctx(), app, crate::folder_picker::PickerFor::CreateProject);
@@ -378,7 +398,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, full: egui::Rect, capti
         app.ui.visible_requests.clear();
     }
     app.client.set_visible_requests(std::mem::take(&mut app.ui.visible_requests));
-    previewing
 }
 
 pub(crate) fn window_error_notice(ctx: &egui::Context, app: &mut HirdApp, room: egui::Rect, actions: &mut Vec<Action>) -> Option<egui::Rect> {

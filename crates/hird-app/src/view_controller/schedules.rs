@@ -40,6 +40,7 @@ pub(super) fn sidebar(app: &HirdApp, view: &mut Value) {
     view["scheduleTabs"] = json!([
         { "id": "tab.threads", "label": sched::THREADS, "selected": tab == SidebarTab::Threads },
         { "id": "tab.schedules", "label": sched::SCHEDULES, "selected": tab == SidebarTab::Schedules },
+        { "id": "tab.desktops", "label": "Desktops", "selected": tab == SidebarTab::Desktops },
     ]);
     view["schedulesTab"] = json!(tab == SidebarTab::Schedules);
     if tab != SidebarTab::Schedules {
@@ -77,6 +78,7 @@ pub(super) fn sidebar(app: &HirdApp, view: &mut Value) {
 pub(super) fn sidebar_action(id: &str) -> Option<Action> {
     match id {
         "tab.threads" => Some(Action::SidebarTab(SidebarTab::Threads)),
+        "tab.desktops" => Some(Action::SidebarTab(SidebarTab::Desktops)),
         "tab.schedules" => Some(Action::SidebarTab(SidebarTab::Schedules)),
         "schedule.new" => Some(Action::NewSchedule),
         _ => parse_row(id).map(Action::OpenSchedule),

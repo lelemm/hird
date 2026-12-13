@@ -154,6 +154,14 @@ pub struct DesktopChangedParams {
     pub removed: Option<DesktopRef>,
 }
 
+/// `hub/desktop/moved` (hub → the window concerned): `stream` now carries `desktop`'s session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopMovedParams {
+    pub stream: StreamId,
+    pub desktop: DesktopEntry,
+}
+
 /// `hub/desktop/open`: show a desktop on this client, starting its session if it has none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

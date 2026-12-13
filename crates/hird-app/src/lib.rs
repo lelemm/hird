@@ -86,6 +86,8 @@ mod messages;
 mod nav;
 mod pr_ui;
 mod schedules_ui;
+mod desktop_ui;
+mod desktop_frame;
 mod screenshot;
 mod seltext;
 mod settings;

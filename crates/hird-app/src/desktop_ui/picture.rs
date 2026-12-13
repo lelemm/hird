@@ -1,0 +1,193 @@
+//! Decode and prepare only the changed pixels on a worker. One unacknowledged
+//! picture (possibly many rectangles) per viewer bounds the queue. Dropping a view drops its receiver.
+use super::*;
+use hird_protocol::StreamId;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+struct Patch {
+    header: DesktopFrame,
+    image: egui::ColorImage,
+}
+fn decode(bytes: &[u8], previous: Option<[usize; 2]>) -> Option<Patch> {
+    let (header, rgba) = crate::desktop_frame::decode(bytes)?;
+    let [w, h] = [header.width as usize, header.height as usize];
+    let size = [header.screen_width as usize, header.screen_height as usize];
+    let image = egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
+    // Some servers start a new resolution with a partial refresh. Allocate the
+    // backing image once here, before handing it to the window thread.
+    if previous != Some(size) && size != [w, h] {
+        let mut screen = egui::ColorImage::filled(size, egui::Color32::BLACK);
+        for (y, row) in image.pixels.chunks_exact(w).enumerate() {
+            let start = (y + header.y as usize) * size[0] + header.x as usize;
+            screen.pixels[start..start + w].copy_from_slice(row);
+        }
+        return Some(Patch {
+            header,
+            image: screen,
+        });
+    }
+    Some(Patch { header, image })
+}
+struct Worker {
+    send: Sender<Vec<u8>>,
+    recv: Receiver<Option<Patch>>,
+}
+impl Worker {
+    fn start(ctx: egui::Context) -> Option<Self> {
+        let (send, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, recv) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("desktop-picture".into())
+            .spawn(move || {
+                // Several rows of tiles may already be queued before the UI
+                // creates its texture. Only the first allocates a full screen.
+                let mut previous = None;
+                while let Ok(bytes) = rx.recv() {
+                    let patch = decode(&bytes, previous);
+                    if let Some(p) = &patch {
+                        previous =
+                            Some([p.header.screen_width.into(), p.header.screen_height.into()]);
+                    }
+                    if tx.send(patch).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint();
+                }
+            })
+            .ok()?;
+        Some(Self { send, recv })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Picture {
+    stream: Option<StreamId>,
+    texture: Option<egui::TextureHandle>,
+    worker: Option<Worker>,
+}
+impl Picture {
+    fn apply(&mut self, ctx: &egui::Context, p: Patch) -> bool {
+        let h = p.header;
+        let size = [usize::from(h.screen_width), usize::from(h.screen_height)];
+        let opts = egui::TextureOptions::LINEAR;
+        if let Some(texture) = self.texture.as_mut().filter(|t| t.size() == size) {
+            texture.set_partial([h.x.into(), h.y.into()], p.image, opts);
+        } else if size == p.image.size
+            && size.iter().all(|&n| n <= ctx.input(|i| i.max_texture_side))
+        {
+            self.texture = Some(ctx.load_texture("desktop", p.image, opts));
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
+pub(super) fn draw(
+    ui: &mut Ui,
+    app: &mut HirdApp,
+    area: Rect,
+    connected: bool,
+    block: Option<Rect>,
+) -> bool {
+    let pic = &mut app.ui.desktop.picture;
+    let Some(stream) = app.client.desktops.stream else {
+        *pic = Picture::default();
+        return false;
+    };
+    if pic.stream != Some(stream) {
+        *pic = Picture {
+            stream: Some(stream),
+            ..Default::default()
+        };
+    }
+    if !connected {
+        pic.texture = None;
+        pic.worker = None;
+        return false;
+    }
+    while let Some((_, bytes)) = app.client.desktops.take_frame() {
+        if pic.worker.is_none() {
+            pic.worker = Worker::start(ui.ctx().clone());
+        }
+        if !pic
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.send.send(bytes).is_ok())
+        {
+            app.client.desktops.error = Some("Could not start the picture decoder.".into());
+            return false;
+        }
+    }
+    let mut drawn = 0;
+    while let Some(patch) = pic.worker.as_ref().and_then(|w| w.recv.try_recv().ok()) {
+        if !patch.is_some_and(|p| pic.apply(ui.ctx(), p)) {
+            app.client.desktops.error =
+                Some("The picture is invalid or too large for this renderer.".into());
+            ui.ctx().request_repaint();
+            break;
+        }
+        drawn += 1;
+    }
+    let Some(texture) = &pic.texture else {
+        return false;
+    };
+    let screen = texture.size_vec2();
+    let fit = (area.size() / screen).min_elem();
+    let scale = if app.ui.desktop.layout.actual {
+        1. / ui.ctx().pixels_per_point()
+    } else {
+        fit
+    };
+    let size = screen * scale * app.ui.desktop.input.zoom.max(1.);
+    let pan = (size - area.size()).max(egui::Vec2::ZERO) * app.ui.desktop.input.pan;
+    let rect = Rect::from_center_size(area.center() - pan, size);
+    let painter = ui.painter().with_clip_rect(area);
+    painter.rect_filled(area, 0., egui::Color32::BLACK);
+    painter.image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+        egui::Color32::WHITE,
+    );
+    input::pointer(ui, app, rect, area, screen, block);
+    for _ in 0..drawn {
+        app.client.desktop_ack(stream);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partial_first_frame_is_positioned_once_per_resolution() {
+        let mut bytes = vec![];
+        DesktopFrame {
+            screen_width: 4,
+            screen_height: 3,
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        }
+        .encode_header(&mut bytes);
+        bytes.extend(zstd::bulk::compress(&[255; 16], 1).unwrap());
+        for previous in [None, Some([8, 8])] {
+            let image = decode(&bytes, previous).unwrap().image;
+            assert_eq!(image.size, [4, 3]);
+            for (at, pixel) in image.pixels.iter().enumerate() {
+                let expected = if [5, 6, 9, 10].contains(&at) {
+                    egui::Color32::WHITE
+                } else {
+                    egui::Color32::BLACK
+                };
+                assert_eq!(*pixel, expected);
+            }
+        }
+        let patch = decode(&bytes, Some([4, 3])).unwrap();
+        assert_eq!(patch.image.size, [2, 2]);
+        assert_eq!([patch.header.x, patch.header.y], [1, 1]);
+    }
+}
