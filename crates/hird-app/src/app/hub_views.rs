@@ -329,12 +329,12 @@ pub(crate) mod tests {
             for _ in 0..accepts {
                 let Ok((stream, _)) = listener.accept() else { return };
                 let (hello, after_hello) = (hello.clone(), after_hello.clone());
-                std::thread::spawn(move || answer_hello(stream, hello, after_hello, None));
+                std::thread::spawn(move || answer_hello(stream, hello, after_hello, None, false));
             }
         });
     }
 
-    fn answer_hello(mut stream: std::net::TcpStream, hello: Value, after_hello: Vec<Message>, prefs: Option<Value>) {
+    fn answer_hello(mut stream: std::net::TcpStream, hello: Value, after_hello: Vec<Message>, prefs: Option<Value>, stall_after_hello: bool) {
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut decoder = FrameDecoder::new();
         let mut buf = [0; 8192];
@@ -351,6 +351,7 @@ pub(crate) mod tests {
                 let Frame::Message(bytes) = frame else { continue };
                 let Ok(Message::Request { id, method, .. }) = serde_json::from_slice(&bytes) else { continue };
                 let hello_now = method == hird_protocol::attach::names::HELLO;
+                if stall_after_hello && !hello_now { continue; }
                 let result = if hello_now {
                     hello.clone()
                 } else if method == hird_hub::protocol::names::UI_STATE_GET {
@@ -669,6 +670,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn screen_wake_replaces_a_silent_socket_without_showing_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let hello = json!({ "build": crate::BUILD, "targets": [], "hubId": "sleeping" });
+            let (old, _) = listener.accept().unwrap();
+            let first = hello.clone();
+            std::thread::spawn(move || answer_hello(old, first, vec![], None, true));
+            let (mut candidate, _) = listener.accept().unwrap();
+            candidate.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut buf = [0; 8192];
+            let mut decoder = FrameDecoder::new();
+            let id = loop {
+                let n = candidate.read(&mut buf).unwrap();
+                assert_ne!(n, 0);
+                if let Some(Frame::Message(bytes)) = decoder.decode(&buf[..n]).unwrap().first() {
+                    let Message::Request { method, id, .. } = serde_json::from_slice(bytes).unwrap() else { panic!() };
+                    assert_eq!(method, hird_protocol::attach::names::PING, "do not take over an unproven path");
+                    break id;
+                }
+            };
+            let mut bytes = Vec::new();
+            encode_message_frame(&serde_json::to_vec(&Message::Response { id, result: json!({}) }).unwrap(), &mut bytes).unwrap();
+            candidate.write_all(&bytes).unwrap();
+            answer_hello(candidate, hello, vec![], None, false);
+        });
+        let mut app = window(AttachConfig { remote: Some(address), ..local(dir.path()) });
+        wait(&mut app, "first hello", |a| a.client.state.hub.attached);
+        app.shell.hidden = true;
+        app.client.set_background(true);
+        let old = std::sync::Arc::downgrade(&app.hub.as_ref().unwrap().attach);
+        app.screen_woke();
+        wait(&mut app, "wake candidate hello", |a| old.upgrade().is_none() && a.client.state.hub.attached);
+        assert!(app.client.background());
+        assert_eq!(app.client.state.hub.hub_id.as_deref(), Some("sleeping"));
+        assert!(!app.client.state.hub.offer_recovery);
+        drop(app);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn coming_back_into_view_reattaches_a_lost_remote_hub_at_once() {
         // The phone, in the background, lost its hub; the backoff grew to its cap. Coming back
         // to the front must not leave the user waiting out the rest of it (nor a network change).
@@ -850,7 +893,7 @@ pub(crate) mod tests {
                     for _ in 0..accepts {
                         let (stream, _) = listener.accept().unwrap();
                         let (hello, prefs) = (hello.clone(), prefs.clone());
-                        std::thread::spawn(move || answer_hello(stream, hello, Vec::new(), Some(prefs)));
+                        std::thread::spawn(move || answer_hello(stream, hello, Vec::new(), Some(prefs), false));
                     }
                 });
                 address
