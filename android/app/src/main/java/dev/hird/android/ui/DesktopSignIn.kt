@@ -37,7 +37,7 @@ internal fun DesktopList(d: JsonElement, enabled: Boolean, send: SendDesktop, mo
                 Row(Modifier.fillMaxWidth().background(if (row["id"] == d["selected"]) c.selected else c.panel)
                     .clickable(enabled) { send("desktop.select", mapOf("id" to row["id"])) }
                     .heightIn(min = m.twoLine).padding(m.s), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { ListStateMark(row["tone"].text) }
+                    Box(Modifier.width(m.desktopStateSlot), contentAlignment = Alignment.Center) { ListStateMark(row["tone"].text) }
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             T(row["title"].str, modifier = Modifier.weight(1f), maxLines = 1)

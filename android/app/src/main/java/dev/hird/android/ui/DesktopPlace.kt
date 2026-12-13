@@ -98,15 +98,15 @@ internal fun DesktopPlace(
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().then(bars)) {
             val w = constraints.maxWidth
             val h = constraints.maxHeight
-            val panelWidth = (maxWidth * width).coerceAtLeast(300.dp).coerceAtMost(maxWidth * .7f)
+            val panelWidth = (maxWidth * width).coerceAtLeast(m.desktopPanelMin).coerceAtMost(maxWidth * .7f)
             val panelHeight = maxHeight * (if (over) sheet else height)
-            val dockWidth = if (dock && !below) panelWidth else 0.dp
-            val dockHeight = if (dock && below) panelHeight else 0.dp
-            val rowHeight = if (short && !keyboard) 0.dp else 44.dp
+            val dockWidth = if (dock && !below) panelWidth else m.zero
+            val dockHeight = if (dock && below) panelHeight else m.zero
+            val rowHeight = if (short && !keyboard) m.zero else m.desktopKeyRow
             // IME and key row cover the existing viewport. A collapsed portrait dock
             // keeps its old reservation until the keyboard closes.
             val areaWidth = with(density) { (maxWidth - dockWidth).roundToPx() }
-            val areaHeight = with(density) { (maxHeight - dockHeight - if (short) 0.dp else 44.dp).roundToPx() }
+            val areaHeight = with(density) { (maxHeight - dockHeight - if (short) m.zero else m.desktopKeyRow).roundToPx() }
             val scale = (density.density * 100).roundToInt()
             LaunchedEffect(id, stream, areaWidth, areaHeight, scale) {
                 if (id != null) send("desktop.area", session + mapOf("width" to areaWidth, "height" to areaHeight, "scale" to scale))
@@ -120,7 +120,7 @@ internal fun DesktopPlace(
             var direct by remember(stream, touch) { mutableStateOf(false) }
             var menu by remember { mutableStateOf(false) }
             val cover = if (keyboard) (ime - if (immersive) 0 else nav).coerceAtLeast(0) else 0
-            val bottom = maxOf(with(density) { cover.toDp() }, if (collapsed) 0.dp else dockHeight)
+            val bottom = maxOf(with(density) { cover.toDp() }, if (collapsed) m.zero else dockHeight)
             keys.input = { events -> send("desktop.input", session + ("inputs" to events)) }
             key(stream) {
                 AndroidView(factory = { context ->
@@ -141,7 +141,7 @@ internal fun DesktopPlace(
             }
             val bar = Modifier.align(Alignment.BottomStart).padding(bottom = bottom).width(maxWidth - dockWidth)
             if (short && !keyboard) {
-                Row(Modifier.align(Alignment.TopEnd).padding(end = dockWidth + 8.dp, top = 8.dp)
+                Row(Modifier.align(Alignment.TopEnd).padding(end = dockWidth + m.s, top = m.s)
                     .background(c.panel.copy(alpha = .9f), CircleShape), verticalAlignment = Alignment.CenterVertically) {
                     TextAction("Keys") { view[0]?.keyboard(true) }
                     IconButton(YIcon.More, "Desktop menu") { menu = true }
@@ -199,7 +199,7 @@ internal fun DesktopPlace(
                             while (true) if (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.changedToDownIgnoreConsumed() }) leavePicture()
                         }
                     }) {
-                    val handle = if (below) Modifier.fillMaxWidth().height(12.dp) else Modifier.fillMaxHeight().width(12.dp)
+                    val handle = if (below) Modifier.fillMaxWidth().height(m.desktopDividerHit) else Modifier.fillMaxHeight().width(m.desktopDividerHit)
                     Box(handle.pointerInput(below, over, w, h) {
                         detectDragGestures { change, delta ->
                             change.consume()
@@ -210,10 +210,10 @@ internal fun DesktopPlace(
                             }
                         }
                     }, contentAlignment = Alignment.Center) {
-                        Box((if (below) Modifier.fillMaxWidth().height(2.dp) else Modifier.fillMaxHeight().width(2.dp)).background(c.rule))
+                        Box((if (below) Modifier.fillMaxWidth().height(m.desktopDividerLine) else Modifier.fillMaxHeight().width(m.desktopDividerLine)).background(c.rule))
                     }
-                    Column(Modifier.padding(start = if (below) 0.dp else 12.dp, top = if (below) 12.dp else 0.dp)) {
-                        Row(Modifier.fillMaxWidth().height(40.dp).background(c.panel), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.padding(start = if (below) m.zero else m.desktopDividerHit, top = if (below) m.desktopDividerHit else m.zero)) {
+                        Row(Modifier.fillMaxWidth().height(m.desktopPanelHeader).background(c.panel), verticalAlignment = Alignment.CenterVertically) {
                             T(d["thread"]["title"].text ?: "Choose thread", modifier = Modifier.weight(1f)
                                 .clickable { picking = !picking || thread == null }.padding(m.s), maxLines = 1)
                             TextAction(if (over) "Dock" else "Float") { over = !over; open = false }
@@ -254,12 +254,13 @@ private fun ThreadPicker(sidebar: JsonElement?, pick: (String) -> Unit) {
 @Composable
 private fun DesktopBubble(thread: JsonElement?, width: Int, height: Int, initialX: Float, initialY: Float,
     rememberPosition: (Float, Float) -> Unit, expand: () -> Unit) {
-    val size = with(LocalDensity.current) { 48.dp.roundToPx() }
+    val m = LocalMetrics.current
+    val size = with(LocalDensity.current) { m.desktopBubble.roundToPx() }
     val w = (width - size).coerceAtLeast(1)
     val h = (height - size).coerceAtLeast(1)
     var x by remember { mutableFloatStateOf(initialX) }
     var y by remember { mutableFloatStateOf(initialY) }
-    Box(Modifier.offset { IntOffset((x * w).roundToInt(), (y * h).roundToInt()) }.size(48.dp)
+    Box(Modifier.offset { IntOffset((x * w).roundToInt(), (y * h).roundToInt()) }.size(m.desktopBubble)
         .clip(CircleShape).background(LocalHird.current.raised).clickable(onClick = expand)
         .pointerInput(w, h) {
             detectDragGestures(onDragEnd = {
@@ -280,14 +281,15 @@ private fun DesktopBubble(thread: JsonElement?, width: Int, height: Int, initial
 
 @Composable
 private fun KeyRow(keys: DesktopKeys, modifier: Modifier) {
+    val m = LocalMetrics.current
     var functions by remember { mutableStateOf(false) }
     val c = LocalHird.current
     key(functions) {
         Row(modifier.horizontalScroll(rememberScrollState())) {
             @Composable fun cap(label: String, scan: Int, modifierKey: Boolean = false) {
                 val state = keys.modifiers[scan]
-                Box(Modifier.height(44.dp).widthIn(min = 42.dp).background(if (state == null) c.panel else c.selected)
-                    .clickable { if (modifierKey) keys.toggle(scan) else keys.press(scan) }.padding(horizontal = 6.dp),
+                Box(Modifier.height(m.desktopKeyRow).widthIn(min = m.desktopKeyMin).background(if (state == null) c.panel else c.selected)
+                    .clickable { if (modifierKey) keys.toggle(scan) else keys.press(scan) }.padding(horizontal = m.desktopKeyPadX),
                     contentAlignment = Alignment.Center) {
                     T(if (state == 2) "$label •" else label, LocalType.current.small)
                 }
