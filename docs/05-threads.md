@@ -658,7 +658,7 @@ those threads — and held its workers' mail behind them for over an hour.
   when it reconnects, or finds it already ended (then its items and ending are journaled); if
   Codex restarted more than once meanwhile, every continuation is adopted in order. If Codex
   restarted while `hirdd` was down, the start-up check keeps the open turn, then records its
-  interrupted ending and adopts the continuation the same way. What
+  interrupted ending and adopts the continuation the same way, or journals it if it already ended. What
   it wrote before HIRD rejoined is read from Codex's history. The turn's origin is saved with its
   ownership, so a continuation after a `hirdd` restart keeps it (a mesh task stays the parent's).
 - **The continuation has no HIRD tools.** It runs on the thread's saved configuration, without
@@ -671,7 +671,8 @@ those threads — and held its workers' mail behind them for over an hour.
   the MCP servers again with the thread's ticket.
 - The marker that a turn runs without the tools is saved with the turn's ownership
   (`codex-state.json`) until Codex has unloaded the thread, so a `hirdd` restart in between, or
-  during the unload wait, still reattaches them. If the turn ended
+  during the unload wait, still reattaches them. If Codex refuses the release, the obligation
+  stays saved and the next resume releases the thread again. If the turn ended
   while `hirdd` was away, its first resume lets Codex unload the thread and resumes it again.
 - A running turn whose root HIRD never drove is still another client's (unchanged).
 

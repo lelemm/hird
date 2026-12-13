@@ -146,3 +146,56 @@ test("a Codex continuation that began while hirdd was down is adopted when hirdd
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("a Codex continuation that began and ended while hirdd was down is journaled when hirdd starts again", async () => {
+  const home = tmpHome("cx-drec-cold-");
+  const fake = await FakeCodex.start(path.join(home, "c.sock"));
+  let d = await startDaemon(home);
+  let c = await client(d);
+  try {
+    let status = "idle";
+    let turns: unknown[] = [];
+    const thread = () => ({ id: NATIVE, status: { type: status }, cwd: home });
+    fake.handlers.set("initialize", () => ({ userAgent: "fixture", codexHome: path.join(home, "codex-store"), platformFamily: "unix", platformOs: "linux" }));
+    fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
+    fake.handlers.set("model/list", () => ({ data: [{ id: "m", model: "m", displayName: "M", isDefault: true }], nextCursor: null }));
+    fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+    fake.handlers.set("thread/start", () => ({ thread: thread(), model: "m" }));
+    fake.handlers.set("thread/read", () => ({ thread: thread() }));
+    fake.handlers.set("thread/resume", () => ({ thread: thread(), model: "m" }));
+    fake.handlers.set("thread/turns/list", () => ({ data: turns, nextCursor: null }));
+    fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    fake.handlers.set("turn/start", () => {
+      status = "active";
+      return { turn: { id: TURN, status: "inProgress", items: [] } };
+    });
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+    await until(() => d.core.thread(threadId)!.activeTurn === TURN, "the own turn");
+    await c.close();
+    await d.stop("hirdd goes away");
+
+    // Meanwhile Codex restarts and continues the turn.
+    status = "idle";
+    turns = [
+      { id: RECOVERY, status: "completed", rootTurnId: TURN, items: [{ id: "while-hirdd-was-down", type: "agentMessage", text: "Continuing." }] },
+      { id: TURN, status: "interrupted", items: [], rootTurnId: TURN },
+    ];
+    d = await startDaemon(home);
+    c = await client(d);
+    const rt = d.core.thread(threadId)!;
+    await until(() => rt.journal!.entries().some(({ event }) => event.type === "turnCompleted" && event.turnId === RECOVERY), "the continuation's ending");
+    assert.equal(rt.activeTurn, null);
+    const journal = () => rt.journal!.entries().map(({ event }) => event);
+    await until(() => journal().some((e) => (e.type === "itemUpdated" || e.type === "itemStarted" || e.type === "itemCompleted") && e.item.id === "while-hirdd-was-down"), "the continuation's item");
+    const lifecycle = journal().filter((e) => e.type === "turnStarted" || e.type === "turnCompleted")
+      .map((e) => `${e.type}:${(e as { turnId: string }).turnId === TURN ? "own" : "continuation"}`);
+    assert.deepEqual(lifecycle, ["turnStarted:own", "turnCompleted:own", "turnStarted:continuation", "turnCompleted:continuation"]);
+    assert.ok(!journal().some((e) => e.type === "itemCompleted" && e.item.kind === "notice" && /could not verify whether the previous turn/.test(String((e.item as { text?: string }).text))));
+  } finally {
+    await c.close();
+    await d.stop("test");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

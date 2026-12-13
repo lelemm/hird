@@ -988,7 +988,7 @@ export class CodexProvider implements HarnessProvider {
   }
 
   /** `thread/resume`: subscribes this connection (rejoins a loaded thread). */
-  private async resume(native: NativeId, model: string | null, connection?: CodexConnection): Promise<Thread> {
+  private async resume(native: NativeId, model: string | null, connection?: CodexConnection, released = false): Promise<Thread> {
     const conn = connection ?? await this.ensure();
     const st = this.state(native);
     // A resume of a loaded thread rejoins it and ignores the HIRD MCP config: wait for the
@@ -1014,13 +1014,13 @@ export class CodexProvider implements HarnessProvider {
     st.effort = r.reasoningEffort ?? r.thread.reasoningEffort ?? st.effort;
     // A continuation without the HIRD tools, recorded before hirdd restarted (P712).
     const lost = this.persisted.toolsLost?.[native];
-    if (lost && !st.meshToolsLost) {
+    if (lost && !st.meshToolsLost && !released) {
       st.meshToolsLost = lost;
       if (!this.isActive(st.status)) {
         // It ended while hirdd was away and the thread may still be loaded without the tools:
         // let Codex unload it, then resume again so the tools attach.
         this.releaseForReattach(st);
-        if (st.reattach) return this.resume(native, model, connection);
+        if (st.reattach) return this.resume(native, model, connection, true);
       }
     }
     return r.thread;
@@ -1955,6 +1955,11 @@ export class CodexProvider implements HarnessProvider {
         }
         const ending = recovery.finishing.get(recorded);
         if (ending && !await ending) throw new Error("the Codex turn's ending could not be recorded");
+        // Codex may have continued and finished it while hirdd was down (P712): journal those too.
+        recovery.ownRoots.add(recorded);
+        await this.adoptChain(conn, recovery, recorded).catch((error: unknown) => {
+          this.ctx.log(`could not recover the Codex continuation after a restart: ${(error as Error).message}`);
+        });
         // The history recovery commits the ending before clearing retained ownership.
         return null;
       }
@@ -2906,6 +2911,9 @@ export class CodexProvider implements HarnessProvider {
     const data = page.data ?? [];
     const at = data.findIndex((t) => t.id === interrupted);
     if (at <= 0 || st.foreignTurn || st.pendingContinuation) return;
+    const root = (data[at] as { rootTurnId?: string | null }).rootTurnId;
+    st.ownRoots.add(interrupted);
+    if (root) st.ownRoots.add(root);
     const chain = data.slice(0, at).filter((t) => !st.turnsSeen.has(t.id) && this.continuesOwnWork(st, t)).reverse();
     if (!chain.length) return;
     st.pendingChain = chain;
@@ -2978,9 +2986,10 @@ export class CodexProvider implements HarnessProvider {
     st.subscribed = false;
     let done!: () => void;
     const unloaded = new Promise<void>((resolve) => { done = resolve; });
-    const finish = () => {
+    const finish = (unloadedOrGaveUp = true) => {
       clearTimeout(timer);
-      forget();
+      // A refused unsubscribe leaves the obligation saved: the next resume releases it again.
+      if (unloadedOrGaveUp) forget();
       if (st.reattach === unloaded) { delete st.reattach; delete st.reattachDone; }
       done();
     };
@@ -2994,7 +3003,10 @@ export class CodexProvider implements HarnessProvider {
     void conn.request("thread/unsubscribe", { threadId: st.native }).then((r) => {
       const status = (r as { status?: string } | null)?.status;
       if (status === "notLoaded" || status === "notSubscribed") finish();
-    }, () => finish());
+    }, (error: unknown) => {
+      this.ctx.log(`Codex refused to release thread ${st.native} for its HIRD tools: ${(error as Error).message}; HIRD tries again at its next resume`);
+      finish(false);
+    });
   }
 
   private onThreadNotification(st: ThreadState, method: string, p: Record<string, unknown>): void {

@@ -2232,3 +2232,30 @@ test("the saved tools-lost marker outlives a hirdd restart during the unload wai
     await r.done();
   }
 });
+
+test("a refused release keeps the obligation to reattach the HIRD tools", async () => {
+  const r = await rig();
+  try {
+    await ownTurnThenDaemonRestart(r, "notified");
+    await until(() => r.events.some((e) => e.type === "turnStarted" && e.turnId === RECOVERY_TURN));
+    const state = () => JSON.parse(fs.readFileSync(path.join(r.dir, "state", "codex-state.json"), "utf8"));
+    r.fake.handlers.set("thread/unsubscribe", () => rpcError(-32603, "busy"));
+    r.fake.handlers.set("thread/turns/list", () => ({ data: [{ id: RECOVERY_TURN, status: "completed", items: [], rootTurnId: TURN_ID }], nextCursor: null }));
+    r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: RECOVERY_TURN, status: "completed", items: [] } } });
+    await until(() => r.fake.requests("thread/unsubscribe").length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(state().toolsLost?.[THREAD_ID], RECOVERY_TURN, "the obligation stays saved");
+    // The next send releases it again, then resumes with the tools.
+    r.fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+    idleThread(r.fake);
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: "01a26cd7-40f5-7e41-81b7-ea669672aef8", status: "inProgress" } }));
+    const next = r.provider.startTurn(THREAD_ID, input("report"), {});
+    await until(() => r.fake.requests("thread/unsubscribe").length === 2);
+    r.fake.push({ method: "thread/closed", params: { threadId: THREAD_ID } });
+    await next;
+    assert.ok(r.fake.requests("thread/resume").at(-1)!.params.config["mcp_servers.hird"]);
+    assert.equal(state().toolsLost?.[THREAD_ID], undefined);
+  } finally {
+    await r.done();
+  }
+});
