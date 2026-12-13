@@ -43,6 +43,7 @@ hird-code = { path = "../hird-code" }
 hird-term = { path = "../hird-term" }
 hird-preview = { path = "../hird-preview", optional = true }
 hird-core = { path = "../hird-core" }
+hird-desktop-codec = { path = "../hird-desktop-codec" }
 hird-protocol = { path = "../hird-protocol" }
 hird-hub = { path = "../hird-hub", optional = true }
 serde.workspace = true

@@ -264,3 +264,26 @@ fn a_resized_receiver_cannot_inherit_even_an_exact_base() {
     dec.decode(&first).unwrap();
     assert!(dec.decode(&delta).is_err());
 }
+
+#[test]
+fn black_to_wallpaper_can_replace_an_exact_tile_then_recover() {
+    let area = screen(64, 64);
+    let mut enc = Encoder::default();
+    let mut dec = Decoder::default();
+    let black = [0, 0, 0, 255].repeat(4096);
+    let wallpaper = noise(area, 42);
+    let initial = picture(&mut enc, area, &black, false);
+    assert_eq!(initial[6], FULL);
+    dec.decode(&initial).unwrap();
+    let replace = picture(&mut enc, area, &wallpaper, false);
+    assert_eq!(replace[6], JPEG);
+    dec.decode(&replace).unwrap();
+    let revert = picture(&mut enc, area, &black, false);
+    assert_eq!(revert[6], FULL);
+    assert_eq!(dec.decode(&revert).unwrap().rgba, black);
+    dec.decode(&picture(&mut enc, area, &wallpaper, true))
+        .unwrap();
+    let fill = picture(&mut enc, area, &black, false);
+    assert_eq!(fill[6], FULL);
+    assert_eq!(dec.decode(&fill).unwrap().rgba, black);
+}

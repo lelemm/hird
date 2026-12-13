@@ -180,6 +180,10 @@ pub struct DesktopOpenParams {
     /// Without this offer every rectangle stands alone, including for pacing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub atomic_pictures: bool,
+    /// Accept ordered tile updates with a per-viewer reference. Requires
+    /// atomic pictures and a separate client cursor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adaptive_tiles: bool,
     /// The client's area in device pixels; the driving client's size is asked for.
     pub width: u16,
     pub height: u16,
@@ -333,7 +337,7 @@ pub struct DesktopStreamParams {
     pub stream: StreamId,
 }
 
-/// The header of one picture on a desktop's attach data stream, followed by `zstd(RGBA)` of the
+/// The header of a kind 1 or 2 band on a desktop stream, followed by `zstd(RGBA)` of the
 /// rectangle, `width * 4` bytes per row. Little-endian, 13 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DesktopFrame {
@@ -352,6 +356,18 @@ impl DesktopFrame {
     /// With atomicPictures only: another contiguous horizontal band follows.
     /// Each band carries its own complete header and zstd payload.
     pub const KIND_MORE: u8 = 2;
+    /// One tile picture split into fixed-size pieces and a final short piece.
+    pub const TILES_MORE: u8 = 3;
+    pub const TILES_END: u8 = 4;
+    pub const PIECE: usize = 512 * 1024;
+
+    pub fn tile_piece(bytes: &[u8]) -> bool {
+        match bytes.first() {
+            Some(&Self::TILES_MORE) => bytes.len() == Self::PIECE + 1,
+            Some(&Self::TILES_END) => (2..=Self::PIECE + 1).contains(&bytes.len()),
+            _ => false,
+        }
+    }
     pub const HEADER_LEN: usize = 13;
 
     pub fn encode_header(&self, out: &mut Vec<u8>) {

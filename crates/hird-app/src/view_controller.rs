@@ -161,6 +161,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
     let Connection { sender, receiver, picture } = commands;
     let mut area = None;
     let mut drawing = None;
+    let mut decoder: Option<(_, crate::desktop_frame::Decoder)> = None;
     let browser_dirty = Arc::new(AtomicBool::new(false));
     let wake_browser = {
         let sender = sender.clone();
@@ -438,10 +439,15 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
         }
         // The frame reader decodes all bands into one patch. JNI owns it until
         // the renderer draws and acknowledges the complete picture.
+        if decoder.as_ref().is_some_and(|(stream, _)| Some(*stream) != app.client.desktops.stream) {
+            decoder = None;
+            picture.lock().expect("desktop tile").take();
+        }
         if drawing != app.client.desktops.stream { drawing = None; }
         if window_shown && drawing.is_none() && let Some(tile) = app.client.desktops.take_frame() {
             drawing = Some(tile.0);
-            *picture.lock().expect("desktop tile") = Some(tile);
+            let (_, reference) = decoder.get_or_insert_with(|| (tile.0, Default::default()));
+            *picture.lock().expect("desktop tile") = Some((tile.0, tile.1, reference.clone()));
             write_frame(&mut stdout, &json!({"desktopTile": true}))?;
         }
         // A demo hub answers in place and has no waker: when the browser's requests (a folder,

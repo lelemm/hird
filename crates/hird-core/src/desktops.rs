@@ -133,7 +133,7 @@ impl Desktops {
     pub fn take_frame(&mut self) -> Option<(StreamId, Vec<Vec<u8>>)> {
         let stream = self.stream?;
         let frames = self.frames.get_mut(&stream)?;
-        let last = frames.iter().position(|band| band.first() != Some(&DesktopFrame::KIND_MORE))?;
+        let last = frames.iter().position(|band| !matches!(band.first(), Some(&DesktopFrame::KIND_MORE | &DesktopFrame::TILES_MORE)))?;
         Some((stream, frames.drain(..=last).collect()))
     }
 

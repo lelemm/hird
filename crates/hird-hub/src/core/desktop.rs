@@ -4,13 +4,14 @@
 //! `remoteDesktop` for its desktops (`desktop/endpoints`) and probes typed addresses
 //! (`desktop/probe`). A session is a [`hird_rdp::Session`] on its own thread, fed from one
 //! `tunnel/open` on the target's connection; its pictures go to every client that shows the
-//! desktop as zstd-compressed RGBA rectangles ([`attach::DesktopFrame`]), one frame in flight per
+//! desktop as adaptive tiles or independent RGBA bands ([`attach::DesktopFrame`]), one picture in flight per
 //! client, so a slow client gets fewer, merged frames rather than a backlog. Input from any
 //! client goes to the session; the client that last interacted drives the size.
 //!
 //! What the hub remembers (the method, the user name — never a password —, the pinned
 //! certificate, typed addresses) is in `<data>/desktop/servers.json`, user-only.
 
+mod tiles;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +43,7 @@ const FRAME_LEVEL: i32 = 1;
 pub(crate) enum Event {
     /// The session has something (bytes, a picture, a status change).
     Wake(DesktopRef),
+    Encoded(StreamId, Arc<()>, tiles::Output),
     /// A proof-of-possession key for an Entra sign-in is made (off the core's thread), for attempt
     /// number `.1`.
     EntraKey(DesktopRef, u64, Result<Box<hird_rdp::entra::PopKey>, String>),
@@ -82,6 +84,7 @@ struct Viewer {
     client: ClientKey,
     desktop: DesktopRef,
     atomic_pictures: bool,
+    tiles: Option<tiles::Sender>,
     /// Outstanding acknowledgements: one per picture, or one per band on legacy viewers.
     in_flight: u32,
     /// What changed since the last picture it got.
@@ -651,7 +654,20 @@ impl Core {
         // One session per server: the same server reached another way joins the session it has.
         let desktop = if d.live.is_none() { self.desktops.alias_with_session(&p.desktop).unwrap_or_else(|| p.desktop.clone()) } else { p.desktop.clone() };
         let stream = self.next_attach_stream();
-        self.desktops.viewers.insert(stream, Viewer { atomic_pictures: p.atomic_pictures, client_pointer: p.client_pointer, cursor: None, client, desktop: desktop.clone(), in_flight: 0, dirty: None, width: p.width, height: p.height, scale: p.scale });
+        let adaptive = p.adaptive_tiles && p.atomic_pictures && p.client_pointer;
+        self.desktops.viewers.insert(stream, Viewer {
+            tiles: adaptive.then(tiles::Sender::default),
+            atomic_pictures: p.atomic_pictures,
+            client_pointer: p.client_pointer,
+            cursor: None,
+            client,
+            desktop: desktop.clone(),
+            in_flight: 0,
+            dirty: None,
+            width: p.width,
+            height: p.height,
+            scale: p.scale,
+        });
         let p = DesktopOpenParams { desktop, ..p.clone() };
         let desk = self.desktops.desks.get_mut(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         desk.unwatched_since = None;
@@ -971,6 +987,25 @@ impl Core {
 
     pub(super) fn desktop_event(&mut self, event: Event) {
         match event {
+            Event::Encoded(stream, generation, result) => {
+                let Some(v) = self.desktops.viewers.get_mut(&stream) else { return };
+                let Some(sender) = v.tiles.as_mut().filter(|s| s.current(&generation)) else { return };
+                let Some(c) = self.clients.get(&v.client) else { return };
+                match sender.finish(result, |frame| c.tx.opaque_data(stream, frame)) {
+                    Some(true) => v.in_flight = 1,
+                    Some(false) => {
+                        let desktop = v.desktop.clone();
+                        self.desktop_pictures(&desktop);
+                    }
+                    None => {
+                        // No partial picture was issued. Fall back to independent lossless bands.
+                        v.tiles = None;
+                        v.dirty = Some(tiles::FULL);
+                        let desktop = v.desktop.clone();
+                        self.desktop_pictures(&desktop);
+                    }
+                }
+            }
             Event::Wake(desktop) => {
                 if let Some(l) = self.desktops.desks.get(&desktop).and_then(|d| d.live.as_ref()) {
                     l.woken.store(false, Ordering::Release);
@@ -1056,6 +1091,13 @@ impl Core {
             if v.in_flight > 0 {
                 continue;
             }
+            if let Some(sender) = &mut v.tiles {
+                if sender.schedule(stream, &mut v.dirty, &live.session, &self.tx) {
+                    continue;
+                }
+                v.tiles = None;
+                v.dirty = Some(tiles::FULL);
+            }
             let Some(rect) = v.dirty.take() else { continue };
             let client = v.client;
             let frames = live.session.with_screen(|s| encode_frames(s, rect, v.overlay(&cursor)));
@@ -1111,6 +1153,7 @@ impl Core {
     fn desktop_viewers_restart(&mut self, desktop: &DesktopRef) {
         for v in self.desktops.viewers.values_mut().filter(|v| &v.desktop == desktop) {
             v.in_flight = 0;
+            if let Some(sender) = &mut v.tiles { *sender = tiles::Sender::default(); }
             v.cursor = None;
             v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
         }
@@ -1212,8 +1255,15 @@ impl Core {
         }
     }
 
-    /// Ends sessions nobody has shown for [`IDLE_DISCONNECT`].
+    /// Start idle refinements and end sessions nobody has shown for [`IDLE_DISCONNECT`].
     pub(super) fn desktops_tick(&mut self, now: Instant) {
+        let mut refine = Vec::new();
+        for v in self.desktops.viewers.values() {
+            if v.in_flight == 0 && v.tiles.as_ref().is_some_and(|s| s.ready(now)) && !refine.contains(&v.desktop) {
+                refine.push(v.desktop.clone());
+            }
+        }
+        for desktop in refine { self.desktop_pictures(&desktop); }
         let idle: Vec<DesktopRef> = self.desktops.desks.iter().filter(|(_, d)| d.live.is_some() && d.unwatched_since.is_some_and(|t| now.duration_since(t) >= IDLE_DISCONNECT)).map(|(r, _)| r.clone()).collect();
         for key in idle {
             self.desktop_end(&key, None);
@@ -1359,7 +1409,7 @@ mod tests {
 
     #[test]
     fn pointer_updates_skip_picture_ack_and_the_originating_viewer() {
-        let mut v = Viewer { atomic_pictures: true,
+        let mut v = Viewer { tiles: None, atomic_pictures: true,
             client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
             width: 640, height: 480, scale: None, in_flight: 3, dirty: None,
             client_pointer: true, cursor: None,
@@ -1399,7 +1449,7 @@ mod tests {
         };
         for client_pointer in [false, true] {
             cursor.position = Some([1, 0]);
-            let mut v = Viewer { atomic_pictures: true,
+            let mut v = Viewer { tiles: None, atomic_pictures: true,
                 client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
                 width: 2, height: 1, scale: None, in_flight: 0, dirty: None,
                 client_pointer, cursor: None,

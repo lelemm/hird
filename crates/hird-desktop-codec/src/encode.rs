@@ -45,6 +45,8 @@ impl Encoder {
         let mut compressor = Compressor::new(1).map_err(|_| Error::Compression)?;
         let mut trial = Vec::with_capacity(zstd::compress_bound(TILE_BYTES));
         let mut source = Vec::with_capacity(TILE_BYTES);
+        let mut delta = Vec::with_capacity(TILE_BYTES);
+        let mut sample = Vec::with_capacity(TILE_BYTES / 4);
         let mut batches = [Batch::new(FULL), Batch::new(XOR), Batch::new(JPEG)];
 
         for id in area.ids(width) {
@@ -58,17 +60,58 @@ impl Encoder {
                 continue;
             }
 
-            let batch = if tile.exact {
-                &mut batches[usize::from(XOR)]
-            } else if !refine && photo(&source, &mut compressor, &mut trial)? {
-                &mut batches[usize::from(JPEG)]
-            } else {
-                &mut batches[usize::from(FULL)]
+            // At most two quarter-tile probes, never a trial JPEG. A tiny
+            // delta wins immediately. Otherwise even an exact tile can be
+            // replaced (e.g. the first wallpaper after an all-black frame).
+            let mut estimate = |bytes: &[u8]| -> Result<usize, Error> {
+                sample.clear();
+                for block in bytes.chunks(1024) {
+                    sample.extend_from_slice(&block[..block.len().min(256)]);
+                }
+                trial.clear();
+                compressor
+                    .compress_to_buffer(&sample, &mut trial)
+                    .map_err(|_| Error::Compression)
             };
+            // Estimate the number of repeated words for flat fills and text.
+            // Avoid JPEG around glyph edges even if they are expensive.
+            let runs = |data: &[u8]| data.chunks_exact(64).filter(|s| s[..4] == s[4..8]).count();
+            let plain_runs = runs(&source);
+            let flat = plain_runs * 100 > (source.len() / 64) * 55;
+            let xor = if tile.exact {
+                delta.clear();
+                delta.extend(source.iter().zip(&tile.pixels).map(|(a, b)| a ^ b));
+                if flat {
+                    if runs(&delta) + 3 >= plain_runs {
+                        0
+                    } else {
+                        usize::MAX
+                    }
+                } else {
+                    estimate(&delta)?
+                }
+            } else {
+                usize::MAX
+            };
+            let mode = if xor < 128 {
+                XOR
+            } else {
+                let plain = estimate(&source)?;
+                if !refine
+                    && xor.min(plain) > if flat { 1152 } else { 640 }
+                    && source.len() >= TILE_BYTES / 4
+                    && source.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+                {
+                    JPEG
+                } else if xor <= plain {
+                    XOR
+                } else {
+                    FULL
+                }
+            };
+            let batch = &mut batches[usize::from(mode)];
             match batch.mode {
-                XOR => batch
-                    .data
-                    .extend(source.iter().zip(&tile.pixels).map(|(a, b)| a ^ b)),
+                XOR => batch.data.extend_from_slice(&delta),
                 JPEG => batch.push_rgb(rect, &source),
                 _ => batch.data.extend_from_slice(&source),
             }
@@ -90,23 +133,6 @@ impl Encoder {
         output[4..6].copy_from_slice(&count.to_le_bytes());
         Ok(Some(output))
     }
-}
-
-// Small edge tiles, transparency, flat fills and compressible glyphs stay exact.
-// Reuse one zstd context and trial buffer across the entire picture.
-fn photo(
-    source: &[u8],
-    compressor: &mut Compressor<'_>,
-    trial: &mut Vec<u8>,
-) -> Result<bool, Error> {
-    if source.len() < TILE_BYTES / 4 || source.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
-        return Ok(false);
-    }
-    trial.clear();
-    let size = compressor
-        .compress_to_buffer(source, trial)
-        .map_err(|_| Error::Compression)?;
-    Ok(size > 1536)
 }
 
 struct Batch {

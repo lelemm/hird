@@ -30,7 +30,7 @@ docked and floating chat, density scale factor). Both viewers draw the server's 
 interactive Entra step through the cast, explicit **This is the same desktop as…**, Kerberos.
 
 ```
-egui window ─┐  hub/desktop/* (frames: zstd RGBA rectangles,      hub: hird-rdp (IronRDP), one session per desktop
+egui window ─┐  hub/desktop/* (frames: tiles or RGBA bands,      hub: hird-rdp (IronRDP), one session per desktop
 Android ─────┴─ pointer, keys, sign-in steps) ──attach──▶      │ tunnel/open (opaque)
                                                                  ▼
                                     hirdd on the target ──TCP──▶ RDP server <host>:<port>
@@ -356,7 +356,7 @@ RDP over TLS is already encrypted and, for the picture, compressed. On HIRD's li
 - The desktop's tunnel is opened **opaque**: its data frames travel plain, outside the shared
   compressed stream, so random TLS bytes neither cost CPU on both ends nor push useful history
   out of the window. `opaque` is an additive field of `tunnel/open`; an older `hirdd` ignores
-  it and keeps compressing. The pictures to clients are already compressed (zstd) and travel
+  it and keeps compressing. The pictures to clients are already compressed (zstd or JPEG) and travel
   plain too.
 - Pictures (hub → client) are **bulk** class and input (client → hub → target) is
   **interactive**, so a desktop never delays terminal echo or voice and a key press never
@@ -387,7 +387,33 @@ The rest of this section is *Proposed*.
 - **Every client that shows it gets the pictures**; input is taken from any of them. The client
   that last interacted **drives**: the desktop's size follows its area, as the cast's viewport
   follows the client that last interacted (P624). The others scale the picture.
-- **Pictures to clients (P714).** The hub takes the bounding rectangle of changes since the
+- **Adaptive pictures (P716, Proposed).** A viewer offers `adaptiveTiles` together with
+  `atomicPictures` and `clientPointer` on open. Otherwise the hub uses the bands below.
+  A worker for that viewer copies a tile-aligned crop under the session screen lock, releases
+  it and compares 64×64 tiles with the previous source pixels. Only changed tiles travel.
+  The first picture and any change of dimensions cover the entire grid. A restarted session
+  discards the encoder and ignores completions from its previous worker.
+  - Each tile starts unknown. A lossless replacement or delta makes it exact. Only an exact
+    reference may be XORed with new pixels. A JPEG replacement makes the tile approximate,
+    even when the decoder seems to have reproduced the source. The hub never decodes its own
+    JPEG. It estimates the cost of plain pixels and eligible deltas with at most two 4 KiB
+    zstd probes per tile. A cheap delta wins directly. Costly opaque tiles can switch to JPEG
+    even after a lossless picture, as when the first black screen becomes a wallpaper.
+  - A picture uses kind 3 for each 512 KiB continuation and kind 4 for its final piece.
+    The format and bounds are in [hird-desktop-codec](../crates/hird-desktop-codec/src/lib.rs).
+    Groups of up to 32 same-mode tiles share a compressed payload. Each viewer decodes on a
+    worker, fills gaps from its displayed pixels, presents a single patch and acknowledges it
+    once. The hub schedules no second job until the previous job and picture have completed.
+    New damage accumulates meanwhile. Once an ordered update is encoded it cannot be skipped.
+  - After 600 ms without new damage, an idle viewer can receive one approximate tile losslessly
+    from the current screen. Pending damage takes priority at each scheduling opportunity.
+    A refinement already in flight costs at most one tile (16 KiB raw) and its acknowledgement.
+    Refinement stops when every tile is exact. No client polling or repaint timer is needed.
+  - Each endpoint retains one extra RGBA reference per active viewer, 4 bytes per pixel plus
+    tile metadata (7.91 MiB at 1920×1080, at most 256 MiB and 16,384 tiles at 8192²).
+    This excludes transient crops, compressed pieces, the patch and display buffers. The
+    encoded picture limit is 270,663,686 bytes. Closing the viewer releases its reference.
+- **Compatibility pictures (P714).** The hub takes the bounding rectangle of changes since the
   viewer's previous picture. Each horizontal band carries a 13-byte header and up to 512 KiB
   of raw RGBA compressed at zstd level 1. This fits the 1 MiB frame limit even for noise.
   A viewer offering `atomicPictures: true` in `hub/desktop/open` gets kind 2 for every band
@@ -629,6 +655,17 @@ features; a daemon without them answers `method_not_found`, which the dialect fo
 missing feature, and Desktops lists that target's desktops as unavailable with the reason.
 
 ## What is verified
+
+### Graphics pipeline research (2026-12-13)
+
+HIRD disables the RDP graphics pipeline. IronRDP's `ironrdp-egfx` 0.5.0 has the dynamic
+channel, AVC420/444 parsing and decoder hooks. On the Windows 11 test VM, FreeRDP 3 offering
+AVC444 received graphics version 10.7 with flags 0x02. A 1080p Notepad drag produced 1,053
+ClearCodec and 12 progressive surface updates, with no AVC payload. Offering AVC420 alone
+gave 8.1 with the AVC bit cleared. This result applies to that server and workload.
+Forwarding AVC alone would leave these viewers without the desktop.
+
+### Session checks
 
 | Fact | How | When |
 | --- | --- | --- |
