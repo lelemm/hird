@@ -369,6 +369,8 @@ pub struct HubState {
     /// The hub's request reminder as a list (`hub/notifications/subscribe`), for a client that
     /// draws its own notifications; `None` until subscribed (and from a hub without it).
     pub request_feed: Option<hird_protocol::attach::RequestFeed>,
+    /// Latest activity snapshot, absent until a supporting hub sends one.
+    pub activity: Option<hird_protocol::attach::ActivityCounts>,
     /// "Allow the Android client over Tailscale" (`tailscaleAttach`), once known.
     pub tailscale_attach: Option<bool>,
     /// Targets whose first thread index (`thread/sync`) has not answered since `hub/hello`:

@@ -87,6 +87,8 @@ test("compression: many messages share one stream and round-trip in order", asyn
 test("compression: plain and compressed frames interleave; secrets and large frames stay plain", async () => {
   const secret = encodeMessageFrame(JSON.stringify({ id: 3, method: "request/respond", params: { answer: "hunter2" } }));
   assert.ok(staysPlain(secret));
+  assert.ok(staysPlain(encodeMessageFrame('{"id":1,"method":"desktop/entraSignIn"}')));
+  assert.ok(staysPlain(encodeMessageFrame('{"id":1,"result":{"aadNonce":"private","accessToken":"private"}}')));
   assert.ok(!staysPlain(encodeMessageFrame(event(1))));
   // A fragment of an oversized message (stream 0) cannot be told apart from its method.
   assert.ok(staysPlain(encodeDataFrame(0, Buffer.from("\x00partial secret"))));
@@ -104,6 +106,26 @@ test("compression: plain and compressed frames interleave; secrets and large fra
       "plain-before", event(1).slice(0, 12), secret.subarray(5).toString().slice(0, 12), "9:3", `5:${1024 * 1024 - 100}`, event(2).slice(0, 12),
     ]);
     enc.close();
+  }
+});
+
+test("compression: opaque data stays plain across async flushes, and the id can be reused", async () => {
+  const tunnel = encodeDataFrame(257, Buffer.from("encrypted"));
+  const preview = encodeDataFrame(1, Buffer.from("preview"));
+  const before = encodeMessageFrame(event(1));
+  const after = encodeMessageFrame(event(2));
+  for (const algorithm of BOTH) {
+    const enc = new FrameCompressor(algorithm);
+    const dec = decoder(algorithm);
+    enc.setOpaque(257, true);
+    const pending = enc.encode([before, tunnel, preview, tunnel, after]);
+    enc.setOpaque(257, false); // close while the first flush is pending
+    const parts = [...await pending, ...await enc.encode([tunnel])];
+    assert.deepEqual(parts.map(f => f[LENGTH_PREFIX]), [KIND_COMPRESSED, 2, KIND_COMPRESSED, 2, KIND_COMPRESSED, KIND_COMPRESSED]);
+    const expected = new FrameDecoder().decode(Buffer.concat([before, tunnel, preview, tunnel, after, tunnel]));
+    assert.deepEqual(await decodeAll(dec, Buffer.concat(parts)), expected);
+    enc.close();
+    dec.close();
   }
 });
 

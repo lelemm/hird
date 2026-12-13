@@ -1270,6 +1270,9 @@ impl Inner {
                                 if self.fleet.trust_off.get(target).is_some_and(|off| off.iter().any(|i| i == x.instance.as_str())) {
                                     v["trustFolders"] = json!(false);
                                 }
+                                if self.fleet.resume_at_limit.get(target).is_some_and(|on| on.iter().any(|i| i == x.instance.as_str())) {
+                                    v["onLimit"] = json!("resumeAtReset");
+                                }
                                 if let Some((_, h)) = self.fleet.homes.get(target).and_then(|hs| hs.iter().find(|(i, _)| i == x.instance.as_str())) {
                                     v["home"] = json!(h);
                                 }
@@ -1311,6 +1314,13 @@ impl Inner {
                 let iid = p.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
                 if let (Some(e), Some(x)) = (p.get("enabled").and_then(Value::as_bool), self.fleet.providers.get_mut(target).and_then(|ps| ps.iter_mut().find(|x| x.instance.as_str() == iid))) {
                     x.status = if e { hird_protocol::ProviderStatus::Ready } else { hird_protocol::ProviderStatus::Disabled };
+                }
+                if let Some(action) = p.get("onLimit").and_then(Value::as_str) {
+                    let on = self.fleet.resume_at_limit.entry(target.clone()).or_default();
+                    on.retain(|i| i != &iid);
+                    if action == "resumeAtReset" {
+                        on.push(iid.clone());
+                    }
                 }
                 if let Some(on) = p.get("trustFolders").and_then(Value::as_bool) {
                     let off = self.fleet.trust_off.entry(target.clone()).or_default();
@@ -1496,6 +1506,21 @@ impl Inner {
                 let value = if on { hird_protocol::ProjectDiscovery::Enabled } else { hird_protocol::ProjectDiscovery::Disabled };
                 if let Some(list) = self.fleet.projects.get_mut(target) {
                     list.iter_mut().filter(|x| x.id.as_str() == pid).for_each(|x| x.discovery = Some(value.clone()));
+                }
+                let project = self.fleet.projects.get(target).and_then(|l| l.iter().find(|x| x.id.as_str() == pid)).cloned();
+                self.ready.push_back(result(id, json!({ "project": project })));
+                self.projects_changed(target);
+            }
+            m::PROJECT_SET_DEFAULT_TIER => {
+                let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
+                // As hirdd: only the harness default, Ask or Auto (P628).
+                let Some(tier) = p.get("tier").cloned().and_then(|t| serde_json::from_value::<hird_protocol::ProjectDefaultTier>(t).ok())
+                    .filter(|t| !matches!(t, hird_protocol::ProjectDefaultTier::Other(_))) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "tier must be harnessDefault, ask or auto"));
+                    return;
+                };
+                if let Some(list) = self.fleet.projects.get_mut(target) {
+                    list.iter_mut().filter(|x| x.id.as_str() == pid).for_each(|x| x.default_tier = Some(tier.clone()));
                 }
                 let project = self.fleet.projects.get(target).and_then(|l| l.iter().find(|x| x.id.as_str() == pid)).cloned();
                 self.ready.push_back(result(id, json!({ "project": project })));
