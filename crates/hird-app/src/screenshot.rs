@@ -1132,7 +1132,7 @@ fn wake_fixture(app: &mut HirdApp, scene: &str) {
     }
     summary.wake = active.then(|| hird_protocol::ThreadWake {
         id: "fixture".into(), remaining: if scene == "wake-divider" { 2 } else { 3 }, total: 3,
-        queued: false, next_fire_at: (scene != "wake-divider").then(|| timestamp(due)),
+        queued: false, next_fire_at: (scene != "wake-divider").then(|| timestamp(due)), reason: None,
     });
     let item = |id, turn, body: serde_json::Value| {
         let mut item = serde_json::json!({
