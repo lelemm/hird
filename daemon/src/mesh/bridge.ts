@@ -26,7 +26,7 @@ interface Pending {
 }
 
 // Only queries that are safe to repeat after the daemon socket drops.
-const RETRYABLE = new Set(["whoami", "list_targets", "list_models", "list_threads", "find_thread", "read_thread"]);
+const RETRYABLE = new Set(["whoami", "list_targets", "list_models", "list_threads", "find_thread", "search_threads", "read_thread"]);
 const BRIDGE_CALL_MS = (TOOL_TIMEOUT_SECS - 5) * 1000;
 
 function failed(text: string): MeshToolResult {

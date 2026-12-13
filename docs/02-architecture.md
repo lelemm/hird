@@ -449,6 +449,12 @@ never opens a connection of its own.
 | SSH | `ssh -T … -- <host> <one-line stage 0 loader>` | One SSH session, one exec channel, no PTY, no connection sharing. |
 | WSL | `wsl.exe -d <distro> [-u <user>] --exec <bootstrap>` | One `wsl.exe` per enabled WSL connection. |
 
+For [full-text search](05-threads.md#full-text-search-proposed-p631), the hub multiplexes
+one `search/text` request on each selected connection advertising `textSearch`. It sends
+them concurrently, gives each daemon 700 ms and stops waiting at one second. Late answers
+are discarded. The store worker joins the matches to cached summaries by target and thread
+id, without loading transcripts.
+
 ### What a target is
 
 A target is **a user on a machine**: `local`, *user@host:port* over SSH, or *user in a distro*

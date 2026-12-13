@@ -1196,6 +1196,25 @@ test("list_threads is scoped and paged; find_thread finds by id prefix and fuzzy
   }
 });
 
+test("search_threads validates the UTF-8 budget and machine before asking the hub", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const me = await idleThread(d, c);
+    for (const query of [" ", "é".repeat(129)]) {
+      const bad = await call(d, me, "search_threads", { query });
+      assert.equal(bad.isError, true);
+      assert.match(bad.text, /256 UTF-8 bytes/);
+    }
+    const unknown = await call(d, me, "search_threads", { query: "words", target: "nowhere" });
+    assert.match(unknown.text, /no machine called nowhere/);
+    const away = await call(d, me, "search_threads", { query: "é".repeat(128) });
+    assert.equal(away.isError, true);
+    assert.match(away.text, /hub/i);
+  } finally {
+    await done();
+  }
+});
+
 test("without any hub: same-target send, spawn, wait, read and stop work; cross-target send waits in the outbox, a cross-target spawn fails at once", async () => {
   const { d, c, done } = await setup();
   try {

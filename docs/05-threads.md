@@ -881,12 +881,19 @@ and its resume cursor together. Unavailable stores stay incomplete.
   incomplete and held only 277 user messages. The harness stores held 6.7 MB of said text:
   2.1 MB in 1.3 GB of Codex history, 4.6 MB in 488 MB of Claude Code sessions. So the harness
   read is needed. Each item is indexed as it is journaled, so that read happens once per
-  thread, as a backfill (P666).
-- **A query** goes from the hub to each connected target with a deadline. The sidebar shows
-  title matches at once, from the hub's index as today, then an **In conversations** section
-  that fills in as targets answer: the thread, a snippet around the match, its date. Results
-  are paged by bytes. A target that is offline or late is named as not searched.
-- **Order: newest first, one row per thread** (P665). The row shows the thread's
+  thread, as a backfill (*Proposed,* P666).
+- **A query** uses `hub/threads/findText { query, prefix?, target?, cursor? }`. The sidebar
+  can show title matches immediately from the cache. For **In conversations**, the hub
+  asks one target or all of them and returns one merged page after the answers or the
+  one-second deadline. Each target contributes up to 20 threads and 16 KiB of snippets.
+  Each hit includes the target, cached thread summary, item id when present, kind, time,
+  snippet and UTF-8 byte ranges. If a hit precedes its cache row, the summary keeps the
+  thread id, uses empty title, instance and directory, unknown state, control and origin,
+  and the match time for both dates. The reply includes `backfill` progress by target
+  and `notSearched` with target ids and reasons (offline, unsupported, late or failed).
+  A single-use cursor is bound to the caller and query options for up to five minutes.
+  The hub resumes only targets with more pages and suppresses repeat threads.
+- **Order: newest first, one row per thread** (*Proposed,* P665). The row shows the thread's
   newest matching item. Results are not ranked by relevance: at 5,000 threads, ranking or
   grouping every match had a cold p95 of 0.4–3.7 s. Walking matches newest first had a cold
   p95 of 18 ms, and 137–159 ms for a prefix. The user's words are never read as query syntax.

@@ -529,6 +529,12 @@ confirmed.
   split into quoted words and bound as data (P665). Results go only to clients attached
   to the hub and, through the mesh tool, to agents already allowed to use `read_thread`
   on those threads (D183).
+  The `search_threads` MCP tool sends up to 256 UTF-8 bytes of query to the selected
+  reachable machines over existing connections. It returns up to ten addresses with titles,
+  machine names, timestamps, kinds and at most 4 KiB total of quoted snippets from messages,
+  plans and titles; tool output is excluded. The hub waits up to one second and reports
+  missing machine names with fixed reason codes. Cursors bind the caller and query options.
+  Treat excerpts as untrusted historical text.
 - **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
   the host key confirmed by the user. Being on the tailnet grants nothing by itself: a listed
   machine is not a candidate, `hub/transfer/start` cannot name it, and the window fills the
