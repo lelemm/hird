@@ -737,7 +737,9 @@ words: `When checks fail on <branch>`, `When a review is asked of you`,
 Events are read, not received: nothing listens. While a forge schedule is not paused, `hirdd`
 asks GitHub through the target's `gh` login, the one the pull-request badges use, under the
 same limiter and rate-limit pause, every 5 minutes (never more often than the badges' list goes
-stale). It reads the repository of the schedule's folder, the one its runs start in. For
+stale). It reads the repository of the schedule's folder, the one its runs start in, working it out
+afresh from the folder's remote at every read (not from the badges' five-minute cache), so a
+checkout repointed at the same path is another repository at once. For
 `checksFailed` it reads the branch's head commit and its checks
 (`gh api graphql`, `ref(qualifiedName: "refs/heads/<branch>")…statusCheckRollup.contexts`,
 the branch passed as a GraphQL variable; the contexts are paged 100 at a time, later pages read

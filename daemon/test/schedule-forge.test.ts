@@ -305,6 +305,25 @@ test("what was seen in another repository is not a baseline: the folder's new re
   await untilIdle(s.d, run.threadId!);
 });
 
+test("a folder repointed to another repository is read afresh at the next poll: a new baseline, nothing fired", async (t) => {
+  const s = await setup(t);
+  s.gh.reviewRequested = [{ number: 7, title: "Old request" }];
+  const review = await s.save({ type: "forge", event: "reviewRequested" });
+  await s.untilPolled(review.id, () => s.stored(review.id).forgeState?.baseline === true, "baseline");
+  assert.equal(s.stored(review.id).forgeState!.repo, "github.com/acme/widgets");
+  // The checkout at the same path now points at another repository, inside the badges' cache
+  // window (the next poll is due exactly one poll interval later).
+  execFileSync("git", ["-C", s.github.folder, "remote", "set-url", "origin", "https://github.com/acme/gadgets.git"]);
+  s.gh.reviewRequested.push({ number: 8, title: "Open in the other repository" });
+  const calls = s.gh.calls.length;
+  s.clock.advanceBy(FORGE_EVENT_POLL_MS);
+  await s.untilPolled(review.id, () => s.stored(review.id).forgeState?.repo === "github.com/acme/gadgets", "read from the new repository");
+  await s.readsDone();
+  const prList = s.gh.calls.slice(calls).find((a) => a[0] === "pr" && a[1] === "list")!;
+  assert.deepEqual(prList.slice(0, 4), ["pr", "list", "-R", "github.com/acme/gadgets"], "asked of the new repository");
+  assert.deepEqual(s.runs(review.id), [], "what is open there is the new baseline, not an event");
+});
+
 test("a review request and an issue assignment fire once each", async (t) => {
   const s = await setup(t);
   s.gh.reviewRequested = [{ number: 7, title: "Old request" }];

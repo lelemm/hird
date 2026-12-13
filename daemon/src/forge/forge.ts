@@ -229,10 +229,10 @@ export class Forge {
     return { rt, cwd, root, branch, ctx: await this.context(root) };
   }
 
-  private context(root: string): Promise<RepoCtx> {
+  private context(root: string, fresh = false): Promise<RepoCtx> {
     const at = this.ctxAt.get(root) ?? 0;
     let p = this.ctxs.get(root);
-    if (!p || this.now() - at > CTX_MS) {
+    if (!p || fresh || this.now() - at > CTX_MS) {
       p = this.buildContext(root).catch((e) => {
         this.ctxs.delete(root);
         throw e;
@@ -549,12 +549,12 @@ export class Forge {
   /**
    * The repository a project's folder is in, as the PR badges see it (origin, fork's upstream,
    * GitHub Enterprise hosts `gh` knows). Null when the folder is not in a Git checkout with a
-   * remote on a supported forge.
+   * remote on a supported forge. `fresh` reads the remote now instead of from the cache.
    */
-  async repoOfFolder(folder: string): Promise<{ repo: ForgeRepo; adapter: ForgeAdapter } | null> {
+  async repoOfFolder(folder: string, fresh = false): Promise<{ repo: ForgeRepo; adapter: ForgeAdapter } | null> {
     const root = await this.gitOut(folder, ["rev-parse", "--show-toplevel"]);
     if (!root) return null;
-    const ctx = await this.context(root);
+    const ctx = await this.context(root, fresh);
     return ctx.repo && ctx.adapter ? { repo: ctx.repo, adapter: ctx.adapter } : null;
   }
 
@@ -564,7 +564,10 @@ export class Forge {
    * the pause is the error. A rate-limit answer pauses the host for everyone.
    */
   async readEvents<T>(folder: string, read: (gh: GithubAdapter, repo: ForgeRepo) => Promise<T>): Promise<T> {
-    const found = await this.repoOfFolder(folder);
+    // Read afresh, not from the badges' cache: a checkout repointed or replaced at the same path
+    // is another repository at once, so its first read is a new baseline (P627) and an event in
+    // the old one never starts an unattended run in the new one. The cache gets the fresh copy.
+    const found = await this.repoOfFolder(folder, true);
     if (!found) throw new ForgeError("The project's folder is no longer in a repository on a supported forge.");
     if (!(found.adapter instanceof GithubAdapter)) throw new ForgeError("Forge events are read only from GitHub.");
     const host = found.repo.host;
