@@ -303,7 +303,8 @@ export class TargetBrowserService {
   servesThread(threadId: string): boolean {
     if (this.threadPairing.has(threadId)) return true;
     for (const t of this.tabs.values()) if (t.threadId === threadId) return true;
-    return false;
+    // Also before a restarted hirdd has rebuilt them: the thread drove tabs in a paired profile.
+    return this.bridge.pairings().some(p => Object.values(p.owners ?? {}).includes(threadId));
   }
 
   /** A paired profile is connected: agents can at least list its tabs. */
@@ -421,7 +422,7 @@ export class TargetBrowserService {
       await conn.call("tabs.update", { tabId: tab.tabId, url });
     } catch (e) {
       // Nothing is left behind: not the entry, not the window.
-      this.tabs.delete(tab.name);
+      this.dropTab(tab.name);
       await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* gone */ });
       throw e instanceof RpcError ? e : new RpcError("internal_error", (e as Error).message);
     }

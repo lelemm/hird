@@ -27,13 +27,13 @@ pub fn encode(payload: &[u8], lane: Option<u8>) -> Result<Vec<Vec<u8>>, FrameErr
     let lane = lane
         .filter(|lane| usize::from(*lane) < LANES)
         .ok_or(FrameError::InvalidMessageFragment)?;
-    let total = (payload.len() as u32).to_le_bytes();
+    let total = u32::try_from(payload.len()).map_err(|_| FrameError::InvalidMessageFragment)?.to_le_bytes();
     let mut frames = Vec::new();
     for (index, part) in payload.chunks(CHUNK).enumerate() {
         let mut bytes = Vec::with_capacity(HEADER + part.len());
         bytes.push(lane);
         bytes.extend_from_slice(&total);
-        bytes.extend_from_slice(&((index * CHUNK) as u32).to_le_bytes());
+        bytes.extend_from_slice(&u32::try_from(index * CHUNK).map_err(|_| FrameError::InvalidMessageFragment)?.to_le_bytes());
         bytes.extend_from_slice(part);
         let mut frame = Vec::new();
         frame::encode_data_frame(STREAM, &bytes, &mut frame)?;

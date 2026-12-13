@@ -638,7 +638,7 @@ fn notification_digest(app: &HirdApp) -> Option<Value> {
     let call = crate::voice_call::shell_view(app);
     let attention = AttentionMap::compute(state);
     Some(json!([
-        call, feed.revision, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
+        call, feed.revision, state.hub.activity, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
         state.hub.attached, state.hub.build, state.hub.hub_id, state.hub.host_name, state.hub.last_error,
         state.hub.diagnostic_telemetry, state.hub.diagnostic_request, app.diagnostic_events().last(),
         state.hub.offer_recovery, app.hub_unreachable(), state.hub.moved_from, state.hub.moved.as_ref().map(|m| (&m.hub_id, &m.address)),
@@ -764,6 +764,9 @@ fn view(
         "back": back, "forward": forward, "sidebarNavigation": sidebar_navigation,
         "incomingAgentCall": app.client.incoming_agent_call,
         "voiceCall": crate::voice_call::shell_view(app),
+        "activity": state.hub.activity.map(|counts| {
+            if app.client.background() { counts } else { sidebar::activity_counts(state, &attention) }
+        }),
         "needs": needs, "trayTooltip": hird_core::display::tray_tooltip(needs),
         "dismissStatusLabel": hird_core::shell_layout::DISMISS_NOTICE,
         "status": app.client.window_notice().map(|e| json!({ "id": e.id, "text": e.text, "tone": e.tone.as_str() })),
