@@ -128,7 +128,6 @@ fn kept_line(at: Instant, t0: Instant, dir: Dir, key: &str, v: &Value, width: us
 /// version JSON with an update and a newer daemon package, and a device sign-in. With `hangs`,
 /// its update never finishes and it signs in nobody. Returns its `bin` folder.
 fn fake_harness(dir: &std::path::Path, hangs: bool) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let log = dir.join("cli.log");
@@ -150,8 +149,7 @@ case "$1" in
 esac
 "#, log = log.display());
     let file = bin.join("fake-harness");
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hird_executable::write_script(&file, script, 0o755).unwrap();
     bin
 }
 

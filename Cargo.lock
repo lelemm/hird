@@ -2498,6 +2498,7 @@ dependencies = [
  "fontdb",
  "hird-code",
  "hird-core",
+ "hird-executable",
  "hird-hub",
  "hird-preview",
  "hird-protocol",
@@ -2549,6 +2550,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hird-executable"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "hird-hub"
 version = "0.1.0"
 dependencies = [
@@ -2558,6 +2566,7 @@ dependencies = [
  "fontdb",
  "fs4",
  "hird-core",
+ "hird-executable",
  "hird-protocol",
  "hird-rdp",
  "hird-transport",
@@ -2642,6 +2651,7 @@ dependencies = [
 name = "hird-transport"
 version = "0.1.0"
 dependencies = [
+ "hird-executable",
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",

@@ -325,6 +325,10 @@ inspection executes catalog files, and neither alters a loaded revision.
 - Every downloaded artefact (installer, `hird.exe`, Linux binary and tarball, `hirdd`, APK,
   runtime archive) is checked against `manifest.json` — entry present, size, SHA-256 — just
   before it is installed. A failed or missing check installs nothing.
+- On Linux, only a dedicated writer (`/usr/bin/tee`, invoked directly with a fixed file
+  name in a private temporary directory) opens the staged executable for writing. The
+  updater checks the writer's exit status before making the file executable. Other
+  processes started by HIRD cannot inherit a writable descriptor to that binary.
 - An update never moves a client or hub to an **older** build, and never to a build chosen by
   an untrusted party; the target build comes from the user's own hubs or GitHub's latest
   release.

@@ -10,6 +10,7 @@
 //! answers on its own socket ([`at_start`]). Nothing is retried (invariant 10).
 
 use std::fs;
+#[cfg(test)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -197,21 +198,8 @@ impl HostInstaller for ServiceInstaller {
 
     fn download(&self, release: &HostRelease, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
         let hub = &release.detail.downcast_ref::<LinuxRelease>().ok_or("not a release this updater found")?.hub;
-        if self.config.https_only && !hub.url.starts_with("https://") {
-            return Err("The hub's address is not HTTPS.".into());
-        }
-        // Next to the binary it replaces, so the swap is a rename on one file system.
-        let staged = tempfile::Builder::new().prefix(".hird-update-").tempfile_in(&self.bin)
-            .map_err(|e| format!("Cannot stage the new hub in {}: {e}", self.bin.display()))?;
-        let sha = updater::fetch(&self.config, &hub.url, hub.size, staged.path(), progress)?;
-        if sha != hub.sha256 {
-            return Err("The downloaded hub does not match the release's SHA-256.".into());
-        }
-        // Closed before it runs: Linux refuses to execute a file open for writing (ETXTBSY).
-        let staged = staged.into_temp_path();
-        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("Cannot make the new hub executable: {e}"))?;
-        let path = staged.to_str().ok_or("The staged hub's path is not UTF-8.")?;
+        let staged = updater::stage_hub(&self.config, hub, &self.bin, progress)?;
+        let path = staged.path().to_str().ok_or("The staged hub's path is not UTF-8.")?;
         let version = (self.run)(path, &["--version".to_owned()]).map_err(|e| format!("The new hub did not run: {e}"))?;
         if version.trim() != format!("hird {}", release.build) {
             return Err(format!("The downloaded hub reported {version:?}, expected HIRD {}.", release.build));

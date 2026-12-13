@@ -213,9 +213,19 @@ pub fn swap(bin: &Path, staged: &Path) -> std::io::Result<()> {
         _ => {}
     }
     if std::fs::hard_link(&current, &previous).is_err() {
-        let tmp = bin.join(format!("{PREVIOUS}.tmp"));
-        std::fs::copy(&current, &tmp)?;
-        std::fs::rename(&tmp, &previous)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let file = std::fs::File::open(&current)?;
+            let mode = file.metadata()?.permissions().mode() & 0o777;
+            hird_executable::stage(bin, file, mode)?.replace(&previous)?;
+        }
+        #[cfg(not(unix))]
+        {
+            let tmp = bin.join(format!("{PREVIOUS}.tmp"));
+            std::fs::copy(&current, &tmp)?;
+            std::fs::rename(&tmp, &previous)?;
+        }
     }
     std::fs::rename(staged, &current)?;
     sync_dir(bin);

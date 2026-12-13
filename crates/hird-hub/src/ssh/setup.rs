@@ -540,11 +540,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn reach_reads_the_key_even_when_ssh_exits_with_authentication_refused() {
-        use std::os::unix::fs::PermissionsExt;
-
         let home = tempfile::tempdir().unwrap();
         let script = home.path().join("fake-ssh");
-        std::fs::write(&script, format!(r#"#!/bin/sh
+        hird_executable::write_script(&script, format!(r#"#!/bin/sh
 if [ "$1" = -G ]; then
     printf 'hostname resolved.example\nport 2222\nhostkeyalias key-alias\n'
     exit 0
@@ -558,8 +556,7 @@ case " $* " in
     ;;
 esac
 exit 1
-"#)).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#), 0o700).unwrap();
         let mut d = SshDefaults::new(home.path(), home.path(), None, Vec::new());
         d.ssh_exe = script.into();
         let id = Ident { host: "config-alias".into(), port: 22, user: String::new() };

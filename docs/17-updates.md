@@ -197,6 +197,11 @@ hub binary and never runs Windows Setup. A separately managed Windows daemon
 bundle remains the responsibility of its launcher or installer.
 A Windows hub sets `windows`.
 
+Linux stages executable files for both the desktop and hub with `/usr/bin/tee` (coreutils).
+The writer exits before HIRD checks the version or replaces the installed file. This keeps
+concurrent process launches from holding the file open for writing and blocking its first
+execution (`ETXTBSY`).
+
 ### On this computer, on Linux
 
 **On this computer** and **Run a hub on this computer** run the hub as the `systemd --user`
