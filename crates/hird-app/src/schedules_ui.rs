@@ -138,7 +138,7 @@ pub(crate) fn when_line(ui: &mut egui::Ui, app: &mut HirdApp, draft_id: u64, rec
     let kinds = sched::when_kinds(&app.client.state, d.target.as_ref());
     let font = crate::theme::ui(text::SECTION.size);
     let days = sched::days_selector(&form.days);
-    let zone = app.client.state.hub.effective_time_zone.clone().unwrap_or_default();
+    let zone = sched::form_zone(&app.client.state, &form).unwrap_or_default();
     let lead = match &form.forge {
         None => "Every".to_owned(),
         Some(event) => sched::FORGE_EVENTS.iter().find(|(e, _)| e == event).map_or_else(|| event.to_string(), |(_, w)| (*w).to_owned()),
