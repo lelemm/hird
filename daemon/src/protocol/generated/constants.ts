@@ -32,6 +32,12 @@ import type {
   DaemonHandoverParams,
   DaemonHandoverResult,
   DaemonStatusResult,
+  DesktopEndpointsResult,
+  DesktopEntraSignInParams,
+  DesktopEntraSignInRemoveParams,
+  DesktopEntraSignInResult,
+  DesktopProbeParams,
+  DesktopProbeResult,
   DiagnosticsGetResult,
   DialogCloseParams,
   DialogOpenParams,
@@ -382,6 +388,10 @@ export const METHODS = {
   BROWSER_CALL: "browser/call",
   TUNNEL_OPEN: "tunnel/open",
   PREVIEW_PORTS: "preview/ports",
+  DESKTOP_ENDPOINTS: "desktop/endpoints",
+  DESKTOP_PROBE: "desktop/probe",
+  DESKTOP_ENTRA_SIGN_IN: "desktop/entraSignIn",
+  DESKTOP_ENTRA_SIGN_IN_REMOVE: "desktop/entraSignInRemove",
   UPLOAD_BEGIN: "upload/begin",
   UPLOAD_END: "upload/end",
   UPLOAD_CANCEL: "upload/cancel",
@@ -482,6 +492,11 @@ export const FROZEN_CORE_METHODS = [
 /** Every error code this build knows. Codes are open: keep unknown ones. */
 export const ERROR_CODES = {
   PROTOCOL_UNSUPPORTED: "protocol_unsupported",
+  ENTRA_NOT_ELIGIBLE: "entra_not_eligible",
+  ENTRA_POLICY_BLOCKED: "entra_policy_blocked",
+  ENTRA_NEEDS_USER: "entra_needs_user",
+  ENTRA_AUTHORITY: "entra_authority",
+  ENTRA_CANCELLED: "entra_cancelled",
   PROVIDER_UNAVAILABLE: "provider_unavailable",
   STORE_CHANGE: "store_change",
   NEEDS_AUTH: "needs_auth",
@@ -729,6 +744,14 @@ export interface RequestMap {
   "tunnel/open": { params: TunnelOpenParams; result: TunnelOpenResult };
   /** Discover preview servers owned by the target user. */
   "preview/ports": { params: Empty; result: PreviewPortsResult };
+  /** The candidate RDP servers this target reaches, each probed (docs/18-desktop.md). */
+  "desktop/endpoints": { params: Empty; result: DesktopEndpointsResult };
+  /** Ask an RDP server what it accepts, one method at a time, without signing in. */
+  "desktop/probe": { params: DesktopProbeParams; result: DesktopProbeResult };
+  /** Host the Entra sign-in page on the target. Secret, never journaled or retried. */
+  "desktop/entraSignIn": { params: DesktopEntraSignInParams; result: DesktopEntraSignInResult };
+  /** Idempotently remove the per-user SDK and leftover WebView profiles. */
+  "desktop/entraSignInRemove": { params: DesktopEntraSignInRemoveParams; result: Empty };
   /** Declare an upload; returns its id and data stream, or that the content exists. */
   "upload/begin": { params: UploadBeginParams; result: UploadBeginResult };
   /** All bytes sent: verify the hash. */
@@ -1013,6 +1036,10 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "browser/call": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "tunnel/open": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "preview/ports": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "desktop/endpoints": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/probe": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/entraSignIn": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "desktop/entraSignInRemove": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "upload/begin": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/end": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "upload/cancel": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

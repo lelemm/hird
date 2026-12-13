@@ -19,6 +19,7 @@ use hird_protocol::rpc::{ErrorCode, ErrorObject, Message};
 pub(crate) enum Packet {
     Rpc(Message),
     Data(StreamId, Vec<u8>),
+    OpaqueData(StreamId, Vec<u8>),
     /// Everything after this packet may be compressed: queued right after the hello answer
     /// that agreed to it, so that answer itself is always plain.
     StartCompression(Algorithm),
@@ -29,7 +30,7 @@ impl Packet {
     pub(crate) fn kind(&self) -> String {
         match self {
             Self::Rpc(msg) => hird_protocol::wire_stats::message_key(msg, None),
-            Self::Data(..) => "data".to_owned(),
+            Self::Data(..) | Self::OpaqueData(..) => "data".to_owned(),
             Self::StartCompression(_) => "compression".to_owned(),
         }
     }
@@ -56,7 +57,7 @@ impl Packet {
                 }
                 Ok(())
             }
-            Self::Data(stream, bytes) => encode_data_frame(stream, &bytes, buffer),
+            Self::Data(stream, bytes) | Self::OpaqueData(stream, bytes) => encode_data_frame(stream, &bytes, buffer),
         }
     }
 }
@@ -118,6 +119,13 @@ impl Sender {
 
     pub(crate) fn data(&self, stream: StreamId, bytes: Vec<u8>) -> Result<(), ()> {
         self.push(&self.terminal, Packet::Data(stream, bytes))
+    }
+
+    /// Queue a pre-compressed picture on the bulk lane (P697). The mark travels
+    /// with the packet, so closing or reusing the id cannot affect queued data.
+    #[allow(dead_code)] // Used by the desktop picture sender in the next slice.
+    pub(crate) fn opaque_data(&self, stream: StreamId, bytes: Vec<u8>) -> Result<(), ()> {
+        self.push(&self.bulk, Packet::OpaqueData(stream, bytes))
     }
 
     /// The hub agreed to `algorithm` in its hello answer, already queued: accept `0x03` frames
@@ -209,12 +217,13 @@ impl Receiver {
                 }
                 continue;
             }
+            let compress = writer.encoder.is_some() && !matches!(packet, Packet::OpaqueData(..));
             let kind = packet.kind();
             if let Err(error) = packet.encode(&mut frame) {
                 crate::core::log(format!("cannot send a hub message: {error}"));
             } else if !frame.is_empty() {
                 batch.kinds.push((kind, frame.len()));
-                batch.push(writer.encoder.is_some(), &frame);
+                batch.push(compress, &frame);
             }
             if batch.raw < BATCH_LIMIT {
                 next = self.try_recv();
@@ -352,6 +361,39 @@ mod tests {
         }
         assert!(matches!(rx.recv().await, Some(Packet::Rpc(Message::Response { .. }))));
         assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn opaque_pictures_are_bulk_and_bypass_compression_without_marking_the_next_use() {
+        use hird_protocol::frame::{Frame, KIND_COMPRESSED, LENGTH_PREFIX};
+
+        let (tx, mut rx) = channel();
+        let mut writer = BatchWriter::new(compress::HUB_TO_CLIENT);
+        writer.start(Algorithm::Deflate);
+        let stream = StreamId(8);
+        tx.opaque_data(stream, b"picture".to_vec()).unwrap();
+        tx.data(StreamId(9), b"key".to_vec()).unwrap();
+        let first = rx.recv().await.unwrap();
+        let batch = rx.batch(first, &mut writer);
+        let key = Frame::Data { stream: StreamId(9), bytes: b"key".to_vec() };
+        assert_eq!(batch.to_compress, key.wire_len());
+        let mut wire = writer.encode(&batch).unwrap();
+        let picture = Frame::Data { stream, bytes: b"picture".to_vec() };
+        assert!(wire.ends_with(&picture.encode().unwrap()));
+
+        tx.data(stream, b"preview".to_vec()).unwrap();
+        let first = rx.recv().await.unwrap();
+        let batch = rx.batch(first, &mut writer);
+        let next = writer.encode(&batch).unwrap();
+        assert_eq!(next[LENGTH_PREFIX], KIND_COMPRESSED);
+        wire.extend(next);
+        let mut decoder = compress::Decoder::new();
+        decoder.enable(Algorithm::Deflate);
+        assert_eq!(decoder.decode(&wire).unwrap(), [
+            key,
+            picture,
+            Frame::Data { stream, bytes: b"preview".to_vec() },
+        ]);
     }
 
     /// P618: the answer to a Send overtakes ordinary events queued before it, in a batch as

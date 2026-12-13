@@ -336,6 +336,7 @@ pub enum Capability {
     TokenUsage,
     ContextUsage,        // how full the context window is
     RateLimits,          // reports its account and plan rate limits (D161)
+    LimitReached,        // says a turn ended on the usage limit, and when it resets (P630)
     ModelList,           // can enumerate models
 
     // ── Working with other agents ───────────────────────────────────────────
@@ -625,7 +626,9 @@ The **account key** is `<kind>:` and the first 16 hex digits of a SHA-256 over t
 harness's own account identifiers, so the same account is one key on every target and the
 identifiers never leave in clear. The email travels to the window for the tooltip only and is
 never logged. A window is `{ id, label, scope?, usedPercent, resetsAt?, windowMinutes? }`, in
-whole percent; nothing names a model except a scope the harness labels itself.
+whole percent; nothing names a model except a scope the harness labels itself. `100` means used
+up: only a harness value of 100 % or more becomes 100, and 99.6 % is 99, so a window not quite
+used up is never read as exhausted when HIRD picks the reset to resume at (P630).
 
 | Harness | Account | Windows | When read |
 | --- | --- | --- | --- |
@@ -636,6 +639,25 @@ whole percent; nothing names a model except a scope the harness labels itself.
 No polling: `hirdd` reads a harness again only when asked to refresh, and at most every five
 minutes per instance; the window asks only while it shows the panel
 ([07](07-ui.md#the-rate-limit-panel)).
+
+#### A turn ended by the limit
+
+***Proposed** (P630); built.* A provider reports **`limitReached`** when its harness tells a turn
+that the account's usage limit ended apart from every other failure. Its `turnCompleted` then
+carries `limit: { resetsAt }`, the reset as the harness reported it, or no time when it did not
+say. Verified in [harness surfaces](research/harness-surfaces.md#a-turn-ended-by-the-usage-limit-verified-2026-12-12-p630):
+
+| Harness | The ending says "limit" | The reset |
+| --- | --- | --- |
+| Codex | `Turn.error.codexErrorInfo` (or the turn's final `error` notification) is `usageLimitExceeded`; `rateLimitExceeded` and the spend limits are not this. | The latest future `resetsAt` among the windows at 100 % (`account/rateLimits/updated` just before the ending). |
+| Claude Code | A main-thread assistant message has `error: "rate_limit"`. | The `resetsAt` of the last `rejected` `rate_limit_event`; else a window at 100 %. |
+| Fake | `/fake limit [seconds]` (off with `FAKE_LIMIT=0`). | Now plus the seconds given; none without. |
+
+What `hirdd` does with it is the instance's **When the limit is reached**
+(`ProviderInstanceConfig.onLimit`, [07](07-ui.md#providers-per-target)): with `resumeAtReset`,
+a thread whose turn stopped on the limit gets one wake at the reset
+([10](10-agent-mesh.md#scheduled-wakes)); with no reset time, it gets a warning saying HIRD will
+not resume it by itself.
 
 ### Fast mode is a model capability
 
