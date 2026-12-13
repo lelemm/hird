@@ -790,8 +790,10 @@ pub struct PackedRows {
     pub partial: Vec<u32>,
 }
 
+type PackedDefault = (&'static str, fn() -> Value);
+
 /// Fields a summary always serializes, at the value [`pack_rows`] leaves out.
-pub const PACK_DEFAULTS: &[(&str, fn() -> Value)] = &[
+pub const PACK_DEFAULTS: &[PackedDefault] = &[
     ("archived", || Value::Bool(false)),
     ("fast", || Value::Bool(false)),
     ("children", || Value::from(0)),
@@ -853,7 +855,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
             }
         }
         if lean {
-            out.partial.push(i as u32);
+            out.partial.push(u32::try_from(i).expect("row index fits the wire message"));
         }
         out.rows.push(packed);
     }
@@ -862,7 +864,7 @@ pub fn pack_rows(rows: &[crate::ThreadSummary]) -> PackedRows {
 
 /// `v` with its repeated objects and long strings replaced by references to `table`.
 fn share_inside(v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>) -> Value {
-    let mut share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
+    let share = |v: &Value, index: &mut std::collections::HashMap<String, i64>, table: &mut Vec<Value>| {
         let text = serde_json::to_string(v).unwrap_or_default();
         let next = table.len() as i64;
         let i = *index.entry(text).or_insert_with(|| { table.push(v.clone()); next });
@@ -1907,7 +1909,7 @@ mod request_feed_patch_tests {
         assert_eq!((patch.base, patch.revision), (4, 5));
         assert_eq!(patch.set, vec![item("c", 3, "C2"), item("d", 4, "D")]);
         assert_eq!(patch.remove, vec![item("b", 2, "B").location]);
-        let mut held = old.clone();
+        let mut held = old;
         assert!(held.apply(&patch));
         assert_eq!(held, new);
         // Not its base: nothing changes.
