@@ -101,6 +101,9 @@ export class TargetBrowserService {
     c.on("close", () => {
       for (const t of this.tabs.values()) if (t.pairing === c.pairing.id) t.attached = false;
     });
+    // A new browser run: Chrome may have given these tab ids to other tabs, so the tabs held
+    // from the previous run (their handles name it) are gone, whoever drove them.
+    for (const [name, t] of [...this.tabs]) if (t.pairing === c.pairing.id && name !== tabName(c, t.tabId)) this.dropTab(name);
     // Events while it was away are lost: check the tabs it holds before serving them again.
     const r = this.reconcile(c);
     this.reconciling.set(c.pairing.id, r);
@@ -460,6 +463,6 @@ function summarize(action: BrowserAction, tab: AgentTab): string {
  * does not reuse a tab id while it runs, and a new run gives every tab a new handle.
  */
 function tabName(conn: Connection, tabId: number): string {
-  const run = (conn.info.session ?? "").replace(/^s-/, "").slice(0, 4).toLowerCase() || "0";
+  const run = (conn.info?.session ?? "").replace(/^s-/, "").slice(0, 4).toLowerCase() || "0";
   return `tb-${conn.pairing.id.replace(/^p-/, "").slice(0, 6).toLowerCase()}${run}-${tabId}`;
 }

@@ -507,3 +507,33 @@ test("a browser restart ends every tab's owner, and handles carry the browser ru
   assert.deepEqual(pairing.owners, {}, "a new run: tab 7 may be another tab now");
   assert.equal(pairing.ownersSession, "s-2222bbbb");
 });
+
+test("a browser restart while hirdd runs drops the tabs of the previous run", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "hird-tb-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const { EventEmitter } = await import("node:events");
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: () => {} });
+  t.after(() => service.close());
+  const pairing: any = { id: "p-abcdef1", secret: "s", pairedAt: 0, grants: [{ threadId: "a", grantedAt: 0 }] };
+  (service.bridge as any).stored.pairings.push(pairing);
+  const conn = (session: string) => Object.assign(new EventEmitter(), {
+    pairing, info: { instance: "", session, extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    call: async (op: string, args: any) => {
+      if (op === "tabs.query") return [{ tabId: 7, windowId: 1, url: "https://x/", title: "X", status: "complete" }];
+      if (op === "debugger.send" && args.method === "Runtime.evaluate") return { result: { type: "number", value: 1 } };
+      return {};
+    },
+  });
+  const first = conn("s-1111aaaa");
+  service.bridge.connections.set(pairing.id, first as any);
+  service.bridge.emit("connected", first);
+  const old = ((await service.call({ threadId: "a", action: { kind: "list" } } as any)) as any).tabs[0].tab;
+  await service.call({ threadId: "a", action: { kind: "eval", tab: old, expression: "1" } } as any);
+  // The browser restarts; tab id 7 now belongs to an unrelated tab.
+  const second = conn("s-2222bbbb");
+  service.bridge.connections.set(pairing.id, second as any);
+  service.bridge.emit("connected", second);
+  await assert.rejects(service.call({ threadId: "a", action: { kind: "eval", tab: old, expression: "1" } } as any), /There is no tab/);
+  const fresh = ((await service.call({ threadId: "a", action: { kind: "list" } } as any)) as any).tabs[0].tab;
+  assert.notEqual(fresh, old);
+});
