@@ -2329,6 +2329,7 @@ impl Core {
     /// A thread is gone from its target: its pin and mute go with it.
     fn view_thread_removed(&mut self, target: &TargetId, thread: &ThreadId) {
         let key = (target.clone(), thread.clone());
+        self.activity.budgets.remove(&hird_protocol::Address::new(target, thread));
         self.notifications.labels.remove(&key);
         self.notifications.snapshot(&key, &[]);
         self.release(NOTIFICATION_CLIENT, &key);
@@ -2574,6 +2575,7 @@ impl Core {
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
         self.index_target_removed(&p.id);
+        self.activity.budgets.retain(|root, _| root.target().as_ref() != Some(&p.id));
         self.browser_target_removed(&p.id);
         let id = p.id.clone();
         self.notifications.remove_target(&id);
@@ -3196,6 +3198,9 @@ impl Core {
                     }
                 }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
+                if m == names::MESH_BUDGET && let Ok(result) = &outcome {
+                    self.activity.budget(id, result);
+                }
                 if outcome.is_ok() && let Some(thread) = user_message {
                     let target = id.clone();
                     self.worker.submit(move |s| match s.drafts.unsettle_on_send(&target, &thread) {
@@ -3487,6 +3492,9 @@ impl Core {
                 self.broadcast(&Self::routed_notification(id, &method, params));
             }
             Inbound::Other { method, params } => {
+                if method == names::MESH_BUDGET_CHANGED {
+                    self.activity.budget(id, &params);
+                }
                 if !self.inbox_notification(id, &method, &params) {
                     self.broadcast(&Self::routed_notification(id, &method, params));
                 }

@@ -259,6 +259,8 @@ change (`crates/hird-hub/src/core/index_feed.rs`):
   `hub/hello`. Only that client gets `hub/notifications/activity { running, workers, unread }`.
   The first snapshot establishes support. The hub coalesces index, connection and view
   changes for the store worker to project with the sidebar rules at most once every 30 s.
+  The projection uses exhausted orchestration budgets from existing `mesh/budget` replies
+  and `mesh/budget/changed` events, so a paused root stays out of the unread count.
   It sends only changed totals after the initial snapshot, with no index rows, sync token
   changes or idle sends. Attention still follows the immediate P620 path above. A hub
   without this extension ignores the option and the client keeps the previous wording.

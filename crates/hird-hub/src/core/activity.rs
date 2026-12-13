@@ -4,9 +4,11 @@
 use super::{Core, CoreEvent, Hello, log, to_value};
 use hird_core::{ThreadKey, attention::AttentionMap, sidebar, state::AppState};
 use hird_protocol::{
+    Address, MeshBudgetResult, TargetId,
     attach::{self, ActivityCounts},
     rpc::Message,
 };
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(30);
@@ -27,9 +29,27 @@ pub(super) struct Feed {
     pub(super) dirty: bool,
     pending: bool,
     sampled: Option<Instant>,
+    // Only exhausted roots can affect the sidebar mark. Retain them across phone attaches.
+    pub(super) budgets: BTreeMap<Address, MeshBudgetResult>,
 }
 
 impl Feed {
+    /// Observe the same status replies and changes as the window, without extra requests.
+    pub(super) fn budget(&mut self, target: &TargetId, value: &serde_json::Value) {
+        let Ok(budget) = serde_json::from_value::<MeshBudgetResult>(value.clone()) else {
+            return;
+        };
+        if budget.root.target().as_ref() != Some(target) {
+            return;
+        }
+        if budget.exhausted {
+            self.dirty |= self.budgets.get(&budget.root) != Some(&budget);
+            self.budgets.insert(budget.root.clone(), budget);
+        } else {
+            self.dirty |= self.budgets.remove(&budget.root).is_some();
+        }
+    }
+
     fn start(&mut self, now: Instant) -> bool {
         if self.pending
             || !self.dirty
@@ -60,7 +80,8 @@ impl Core {
             .values()
             .any(|c| c.hello == Hello::Attached && c.activity.is_some())
         {
-            self.activity = Feed::default();
+            self.activity.dirty = false;
+            self.activity.sampled = None;
             return;
         }
         if !self.activity.start(now) {
@@ -69,6 +90,7 @@ impl Core {
 
         // The patch bases cover only rows changed since hub startup. Read the full
         // cached index on the store worker, including rows that survived a restart.
+        let budgets = self.activity.budgets.clone();
         let targets = self.entries();
         let current: Vec<_> = self
             .targets
@@ -87,6 +109,7 @@ impl Core {
                     state.upsert_summary(&target.id, row);
                 }
             }
+            state.budgets = budgets;
             state.set_targets(targets);
             for t in &mut state.targets {
                 t.commands_current = current.contains(&t.entry.id);
@@ -142,6 +165,42 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_excludes_an_unseen_paused_root_until_its_budget_is_freed() {
+        use serde_json::json;
+        let mut feed = Feed::default();
+        let mut state = AppState::default();
+        let key = ThreadKey::new(TargetId::new("here"), hird_protocol::ThreadId::new("root"));
+        state.upsert_summary(
+            &key.target,
+            serde_json::from_value(json!({
+                "id":"root", "instance":"fake", "title":"T", "cwd":"/w", "state":"idle",
+                "control":"free", "originKind":"hird", "createdAt":"2026-12-10T00:00:00Z",
+                "updatedAt":"2026-12-10T00:00:00Z"
+            }))
+            .unwrap(),
+        );
+        state.view.entry(key.clone()).or_default().unseen = true;
+        let mut budget = MeshBudgetResult {
+            root: key.address(),
+            allowance: Default::default(),
+            used: Default::default(),
+            exhausted: true,
+            held: Some(1),
+            acted_at: None,
+        };
+        for (exhausted, unread) in [(true, 0), (false, 1)] {
+            budget.exhausted = exhausted;
+            feed.budget(&key.target, &json!(budget));
+            assert!(std::mem::take(&mut feed.dirty));
+            state.budgets = feed.budgets.clone();
+            assert_eq!(
+                sidebar::activity_counts(&state, &AttentionMap::compute(&state)).unread,
+                unread
+            );
+        }
+    }
 
     #[test]
     fn activity_coalesces_and_never_repeats_an_unchanged_count() {
