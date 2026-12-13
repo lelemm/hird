@@ -77,9 +77,12 @@ struct Store {
 /// A client showing a desktop.
 #[derive(Debug)]
 struct Viewer {
+    client_pointer: bool,
+    cursor: Option<hird_rdp::Cursor>,
     client: ClientKey,
     desktop: DesktopRef,
-    /// Frames of the last picture sent and not yet acknowledged (a picture may be several tiles).
+    atomic_pictures: bool,
+    /// Outstanding acknowledgements: one per picture, or one per band on legacy viewers.
     in_flight: u32,
     /// What changed since the last picture it got.
     dirty: Option<hird_rdp::Rect>,
@@ -87,6 +90,44 @@ struct Viewer {
     height: u16,
     /// Its screen's scale factor in percent, for Display Control.
     scale: Option<u32>,
+}
+
+impl Viewer {
+    fn overlay<'a>(&self, cursor: &'a hird_rdp::Cursor) -> Option<&'a hird_rdp::Cursor> {
+        (!self.client_pointer).then_some(cursor)
+    }
+
+    /// Never return the originating viewer's own coordinates. Send a shape
+    /// only on change (including the first snapshot on a late join).
+    fn pointer(&mut self, stream: StreamId, next: &hird_rdp::Cursor) -> Option<attach::DesktopPointerParams> {
+        use attach::DesktopPointerShape;
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let old = self.cursor.as_ref();
+        let moved = old.is_none_or(|c| c.position != next.position);
+        let changed = old.is_none_or(|c| c.shape != next.shape);
+        if !changed && !moved {
+            return None;
+        }
+        if !self.client_pointer {
+            for rect in [old.and_then(hird_rdp::Cursor::bounds), next.bounds()].into_iter().flatten() {
+                self.dirty = Some(union(self.dirty, rect));
+            }
+        }
+        self.cursor = Some(next.clone());
+        if !self.client_pointer {
+            return None;
+        }
+        let position = next.position.filter(|_| moved && next.source != Some(stream.0));
+        let shape = changed.then(|| match &next.shape {
+            hird_rdp::Shape::Arrow => DesktopPointerShape::Arrow,
+            hird_rdp::Shape::Hidden => DesktopPointerShape::Hidden,
+            hird_rdp::Shape::Bitmap(b) => DesktopPointerShape::Bitmap {
+                width: b.width, height: b.height, hotspot: [b.hotspot_x, b.hotspot_y],
+                rgba: STANDARD.encode(&b.bitmap_data),
+            },
+        });
+        (position.is_some() || shape.is_some()).then_some(attach::DesktopPointerParams { stream, position, shape })
+    }
 }
 
 /// A session and its tunnel.
@@ -304,7 +345,7 @@ fn rdp_input(input: &DesktopInput) -> Vec<hird_rdp::Input> {
 const TILE_RAW_BYTES: usize = 512 * 1024;
 
 /// The changed rectangle as frames of horizontal bands, each under the frame limit.
-fn encode_frames(screen: &hird_rdp::Screen, rect: hird_rdp::Rect) -> Vec<Vec<u8>> {
+fn encode_frames(screen: &hird_rdp::Screen, rect: hird_rdp::Rect, cursor: Option<&hird_rdp::Cursor>) -> Vec<Vec<u8>> {
     let (top, bottom) = (rect.top.min(screen.height), rect.bottom.min(screen.height));
     let (left, right) = (rect.left.min(screen.width), rect.right.min(screen.width));
     if right <= left || bottom <= top {
@@ -316,16 +357,17 @@ fn encode_frames(screen: &hird_rdp::Screen, rect: hird_rdp::Rect) -> Vec<Vec<u8>
     let mut y = top;
     while y < bottom {
         let end = y.saturating_add(rows).min(bottom);
-        if let Some(f) = encode_frame(screen, hird_rdp::Rect { left, top: y, right, bottom: end }) {
-            frames.push(f);
-        }
+        let Some(f) = encode_frame(screen, hird_rdp::Rect { left, top: y, right, bottom: end }, cursor) else {
+            return Vec::new();
+        };
+        frames.push(f);
         y = end;
     }
     frames
 }
 
 /// The changed rectangle of `screen`, as a frame: header and zstd(RGBA rows).
-fn encode_frame(screen: &hird_rdp::Screen, rect: hird_rdp::Rect) -> Option<Vec<u8>> {
+fn encode_frame(screen: &hird_rdp::Screen, rect: hird_rdp::Rect, cursor: Option<&hird_rdp::Cursor>) -> Option<Vec<u8>> {
     let (left, top) = (rect.left.min(screen.width), rect.top.min(screen.height));
     let (right, bottom) = (rect.right.min(screen.width), rect.bottom.min(screen.height));
     if right <= left || bottom <= top {
@@ -336,11 +378,34 @@ fn encode_frame(screen: &hird_rdp::Screen, rect: hird_rdp::Rect) -> Option<Vec<u
     for y in usize::from(top)..usize::from(bottom) {
         pixels.extend_from_slice(&screen.rgba[y * row + usize::from(left) * 4..y * row + usize::from(right) * 4]);
     }
+    if let Some(cursor) = cursor {
+        cursor.overlay(hird_rdp::Rect { left, top, right, bottom }, &mut pixels);
+    }
     let packed = zstd::bulk::compress(&pixels, FRAME_LEVEL).ok()?;
     let mut out = Vec::with_capacity(DesktopFrame::HEADER_LEN + packed.len());
     DesktopFrame { screen_width: screen.width, screen_height: screen.height, x: left, y: top, width: right - left, height: bottom - top }.encode_header(&mut out);
     out.extend_from_slice(&packed);
     Some(out)
+}
+
+/// The attach stream is ordered. The last band remains a standalone rectangle
+/// so a new client also understands a hub that ignored its offer.
+fn queue_picture(frames: Vec<Vec<u8>>, atomic: bool, mut send: impl FnMut(Vec<u8>) -> Result<(), ()>) -> u32 {
+    let mut frames = frames.into_iter();
+    let mut pending = 0;
+    while let Some(mut frame) = frames.next() {
+        let more = atomic && frames.len() > 0;
+        if more {
+            frame[0] = DesktopFrame::KIND_MORE;
+        }
+        if send(frame).is_err() {
+            break;
+        }
+        if !more {
+            pending += 1;
+        }
+    }
+    pending
 }
 
 fn union(a: Option<hird_rdp::Rect>, b: hird_rdp::Rect) -> hird_rdp::Rect {
@@ -586,7 +651,7 @@ impl Core {
         // One session per server: the same server reached another way joins the session it has.
         let desktop = if d.live.is_none() { self.desktops.alias_with_session(&p.desktop).unwrap_or_else(|| p.desktop.clone()) } else { p.desktop.clone() };
         let stream = self.next_attach_stream();
-        self.desktops.viewers.insert(stream, Viewer { client, desktop: desktop.clone(), in_flight: 0, dirty: None, width: p.width, height: p.height, scale: p.scale });
+        self.desktops.viewers.insert(stream, Viewer { atomic_pictures: p.atomic_pictures, client_pointer: p.client_pointer, cursor: None, client, desktop: desktop.clone(), in_flight: 0, dirty: None, width: p.width, height: p.height, scale: p.scale });
         let p = DesktopOpenParams { desktop, ..p.clone() };
         let desk = self.desktops.desks.get_mut(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         desk.unwatched_since = None;
@@ -801,6 +866,7 @@ impl Core {
             for s in &moved {
                 if let Some(v) = self.desktops.viewers.get_mut(s) {
                     v.desktop = alias.clone();
+                    v.cursor = None;
                     v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
                 }
             }
@@ -975,10 +1041,15 @@ impl Core {
     /// Sends each viewer with nothing in flight what changed since its last picture.
     fn desktop_pictures(&mut self, desktop: &DesktopRef) {
         let Some(live) = self.desktops.desks.get(desktop).and_then(|d| d.live.as_ref()) else { return };
-        let fresh = live.session.with_screen(hird_rdp::Screen::take_dirty);
+        let (fresh, cursor) = live.session.with_screen(|s| (s.take_dirty(), s.pointer.cursor.clone()));
         let streams: Vec<StreamId> = self.desktops.viewers.iter().filter(|(_, v)| &v.desktop == desktop).map(|(s, _)| *s).collect();
         for stream in streams {
             let Some(v) = self.desktops.viewers.get_mut(&stream) else { continue };
+            if let Some(pointer) = v.pointer(stream, &cursor)
+                && let Some(c) = self.clients.get(&v.client)
+            {
+                let _ = c.tx.send(Message::notification(attach::names::DESKTOP_POINTER, to_value(&pointer)));
+            }
             if let Some(rect) = fresh {
                 v.dirty = Some(union(v.dirty, rect));
             }
@@ -987,13 +1058,9 @@ impl Core {
             }
             let Some(rect) = v.dirty.take() else { continue };
             let client = v.client;
-            let frames = live.session.with_screen(|s| encode_frames(s, rect));
+            let frames = live.session.with_screen(|s| encode_frames(s, rect, v.overlay(&cursor)));
             let Some(c) = self.clients.get(&client) else { continue };
-            // Count only what was queued: a picture that could not be sent is never awaited.
-            let sent = frames.into_iter().take_while(|f| c.tx.opaque_data(stream, f.clone()).is_ok()).count();
-            if let Some(v) = self.desktops.viewers.get_mut(&stream) {
-                v.in_flight = u32::try_from(sent).unwrap_or(u32::MAX);
-            }
+            v.in_flight = queue_picture(frames, v.atomic_pictures, |f| c.tx.opaque_data(stream, f));
         }
     }
 
@@ -1044,6 +1111,7 @@ impl Core {
     fn desktop_viewers_restart(&mut self, desktop: &DesktopRef) {
         for v in self.desktops.viewers.values_mut().filter(|v| &v.desktop == desktop) {
             v.in_flight = 0;
+            v.cursor = None;
             v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
         }
     }
@@ -1056,7 +1124,7 @@ impl Core {
         let size = (v.width, v.height, v.scale);
         if let Some(l) = &d.live {
             for input in p.inputs.iter().flat_map(rdp_input) {
-                l.session.input(input);
+                l.session.input_from(input, Some(p.stream.0));
             }
             // The client that last interacted drives the size (P698).
             if d.driver != Some(p.stream) {
@@ -1274,14 +1342,91 @@ mod tests {
     }
 
     #[test]
+    fn atomic_viewers_acknowledge_only_complete_pictures() {
+        let frames = vec![vec![DesktopFrame::KIND_RECT]; 3];
+        for (atomic, expected) in [(true, [2, 2, 1]), (false, [1, 1, 1])] {
+            let mut kinds = Vec::new();
+            let pending = queue_picture(frames.clone(), atomic, |f| {
+                kinds.push(f[0]);
+                Ok(())
+            });
+            assert_eq!(kinds, expected);
+            assert_eq!(pending, if atomic { 1 } else { 3 });
+        }
+        assert_eq!(queue_picture(frames, true, |_| Err(())), 0);
+        assert_eq!(queue_picture(Vec::new(), true, |_| Ok(())), 0);
+    }
+
+    #[test]
+    fn pointer_updates_skip_picture_ack_and_the_originating_viewer() {
+        let mut v = Viewer { atomic_pictures: true,
+            client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
+            width: 640, height: 480, scale: None, in_flight: 3, dirty: None,
+            client_pointer: true, cursor: None,
+        };
+        let stream = StreamId(3);
+        let mut cursor = hird_rdp::Cursor::default();
+        let initial = v.pointer(stream, &cursor).unwrap();
+        assert_eq!(initial.shape, Some(attach::DesktopPointerShape::Arrow));
+        cursor.source = Some(3);
+        cursor.position = Some([20, 40]);
+        assert!(v.pointer(stream, &cursor).is_none());
+        cursor.source = Some(4);
+        cursor.position = Some([25, 50]);
+        let moved = v.pointer(stream, &cursor).unwrap();
+        assert_eq!(moved.position, cursor.position);
+        assert!(moved.shape.is_none());
+        cursor.shape = hird_rdp::Shape::Hidden;
+        let hidden = v.pointer(stream, &cursor).unwrap();
+        assert_eq!(hidden.shape, Some(attach::DesktopPointerShape::Hidden));
+        assert!(hidden.position.is_none());
+        assert_eq!(v.in_flight, 3);
+        assert!(v.dirty.is_none());
+        v.client_pointer = false;
+        v.cursor = None;
+        assert!(v.pointer(stream, &cursor).is_none());
+    }
+
+    #[test]
+    fn a_legacy_viewer_gets_the_bitmap_without_changing_the_shared_picture() {
+        let screen = hird_rdp::Screen { width: 2, height: 1, rgba: vec![0,0,0,255, 0,0,0,255], ..Default::default() };
+        let area = hird_rdp::Rect { left: 0, top: 0, right: 2, bottom: 1 };
+        let mut cursor = hird_rdp::Cursor {
+            position: Some([1, 0]), source: None,
+            shape: hird_rdp::Shape::Bitmap(Arc::new(hird_rdp::DecodedPointer {
+                width: 1, height: 1, hotspot_x: 0, hotspot_y: 0, bitmap_data: vec![255,0,0,255],
+            })),
+        };
+        for client_pointer in [false, true] {
+            cursor.position = Some([1, 0]);
+            let mut v = Viewer { atomic_pictures: true,
+                client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
+                width: 2, height: 1, scale: None, in_flight: 0, dirty: None,
+                client_pointer, cursor: None,
+            };
+            let initial = v.pointer(StreamId(2), &cursor);
+            assert_eq!(initial.is_some(), client_pointer);
+            let tile = encode_frame(&screen, area, v.overlay(&cursor)).unwrap();
+            let (_, packed) = DesktopFrame::decode(&tile).unwrap();
+            let pixels = zstd::bulk::decompress(packed, 8).unwrap();
+            assert_eq!(pixels[4], if client_pointer { 0 } else { 255 });
+            assert_eq!(screen.rgba[4], 0);
+            cursor.position = Some([0, 0]);
+            let moved = v.pointer(StreamId(2), &cursor);
+            assert!(moved.is_none_or(|m| m.shape.is_none()));
+            assert_eq!(v.dirty, (!client_pointer).then_some(area));
+        }
+    }
+
+    #[test]
     fn a_frame_carries_only_the_changed_rectangle() {
         let screen = hird_rdp::Screen { width: 4, height: 2, rgba: (0..32).collect(), ..Default::default() };
-        let frame = encode_frame(&screen, hird_rdp::Rect { left: 1, top: 1, right: 3, bottom: 9 }).unwrap();
+        let frame = encode_frame(&screen, hird_rdp::Rect { left: 1, top: 1, right: 3, bottom: 9 }, None).unwrap();
         let (header, packed) = DesktopFrame::decode(&frame).unwrap();
         assert_eq!((header.x, header.y, header.width, header.height, header.screen_width), (1, 1, 2, 1, 4));
         let pixels = zstd::bulk::decompress(packed, 64).unwrap();
         assert_eq!(pixels, (20..28).collect::<Vec<u8>>());
-        assert!(encode_frame(&screen, hird_rdp::Rect { left: 3, top: 0, right: 3, bottom: 2 }).is_none());
+        assert!(encode_frame(&screen, hird_rdp::Rect { left: 3, top: 0, right: 3, bottom: 2 }, None).is_none());
     }
 
     #[test]
@@ -1325,7 +1470,7 @@ mod tests {
             })
             .collect();
         let screen = hird_rdp::Screen { width: 1280, height: 800, rgba, ..Default::default() };
-        let frames = encode_frames(&screen, hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
+        let frames = encode_frames(&screen, hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX }, None);
         assert!(frames.len() > 4);
         assert!(frames.iter().all(|f| f.len() < hird_protocol::frame::MAX_FRAME_LEN - 16), "every tile fits a frame");
         let rows: u32 = frames.iter().map(|f| u32::from(DesktopFrame::decode(f).unwrap().0.height)).sum();

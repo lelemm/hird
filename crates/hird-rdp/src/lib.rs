@@ -25,6 +25,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 pub mod entra;
+mod pointer;
+pub use ironrdp_graphics::pointer::DecodedPointer;
+pub use pointer::{Cursor, Pointer, Shape};
 mod tls;
 mod touch;
 mod worker;
@@ -134,6 +137,7 @@ impl Rect {
 /// The remote desktop's pixels: RGBA, `width * 4` bytes per row, alpha always opaque.
 #[derive(Debug, Default)]
 pub struct Screen {
+    pub pointer: Pointer,
     pub width: u16,
     pub height: u16,
     pub rgba: Vec<u8>,
@@ -229,7 +233,7 @@ impl fmt::Display for Failure {
 /// What the caller asks of a running session, besides bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
-    Input(Input),
+    Input(Input, Option<u32>),
     /// Ask the server for this desktop size (Display Control).
     Resize { width: u16, height: u16, scale: Option<u32> },
     /// Whether anyone is looking: `false` sends Suppress Output, `true` resumes and redraws.
@@ -305,13 +309,18 @@ impl Session {
     }
 
     pub fn input(&self, input: Input) {
+        self.input_from(input, None);
+    }
+
+    /// Identify the viewer so its own cursor movement is never echoed back.
+    pub fn input_from(&self, input: Input, source: Option<u32>) {
         if let Input::Touch { contacts } = &input
             && (contacts.is_empty() || contacts.len() > usize::from(MAX_TOUCH_CONTACTS)
                 || !matches!(*lock(&self.shared.status), Status::Connected { touch: true, .. }))
         {
             return;
         }
-        let _ = self.to_worker.send(ToWorker::Control(Control::Input(input)));
+        let _ = self.to_worker.send(ToWorker::Control(Control::Input(input, source)));
     }
 
     /// Asks the server for a new desktop size, when it is [`Status::Connected`] with `resizable`.

@@ -3,6 +3,71 @@ use DesktopButton as B;
 use DesktopInput as InputEvent;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, TouchPhase, Vec2};
 
+enum Shape {
+    Hidden,
+    Arrow,
+    Bitmap(egui::TextureHandle, Vec2),
+}
+
+impl Shape {
+    fn load(ctx: &egui::Context, shape: DesktopPointerShape) -> Self {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        match shape {
+            DesktopPointerShape::Arrow => Self::Arrow,
+            DesktopPointerShape::Hidden => Self::Hidden,
+            DesktopPointerShape::Bitmap {
+                width,
+                height,
+                hotspot: [x, y],
+                rgba,
+            } => {
+                let size = [usize::from(width), usize::from(height)];
+                if width <= 384
+                    && height <= 384
+                    && x < width
+                    && y < height
+                    && let Ok(bytes) = STANDARD.decode(rgba)
+                    && bytes.len() == size[0] * size[1] * 4
+                {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &bytes);
+                    let texture =
+                        ctx.load_texture("desktop-pointer", image, egui::TextureOptions::LINEAR);
+                    Self::Bitmap(texture, vec2(f32::from(x), f32::from(y)))
+                } else {
+                    Self::Arrow
+                }
+            }
+        }
+    }
+
+    fn paint(&self, painter: &egui::Painter, at: Pos2, scale: Vec2) {
+        match self {
+            Self::Hidden => {}
+            Self::Bitmap(texture, hotspot) => {
+                painter.image(
+                    texture.id(),
+                    Rect::from_min_size(at - *hotspot * scale, texture.size_vec2() * scale),
+                    Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                    egui::Color32::WHITE,
+                );
+            }
+            Self::Arrow => {
+                let arrow = vec![
+                    at,
+                    at + vec2(1., 17.),
+                    at + vec2(6., 12.),
+                    at + vec2(13., 11.),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    arrow,
+                    egui::Color32::WHITE,
+                    egui::Stroke::new(1., egui::Color32::BLACK),
+                ));
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Input {
     hit: Option<(Rect, Option<Rect>)>,
@@ -11,6 +76,8 @@ pub(super) struct Input {
     pub zoom: f32,
     pub pan: Vec2,
     cursor: Option<Vec2>,
+    local_touch: bool,
+    shape: Option<Shape>,
     touchscreen: bool,
     fingers: std::collections::BTreeMap<u64, Pos2>,
     start: f64,
@@ -474,6 +541,37 @@ fn key_row(ui: &mut Ui, s: &mut Input, area: Rect, out: &mut Vec<InputEvent>) {
     });
 }
 
+impl Input {
+    pub(super) fn switch_mode(&mut self) {
+        *self = Self {
+            cursor: self.cursor,
+            shape: self.shape.take(),
+            zoom: self.zoom,
+            pan: self.pan,
+            ..Default::default()
+        };
+    }
+
+    fn update_cursor(
+        &mut self,
+        ctx: &egui::Context,
+        update: Option<DesktopPointerParams>,
+        screen: Vec2,
+    ) {
+        if let Some(update) = update {
+            if let Some([x, y]) = update.position {
+                self.local_touch = false;
+                self.cursor = Some(vec2(f32::from(x), f32::from(y)));
+            }
+            if let Some(shape) = update.shape {
+                self.shape = Some(Shape::load(ctx, shape));
+            }
+        }
+        let cursor = self.cursor.get_or_insert(screen / 2.);
+        *cursor = cursor.clamp(Vec2::ZERO, screen - Vec2::splat(1.));
+    }
+}
+
 pub(super) fn pointer(
     ui: &mut Ui,
     app: &mut HirdApp,
@@ -483,6 +581,7 @@ pub(super) fn pointer(
     block: Option<Rect>,
 ) {
     let s = &mut app.ui.desktop.input;
+    s.update_cursor(ui.ctx(), app.client.desktops.take_pointer(), screen);
     let mut hit = area.intersect(rect);
     if s.touchscreen {
         hit.max.y = hit.max.y.min(area.bottom() - 64.);
@@ -513,6 +612,8 @@ pub(super) fn pointer(
                     focus = true;
                     s.touchscreen = true;
                     if app.client.desktops.direct_touch {
+                        s.local_touch = phase != TouchPhase::Cancel;
+                        s.cursor = Some(point(pos));
                         let finger = contact(s, id.0, phase, point(pos));
                         out.push(InputEvent::Touch {
                             contacts: vec![finger],
@@ -522,7 +623,8 @@ pub(super) fn pointer(
                     }
                 }
                 Event::PointerMoved(pos) if !touching && (inside(pos) || s.drag) => {
-                    s.cursor = None;
+                    s.cursor = Some(point(pos));
+                    s.local_touch = false;
                     s.touchscreen = false;
                     let p = point(pos);
                     if app.ui.desktop.layout.actual {
@@ -540,6 +642,8 @@ pub(super) fn pointer(
                     ..
                 } if !touching && (inside(pos) || s.drag) => {
                     let p = point(pos);
+                    s.cursor = Some(p);
+                    s.local_touch = false;
                     focus |= pressed;
                     s.drag = pressed;
                     let button = match button {
@@ -590,22 +694,20 @@ pub(super) fn pointer(
         app.client.desktops.keyboard = true;
         app.ui.desktop.layout.expanded = false;
     }
-    if let Some(cursor) = s.cursor {
+    // An older hub paints the cursor in the image. Hide the OS cursor
+    // over the remote surface in either case, leaving local chrome alone.
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(inside)) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+    }
+    if let (Some(cursor), Some(shape)) = (s.cursor, &s.shape) {
         let at = rect.min + cursor / screen * rect.size();
-        // No pointer bitmap on the current attach stream. Use the tip as the hotspot.
-        let arrow = vec![
-            at,
-            at + vec2(1., 17.),
-            at + vec2(6., 12.),
-            at + vec2(13., 11.),
-        ];
-        ui.painter()
-            .with_clip_rect(hit)
-            .add(egui::Shape::convex_polygon(
-                arrow,
-                egui::Color32::WHITE,
-                egui::Stroke::new(1., egui::Color32::BLACK),
-            ));
+        let painter = ui.painter().with_clip_rect(hit);
+        if s.local_touch && matches!(shape, Shape::Hidden) {
+            painter.circle_stroke(at, 6., egui::Stroke::new(3., egui::Color32::BLACK));
+            painter.circle_stroke(at, 6., egui::Stroke::new(1., egui::Color32::WHITE));
+        } else {
+            shape.paint(&painter, at, rect.size() / screen);
+        }
     }
     if s.touchscreen && block.is_none_or(|b| b.height() <= 40.) {
         key_row(ui, s, area, &mut out);
@@ -693,6 +795,47 @@ mod tests {
         }
         assert!((s.zoom - 2.).abs() < 0.001);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn shape_only_changes_preserve_local_position_in_both_modes() {
+        let ctx = egui::Context::default();
+        let mut input = Input::default();
+        let screen = vec2(100., 80.);
+        let update = |position, shape| {
+            Some(DesktopPointerParams {
+                stream: hird_protocol::StreamId(4),
+                position,
+                shape: Some(shape),
+            })
+        };
+        input.update_cursor(&ctx, None, screen);
+        assert!(input.shape.is_none(), "legacy hub paints its own cursor");
+        input.update_cursor(
+            &ctx,
+            update(Some([9, 10]), DesktopPointerShape::Arrow),
+            screen,
+        );
+        assert_eq!(input.cursor, Some(vec2(9., 10.)));
+        input.cursor = Some(vec2(18., 19.));
+        input.update_cursor(
+            &ctx,
+            update(
+                None,
+                DesktopPointerShape::Bitmap {
+                    width: 2,
+                    height: 1,
+                    hotspot: [1, 0],
+                    rgba: "AAAAAP////8=".into(),
+                },
+            ),
+            screen,
+        );
+        input.switch_mode();
+        assert!(matches!(input.shape, Some(Shape::Bitmap(_, hot)) if hot == vec2(1., 0.)));
+        assert_eq!(input.cursor, Some(vec2(18., 19.)));
+        input.update_cursor(&ctx, update(None, DesktopPointerShape::Hidden), screen);
+        assert!(matches!(input.shape, Some(Shape::Hidden)));
     }
 
     #[test]

@@ -428,7 +428,7 @@ fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
             );
         if toggle.clicked() || (direct && !e.touch) {
             app.client.desktop_release();
-            app.ui.desktop.input = input::Input::default();
+            app.ui.desktop.input.switch_mode();
             app.client.desktops.direct_touch = e.touch && !direct;
         }
         let v = &mut app.ui.desktop;

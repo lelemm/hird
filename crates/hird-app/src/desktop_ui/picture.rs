@@ -8,7 +8,7 @@ struct Patch {
     header: DesktopFrame,
     image: egui::ColorImage,
 }
-fn decode(bytes: &[u8], previous: Option<[usize; 2]>) -> Option<Patch> {
+fn decode(bytes: &[Vec<u8>], previous: Option<[usize; 2]>) -> Option<Patch> {
     let (header, rgba) = crate::desktop_frame::decode(bytes)?;
     let [w, h] = [header.width as usize, header.height as usize];
     let size = [header.screen_width as usize, header.screen_height as usize];
@@ -29,12 +29,12 @@ fn decode(bytes: &[u8], previous: Option<[usize; 2]>) -> Option<Patch> {
     Some(Patch { header, image })
 }
 struct Worker {
-    send: Sender<Vec<u8>>,
+    send: Sender<Vec<Vec<u8>>>,
     recv: Receiver<Option<Patch>>,
 }
 impl Worker {
     fn start(ctx: egui::Context) -> Option<Self> {
-        let (send, rx) = mpsc::channel::<Vec<u8>>();
+        let (send, rx) = mpsc::channel::<Vec<Vec<u8>>>();
         let (tx, recv) = mpsc::channel();
         std::thread::Builder::new()
             .name("desktop-picture".into())
@@ -175,7 +175,7 @@ mod tests {
         .encode_header(&mut bytes);
         bytes.extend(zstd::bulk::compress(&[255; 16], 1).unwrap());
         for previous in [None, Some([8, 8])] {
-            let image = decode(&bytes, previous).unwrap().image;
+            let image = decode(std::slice::from_ref(&bytes), previous).unwrap().image;
             assert_eq!(image.size, [4, 3]);
             for (at, pixel) in image.pixels.iter().enumerate() {
                 let expected = if [5, 6, 9, 10].contains(&at) {
@@ -186,7 +186,7 @@ mod tests {
                 assert_eq!(*pixel, expected);
             }
         }
-        let patch = decode(&bytes, Some([4, 3])).unwrap();
+        let patch = decode(&[bytes], Some([4, 3])).unwrap();
         assert_eq!(patch.image.size, [2, 2]);
         assert_eq!([patch.header.x, patch.header.y], [1, 1]);
     }

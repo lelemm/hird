@@ -25,8 +25,8 @@ required, sessions shared by every client, pictures, input, driver size, pins an
 `<data>/desktop/servers.json`, one session per machine), and the Desktops place in egui
 (list, sign-in steps, picture, keys and pointer, thread panel docked or over it, full screen,
 dynamic resize), and on Android in portrait and landscape (pointer and touch modes, key row,
-docked and floating chat, density scale factor). **Not built yet:** the server's cursor shape on
-Android (an arrow is drawn), the client-browser Entra route and its redemption by `hirdd`, the
+docked and floating chat, density scale factor). Both viewers draw the server's cursor locally
+(P715). **Not built yet:** the client-browser Entra route and its redemption by `hirdd`, the
 interactive Entra step through the cast, explicit **This is the same desktop as…**, Kerberos.
 
 ```
@@ -361,8 +361,9 @@ RDP over TLS is already encrypted and, for the picture, compressed. On HIRD's li
 - Pictures (hub → client) are **bulk** class and input (client → hub → target) is
   **interactive**, so a desktop never delays terminal echo or voice and a key press never
   waits behind a frame.
-- Inside RDP, bulk compression (RDP 6.1) is offered; RemoteFX and the planar codec are the
-  bitmap codecs.
+- The RDP client requests 32-bit color and advertises RemoteFX with surface commands and
+  frame acknowledgements. It sets no RDP bulk compression type. The opaque tunnel starts
+  with 1 MiB of credit, replenished as the RDP worker consumes bytes.
 
 ## Who owns a session (P698)
 
@@ -386,13 +387,17 @@ The rest of this section is *Proposed*.
 - **Every client that shows it gets the pictures**; input is taken from any of them. The client
   that last interacted **drives**: the desktop's size follows its area, as the cast's viewport
   follows the client that last interacted (P624). The others scale the picture.
-- **Pictures to clients.** The hub decodes RDP and sends each client the changed rectangles,
-  as RGBA compressed with zstd at level 1 (lossless, fast on both sides, and already a
-  dependency of every client; a 13-byte header gives the rectangle and the screen size), one
-  frame in flight per client,
-  acknowledged when drawn. A slow client (a phone on a mobile link) gets fewer frames, each
-  merged from every change since its last, never a backlog. Whether a lossy encoding is
-  worth it on a mobile link is to be measured with `link_traffic` before it is added.
+- **Pictures to clients (P714).** The hub takes the bounding rectangle of changes since the
+  viewer's previous picture. Each horizontal band carries a 13-byte header and up to 512 KiB
+  of raw RGBA compressed at zstd level 1. This fits the 1 MiB frame limit even for noise.
+  A viewer offering `atomicPictures: true` in `hub/desktop/open` gets kind 2 for every band
+  except the last. Kind 1 completes the picture. The worker checks that the bands form one
+  contiguous rectangle on the same screen, then decodes directly into a single patch.
+  egui applies one texture update and Android receives one bitmap through JNI. Each viewer
+  sends one `frameAck` after drawing the patch. The hub keeps only one picture in flight per
+  viewer and accumulates new damage while waiting. There is no repaint timer. With an older
+  viewer the hub sends only kind 1 and counts one acknowledgement per band. An older hub
+  ignores the offer, so the new viewer also draws and acknowledges each kind 1 independently.
 - **When no client shows it**, the session keeps its connection with output suppressed for
   **10 minutes**, so switching to a thread and back, or a phone locking its screen, does not
   sign the user in again. Then the hub disconnects; Windows keeps the user's session signed in
@@ -488,6 +493,24 @@ Everything in Desktops is for Android as much as for egui (the owner, 2026-12-12
 third tab, the list, every sign-in step, the desktop with touch, the chat docked and over it,
 full screen and the dynamic resize, in **portrait and in landscape**, each designed on purpose.
 One controller model drives both clients.
+
+### Client cursor (P715, Proposed)
+
+Android and egui offer `clientPointer: true` on open. The hub sends an initial
+`hub/desktop/pointer` notification for that stream, including to a viewer joining a running
+session. This confirms the offer. A viewer on an older hub gets no confirmation and leaves the
+cursor to the picture. IronRDP decodes pointer changes separately from the shared screen.
+Only a viewer that omitted the offer gets the bitmap composited into its picture tiles.
+
+The client hides the system pointer over the remote surface. The mouse, virtual trackpad and
+real touch update one cursor immediately, in desktop pixels. The server can hide it, restore
+the default arrow or supply an RGBA bitmap and hotspot. When Windows hides the pointer
+after a direct touch, a local ring marks the last contact until the input tool changes or
+the server moves the pointer. Position and shape travel independently
+of picture acknowledgements. A shape change alone leaves local motion intact. The hub forwards
+movement to other viewers and accepts server repositioning. To avoid snapping back on delayed
+echoes, it ignores server positions matching the last 256 local moves for up to two seconds.
+An intentional server warp to one of those exact coordinates can therefore be missed.
 
 ### Two ways a finger drives the desktop
 
@@ -593,7 +616,8 @@ Attach protocol (client → hub), *Proposed*:
 | --- | --- |
 | `hub/desktop/list` | The desktops of every target and the saved typed ones, with their probe, remembered method and state; changes arrive as `hub/desktop/changed` |
 | `hub/desktop/add` / `remove` | Save or forget a typed address (and its pin) |
-| `hub/desktop/open` | `{ desktop, width, height }` → `{ stream }`: join or start the session; frames arrive on `stream` |
+| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures? }` → `{ stream, desktop }` joins or starts the session. Frames arrive on `stream`. |
+| `hub/desktop/pointer` | Hub → opted-in viewer, `{ stream, position?, shape? }`. Shape is `arrow`, `hidden` or `bitmap` with width, height, hotspot and base64 straight-alpha RGBA up to 384 × 384. |
 | `hub/desktop/answer` | A sign-in step: the method, a certificate decision, user name and password (a secret method), or the Entra code from the client's browser |
 | `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |
 | `hub/desktop/frameAck`, `hub/desktop/hide` | Pacing; this client no longer shows it |
