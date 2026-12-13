@@ -1969,12 +1969,47 @@ export class CodexProvider implements HarnessProvider {
     this.connectionStore(conn, scope?.storeKey);
     const turn = page.data?.[0];
     if (!turn?.id || turn.status !== "inProgress") throw new Error("Codex reported an active thread without a running turn id");
-    if (actual && (scope?.ownedTurn ?? recorded) === turn.id) {
+    const owned = scope?.ownedTurn ?? recorded;
+    if (actual && owned && owned !== turn.id && await this.rejoinInterruptedChain(conn, thread, owned, recorded === owned)) {
+      // Codex restarted while hirdd was down and is continuing HIRD's turn (P712): the owned
+      // turn stays open until its interrupted ending comes through the provider lane.
+      return owned;
+    }
+    if (actual && owned === turn.id) {
       // Re-establish the ownership name when a verified HIRD journal supplies the same turn
       // that this backend reports running. That also repairs old directory-loss images.
       await this.recoverOwnedTurn(conn, thread, turn.id, recorded === turn.id, (turn as { rootTurnId?: string | null }).rootTurnId ?? null);
     }
     return turn.id;
+  }
+
+  /**
+   * Cold start: the journal's open turn `owned` was interrupted by a Codex restart and continued.
+   * Rejoin as its owner, then journal its ending and adopt the continuations in order.
+   */
+  private async rejoinInterruptedChain(conn: CodexConnection, native: NativeId, owned: TurnId, named: boolean): Promise<boolean> {
+    const page = (await conn.request("thread/turns/list", { threadId: native, limit: 10, sortDirection: "desc", itemsView: "notLoaded" }, 4000)) as Paged<Turn>;
+    const data = page.data ?? [];
+    const at = data.findIndex((t) => t.id === owned);
+    if (at <= 0 || data[at]!.status === "inProgress") return false;
+    const roots = new Set([owned, (data[at] as { rootTurnId?: string | null }).rootTurnId].filter((r): r is string => !!r));
+    const continues = data.slice(0, at).some((t) => {
+      const root = (t as { rootTurnId?: string | null }).rootTurnId;
+      return !!root && roots.has(root);
+    });
+    if (!continues) return false;
+    await this.recoverOwnedTurn(conn, native, owned, named, (data[at] as { rootTurnId?: string | null }).rootTurnId ?? null);
+    const st = this.state(native);
+    st.historyPending = true;
+    void (async () => {
+      if (!await this.recoverTurnHistory(conn, st, owned)) throw new Error("the interrupted turn's history could not be recovered");
+      await this.adoptChain(conn, st, owned);
+    })().catch((error: unknown) => {
+      this.ctx.log(`could not recover the Codex continuation after a restart: ${(error as Error).message}`);
+      this.resubscribe.add(native);
+      this.scheduleReconnect();
+    });
+    return true;
   }
 
   private recoverOwnedTurn(conn: CodexConnection, native: NativeId, turn: TurnId, named: boolean, root: TurnId | null = null): Promise<void> {

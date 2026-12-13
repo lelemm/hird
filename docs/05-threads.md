@@ -656,7 +656,9 @@ those threads — and held its workers' mail behind them for over an hour.
   of HIRD's (steered in, or queued until it ends). HIRD records the interrupted turn's ending
   first, then adopts the continuation, whether it sees the continuation start, finds it running
   when it reconnects, or finds it already ended (then its items and ending are journaled); if
-  Codex restarted more than once meanwhile, every continuation is adopted in order. What
+  Codex restarted more than once meanwhile, every continuation is adopted in order. If Codex
+  restarted while `hirdd` was down, the start-up check keeps the open turn, then records its
+  interrupted ending and adopts the continuation the same way. What
   it wrote before HIRD rejoined is read from Codex's history. The turn's origin is saved with its
   ownership, so a continuation after a `hirdd` restart keeps it (a mesh task stays the parent's).
 - **The continuation has no HIRD tools.** It runs on the thread's saved configuration, without
