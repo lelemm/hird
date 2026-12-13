@@ -8,7 +8,7 @@ use crate::{
 };
 use hird_protocol::{DesktopMethod, StreamId, TargetId, attach::*};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -24,7 +24,8 @@ pub struct Desktops {
     pub threads: BTreeMap<DesktopRef, ThreadKey>,
     pub(crate) generation: u64,
     pub(crate) opening: bool,
-    pub(crate) frames: BTreeMap<StreamId, Vec<u8>>,
+    // The hub paces whole pictures, but each tile has its own acknowledgement.
+    pub(crate) frames: BTreeMap<StreamId, VecDeque<Vec<u8>>>,
 }
 
 impl Desktops {
@@ -123,7 +124,7 @@ impl Desktops {
 
     pub fn take_frame(&mut self) -> Option<(StreamId, Vec<u8>)> {
         let stream = self.stream?;
-        Some((stream, self.frames.remove(&stream)?))
+        Some((stream, self.frames.get_mut(&stream)?.pop_front()?))
     }
 
     /// A session starting or ending may change sameAs on *other* routes.

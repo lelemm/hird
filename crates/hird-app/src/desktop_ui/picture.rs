@@ -1,5 +1,5 @@
 //! Decode and prepare only the changed pixels on a worker. One unacknowledged
-//! rectangle per viewer bounds the queue. Dropping a view drops its receiver.
+//! picture (possibly many rectangles) per viewer bounds the queue. Dropping a view drops its receiver.
 use super::*;
 use hird_protocol::StreamId;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -29,18 +29,26 @@ fn decode(bytes: &[u8], previous: Option<[usize; 2]>) -> Option<Patch> {
     Some(Patch { header, image })
 }
 struct Worker {
-    send: Sender<(Vec<u8>, Option<[usize; 2]>)>,
+    send: Sender<Vec<u8>>,
     recv: Receiver<Option<Patch>>,
 }
 impl Worker {
     fn start(ctx: egui::Context) -> Option<Self> {
-        let (send, rx) = mpsc::channel::<(Vec<u8>, Option<[usize; 2]>)>();
+        let (send, rx) = mpsc::channel::<Vec<u8>>();
         let (tx, recv) = mpsc::channel();
         std::thread::Builder::new()
             .name("desktop-picture".into())
             .spawn(move || {
-                while let Ok((bytes, previous)) = rx.recv() {
-                    if tx.send(decode(&bytes, previous)).is_err() {
+                // Several rows of tiles may already be queued before the UI
+                // creates its texture. Only the first allocates a full screen.
+                let mut previous = None;
+                while let Ok(bytes) = rx.recv() {
+                    let patch = decode(&bytes, previous);
+                    if let Some(p) = &patch {
+                        previous =
+                            Some([p.header.screen_width.into(), p.header.screen_height.into()]);
+                    }
+                    if tx.send(patch).is_err() {
                         break;
                     }
                     ctx.request_repaint();
@@ -95,29 +103,31 @@ pub(super) fn draw(
     }
     if !connected {
         pic.texture = None;
+        pic.worker = None;
         return false;
     }
-    if let Some((_, bytes)) = app.client.desktops.take_frame() {
+    while let Some((_, bytes)) = app.client.desktops.take_frame() {
         if pic.worker.is_none() {
             pic.worker = Worker::start(ui.ctx().clone());
         }
-        if !pic.worker.as_ref().is_some_and(|w| {
-            w.send
-                .send((bytes, pic.texture.as_ref().map(egui::TextureHandle::size)))
-                .is_ok()
-        }) {
+        if !pic
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.send.send(bytes).is_ok())
+        {
             app.client.desktops.error = Some("Could not start the picture decoder.".into());
+            return false;
         }
     }
-    let next = pic.worker.as_ref().and_then(|w| w.recv.try_recv().ok());
-    let ack = next.is_some();
-    if let Some(patch) = next
-        && !patch.is_some_and(|p| pic.apply(ui.ctx(), p))
-    {
-        app.client.desktops.error =
-            Some("The picture is invalid or too large for this renderer.".into());
-        ui.ctx().request_repaint();
-        return false;
+    let mut drawn = 0;
+    while let Some(patch) = pic.worker.as_ref().and_then(|w| w.recv.try_recv().ok()) {
+        if !patch.is_some_and(|p| pic.apply(ui.ctx(), p)) {
+            app.client.desktops.error =
+                Some("The picture is invalid or too large for this renderer.".into());
+            ui.ctx().request_repaint();
+            break;
+        }
+        drawn += 1;
     }
     let Some(texture) = &pic.texture else {
         return false;
@@ -141,7 +151,7 @@ pub(super) fn draw(
         egui::Color32::WHITE,
     );
     input::pointer(ui, app, rect, area, screen, block);
-    if ack {
+    for _ in 0..drawn {
         app.client.desktop_ack(stream);
     }
     true

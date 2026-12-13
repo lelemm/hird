@@ -188,13 +188,19 @@ impl Client {
         }
     }
     /// Attach data can beat the JSON reply when joining a running session.
-    /// Keep just the first pending rectangle per unclaimed stream until open resolves.
+    /// Keep all tiles of the first picture until open resolves. Data sorted before
+    /// the reply can also reach the terminal dispatch just after the reply.
     pub fn desktop_early_data(&mut self, stream: StreamId, bytes: Vec<u8>) {
-        if self.desktops.opening
-            && self.desktops.frames.len() < 4
+        if (self.desktops.stream == Some(stream)
+            || self.desktops.opening
+                && (self.desktops.frames.len() < 4 || self.desktops.frames.contains_key(&stream)))
             && DesktopFrame::decode(&bytes).is_some()
         {
-            self.desktops.frames.entry(stream).or_insert(bytes);
+            self.desktops
+                .frames
+                .entry(stream)
+                .or_default()
+                .push_back(bytes);
         }
     }
 }
@@ -216,6 +222,39 @@ mod tests {
             None
         }
     }
+    #[test]
+    fn all_tiles_survive_a_race_with_open() {
+        let mut client = Client::new(
+            Box::new(Capture(Default::default())),
+            "test",
+            ClientId::new("tiles"),
+        );
+        let stream = StreamId(2);
+        let tile = |y| {
+            let mut bytes = vec![];
+            DesktopFrame {
+                screen_width: 1,
+                screen_height: 3,
+                x: 0,
+                y,
+                width: 1,
+                height: 1,
+            }
+            .encode_header(&mut bytes);
+            bytes
+        };
+        client.desktops.opening = true;
+        client.desktop_early_data(stream, tile(0));
+        client.desktop_early_data(stream, tile(1));
+        let answer = json!({"stream":2,"desktop":{"target":"lab","host":"host","port":3389,"kind":"typed","state":"connected"}});
+        client.desktop_reply(Request::Open, client.desktops.generation, Ok(answer));
+        client.desktop_early_data(stream, tile(2));
+        for y in 0..3 {
+            assert_eq!(client.desktops.take_frame(), Some((stream, tile(y))));
+        }
+        assert!(client.desktops.take_frame().is_none());
+    }
+
     #[test]
     fn late_open_is_hidden_and_focus_released_once() {
         let sent = Rc::new(RefCell::new(vec![]));
