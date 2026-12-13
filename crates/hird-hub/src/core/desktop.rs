@@ -42,8 +42,9 @@ const FRAME_LEVEL: i32 = 1;
 pub(crate) enum Event {
     /// The session has something (bytes, a picture, a status change).
     Wake(DesktopRef),
-    /// A proof-of-possession key for an Entra sign-in is made (off the core's thread).
-    EntraKey(DesktopRef, Result<Box<hird_rdp::entra::PopKey>, String>),
+    /// A proof-of-possession key for an Entra sign-in is made (off the core's thread), for attempt
+    /// number `.1`.
+    EntraKey(DesktopRef, u64, Result<Box<hird_rdp::entra::PopKey>, String>),
 }
 
 /// What is remembered about a desktop, on disk.
@@ -74,12 +75,14 @@ struct Store {
 struct Viewer {
     client: ClientKey,
     desktop: DesktopRef,
-    /// A picture is on its way and not yet acknowledged.
-    in_flight: bool,
+    /// Frames of the last picture sent and not yet acknowledged (a picture may be several tiles).
+    in_flight: u32,
     /// What changed since the last picture it got.
     dirty: Option<hird_rdp::Rect>,
     width: u16,
     height: u16,
+    /// Its screen's scale factor in percent, for Display Control.
+    scale: Option<u32>,
 }
 
 /// A session and its tunnel.
@@ -117,6 +120,9 @@ struct Desk {
     driver: Option<StreamId>,
     /// The key an Entra sign-in in progress binds its token to; held in memory only.
     entra_key: Option<Box<hird_rdp::entra::PopKey>>,
+    /// Which Entra attempt is current: a key or a token from an older one (cancelled, or the
+    /// method changed) is discarded.
+    entra_attempt: u64,
     /// The machine's identity as its target reported it (hashed).
     machine_id: Option<String>,
 }
@@ -133,7 +139,7 @@ impl Desk {
     }
 
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
-        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, machine_id: None }
+        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, entra_attempt: 0, machine_id: None }
     }
 }
 
@@ -260,6 +266,31 @@ fn rdp_input(input: &DesktopInput) -> Vec<hird_rdp::Input> {
         DesktopInput::Text { text } => text.chars().flat_map(|c| [Input::Unicode { character: c, down: true }, Input::Unicode { character: c, down: false }]).collect(),
         DesktopInput::ReleaseAll => vec![Input::ReleaseAll],
     }
+}
+
+/// Raw RGBA bytes per tile: its zstd output stays well under the 1 MiB wire frame limit even
+/// when the pixels do not compress at all.
+const TILE_RAW_BYTES: usize = 512 * 1024;
+
+/// The changed rectangle as frames of horizontal bands, each under the frame limit.
+fn encode_frames(screen: &hird_rdp::Screen, rect: hird_rdp::Rect) -> Vec<Vec<u8>> {
+    let (top, bottom) = (rect.top.min(screen.height), rect.bottom.min(screen.height));
+    let (left, right) = (rect.left.min(screen.width), rect.right.min(screen.width));
+    if right <= left || bottom <= top {
+        return Vec::new();
+    }
+    let row = usize::from(right - left) * 4;
+    let rows = u16::try_from((TILE_RAW_BYTES / row).max(1)).unwrap_or(u16::MAX);
+    let mut frames = Vec::new();
+    let mut y = top;
+    while y < bottom {
+        let end = y.saturating_add(rows).min(bottom);
+        if let Some(f) = encode_frame(screen, hird_rdp::Rect { left, top: y, right, bottom: end }) {
+            frames.push(f);
+        }
+        y = end;
+    }
+    frames
 }
 
 /// The changed rectangle of `screen`, as a frame: header and zstd(RGBA rows).
@@ -523,7 +554,7 @@ impl Core {
         // One session per server: the same server reached another way joins the session it has.
         let desktop = if d.live.is_none() { self.desktops.alias_with_session(&p.desktop).unwrap_or_else(|| p.desktop.clone()) } else { p.desktop.clone() };
         let stream = self.next_attach_stream();
-        self.desktops.viewers.insert(stream, Viewer { client, desktop: desktop.clone(), in_flight: false, dirty: None, width: p.width, height: p.height });
+        self.desktops.viewers.insert(stream, Viewer { client, desktop: desktop.clone(), in_flight: 0, dirty: None, width: p.width, height: p.height, scale: p.scale });
         let p = DesktopOpenParams { desktop, ..p.clone() };
         let desk = self.desktops.desks.get_mut(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         desk.unwatched_since = None;
@@ -586,20 +617,34 @@ impl Core {
             self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, "This server requires Microsoft Entra ID, and its target cannot show the sign-in page. Signing in from this device's browser is not built yet.")));
             return;
         }
+        let attempt = self.desktop_entra_forget(desktop);
         self.desktop_set(desktop, DesktopState::NeedsEntra, None);
         let tx = self.tx.clone();
         let key = desktop.clone();
         let spawned = std::thread::Builder::new().name("hird-entra-key".into()).spawn(move || {
             let made = hird_rdp::entra::PopKey::generate().map(Box::new);
-            let _ = tx.send(CoreEvent::Desktop(Event::EntraKey(key, made)));
+            let _ = tx.send(CoreEvent::Desktop(Event::EntraKey(key, attempt, made)));
         });
         if spawned.is_err() {
             self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, "The sign-in key could not be made.")));
         }
     }
 
-    fn desktop_entra_key(&mut self, desktop: &DesktopRef, made: Result<Box<hird_rdp::entra::PopKey>, String>) {
-        let still = self.desktops.desks.get(desktop).is_some_and(|d| d.state == DesktopState::NeedsEntra && d.live.is_none());
+    /// Ends any Entra attempt in progress (its key is dropped, its answer will be ignored) and
+    /// returns the number of the next one.
+    fn desktop_entra_forget(&mut self, desktop: &DesktopRef) -> u64 {
+        let Some(d) = self.desktops.desks.get_mut(desktop) else { return 0 };
+        d.entra_key = None;
+        d.entra_attempt = d.entra_attempt.wrapping_add(1);
+        d.entra_attempt
+    }
+
+    fn desktop_entra_current(&self, desktop: &DesktopRef, attempt: u64) -> bool {
+        self.desktops.desks.get(desktop).is_some_and(|d| d.entra_attempt == attempt && d.state == DesktopState::NeedsEntra && d.live.is_none())
+    }
+
+    fn desktop_entra_key(&mut self, desktop: &DesktopRef, attempt: u64, made: Result<Box<hird_rdp::entra::PopKey>, String>) {
+        let still = self.desktop_entra_current(desktop, attempt);
         if !still {
             return;
         }
@@ -618,7 +663,7 @@ impl Core {
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
             d.entra_key = Some(key);
         }
-        if self.send::<DesktopEntraSignIn>(&desktop.target, &params, Pending::DesktopEntra { desktop: desktop.clone() }) {
+        if self.send::<DesktopEntraSignIn>(&desktop.target, &params, Pending::DesktopEntra { desktop: desktop.clone(), attempt }) {
             self.flush(&desktop.target);
         } else {
             self.desktop_set(desktop, DesktopState::Unavailable, Some(failure(DesktopFailureKind::Unreachable, "The target is offline.")));
@@ -626,7 +671,11 @@ impl Core {
     }
 
     /// The target answered `desktop/entraSignIn`: connect with the token, or say why not.
-    pub(super) fn desktop_entra_answered(&mut self, target: &TargetId, desktop: &DesktopRef, outcome: Result<Value, ErrorObject>) {
+    pub(super) fn desktop_entra_answered(&mut self, target: &TargetId, desktop: &DesktopRef, attempt: u64, outcome: Result<Value, ErrorObject>) {
+        // Cancelled, disconnected or another method chosen since: drop the answer (and its token).
+        if !self.desktop_entra_current(desktop, attempt) {
+            return;
+        }
         let key = self.desktops.desks.get_mut(desktop).and_then(|d| d.entra_key.take());
         match outcome.and_then(|w| self.decode_typed::<DesktopEntraSignIn>(target, w)) {
             Ok(signed) => {
@@ -702,13 +751,14 @@ impl Core {
     /// Starts the session and opens its tunnel.
     fn desktop_connect(&mut self, desktop: &DesktopRef, method: hird_rdp::Method) {
         let Some(d) = self.desktops.desks.get(desktop) else { return };
-        let size = d.driver.and_then(|s| self.desktops.viewers.get(&s)).map_or((1280, 800), |v| (v.width, v.height));
+        let size = d.driver.and_then(|s| self.desktops.viewers.get(&s)).map_or((1280, 800, None), |v| (v.width, v.height, v.scale));
         let options = hird_rdp::Options {
             server_name: d.probe.as_ref().and_then(|p| p.certificate.as_ref()).and_then(|c| c.name.clone()).unwrap_or_else(|| desktop.host.clone()),
             width: size.0.clamp(200, 8192) & !1,
             height: size.1.clamp(200, 8192),
             client_name: "HIRD".into(),
             certificate: d.remembered.pinned.clone(),
+            scale: size.2,
         };
         let woken = Arc::new(AtomicBool::new(false));
         let tx = self.tx.clone();
@@ -772,7 +822,7 @@ impl Core {
                 }
                 self.desktop_pump(&desktop);
             }
-            Event::EntraKey(desktop, made) => self.desktop_entra_key(&desktop, made),
+            Event::EntraKey(desktop, attempt, made) => self.desktop_entra_key(&desktop, attempt, made),
         }
     }
 
@@ -832,17 +882,17 @@ impl Core {
             if let Some(rect) = fresh {
                 v.dirty = Some(union(v.dirty, rect));
             }
-            if v.in_flight {
+            if v.in_flight > 0 {
                 continue;
             }
             let Some(rect) = v.dirty.take() else { continue };
             let client = v.client;
-            let frame = live.session.with_screen(|s| encode_frame(s, rect));
-            if let (Some(frame), Some(c)) = (frame, self.clients.get(&client))
-                && c.tx.opaque_data(stream, frame).is_ok()
-                && let Some(v) = self.desktops.viewers.get_mut(&stream)
-            {
-                v.in_flight = true;
+            let frames = live.session.with_screen(|s| encode_frames(s, rect));
+            let Some(c) = self.clients.get(&client) else { continue };
+            // Count only what was queued: a picture that could not be sent is never awaited.
+            let sent = frames.into_iter().take_while(|f| c.tx.opaque_data(stream, f.clone()).is_ok()).count();
+            if let Some(v) = self.desktops.viewers.get_mut(&stream) {
+                v.in_flight = u32::try_from(sent).unwrap_or(u32::MAX);
             }
         }
     }
@@ -867,6 +917,7 @@ impl Core {
 
     /// Ends a desktop's session (and tunnel); `failure`: why, else it went back to idle.
     fn desktop_end(&mut self, desktop: &DesktopRef, why: Option<DesktopFailure>) {
+        self.desktop_entra_forget(desktop);
         let Some(d) = self.desktops.desks.get_mut(desktop) else { return };
         let Some(live) = d.live.take() else {
             if let Some(f) = why {
@@ -892,14 +943,14 @@ impl Core {
         let Some(v) = self.desktops.viewers.get(&p.stream).filter(|v| v.client == client) else { return Err(err(ErrorCode::InvalidParams, "unknown desktop stream")) };
         let desktop = v.desktop.clone();
         let Some(d) = self.desktops.desks.get_mut(&desktop) else { return Err(err(ErrorCode::InvalidParams, "unknown desktop")) };
-        let size = (v.width, v.height);
+        let size = (v.width, v.height, v.scale);
         if let Some(l) = &d.live {
             for input in p.inputs.iter().flat_map(rdp_input) {
                 l.session.input(input);
             }
             // The client that last interacted drives the size (P698).
             if d.driver != Some(p.stream) {
-                l.session.resize(size.0, size.1);
+                l.session.resize_scaled(size.0, size.1, size.2);
             }
         }
         d.driver = Some(p.stream);
@@ -910,11 +961,15 @@ impl Core {
     pub(super) fn desktop_resize(&mut self, client: ClientKey, p: &DesktopResizeParams) -> Result<Value, ErrorObject> {
         let Some(v) = self.desktops.viewers.get_mut(&p.stream).filter(|v| v.client == client) else { return Err(err(ErrorCode::InvalidParams, "unknown desktop stream")) };
         (v.width, v.height) = (p.width, p.height);
+        if p.scale.is_some() {
+            v.scale = p.scale;
+        }
+        let scale = v.scale;
         let desktop = v.desktop.clone();
         if let Some(d) = self.desktops.desks.get_mut(&desktop) {
             d.driver = Some(p.stream);
             if let Some(l) = &d.live {
-                l.session.resize(p.width, p.height);
+                l.session.resize_scaled(p.width, p.height, scale);
             }
         }
         Ok(Value::Object(serde_json::Map::new()))
@@ -923,7 +978,7 @@ impl Core {
     /// `hub/desktop/frameAck`.
     pub(super) fn desktop_frame_ack(&mut self, client: ClientKey, p: &DesktopStreamParams) {
         let Some(v) = self.desktops.viewers.get_mut(&p.stream).filter(|v| v.client == client) else { return };
-        v.in_flight = false;
+        v.in_flight = v.in_flight.saturating_sub(1);
         let desktop = v.desktop.clone();
         self.desktop_pictures(&desktop);
     }
@@ -1101,7 +1156,7 @@ mod tests {
         assert_eq!(desktops.alias_with_session(&r("b")), None, "nobody has a session yet");
         // Give `a` a session, as far as aliasing is concerned.
         let live = hird_rdp::Session::start(
-            hird_rdp::Options { server_name: "x".into(), width: 200, height: 200, client_name: "t".into(), certificate: None },
+            hird_rdp::Options { server_name: "x".into(), width: 200, height: 200, client_name: "t".into(), certificate: None, scale: None },
             hird_rdp::Method::RemoteScreen,
             Arc::new(|| {}),
         );
@@ -1109,6 +1164,26 @@ mod tests {
         assert_eq!(desktops.alias_with_session(&r("b")), Some(r("a")), "same machine, same certificate");
         assert_eq!(desktops.alias_with_session(&r("c")), None, "the same certificate on another machine is another desktop");
         assert_eq!(desktops.alias_with_session(&r("d")), None, "no machine identity, no alias");
+    }
+
+    #[test]
+    fn a_picture_that_does_not_compress_is_split_under_the_frame_limit() {
+        // Noise: zstd cannot shrink it, so one 1280x800 rectangle would be about 4 MB.
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let rgba = (0..1280 * 800 * 4)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect();
+        let screen = hird_rdp::Screen { width: 1280, height: 800, rgba, ..Default::default() };
+        let frames = encode_frames(&screen, hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
+        assert!(frames.len() > 4);
+        assert!(frames.iter().all(|f| f.len() < hird_protocol::frame::MAX_FRAME_LEN - 16), "every tile fits a frame");
+        let rows: u32 = frames.iter().map(|f| u32::from(DesktopFrame::decode(f).unwrap().0.height)).sum();
+        assert_eq!(rows, 800, "the tiles cover the rectangle exactly");
     }
 
     #[test]
