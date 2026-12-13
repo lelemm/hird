@@ -712,6 +712,10 @@ impl Core {
                 self.desktop_advance(&desktop);
             }
             DesktopAnswer::Certificate { sha256, accept } => {
+                // Only while this prompt is open: a second client's or a late answer changes nothing.
+                if d.state != DesktopState::NeedsCertificate {
+                    return Err(err(ErrorCode::InvalidParams, "this desktop is not asking about a certificate"));
+                }
                 let seen = d.probe.as_ref().and_then(|p| p.certificate.as_ref()).map(|c| c.sha256.clone());
                 if !accept {
                     self.desktop_set(&desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::CertificateChanged, "The certificate was not trusted.")));
@@ -764,6 +768,10 @@ impl Core {
             return;
         }
         let Some(d) = self.desktops.desks.get(desktop) else { return };
+        if d.live.is_some() {
+            // Never replace a running session: one session per desktop.
+            return;
+        }
         let size = d.driver.and_then(|s| self.desktops.viewers.get(&s)).map_or((1280, 800, None), |v| (v.width, v.height, v.scale));
         let options = hird_rdp::Options {
             server_name: d.probe.as_ref().and_then(|p| p.certificate.as_ref()).and_then(|c| c.name.clone()).unwrap_or_else(|| desktop.host.clone()),
