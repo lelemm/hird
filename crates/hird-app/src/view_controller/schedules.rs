@@ -2,7 +2,7 @@
 //! tabs and the schedule list in the sidebar frame, the schedule part of a draft's composer
 //! frame, and their commands. The model is [`hird_core::schedules`], shared with egui.
 //!
-//! Sidebar frame: `scheduleTabs` (two tabs, one `selected`), `schedulesTab` (the list is
+//! Sidebar frame: `scheduleTabs` (three tabs, one `selected`), `schedulesTab` (the list is
 //! shown), and `schedules { sections: [{ id, label, rows }], empty, new }`. A row is
 //! `{ id: "schedule.open:<target>\u{1f}<id>", title, right, status, tone, when, branch, note,
 //! logo, logoColor, selected }`. Its commands are `sidebar.action` with `action` = `tab.threads`,
@@ -40,6 +40,7 @@ pub(super) fn sidebar(app: &HirdApp, view: &mut Value) {
     view["scheduleTabs"] = json!([
         { "id": "tab.threads", "label": sched::THREADS, "selected": tab == SidebarTab::Threads },
         { "id": "tab.schedules", "label": sched::SCHEDULES, "selected": tab == SidebarTab::Schedules },
+        { "id": "tab.desktops", "label": "Desktops", "selected": tab == SidebarTab::Desktops },
     ]);
     view["schedulesTab"] = json!(tab == SidebarTab::Schedules);
     if tab != SidebarTab::Schedules {
@@ -77,6 +78,7 @@ pub(super) fn sidebar(app: &HirdApp, view: &mut Value) {
 pub(super) fn sidebar_action(id: &str) -> Option<Action> {
     match id {
         "tab.threads" => Some(Action::SidebarTab(SidebarTab::Threads)),
+        "tab.desktops" => Some(Action::SidebarTab(SidebarTab::Desktops)),
         "tab.schedules" => Some(Action::SidebarTab(SidebarTab::Schedules)),
         "schedule.new" => Some(Action::NewSchedule),
         _ => parse_row(id).map(Action::OpenSchedule),

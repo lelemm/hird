@@ -101,6 +101,7 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
     val sections = sidebar["sections"].objects
+    val desktops = sidebar["desktops"]
     val schedulesTab = sidebar["schedulesTab"].flag()
 
     // Selection (A03): touch and hold a row, then choose Select thread; once there is
@@ -191,10 +192,12 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
             NeedsButton(shell["needs"].int ?: 0, onNeeds)
             Spacer(Modifier.width(metrics.xs))
             SearchField(sidebar, send, Modifier.weight(1f), shell["focusSearch"].flag() && !startup.readOnly, startup.readOnly)
-            IconButton(YIcon.Sort, "Grouping and order", enabled = !startup.readOnly) { sortSheet = true }
+            if (desktops == null) IconButton(YIcon.Sort, "Grouping and order", enabled = !startup.readOnly) { sortSheet = true }
             val newThread = ActionItem.of(sidebar["newThread"])
             // New opens Thread and Project ▸ <target> (P607).
-            IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) {
+            if (desktops != null) IconButton(YIcon.Plus, "New desktop", enabled = !startup.readOnly) {
+                send("desktop.new", null)
+            } else IconButton(YIcon.Plus, newThread?.label ?: "New", enabled = !startup.readOnly && newThread?.enabled == true) {
                 // In the Schedules tab New starts a schedule (P627).
                 if (schedulesTab || ActionItem.list(sidebar["newMenu"]).isEmpty()) { send("sidebar.new", null); openThread("") } else newSheet = true
             }
@@ -202,6 +205,11 @@ fun ListScreen(sidebar: JsonElement?, shell: JsonElement?, send: (String, Any?) 
         // Threads | Schedules (P627).
         if (selection.isEmpty()) ScheduleTabs(sidebar, !startup.readOnly, send)
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+        if (desktops != null) {
+            DesktopList(desktops, !startup.readOnly, send, Modifier.weight(1f))
+            Footer(sidebar["footer"], send, !startup.readOnly)
+            return@Column
+        }
         if (schedulesTab) {
             ScheduleList(sidebar, !startup.readOnly, send, openThread, Modifier.weight(1f))
             Footer(sidebar["footer"], send, !startup.readOnly)
@@ -916,4 +924,9 @@ private fun SelectionBar(count: Int, rangeMode: Boolean, bulk: List<ActionItem>,
         TextAction("Move", style = type.ui, onClick = onMove)
         ListIconAction("more-vertical", "More selection actions", onClick = onMore)
     }
+}
+
+@Composable
+internal fun DesktopThreadRow(row: JsonObject, pick: () -> Unit) {
+    ThreadRow(row, onOpen = pick, onHold = null, prAction = { _, _ -> pick() }, prOthers = pick, prMenu = pick)
 }

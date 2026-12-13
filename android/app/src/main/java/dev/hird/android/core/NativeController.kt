@@ -34,6 +34,7 @@ object NativeController {
 
     /** Waits up to [timeoutMs] for the next view frame. Called on a background thread only. */
     external fun waitFrame(handle: Long, timeoutMs: Long): String?
+    external fun desktopTile(handle: Long): java.nio.ByteBuffer?
 
     /** Resolves the manifest entry on the update worker. A null build checks the latest release. */
     external fun resolveUpdate(build: String?): String

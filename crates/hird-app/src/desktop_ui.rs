@@ -21,7 +21,7 @@ pub(crate) struct View {
     pub(crate) layout: desktops::Layout,
     pub(crate) next_need: usize,
     pub(crate) chat_shown: bool,
-    new: bool,
+    pub(crate) new: bool,
     address: String,
     target: Option<TargetId>,
     password: String,
@@ -75,6 +75,18 @@ pub(crate) fn suspend(app: &mut HirdApp) {
 }
 
 pub(crate) fn prepare(app: &mut HirdApp, ctx: &egui::Context) {
+    if prepare_session(app) {
+        let blocked = app.ui.sidebar_drawer.is_some()
+            || app.ui.commander.is_some()
+            || !app.requested_dialogs().is_empty()
+            || app.images.is_open()
+            || !ctx.input(|i| i.focused)
+            || app.shell.hidden;
+        input::keys(app, ctx, blocked);
+    }
+}
+
+pub(crate) fn prepare_session(app: &mut HirdApp) -> bool {
     let active = app.surface() == Surface::Shell
         && app.ui.sidebar_tab == SidebarTab::Desktops
         && !app.client.state.hub.reconnecting;
@@ -95,7 +107,7 @@ pub(crate) fn prepare(app: &mut HirdApp, ctx: &egui::Context) {
     }
     app.ui.desktop.active = active;
     if !active {
-        return;
+        return false;
     }
     if !app
         .client
@@ -112,13 +124,7 @@ pub(crate) fn prepare(app: &mut HirdApp, ctx: &egui::Context) {
     {
         app.client.desktop_hide();
     }
-    let blocked = app.ui.sidebar_drawer.is_some()
-        || app.ui.commander.is_some()
-        || !app.requested_dialogs().is_empty()
-        || app.images.is_open()
-        || !ctx.input(|i| i.focused)
-        || app.shell.hidden;
-    input::keys(app, ctx, blocked);
+    true
 }
 
 pub(crate) fn list(ui: &mut Ui, app: &HirdApp, rect: Rect, actions: &mut Vec<Action>) {
@@ -189,6 +195,22 @@ pub(crate) fn list(ui: &mut Ui, app: &HirdApp, rect: Rect, actions: &mut Vec<Act
     });
 }
 
+pub(crate) fn targets(state: &hird_core::state::AppState) -> Vec<TargetId> {
+    state
+        .targets
+        .iter()
+        .filter(|t| {
+            t.connected()
+                && t.entry
+                    .state
+                    .daemon
+                    .as_ref()
+                    .is_some_and(|d| d.remote_desktop)
+        })
+        .map(|t| t.entry.id.clone())
+        .collect()
+}
+
 fn add(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     let view = &mut app.ui.desktop;
     if !view.new {
@@ -202,19 +224,7 @@ fn add(ui: &mut Ui, app: &mut HirdApp, actions: &mut Vec<Action>) {
     ui.heading("New desktop");
     ui.label("Connect from");
     let state = &app.client.state;
-    let targets: Vec<_> = state
-        .targets
-        .iter()
-        .filter(|t| {
-            t.connected()
-                && t.entry
-                    .state
-                    .daemon
-                    .as_ref()
-                    .is_some_and(|d| d.remote_desktop)
-        })
-        .map(|t| t.entry.id.clone())
-        .collect();
+    let targets = targets(state);
     if view.target.as_ref().is_none_or(|t| !targets.contains(t)) {
         view.target = targets.first().cloned();
     }

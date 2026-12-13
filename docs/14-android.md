@@ -577,3 +577,33 @@ on the call screen, banner and notification. Recovery uses the same peer. After
 20 seconds of loss or a definitive media failure the phone releases the peer and
 asks the hub to pause the call. When the hub offers a resume marker, tap the
 phone in that thread to resume. HIRD never redials automatically.
+
+## Desktops (P698)
+
+The third tab in the list opens [Desktops](18-desktop.md). The controller sends the
+same target groups, reachable methods, certificate, sign-in state and remembered user name
+as on egui. The password field lives only in the sign-in form and clears on submission.
+One tile at a time crosses JNI in a direct buffer. The Android frame reader
+decodes it off the UI thread. Drawing the changed rectangle triggers its acknowledgement.
+Leaving the desktop or backgrounding the window releases input and hides the stream.
+
+Pointer mode starts with a virtual arrow. Move a finger to move the arrow, tap to click,
+hold and drag to drag, tap with two fingers to right-click, drag two fingers to scroll
+and pinch for local zoom. A mouse uses absolute coordinates. A desktop offering real
+touch has a Touch mode switch. Keys opens the keyboard. Tap Ctrl, Alt or Win once for
+the next key, twice to hold it and again to release it. Fn shows the extended key row.
+
+On a portrait phone a docked thread uses the lower 40% initially. Drag the divider to
+resize it. Float turns the thread into a draggable bubble and opens it as a bottom sheet.
+On a short landscape phone the desktop starts in full screen. Its menu opens the keyboard,
+the list or the thread panel, which docks or floats at the right. Expanded windows keep the
+list beside the desktop outside full screen. The chat uses the existing thread screen.
+The keyboard covers the picture and the view follows the cursor. The controller requests
+a new remote size only for a change of desktop area or density that lasts 300 ms.
+
+Checked against Windows 11 on the phone and tablet emulators in both orientations. The
+server reported 1080 × 2090 on the portrait phone and 2268 × 1080 in landscape with the
+cutout inset. The tablet reported 1600 × 2360 in portrait and 1880 × 1400 beside the list
+in landscape. Windows drew a taskbar about 120 physical pixels tall on the phone and
+96 on the tablet, consistent with scaling for the two screen densities. The virtual
+pointer opened Start in all four layouts. A direct touch also opened Start on the tablet.

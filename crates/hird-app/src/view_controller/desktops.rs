@@ -1,0 +1,212 @@
+//! Android projection of the same desktops, choices and resize timer as egui.
+//! The renderer owns gestures and layout. Pictures never enter a view.
+use super::*;
+use hird_core::{
+    desktops::{self, Size},
+    schedules::SidebarTab,
+};
+use hird_protocol::attach::{DesktopAnswer, DesktopInput, DesktopRef};
+
+pub(super) fn sidebar(app: &HirdApp, map: &AttentionMap, view: &mut Value) {
+    if app.ui.sidebar_tab != SidebarTab::Desktops {
+        return;
+    }
+    let d = &app.client.desktops;
+    let state = &app.client.state;
+    let rows: Vec<_> = d.rows(state, &app.ui.search).into_iter().map(|(id,row)| {
+        let e = &d.entries[&id];
+        json!({"id":id, "machine":state.target_name(&id.target), "title":row.title,
+            "tone":sidebar_view::tone(row.lead.mark), "status":row.trailing,
+            "detail":format!("{} · {}", d.routes(&id,state).join(" / "), desktops::method_label(desktops::preferred(e).as_ref()))})
+    }).collect();
+    let targets: Vec<_> = crate::desktop_ui::targets(state)
+        .into_iter()
+        .map(|id| json!({"id":id,"name":state.target_name(&id)}))
+        .collect();
+    let methods: Vec<_> = d
+        .current()
+        .into_iter()
+        .flat_map(desktops::methods)
+        .map(|m| json!({"id":m,"label":desktops::method_label(Some(&m))}))
+        .collect();
+    let thread = d
+        .thread()
+        .and_then(|k| hird_core::agents::row_for(state, map, k, 0))
+        .map(|row| super::agents::row(app, &row, app.now()));
+    view["desktops"] = json!({
+        "rows":rows, "targets":targets, "new":app.ui.desktop.new,
+        "selected":d.selected, "entry":d.current(), "stream":d.stream, "error":d.error,
+        "failure":d.current().and_then(|e|e.failure.as_ref()).map(desktops::failure),
+        "methods":methods,"thread":thread,
+    });
+}
+
+pub(super) fn present(app: &mut HirdApp, area: Option<Size>, ctx: &egui::Context) {
+    let Some(size) = area else {
+        return;
+    };
+    app.client.desktop_open(size);
+    let d = &mut app.client.desktops;
+    let enabled = d.stream.is_some() && d.current().is_some_and(|e| e.resizable);
+    let (request, wait) = d.resize.update(size, Instant::now(), enabled);
+    if let Some(wait) = wait {
+        ctx.request_repaint_after(wait);
+    }
+    if let Some(size) = request {
+        app.client.desktop_resize(size);
+    }
+}
+
+fn size(p: &Value) -> Option<Size> {
+    let pixels = |v: &Value| u16::try_from(v.as_u64()?.clamp(200, 8192)).ok();
+    Some(Size {
+        width: pixels(&p["width"])? & !1,
+        height: pixels(&p["height"])?,
+        scale: Some(u32::try_from(p["scale"].as_u64()?.clamp(100, 500)).ok()?),
+    })
+}
+
+/// True if this changes a view. Motion and acknowledgements go straight to the link.
+pub(super) fn command(
+    app: &mut HirdApp,
+    command: &str,
+    p: &Value,
+    area: &mut Option<Size>,
+) -> bool {
+    match command {
+        "desktop.invalid" if p["stream"] == json!(app.client.desktops.stream) => {
+            app.client.desktops.error = Some("The picture could not be decoded.".into());
+        }
+        "desktop.refresh" => app.client.desktop_list(),
+        "desktop.new" => {
+            crate::desktop_ui::select(app, None);
+            *area = None;
+        }
+        "desktop.add" => {
+            let target = string(p, "target").into();
+            if let Some(id) = desktops::address(target, string(p, "address"))
+                && crate::desktop_ui::targets(&app.client.state).contains(&id.target)
+            {
+                app.client.desktops.error = None;
+                app.client.desktop_add(&id);
+                app.ui.desktop.new = false;
+            } else {
+                app.client.desktops.error =
+                    Some("Choose a connected target and enter a host or host:port.".into());
+            }
+        }
+        "desktop.select" => {
+            if let Ok(id) = serde_json::from_value::<DesktopRef>(p["id"].clone())
+                && app.client.desktops.entries.contains_key(&id)
+            {
+                if app.client.desktops.selected.as_ref() != Some(&id) {
+                    *area = None;
+                }
+                crate::desktop_ui::select(app, Some(id));
+            }
+        }
+        "desktop.hide" => {
+            app.client.desktop_hide();
+            app.ui.desktop.new = false;
+            *area = None;
+        }
+        _ if app.client.desktops.selected.is_none()
+            || p["id"] != json!(app.client.desktops.selected) =>
+        {
+            return false;
+        }
+        "desktop.area" => *area = size(p),
+        "desktop.chat" => {
+            app.client.desktop_release();
+            app.ui.desktop.chat_shown = p["shown"] == true;
+            if let Some(k) =
+                key(app, string(p, "thread")).or_else(|| app.client.desktops.thread().cloned())
+                && let Some(id) = app.client.desktops.selected.clone()
+            {
+                app.client.desktops.threads.insert(id, k.clone());
+                if app.ui.desktop.chat_shown && selected_thread(app) != Some(&k) {
+                    app.open(&k, None);
+                }
+            }
+        }
+        "desktop.remove" => {
+            if let Some(id) = app.client.desktops.selected.clone() {
+                app.client.desktop_hide();
+                app.client.desktop_remove(&id);
+            }
+        }
+        _ if p["stream"] != json!(app.client.desktops.stream) => return false,
+        "desktop.answer" => {
+            if let Ok(answer) = serde_json::from_value::<DesktopAnswer>(p["answer"].clone()) {
+                app.client.desktop_answer(answer);
+            }
+        }
+        "desktop.disconnect" => app.client.desktop_disconnect(),
+        "desktop.release" => app.client.desktop_release(),
+        "desktop.input" => {
+            if let Ok(inputs) = serde_json::from_value::<Vec<DesktopInput>>(p["inputs"].clone()) {
+                app.client.desktops.keyboard = true;
+                app.client.desktop_input(inputs);
+            }
+            return false;
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hird_protocol::{StreamId, attach::DesktopEntry};
+
+    #[test]
+    fn android_desktop_tab_and_late_commands() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        sidebar_view::command(
+            &mut app,
+            &ctx,
+            "sidebar.action",
+            &json!({"action":"tab.desktops"}),
+        )
+        .unwrap();
+        let desktop: DesktopEntry = serde_json::from_value(json!({
+            "target":"devbox","host":"workstation","port":3389,"kind":"typed",
+            "state":"needsPassword","userName":"local","method":"nla","saved":true
+        }))
+        .unwrap();
+        let id = desktop.desktop.clone();
+        app.client.desktops.entries.insert(id.clone(), desktop);
+        let mut area = None;
+        command(&mut app, "desktop.select", &json!({"id":id}), &mut area);
+        app.client.desktops.stream = Some(StreamId(7));
+        let view = sidebar_view::view(&app, &AttentionMap::compute(&app.client.state), 0);
+        assert_eq!(view["scheduleTabs"][2]["selected"], true);
+        assert_eq!(view["desktops"]["entry"]["userName"], "local");
+        assert_eq!(view["desktops"]["rows"][0]["status"], "Needs you");
+        command(
+            &mut app,
+            "desktop.area",
+            &json!({"id":id,"width":1081,"height":1250,"scale":263}),
+            &mut area,
+        );
+        assert_eq!(
+            area,
+            Some(Size {
+                width: 1080,
+                height: 1250,
+                scale: Some(263)
+            })
+        );
+        let input =
+            |stream| json!({"id":id,"stream":stream,"inputs":[{"kind":"move","x":100,"y":30}]});
+        command(&mut app, "desktop.input", &input(5), &mut area);
+        assert!(!app.client.desktops.keyboard);
+        command(&mut app, "desktop.input", &input(7), &mut area);
+        assert!(app.client.desktops.keyboard);
+        command(&mut app, "desktop.hide", &Value::Null, &mut area);
+        assert!(app.client.desktops.stream.is_none());
+        assert!(!app.client.desktops.keyboard);
+    }
+}

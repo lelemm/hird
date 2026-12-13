@@ -15,7 +15,7 @@ fn row_id(row: &AgentRow) -> String {
     )
 }
 
-fn row(app: &HirdApp, row: &AgentRow, now: i64) -> Value {
+pub(super) fn row(app: &HirdApp, row: &AgentRow, now: i64) -> Value {
     let git = row.git.as_ref().map(|git| {
         let changes = [
             (git.added, "+"), (git.modified, "~"), (git.deleted, "−"),

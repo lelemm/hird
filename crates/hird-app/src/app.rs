@@ -3897,7 +3897,8 @@ impl HirdApp {
 
     pub(crate) fn open_composer(&self) -> Option<DraftRef> {
         if self.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops
-            && (!self.ui.desktop.chat_shown || self.client.desktops.keyboard || self.client.desktops.thread().is_none())
+            && (!self.ui.desktop.chat_shown || self.client.desktops.thread().is_none()
+                || (self.client.desktops.keyboard && self.ui.platform != hird_core::input::Platform::Android))
         {
             return None;
         }

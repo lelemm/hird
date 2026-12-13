@@ -83,11 +83,15 @@ fn new_menu(app: &HirdApp, stale: bool) -> Vec<Value> {
 }
 
 fn sections(app: &HirdApp, map: &AttentionMap) -> Vec<Section> {
+    if app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops {
+        // The desktop search box filters desktops. The chat picker has its own query.
+        return crate::sidebar::sections_for_query(app, map, app.now(), "");
+    }
     crate::sidebar::window_sections(app, map, app.now())
 }
 
 fn search_enabled(app: &HirdApp) -> bool {
-    !hird_core::first_run::is_first_run(&app.client.state)
+    app.ui.sidebar_tab == hird_core::schedules::SidebarTab::Desktops || !hird_core::first_run::is_first_run(&app.client.state)
 }
 
 fn hub_find(app: &HirdApp) -> Option<&hird_core::state::FindState> {
@@ -97,7 +101,7 @@ fn hub_find(app: &HirdApp) -> Option<&hird_core::state::FindState> {
 }
 
 pub(super) fn upkeep_search(app: &mut HirdApp) {
-    if search_enabled(app) && app.uses_hub_search() {
+    if app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops && search_enabled(app) && app.uses_hub_search() {
         app.client.find(&app.ui.search);
         if app.client.state.find.is_some() {
             app.ui.list_sel.clear();
@@ -922,6 +926,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
     });
     // Threads | Schedules (P627).
     super::schedules::sidebar(app, &mut view);
+    super::desktops::sidebar(app, map, &mut view);
     view
 }
 

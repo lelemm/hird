@@ -177,7 +177,7 @@ internal fun AgentsPill(view: JsonElement?, entries: List<PillEntry>, width: Dp,
 }
 
 @Composable
-private fun PillAgent(e: PillEntry.Agent) {
+internal fun PillAgent(e: PillEntry.Agent) {
     val c = LocalHird.current
     val small = LocalType.current.small
     val metrics = LocalMetrics.current

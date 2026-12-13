@@ -212,6 +212,8 @@ pub(super) fn view(app: &HirdApp, target: Option<&TargetId>) -> Value {
             });
         }
         if first_run::is_first_run(&app.client.state)
+            && app.ui.sidebar_tab != hird_core::schedules::SidebarTab::Desktops
+            && !app.client.state.targets.iter().any(|t| t.entry.state.daemon.as_ref().is_some_and(|d| d.remote_desktop))
             && app.client.state.selection == Selection::None
         {
             return with(welcome(app), json!({ "theme": app.ui.theme.id() }));
