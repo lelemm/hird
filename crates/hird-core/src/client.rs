@@ -1105,7 +1105,7 @@ impl Client {
     fn sort_data(&mut self) {
         while let Some((stream, bytes)) = self.link.poll_data() {
             if self.desktops.stream == Some(stream) {
-                self.desktops.frames.insert(stream, bytes);
+                self.desktops.frames.entry(stream).or_default().push_back(bytes);
             } else if self.tunnel_streams.contains(&stream) {
                 self.tunnel_data.push((stream, bytes));
             } else {
