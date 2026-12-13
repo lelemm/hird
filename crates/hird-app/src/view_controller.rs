@@ -518,7 +518,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                     match browser.command(&mut app, window_shown, command, payload) {
                         Ok(changed) => {
                             refresh_browser |= changed;
-                            once |= changed && matches!(command, "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
+                            once |= changed && matches!(command, "browser.targetBrowserPair" | "files.add" | "files.mode" | "terminal.add" | "terminal.pasteDecision" | "terminal.panelHeight");
                         }
                         Err(message) => write_frame(&mut stdout, &json!({ "error": hird_core::client::notice_sentence(&message) }))?,
                     }

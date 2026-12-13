@@ -671,6 +671,43 @@ Under the target's `worktrees` feature (P609); a hub refuses both with `capabili
 | `worktree/branches` | Under `worktreeBase` (P613). `{ projectId }` → `{ branches: [{ name, remote?, head }], truncated }`: the branches a new worktree can start from (`git for-each-ref refs/heads refs/remotes`), local ones first, then remote-tracking ones (`origin/main`, `remote: "origin"`; a remote's `HEAD` alias left out), each most recently committed first, at most 2000. `head` marks the branch checked out in the project's own checkout. Empty outside git. Read-only. |
 | `worktree/create` | `{ opId, projectId, name, branch?, base? }` → `{ worktree }`: `git worktree add` at `<the project's checkout>/.wt/<name>` on `branch` (default `name`) — checked out when the branch exists, otherwise created from the checkout's `HEAD`, or from `base` (P613, under `worktreeBase`: a full ref — `refs/heads/<name>` or `refs/remotes/<remote>/<name>`, which tells a local branch named `origin/x` from the remote one — or a short `worktree/branches` name, resolved local first; tracked when it is the remote branch of the same name). The window sends the full ref. A `base` naming the branch itself checks it out; any other `base` while the branch exists is refused ("A branch named … already exists"), as is a `base` that is no branch. A hub refuses `base` to a `hirdd` without `worktreeBase`, which would ignore it. `name` is one folder name; `branch` must pass `git check-ref-format --branch`. Before adding, `hirdd` appends `/.wt/` to the repository's `info/exclude` unless `.wt/` is already ignored; it never edits a tracked file. Refusals (`invalid_params`, or `worktree_failed` for git) carry a message in words — "The branch fix-login is already checked out in …", "There is already a folder .wt/fix-login in this project.", "The repository has no commits yet …" — and forget the operation, since nothing changed. A timed-out `git worktree add` (10 minutes) is recorded as a failure, not forgotten. |
 
+### The browser on the target
+
+Under the target's `targetBrowser` feature (P638); a hub refuses every `targetBrowser/*` method
+with `capability_missing` to a `hirdd` without it. The user's own browsers on the target are
+reached through HIRD's browser extension, which dials `hirdd` on loopback
+([11](11-preview.md#browser-on-the-target)); none of these methods reaches a page.
+
+| Method | Purpose |
+| --- | --- |
+| `targetBrowser/list` | `{}` → `{ browsers: [{ id, name, side?, canOpen, profiles: [{ dir, name, extension, pairing?, connected }] }], extensionIds, listener: { listening, port?, error? } }`. The target's Chromium-family browsers (a WSL target: the Windows side's, `side: "windows"`) and each one's profiles from its `Local State`; `extension` is `installed` or `missing`, read from the profile's preferences; `pairing` is `{ id, grants: [{ threadId, grantedAt }], pairedAt, extensionVersion?, browserVersion? }`, `grants` being the threads the user allowed to use it (P680). A paired profile `hirdd` could not place is listed under the browser `other`. Read-only. |
+| `targetBrowser/pair` | `{ opId }` → `{ code, expiresAt }`: a one-time code (`hird:<port>:<secret>`, 10 minutes) the user pastes into the extension's popup in the profile to pair. `hirdd` starts listening on loopback if it was not. |
+| `targetBrowser/unpair` | `{ opId, pairing }` → `{}`: forget a pairing; its extension is disconnected and refused from then on. It keeps its copy until the user chooses **Forget** in its popup: a refusal comes before any proof, so it could come from something that is not HIRD, and the extension never deletes a pairing on its word. |
+| `targetBrowser/revoke` | `{ opId, pairing, threadId }` → `{}`: take back a thread's permission to use the profile (P680); its agents are asked again next time. |
+| `targetBrowser/open` | `{ opId, browser, profileDir }` → `{}`: start the browser on that profile with `--profile-directory` and no other switch; a running browser opens the profile in its own process. Its extension connects by itself. |
+| `targetBrowser/changed` | Notification, daemon → host: the whole `targetBrowser/list` result, after a pairing, a connection or a disconnection. |
+| `targetBrowser/tabs` | `{ threadId }` → `{ threadId, pairing?, connected, connectedTabs?, tabs: [{ tab, url, title, loading }] }`: the profile this thread's browser uses on the target and the thread's tabs there (the user's and its agents'). `connectedTabs` lists the tab names whose profiles are connected. `connected` reports the chosen profile, or whether any tab is connected when no profile is chosen. Older daemons supply only `connected`. The query waits for reconnecting profiles to confirm which owned tabs remain open. Clients refresh the snapshot after reattaching because change notifications are live only. A missing snapshot during reattach leaves existing tabs in place until a reply or notification reconciles them. Read-only. |
+| `targetBrowser/use` | `{ opId, threadId, pairing? }` → the same state: the thread's browser uses this paired profile from now on, or none (`pairing` left out). Changing it closes the thread's tabs in the previous profile (as a host handoff does, P444). Kept in `~/.hird/target-browser-threads.json`. |
+| `targetBrowser/tab` | `{ opId, threadId, action }` → the same state: the user opens (`{ kind: "open", url }`), closes or navigates (`{ kind: "navigate", tab, url? , history? }`) a tab of the thread. The user can send `history` with `back`, `forward`, `reload` or `stop` (stop loading). It does not wait for the page to load. |
+| `targetBrowser/cast` | `{ cast, threadId, tab, viewport: { width, height, scale, mobile, touch } }` → `{}`: show a tab here. `cast` is the client's own id for it. One cast per tab: a new one ends the previous ("The tab is shown on another device"). The tab's page takes the viewport (CSS pixels at `scale`) of the client that cast it or sent input last. |
+| `targetBrowser/uncast` | `{ cast }` → `{}`. |
+| `targetBrowser/frameAck` | `{ cast, seq }` → `{}`: the client drew frame `seq`. The same acknowledgement covers a one-off catch-up JPEG after activity. Only a native screencast frame needs a DevTools acknowledgement. One frame is in flight. |
+| `targetBrowser/input` | `{ cast, viewport?, samples }` → `{}`: the user's input since the last flush, each sample `{ kind: mouse \| touch \| key \| text, … }` with its capture time `t` on the client's clock. `hirdd` replays them at their spacing (see [11](11-preview.md#frames-and-input)). Sent on the interactive lane; never logged. |
+| `targetBrowser/tabsChanged` | Notification, daemon → host: a thread's `targetBrowser/tabs` state after it changed. |
+| `targetBrowser/frame` | Notification, daemon → host, bulk class: `{ cast, seq, data, width, height }`, a JPEG in base64. The image size follows viewport and scale changes during the cast. The hub sends it only to the client that owns the cast. Never journaled. |
+| `targetBrowser/castState` | Notification, daemon → host: `{ cast, url?, title?, loading?, editable?, stalled?, ended? }`. `editable`: an editable element has focus (the client shows its keyboard). `stalled`: the window on the target is covered or minimized. `ended`: why the cast ended, in words. |
+| `targetBrowser/castClosed` | Notification, host → daemon: `{ cast }`. The hub sends it when the client that owned the cast detaches, or when a frame comes for a cast it does not know. |
+
+Agents' `browser/call` is unchanged on the wire. When no window serves it (the hub answers
+`no_window`) and a paired profile is connected, `hirdd` carries it out in that profile itself;
+a thread whose tabs are there stays there. Its tab ids start with `tb-`. `list` needs nothing
+more and returns the tabs of every connected paired profile, titles and addresses only; any
+other action first needs the user's permission for that thread and profile, which `hirdd` asks
+with a `browserPermission` request in the thread (P680): `{ requestKind: "browserPermission",
+pairing, browser, profile, summary }`, answered `{ requestKind: "browserPermission", allow }`.
+Like `meshPermission` it is `hirdd`'s own request: it outlives its turn, only a client answers
+it, and HIRD never answers it itself.
+
 ### Skills
 
 | Method | Purpose |

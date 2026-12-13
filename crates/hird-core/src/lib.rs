@@ -59,6 +59,7 @@ pub mod moving;
 pub mod mute;
 pub mod ongoing;
 pub mod pane_view;
+pub mod target_browser;
 pub mod pr;
 pub mod prefs;
 pub mod themes;

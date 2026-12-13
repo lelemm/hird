@@ -281,6 +281,19 @@ fn any_secret(body: &RequestBody) -> bool {
     matches!(body, RequestBody::Question(q) if q.questions.iter().any(|q| q.secret))
 }
 
+/// The title of an agent's request to use a browser profile (P680).
+pub const BROWSER_PERMISSION_TITLE: &str = "This agent wants to use your browser";
+
+/// Which browser, profile and machine, what is asked, and what allowing means (P680).
+pub fn browser_permission_text(b: &hird_protocol::BrowserPermissionRequest, machine: &str, pending: bool) -> String {
+    let head = format!("{} · {} on {machine}\n{}", b.browser, b.profile, b.summary);
+    if pending {
+        format!("{head}\n\nAllowing lets this thread's agents use this profile, signed in as you, until you revoke it in Settings → Browsers or forget the profile. Listing its tabs needs no permission.")
+    } else {
+        head
+    }
+}
+
 /// A one-line, masked summary of an answer.
 pub fn answer_summary(body: &RequestBody, answer: &RequestResponse) -> String {
     match (body, answer) {
@@ -307,6 +320,7 @@ pub fn answer_summary(body: &RequestBody, answer: &RequestResponse) -> String {
             parts.join(" · ")
         }
         (RequestBody::Dialog(d), RequestResponse::Dialog(ans)) => crate::dialogs::summary(d, ans),
+        (_, RequestResponse::BrowserPermission(ans)) => if ans.allow { "Allowed".to_owned() } else { "Denied".to_owned() },
         (_, RequestResponse::Unknown(_)) if crate::permission::summary(answer).is_some() => {
             crate::permission::summary(answer).unwrap_or_default()
         }
@@ -325,6 +339,7 @@ fn verb(body: &RequestBody, answer: Option<&RequestResponse>) -> &'static str {
                 _ => "Answered",
             }
         }
+        (_, Some(RequestResponse::BrowserPermission(ans))) => if ans.allow { "Allowed" } else { "Denied" },
         _ => "Answered",
     }
 }
@@ -414,6 +429,26 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn browser_permission_names_browser_profile_machine_and_the_ask() {
+        let b = hird_protocol::BrowserPermissionRequest {
+            pairing: "p-1".into(), browser: "Microsoft Edge".into(), profile: "Work".into(),
+            summary: "Open https://intranet/ in a new window".into(),
+        };
+        let text = browser_permission_text(&b, "devbox", true);
+        assert!(text.starts_with("Microsoft Edge · Work on devbox\nOpen https://intranet/ in a new window"), "{text}");
+        assert!(text.contains("until you revoke it in Settings → Browsers"));
+        assert!(!browser_permission_text(&b, "devbox", false).contains("revoke"));
+        let body = RequestBody::BrowserPermission(b);
+        let allow = RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: true });
+        let deny = RequestResponse::BrowserPermission(hird_protocol::BrowserPermissionAnswer { allow: false });
+        assert_eq!(answer_summary(&body, &allow), "Allowed");
+        assert_eq!(answer_summary(&body, &deny), "Denied");
+        assert_eq!(verb(&body, Some(&deny)), "Denied");
+        assert_eq!(crate::hints::RequestKindWord::of(&body), crate::hints::RequestKindWord::BrowserPermission);
+        assert!(crate::hints::RequestKindWord::BrowserPermission.leaves_composer_free(), "P600: it does not hold the composer");
+    }
 
     fn approval() -> RequestItem {
         RequestItem {

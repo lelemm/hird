@@ -43,6 +43,7 @@ import type {
   FormRequest,
   RequestId,
   MeshPermissionRequest,
+  BrowserPermissionRequest,
 } from "../protocol/generated/types.js";
 import type { EventSource } from "../util/emitter.js";
 import type { RateLimitReport } from "./ratelimits.js";
@@ -372,7 +373,9 @@ export type RaisedRequest =
   | ({ requestKind: "question" } & QuestionRequest)
   | ({ requestKind: "form" } & FormRequest)
   /** Raised by hirdd itself (the agent mesh), never by a harness. */
-  | ({ requestKind: "meshPermission" } & MeshPermissionRequest);
+  | ({ requestKind: "meshPermission" } & MeshPermissionRequest)
+  /** Raised by hirdd itself when an agent asks to use a browser profile (P680). */
+  | ({ requestKind: "browserPermission" } & BrowserPermissionRequest);
 
 /**
  * Normalised events. Every event names the native conversation it belongs to.

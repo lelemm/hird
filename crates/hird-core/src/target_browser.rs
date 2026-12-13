@@ -1,0 +1,163 @@
+//! The browser on the target (P622, P638), as every client draws it: each target's browsers and
+//! profiles, each thread's profile and tabs there, and the casts this window shows. egui and
+//! Android draw from this model; the requests are in `client/target_browser.rs`.
+use std::collections::HashMap;
+use std::time::Instant;
+
+use hird_protocol::{
+    TargetBrowserCastState, TargetBrowserInput, TargetBrowserListResult, TargetBrowserThreadState, TargetBrowserViewport, TargetId,
+};
+
+use crate::key::ThreadKey;
+
+/// Everything the window knows about browsers on targets.
+#[derive(Clone, Debug, Default)]
+pub struct TargetBrowserModel {
+    /// `targetBrowser/list`, per target.
+    pub lists: HashMap<TargetId, TargetBrowserListResult>,
+    /// A thread's profile and tabs (`targetBrowser/tabs`, `tabsChanged`).
+    pub threads: HashMap<ThreadKey, TargetBrowserThreadState>,
+    /// The last pairing code issued for a target: the code and when it expires (ms since epoch).
+    pub codes: HashMap<TargetId, (String, u64)>,
+    /// The casts this window shows, by cast id.
+    pub casts: HashMap<String, Cast>,
+    /// Outstanding profile queries.
+    pub(crate) asked_lists: Vec<TargetId>,
+    /// Thread snapshots requested on this hub attachment, including completed queries.
+    pub(crate) asked_threads: Vec<ThreadKey>,
+    pub(crate) next_cast: u64,
+}
+
+impl TargetBrowserModel {
+    /// The paired profiles of a target, as `(pairing, "Browser · profile", connected)`.
+    pub fn paired(&self, target: &TargetId) -> Vec<PairedProfile> {
+        let Some(list) = self.lists.get(target) else { return Vec::new() };
+        list.browsers
+            .iter()
+            .flat_map(|b| {
+                b.profiles.iter().filter_map(move |p| {
+                    p.pairing.as_ref().map(|pairing| PairedProfile {
+                        pairing: pairing.id.clone(),
+                        label: if b.id == "other" { p.name.clone() } else { format!("{} · {}", b.name, p.name) },
+                        connected: p.connected,
+                        browser: b.id.clone(),
+                        dir: p.dir.clone(),
+                        can_open: b.can_open && !p.dir.is_empty(),
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The cast showing a thread's tab, if this window has one.
+    pub fn cast_of(&self, key: &ThreadKey, tab: &str) -> Option<(&String, &Cast)> {
+        self.casts.iter().find(|(_, c)| &c.key == key && c.tab == tab)
+    }
+}
+
+/// One paired profile, ready for a menu row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairedProfile {
+    pub pairing: String,
+    pub label: String,
+    pub connected: bool,
+    pub browser: String,
+    pub dir: String,
+    pub can_open: bool,
+}
+
+/// One frame of a cast, decoded from base64 but still a JPEG.
+#[derive(Clone, Debug)]
+pub struct CastFrame {
+    pub seq: u64,
+    pub jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One cast this window shows.
+#[derive(Clone, Debug)]
+pub struct Cast {
+    pub key: ThreadKey,
+    pub tab: String,
+    pub viewport: TargetBrowserViewport,
+    /// The newest frame not yet taken by the front end.
+    pub frame: Option<CastFrame>,
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    /// An editable element has focus in the page.
+    pub editable: bool,
+    /// The window on the target is covered or minimized (P634).
+    pub stalled: bool,
+    /// Why the cast ended, in words.
+    pub ended: Option<String>,
+    /// Samples waiting for this frame's flush.
+    pub(crate) input: Vec<TargetBrowserInput>,
+    /// The viewport to send with the next input, when it changed.
+    pub(crate) new_viewport: Option<TargetBrowserViewport>,
+    /// A frame was taken and not yet acknowledged.
+    pub(crate) drawing: Option<u64>,
+    pub(crate) started: Instant,
+}
+
+impl Cast {
+    pub(crate) fn new(key: ThreadKey, tab: String, viewport: TargetBrowserViewport) -> Self {
+        Self {
+            key, tab, viewport, frame: None, url: String::new(), title: String::new(), loading: false, editable: false,
+            stalled: false, ended: None, input: Vec::new(), new_viewport: None, drawing: None, started: Instant::now(),
+        }
+    }
+
+    pub(crate) fn apply(&mut self, s: TargetBrowserCastState) {
+        if let Some(u) = s.url { self.url = u; }
+        if let Some(t) = s.title { self.title = t; }
+        if let Some(l) = s.loading { self.loading = l; }
+        if let Some(e) = s.editable { self.editable = e; }
+        if let Some(st) = s.stalled { self.stalled = st; }
+        if s.ended.is_some() { self.ended = s.ended; }
+    }
+
+    /// Milliseconds on this cast's own clock, for input samples' capture times.
+    pub fn clock_ms(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.
+    }
+}
+
+/// Standard base64 (frames come as base64 JPEG); `None` on anything malformed.
+pub fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b'\r' | b'\n' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_decodes() {
+        assert_eq!(decode_base64("/9j/4A==").unwrap(), vec![0xff, 0xd8, 0xff, 0xe0]);
+        assert_eq!(decode_base64("aGlyZA").unwrap(), b"hird");
+        assert!(decode_base64("a b").is_none());
+    }
+}

@@ -387,6 +387,23 @@ fn a_worktree_base_is_a_negotiated_feature() {
     }
 }
 
+/// P638: only a `hirdd` that advertises `targetBrowser` is sent `targetBrowser/*`.
+#[test]
+fn the_target_browser_is_a_negotiated_feature() {
+    let (session, _) = ready_session();
+    assert!(!session.features().unwrap().allows(&Capability::TargetBrowser), "an older hirdd does not advertise it");
+    let mut session = ClientSession::new(client());
+    let mut daemon = Daemon::new();
+    let (messages, _) = daemon.take(&mut session);
+    let Message::Request { id, params, .. } = &messages[0] else { panic!() };
+    let params: InitializeParams = serde_json::from_value(params.clone()).unwrap();
+    let n = negotiate(SUPPORTED, params.protocol).unwrap();
+    let mut result = initialize_result(answer_json(&n), codegen::SCHEMA_HASH_V1);
+    result["features"] = json!(["fileView", "targetBrowser"]);
+    send(&mut session, &Message::Response { id: id.clone(), result });
+    assert!(session.features().unwrap().allows(&Capability::TargetBrowser));
+}
+
 #[test]
 fn start_thread_flow() {
     let (mut session, mut daemon) = ready_session();

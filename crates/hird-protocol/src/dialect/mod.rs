@@ -338,6 +338,7 @@ pub struct FeatureSet {
     missing_project_clone: bool,
     missing_worktrees: bool,
     missing_worktree_base: bool,
+    missing_target_browser: bool,
     missing_remote_desktop: bool,
     missing_entra_sign_in: bool,
     missing_project_icon_generate: bool,
@@ -348,7 +349,7 @@ pub struct FeatureSet {
 
 impl FeatureSet {
     /// Every feature present.
-    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_remote_desktop: false, missing_entra_sign_in: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_project_default_tier: false };
+    pub const FULL: FeatureSet = FeatureSet { withheld: &[], missing_port_forward: false, missing_file_view: false, missing_file_bytes: false, missing_terminal: false, missing_budget_time_limit: false, missing_transcription: false, missing_voice_call: false, missing_voice_call_language: false, missing_voice_call_presence: false, missing_hub_host: false, missing_hub_host_routes: false, missing_channels: false, missing_dialog_files: false, missing_thread_family_retention: false, missing_thread_family_delete: false, missing_message_source: false, missing_thread_wake: false, missing_project_change_folder: false, missing_project_clone: false, missing_worktrees: false, missing_worktree_base: false, missing_remote_desktop: false, missing_entra_sign_in: false, missing_project_icon_generate: false, missing_project_icon_read: false, missing_request_dismiss: false, missing_project_default_tier: false, missing_target_browser: false };
 
     /// A version that lacks the wire support for `withheld`.
     pub const fn withholding(withheld: &'static [Capability]) -> Self {
@@ -376,6 +377,7 @@ impl FeatureSet {
         self.missing_project_clone = !features.contains(&Capability::ProjectClone);
         self.missing_worktrees = !features.contains(&Capability::Worktrees);
         self.missing_worktree_base = !features.contains(&Capability::WorktreeBase);
+        self.missing_target_browser = !features.contains(&Capability::TargetBrowser);
         self.missing_entra_sign_in = !features.contains(&Capability::EntraSignIn);
         self.missing_remote_desktop = !features.contains(&Capability::RemoteDesktop);
         self.missing_project_icon_generate = !features.contains(&Capability::ProjectIconGenerate);
@@ -402,6 +404,8 @@ impl FeatureSet {
         }
         if method == crate::methods::names::WORKTREE_BRANCHES {
             self.missing_worktree_base = true;
+        } else if method.starts_with("targetBrowser/") {
+            self.missing_target_browser = true;
         } else if method.starts_with("worktree/") {
             self.missing_worktrees = true;
             self.missing_worktree_base = true;
@@ -459,6 +463,7 @@ impl FeatureSet {
             || self.missing_project_clone && *capability == Capability::ProjectClone
             || self.missing_project_default_tier && *capability == Capability::ProjectDefaultTier
             || self.missing_worktrees && *capability == Capability::Worktrees
+            || self.missing_target_browser && *capability == Capability::TargetBrowser
             || self.missing_entra_sign_in && *capability == Capability::EntraSignIn
             || self.missing_remote_desktop && *capability == Capability::RemoteDesktop
             || (self.missing_worktrees || self.missing_worktree_base) && *capability == Capability::WorktreeBase
