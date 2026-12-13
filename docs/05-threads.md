@@ -654,8 +654,10 @@ those threads — and held its workers' mail behind them for over an hour.
   that no other client is involved (P111, D72). The thread stays writable. It shows the running
   turn with the interrupted turn's origin. Messages for it are handled as for any running turn
   of HIRD's (steered in, or queued until it ends). HIRD records the interrupted turn's ending
-  first, then adopts the continuation, whether it sees the continuation start or finds it
-  running when it reconnects.
+  first, then adopts the continuation, whether it sees the continuation start, finds it running
+  when it reconnects, or finds it already ended (then its items and ending are journaled). What
+  it wrote before HIRD rejoined is read from Codex's history. The turn's origin is saved with its
+  ownership, so a continuation after a `hirdd` restart keeps it (a mesh task stays the parent's).
 - **The continuation has no HIRD tools.** It runs on the thread's saved configuration, without
   the per-thread `hird` and `hird_questions` MCP servers. The transcript gets a warning notice
   saying so. A worker's parent gets a notice that its worker lost its HIRD tools and cannot

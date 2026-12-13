@@ -355,6 +355,8 @@ interface PersistedState {
   inputOrigin?: string;
   /** Continuations running without the HIRD tools, by thread (`ThreadState.meshToolsLost`, P712). */
   toolsLost?: Record<string, string>;
+  /** The origin of each running own turn, so a continuation keeps it across a restart (P712). */
+  ownOrigins?: Record<string, string>;
 }
 
 export class ThreadInUseError extends Error {}
@@ -434,7 +436,8 @@ export class CodexProvider implements HarnessProvider {
       (persisted.storeKey !== undefined && typeof persisted.storeKey !== "string") ||
       (persisted.inputOrigin !== undefined && (typeof persisted.inputOrigin !== "string" || !/^[\w-]{22}$/.test(persisted.inputOrigin))) ||
       Object.values(persisted.ownTurns).some((turn) => typeof turn !== "string") ||
-      (persisted.toolsLost !== undefined && (!recoveryObject(persisted.toolsLost) || Object.values(persisted.toolsLost).some((turn) => typeof turn !== "string"))))) {
+      (persisted.toolsLost !== undefined && (!recoveryObject(persisted.toolsLost) || Object.values(persisted.toolsLost).some((turn) => typeof turn !== "string"))) ||
+      (persisted.ownOrigins !== undefined && (!recoveryObject(persisted.ownOrigins) || Object.values(persisted.ownOrigins).some((o) => typeof o !== "string"))))) {
       throw new RecoveryError(this.stateFile, "invalid Codex ownership snapshot");
     }
     this.persisted = persisted ?? { ownTurns: {} };
@@ -634,6 +637,8 @@ export class CodexProvider implements HarnessProvider {
     if (!actual) throw new Error("Codex did not identify its thread store");
     if (this.persisted.storeKey !== actual) this.persisted = { storeKey: actual, ownTurns: {}, inputOrigin: this.persisted.inputOrigin };
     this.persisted.ownTurns[native] = turn;
+    const origin = this.threads.get(native)?.ownOrigin;
+    if (origin) (this.persisted.ownOrigins ??= {})[native] = origin;
   }
 
   private async ensure(): Promise<CodexConnection> {
@@ -792,8 +797,10 @@ export class CodexProvider implements HarnessProvider {
             continue;
           }
         }
-        // A restarted Codex daemon may already be continuing HIRD's interrupted turn.
+        // A restarted Codex daemon may already be continuing HIRD's interrupted turn, or have
+        // finished doing so before HIRD rejoined.
         await this.adoptRunningContinuation(conn, st);
+        if (turnId && st.ownRoots.has(turnId) && !this.isActive(st.status)) await this.adoptEndedContinuation(conn, st, turnId);
       } catch (e) {
         this.ctx.log(`could not rejoin a Codex thread after reconnecting: ${(e as Error).message}`);
         this.resubscribe.add(native);
@@ -1982,6 +1989,8 @@ export class CodexProvider implements HarnessProvider {
       }
       await this.resume(native, null, conn);
       st.ownTurn = turn;
+      const origin = this.persisted.ownOrigins?.[native];
+      if (origin === "user" || origin === "mesh" || origin === "hird") st.ownOrigin = origin;
       st.ownRoots.add(turn);
       // A continuation's chain keeps its first turn as root: a later continuation names it (P712).
       if (root) st.ownRoots.add(root);
@@ -2836,8 +2845,8 @@ export class CodexProvider implements HarnessProvider {
     this.ctx.log(`Codex continued turn ${root} as ${turn.id} after its daemon restarted; HIRD keeps the thread`);
     this.observedTurn(st, turn, st.ownOrigin === "external" ? "user" : st.ownOrigin);
     if (!this.meshAttached) {
-      if (recover && !ended) this.recoverContinuationItems(st, turn.id);
-      if (ended) this.finishTurn(st, ended, "own");
+      if (recover) this.recoverContinuationItems(st, turn.id);
+      else if (ended) this.finishTurn(st, ended, "own");
       return;
     }
     // The continuation runs on the configuration Codex saved, without HIRD's per-thread MCP
@@ -2849,8 +2858,26 @@ export class CodexProvider implements HarnessProvider {
       text: "Codex restarted and continued this turn without HIRD's tools: until it ends, this agent cannot send messages, wait for or spawn agents. HIRD attaches them again when this turn ends." };
     this.emit({ type: "itemStarted", thread: st.native, item });
     this.emit({ type: "itemCompleted", thread: st.native, item });
-    if (recover && !ended) this.recoverContinuationItems(st, turn.id);
-    if (ended) this.finishTurn(st, ended, "own");
+    if (recover) this.recoverContinuationItems(st, turn.id);
+    else if (ended) this.finishTurn(st, ended, "own");
+  }
+
+  /**
+   * A continuation that already ended before HIRD rejoined: found after the interrupted own
+   * turn `interrupted` in Codex's list, it is adopted and its history (with its ending) journaled.
+   */
+  private async adoptEndedContinuation(conn: CodexConnection, st: ThreadState, interrupted: TurnId): Promise<void> {
+    const page = (await conn.request("thread/turns/list", { threadId: st.native, limit: 5, sortDirection: "desc", itemsView: "notLoaded" }, 4000)) as Paged<Turn>;
+    const data = page.data ?? [];
+    const at = data.findIndex((t) => t.id === interrupted);
+    if (at <= 0) return;
+    const turn = data.slice(0, at).find((t) => t.status !== "inProgress" && !st.turnsSeen.has(t.id) && this.continuesOwnWork(st, t));
+    if (!turn || st.foreignTurn || this.isActive(st.status) || st.pendingContinuation) return;
+    st.pendingContinuationEnd = turn;
+    if (st.ownTurn) {
+      st.pendingContinuation = turn;
+      st.pendingContinuationListed = true;
+    } else this.adoptContinuation(st, turn, true);
   }
 
   /** A continuation found already running may have produced items HIRD has not journaled. */
