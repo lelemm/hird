@@ -271,6 +271,7 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     let modifiers = ui.input(|i| i.modifiers);
     let mods = modifier_mask(modifiers);
     let mut samples = Vec::new();
+    let mut space_sent = false;
     for event in events {
         match event {
             Event::PointerMoved(pos) if hovered && area.contains(pos) => {
@@ -319,11 +320,14 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
             }
             Event::Key { key, pressed, modifiers, .. } if focused => {
                 // Printable text comes as Text; keys bring their own meaning (Enter, arrows, shortcuts).
+                if key == Key::Space && pressed { space_sent = true; }
                 if let Some((dom, code, vk)) = dom_key(key, modifiers) {
                     samples.push(TargetBrowserInput { kind: TargetBrowserInputKind::Key, key: Some(TargetBrowserKey {
                         t: clock as i64, down: pressed, key: dom, code, key_code: vk, modifiers: modifier_mask(modifiers) }), mouse: None, touch: None, text: None });
                 }
             }
+            // The Space key already typed its space (see `dom_key`).
+            Event::Text(text) if focused && space_sent && text == " " => space_sent = false,
             Event::Text(text) | Event::Paste(text) if focused => {
                 samples.push(text_sample(clock, text, false));
             }
@@ -406,6 +410,8 @@ pub(crate) fn dom_key(key: Key, m: egui::Modifiers) -> Option<(String, String, u
     match key {
         Key::Enter => named("Enter", 13),
         Key::Tab => named("Tab", 9),
+        // A key, so it activates a focused button or checkbox; hirdd gives it its text.
+        Key::Space => Some((" ".to_owned(), "Space".to_owned(), 32)),
         Key::Backspace => named("Backspace", 8),
         Key::Escape => named("Escape", 27),
         Key::Delete => named("Delete", 46),
@@ -483,6 +489,7 @@ mod tests {
         assert_eq!(dom_key(Key::Enter, egui::Modifiers::NONE), Some(("Enter".into(), "Enter".into(), 13)));
         assert_eq!(dom_key(Key::F5, egui::Modifiers::NONE), Some(("F5".into(), "F5".into(), 116)));
         assert_eq!(dom_key(Key::A, egui::Modifiers::NONE), None, "a letter's text comes as Text");
+        assert_eq!(dom_key(Key::Space, egui::Modifiers::NONE), Some((" ".into(), "Space".into(), 32)), "Space activates controls");
         assert_eq!(dom_key(Key::A, egui::Modifiers::CTRL), Some(("a".into(), "KeyA".into(), 65)));
         assert_eq!(modifier_mask(egui::Modifiers::CTRL | egui::Modifiers::SHIFT), 10);
     }

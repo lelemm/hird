@@ -353,7 +353,9 @@ export class Cast {
       const k = s.key;
       // Printable text arrives as `text` samples; a key brings its own text only for keys that
       // type a control character, as a keyboard does.
-      const text = k.key === "Enter" ? "\r" : k.key === "Tab" ? "" : "";
+      // Space types its space here too: the client sends it as a key so it also activates a
+      // focused button or checkbox, and drops the text event that comes with it.
+      const text = k.key === "Enter" ? "\r" : k.key === " " ? " " : "";
       await this.t.send("Input.dispatchKeyEvent", {
         type: k.down ? (text ? "keyDown" : "rawKeyDown") : "keyUp",
         key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode, modifiers: MODS(k.modifiers),

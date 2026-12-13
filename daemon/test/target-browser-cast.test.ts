@@ -291,3 +291,18 @@ test("a frame captured before the last change does not cancel the catch-up (real
   assert.equal(captures(), before + 1, "and only one");
   await c.stop();
 });
+
+test("Space is a key that types its space, so it also activates a focused button or checkbox", async () => {
+  const f = fake();
+  const c = new Cast("c1", "tb-1", f.target, viewport);
+  await c.start();
+  await c.input([
+    { kind: "key", key: { t: 5, down: true, key: " ", code: "Space", keyCode: 32, modifiers: 0 } },
+    { kind: "key", key: { t: 6, down: false, key: " ", code: "Space", keyCode: 32, modifiers: 0 } },
+  ], undefined);
+  await until(() => c.dispatched === 2);
+  const keys = f.sent.filter(s => s.method === "Input.dispatchKeyEvent").map(s => s.params);
+  assert.deepEqual(keys.map(k => [k.type, k.text ?? null]), [["keyDown", " "], ["keyUp", null]]);
+  assert.equal(f.sent.filter(s => s.method === "Input.insertText").length, 0, "not typed twice");
+  await c.stop();
+});
