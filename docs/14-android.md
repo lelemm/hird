@@ -152,6 +152,12 @@ On Android, **Changed N files**, the line counts and **Show all** sit together.
 Tapping the row brings the summary into view with the turn’s diffs directly below it
 in edit order. **Hide all** restores the usual conversation order and folding.
 
+## Search in the thread list
+
+Below the title and ID matches, **In conversations** shows the same [search results](07-ui.md#sidebar)
+as desktop. The controller splits snippets into highlighted and plain runs and supplies local
+times, machine status and **Load more**. Tapping a match opens the thread.
+
 ## Resource coordination in the thread list
 
 Desktop and Android share the sidebar projection: resource coordinators appear in
