@@ -462,6 +462,7 @@ private fun HirdApp(
                     if (!id.isNullOrBlank() && (threadId != id || transcriptId != id)) {
                         val sidebar = store.view("sidebar")
                         val row = (sidebar["searchRows"].objects.asSequence() +
+                            sidebar["conversations"]["rows"].objects.asSequence() +
                             sidebar["sections"].objects.asSequence().flatMap { it["rows"].objects.asSequence() })
                             .firstOrNull { it["id"].text == id }
                         val title = row?.get("title").text ?: "Conversation"

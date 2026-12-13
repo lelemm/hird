@@ -631,6 +631,8 @@ pub struct AppState {
     pub project_icons: Option<hird_protocol::attach::HubProjectIconListResult>,
     /// `hub/threads/find` results for the sidebar search, when attached to a real hub.
     pub find: Option<FindState>,
+    /// Conversation matches, independent of title search.
+    pub text_find: Option<crate::client::text_find::TextFindState>,
     /// Ephemeral, per-folder pages from the target's `thread/older`.
     pub sidebar_older: BTreeMap<crate::sidebar_discovery::OlderScope, crate::sidebar_discovery::Older>,
     /// What HIRD did on each SSH target during setup (when, the line it installed): from the
