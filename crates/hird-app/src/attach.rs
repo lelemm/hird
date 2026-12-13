@@ -505,6 +505,41 @@ impl HubAttach {
         Self { slot, outbox: VecDeque::new() }
     }
 
+    /// Race only a TCP attach. A connect alone is insufficient (a proxy or
+    /// stale route may accept and then stall). The candidate cannot take a
+    /// view lease or see user data before it wins and the client sends hello.
+    pub(crate) fn wake_candidate(address: String, waker: Waker) -> Self {
+        let slot = Arc::new(Mutex::new(Slot::default()));
+        let target = Arc::downgrade(&slot);
+        let spawned = std::thread::Builder::new().name("hird-wake".into()).spawn(move || {
+            let client = connect_remote(&address, &waker).ok().filter(|link| {
+                target.strong_count() > 0 && link.request_blocking(
+                    hird_protocol::attach::names::PING, serde_json::json!({}), Duration::from_secs(3),
+                ).is_ok()
+            });
+            if let Some(slot) = target.upgrade() && let Ok(mut g) = slot.lock() {
+                g.client = client;
+                if g.client.is_none() { g.error = Some("wake probe failed".into()); }
+                drop(g);
+                waker();
+            }
+        });
+        if let Err(e) = spawned && let Ok(mut g) = slot.lock() { g.error = Some(e.to_string()); }
+        Self { slot, outbox: VecDeque::new() }
+    }
+
+    pub(crate) fn screen_woke(&self) {
+        if let Ok(g) = self.slot.lock() && let Some(c) = &g.client { c.screen_woke(); }
+    }
+
+    pub(crate) fn waking(&self) -> bool {
+        self.slot.lock().is_ok_and(|g| g.client.as_ref().is_some_and(HubClient::waking))
+    }
+
+    pub(crate) fn retire_for_wake(&self) -> Option<Duration> {
+        self.slot.lock().ok()?.client.as_ref()?.retire_for_wake()
+    }
+
     /// An attempt that never ends (tests: a connect stuck on a path that went away).
     #[cfg(test)]
     pub(crate) fn stuck() -> Self {
