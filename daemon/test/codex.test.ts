@@ -2028,6 +2028,7 @@ for (const after of ["listed", "notified"] as const) {
       const notice = r.events.find((e) => e.type === "itemCompleted" && e.item.id === `mesh-tools-lost:${RECOVERY_TURN}`);
       assert.ok(notice, "a notice that the HIRD tools are missing");
       // Its end releases the thread so Codex unloads it; the next resume attaches the tools.
+      r.fake.handlers.set("thread/turns/list", () => ({ data: [{ id: RECOVERY_TURN, status: "completed", items: [], rootTurnId: TURN_ID }], nextCursor: null }));
       r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: RECOVERY_TURN, status: "completed", items: [] } } });
       await until(() => r.fake.requests("thread/unsubscribe").length === 1);
       const resumes = r.fake.requests("thread/resume").length;
@@ -2137,7 +2138,15 @@ for (const when of ["running", "ended"] as const) {
         r.fake.handlers.set("thread/resume", (p) => ({ thread: { id: p.threadId, status: active, cwd: "/work/fixture" }, model: "model-1" }));
         r.fake.handlers.set("thread/turns/list", () => ({ data: [recovery], nextCursor: null }));
         assert.equal(await second.runningTurn(THREAD_ID, { ownedTurn: RECOVERY_TURN, storeKey: JSON.parse(fs.readFileSync(path.join(r.dir, "state", "codex-state.json"), "utf8")).storeKey }), RECOVERY_TURN);
-        r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { ...recovery, status: "completed" } } });
+        // Codex restarts again: the next continuation still names the chain's first turn.
+        const again = "01a26c90-0000-7000-8000-000000000003";
+        r.fake.push({ method: "turn/started", params: { threadId: THREAD_ID, turn: { id: again, status: "inProgress", items: [], rootTurnId: TURN_ID } } });
+        r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { ...recovery, status: "interrupted" } } });
+        await until(() => events.some((e) => e.type === "turnStarted" && e.turnId === again));
+        const started = events.find((e) => e.type === "turnStarted" && e.turnId === again) as Extract<ProviderEvent, { type: "turnStarted" }>;
+        assert.notEqual(started.origin, "external", "still HIRD's after the hirdd restart");
+        assert.equal(r.fake.requests("thread/unsubscribe").length, unsubscribes, "subscribed while the chain runs");
+        r.fake.push({ method: "turn/completed", params: { threadId: THREAD_ID, turn: { id: again, status: "completed", items: [] } } });
         await until(() => r.fake.requests("thread/unsubscribe").length > unsubscribes);
       } else {
         idleThread(r.fake);

@@ -54,7 +54,7 @@ test("a Codex worker continued by its restarted daemon keeps HIRD's mail and its
 
     // Codex updates itself and restarts its daemon: the turn is aborted and continued.
     turns = [
-      { id: RECOVERY, status: "inProgress", items: [], rootTurnId: TURN },
+      { id: RECOVERY, status: "inProgress", items: [{ id: "continued-before-reconnect", type: "agentMessage", text: "The server restarted; checking the state first." }], rootTurnId: TURN },
       { id: TURN, status: "interrupted", items: [], rootTurnId: TURN },
     ];
     fake.dropConnections();
@@ -65,6 +65,8 @@ test("a Codex worker continued by its restarted daemon keeps HIRD's mail and its
     const lifecycle = journal().filter((e) => e.type === "turnStarted" || e.type === "turnCompleted")
       .map((e) => `${e.type}:${(e as { turnId: string }).turnId === TURN ? "own" : "continuation"}${e.type === "turnCompleted" ? `:${(e as { status: string }).status}` : ""}`);
     assert.deepEqual(lifecycle, ["turnStarted:own", "turnCompleted:own:interrupted", "turnStarted:continuation"]);
+    // What the continuation wrote before HIRD reconnected is in the transcript.
+    await until(() => journal().some((e) => (e.type === "itemUpdated" || e.type === "itemCompleted" || e.type === "itemStarted") && e.item.id === "continued-before-reconnect"), "the continuation's earlier item");
 
     // The parent is told its worker cannot report yet.
     await until(() => d.mesh.store.all().some((r) => r.recipient === parent && /lost its HIRD tools/.test(r.message.text)), "the parent's notice");
@@ -77,6 +79,7 @@ test("a Codex worker continued by its restarted daemon keeps HIRD's mail and its
     const resumes = fake.requests("thread/resume").length;
     nextTurn = NEXT;
     status = "idle";
+    turns = [{ ...(turns[0] as object), status: "completed" }, turns[1]];
     fake.push({ method: "turn/completed", params: { threadId: NATIVE, turn: { id: RECOVERY, status: "completed", items: [] } } });
     await until(() => fake.requests("thread/unsubscribe").length === 1, "the thread released for reattachment");
     fake.push({ method: "thread/closed", params: { threadId: NATIVE } });

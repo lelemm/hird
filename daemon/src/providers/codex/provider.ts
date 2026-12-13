@@ -295,6 +295,8 @@ interface ThreadState {
   pendingContinuation?: Turn;
   /** That continuation's own ending, when it came before its adoption. */
   pendingContinuationEnd?: Turn;
+  /** The pending continuation was found running: its earlier items are read on adoption. */
+  pendingContinuationListed?: boolean;
   /** The thread is being unloaded so its next resume reattaches the HIRD tools. */
   reattach?: Promise<void>;
   reattachDone?: () => void;
@@ -778,6 +780,7 @@ export class CodexProvider implements HarnessProvider {
           const running = await this.latestTurn(conn, st);
           if (running && running.id !== st.ownTurn && this.continuesOwnWork(st, running)) {
             st.pendingContinuation = running;
+            st.pendingContinuationListed = true;
             st.historyPending = true;
           }
         }
@@ -1962,12 +1965,12 @@ export class CodexProvider implements HarnessProvider {
     if (actual && (scope?.ownedTurn ?? recorded) === turn.id) {
       // Re-establish the ownership name when a verified HIRD journal supplies the same turn
       // that this backend reports running. That also repairs old directory-loss images.
-      await this.recoverOwnedTurn(conn, thread, turn.id, recorded === turn.id);
+      await this.recoverOwnedTurn(conn, thread, turn.id, recorded === turn.id, (turn as { rootTurnId?: string | null }).rootTurnId ?? null);
     }
     return turn.id;
   }
 
-  private recoverOwnedTurn(conn: CodexConnection, native: NativeId, turn: TurnId, named: boolean): Promise<void> {
+  private recoverOwnedTurn(conn: CodexConnection, native: NativeId, turn: TurnId, named: boolean, root: TurnId | null = null): Promise<void> {
     const st = this.state(native);
     if (st.subscribed && st.ownTurn === turn) return Promise.resolve();
     const current = this.recovering.get(native);
@@ -1980,6 +1983,8 @@ export class CodexProvider implements HarnessProvider {
       await this.resume(native, null, conn);
       st.ownTurn = turn;
       st.ownRoots.add(turn);
+      // A continuation's chain keeps its first turn as root: a later continuation names it (P712).
+      if (root) st.ownRoots.add(root);
       st.turnsSeen.add(turn);
       st.ownInputsPending = 0;
     })().finally(() => {
@@ -2820,15 +2825,18 @@ export class CodexProvider implements HarnessProvider {
     return st.ownRoots.has(root) || this.persisted.ownTurns[st.native] === root;
   }
 
-  private adoptContinuation(st: ThreadState, turn: Turn): void {
+  private adoptContinuation(st: ThreadState, turn: Turn, listed = false): void {
     const ended = st.pendingContinuationEnd?.id === turn.id ? st.pendingContinuationEnd : undefined;
+    const recover = listed || (st.pendingContinuation?.id === turn.id && st.pendingContinuationListed === true);
     delete st.pendingContinuation;
     delete st.pendingContinuationEnd;
+    delete st.pendingContinuationListed;
     st.turnsSeen.add(turn.id);
     const root = (turn as { rootTurnId?: string | null }).rootTurnId;
     this.ctx.log(`Codex continued turn ${root} as ${turn.id} after its daemon restarted; HIRD keeps the thread`);
     this.observedTurn(st, turn, st.ownOrigin === "external" ? "user" : st.ownOrigin);
     if (!this.meshAttached) {
+      if (recover && !ended) this.recoverContinuationItems(st, turn.id);
       if (ended) this.finishTurn(st, ended, "own");
       return;
     }
@@ -2841,7 +2849,24 @@ export class CodexProvider implements HarnessProvider {
       text: "Codex restarted and continued this turn without HIRD's tools: until it ends, this agent cannot send messages, wait for or spawn agents. HIRD attaches them again when this turn ends." };
     this.emit({ type: "itemStarted", thread: st.native, item });
     this.emit({ type: "itemCompleted", thread: st.native, item });
+    if (recover && !ended) this.recoverContinuationItems(st, turn.id);
     if (ended) this.finishTurn(st, ended, "own");
+  }
+
+  /** A continuation found already running may have produced items HIRD has not journaled. */
+  private recoverContinuationItems(st: ThreadState, turnId: TurnId): void {
+    const conn = this.conn;
+    if (!conn?.isOpen) return;
+    st.historyPending = true;
+    void this.recoverTurnHistory(conn, st, turnId).then((ok) => {
+      if (ok) return;
+      this.resubscribe.add(st.native);
+      this.scheduleReconnect();
+    }, (error: unknown) => {
+      this.ctx.log(`could not read the Codex continuation's history: ${(error as Error).message}`);
+      this.resubscribe.add(st.native);
+      this.scheduleReconnect();
+    });
   }
 
   /** The thread's running turn, as Codex lists it. */
@@ -2860,8 +2885,10 @@ export class CodexProvider implements HarnessProvider {
     if (!turn || st.foreignTurn || st.turnsSeen.has(turn.id) || turn.id === st.ownTurn) return false;
     if (!this.continuesOwnWork(st, turn)) return false;
     // Adopted once the interrupted own turn's ending is journaled (`finishTurn`).
-    if (st.ownTurn) st.pendingContinuation = turn;
-    else this.adoptContinuation(st, turn);
+    if (st.ownTurn) {
+      st.pendingContinuation = turn;
+      st.pendingContinuationListed = true;
+    } else this.adoptContinuation(st, turn, true);
     return true;
   }
 
