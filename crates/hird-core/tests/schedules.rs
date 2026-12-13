@@ -405,3 +405,22 @@ fn plan_mode_is_not_offered_or_saved_in_a_schedule() {
     c.toggle_draft_plan(d);
     assert!(!c.state.new_threads.iter().find(|x| x.id == d).unwrap().plan_mode);
 }
+
+/// With no mode chosen, a schedule saves the mode the draft shows: its project's default tier's
+/// (P628), as an ordinary start sends it, not the harness default.
+#[test]
+fn a_schedule_saves_its_projects_default_tier_mode() {
+    let (mut c, hub) = boot();
+    let devbox = TargetId::new("devbox");
+    enable(&mut c, &devbox, true);
+    let d = draft(&mut c, &hub);
+    let project = c.state.new_threads.iter().find(|x| x.id == d).unwrap().project.clone().unwrap();
+    c.state.new_threads.iter_mut().find(|x| x.id == d).unwrap().mode = None;
+    for tier in [hird_protocol::ProjectDefaultTier::Ask, hird_protocol::ProjectDefaultTier::Auto] {
+        c.state.projects.iter_mut().find(|p| p.id == project).unwrap().default_tier = Some(tier.clone());
+        let x = c.state.new_threads.iter().find(|x| x.id == d).unwrap().clone();
+        let shown = hird_core::project_defaults::draft_mode(&c.state, &x);
+        assert!(shown.is_some(), "the demo's provider has a mode of the tier {tier:?}");
+        assert_eq!(sched::wire_draft(&c.state, &x).unwrap().mode, shown, "{tier:?}");
+    }
+}
