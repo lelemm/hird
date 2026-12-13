@@ -870,9 +870,10 @@ connection. The child reads Claude sessions through the Agent SDK. When session
 messages lack timestamps, native-only items use their order ending at the thread's
 last activity. Journal timestamps take precedence. The indexer commits each page
 and its resume cursor together. A store that is unavailable for now (the harness offline,
-the store away) is retried a minute later and its thread stays incomplete meanwhile. A
-thread whose provider keeps no native history, or whose instance is gone, is complete once
-its journal is read. A complete thread is read again when discovery finds the harness's own
+the store away, the instance disabled or its harness not installed) is retried a minute later
+and its thread stays incomplete meanwhile. A
+thread whose provider keeps no native history, or whose instance was removed, is complete
+once its journal is read. A complete thread is read again when discovery finds the harness's own
 history newer than the newest indexed item by more than 10 s. That catches messages added
 while `hirdd` was stopped, or in an external conversation it does not follow. HIRD's own
 turns are indexed live and stay within that slack.
