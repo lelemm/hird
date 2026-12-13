@@ -6,6 +6,7 @@
 //! [`crate::dialect`] layer translates them to and from the wire at the negotiated version.
 
 mod capability;
+mod desktop;
 mod dialog;
 mod event;
 mod forge;
@@ -44,6 +45,7 @@ pub use item::*;
 pub use journal::*;
 pub use limits::*;
 pub use mesh::*;
+pub use desktop::*;
 pub use preview::*;
 pub use project::*;
 pub use project_icon_generation::*;

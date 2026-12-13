@@ -107,6 +107,26 @@ test("compression: plain and compressed frames interleave; secrets and large fra
   }
 });
 
+test("compression: opaque data stays plain across async flushes, and the id can be reused", async () => {
+  const tunnel = encodeDataFrame(257, Buffer.from("encrypted"));
+  const preview = encodeDataFrame(1, Buffer.from("preview"));
+  const before = encodeMessageFrame(event(1));
+  const after = encodeMessageFrame(event(2));
+  for (const algorithm of BOTH) {
+    const enc = new FrameCompressor(algorithm);
+    const dec = decoder(algorithm);
+    enc.setOpaque(257, true);
+    const pending = enc.encode([before, tunnel, preview, tunnel, after]);
+    enc.setOpaque(257, false); // close while the first flush is pending
+    const parts = [...await pending, ...await enc.encode([tunnel])];
+    assert.deepEqual(parts.map(f => f[LENGTH_PREFIX]), [KIND_COMPRESSED, 2, KIND_COMPRESSED, 2, KIND_COMPRESSED, KIND_COMPRESSED]);
+    const expected = new FrameDecoder().decode(Buffer.concat([before, tunnel, preview, tunnel, after, tunnel]));
+    assert.deepEqual(await decodeAll(dec, Buffer.concat(parts)), expected);
+    enc.close();
+    dec.close();
+  }
+});
+
 test("compression: refused unless agreed, bombs and torn frames are fatal", async () => {
   for (const algorithm of BOTH) {
     const enc = new FrameCompressor(algorithm);

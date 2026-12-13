@@ -21,12 +21,14 @@ mod telemetry;
 mod stream;
 mod terminal;
 mod transfer;
+mod tunnel;
 mod upload_preview;
 mod uploads;
 mod voice;
 mod voice_call;
 mod agent_call;
 
+use tunnel::TunnelOwner;
 pub use uploads::UploadLimits;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -363,9 +365,7 @@ enum Pending {
     Voice { client: ClientKey, id: RpcId, ask: voice::VoiceAsk },
     /// A `voiceCall/*` request from a window (or the hub's own hang-up).
     VoiceCall { client: ClientKey, id: RpcId, ask: voice_call::CallAsk },
-    PreviewOpen { socket: u64 },
-    /// `tunnel/open` for a window's tunnel over its attach connection (P380).
-    AttachTunnel { client: ClientKey, id: RpcId },
+    TunnelOpen { owner: TunnelOwner, opaque: bool },
     /// `daemon/handover`; **Update now** answers the window that asked.
     Handover { reply: Option<(ClientKey, RpcId)> },
     /// `provider/rateLimits` (D161).
@@ -435,6 +435,7 @@ struct Conn {
     /// This connection's instances as the transcriber choice needs them (capabilities folded,
     /// models dropped): docs/plan/voice.md, P392.
     transcribers: Vec<hird_protocol::ProviderDescriptor>,
+    opaque: hird_protocol::compress::OpaqueStreams,
     preview_streams: HashMap<StreamId, u64>,
     /// Target stream → attach stream, for windows' tunnels (P380).
     attach_tunnels: HashMap<StreamId, StreamId>,
@@ -2650,6 +2651,7 @@ impl Core {
                     terminal_streams: HashMap::new(),
                     voice_streams: HashMap::new(),
                     transcribers: Vec::new(),
+                    opaque: Default::default(),
                     preview_streams: HashMap::new(),
                     attach_tunnels: HashMap::new(),
                     subs: HashMap::new(),
@@ -2842,7 +2844,8 @@ impl Core {
             conn.writer_load.queue.push();
             let len = bytes.len();
             conn.writer_load.queued_bytes.fetch_add(len, Ordering::Relaxed);
-            let compress = conn.session.compression();
+            // Capture the decision before a close can release the id while this frame waits.
+            let compress = conn.session.compression().filter(|_| !conn.opaque.contains_frame(&bytes));
             if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at, control, compress }).is_err() {
                 conn.writer_load.queue.cancel();
                 conn.writer_load.queued_bytes.fetch_sub(len, Ordering::Relaxed);
@@ -2908,6 +2911,7 @@ impl Core {
         let project_clone = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone));
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
+        let remote_desktop = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::RemoteDesktop));
         let port_forward = self.preview_check(id).is_ok();
         let can_update = self.handover_on_ready(id, &info.daemon.build);
         let new = ConnectionState {
@@ -2927,6 +2931,7 @@ impl Core {
                 project_clone,
                 worktrees,
                 worktree_base,
+                remote_desktop,
                 terminal_unavailable_reason: info.terminal_unavailable_reason.clone(),
             }),
             update: None,
@@ -3300,8 +3305,7 @@ impl Core {
             Pending::Terminal { client, id: rid, terminal } => self.terminal_response(id, client, rid, method, terminal, outcome),
             Pending::Voice { client, id: rid, ask } => self.voice_response(id, client, rid, method, ask, outcome),
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
-            Pending::PreviewOpen { socket } => self.preview_opened(id, socket, outcome),
-            Pending::AttachTunnel { client, id: rid } => self.attach_tunnel_opened(id, client, rid, outcome),
+            Pending::TunnelOpen { owner, opaque } => self.tunnel_opened(id, owner, opaque, outcome),
             Pending::Receipt { message_id, receipt } => {
                 if outcome.is_ok() {
                     self.worker.submit(move |s| {
