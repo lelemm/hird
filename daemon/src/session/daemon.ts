@@ -80,6 +80,8 @@ export interface DaemonConfig {
   sealWaitMs?: number;
   /** Do not listen on a socket (in-process tests attach streams directly). */
   noSocket?: boolean;
+  /** In-process tests may opt into the bundled search processes. */
+  searchBundle?: string | false;
   /** The agent mesh's options (tests shorten its waits). */
   mesh?: Partial<Omit<MeshOptions, "log" | "socketPath" | "home" | "env">>;
   /** The forge's runners (tests stand in a fake `gh` / `az`). */
@@ -532,6 +534,11 @@ export class Daemon implements FrozenCoreHost {
         syncDirectory(runDir);
       }
       daemon.entraAvailable = (await entra) === true;
+      if (config.searchBundle !== false && (!config.noSocket || config.searchBundle)) {
+        const { TextSearch } = await import("../search/service.js");
+        daemon.core.textSearch = new TextSearch(daemon.core, config.home, line => daemon!.log(line), config.searchBundle);
+        await daemon.core.textSearch.start();
+      }
       daemon.markReady();
       daemon.resourceCoordinator?.start();
       void daemon.dumpLoad(daemon.load.lines());
@@ -549,6 +556,7 @@ export class Daemon implements FrozenCoreHost {
         daemon?.log(`could not record startup failure: ${(reportError as Error).message}`);
       }
       daemon?.log(`startup failed: ${message}`);
+      await daemon?.core.textSearch?.stop();
       daemon?.load.stop();
       daemon?.channelServer?.close();
       for (const socket of waiting) socket.destroy();
@@ -661,6 +669,7 @@ export class Daemon implements FrozenCoreHost {
 
   hubHostSupported() { return this.hubHost !== undefined; }
 
+  textSearchSupported() { return this.core.textSearch?.available === true; }
   channelsSupported() { return !this.config.noSocket; }
 
   targetFacts(): TargetFacts {
@@ -899,7 +908,7 @@ export class Daemon implements FrozenCoreHost {
           removeOwner(path.join(this.config.home, "run"));
         }
       }
-    })().finally(() => this.load.stop()).finally(async () => {
+    })().finally(() => this.core.textSearch?.stop()).finally(() => this.load.stop()).finally(async () => {
       try {
         await this.persistence.close();
         await this.loadDumpPending;

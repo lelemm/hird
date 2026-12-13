@@ -21,6 +21,16 @@ HOST                                              TARGET
 └───────────────────────────────┘
 ```
 
+On targets with [conversation search](05-threads.md#full-text-search-p631), `hirdd`
+forks the same Node executable and bundle as `search-indexer` at priority 19.
+That child owns SQLite writes and parses Claude session snapshots. It batches
+completed items about once a second, restarts after an unexpected exit and exits
+when its parent disconnects. One normal-priority worker thread reads through its
+own read-only SQLite connection, so a query need not wait for the low-priority
+writer. The database uses WAL and synchronous NORMAL. The 5,000-thread budget
+is 250 MB on disk, 30 CPU seconds to fill from text and 3 ms p99 main-loop
+delay during indexing. A failed startup probe leaves search unavailable.
+
 The host runs up to two processes from one binary:
 
 - **`hird hub`** — headless. It owns the connection to every target, routes messages between

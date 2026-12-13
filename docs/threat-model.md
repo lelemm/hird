@@ -10,15 +10,6 @@ A finding is worth reporting when a change lets a party in the [actors](#actors)
 something its row says it cannot, or breaks one of the [rules](#rules-a-change-must-keep).
 Accepted risks are listed at the end and are not findings.
 
-## Conversation search on a target
-
-The derived `search/said.sqlite` file under HIRD_HOME holds plaintext conversation
-text, including retained history that may have fallen out of the journal. It has the
-same sensitivity and owner as the journal. The directory is private (0700), including
-SQLite WAL and shared memory files, and the database is 0600. Thread deletion removes
-its searchable rows. As with the journal, this is no guarantee of physical erasure.
-Only quoted words enter MATCH, with bound parameters for all user input.
-
 ## What HIRD is, for security purposes
 
 HIRD drives coding agents (Codex, Claude Code) that already run with the user's own privileges
@@ -38,6 +29,7 @@ Processes ([02 Architecture](02-architecture.md#processes)):
 | `hird` (window) | the host | the hub, over the attach protocol only |
 | `hird hub` | the host (or a Linux / WSL machine after a [move](15-hub-transfer.md)) | every target over one stream each; windows and phones over the attach protocol |
 | `hirdd` | each target (a user on a machine) | the hub over that one stream; the Codex daemon and Claude Agent SDK; MCP bridges and external dialog clients over local sockets |
+| `hirdd search-indexer` | each search-capable target | parent `hirdd` over inherited IPC, Claude SDK for local history reads |
 | `hirdd mcp` bridge | each target, started by a harness per thread | `hirdd`, over its local socket, with the thread's attachment ticket |
 | Android app | the user's phone | one or more hubs, over Tailscale |
 
@@ -48,7 +40,7 @@ Processes ([02 Architecture](02-architecture.md#processes)):
 | Code execution as the user on each target | every target | Whoever can start a turn, answer an approval or open a terminal runs code as that user. |
 | HIRD's generated SSH private keys | host `<data>/ssh/keys/<server>/` (user-only); copied on a hub move | Password-less login to the user's servers. |
 | Harness credentials (Codex, Claude Code logins, `gh` / `az` logins) | each target, owned by those tools | HIRD must never copy, store, return or log them. Two exceptions read one, hold it for a single use and discard it: the Claude voice fallback (P390), for one handshake, and Create project's clone (P615), for one `git clone` on the same target. |
-| Transcripts, journals, uploads, drafts, the host cache and startup snapshot | targets and host | May contain source code, secrets pasted by the user, customer data. |
+| Transcripts, journals, search indexes, uploads, drafts, the host cache and startup snapshot | targets and host | May contain source code, secrets pasted by the user, customer data. |
 | Pending approvals and questions | `hirdd` journal | Answering one is the user's decision; a forged or auto answer is code execution. |
 | Agent identity (`from` on mesh messages, `spawnedBy`) | stamped by `hirdd` | A parent's messages act for the user (P442); forging that identity is privilege escalation. |
 | Release artefacts and `manifest.json` | GitHub releases, the updater, stage 0 | What runs on every machine after an update. |
@@ -441,14 +433,20 @@ confirmed.
   while a request waits for the user and never answers one. One wake per limit, at the reset
   time the harness reported; a missing or past time schedules nothing, so a wrong time cannot
   loop. It opens no listener and adds no remote command.
-- **Full-text search (P631).** The index is a user-only file on the target and holds text the
-  harness and the journal already hold; answers to secret questions are never indexed.
-  Results go only to clients attached to the hub and, through the mesh tool, to agents that
-  `read_thread` already lets read those threads (D183). A query is bounded in size and time.
-  The index is `~/.hird/search/said.sqlite`, mode 0600. The query text is never passed to
-  FTS5 as syntax: it is split into quoted words (P665). Backfill reads the harness through
-  the paths `hirdd` already uses (Codex `thread/turns/list`, Claude `getSessionMessages`),
-  so it opens no new connection or listener (P666).
+- **Full-text search (P631, built in hirdd).** The derived plaintext index at
+  `$HIRD_HOME/search/said.sqlite` (0600) has the same owner and sensitivity as the
+  journal. Its directory (0700) also protects WAL and shared memory files. It can
+  retain older text after journal trimming. Thread deletion removes the searchable
+  rows without guaranteeing physical erasure. Only user and agent messages, attributed
+  mesh messages, proposed plans and titles enter the index. Request bodies and answers
+  (including secret fields), reasoning and tool results are excluded.
+  The child runs as the same user from the same bundle. An inherited IPC channel
+  carries local store locations and selected text. Backfill uses the existing Codex
+  connection and Claude Agent SDK. Search adds no listener or target connection.
+  The reader serves bounded host requests on the existing connection. User input is
+  split into quoted words and bound as data (P665). Results go only to clients attached
+  to the hub and, through the mesh tool, to agents already allowed to use `read_thread`
+  on those threads (D183).
 - **Tailnet candidates (P632).** A machine becomes a target only through the SSH setup, with
   the host key confirmed by the user. Being on the tailnet grants nothing by itself: a listed
   machine is not a candidate, `hub/transfer/start` cannot name it, and the window fills the

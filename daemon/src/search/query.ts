@@ -13,14 +13,16 @@ for (let cp = 0x41; cp <= 0x1eff; cp++) {
   if (/^[a-z]$/.test(f)) variants.set(f, (variants.get(f) ?? "") + c);
 }
 const token = "\\p{L}\\p{N}\\p{M}";
-const pattern = (word: string) => [...fold(word)].map(c =>
-  (variants.has(c) ? "[" + variants.get(c) + "]" : c) + "\\p{M}*").join("");
+const pattern = (word: string) => [...word.normalize("NFC").replace(/\p{M}/gu, "")].map(c => {
+  const letters = variants.get(fold(c));
+  return (letters ? "[" + letters + "]" : c) + "\\p{M}*";
+}).join("");
 
 // Input here is our quoted expression, never raw user syntax. A phrase consists of
 // consecutive tokens. Matching the original string keeps all offsets intact.
 export function locator(expression: string) {
   const alternatives = [...expression.matchAll(/"([^"]+)"(\*?)/g)].map(([, group, prefix]) =>
-    (group.match(/[\p{L}\p{N}]+/gu) ?? []).map(pattern).join(`[^${token}]+`) +
+    (group.match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).map(pattern).join(`[^${token}]+`) +
     (prefix ? "" : `(?![${token}])`));
   return new RegExp(`(?<![${token}])(?:${alternatives.join("|")})`, "giu");
 }

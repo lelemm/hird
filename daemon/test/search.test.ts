@@ -1,10 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { indexPath, openIndex } from "../src/search/store.js";
 import { locator, search } from "../src/search/query.js";
+
+import { Writer, Reader } from "../src/search/processes.js";
+import { TestClient, startDaemon, startThread, until, fakeOf, opId, waitTurnDone } from "./helpers.js";
+import { said } from "../src/search/records.js";
+import { historyItems } from "../src/providers/claude/translate.js";
+import type { HarnessProvider } from "../src/providers/types.js";
 
 function temp(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "said-"));
@@ -31,6 +38,7 @@ test("literal words, UTF-8 offsets, whole tokens, phrase locator and prefix", as
   assert.equal(search(db, { query: "con", prefix: true }).hits.length, 0);
   assert.equal(search(db, { query: "tenate" }).hits.length, 0);
   assert.equal(search(db, { query: "ação" }).hits.length, 1);
+  assert.equal(search(db, { query: "ação".normalize("NFD") }).hits[0].ranges?.length, 1);
   assert.equal(search(db, { query: '" * -' }).hits.length, 0);
   assert.throws(() => search(db, { query: "á".repeat(129) }));
   search(db, { query: "á".repeat(128) });
@@ -43,7 +51,10 @@ test("row id order, BigInt cursor, page bounds, dedup, replacement and delete", 
   const now = Date.now();
   store.write([row("a", "apple newest", now), row("a", "apple older", now - 1, "second"),
     row("b", "apple next", now - 2), row("c", "apple last", now - 3)]);
+  const prototype = Object.getPrototypeOf(db.prepare("SELECT 1"));
+  const iterate = t.mock.method(prototype, "iterate");
   const first = search(db, { query: "apple", maxThreads: 2 });
+  assert.equal(typeof iterate.mock.calls[0].arguments[1], "bigint", "FTS5 rowid bound as INTEGER");
   assert.deepEqual(first.hits.map(h => h.snippet), ["apple newest", "apple next"]);
   const next = search(db, { query: "apple", cursor: first.cursor });
   assert.deepEqual(next.hits.map(h => h.thread), ["c"]);
@@ -72,4 +83,128 @@ test("private derived data is rebuilt on layout change", async t => {
   const fresh = await openIndex(home);
   assert.equal(fresh.state("gone"), undefined);
   fresh.db.close();
+});
+
+const bundle = resolve("dist/hirdd.mjs");
+
+test("bundled low-priority writer, journal and harness merge, independent reader and shutdown", async t => {
+  const home = temp(t);
+  const writer = new Writer(bundle);
+  const pid = writer.child.pid!;
+  const thread = "sample";
+  const at = Date.now();
+  try {
+    await writer.send({ op: "open", home, threads: [thread] });
+    if (process.platform === "linux") {
+      assert.equal(Number(readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ")[16]), 19);
+    }
+    const reader = new Reader(bundle, home);
+    t.after(() => reader.stop().then(() => {}));
+    const dir = join(home, thread);
+    mkdirSync(join(dir, "journal"), { recursive: true });
+    const items = [
+      { kind: "meshReceived", message: { id: "m1", text: "chestnut" } },
+      { kind: "request", questions: [{ id: "q1", secret: true }], resolution: { answer: { answers: { q1: { other: "forbidden" } } } } },
+      { kind: "toolCall", agentCall: {}, output: "forbidden" },
+      { kind: "reasoning", reasoning: "forbidden" },
+    ];
+    writeFileSync(join(dir, "journal/events.jsonl"), items.map((item, i) =>
+      JSON.stringify({ seq: i + 1, event: { type: "itemCompleted", item: { ...item, id: String(i), turnId: "turn" } } }) + "\n").join(""));
+    writeFileSync(join(dir, "plans.json"), JSON.stringify({ revisions: [{ revision: 1, markdown: "blueprint", at: new Date().toISOString() }] }));
+    const reads = [{ thread, dir, title: "alice", at, mesh: [] }];
+    await writer.send({ op: "journal", reads });
+    assert.equal((await reader.query({ query: "blueprint" })).hits[0].kind, "plan");
+    assert.equal((await reader.query({ query: "alice" })).hits[0].kind, "title");
+    const rows = [{ turn: "turn", text: "delivered chestnut", kind: "user" as const, key: "native", at: at + 1 }];
+    await writer.send({ op: "history", thread, at, page: { rows, full: false, cursor: "resume" } });
+    assert.equal((await writer.send({ op: "journal", reads }))[0].cursor, "resume");
+    assert.equal((await reader.query({ query: "chestnut" })).hits[0].kind, "agentToAgent");
+    assert.equal((await reader.query({ query: "delivered" })).hits.length, 0);
+    assert.equal((await reader.query({ query: "forbidden" })).hits.length, 0);
+    // Exercise the real SDK in the bundled child against a private, synthetic store.
+    const session = randomUUID(), uuid = randomUUID();
+    const project = join(dir, "projects", "-project");
+    mkdirSync(project, { recursive: true });
+    const timestamp = "2025-01-02T00:00:00.000Z";
+    const common = { sessionId: session, cwd: dir, timestamp, isSidechain: false };
+    const records = [
+      { ...common, type: "user", uuid, parentUuid: null, message: { role: "user", content: "morning" } },
+      { ...common, type: "assistant", uuid: randomUUID(), parentUuid: uuid,
+        message: { role: "assistant", id: "msg_a", content: [{ type: "text", text: "afternoon" }] } },
+    ];
+    writeFileSync(join(project, session + ".jsonl"), records.map(r => JSON.stringify(r) + "\n").join(""));
+    await writer.send({ op: "history", thread, at, page: { configDir: dir, session, cwd: dir } });
+    assert.equal((await reader.query({ query: "afternoon" })).hits[0].at, timestamp);
+    assert.equal((await reader.query({ query: "morning" })).hits[0].kind, "user");
+    await writer.send({ op: "write", deleted: [thread], batches: [] });
+    assert.equal((await reader.query({ query: "chestnut" })).hits.length, 0);
+  } finally { await writer.stop(); }
+  if (process.platform === "linux") assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("Claude question results do not become user text in native history", () => {
+  const items = historyItems([
+    { uuid: "a", type: "assistant", message: { content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: {} }] } },
+    { uuid: "b", type: "user", message: { content: [{ type: "tool_result", tool_use_id: "q", content: "secret" }] } },
+  ] as Parameters<typeof historyItems>[0], null);
+  assert.equal(items.length, 1);
+  assert.equal(said(items[0], 0), undefined);
+});
+
+test("failed FTS5 probe withholds capability", async t => {
+  const home = temp(t);
+  const searchBundle = join(home, "failure.mjs");
+  writeFileSync(searchBundle, 'process.on("message", ({ id, job }) => job.op === "close" ? process.disconnect() : process.send({id, error:"no such module: fts5"}));');
+  const daemon = await startDaemon(home, { searchBundle });
+  try {
+    const c = await TestClient.connect(daemon.socketPath);
+    assert.ok(!(await c.initialize()).features.includes("textSearch"));
+    await assert.rejects(c.request("search/text", { query: "hi" }), /unavailable/);
+    await c.close();
+  } finally { await daemon.stop("test"); }
+});
+
+test("host search indexes live messages, keeps secrets out, pauses native pages while a turn runs", async t => {
+  const home = temp(t);
+  const daemon = await startDaemon(home, { searchBundle: bundle });
+  try {
+    const c = await TestClient.connect(daemon.socketPath);
+    assert.ok((await c.initialize()).features.includes("textSearch"));
+    const calls: string[] = [];
+    const provider: HarnessProvider = fakeOf(daemon);
+    provider.readHistoryForIndex = async (_thread, view, cursor) => {
+      calls.push(view + ":" + cursor);
+      return { rows: [], full: view === "full", cursor: cursor || view === "summary" ? null : "last" };
+    };
+    const { threadId, turnId } = await startThread(c, "/fake ask-secret Paste the deploy token");
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    const raised = await c.waitEvent(e => e.event.type === "itemStarted" && e.event.item.kind === "request");
+    const item = (raised.event as any).item;
+    assert.equal(item.questions[0].secret, true);
+    const query = (query: string) => c.request("search/text", { query });
+    await until(async () => (await query("deploy")).hits.length);
+    assert.deepEqual(calls, []);
+    await c.request("request/respond", { opId: opId(), threadId, requestId: item.requestId,
+      response: { requestKind: "question", answers: { q1: { other: "syntheticsecret" } } } });
+    await waitTurnDone(c, threadId, turnId);
+    await until(async () => !(await query("deploy")).backfill, "backfill");
+    // The fixture also discovers external threads. No full page precedes
+    // any available summary, and every full scan resumes from its cursor.
+    const count = daemon.core.allThreads().length;
+    assert.ok(count > 1);
+    assert.deepEqual(calls, ["summary:null", "full:null", "full:last"].flatMap(value => Array(count).fill(value)));
+    await c.request("thread/rename", { opId: opId(), threadId, title: "updatedtitle" });
+    await until(async () => (await query("updatedtitle")).hits.length);
+    assert.equal((await query("syntheticsecret")).hits.length, 0);
+    // The normal-priority reader remains usable during writer replacement.
+    const service = daemon.core.textSearch!;
+    const child = service["writer"]!.child;
+    child.kill("SIGKILL");
+    assert.equal((await query("updatedtitle")).hits.length, 1);
+    await until(() => service["writer"]?.child.pid && service["writer"]!.child.pid !== child.pid, "replacement child");
+    await c.request("thread/rename", { opId: opId(), threadId, title: "replacementtitle" });
+    await until(async () => (await query("replacementtitle")).hits.length);
+    await assert.rejects(query("z".repeat(257)), /invalid search/);
+    await c.close();
+  } finally { await daemon.stop("test"); }
 });
