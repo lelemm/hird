@@ -37,6 +37,7 @@ import dev.hird.android.core.CallManager
 import dev.hird.android.core.CallOutput
 import dev.hird.android.core.CallRouteSelection
 import dev.hird.android.core.CallPhase
+import dev.hird.android.core.CallWire
 import dev.hird.android.core.HubRuntime
 import dev.hird.android.core.get
 import dev.hird.android.core.text
@@ -104,12 +105,15 @@ object TelecomCalls {
         runCatching {
             val handle = register(ctx)
             telecom(ctx).addNewIncomingCall(handle, Bundle().apply { putString(EXTRA_ID, id) })
+            main.postDelayed({
+                if (incoming?.id == id && connection?.id != id) respond(id, Response.Unavailable)
+            }, 15_000)
         }.onFailure { respond(id, Response.Unavailable) }
     }
 
     fun outgoing(ctx: Context, hub: HubRuntime, key: String, title: String) {
         context = ctx.applicationContext
-        if (outgoing != null || answering != null) return
+        if (outgoing != null || answering != null || CallManager.closing || CallManager.phase.live) return
         incoming?.let { respond(it.id, Response.Unavailable) }
         val id = UUID.randomUUID().toString()
         outgoing = Outgoing(id, hub, key, title)
@@ -166,20 +170,28 @@ object TelecomCalls {
     }
 
     private fun failOutgoing(id: String) {
-        if (outgoing?.id != id) return
+        val failed = outgoing?.takeIf { it.id == id } ?: return
         outgoing = null
         connection?.takeIf { it.id == id }?.finish(DisconnectCause.ERROR)
-        context?.let { Toast.makeText(it, "Android could not start the HIRD call.", Toast.LENGTH_SHORT).show() }
+        CallManager.startFailed(failed.hub, failed.key, failed.title, "Android could not start the HIRD call.")
     }
 
-    fun answer(ctx: Context, id: String) {
-        val call = incoming?.takeIf { it.id == id } ?: return
-        if (CallManager.phase.live || CallManager.closing) { respond(id, Response.Unavailable); return }
+    fun answer(ctx: Context, id: String): Boolean {
+        val call = incoming?.takeIf { it.id == id } ?: return false
+        val ringing = connection?.takeIf { it.id == id }
+        if (ringing == null || CallManager.phase.live || CallManager.closing) {
+            respond(id, Response.Unavailable)
+            return false
+        }
         answering = call
         incoming = null
         cancelRing()
-        // Start the same WebRTC call with the invitation id; no chat navigation.
+        // Acknowledge the human answer to Telecom and reserve this exact invitation before
+        // ICE gathering. The UI and the hub still wait for real WebRTC readiness.
+        ringing.activate()
+        call.hub.controller.send(CallWire.ANSWER, mapOf("id" to call.id))
         CallManager.startFromTelecom(ctx, "thread:${call.thread}", call.title, call.hub, call.id)
+        return true
     }
 
     fun decline(id: String) = respond(id, Response.Decline)
@@ -278,7 +290,7 @@ object TelecomCalls {
         var output: CallOutput? = null
             private set
 
-        // CallManager calls this after WebRTC is ready. Wait for both current and available
+        // Activate on incoming Answer or outgoing media readiness. Wait for current and available
         // endpoints, which Android may publish before or after the ACTIVE transition.
         fun activate() {
             if (state != STATE_ACTIVE) setActive()
@@ -392,9 +404,8 @@ object TelecomCalls {
             if (incoming?.id == id) decline(id)
             else if (connection === this) {
                 if (!inbound && !CallManager.phase.live && !CallManager.closing) {
-                    outgoing = null
-                    finish(DisconnectCause.LOCAL)
-                } else CallManager.end()
+                    failOutgoing(id)
+                } else CallManager.telecomDisconnected()
             }
         } }
         override fun onAbort() = onDisconnect()

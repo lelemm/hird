@@ -33,7 +33,7 @@ impl Client {
     /// **queued** (`delivery: queue`) and delivered when the turn ends. With a queued message
     /// open for editing, this saves the edit instead. Returns whether anything was sent.
     pub fn send(&mut self, key: &ThreadKey) -> bool {
-        if self.state.hub.reconnecting { return false; }
+        if self.state.hub.recovering() && !self.state.can_queue_offline(key) { return false; }
         if self.state.queue_edits.contains_key(key) {
             return self.save_queue_edit(key);
         }
@@ -45,7 +45,7 @@ impl Client {
     /// starts with it; `hirdd` chooses by the same capability. While the thread waits on an
     /// tool approval it is queued instead. Questions and forms do not divert the send.
     pub fn send_now(&mut self, key: &ThreadKey) -> bool {
-        if self.state.hub.reconnecting { return false; }
+        if self.state.hub.recovering() { return false; }
         if self.state.queue_edits.contains_key(key) {
             return self.save_queue_edit(key);
         }
@@ -98,7 +98,12 @@ impl Client {
         }
         // The message shows at once, "Sending…" (D165); queued, it moves to the strip instead.
         self.echo(key, &op, parts, &draft, m::TURN_START, &params);
-        self.routed(&key.target, m::TURN_START, params, Call::TurnStart { key: key.clone(), draft, op });
+        let call = Call::TurnStart { key: key.clone(), draft, op };
+        if self.state.hub.recovering() {
+            self.unsent.insert(key.clone(), (params, call));
+        } else {
+            self.routed(&key.target, m::TURN_START, params, call);
+        }
         true
     }
 

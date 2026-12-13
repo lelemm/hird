@@ -343,11 +343,56 @@ fn the_same_window_attaching_again_ends_its_old_dictations() {
     start(&old, &target);
     let _another_window = hello("run-2");
     assert!(!daemon.voice_calls().iter().any(|(m, _)| m == methods::names::VOICE_CANCEL), "another window's hello changes nothing");
-    let _again = hello("run-1");
+    let again = hello("run-1");
     wait_until("the old dictation cancelled", || {
         daemon.voice_calls().last().is_some_and(|(m, p)| m == methods::names::VOICE_CANCEL && p["stream"] == 7001)
     });
+    // A start buffered on the old socket reaches the hub only *after* the
+    // new hello. Even a repeated old hello cannot reclaim the lease.
+    old.call(names::HELLO, json!({"build":support::BUILD, "viewLease":"run-1"})).unwrap();
+    let e = old.call(names::VOICE_START, json!({"target":target,"threadId":"t1","opId":"stale"})).unwrap_err();
+    assert_eq!(e.code, ErrorCode::PolicyDenied);
+    start_with(&again, &json!({"target":target,"threadId":"t1","opId":"resume"})).unwrap();
+    assert_eq!(daemon.voice_calls().len(), 3);
+    assert_eq!(daemon.voice_calls()[2].1["opId"], "resume");
     drop(old);
+    hub.shutdown();
+}
+
+#[test]
+fn late_dictation_start_is_cancelled_before_the_reattach_starts_again() {
+    let home = Home::new();
+    let daemon = voice_daemon(&home, "box");
+    let hub = home.start();
+    let old = hub.client_with(json!({"viewLease":"run"}));
+    let target = old.add_target("box").id;
+    old.wait_status(&target, ConnectionStatus::Connected);
+    // Wait for the provider list before delaying the next start.
+    start_with(&old, &json!({"target":target,"opId":"warmup"})).unwrap();
+    daemon.hold_voice_start();
+    let send = |c: &Client, op: &str| {
+        let id = c.link.next_id();
+        c.link.send(Message::request(id.clone(), names::VOICE_START,
+            json!({"target":target,"threadId":"t1","opId":op}))).unwrap();
+        id
+    };
+    let first = send(&old,"first");
+    wait_until("old start at daemon", || daemon.voice_start_waiting());
+    let again = hub.client_with(json!({"viewLease":"run"}));
+    let next = send(&again,"next");
+    // A request on the same priority lane follows the replacement in order.
+    again.call(names::PING,json!({})).unwrap();
+    assert!(!daemon.voice_calls().iter().any(|(_,p)| p["opId"]=="next"));
+    daemon.release_voice_start();
+    wait_until("old socket refused", || old.drain().iter().any(|m|
+        matches!(m, Message::Error {id:Some(id), error} if *id == first && error.code == ErrorCode::PolicyDenied)));
+    wait_until("new socket started", || again.drain().iter().any(|m|
+        matches!(m, Message::Response {id, ..} if *id == next)));
+    let calls = daemon.voice_calls();
+    assert_eq!(calls.len(),5);
+    assert_eq!(calls[3].0,methods::names::VOICE_CANCEL);
+    assert_eq!(calls[3].1["stream"],7002);
+    assert_eq!(calls[4].1["opId"],"next");
     hub.shutdown();
 }
 
