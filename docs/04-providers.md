@@ -838,6 +838,16 @@ Facts that shape the adapter:
   is why HIRD keeps [its own journal](03-protocol.md#journal-and-replay).
 - **A thread with no subscribers may be unloaded once idle.** `hirdd` stays subscribed to every
   thread with a running turn, whether or not a UI is attached.
+- **`thread/resume` of a thread the daemon already has loaded rejoins it** and does not apply
+  the request's `config` (Codex's own schema says so for a running thread; observed for the
+  `mcp_servers.hird` entry on codex-cli 0.177.4). Per-thread configuration takes effect only on
+  a resume that loads the thread.
+- **A daemon that restarts mid-turn continues the turn by itself** (codex-cli 0.177.4, observed
+  2026-12-12 after its self-update): the running turn ends *interrupted*, and a new turn starts
+  at once with `turn_trigger: daemon_recovery` in the rollout and, on the wire, `Turn.rootTurnId`
+  naming the interrupted turn. It runs on the thread's saved configuration, so the per-thread
+  HIRD MCP servers are gone from it. HIRD keeps such a turn as its own and attaches the tools
+  again when it ends ([P712](05-threads.md#a-codex-daemon-that-restarts-mid-turn-p712)).
 - **Requests go to every subscribed connection; the first answer wins.** A request can also be
   cleared by a turn ending. See [request states](03-protocol.md#request-states).
 - **`thread/list` filters by default.** With no source filter it returns interactive sessions
