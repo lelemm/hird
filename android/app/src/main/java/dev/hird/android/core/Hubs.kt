@@ -274,20 +274,3 @@ object HubNotifyIds {
         return ((index + 1) shl 30) xor id
     }
 }
-
-/** What the ongoing notification says for all hubs at once. */
-object HubSummary {
-    data class Entry(val name: String, val needs: Int, val tooltip: String?)
-
-    /**
-     * With one hub, that hub's own tray tooltip ("HIRD · 2 need you"); with more, the sum, and a
-     * line per hub that needs you for the expanded text.
-     */
-    fun ongoing(entries: List<Entry>): Pair<String, List<String>> {
-        if (entries.size <= 1) return (entries.firstOrNull()?.tooltip ?: "HIRD") to emptyList()
-        val total = entries.sumOf { it.needs }
-        val title = if (total > 0) "HIRD · $total need you" else "HIRD"
-        val lines = entries.filter { it.needs > 0 }.map { "${it.name} · ${it.needs} need you" }
-        return title to lines
-    }
-}

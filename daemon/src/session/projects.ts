@@ -3,7 +3,7 @@
 
 import * as path from "node:path";
 import * as fs from "node:fs";
-import type { Project, ProjectRef, RepoLocation, ProjectIconRepoIdentity } from "../protocol/generated/types.js";
+import type { Project, ProjectDefaultTier, ProjectRef, RepoLocation, ProjectIconRepoIdentity } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { nowIso, randomId } from "../util/fsx.js";
 import type { Persistence } from "../util/persist.js";
@@ -79,12 +79,25 @@ export function userProjectRef(p: Project): ProjectRef {
   return ref;
 }
 
-/** A project as clients see it: discovery on unless the file says off (P428). */
+/** The tiers a project's new threads may start in (P628): never `fullAccess`. */
+const DEFAULT_TIERS: readonly string[] = ["harnessDefault", "ask", "auto"];
+
+/** Whether `tier` may be stored as a project's default (P628). */
+export function isProjectDefaultTier(tier: unknown): tier is ProjectDefaultTier {
+  return typeof tier === "string" && DEFAULT_TIERS.includes(tier);
+}
+
+/**
+ * A project as clients see it: discovery on unless the file says off (P428), and the default
+ * tier always said (P628) — `harnessDefault` when none is stored, or when the file holds a value
+ * this build would not store (it is never read as a more permissive tier).
+ */
 function wire(p: Project): Project {
   let folderMissing: boolean | undefined;
   try { folderMissing = !fs.statSync(p.folder).isDirectory(); }
   catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ENOTDIR") folderMissing = true; }
-  return { ...p, folderMissing, discovery: p.discovery === "disabled" ? "disabled" : "enabled" };
+  const defaultTier: ProjectDefaultTier = p.defaultTier === "ask" || p.defaultTier === "auto" ? p.defaultTier : "harnessDefault";
+  return { ...p, folderMissing, discovery: p.discovery === "disabled" ? "disabled" : "enabled", defaultTier };
 }
 
 interface StoreFile {
@@ -121,6 +134,22 @@ export class ProjectStore {
       if ((project.discovery !== "disabled") === enabled) return { changed: false, value: false };
       if (enabled) delete project.discovery;
       else project.discovery = "disabled";
+      return { changed: true, value: true };
+    });
+  }
+
+  /**
+   * Sets the permission tier one project's new threads start in (P628); whether anything
+   * changed. Kept in the file only when it is not the harness's default. Never `fullAccess`.
+   */
+  setDefaultTier(id: string, tier: ProjectDefaultTier): Promise<boolean> {
+    if (!isProjectDefaultTier(tier)) return Promise.reject(new RpcError("invalid_params", "tier must be harnessDefault, ask or auto"));
+    return this.update((draft) => {
+      const project = this.require(id, draft);
+      const current = project.defaultTier === "ask" || project.defaultTier === "auto" ? project.defaultTier : "harnessDefault";
+      if (current === tier) return { changed: false, value: false };
+      if (tier === "harnessDefault") delete project.defaultTier;
+      else project.defaultTier = tier;
       return { changed: true, value: true };
     });
   }

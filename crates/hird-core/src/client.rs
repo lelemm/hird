@@ -733,6 +733,8 @@ impl Client {
     }
 
     fn hello(&mut self) {
+        let phone = cfg!(target_os = "android") || self.message_device.as_ref()
+            .is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android);
         let hello = attach::HelloParams {
             build: self.build.clone(),
             view_lease: (!self.run.is_empty()).then(|| self.run.clone()),
@@ -741,8 +743,8 @@ impl Client {
             packed_index: Some(true),
             background: self.background.then_some(true),
             request_feed_patches: Some(true),
-            connection_diagnostics: (cfg!(target_os = "android") || self.message_device.as_ref()
-                .is_some_and(|d| d.kind == hird_protocol::MessageClientKind::Android)).then_some(true),
+            activity_counts: phone.then_some(true),
+            connection_diagnostics: phone.then_some(true),
             // The transport (`HubClient`) adds the compression it can speak.
             compression: None,
             stream_coalesce_ms: self.stream_coalesce_ms,
@@ -820,6 +822,7 @@ impl Client {
         for record in &mut self.state.targets {
             record.commands_current = false;
         }
+        self.state.hub.activity = None;
         self.state.hub.request_feed = None;
         self.state.hub.last_error = Some("connection lost".into());
         if let Some(u) = self.state.hub.host_update.as_mut() {
@@ -3205,6 +3208,11 @@ impl Client {
                     self.state.hub.request_feed = Some(feed);
                 }
             }
+            attach::names::NOTIFICATIONS_ACTIVITY => {
+                if let Ok(counts) = serde_json::from_value(params) {
+                    self.state.hub.activity = Some(counts);
+                }
+            }
             attach::names::NOTIFICATIONS_REQUESTS_PATCH => {
                 let Ok(patch) = serde_json::from_value::<attach::RequestFeedPatch>(params) else { return };
                 let applied = self.state.hub.request_feed.as_mut().is_some_and(|feed| feed.apply(&patch));
@@ -4583,7 +4591,8 @@ impl Client {
         if let Some(e) = &draft.effort {
             params["effort"] = json!(e);
         }
-        if let Some(md) = &draft.mode {
+        // The user's choice, else the project's default tier (P628) on this instance.
+        if let Some(md) = crate::project_defaults::draft_mode(&self.state, &chosen) {
             params["mode"] = json!(md);
         }
         if draft.plan_mode {
@@ -5062,6 +5071,20 @@ impl Client {
         let params = json!({ "opId": op, "projectId": p.wire_id, "name": name });
         self.routed(&p.target, m::PROJECT_RENAME, params,
             Call::TargetAction { target: p.target.clone(), action: "rename the project" });
+    }
+
+    /// Set the permission tier a project's new threads start in (`project/setDefaultTier`, P628);
+    /// `project/updated` brings the new state. Only for a project whose `hirdd` says it can, and
+    /// never Full access (the wire type has no such value). Returns the request id so a plate
+    /// can keep its draft and show a failure.
+    pub fn set_project_default_tier(&mut self, project_id: &str, tier: hird_protocol::ProjectDefaultTier) -> Option<RpcId> {
+        let p = self.state.projects.iter().find(|p| p.id == project_id && p.default_tier.is_some()).cloned()?;
+        let params = hird_protocol::ProjectSetDefaultTierParams {
+            op_id: self.op_id(),
+            project_id: p.wire_id.as_str().into(),
+            tier,
+        };
+        Some(self.project_registration_request(&p.target, m::PROJECT_SET_DEFAULT_TIER, &params))
     }
 
     /// Turn thread discovery off or back on for a project (`project/setDiscovery`, P428);
@@ -5805,6 +5828,18 @@ impl Client {
             c.trust_folders = if on { None } else { Some(false) };
         }
         self.routed(target, m::PROVIDER_INSTANCE_UPDATE, json!({ "opId": op, "id": id, "trustFolders": on }), Call::InstanceChanged(target.clone()));
+    }
+
+    /// "When the limit is reached" (P630): **Resume when it resets** (`true`) or **Do nothing**,
+    /// stored in the instance's configuration on the target.
+    pub fn set_resume_at_limit(&mut self, target: &TargetId, id: &InstanceId, on: bool) {
+        let op = self.op_id();
+        let action = if on { hird_protocol::LimitAction::ResumeAtReset } else { hird_protocol::LimitAction::Nothing };
+        if let Some(c) = self.state.targets.iter_mut().find(|t| &t.entry.id == target).and_then(|t| t.instance_configs.as_mut()).and_then(|cs| cs.iter_mut().find(|c| &c.id == id)) {
+            // Shown at once; the reply replaces it with what the target stored.
+            c.on_limit = on.then_some(hird_protocol::LimitAction::ResumeAtReset);
+        }
+        self.routed(target, m::PROVIDER_INSTANCE_UPDATE, json!({ "opId": op, "id": id, "onLimit": action }), Call::InstanceChanged(target.clone()));
     }
 
     /// Set a model recommendation on this target, or restore the generated value.

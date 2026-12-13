@@ -336,6 +336,7 @@ pub enum Capability {
     TokenUsage,
     ContextUsage,        // how full the context window is
     RateLimits,          // reports its account and plan rate limits (D161)
+    LimitReached,        // says a turn ended on the usage limit, and when it resets (P630)
     ModelList,           // can enumerate models
 
     // ── Working with other agents ───────────────────────────────────────────
@@ -478,6 +479,11 @@ harness's names as before.
 | Claude Code | `plan` "Plan only" → `readOnly`; `default` "Ask before acting", `dontAsk` "Don't ask" → `ask`; `acceptEdits` "Accept edits", `auto` "Auto" → `auto`; `bypassPermissions` "Bypass permissions" → `fullAccess` | `PermissionMode` in the Agent SDK's `sdk.d.ts` 0.3.329: "'default' - Standard behavior, prompts for dangerous operations. 'acceptEdits' - Auto-accept file edit operations. 'bypassPermissions' - Bypass all permission checks … 'plan' - Planning mode, no actual tool execution. 'dontAsk' - Don't prompt for permissions, deny if not pre-approved. 'auto' - Use a model classifier to approve/deny permission prompts." The bundled Claude Code 2.1.329 `--help` lists the same `--permission-mode` choices (`manual` is its alias for `default`). `dontAsk` never acts on anything the user has not allowed, so it is `ask`, not `fullAccess`. |
 | Codex | `codex:read-only` "Read only" → `ask`; `codex:auto` "Auto" → `auto`; `codex:full-access` "Full access" → `fullAccess` | codex-cli 0.172.0: `--sandbox` takes `read-only`, `workspace-write`, `danger-full-access`; `--ask-for-approval` `on-request`, `never`. Its preset texts: Read Only "Codex can read files in the current workspace. Approval is required to edit files or access the internet." (it asks: `ask`, not `readOnly`); Auto "Codex can read and edit files in the current workspace, and run commands. Approval is required to access the internet or edit other files."; Full Access "Codex can edit files outside this workspace and access the internet without asking for approval." Codex's *Approve for me* (auto-review) is not offered by `hirdd`. |
 | Fake | `fake-ask` → `ask`; `fake-auto` → `auto`; or whatever `FAKE_MODES` says | — |
+
+A project's default tier (P628, Proposed) uses the same declarations: a draft in the project
+starts in a mode of that tier chosen by `autonomy` (P649): in `auto` the highest the provider
+declares (Claude Code's classifier *Auto*; the owner's decision, 2026-12-12), in `ask` the
+lowest (*Ask before acting*; still Proposed) ([07](07-ui.md#projects)).
 
 Codex has no `readOnly` tier: a parent in Claude Code's Plan only gets a Codex worker in Codex's
 default mode, with a note, as before ([10](10-agent-mesh.md#the-workers-permission-mode)).
@@ -625,7 +631,9 @@ The **account key** is `<kind>:` and the first 16 hex digits of a SHA-256 over t
 harness's own account identifiers, so the same account is one key on every target and the
 identifiers never leave in clear. The email travels to the window for the tooltip only and is
 never logged. A window is `{ id, label, scope?, usedPercent, resetsAt?, windowMinutes? }`, in
-whole percent; nothing names a model except a scope the harness labels itself.
+whole percent; nothing names a model except a scope the harness labels itself. `100` means used
+up: only a harness value of 100 % or more becomes 100, and 99.6 % is 99, so a window not quite
+used up is never read as exhausted when HIRD picks the reset to resume at (P630).
 
 | Harness | Account | Windows | When read |
 | --- | --- | --- | --- |
@@ -636,6 +644,25 @@ whole percent; nothing names a model except a scope the harness labels itself.
 No polling: `hirdd` reads a harness again only when asked to refresh, and at most every five
 minutes per instance; the window asks only while it shows the panel
 ([07](07-ui.md#the-rate-limit-panel)).
+
+#### A turn ended by the limit
+
+***Proposed** (P630); built.* A provider reports **`limitReached`** when its harness tells a turn
+that the account's usage limit ended apart from every other failure. Its `turnCompleted` then
+carries `limit: { resetsAt }`, the reset as the harness reported it, or no time when it did not
+say. Verified in [harness surfaces](research/harness-surfaces.md#a-turn-ended-by-the-usage-limit-verified-2026-12-12-p630):
+
+| Harness | The ending says "limit" | The reset |
+| --- | --- | --- |
+| Codex | `Turn.error.codexErrorInfo` (or the turn's final `error` notification) is `usageLimitExceeded`; `rateLimitExceeded` and the spend limits are not this. | The latest future `resetsAt` among the windows at 100 % (`account/rateLimits/updated` just before the ending). |
+| Claude Code | A main-thread assistant message has `error: "rate_limit"`. | The `resetsAt` of the last `rejected` `rate_limit_event`; else a window at 100 %. |
+| Fake | `/fake limit [seconds]` (off with `FAKE_LIMIT=0`). | Now plus the seconds given; none without. |
+
+What `hirdd` does with it is the instance's **When the limit is reached**
+(`ProviderInstanceConfig.onLimit`, [07](07-ui.md#providers-per-target)): with `resumeAtReset`,
+a thread whose turn stopped on the limit gets one wake at the reset
+([10](10-agent-mesh.md#scheduled-wakes)); with no reset time, it gets a warning saying HIRD will
+not resume it by itself.
 
 ### Fast mode is a model capability
 

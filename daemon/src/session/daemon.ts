@@ -1,5 +1,6 @@
 import { importArchive, assertImported, claimPredecessor } from "./yaac-import.js";
 import { monitorLoad } from "../util/load.js";
+import { entraSupport } from "./entra-windows.js";
 import { terminalUnavailableReason } from "./terminals.js";
 // `hirdd serve`: the persistent per-user daemon (docs/02-architecture.md#daemon-lifecycle).
 //
@@ -516,6 +517,7 @@ export class Daemon implements FrozenCoreHost {
       };
       daemon.reportSealing = listener?.reportSealing;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
+      const entra = entraSupport();
       await daemon.core.start();
       if (daemon.restoreFence && !daemon.restoreFence.appliedAt) {
         daemon.restoreFence.appliedAt = new Date().toISOString();
@@ -529,6 +531,7 @@ export class Daemon implements FrozenCoreHost {
         fs.unlinkSync(startupError);
         syncDirectory(runDir);
       }
+      daemon.entraAvailable = (await entra) === true;
       daemon.markReady();
       daemon.resourceCoordinator?.start();
       void daemon.dumpLoad(daemon.load.lines());
@@ -652,6 +655,8 @@ export class Daemon implements FrozenCoreHost {
     return { build: this.config.build, stateFormat: STATE_FORMAT };
   }
 
+  private entraAvailable = false;
+  entraSignInSupported() { return this.entraAvailable; }
   terminalSupport() { return { unavailableReason: terminalUnavailableReason }; }
 
   hubHostSupported() { return this.hubHost !== undefined; }

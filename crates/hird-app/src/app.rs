@@ -1024,6 +1024,7 @@ pub(crate) enum Action {
     RemoveInstance(TargetId, InstanceId),
     OutsideTools(TargetId, InstanceId, bool),
     TrustFolders(TargetId, InstanceId, bool),
+    ResumeAtLimit(TargetId, InstanceId, bool),
     ModelBestUse(TargetId, InstanceId, hird_protocol::ModelId, hird_protocol::ModelId, Option<String>),
     ModelEnabled(TargetId, InstanceId, hird_protocol::ModelId, bool),
     ApprovalExplanationModel(TargetId, InstanceId, Option<hird_protocol::ModelId>),
@@ -2984,6 +2985,7 @@ impl HirdApp {
                 Action::RemoveInstance(t, i) => self.client.remove_instance(&t, &i),
                 Action::OutsideTools(t, i, on) => self.client.set_outside_tools(&t, &i, on),
                 Action::TrustFolders(t, i, on) => self.client.set_trust_folders(&t, &i, on),
+                Action::ResumeAtLimit(t, i, on) => self.client.set_resume_at_limit(&t, &i, on),
                 Action::ModelBestUse(target, instance, model, expected, summary) => {
                     self.client.set_model_best_use(&target, instance, model, expected, summary);
                 }
@@ -8459,7 +8461,7 @@ pub(crate) mod tests {
         let draft = app.client.state.new_threads[0].id;
         let project = Project {
             id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
-            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None,
+            target: key.target.clone(), folder: target_folder.into(), discovery: None, change_folder_supported: false, folder_missing:None, default_tier: None,
             repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
         };
         app.client.state.projects.push(project.clone());

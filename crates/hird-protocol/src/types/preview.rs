@@ -14,6 +14,9 @@ pub struct TunnelOpenParams {
     pub host: Option<String>,
     /// Bytes granted to the peer for this direction.
     pub initial_credit: u64,
+    /// Keep this tunnel's data outside link compression in both directions (P697).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opaque: bool,
 }
 
 /// The connected tunnel and the initial allowance for host-to-target bytes.

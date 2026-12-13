@@ -2556,6 +2556,7 @@ dependencies = [
  "chrono-tz",
  "fontdb",
  "fs4",
+ "hird-core",
  "hird-protocol",
  "hird-transport",
  "hird-winsys",

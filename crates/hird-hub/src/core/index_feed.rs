@@ -110,6 +110,7 @@ impl Core {
         }
         self.flush_index(&target, now);
         let key = (target.clone(), removed.thread_id.clone());
+        self.activity.dirty = true;
         self.index_feed.sent.remove(&key);
         let message = Self::routed_notification(&target, names::THREAD_REMOVED, to_value(&removed).unwrap_or_default());
         for c in self.clients.values_mut().filter(|c| c.hello == super::Hello::Attached) {
@@ -120,6 +121,7 @@ impl Core {
 
     /// The hub synced a target itself: what it learned is what the windows will sync to.
     pub(super) fn index_synced(&mut self, target: &TargetId, changed: &[ThreadSummary], removed: &[ThreadId]) {
+        self.activity.dirty = true;
         self.flush_index(target, Instant::now());
         for s in changed {
             let hash = attach::summary_hash(s);
@@ -132,6 +134,7 @@ impl Core {
 
     /// A removed target: nothing it held is sent, and nothing is kept for it.
     pub(super) fn index_target_removed(&mut self, target: &TargetId) {
+        self.activity.dirty = true;
         self.index_feed.held.remove(target);
         self.index_feed.last_flush.remove(target);
         self.index_feed.sent.retain(|(t, _), _| t != target);
@@ -169,6 +172,7 @@ impl Core {
             self.index_feed.sent.insert(key, (thread, hash));
             return;
         }
+        self.activity.dirty = true;
         let attention = attention_changed(prev.as_ref().map(|(s, _)| s), &thread);
         let patch_from = |base: &ThreadSummary| {
             let (set, unset) = attach::summary_diff(base, &thread);
