@@ -136,8 +136,8 @@ fn a_turn_is_searchable_from_the_window_and_the_agents_tool() {
     let snippet = hit["snippet"].as_str().unwrap();
     assert!(snippet.contains("coração"));
     let range = &hit["ranges"][0];
-    let start_byte = range["start"].as_u64().unwrap() as usize;
-    let end_byte = range["end"].as_u64().unwrap() as usize;
+    let start_byte = usize::try_from(range["start"].as_u64().unwrap()).unwrap();
+    let end_byte = usize::try_from(range["end"].as_u64().unwrap()).unwrap();
     assert_eq!(&snippet[start_byte..end_byte], "coração");
     assert_eq!(find("jabutic", false)["hits"], json!([]));
     assert_eq!(find("jabutic", true)["hits"][0]["thread"]["id"], thread);

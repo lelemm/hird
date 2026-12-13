@@ -5,8 +5,8 @@ use hird_protocol::{Address, SearchTextQuery, TextHit, TextIndexProgress, TextSe
 use serde::Deserialize;
 use std::collections::VecDeque;
 
-const MESH_THREADS: usize = 10;
-const MESH_BYTES: usize = 4096;
+const MESH_THREADS: u32 = 10;
+const MESH_BYTES: u32 = 4096;
 const WAIT: Duration = Duration::from_secs(1);
 const MAX_CURSORS: usize = 256;
 
@@ -92,14 +92,14 @@ impl Searches {
         }
     }
 
-    fn resume(&mut self, params: &mut Params, owner: Owner) -> Result<Continuation, ErrorObject> {
+    fn resume(&mut self, params: &mut Params, owner: &Owner) -> Result<Continuation, ErrorObject> {
         let Some(token) = params.cursor.take() else {
             return Ok(Continuation::default());
         };
         let index = self
             .cursors
             .iter()
-            .position(|c| c.token == token && c.params == *params && c.owner == owner && c.issued.elapsed() < crate::find::CURSOR_TTL)
+            .position(|c| c.token == token && c.params == *params && c.owner == *owner && c.issued.elapsed() < crate::find::CURSOR_TTL)
             .ok_or_else(|| err(ErrorCode::InvalidParams, "invalid or expired text search cursor"))?;
         Ok(self.cursors.remove(index).unwrap().next)
     }
@@ -140,7 +140,7 @@ impl Continuation {
             if self.seen.contains(&key) {
                 continue;
             }
-            if mesh && (!self.buffered.is_empty() || page.len() == MESH_THREADS || bytes + hit.snippet.len() > MESH_BYTES) {
+            if mesh && (!self.buffered.is_empty() || page.len() == MESH_THREADS as usize || bytes + hit.snippet.len() > MESH_BYTES as usize) {
                 self.buffered.push((target, hit));
                 continue;
             }
@@ -159,7 +159,7 @@ impl Core {
             return;
         }
         let first = params.cursor.is_none();
-        let next = match self.searches.resume(&mut params, reply.owner()) {
+        let next = match self.searches.resume(&mut params, &reply.owner()) {
             Ok(next) => next,
             Err(e) => return self.reply_text(reply, Err(e)),
         };
@@ -218,11 +218,11 @@ impl Core {
                 prefix: search.params.prefix,
                 cursor: search.next.cursors.remove(&id),
                 max_threads: Some(if mesh {
-                    MESH_THREADS as u32
+                    MESH_THREADS
                 } else {
                     hird_protocol::TEXT_SEARCH_THREADS_MAX
                 }),
-                max_bytes: mesh.then_some(MESH_BYTES as u32),
+                max_bytes: mesh.then_some(MESH_BYTES),
                 deadline_ms: Some(700),
             };
             if self.send::<methods::SearchText>(&id, &request, Pending::TextSearch(serial)) {
@@ -255,12 +255,12 @@ impl Core {
         } else if let Some(page) = page {
             let mesh = matches!(search.reply, Reply::Mesh(..));
             let limit = if mesh {
-                MESH_THREADS
+                MESH_THREADS as usize
             } else {
                 hird_protocol::TEXT_SEARCH_THREADS_MAX as usize
             };
             let bytes = if mesh {
-                MESH_BYTES
+                MESH_BYTES as usize
             } else {
                 hird_protocol::TEXT_SEARCH_BYTES_DEFAULT as usize
             };
@@ -413,9 +413,9 @@ mod tests {
             cursor: token.clone(),
             ..params()
         };
-        assert!(pager.resume(&mut resume(), Owner::Window(2)).is_err());
-        let next = pager.resume(&mut resume(), Owner::Window(1)).unwrap();
+        assert!(pager.resume(&mut resume(), &Owner::Window(2)).is_err());
+        let next = pager.resume(&mut resume(), &Owner::Window(1)).unwrap();
         assert_eq!(next.cursors[&target], "opaque");
-        assert!(pager.resume(&mut resume(), Owner::Window(1)).is_err());
+        assert!(pager.resume(&mut resume(), &Owner::Window(1)).is_err());
     }
 }
