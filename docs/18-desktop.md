@@ -787,6 +787,11 @@ its own performance validation.
 
 ### Linux egui measurements on RTX 2060, Rust test opt-level 2
 
+The complete matrices and 30-minute soaks below used `d87f07f5`. The shared
+handoff and box filter, egui video texture and picture workers, and Android
+video receiver and overlay renderer are unchanged in the later integration
+of Teams preflight and controls.
+
 Each case ran for 20 seconds on Vulkan (NVIDIA driver 620.73.04, Ryzen 7
 3700X, Rust 1.100.1). Other builds ran on the host CPU during the matrix.
 The emulator was offline, and this was the only GPU benchmark running.
@@ -840,6 +845,20 @@ drop/reopen test and all matrix processes exited cleanly. The measurement
 covers tiles sized for the viewport, with full-size source buffers
 throughout. Simultaneous full-resolution uploads at larger display sizes,
 OS presentation and the Glow fallback have no validated budget here.
+
+### Linux 30-minute soak
+
+One 720p30 stream over a still desktop completed in the same optimized
+test profile and exited cleanly. Pixel checks verified 53,996 frames
+with five skipped. Handoff to readback was 12.27/19.81/22.12 ms
+and UI-submit time was 0.46 ms p95. The one-minute latency p95 samples
+ranged from 19.20 to 20.36 ms throughout, with no upward trend. The
+process used 6.8% of one core and the video texture pool peaked at 3.5 MiB.
+Minute RSS ranged from 310.8 to 321.6 MiB. The median moved from 317.3
+MiB in the first five minutes to 321.4 MiB in the last five, a 4.1 MiB
+increase. RSS includes driver and allocator memory and does not isolate
+retained allocations. Host builds and a software-rendered VM probe ran
+during parts of the soak. Neither used the measurement GPU.
 
 ### Android measurements on yaac-phone, Rust release opt-level 2, LTO off, 16 codegen units, non-debuggable APK
 
@@ -915,6 +934,67 @@ The process used 19.5% of one core. PSS ranged from 69.2 to 115.0 MiB
 at one sample per minute, with an 88.6 MiB median. It rose and fell
 throughout the run. These samples show no sustained memory growth or
 loss of presentation rate over the measured interval.
+
+### Android comparison across Teams preflight changes
+
+A cold regression run after merging `2b073c40` showed 149.71 ms p95 for
+four still 1080p30 inputs, with only 659 sequences in ten seconds.
+The host was compiling, and the emulator logged invalid graphics-buffer
+bindings. To check the released desktop path, we built the same media
+fixture on `c34426e1` and `2b073c40` and alternated four 20-second tests
+on one warmed AVD with compilation paused. Both APKs used the Android
+profile above. The fixture sent changing pictures with zero video
+streams, allowing one outstanding picture per draw acknowledgement.
+
+| Pair | Main base | Desktop fps | Picture ACKs | Unfilled 60 Hz opportunities | UI p50/p95/p99 ms | Matched draws |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| 1 | Before #81 | 59.55 | 1191 | 9 | 0.23/0.56/1.46 | 1190/1190 |
+| 1 | With #81 | 59.45 | 1189 | 11 | 0.25/0.60/1.54 | 1188/1188 |
+| 2 | Before #81 | 59.40 | 1188 | 12 | 0.25/0.42/1.20 | 1187/1187 |
+| 2 | With #81 | 59.91 | 1199 | 2 | 0.24/0.42/1.06 | 1198/1198 |
+
+Unfilled opportunities subtract ACKs from the nearest whole number of
+refresh intervals in the wall-clock window. The fixture waits for each
+ACK, so these are unused refresh opportunities rather than discarded
+source pictures. The comparisons showed no material slowdown in the
+ordinary desktop picture path on this emulator.
+
+The warmed short comparison below used ten-second samples. A single
+busy 4 × 1080p30 run with #81 exceeded 50 ms. Desktop throughput rose
+slightly and UI time fell in that pair.
+
+| Main base | Desktop | Video | Handoff to display p50/p95/p99 ms | Skipped / span | UI p95 ms | Desktop fps |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| Before #81 | Still | 4 × 1080p30 | 25.66/34.36/42.90 | 0 / 1200 | 0.89 | — |
+| With #81 | Still | 4 × 1080p30 | 24.37/41.61/46.68 | 2 / 1196 | 0.41 | — |
+| Before #81 | Busy | 4 × 1080p30 | 30.75/35.28/45.29 | 5 / 1200 | 1.15 | 58.0 |
+| With #81 | Busy | 4 × 1080p30 | 23.73/51.78/55.25 | 3 / 1204 | 1.02 | 58.7 |
+| With #81 | Still | 4 × 720p60 | 21.53/23.08/29.65 | 77 / 2396 | 0.41 | — |
+| With #81 | Busy | 4 × 720p60 | 25.33/26.62/28.23 | 48 / 2401 | 1.07 | 58.5 |
+
+Two additional alternating 20-second comparisons of busy 4 × 1080p30
+measured 37.95 and 36.28 ms p95 before #81 and 31.55 and 38.08 ms with #81.
+DrawStart to guest present p95 was 18.79 and 19.38 ms before, and 18.33
+and 18.53 ms with #81. The latest runs kept 58.4 and 59.1 desktop
+pictures/s and skipped three and two of 2,400 video sequences. The
+large cold-run slowdown and the single warm p95 over 50 ms did not
+persist in these paired runs. The fixture exercises local picture
+decoding, draw and ACK pacing with Teams inactive. Measurements on a
+physical phone or with a live session are still outstanding.
+
+### Linux timing on the later main base
+
+The Vulkan scenes and rapid teardown check passed again at `0da7405a`,
+which includes main `2b073c40`. Four 20-second cases used the same
+optimized test profile and viewport as the complete matrix. The host
+ran compilation during these tests, and the emulator was offline.
+
+| Desktop | Video | Handoff to readback p50/p95/p99 ms | Skipped / produced | UI p95 ms |
+| --- | --- | --- | --- | ---: |
+| Still | 4 × 1080p30 | 13.45/20.72/27.79 | 0 / 2400 | 1.81 |
+| Busy | 4 × 1080p30 | 12.43/23.44/33.89 | 2 / 2403 | 5.43 |
+| Still | 4 × 720p60 | 10.87/19.47/23.71 | 98 / 4804 | 1.47 |
+| Busy | 4 × 720p60 | 10.12/21.80/27.97 | 123 / 4792 | 5.40 |
 
 ## What is verified
 
