@@ -412,6 +412,45 @@ fn step(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry, actions: &mut Vec<Acti
     }
 }
 
+/// Off / observe / calls (P725), the device-local consent (P726), the honest status and the
+/// trace the owner can copy.
+fn teams(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
+    use hird_protocol::attach::DesktopTeamsMode as M;
+    let current = desktops::teams_mode(e);
+    let unavailable = desktops::teams_calls_unavailable(e);
+    let mut chosen = current;
+    ui.radio_value(&mut chosen, M::Off, desktops::TEAMS_OFF);
+    ui.radio_value(&mut chosen, M::Observe, desktops::TEAMS_OBSERVE);
+    ui.add_enabled_ui(unavailable.is_none() || current == M::Calls, |ui| {
+        ui.radio_value(&mut chosen, M::Calls, desktops::TEAMS_CALLS)
+    })
+    .response
+    .on_disabled_hover_text(unavailable.unwrap_or_default());
+    if chosen != current && (chosen != M::Calls || unavailable.is_none()) {
+        app.client.desktop_teams_mode(chosen);
+    }
+    ui.weak(desktops::TEAMS_APPLIES);
+    if current == M::Calls {
+        ui.weak(desktops::TEAMS_CALLS_NOTE);
+        if let Some(why) = unavailable {
+            ui.weak(why);
+        } else {
+            let mut consent = app.client.desktops.teams_consent();
+            if ui.checkbox(&mut consent, desktops::TEAMS_CONSENT).changed() {
+                app.client.desktop_teams_consent(consent);
+            }
+        }
+    }
+    if let Some(status) = app.client.desktops.teams_status() {
+        ui.label(status);
+    }
+    if let Some(trace) = app.client.teams_trace()
+        && ui.button("Copy trace").on_hover_text("Message kinds, sizes and timings only: no content, names, addresses or keys").clicked()
+    {
+        ui.ctx().copy_text(trace);
+    }
+}
+
 fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
     ui.horizontal_wrapped(|ui| {
         ui.weak(desktops::method_label(desktops::preferred(e).as_ref()));
@@ -419,14 +458,7 @@ fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
             ui.set_max_width(360.);
             options(ui, app, e);
             ui.separator();
-            let mut enabled = e.observe_teams;
-            if ui.checkbox(&mut enabled, desktops::OBSERVE_TEAMS).changed() {
-                app.client.desktop_observe_teams(enabled);
-            }
-            ui.weak(desktops::OBSERVE_TEAMS_HELP);
-            if let Some(status) = app.client.desktops.teams_status() {
-                ui.label(status);
-            }
+            teams(ui, app, e);
         });
         if ui
             .add_enabled(

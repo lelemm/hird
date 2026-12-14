@@ -3407,9 +3407,13 @@ impl HirdApp {
     }
 
     #[cfg(feature = "hub")]
-    fn replace_attach(&mut self, link: HubAttach) {
+    fn replace_attach(&mut self, mut link: HubAttach) {
         let Some(h) = &mut self.hub else { return };
         h.wake_candidate = None;
+        // The same hub on this device: its Teams consent carries over (P726).
+        if let Ok(old) = h.attach.lock() {
+            link.inherit_consent(&old);
+        }
         let attach = Arc::new(Mutex::new(link));
         self.client.rebind(Box::new(SharedAttach(attach.clone())));
         h.attach = attach;

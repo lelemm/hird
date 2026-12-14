@@ -6,6 +6,117 @@ use std::time::{Duration, Instant};
 
 const MAX_ATTEMPTS: u8 = 4;
 
+#[cfg(feature = "teams-calls")]
+pub mod calls;
+pub mod trace;
+
+/// Whether this build carries the port's call endpoint (the viewer build, P726).
+pub const ENGINE: bool = cfg!(feature = "teams-calls");
+
+/// Whether this viewer may offer `teamsCalls` when opening a desktop (P725, P726): the build
+/// has the engine, this is not a Windows viewer (Windows viewers only observe), the desktop
+/// is in calls mode, and the user consented on this device.
+pub fn offer_calls(engine: bool, windows: bool, calls_mode: bool, consent: bool) -> bool {
+    engine && !windows && calls_mode && consent
+}
+
+/// What the window shows of the relay worker. Text only; no payload ever reaches it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelayView {
+    pub status: String,
+    /// The sanitized structural trace of the last opening (calls grants only).
+    pub trace: Option<String>,
+    /// Counts and timings, shown only when diagnostic telemetry is on.
+    pub diagnostics: Option<String>,
+    /// True only while a call has audio running. A preflight never does.
+    pub audio_active: bool,
+}
+
+/// The endpoint the relay worker hosts: the observer for an observe grant, the calls
+/// preflight for a confirmed calls grant.
+#[derive(Debug)]
+pub enum Endpoint {
+    Observe(Observer),
+    #[cfg(feature = "teams-calls")]
+    Calls(Box<calls::Caller>),
+}
+
+impl Endpoint {
+    /// A calls grant on a build without the engine is hosted as an observer; such a build
+    /// never offers calls, so this happens only against a misbehaving hub.
+    pub fn new(calls: bool) -> Self {
+        #[cfg(feature = "teams-calls")]
+        if calls {
+            return Self::Calls(Box::default());
+        }
+        let _ = calls;
+        Self::Observe(Observer::default())
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        match self {
+            Self::Observe(o) => o.deadline(),
+            #[cfg(feature = "teams-calls")]
+            Self::Calls(c) => c.deadline(),
+        }
+    }
+
+    pub fn receive(&mut self, frame: &DesktopRelayFrame, now: Instant) -> Vec<DesktopRelayFrame> {
+        match self {
+            Self::Observe(o) => {
+                let _ = now;
+                o.receive(frame).into_iter().collect()
+            }
+            #[cfg(feature = "teams-calls")]
+            Self::Calls(c) => c.receive(frame, now),
+        }
+    }
+
+    pub fn poll(&mut self, now: Instant) -> Vec<DesktopRelayFrame> {
+        match self {
+            Self::Observe(o) => o.expire(now).into_iter().collect(),
+            #[cfg(feature = "teams-calls")]
+            Self::Calls(c) => c.poll(now),
+        }
+    }
+
+    /// The worker acknowledged `frame` (traced for a held calls opening).
+    pub fn acked(&mut self, frame: &DesktopRelayFrame, now: Instant) {
+        match self {
+            Self::Observe(_) => {
+                let _ = (frame, now);
+            }
+            #[cfg(feature = "teams-calls")]
+            Self::Calls(c) => c.acked(frame, now),
+        }
+    }
+
+    /// The route is ending on this device: the Closed to send for a held opening.
+    pub fn stop(&mut self, now: Instant) -> Option<DesktopRelayFrame> {
+        match self {
+            Self::Observe(_) => {
+                let _ = now;
+                None
+            }
+            #[cfg(feature = "teams-calls")]
+            Self::Calls(c) => c.stop(now),
+        }
+    }
+
+    pub fn view(&self) -> RelayView {
+        match self {
+            Self::Observe(o) => RelayView { status: o.status().to_owned(), ..RelayView::default() },
+            #[cfg(feature = "teams-calls")]
+            Self::Calls(c) => RelayView {
+                status: c.status().to_owned(),
+                trace: (!c.trace().is_empty()).then(|| c.trace().export()),
+                diagnostics: Some(c.diagnostics()),
+                audio_active: c.audio_active(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Observer {
     latest: Option<u64>,
@@ -138,6 +249,22 @@ mod tests {
             "version": version, "requestId": 23, "contentType": "scpie", "messageName": "VMHello",
             "options": {"extra": "private"}
         }).to_string().into_bytes())
+    }
+
+    #[test]
+    fn calls_are_offered_only_with_engine_calls_mode_and_consent_and_never_on_windows() {
+        assert!(offer_calls(true, false, true, true));
+        for (engine, windows, mode, consent) in [
+            (false, false, true, true),
+            (true, true, true, true),
+            (true, false, false, true),
+            (true, false, true, false),
+        ] {
+            assert!(!offer_calls(engine, windows, mode, consent));
+        }
+        assert_eq!(ENGINE, cfg!(feature = "teams-calls"));
+        assert!(matches!(Endpoint::new(false), Endpoint::Observe(_)));
+        assert_eq!(matches!(Endpoint::new(true), Endpoint::Observe(_)), !ENGINE);
     }
 
     #[test]

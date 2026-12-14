@@ -1006,6 +1006,72 @@ relay, authenticated keying and the service's media profiles are unknown.
 Nothing in HIRD claims a working call. Audio is offered as Opus only and video
 as H.264 only; HIRD ships no H.264 implementation.
 
+**The calls preflight on the viewer (P726–P728, Proposed).** This release
+does exactly the first-release steps above and nothing more. On a confirmed
+calls grant the viewer's relay worker (off the UI thread, the same bounded
+worker the observer uses) hosts the port's `VoiceOpening` instead of the
+observer:
+
+1. Teams opens `com.microsoft.rdc.dvc.cpc.1`; the hub relays Opened and the
+   engine opens for that channel and generation.
+2. Each Ping is answered with Pong (status *Ping answered. Waiting for
+   VMHello.*).
+3. VMHello arrives. The engine cannot start (the port's
+   **EngineStartBlocked**: no offer is sent), so the viewer closes the
+   channel. Status: *Teams offer received; HIRD's engine cannot answer it yet
+   (EngineStartBlocked). No successful ClientHello. Closed so Teams can fall
+   back.* When the channel's close comes back, the time from HIRD's close is
+   added (*The channel closed N ms later.*): that is Teams' fallback as the
+   viewer sees it.
+
+Every other end also sends one Closed for the opening, with a named
+category in status and trace: an unsupported VMHello version, a malformed or
+unexpected message, Teams' goodbye, too many unanswered Pings, a message over
+the limit, no VMHello within 10 s, the hub not echoing a renewal within 3 s
+(renewals are sent every second on the viewer's monotonic clock), and a local
+stop (hide, driver change, link loss, consent withdrawn). A stopping worker
+keeps its attach sender until the writer has taken that Closed (at most 2 s),
+because dropping the sender would cancel it; only a lost link loses it, and
+then the hub's own revocation closes the channel. Every hub frame, renewal echoes included, is acknowledged after its
+replies.
+
+**Known limits of this round (follow-ups).** (1) The Closed sent when the hub
+stops echoing renewals is covered by a viewer unit test only, not yet by a test
+through the real attach and hub relay. (2) On a lost link the viewer's Closed is
+lost, and closing the Teams channel then relies on the hub revoking the relay
+when the client goes or the driver changes. The hub does not yet close the
+opening by itself when a viewer's route is retired, so a clean close still
+depends on one side. No device is opened: the preflight starts no audio, so
+`teamsAudioActive` stays false and the RDP sound path is never muted by it.
+Mute has nothing to act on and says so; the camera is refused with *The camera
+is not available for Teams calls yet.*
+
+The viewer offers `teamsCalls` only when all of these hold: the build has the
+engine (the desktop egui build and the Android build), the viewer is not on
+Windows (Windows viewers only observe), the desktop is in calls mode, and the
+user ticked **Allow this device to answer Teams' media offer** on this device.
+That consent is stored in the client's own data directory
+(`teams-consent.json`, beside the device's drafts), never on the hub, and is
+off until given. Withdrawing it ends a running calls relay at once. Linux
+desktop viewers can offer calls: the preflight opens no device. Linux capture
+and video are deferred because the Linux media adapter needs a newer PipeWire
+than the release builder has.
+
+**Nothing new runs on the Cloud PC.** The engine runs on the viewer. HIRD
+puts no helper binary, native addon or downloaded executable on the target;
+the target side is only Windows' own RDP server (and, where it already runs,
+the existing `hirdd`).
+
+**Teams trace (P727).** For the owner only, the viewer keeps a bounded ring
+of 256 entries for the last opening: milliseconds since the opening, the
+direction (In, Out, Local, or Engine for the port's own
+`VoiceOpening::trace` events), the message class, its size in bytes, the
+stage reached and a named failure. It never holds payload bytes, identities,
+peer addresses, versions or keys; no field can. **Copy trace** (egui) and
+`teamsTrace` (Android) export it as plain text. Counts and timings are
+appended only while diagnostic telemetry is on. A negotiated codec name will
+be added only when the port reports one; it reports none.
+
 The RDP worker accepts one opening at a time, tags events and commands with
 the channel id and a process-unique generation, and writes on its session
 thread. It rejects stale replies. A local close cancels pending writes and
@@ -1043,22 +1109,53 @@ test substitutes the RDP worker at its relay queue and uses a real core,
 attach connection and viewer.
 
 Run `cargo test -p hird-hub --lib relay_observer_latency -- --ignored --nocapture`
-for 200 synthetic VMHello openings over loopback. The provisional p95 budget
+for 200 synthetic VMHello openings over loopback. `relay_calls_latency` does the
+same with the viewer's calls preflight (Ping to Pong, then VMHello to Close);
+on 2026-12-14 on the owner's Arch machine, in an optimized build (`--release`
+with LTO off and 16 codegen units, the machine loaded by other builds), its p95
+was 87 µs Ping to Pong and 59 µs VMHello to Close (200 openings each) and 11 µs
+for viewer dispatch with the engine (the last 32 dispatches).
+`calls_preflight_through_real_attach` runs one such opening in CI. The provisional p95 budget
 is 5 ms per host for local queue and dispatch, 10 ms combined. Use monotonic
 timing on each host and round trips across hosts. Report sizes separately.
 Serialization alone takes 524 ms for 64 KiB at 1 Mbit/s. Large messages also
 wait for piece credits. Use the P717 rig for picture contention.
 
-**Manual check after release.** On the owner's Cloud PC, make two fresh
-connections with the same viewer and network. First leave observation off,
-open Teams and time how long ordinary media takes to work. Then enable
-observation, disconnect, reconnect and repeat. Check for the observed offer,
-a timeout or an oversize count. Compare time to ordinary media, including
-any failure. Change drivers or hide the owner and check that the second
-viewer sees no inherited offer. Turn observation off and reconnect. Report
-only builds, safe status, elapsed times, sizes and counts. Never collect
-raw frames, identities or sign-in content. No Cloud PC or call success has
-been verified by the automated tests.
+**Manual check after release.** On the owner's Cloud PC, with the same
+viewer and network each time:
+
+1. Baseline: Teams setting **Off**, connect, open Teams, start a 1:1 call and
+   time how long ordinary media takes to work.
+2. Observe: choose **Observe Teams media offer**, disconnect, reconnect,
+   repeat. Expect the observed offer, a timeout or an oversize count.
+3. Calls: on the phone (or a Linux desktop viewer) choose **Use this device
+   for Teams calls (experimental)**, tick **Allow this device to answer Teams'
+   media offer**, disconnect, reconnect, open Teams and start a 1:1 call.
+   Expect *Ping answered* (if Teams pings first), then the named outcome
+   *EngineStartBlocked* and the close, and the time to Teams' fallback. Compare
+   with the baseline: the call must still work through Teams' own fallback.
+4. Copy the trace (**Copy trace**, or `teamsTrace` on Android) and attach it
+   to the report.
+5. Change drivers or hide the owner during a call opening and check that the
+   second viewer inherits nothing and the first closes within about 3 s.
+6. A Windows viewer offers observe only; check it never shows calls as
+   available. Turn the setting off and reconnect.
+
+Report only builds, status text, elapsed times, sizes, counts and the trace.
+Never collect raw frames, identities or sign-in content. No Cloud PC run,
+fallback or call has been verified by the automated tests.
+
+### Teams viewer build dependencies
+
+Desktop viewers and Android JNI builds resolve SlimCore at full revision
+`bfcdce1307ba5522ee993265cda42c1b8ced1459`. The workspace requires Rust 1.94
+or later. The existing egui desktop stack requires Rust 1.95. The viewer enables `slimcore-core` with defaults disabled and
+`keying` plus `platform-video`. Keying enables SRTP and Opus voice. The platform
+video API includes the viewer API and leaves codec implementation to the
+platform. The Android JNI build adds `slimcore-android`. The headless hub and
+hirdd do not use SlimCore.
+This dependency stage adds no media startup or device access. See the
+[third-party notices](third-party.md) and [build prerequisites](install.md#using-it).
 
 ### Teams viewer build dependencies
 

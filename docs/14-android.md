@@ -690,6 +690,18 @@ One tile at a time crosses JNI in a direct buffer. The Android frame reader
 decodes it off the UI thread. Drawing the changed rectangle triggers its acknowledgement.
 Leaving the desktop or backgrounding the window releases input and hides the stream.
 
+The desktop's sign-in options carry the Teams setting (P725, P728): **Off**,
+**Observe Teams media offer** or **Use this device for Teams calls
+(experimental)**, applied at the next connection. The projection gives
+`teamsMode`, `teamsCallsAvailable` (the hub can grant calls, this build has the
+engine, not Windows), `teamsHelp`, `teamsStatus`, `teamsLocalConsent`,
+`teamsAudioActive`, `teamsMuted`, `teamsCamera`, `teamsGeneration` (a decimal
+string) and, after an opening, `teamsTrace`. `desktop.teamsMode {id, mode}` and
+`desktop.teamsConsent {granted}` work before a session opens; the consent is kept
+on the phone, not on the hub. `desktop.teamsMute` and `desktop.teamsCamera` carry
+`stream` and `generation`; with no call running they only explain why. See
+[18](18-desktop.md#observe-teams-media-offer-p718p720-proposed).
+
 Pointer mode starts with a virtual arrow. Move a finger to move the arrow, tap to click,
 hold and drag to drag, tap with two fingers to right-click, drag two fingers to scroll
 and pinch for local zoom. A mouse uses absolute coordinates. A desktop offering real
@@ -703,6 +715,22 @@ the list or the thread panel, which docks or floats at the right. Expanded windo
 list beside the desktop outside full screen. The chat uses the existing thread screen.
 The keyboard covers the picture and the view follows the cursor. The controller requests
 a new remote size only for a change of desktop area or density that lasts 300 ms.
+
+Teams media settings are in the desktop's sign-in options and connected menu. Choosing
+**Use this device for Teams calls (experimental)** sets the desktop's mode. Turning on
+**Allow this device to answer Teams' media offer** can request microphone permission and grants local
+consent for this viewer. The active Teams bar is scoped to a call generation. Its camera starts off and only
+**Turn camera on** can request camera permission. Permission results are bound to the
+desktop stream, call generation and foreground viewer that requested them. Backgrounding
+or switching hubs hides an active local Teams viewer. The desktop menu copies the
+controller's sanitized Teams trace only when the user chooses to copy it.
+
+The Android media adapter uses system MediaCodec for Baseline H.264 Annex B and
+the pinned SlimCore Android audio and Camera2 provider. Capture additionally requires
+call-local consent and transient audio focus, and loss of focus invalidates the device
+lease. The current opening ends before device startup. The adapter's
+`teams-media` instrumentation mode exercises the AVC path with a generated I420
+image and checks that a host without a call grant refuses all device opens.
 
 Checked against Windows 11 on the phone and tablet emulators in both orientations. The
 server reported 1080 × 2090 on the portrait phone and 2268 × 1080 in landscape with the

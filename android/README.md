@@ -366,3 +366,25 @@ in brackets if the emulator is used for anything else:
 
 The fonts in `res/font` are copies of `crates/hird-app/assets/fonts` (Ubuntu Sans Nerd Font
 Propo, CaskaydiaCove Nerd Font Mono; licences beside the originals).
+
+
+### Teams media adapter
+
+`app/src/main/java/org/slimcore/media/MediaHost.kt` and `Video.kt` come from
+`crates/slimcore-android/kotlin` in SlimCore revision
+`2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4`. The MIT license is included in
+`app/src/main/assets/licenses/slimcore-android.txt`. The HIRD changes gate opens
+on a foreground call lease, check current Android grants, and revoke device access
+on focus loss or close. `TeamsVideoCodec.kt` uses Android MediaCodec.
+
+With the debug app, its Rust library for the emulator ABI, and the instrumentation
+APK installed on a dedicated emulator, run the offline synthetic check:
+
+```sh
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode teams-media \
+  dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation
+```
+
+Run the same command with `-e mode teams-settings` on a fresh debug install to
+exercise the Teams settings with a synthetic view, a dismissed microphone
+permission dialog and an explicit sanitized trace copy.

@@ -65,6 +65,9 @@ jobs:
       - name: Linux desktop native build dependencies
         if: matrix.suite == 'rust'
         run: |
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev cmake ninja-build
 
@@ -170,6 +173,9 @@ jobs:
         shell: bash
         run: |
           set -eu
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 libarchive-tools cmake ninja-build
           rustup toolchain install stable --profile minimal
@@ -306,6 +312,9 @@ jobs:
 
       - name: Linux desktop native build dependencies
         run: |
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev cmake ninja-build
 
@@ -415,6 +424,9 @@ jobs:
 
       - name: Android native build dependencies
         run: |
+          # Nothing is installed from packages.microsoft.com, and its signature or 403 errors
+          # have failed apt-get update on hosted runners: drop that source first.
+          sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build
 

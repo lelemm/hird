@@ -608,6 +608,20 @@ confirmed.
   A viewer that loses its link or the driver role cannot keep a call running
   for longer than its renewal deadline. Renew carries only a nonce, is never
   forwarded to the server and is refused on observe grants.
+- **Teams engine in the viewer (P726, P727).** The desktop egui and Android
+  builds link `slimcore-core` (and `slimcore-android` on Android) from
+  lelemm/slimcore-rs at a pinned full revision, with `Cargo.lock` checked in;
+  its licenses and those of its graph are MIT, Apache-2.0, BSD-3-Clause and
+  ISC, it bundles libopus C sources through `opusic-sys`, and it carries no
+  H.264 implementation. The headless hub and `hirdd` do not link it. In this
+  release the engine is only `VoiceOpening`: it parses hostile SCPie on the
+  viewer's relay worker, answers Ping with Pong and stops at VMHello; it opens
+  no microphone, camera, speaker or network socket and starts no keying. The
+  offer needs a consent kept in the client's own data directory, so a hub or
+  another device cannot turn it on; Windows viewers never offer it. Every end
+  of an opening sends one Closed, a missed renewal echo ends it within 3 s, and
+  a silent route is closed by the hub's own revocation. The owner's trace holds
+  only enum names and numbers. Nothing is installed or run on the target.
 
 - **Local video scenes (P723–P724).** Only the separate Android developer
   APK exports the synthetic scene activity. It requires the caller to hold
