@@ -598,6 +598,16 @@ confirmed.
   The observer has no device, engine, credential or sign-in access.
   No external SlimCore code or proprietary binary enters the build. Reassess
   the supply chain and parser before adding any pinned viewer dependency.
+- **Teams calls grant (P725).** Calls mode widens the opt-in: the controlling
+  viewer may, after a separate local consent on that device, run a call engine
+  that opens microphone and camera and reaches the network for media. The hub
+  grants it only to a viewer that offers `teamsCalls` while the desktop is in
+  calls mode; any other viewer gets at most the observe relay. Because the
+  close on a change of driver can be lost, the viewer must keep renewing its
+  ownership and end the call, releasing devices, when the hub stops echoing.
+  A viewer that loses its link or the driver role cannot keep a call running
+  for longer than its renewal deadline. Renew carries only a nonce, is never
+  forwarded to the server and is refused on observe grants.
 
 - Paced pictures and realtime DATA (P717) stay on the authenticated attach link.
   Credits only advance the sending client’s own picture after a negotiated open.

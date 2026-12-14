@@ -389,6 +389,8 @@ pub mod names {
     pub const DESKTOP_LIST: &str = "hub/desktop/list";
     /// Change observation on the next session, without interrupting this one.
     pub const DESKTOP_OBSERVE_TEAMS: &str = "hub/desktop/observeTeams";
+    /// Off, observe or calls on the next session; only on hubs whose entries carry `teamsCalls`.
+    pub const DESKTOP_TEAMS_MODE: &str = "hub/desktop/teamsMode";
     /// Hub → every window: one desktop changed or was removed.
     pub const DESKTOP_CHANGED: &str = "hub/desktop/changed";
     /// Hub → one window: its picture stream now shows another entry's session (the same

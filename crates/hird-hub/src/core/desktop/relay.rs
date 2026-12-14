@@ -18,6 +18,10 @@ type Opening = (u32, u64);
 pub(super) struct Relay {
     client: ClientKey,
     pub(super) owner: StreamId,
+    /// A confirmed Teams calls grant: Renew is accepted (P725).
+    pub(super) calls: bool,
+    /// The latest Renew for the current opening, echoed when the window has room.
+    renewal: Option<(Opening, u32)>,
     ready: bool,
     progress: Instant,
     handle: Option<RelayHandle>,
@@ -44,10 +48,12 @@ fn payload_size(frame: &Frame) -> usize {
 }
 
 impl Relay {
-    pub(super) fn new(client: ClientKey, owner: StreamId) -> Self {
+    pub(super) fn new(client: ClientKey, owner: StreamId, calls: bool) -> Self {
         Self {
             client,
             owner,
+            calls,
+            renewal: None,
             ready: false,
             progress: Instant::now(),
             handle: None,
@@ -89,6 +95,16 @@ impl Relay {
                 true
             }
             Event::Opened | Event::Oversized(_) => false,
+            // Only a calls grant negotiates Renew; anything else is a protocol error.
+            Event::Renew(_) if !self.calls => false,
+            // Ownership is confirmed only for the opening in progress. Silence on a
+            // stale or closing one makes the viewer end its call.
+            Event::Renew(nonce) => {
+                if self.opening == Some(key) && !self.closing {
+                    self.renewal = Some((key, nonce));
+                }
+                true
+            }
             // A reply can race a server close or replacement.
             _ if self.opening != Some(key) || self.closing => true,
             Event::Data(_) | Event::Closed => {
@@ -160,6 +176,28 @@ impl Relay {
             }
             self.outstanding.push_back(key);
         }
+        // Decide on a renewal only after every queued lifecycle event: the RDP
+        // worker retires a generation when it queues its Closed, so an echo before
+        // draining could confirm an opening that has already ended (or been
+        // replaced). A renewal waits for window room rather than revoking the
+        // route; the viewer's own deadline bounds the wait.
+        if let Some((key, nonce)) = self.renewal
+            && self.outstanding.len() < WINDOW
+        {
+            self.renewal = None;
+            if self.opening == Some(key) && !self.closing {
+                let frame = Frame {
+                    channel_id: key.0,
+                    generation: key.1,
+                    event: Event::Renew(nonce),
+                };
+                send(frame.encode().ok_or(())?, 0, Instant::now())?;
+                if self.outstanding.is_empty() {
+                    self.progress = Instant::now();
+                }
+                self.outstanding.push_back(key);
+            }
+        }
         Ok(())
     }
 }
@@ -169,7 +207,14 @@ impl Desktops {
         let d = self.desks.get_mut(desktop)?;
         let r = d.relay.as_mut()?;
         let viewer = self.viewers.get(&r.owner)?;
-        if !d.remembered.observe_teams || d.driver != Some(r.owner) || viewer.client != r.client || &viewer.desktop != desktop {
+        let mode = d.remembered.teams_mode();
+        // Switching away from calls during sign-in withdraws a calls grant entirely.
+        let allowed = match mode {
+            attach::DesktopTeamsMode::Off => false,
+            attach::DesktopTeamsMode::Observe => !r.calls,
+            attach::DesktopTeamsMode::Calls => true,
+        };
+        if !allowed || d.driver != Some(r.owner) || viewer.client != r.client || &viewer.desktop != desktop {
             d.relay = None;
             return None;
         }
@@ -211,20 +256,28 @@ impl Core {
         }
     }
 
+    /// An older viewer's switch: on means observe, off means off, whatever the mode was.
     pub(super) fn desktop_observe_teams(&mut self, p: &attach::DesktopObserveTeamsParams) -> Result<Value, ErrorObject> {
+        let mode = if p.enabled { attach::DesktopTeamsMode::Observe } else { attach::DesktopTeamsMode::Off };
+        self.desktop_teams_mode(&p.desktop, mode)
+    }
+
+    /// Saved per desktop; the running session keeps its grant until the next connection.
+    pub(super) fn desktop_teams_mode(&mut self, desktop: &DesktopRef, mode: attach::DesktopTeamsMode) -> Result<Value, ErrorObject> {
         let desks = self.desktops_loaded();
         let d = desks
             .desks
-            .get_mut(&p.desktop)
+            .get_mut(desktop)
             .ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
-        let previous = std::mem::replace(&mut d.remembered.observe_teams, p.enabled);
+        let previous = d.remembered.teams_mode();
+        d.remembered.set_teams_mode(mode);
         if !desks.save() {
-            if let Some(d) = desks.desks.get_mut(&p.desktop) {
-                d.remembered.observe_teams = previous;
+            if let Some(d) = desks.desks.get_mut(desktop) {
+                d.remembered.set_teams_mode(previous);
             }
             return Err(err(ErrorCode::InternalError, "could not save desktop settings"));
         }
-        self.desktop_changed(&p.desktop);
+        self.desktop_changed(desktop);
         Ok(serde_json::json!({}))
     }
 
@@ -243,7 +296,7 @@ impl Core {
         let Some(r) = d.relay.as_mut().filter(|r| r.stream() == stream && r.client == client) else {
             return;
         };
-        let ready = frame.as_ref().is_some_and(|f| f.event == Event::Ready);
+        let ready = frame.as_ref().is_some_and(|f| matches!(f.event, Event::Ready | Event::Renew(_) | Event::Ack));
         if let Some(frame) = &frame
             && self.settings.hub.diagnostic_telemetry
             && let Some(c) = self.clients.get(&client)
