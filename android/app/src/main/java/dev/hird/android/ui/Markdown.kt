@@ -185,7 +185,7 @@ private fun Table(b: JsonElement, style: TextStyle, color: Color) {
             rows.forEachIndexed { r, row ->
                 Row {
                     for (cell in row.list) {
-                        LinkText(spans(cell, color), Modifier.widthIn(min = 60.dp, max = 260.dp).padding(horizontal = 6.dp, vertical = 4.dp),
+                        BasicText(spans(cell, color), Modifier.widthIn(min = 60.dp, max = 260.dp).padding(horizontal = 6.dp, vertical = 4.dp),
                             style = style.copy(color = color, fontSize = 14.sp, fontWeight = if (r == 0 && b["head"].list.isNotEmpty()) FontWeight.SemiBold else null))
                     }
                 }

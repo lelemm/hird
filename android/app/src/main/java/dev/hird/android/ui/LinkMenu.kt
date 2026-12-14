@@ -24,7 +24,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -32,8 +31,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
 import dev.hird.android.core.get
 import dev.hird.android.core.objects
 import dev.hird.android.core.str
@@ -78,7 +76,7 @@ internal fun LinkText(text: AnnotatedString, modifier: Modifier = Modifier, styl
     val clipboard = LocalClipboardManager.current
     val uri = LocalUriHandler.current
     val c = LocalHird.current
-    val density = LocalDensity.current
+    val metrics = LocalMetrics.current
     Box(modifier) {
         BasicText(text, Modifier.pointerInput(text) {
             awaitEachGesture {
@@ -98,18 +96,18 @@ internal fun LinkText(text: AnnotatedString, modifier: Modifier = Modifier, styl
         if (shown != null) {
             val (url, at) = shown
             Box(Modifier.offset { IntOffset(at.x.toInt(), at.y.toInt()) }) {
-                DropdownMenu(true, { held = null }, containerColor = c.raised, tonalElevation = 0.dp, shape = RoundedCornerShape(8.dp)) {
+                DropdownMenu(true, { held = null }, containerColor = c.raised, tonalElevation = Dp(0f), shape = RoundedCornerShape(metrics.controlRadius)) {
                     val rows = listOf("link.copy" to "Copy link") + if (httpLink(url)) menu.rows else emptyList()
                     for ((id, label) in rows) {
-                        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag(id).clickable {
+                        Box(Modifier.fillMaxWidth().heightIn(min = metrics.touch).testTag(id).clickable {
                             held = null
                             when (id) {
                                 "link.copy" -> clipboard.setText(AnnotatedString(url))
                                 "link.open.default" -> runCatching { uri.openUri(url) }
                                 else -> menu.open(url, id)
                             }
-                        }.padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
-                            T(label, LocalType.current.ui.copy(fontSize = 15.sp))
+                        }.padding(horizontal = metrics.l), contentAlignment = Alignment.CenterStart) {
+                            T(label, LocalType.current.ui)
                         }
                     }
                 }
