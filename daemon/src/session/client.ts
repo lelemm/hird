@@ -305,6 +305,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.targetBrowserUse(p as never);
       case METHODS.TARGET_BROWSER_TAB:
         return core.targetBrowserTab(p as never);
+      case METHODS.TARGET_BROWSER_SUGGEST:
+        return core.targetBrowserSuggest(p as never);
       case METHODS.TARGET_BROWSER_CAST:
         return core.targetBrowserCast(p as never);
       case METHODS.TARGET_BROWSER_UNCAST:

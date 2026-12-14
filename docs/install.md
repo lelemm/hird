@@ -393,7 +393,9 @@ Your organization may restrict extensions. Ask the administrator if a policy pre
 In the [Edge spike](research/browser-on-target-spike.md#the-extension-design-p638-2026-12-12),
 `DeveloperToolsAvailability = 2` prevented `chrome.debugger` from attaching even when the
 extension connected. `ExtensionInstallBlocklist = *` and `ExtensionSettings` blocking
-`debugger` prevented loading. Edge's [developer mode policy](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/extensiondevelopermodesettings)
+`debugger` prevented loading. The extension also asks for `history`, for address suggestions
+(P737). An `ExtensionSettings` policy that blocks that permission is expected to keep it from
+loading in the same way (unverified). Edge's [developer mode policy](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/extensiondevelopermodesettings)
 can disable **Load unpacked**. [ExtensionInstallTypeBlocklist](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies/extensioninstalltypeblocklist)
 set to `command_line` blocks the command-line loading method used in the spike.
 

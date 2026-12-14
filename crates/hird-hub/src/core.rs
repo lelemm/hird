@@ -2994,6 +2994,7 @@ impl Core {
         let project_clone = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ProjectClone));
         let worktrees = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees));
         let target_browser = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser));
+        let target_browser_suggest = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowserSuggest));
         let worktree_base = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::WorktreeBase));
         let schedules = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Schedules));
         let schedule_forge_events = conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::ScheduleForgeEvents));
@@ -3017,6 +3018,7 @@ impl Core {
                 project_clone,
                 worktrees,
                 target_browser,
+                target_browser_suggest,
                 worktree_base,
                 schedules,
                 schedule_forge_events,
@@ -4323,6 +4325,11 @@ impl Core {
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowser))
         {
             return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot reach its browsers yet; update it.")));
+        }
+        if method == names::TARGET_BROWSER_SUGGEST
+            && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowserSuggest))
+        {
+            return Some(Err(err(ErrorCode::CapabilityMissing, "This machine's hirdd cannot suggest addresses yet; update it.")));
         }
         if matches!(method, names::WORKTREE_LIST | names::WORKTREE_CREATE)
             && !conn.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::Worktrees))

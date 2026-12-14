@@ -1454,6 +1454,10 @@ pub struct DaemonSummary {
     /// (`targetBrowser/*`, P638).
     #[serde(default)]
     pub target_browser: bool,
+    /// The daemon suggests addresses for the user's address field of a target tab
+    /// (`targetBrowser/suggest`, P737).
+    #[serde(default)]
+    pub target_browser_suggest: bool,
     /// The daemon lists a project's branches and starts a new worktree from one
     /// (`worktree/branches`, `worktree/create`'s `base`, P613).
     #[serde(default)]

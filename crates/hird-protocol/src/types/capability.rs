@@ -96,6 +96,10 @@ open_enum! {
         /// As a daemon feature: `hirdd` implements `targetBrowser/*` (P638): the user's own browsers
         /// on the target, through HIRD's extension, and agents' `browser_*` tools through them.
         TargetBrowser = "targetBrowser",
+        /// As a daemon feature: `hirdd` answers `targetBrowser/suggest` (P737): address
+        /// suggestions for the user's own address field, from the profile's history when its
+        /// extension offers it, else from HIRD's own addresses and the profile's open tabs.
+        TargetBrowserSuggest = "targetBrowserSuggest",
         /// As a daemon feature: `hirdd` stores a project's default permission tier and answers
         /// `project/setDefaultTier` (P628, proposed).
         ProjectDefaultTier = "projectDefaultTier",

@@ -132,6 +132,21 @@ impl Inner {
                 let seq = self.target_browser.seq;
                 self.ready.push_back(routed(target, m::TARGET_BROWSER_FRAME, json!({ "cast": cast, "seq": seq, "data": base64(FRAME), "width": 412, "height": 640 })));
             }
+            m::TARGET_BROWSER_SUGGEST => {
+                // A profile's history, as the demo has it (P737).
+                const HISTORY: [(&str, &str); 4] = [
+                    ("https://dev.azure.com/contoso/crm", "Contoso CRM — Azure DevOps"),
+                    ("https://dev.azure.com/contoso/crm/_git/web/pullrequests", "Pull requests — Azure DevOps"),
+                    ("https://crm.contoso.example/customers", "Customers — Contoso CRM"),
+                    ("https://docs.example/devops", "DevOps guide"),
+                ];
+                let text = p["text"].as_str().unwrap_or("").to_owned();
+                let needle = text.trim().to_lowercase();
+                let suggestions: Vec<Value> = HISTORY.iter().filter(|(url, title)| !needle.is_empty()
+                    && (url.to_lowercase().contains(&needle) || title.to_lowercase().contains(&needle)))
+                    .map(|(url, title)| json!({ "url": url, "title": title })).collect();
+                self.ready.push_back(result(id, json!({ "text": text, "suggestions": suggestions })));
+            }
             m::TARGET_BROWSER_UNCAST | m::TARGET_BROWSER_FRAME_ACK | m::TARGET_BROWSER_INPUT => self.ready.push_back(result(id, json!({}))),
             _ => self.ready.push_back(error(id, ErrorCode::MethodNotFound, method)),
         }

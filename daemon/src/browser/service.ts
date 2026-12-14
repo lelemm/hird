@@ -8,7 +8,7 @@ import path from "node:path";
 import { browserPasskeyScript, PASSKEY_BINDING, PASSKEY_CONTROL, PASSKEY_EXTENSION_UPDATE, PASSKEY_LEASE_MS, PASSKEY_NOTICE } from "./passkeys.js";
 import type {
   BrowserAction, BrowserCallParams, BrowserCallResult, BrowserTab, TargetBrowser, TargetBrowserCastParams, TargetBrowserInputParams,
-  TargetBrowserListResult, TargetBrowserProfile, TargetBrowserThreadState,
+  TargetBrowserListResult, TargetBrowserProfile, TargetBrowserSuggestParams, TargetBrowserSuggestResult, TargetBrowserThreadState,
 } from "../protocol/generated/types.js";
 import { writeAtomic } from "../util/fsx.js";
 import { Cast } from "./cast.js";
@@ -16,6 +16,7 @@ import { RpcError } from "../protocol/rpc.js";
 import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, noTab, runOnTab, type Diagnostic, type TabDriver } from "./actions.js";
 import { Bridge, BrowserRefusal, type Connection, type Pairing } from "./bridge.js";
 import { detectBrowsers, findInstance, openProfile, profilesOf, type BrowserKind } from "./profiles.js";
+import { HISTORY_DAYS, HISTORY_RESULTS, RecentAddresses, TEXT_MAX, rank, type Candidate } from "./suggest.js";
 
 /** How long a press waits for the check of whether it would raise the window (local calls). */
 const RAISE_CHECK_MS = 100;
@@ -117,6 +118,8 @@ export class TargetBrowserService {
   private readonly pendingCasts = new Set<TargetBrowserCastParams>();
   private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean; raiseChecked?: boolean; inputs?: Promise<void> }>();
   private readonly tabsTimers = new Map<string, NodeJS.Timeout>();
+  /** Addresses the user opened through HIRD, per profile, for suggestions (P737); memory only. */
+  private readonly recent = new RecentAddresses();
 
   constructor(private readonly opts: TargetBrowserOptions) {
     // HIRDD_TARGET_BROWSER_EXTENSION_IDS adds ids (comma-separated), for a store listing's id.
@@ -281,6 +284,7 @@ export class TargetBrowserService {
   /** A pairing forgotten, or replaced by pairing the profile again: its tabs, their casts, and
    * the threads that chose it, which choose again. */
   private forgetPairing(id: string): void {
+    this.recent.forget(id);
     for (const [name, t] of [...this.tabs]) if (t.pairing === id) this.forgetTab(name);
     let changed = false;
     for (const [thread, pairing] of [...this.threadPairing]) {
@@ -569,7 +573,9 @@ export class TargetBrowserService {
       if (!pairing) throw new RpcError("invalid_params", "This thread does not use a browser on its machine; choose a profile first.");
       const conn = this.bridge.connections.get(pairing);
       if (!conn?.open) throw new RpcError("invalid_params", "That browser profile is not connected; open it on its machine.");
-      await this.openTab(threadId, conn, address(action.url));
+      const url = address(action.url);
+      this.recent.note(pairing, url);
+      await this.openTab(threadId, conn, url);
       return this.threadState(threadId);
     }
     if (action.kind !== "close" && action.kind !== "navigate") throw new RpcError("invalid_params", "Only open, close and navigate.");
@@ -583,7 +589,11 @@ export class TargetBrowserService {
     }
     if (!conn?.open) throw new RpcError("invalid_params", "That browser profile is not connected.");
     const d = this.driver(conn, tab);
-    if (action.url !== undefined && action.url !== null) await d.navigate(address(action.url));
+    if (action.url !== undefined && action.url !== null) {
+      const url = address(action.url);
+      this.recent.note(tab.pairing, url);
+      await d.navigate(url);
+    }
     else if (action.history === "back" || action.history === "forward" || action.history === "reload") await d.history(action.history);
     else if (action.history === "stop") {
       if (!tab.attached) await this.attach(conn, tab);
@@ -592,6 +602,42 @@ export class TargetBrowserService {
     } else throw new RpcError("invalid_params", "Give url, or history back, forward, reload or stop.");
     this.tabsChanged(threadId);
     return this.threadState(threadId);
+  }
+
+  /**
+   * `targetBrowser/suggest` (P737): addresses for the user's own address field, from the
+   * profile the tab (or, for a new tab, the thread) uses. Answered to the asking client only;
+   * never journaled, logged or kept. The profile's history is read only when its extension
+   * offers it (`historySuggest`); otherwise, and alongside it, HIRD's own addresses for that
+   * profile and its open tabs. A source that fails is left out, without an error.
+   */
+  async suggest(p: TargetBrowserSuggestParams): Promise<TargetBrowserSuggestResult> {
+    const text = String(p.text ?? "").slice(0, TEXT_MAX);
+    const none = { text, suggestions: [] };
+    if (!text.trim()) return none;
+    const threadId = String(p.threadId ?? "");
+    let pairing: string | undefined;
+    if (p.tab) {
+      const tab = this.tabs.get(String(p.tab));
+      if (!tab || tab.threadId !== threadId) return none;
+      pairing = tab.pairing;
+    } else pairing = this.threadPairing.get(threadId);
+    if (!pairing) return none;
+    const conn = this.bridge.connections.get(pairing);
+    const candidates: Candidate[] = [...this.recent.of(pairing)];
+    if (conn?.open) {
+      const [history, open] = await Promise.all([
+        conn.info?.historySuggest
+          ? conn.call("history.search", { text: text.trim(), maxResults: HISTORY_RESULTS, days: HISTORY_DAYS }, 3000).catch(() => [])
+          : Promise.resolve([]),
+        conn.call("tabs.query", {}, 3000).catch(() => []),
+      ]);
+      if (Array.isArray(history)) candidates.push(...history as Candidate[]);
+      if (Array.isArray(open)) {
+        for (const t of open as OpenTab[]) candidates.push({ url: String(t?.url ?? ""), title: String(t?.title ?? ""), typed: 0, visits: 0, last: 0 });
+      }
+    }
+    return { text, suggestions: rank(text, candidates) };
   }
 
   /** `targetBrowser/cast`: one cast per tab; a new one ends the previous. */

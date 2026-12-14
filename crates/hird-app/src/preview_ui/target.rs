@@ -48,12 +48,22 @@ pub(crate) struct TargetUi {
     /// The last pointer was a finger: the page gets touch emulation.
     pub(crate) touch: bool,
     edits: HashMap<u64, String>,
+    /// Where the address suggestions were drawn last pass, so a click on them is not taken for
+    /// leaving the field (P737).
+    suggest_rect: Option<egui::Rect>,
+}
+
+impl TargetUi {
+    /// Put text in a tab's address field, as if typed (screenshots).
+    pub(crate) fn type_address(&mut self, id: u64, text: &str) {
+        self.edits.insert(id, text.to_owned());
+    }
 }
 
 impl Default for TargetUi {
     fn default() -> Self {
         Self { clocks: HashMap::new(), textures: HashMap::new(), touches: HashMap::new(), drawn: HashSet::new(), jobs: None, done: None, decoding: HashMap::new(),
-            last_press: None, touch: false, edits: HashMap::new() }
+            last_press: None, touch: false, edits: HashMap::new(), suggest_rect: None }
     }
 }
 
@@ -102,6 +112,11 @@ impl TargetUi {
 /// The end of a pass: send this pass's input, stop casts no longer drawn, and mirror the
 /// visible thread's tabs.
 pub(crate) fn upkeep(app: &mut HirdApp, visible: Option<&ThreadKey>) {
+    // Suggestions belong to a field on screen: another thread, or none, drops them.
+    if app.client.state.target_browser.suggest.as_ref().is_some_and(|s| Some(&s.key) != visible) {
+        app.client.target_suggest_close();
+        app.preview_ui.target.suggest_rect = None;
+    }
     if let Some(key) = visible {
         app.client.target_browser_thread(key);
         let state = app.client.state.target_browser.threads.get(key).cloned();
@@ -129,22 +144,44 @@ pub(super) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64, nam
     let address_id = ui.scope_id().with(("target-address", id));
     let editing = ui.memory(|m| m.has_focus(address_id));
     let edit = app.preview_ui.target.edits.entry(id).or_default();
-    if !editing {
+    // A field about to take focus keeps what it holds (a screenshot's typed text).
+    if !editing && app.preview_ui.focus_address != Some(id) {
         edit.clear();
         edit.push_str(tab.as_ref().map_or("", |t| t.url.as_str()));
     }
     let (mut submit, mut back, mut forward, mut reload) = (false, false, false, false);
+    let ours = |client: &hird_core::client::Client| client.state.target_browser.suggest.as_ref().filter(|s| &s.key == key && s.tab == name).cloned();
+    // The rows under the field (P737): the arrows move through them, Escape closes them, and
+    // Enter opens the highlighted one. The field keeps the keys only while rows are shown.
+    let rows_shown = editing && ours(&app.client).is_some_and(|s| !s.visible().is_empty());
+    let mut chosen = None;
     if editing {
         ui.input_mut(|i| submit = i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        if rows_shown {
+            let (down, up, escape) = ui.input_mut(|i| (
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, Key::Escape),
+            ));
+            if let Some(s) = app.client.state.target_browser.suggest.as_mut() {
+                if down { s.step(1); }
+                if up { s.step(-1); }
+                if submit { chosen = s.chosen().map(str::to_owned); }
+            }
+            if escape { app.client.target_suggest_close(); }
+        }
     }
     let new_tab = name.is_empty();
     let loading = tab.as_ref().is_some_and(|t| t.loading);
     let field = AddressField { loading, read_only: false, invalid: false };
+    let mut field_rect = egui::Rect::NOTHING;
+    let mut changed = false;
     let (_, rest) = if new_tab {
         let mut rest = ui.max_rect();
         let rect = egui::Rect::from_min_size(rest.min + egui::Vec2::splat(space::L), egui::vec2(rest.width() - space::L * 2., control::HEIGHT));
         rest.min.y = rect.bottom();
-        address_field(ui, &p, edit, address_id, rect, field);
+        changed = address_field(ui, &p, edit, address_id, rect, field).changed();
+        field_rect = rect;
         if app.preview_ui.focus_address == Some(id) {
             app.preview_ui.focus_address = None;
             ui.memory_mut(|m| m.request_focus(address_id));
@@ -161,10 +198,36 @@ pub(super) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64, nam
             reload = tool_at(ui, &p, hit(row.left() + stride * 2.), if loading { Tool::StopPage } else { reload_tool }, None, connected).clicked();
             let left = row.left() + stride * 3.;
             let rect = egui::Rect::from_min_max(egui::pos2(left, row.center().y - control::HEIGHT / 2.), egui::pos2(row.right(), row.center().y + control::HEIGHT / 2.));
-            address_field(ui, &p, edit, address_id, rect, field);
+            changed = address_field(ui, &p, edit, address_id, rect, field).changed();
+            field_rect = rect;
         })
     };
-    let text = edit.trim().to_owned();
+    let now = std::time::Instant::now();
+    if changed {
+        app.client.target_suggest_edit(key, name, edit, now);
+    }
+    if let Some(at) = app.client.target_suggest_poll(now) {
+        ui.ctx().request_repaint_after(at.saturating_duration_since(now));
+    }
+    // A press on the rows takes focus from the field; the rows stay until the click lands.
+    let on_rows = app.preview_ui.target.suggest_rect.is_some_and(|r| ui.input(|i| i.pointer.interact_pos().is_some_and(|at| r.contains(at)) && (i.pointer.any_down() || i.pointer.any_released())));
+    let still_editing = ui.memory(|m| m.has_focus(address_id));
+    if ours(&app.client).is_some() && !still_editing && !on_rows {
+        app.client.target_suggest_close();
+    }
+    app.preview_ui.target.suggest_rect = None;
+    if let Some(s) = ours(&app.client).filter(|_| still_editing || on_rows) {
+        let (url, drawn) = suggestions(ui, &p, field_rect, &s);
+        app.preview_ui.target.suggest_rect = drawn;
+        if let Some(url) = url {
+            chosen = Some(url);
+            submit = true;
+        }
+    }
+    if submit {
+        app.client.target_suggest_close();
+    }
+    let text = chosen.unwrap_or_else(|| edit.trim().to_owned());
     if submit && !text.is_empty() {
         if new_tab { app.client.target_tab_open(key, &text); } else { app.client.target_tab_navigate(key, name, &text); }
         ui.memory_mut(|m| m.surrender_focus(address_id));
@@ -182,6 +245,44 @@ pub(super) fn draw(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, id: u64, nam
         return;
     }
     cast(ui, app, key, name, rest);
+}
+
+/// The address suggestions under the field (P737), a row each: the title, then the address.
+/// Returns the address clicked, and where the rows were drawn.
+fn suggestions(ui: &mut Ui, p: &crate::theme::Palette, field: egui::Rect, s: &hird_core::target_browser::AddressSuggest) -> (Option<String>, Option<egui::Rect>) {
+    use hird_core::design::{line, menu, radius};
+    let rows = s.visible();
+    if rows.is_empty() || !field.is_positive() {
+        return (None, None);
+    }
+    let width = field.width().max(menu::SELECTOR_MIN);
+    let size = egui::vec2(width, row::TWO * rows.len() as f32 + menu::PAD * 2.);
+    let at = egui::pos2(field.left(), field.bottom() + space::XS);
+    let mut picked = None;
+    let area = egui::Area::new(ui.scope_id().with("target-address-suggestions")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+        let (frame, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect(frame, radius::CARD, p.raised, egui::Stroke::new(line::HAIRLINE, p.border), egui::StrokeKind::Inside);
+        for (i, item) in rows.iter().enumerate() {
+            let r = egui::Rect::from_min_size(frame.min + egui::vec2(menu::PAD, menu::PAD + row::TWO * i as f32), egui::vec2(width - menu::PAD * 2., row::TWO));
+            let response = ui.interact(r, ui.scope_id().with(("suggestion", i)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, item.url.as_str()));
+            let lit = s.highlight == Some(i) || response.hovered();
+            if lit {
+                ui.painter().rect_filled(r, radius::CONTROL, if s.highlight == Some(i) { p.selected } else { p.hover });
+            }
+            let left = r.left() + row::PAD_X;
+            let clip = ui.painter().with_clip_rect(r.shrink2(egui::vec2(row::PAD_X, 0.)));
+            let title = if item.title.is_empty() { item.url.as_str() } else { item.title.as_str() };
+            clip.text(egui::pos2(left, r.top() + row::PAD_Y), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(13.), p.text);
+            clip.text(egui::pos2(left, r.bottom() - row::PAD_Y), egui::Align2::LEFT_BOTTOM, item.url.as_str(), egui::FontId::proportional(12.), p.text2);
+            if response.clicked() {
+                picked = Some(item.url.clone());
+            }
+        }
+    });
+    crate::anchors::surface(ui.ctx(), area.response.layer_id, "target.addressSuggestions", "pane", area.response.rect, crate::anchors::OverlayPolicy::Transient);
+    (picked, Some(area.response.rect))
 }
 
 fn notice(ui: &Ui, rect: egui::Rect, text: &str, p: &crate::theme::Palette) {

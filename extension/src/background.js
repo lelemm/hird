@@ -178,7 +178,7 @@ async function handshake(socket, use, nonce, m, state) {
     const versions = ua ? (await ua.getHighEntropyValues(["fullVersionList"])).fullVersionList : [];
     socket.send(JSON.stringify({
       t: "auth",
-      features: ["passkeyGuard", "tabGroup"],
+      features: ["passkeyGuard", "tabGroup", ...historyFeature()],
       proof: await hmac(use.key, `ext|${m.nonce}|${nonce}`),
       instance: await instance(),
       session: await browserSession(),
@@ -329,6 +329,26 @@ function onPasskeyEvent(src, method, params) {
   }
 }
 
+// ── Address suggestions from this profile's history (P737) ─────────────────────────────────
+// Read-only: chrome.history.search, a short text, at most 20 results from the last 90 days,
+// only while the user types in HIRD's address field. Nothing here writes or deletes history.
+const HISTORY_MAX_RESULTS = 20;
+const HISTORY_DAYS = 90;
+function historyFeature() {
+  return chrome.history && typeof chrome.history.search === "function" ? ["historySuggest"] : [];
+}
+async function searchHistory(a) {
+  if (!historyFeature().length) throw new Error("This profile's history is not available to HIRD.");
+  const text = String(a.text || "").slice(0, 200);
+  const maxResults = Math.max(1, Math.min(HISTORY_MAX_RESULTS, Number(a.maxResults) || HISTORY_MAX_RESULTS));
+  const days = Math.max(1, Math.min(HISTORY_DAYS, Number(a.days) || HISTORY_DAYS));
+  const items = await chrome.history.search({ text, maxResults, startTime: Date.now() - days * 86400000 });
+  return items.map(h => ({
+    url: h.url || "", title: h.title || "",
+    typed: h.typedCount || 0, visits: h.visitCount || 0, last: Math.round(h.lastVisitTime || 0),
+  }));
+}
+
 // ── The operations hirdd may ask for ─────────────────────────────────────────────────────────
 const HIRD_GROUP = "HIRD";
 let grouping = Promise.resolve();
@@ -364,6 +384,7 @@ const OPS = {
   "debugger.attachWithPasskeyGuard": attachWithPasskeyGuard,
   "debugger.detach": async a => { await detach(a.tabId); return {}; },
   "debugger.send": async a => (await chrome.debugger.sendCommand({ tabId: a.tabId }, a.method, a.params || {})) || {},
+  "history.search": searchHistory,
 };
 
 async function call(socket, m) {

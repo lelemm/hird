@@ -522,6 +522,12 @@ page through redirects. The toolbar offers **Stop loading** while the page loads
 **Reload** once it finishes. Each tab follows its own profile’s connection. After a
 cast ends, **Show again** starts a new one once that profile is connected.
 
+While the user types a target address, the shared controller suggests addresses from that
+profile (P737): its history when the paired extension offers it, else the addresses opened
+through HIRD and its open tabs. The rows lie over the cast, so the page keeps its size, and
+show the title above the address. A tap opens one. Leaving the field drops them. An older
+`hirdd` gives none. See [Address suggestions](11-preview.md#address-suggestions-p737).
+
 Only the visible target tab casts. The controller sends one JPEG at a time in a separate
 `castFrame` view. Android decodes it off the UI thread and acknowledges it after drawing.
 A page the browser on the target cannot draw at all, or an ended cast, shows a message over the

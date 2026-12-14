@@ -10,7 +10,8 @@
     "tabs",
     "tabGroups",
     "storage",
-    "alarms"
+    "alarms",
+    "history"
   ],
   "background": {
     "service_worker": "background.js"

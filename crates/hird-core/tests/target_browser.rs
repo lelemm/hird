@@ -166,3 +166,67 @@ fn reattaching_refreshes_browser_snapshots_once_even_after_an_unanswered_query()
         assert_eq!(hub.target_browser_seen().iter().filter(|(m, _)| m == method).count(), 3, "{method}");
     }
 }
+
+/// Address suggestions (P737): asked once typing pauses, only of a `hirdd` that offers them,
+/// kept for the field only, and an answer for older text never replaces newer rows.
+#[test]
+fn the_address_field_asks_for_suggestions_once_typing_pauses() {
+    use hird_core::target_browser::SUGGEST_DEBOUNCE;
+    use std::time::Instant;
+    let (mut c, hub) = boot();
+    let target = c.state.targets.iter().find(|t| t.connected()).unwrap().entry.id.clone();
+    let thread = c.state.threads.keys().find(|k| k.target == target).unwrap().thread.clone();
+    let key = ThreadKey::new(target.clone(), thread);
+    let asked = |hub: &hird_core::demo::DemoHub| hub.target_browser_seen().into_iter().filter(|(m, _)| m == "targetBrowser/suggest").collect::<Vec<_>>();
+
+    // An older hirdd: nothing is asked and nothing is shown.
+    enable(&mut c, &target);
+    let t0 = Instant::now();
+    c.target_suggest_edit(&key, "", "dev", t0);
+    assert!(c.target_suggest_poll(t0 + SUGGEST_DEBOUNCE * 2).is_none());
+    settle(&mut c, &hub);
+    assert!(asked(&hub).is_empty());
+    assert!(c.state.target_browser.suggest.is_none());
+
+    let t = c.state.targets.iter_mut().find(|t| t.entry.id == target).unwrap();
+    t.entry.state.daemon.as_mut().unwrap().target_browser_suggest = true;
+    // Typing: one question after the pause, for the last text.
+    c.target_suggest_edit(&key, "", "d", t0);
+    c.target_suggest_edit(&key, "", "de", t0 + SUGGEST_DEBOUNCE / 2);
+    c.target_suggest_edit(&key, "", "dev", t0 + SUGGEST_DEBOUNCE);
+    assert_eq!(c.target_suggest_poll(t0 + SUGGEST_DEBOUNCE), Some(t0 + SUGGEST_DEBOUNCE * 2), "still typing: wake later");
+    assert!(c.target_suggest_poll(t0 + SUGGEST_DEBOUNCE * 2).is_none());
+    assert!(c.target_suggest_poll(t0 + SUGGEST_DEBOUNCE * 3).is_none(), "asked once");
+    settle(&mut c, &hub);
+    let q = asked(&hub);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].1["text"], "dev");
+    assert!(q[0].1.get("tab").is_none(), "a new tab names no tab");
+    let s = c.state.target_browser.suggest.as_ref().unwrap();
+    let urls: Vec<_> = s.visible().iter().map(|x| x.url.clone()).collect();
+    assert_eq!(urls[0], "https://dev.azure.com/contoso/crm");
+    assert!(urls.len() >= 3);
+
+    // Typing on: the earlier rows that still match stay until the new answer.
+    c.target_suggest_edit(&key, "", "dev.azure", t0 + SUGGEST_DEBOUNCE * 4);
+    let s = c.state.target_browser.suggest.as_ref().unwrap();
+    assert!(s.visible().iter().all(|x| x.url.contains("dev.azure")));
+    // Arrow keys move through the rows and back to the text.
+    let s = c.state.target_browser.suggest.as_mut().unwrap();
+    s.step(1);
+    assert_eq!(s.chosen(), Some("https://dev.azure.com/contoso/crm"));
+    s.step(1);
+    s.step(1);
+    assert_eq!(s.chosen(), None, "past the last row: the text again");
+    s.step(-1);
+    assert!(s.chosen().is_some());
+
+    // An empty field asks nothing; leaving the field drops everything.
+    c.target_suggest_edit(&key, "", "  ", t0 + SUGGEST_DEBOUNCE * 5);
+    assert!(c.target_suggest_poll(t0 + SUGGEST_DEBOUNCE * 9).is_none());
+    assert!(c.state.target_browser.suggest.as_ref().unwrap().visible().is_empty());
+    c.target_suggest_close();
+    assert!(c.state.target_browser.suggest.is_none());
+    settle(&mut c, &hub);
+    assert_eq!(asked(&hub).len(), 1);
+}

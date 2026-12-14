@@ -167,13 +167,22 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
             }
         }
         val addressField: @Composable (Modifier) -> Unit = { modifier ->
-            BasicTextField(address, { address = it }, singleLine = true, textStyle = type.ui.copy(color = colors.text),
+            BasicTextField(address, {
+                    // A target tab's field asks the machine for suggestions while the user types (P737).
+                    if (target != null && editing && it != address) {
+                        send("browser.targetAddressEdit", mapOf("thread" to thread, "tab" to id, "data" to mapOf("text" to it)))
+                    }
+                    address = it
+                }, singleLine = true, textStyle = type.ui.copy(color = colors.text),
                 cursorBrush = SolidColor(colors.text),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { navigate(address) }),
                 modifier = modifier.heightIn(min = metrics.control).clip(RoundedCornerShape(metrics.controlRadius))
                     .background(colors.input).semantics { contentDescription = "Browser address" }
-                    .onFocusChanged { editing = it.isFocused }.onPreviewKeyEvent {
+                    .onFocusChanged {
+                        if (editing && !it.isFocused && target != null) send("browser.targetAddressDone", mapOf("thread" to thread, "tab" to id))
+                        editing = it.isFocused
+                    }.onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Enter) { navigate(address); true } else false
                     },
                 decorationBox = { field ->
@@ -202,7 +211,12 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         }
         tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(metrics.s)) }
         if (target != null) {
-            androidx.compose.runtime.key(thread, id) { TargetPane(target, thread, id, keyboardRequest, send) }
+            // The suggestions lie over the cast, so the page keeps its size while the user types.
+            Box(Modifier.fillMaxSize()) {
+                androidx.compose.runtime.key(thread, id) { TargetPane(target, thread, id, keyboardRequest, send) }
+                val suggestions = target["suggestions"].objects
+                if (editing && suggestions.isNotEmpty()) AddressSuggestions(suggestions) { navigate(it) }
+            }
         } else if (url.isNotEmpty()) {
             AndroidView(
                 factory = ::FrameLayout,
@@ -235,6 +249,25 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
                 }
             }
 
+        }
+    }
+}
+
+/** The rows under a target tab's address field (P737): the page's title, then its address. */
+@Composable
+private fun AddressSuggestions(rows: List<JsonObject>, open: (String) -> Unit) {
+    val colors = LocalHird.current
+    val type = LocalType.current
+    val metrics = LocalMetrics.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = metrics.xs).clip(RoundedCornerShape(metrics.controlRadius))
+        .background(colors.raised).semantics { contentDescription = "Address suggestions" }) {
+        for (row in rows) {
+            val url = row["url"].str
+            Column(Modifier.fillMaxWidth().heightIn(min = metrics.twoLine).clickable { open(url) }
+                .padding(horizontal = metrics.s, vertical = metrics.xs), verticalArrangement = Arrangement.Center) {
+                T(row["title"].text?.takeIf { it.isNotBlank() } ?: url, type.ui, maxLines = 1)
+                T(url, type.small, colors.muted, maxLines = 1)
+            }
         }
     }
 }

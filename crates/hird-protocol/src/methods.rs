@@ -727,6 +727,10 @@ catalogue! {
         TargetBrowserTab = "targetBrowser/tab" as TARGET_BROWSER_TAB:
             t::TargetBrowserTabParams => t::TargetBrowserThreadState, HostToDaemon, request Control, response Control, op;
         /// Start casting a tab to the calling client (the hub routes its frames to that client only).
+        /// Address suggestions for a thread's target tab, from its profile (`targetBrowserSuggest`).
+        TargetBrowserSuggest = "targetBrowser/suggest" as TARGET_BROWSER_SUGGEST:
+            t::TargetBrowserSuggestParams => t::TargetBrowserSuggestResult, HostToDaemon, request Control, response Control;
+
         TargetBrowserCast = "targetBrowser/cast" as TARGET_BROWSER_CAST:
             t::TargetBrowserCastParams => t::Empty, HostToDaemon, request Control, response Control;
         /// Stop a cast.
