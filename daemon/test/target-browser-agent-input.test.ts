@@ -245,3 +245,19 @@ test("keys wait for a drag in flight on the same tab", async () => {
   const released = sent.indexOf("mouseReleased");
   assert.ok(sent.indexOf("key:rawKeyDown") > released && sent.indexOf("Input.insertText") > released, sent.join(" "));
 });
+
+test("the visible page's picture comes from a screencast frame unless a cast is streaming the tab", async () => {
+  const p = page({});
+  const o = new Observations(() => "tb-1");
+  const asked: any[] = [];
+  const frames = (casting: boolean) => ({ casting: () => casting, oneFrame: async (params: any) => { asked.push(params); return { data: JPEG, metadata: { deviceWidth: 655, deviceHeight: 480 } }; } });
+  const a = await o.capture(p.send, "jpeg", undefined, frames(false));
+  assert.equal(p.shots.length, 0, "no captureScreenshot");
+  // dpr 2: a first frame tells the size (655×480 CSS, scrollbar included), the second is asked at it.
+  assert.deepEqual(asked.map(x => [x.format, x.maxWidth, x.maxHeight]), [["jpeg", undefined, undefined], ["jpeg", 655, 480]]);
+  assert.deepEqual(a.observation!.area, { width: 655, height: 480 });
+  await o.capture(p.send, "jpeg", undefined, frames(true));
+  assert.equal(p.shots.length, 1, "a cast is streaming: the ordinary picture");
+  await o.capture(p.send, "png", undefined, { casting: () => false, oneFrame: async () => null });
+  assert.equal(p.shots.length, 2, "no frame came: the ordinary picture");
+});

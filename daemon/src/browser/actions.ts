@@ -171,6 +171,8 @@ export interface TabDriver {
   waitLoad(sinceMs: number): Promise<BrowserTab>;
   /** The agent's input queue and pictures on this tab. */
   agent(): AgentSide;
+  /** Fresh frames for the agent's pictures, where the host can make them. */
+  frames?(): import("./observation.js").FrameSource;
 }
 
 /** `Runtime.evaluate` of a page function applied to JSON arguments. */
@@ -225,7 +227,7 @@ async function pointer(tab: TabDriver, o: { observation?: string | null; observe
   });
   if (!o.observe) return {};
   await side.pictures.settle(tab.send);
-  return { picture: await side.pictures.capture(tab.send, "jpeg") };
+  return { picture: await side.pictures.capture(tab.send, "jpeg", undefined, tab.frames?.()) };
 }
 
 /** One action on an existing tab of the calling thread (everything but `list` and `open`). */
@@ -256,7 +258,7 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
         const scroll = await evaluated(tab, { expression: "({ x: scrollX, y: scrollY })", returnByValue: true });
         area = { x: Number(r.x) - Number(scroll?.x ?? 0), y: Number(r.y) - Number(scroll?.y ?? 0), width: Number(r.width), height: Number(r.height) };
       }
-      return { kind, ...(await tab.agent().pictures.capture(tab.send, format, area)) };
+      return { kind, ...(await tab.agent().pictures.capture(tab.send, format, area, tab.frames?.())) };
     }
     case "click": {
       // A click by ref or selector finds its element in its turn in the queue; a point is used as given.

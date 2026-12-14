@@ -96,6 +96,8 @@ interface AgentTab {
   seq: number;
   /** The agent's input and pictures on this tab (P734), made on first use. */
   agent?: AgentSide;
+  /** Waits for one screencast frame for an agent's picture. */
+  frameWaiter?: (frame: { data: string; metadata: Record<string, number> } | null) => void;
 }
 
 export interface TargetBrowserOptions {
@@ -902,6 +904,27 @@ export class TargetBrowserService {
         if (!now?.open) return Promise.reject(new Error("the browser profile is not connected"));
         return now.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
       }, () => tab.name),
+      frames: () => ({
+        casting: () => [...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped),
+        oneFrame: async (params, limitMs) => {
+          const now = this.bridge.connections.get(tab.pairing);
+          if (!now?.open) return null;
+          const send = (method: string, p?: Record<string, unknown>) => now.call("debugger.send", { tabId: tab.tabId, method, params: p ?? {} });
+          let timer: NodeJS.Timeout | undefined;
+          const frame = new Promise<{ data: string; metadata: Record<string, number> } | null>(resolve => {
+            tab.frameWaiter = resolve;
+            timer = setTimeout(() => resolve(null), limitMs);
+          });
+          try {
+            await send("Page.startScreencast", params);
+            return await frame;
+          } finally {
+            clearTimeout(timer);
+            tab.frameWaiter = undefined;
+            await send("Page.stopScreencast").catch(() => { /* the tab may be gone */ });
+          }
+        },
+      }),
     };
   }
 
@@ -950,6 +973,14 @@ export class TargetBrowserService {
         for (const [id, x] of this.casts) if (x.tab === tab) this.reportPasskeyBlock(id);
         break;
       case "debugger.event":
+        // A frame asked for by an agent's picture (no cast on the tab): taken and acknowledged here.
+        if (m.method === "Page.screencastFrame" && tab.frameWaiter && ![...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped)) {
+          const waiter = tab.frameWaiter;
+          tab.frameWaiter = undefined;
+          void conn.call("debugger.send", { tabId: tab.tabId, method: "Page.screencastFrameAck", params: { sessionId: m.params?.sessionId } }).catch(() => {});
+          waiter({ data: String(m.params?.data ?? ""), metadata: m.params?.metadata ?? {} });
+          break;
+        }
         for (const x of this.casts.values()) if (x.tab === tab) x.cast.onEvent(m.method, m.params ?? {});
         if (typeof m.method === "string" && (m.method.startsWith("Network.") || m.method === "Runtime.consoleAPICalled" || m.method === "Runtime.exceptionThrown")) {
           // A page decides how big its console lines are: keep a bounded copy, within a budget.

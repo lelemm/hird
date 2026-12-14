@@ -108,7 +108,8 @@ test("agents click with any button and count, hover, scroll, drag and act on pic
   const o = shot.observation;
   assert.equal(shot.format, "jpeg");
   assert.deepEqual(imageSize(shot.data), o.image);
-  assert.deepEqual(o.image, o.viewport, "one image pixel per CSS pixel");
+  assert.deepEqual(o.image, o.area, "one image pixel per CSS pixel");
+  assert.ok(o.area.width >= o.viewport.width && o.area.height >= o.viewport.height, "the whole viewport, scrollbars included");
   assert.deepEqual(o.scroll, { x: 0, y: 0 });
 
   // Hover is real: :hover applies.

@@ -613,6 +613,16 @@ and the extension is not reloaded.
   itself); `image / area` is the scale. `format: "jpeg"` is drawn at CSS size, one image pixel
   per CSS pixel (quality 80); PNG stays at device pixels. The agent receives the image after a
   line describing it.
+- **How a picture is taken.** A page that is not drawn (an inactive tab, a covered or minimized
+  window) may never answer `Page.captureScreenshot`; on Edge on Windows it did not, at a scrolled
+  position, within 30 s. So the visible page's picture is one fresh frame of a short screencast
+  (started, one frame taken and acknowledged, stopped), which such a page still produces. The
+  frame shows the whole viewport with its scrollbars; its own size in CSS pixels is the
+  picture's area. With a screen scale above 1 a first frame tells that size and a JPEG is asked
+  for at it. When a client's cast is streaming the tab (its frames are drawn, and a second
+  screencast would take them over), or no frame comes within 5 s, or the picture is of an
+  element, `Page.captureScreenshot` is used, also bounded by 5 s: "The page did not draw a
+  picture in time".
 - **Acting on a picture.** A pointer action that names `observation` takes its points in that
   picture's pixels and maps them to the page exactly. Before anything is sent, the page is read
   again: if it loaded a new document, moved to another address (also within the document),

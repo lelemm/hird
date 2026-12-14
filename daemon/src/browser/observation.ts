@@ -75,6 +75,26 @@ export function imageSize(b64: string): BrowserSize | null {
 
 interface Kept { observation: BrowserObservation; geometry: Geometry }
 
+/** A picture that has not come in this long has failed. */
+export const PICTURE_LIMIT_MS = 5000;
+
+/**
+ * Fresh frames of the tab. A page that is not drawn (an inactive tab, a hidden window) may never
+ * answer `Page.captureScreenshot` (Edge on Windows); a short screencast makes it draw one.
+ */
+export interface FrameSource {
+  /** A client's cast is streaming the tab: its frames are drawn, and a second screencast would break it. */
+  casting(): boolean;
+  /** One fresh screencast frame (base64 and its metadata), then the screencast stops; null if none came in time. */
+  oneFrame(params: Record<string, unknown>, limitMs: number): Promise<{ data: string; metadata: { deviceWidth?: number; deviceHeight?: number } } | null>;
+}
+
+const TIMED_OUT = Symbol("timed out");
+function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([p, new Promise<typeof TIMED_OUT>(r => { timer = setTimeout(() => r(TIMED_OUT), ms); })]).finally(() => clearTimeout(timer));
+}
+
 /** One tab's pictures. */
 export class Observations {
   private next = 0;
@@ -90,7 +110,7 @@ export class Observations {
    * pixels; JPEG at CSS pixels. The page is read before and after, and a picture taken while
    * the page moved is taken again once.
    */
-  async capture(send: Send, format: BrowserImageFormat, area?: { x: number; y: number; width: number; height: number }): Promise<BrowserScreenshot> {
+  async capture(send: Send, format: BrowserImageFormat, area?: { x: number; y: number; width: number; height: number }, frames?: FrameSource): Promise<BrowserScreenshot> {
     for (let attempt = 0; ; attempt++) {
       const before = await geometry(send);
       const region = area ?? { x: 0, y: 0, width: before.viewport.width, height: before.viewport.height };
@@ -99,13 +119,35 @@ export class Observations {
       const clip = jpeg || area
         ? { clip: { x: before.scroll.x + region.x, y: before.scroll.y + region.y, width: region.width, height: region.height, scale: jpeg ? 1 / before.dpr : 1 } }
         : {};
-      let shot: any;
-      try {
-        shot = await send("Page.captureScreenshot", { format: jpeg ? "jpeg" : "png", ...(jpeg ? { quality: JPEG_QUALITY } : {}), ...clip });
-      } catch (e) {
-        throw new RpcError("internal_error", `The browser refused: ${(e as Error).message}`);
+      let data = "";
+      // The visible page, nobody casting it: a screencast frame, which a page that is not drawn
+      // still produces. A frame shows the whole viewport, scrollbars included: its own size in
+      // CSS pixels is the area. JPEG is asked for at that size; with a screen scale above 1 a
+      // first frame tells the size.
+      if (!area && frames && !frames.casting()) {
+        const ask = (max?: { w: number; h: number }) => frames.oneFrame({
+          format: jpeg ? "jpeg" : "png", ...(jpeg ? { quality: JPEG_QUALITY } : {}), ...(max ? { maxWidth: max.w, maxHeight: max.h } : {}), everyNthFrame: 1,
+        }, PICTURE_LIMIT_MS).catch(() => null);
+        let frame = await ask();
+        const size = (f: typeof frame) => f && f.metadata.deviceWidth && f.metadata.deviceHeight ? { w: Math.round(f.metadata.deviceWidth), h: Math.round(f.metadata.deviceHeight) } : null;
+        const css = size(frame);
+        if (frame && css && jpeg && Math.abs(before.dpr - 1) > 0.01) frame = await ask(css);
+        if (frame && css && size(frame)) {
+          data = frame.data;
+          region.width = css.w;
+          region.height = css.h;
+        }
       }
-      const data = String(shot?.data ?? "");
+      if (!data) {
+        let shot: any;
+        try {
+          shot = await within(send("Page.captureScreenshot", { format: jpeg ? "jpeg" : "png", ...(jpeg ? { quality: JPEG_QUALITY } : {}), ...clip }), PICTURE_LIMIT_MS);
+        } catch (e) {
+          throw new RpcError("internal_error", `The browser refused the picture: ${(e as Error).message}`);
+        }
+        if (shot === TIMED_OUT) throw new RpcError("internal_error", "The page did not draw a picture in time (its window may be hidden); try again.");
+        data = String(shot?.data ?? "");
+      }
       const after = await geometry(send);
       if (change(before, after)) {
         if (attempt === 0) continue;
