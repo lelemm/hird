@@ -88,7 +88,7 @@ impl HubClient {
 }
 
 impl Reader {
-    pub fn receive(
+    pub(super) fn receive(
         &mut self,
         stream: StreamId,
         bytes: Vec<u8>,
