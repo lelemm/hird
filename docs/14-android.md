@@ -730,6 +730,13 @@ adb -s "$ANDROID_SERIAL" install -r android/app/build/outputs/apk/debug/app-debu
 adb -s "$ANDROID_SERIAL" shell am start -S -n dev.hird.android.media/dev.hird.android.ui.MediaScene --ei seconds 60 --ei streams 4 --ez dock true
 ```
 
+For the [emulator measurements](18-desktop.md#android-measurements-on-yaac-phone-rust-release-opt-level-2-lto-off-16-codegen-units-non-debuggable-apk),
+the API 36 AVD used host graphics (NVIDIA RTX 2060), two cores and 2048 MiB RAM.
+Gradle built the non-debuggable scene offline with `-x :app:lintVitalDebug` because
+the lint plugin was absent from the local cache. This flag only applies to the
+measurement build. For the small filter correctness tests run
+`cargo test -p hird-android --features media-scene exports::media::tests`.
+
 The [scene gestures](design/android-screens.md#desktop-video-test-scenes-developer-build-only)
 exercise both placements. Use `--ez script true` for two seconds of normal video,
 two seconds of transposed frames in bursts of four, four seconds of silence

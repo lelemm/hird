@@ -675,7 +675,7 @@ touch. A second frame adds the side pane with a diff beside the chat.
 The [offline scene](../14-android.md#viewer-local-video-test) uses the connected desktop
 layout with a synthetic picture and an optional offline thread panel. There is no launcher
 or control in the shipping UI. The same desktop View paints the picture, local video and
-then the pointer. The key row, chat and menus stay above the View. Covering the keyboard,
+then the pointer. The key row, chat and menus stay above the View. Showing the keyboard,
 opening the dock or turning the phone changes the available area.
 
 * With default placement the pattern fits a rectangle in remote pixels. Pinch to zoom
@@ -689,3 +689,12 @@ opening the dock or turning the phone changes the available area.
 * Check `--ez dock true` in portrait (thread below) and landscape (thread at right),
   then drag the divider. Float the thread and reopen it from the bubble. Repeat in
   full screen. The test thread has static text and no connection.
+
+On the API 36 `yaac-phone` emulator (1080 × 2400, 420 dpi), four clipped videos
+in the docked scene each showed 364 × 273 px in portrait and 486 × 365 px in
+full-screen landscape. At 100% zoom in portrait without the dock, moving the
+virtual cursor to the right edge panned the desktop 200 px. The right video’s
+left edge moved from x = 672 to x = 472 with it. A floating tile moved from
+(540, 1525) to (116, 666), then grew from 508 × 285 to 760 × 428. The scripted
+scene switched to portrait frames, paused in the last bounds, resumed in
+landscape and cleared back to the picture.
