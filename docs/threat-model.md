@@ -375,7 +375,8 @@ inspection executes catalog files, and neither alters a loaded revision.
 [Network exposure](#network-exposure).
 
 - **The extension is a trust boundary.** It runs in the user's browser with `debugger`, `tabs`,
-  `storage` and `alarms`, and can drive any tab of its profile. It acts only for a `hirdd` that
+  `tabGroups` (P736: it gathers HIRD's own tabs in a group named "HIRD"; it reads and changes
+  no other group), `storage` and `alarms`, and can drive any tab of its profile. It acts only for a `hirdd` that
   proved it holds the profile's pairing secret, dials only `ws://127.0.0.1:<the paired port>`,
   never listens, and carries out only its fixed list of tab, window and debugger operations.
   The GitHub release builds the zip reproducibly from `extension/` with

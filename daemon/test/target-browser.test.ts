@@ -253,6 +253,7 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   assert.deepEqual(placed.pairing!.grants, [], "no thread may use it yet");
   assert.match(placed.pairing!.browserVersion ?? "", /\d+\./);
   assert.equal(service.bridge.connections.get(placed.pairing!.id)?.info.passkeyGuard, true);
+  assert.equal(service.bridge.connections.get(placed.pairing!.id)?.info.tabGroup, true);
 
   // The agents' tools. Listing needs no permission; the first tool beyond it asks the user (P680).
   const thread = "thread-1";
@@ -311,6 +312,14 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   const opened2 = await service.userTab(thread2, { kind: "open", url: url + "?cast" } as any);
   assert.equal(opened2.tabs.length, 1);
   const castTab = opened2.tabs[0].tab;
+  {
+    // HIRD's tabs gather in one "HIRD" group (P736): the agent's tab and this one share it.
+    const conn = service.bridge.connections.get(placed.pairing!.id)!;
+    const ids = [...(service as any).tabs.values()].filter((x: any) => x.name === castTab || x.name === tab).map((x: any) => x.tabId);
+    const groups = await Promise.all(ids.map(async (tabId: number) => (await conn.call("tabs.get", { tabId })).groupId));
+    assert.ok(groups[0] >= 0 && groups.every((g: number) => g === groups[0]), `one HIRD group (${groups})`);
+    assert.equal((await conn.call("tabs.groupHird", { tabId: ids[0] })).title, "HIRD", "named, and found again by its name");
+  }
   await until("the user's tab to load", () => notes.some(n => n.method === "targetBrowser/tabsChanged" && n.params.threadId === thread2
     && n.params.tabs[0]?.title === "Spike page" && !n.params.tabs[0].loading));
   // Read past HIRD's agent path, which would itself turn focus emulation on.
