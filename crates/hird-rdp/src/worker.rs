@@ -127,7 +127,7 @@ fn config(options: &Options, method: &mut Method) -> Config {
             let (user, domain) = c.split();
             (user, std::mem::take(&mut c.password), domain)
         }
-        Method::Entra(_) | Method::RemoteScreen => (String::new(), String::new(), None),
+        Method::Entra(_) | Method::RemoteScreen | Method::Inspect(_) => (String::new(), String::new(), None),
     };
     let platform = if cfg!(windows) {
         MajorPlatformType::WINDOWS
@@ -148,8 +148,8 @@ fn config(options: &Options, method: &mut Method) -> Config {
         monitor_extended_layout: None,
         relative_mouse_input: false,
         // Exactly one method is offered (P691): the probe said which the server accepts.
-        enable_tls: matches!(method, Method::RemoteScreen),
-        enable_credssp: matches!(method, Method::Password(_)),
+        enable_tls: matches!(method, Method::RemoteScreen | Method::Inspect(crate::SecurityProtocol::Tls)),
+        enable_credssp: matches!(method, Method::Password(_) | Method::Inspect(crate::SecurityProtocol::Nla)),
         enable_standard_rdp_security: false,
         credentials: RdpCredentials::UsernamePassword { username, password },
         domain,
@@ -215,15 +215,21 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
     // The connector only reports this address to the server; the stream is the tunnel's.
     let mut connector = ClientConnector::new(config(options, &mut method), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
         .with_static_channel(channels);
-    if matches!(method, Method::Entra(_)) {
+    if matches!(method, Method::Entra(_) | Method::Inspect(crate::SecurityProtocol::Entra)) {
         connector = connector.with_entra_auth();
     }
     let should_upgrade = ironrdp_blocking::connect_begin(&mut framed, &mut connector).map_err(|e| failure(&e))?;
     let pipe = framed.into_inner_no_leftover();
     let (tls, public_key, certificate) = crate::tls::upgrade(pipe, &options.server_name, options.certificate.as_deref())?;
+    if matches!(method, Method::Inspect(_)) {
+        let name = tls.conn.peer_certificates().and_then(|chain| chain.first()).and_then(|cert| crate::tls::common_name(cert.as_ref()));
+        *lock(&shared.status) = Status::Inspected { sha256: certificate, name };
+        return Ok(None);
+    }
     let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = ironrdp_blocking::Framed::new(tls);
     let connected = match &method {
+        Method::Inspect(_) => unreachable!("inspection stops after TLS"),
         Method::Entra(login) => finalize_entra(connector, &mut framed, login)?,
         Method::Password(_) | Method::RemoteScreen => ironrdp_blocking::connect_finalize(upgraded, connector, &mut framed, &mut NoNetwork, options.server_name.clone().into(), public_key, None)
             .and_then(ironrdp_connector::ConnectionOutcome::into_connected)
@@ -711,6 +717,82 @@ mod tests {
         }
         assert!(resize.deadline.is_none());
         assert!(poll(&mut resize, 10000).is_none());
+    }
+
+    #[test]
+    fn inspection_reads_the_selected_protocols_certificate_before_authentication() {
+        use crate::{SecurityProtocol, Session};
+        use ironrdp_pdu::{nego, x224::X224};
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::net::{TcpListener, TcpStream};
+
+        for (method, offered, selected, name) in [
+            (SecurityProtocol::Nla, nego::SecurityProtocol::HYBRID | nego::SecurityProtocol::HYBRID_EX, nego::SecurityProtocol::HYBRID_EX, "computer.test"),
+            (SecurityProtocol::Entra, nego::SecurityProtocol::RDSAAD, nego::SecurityProtocol::RDSAAD, "device.test"),
+            (SecurityProtocol::Tls, nego::SecurityProtocol::SSL, nego::SecurityProtocol::SSL, "screen.test"),
+        ] {
+            let cert = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
+            let sha256 = crate::tls::fingerprint(cert.cert.der().as_ref());
+            let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions().unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.cert.der().clone()], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())))
+                .unwrap();
+
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (peer, _) = listener.accept().unwrap();
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            socket.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+            let server = std::thread::spawn(move || {
+                let mut framed = ironrdp_blocking::Framed::new(peer);
+                let (_, request) = framed.read_pdu().unwrap();
+                let X224(request) = ironrdp_core::decode::<X224<nego::ConnectionRequest>>(&request).unwrap();
+                assert_eq!(request.protocol, offered);
+                let confirm = X224(nego::ConnectionConfirm::Response {
+                    flags: nego::ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED, protocol: selected,
+                });
+                framed.write_all(&ironrdp_core::encode_vec(&confirm).unwrap()).unwrap();
+                let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(Arc::new(config)).unwrap(), framed.into_inner_no_leftover());
+                while tls.conn.is_handshaking() {
+                    tls.conn.complete_io(&mut tls.sock).unwrap();
+                }
+                // Dropping the bridge closes TCP without a TLS close-notify. No auth or GCC
+                // application bytes are expected after the inspection handshake.
+                match tls.read(&mut [0; 1]) {
+                    Ok(0) => {}
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+                    result => panic!("unexpected application data after certificate inspection: {result:?}"),
+                }
+            });
+
+            let options = Options { server_name: name.into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+            let session = Session::start(options, Method::Inspect(method), Arc::new(|| {}));
+            let started = Instant::now();
+            let mut buf = [0; 4096];
+            let status = loop {
+                for bytes in session.take_outgoing() {
+                    socket.write_all(&bytes).unwrap();
+                }
+                let status = session.status();
+                if !matches!(status, Status::Connecting) {
+                    break status;
+                }
+                assert!(started.elapsed() < Duration::from_secs(5), "inspection did not finish");
+                match socket.read(&mut buf) {
+                    Ok(0) => session.end_of_stream(),
+                    Ok(n) => session.feed(buf[..n].to_vec()),
+                    Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {}
+                    Err(e) => panic!("loopback TLS: {e}"),
+                }
+            };
+            for bytes in session.take_outgoing() {
+                socket.write_all(&bytes).unwrap();
+            }
+            drop(socket);
+            server.join().unwrap();
+            assert!(matches!(status, Status::Inspected { sha256: seen, .. } if seen == sha256));
+        }
     }
 
     #[test]

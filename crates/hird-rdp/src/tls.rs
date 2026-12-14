@@ -2,7 +2,7 @@
 //!
 //! RDP servers present a self-signed certificate (Windows makes its own), so it is not checked
 //! against a CA but **pinned** (P695): the caller passes the SHA-256 the hub has pinned, or the
-//! one the user accepted from the probe, and any other certificate ends the handshake before a
+//! one the user accepted from an inspection, and any other certificate ends the handshake before a
 //! credential, a token or a key press is sent. CredSSP also binds the password to the
 //! certificate's public key; the pin is what protects TLS-only and Entra sessions.
 
@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Failure;
 
-/// Accepts exactly the pinned certificate (any, with no pin: tests only). The signature over the
+/// Accepts exactly the pinned certificate (any, with no pin: inspection or tests). The signature over the
 /// handshake is still checked, so the server holds the pinned certificate's key.
 #[derive(Debug)]
 struct Pinned {
@@ -107,7 +107,7 @@ pub(crate) fn upgrade<S: Read + Write>(stream: S, server_name: &str, expected: O
 }
 
 /// The subject's common name, if it has one.
-fn common_name(der: &[u8]) -> Option<String> {
+pub(crate) fn common_name(der: &[u8]) -> Option<String> {
     use x509_cert::der::Decode as _;
     let cert = x509_cert::Certificate::from_der(der).ok()?;
     cert.tbs_certificate.subject.0.iter().flat_map(|rdn| rdn.0.iter()).find(|atv| atv.oid == x509_cert::der::asn1::ObjectIdentifier::new_unwrap("2.5.4.3")).and_then(|atv| {

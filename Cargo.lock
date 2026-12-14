@@ -2782,6 +2782,7 @@ dependencies = [
  "ironrdp-svc",
  "picky",
  "png 0.17.16",
+ "rcgen",
  "rustls",
  "serde_json",
  "sha2 0.10.9",

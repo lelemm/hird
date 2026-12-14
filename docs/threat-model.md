@@ -664,10 +664,14 @@ confirmed.
   to the hub, which redeems it with the PKCE verifier it alone holds. The access token and Entra nonce are secrets:
   `desktop/entraSignIn` is in `SECRET_METHODS` (never compressed beside other content), and
   they are never journaled, logged, cached or shown.
-- The server certificate is checked by the session's own TLS verifier against the hub's pin.
-  A typed address needs the user's acceptance before any credential or token is sent; a changed
-  certificate stops before any credential. A discovered endpoint (loopback, the WSL host) pins
-  silently, because its last hop does not leave the target's machine.
+- The session TLS verifier checks the pin scoped to the target, host, port and negotiated
+  sign-in method before credentials, tokens or input reach the desktop. A separate TLS
+  inspection can read a certificate and prove key possession before the hub has a method pin.
+  That connection closes without sending application data. A typed endpoint needs a user
+  decision, or an exact match with its previously trusted legacy pin. A first-use discovered
+  endpoint can bootstrap silently when the inspected certificate matches its discovery result.
+  A different legacy or method certificate requires explicit acceptance. Discovery's alternate
+  certificate cannot replace a pin or qualify a certificate for legacy migration.
 - The target-side Entra route runs only when the server requires Entra (the hub decides from the
   probe and typed failures) and the target can host the page; `desktop/*` daemon methods are
   refused in generic `hub/request` routing, so no window can obtain a token. It writes only
@@ -723,7 +727,7 @@ confirmed.
   the user to update the extension. Sites can fall back to methods with weaker phishing resistance. An organisation that
   requires a passkey or security key can refuse sign-in; the user can sign in on the machine
   with its native prompt instead.
-- The first certificate of a discovered endpoint is trusted without asking (P695).
+- A first-use discovered endpoint can trust its inspected certificate silently when discovery reported the same fingerprint (P695, P733).
 - A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
   runs and see that target's threads; it must not be able to reach other targets or the host
   except through the mesh tools every agent has.

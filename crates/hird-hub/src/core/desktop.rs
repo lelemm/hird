@@ -59,12 +59,12 @@ struct Remembered {
     method: Option<DesktopMethod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     user_name: Option<String>,
+    /// Legacy endpoint-wide pin. An exact match on inspection can migrate it once. Keep the
+    /// last trusted fingerprint here for older hubs reading the store after a downgrade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pinned: Option<String>,
-    /// The certificate the probe reads while the session is shown `pinned`, when they differ:
-    /// a server may present one certificate per sign-in method. Accepted together with it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    probed: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    method_pins: BTreeMap<DesktopMethod, String>,
     /// Typed by the user (kept even when the target does not list it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     saved: bool,
@@ -78,6 +78,19 @@ struct Remembered {
 }
 
 impl Remembered {
+    fn pin(&self, method: &DesktopMethod) -> Option<&String> {
+        self.method_pins.get(method)
+    }
+
+    fn legacy_pin(&self) -> Option<&String> {
+        self.method_pins.is_empty().then_some(self.pinned.as_ref()).flatten()
+    }
+
+    fn set_pin(&mut self, method: DesktopMethod, fingerprint: String) {
+        self.pinned = Some(fingerprint.clone());
+        self.method_pins.insert(method, fingerprint);
+    }
+
     fn teams_mode(&self) -> attach::DesktopTeamsMode {
         use attach::DesktopTeamsMode as M;
         match (self.teams_calls, self.observe_teams) {
@@ -170,6 +183,7 @@ struct Live {
     /// Coalesces wakes from the session's thread.
     woken: Arc<AtomicBool>,
     last: hird_rdp::Status,
+    inspecting: bool,
 }
 
 impl std::fmt::Debug for Live {
@@ -201,6 +215,8 @@ struct Desk {
     entra_attempt: u64,
     /// Which connection attempt is current: a tunnel answer for an older one is discarded.
     connect_attempt: u64,
+    /// Identifies the discovery probe for the current explicit open.
+    probe_attempt: u64,
     /// The machine's identity as its target reported it (hashed).
     machine_id: Option<String>,
     /// The certificate a session was shown instead of the pinned one: the user is asked about
@@ -225,25 +241,44 @@ impl Desk {
         self.failure = failure;
     }
 
-    /// Pins `sha256` if it is still the certificate being decided: what a session was shown,
-    /// else what the probe read. Accepting what the session was shown keeps the probe's own as
-    /// its pair, so the next probe does not ask again about a certificate no session will see.
-    fn accept_certificate(&mut self, sha256: String) -> bool {
-        let probed = self.probe.as_ref().and_then(|p| p.certificate.as_ref()).map(|c| c.sha256.clone());
-        let presented = self.presented.as_ref().map(|c| c.sha256.clone());
-        let deciding = presented.as_ref().or(probed.as_ref());
-        if !deciding.is_some_and(|s| s.eq_ignore_ascii_case(&sha256)) {
-            // An answer about another certificate decides nothing: the question stays as it is.
+    fn reachability_failed(&self) -> bool {
+        self.state == DesktopState::Unavailable
+            || self.failure.as_ref().is_some_and(|f| f.kind == DesktopFailureKind::Unreachable)
+            || self.probe.as_ref().is_some_and(|p| p.reach != DesktopReach::Rdp)
+    }
+
+    fn reset_for_open(&mut self) {
+        self.method = None;
+        if self.reachability_failed() {
+            self.probe = None;
+        }
+    }
+
+    /// Scope first trust to the inspected method. A legacy pin must match the actual TLS
+    /// certificate. For a never-pinned discovered endpoint the probe can bootstrap trust
+    /// only if the inspection presents that exact certificate.
+    fn inspection_trusted(&self, fingerprint: &str) -> bool {
+        let bootstrap = self.remembered.legacy_pin().map(String::as_str).or_else(|| {
+            if !matches!(self.kind, DesktopEndpointKind::ThisMachine | DesktopEndpointKind::WindowsHost) || self.remembered.pinned.is_some() {
+                return None;
+            }
+            self.probe.as_ref()?.certificate.as_ref().map(|c| c.sha256.as_str())
+        });
+        bootstrap.is_some_and(|pin| pin.eq_ignore_ascii_case(fingerprint))
+    }
+
+    fn pin_presented(&mut self, fingerprint: String) -> bool {
+        let Some(method) = self.method.clone() else { return false };
+        if !self.presented.as_ref().is_some_and(|c| c.sha256.eq_ignore_ascii_case(&fingerprint)) {
             return false;
         }
+        self.remembered.set_pin(method, fingerprint);
         self.presented = None;
-        self.remembered.probed = presented.and(probed).filter(|p| !p.eq_ignore_ascii_case(&sha256));
-        self.remembered.pinned = Some(sha256);
         true
     }
 
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
-        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, relay: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, machine_id: None, presented: None }
+        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, relay: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, probe_attempt: 0, machine_id: None, presented: None }
     }
 }
 
@@ -257,18 +292,6 @@ pub(super) struct Desktops {
     loaded: bool,
 }
 
-/// What the probe's answer, the remembered choice and the pin say to do next.
-#[derive(Debug, PartialEq, Eq)]
-enum Next {
-    Probe,
-    Certificate,
-    Password,
-    Connect(DesktopMethod),
-    /// Sign in with Entra: on the target when it can host the page.
-    Entra,
-    Fail(DesktopFailure),
-}
-
 fn failure(kind: DesktopFailureKind, message: impl Into<String>) -> DesktopFailure {
     DesktopFailure { kind, code: None, detail: None, message: message.into(), seen_certificate: None, seen_name: None }
 }
@@ -276,39 +299,20 @@ fn failure(kind: DesktopFailureKind, message: impl Into<String>) -> DesktopFailu
 /// The method to use: the remembered one if the server still accepts it, else the first
 /// accepted in the order of P692 (password, Entra, sign in on the remote screen).
 fn choose(probe: &DesktopProbeResult, remembered: Option<&DesktopMethod>) -> Option<DesktopMethod> {
-    let accepted = |m: &DesktopMethod| probe.methods.iter().any(|a| a.accepted && &a.method == m);
+    let accepted = |m: &DesktopMethod| security_protocol(m).is_some() && probe.methods.iter().any(|a| a.accepted && &a.method == m);
     if let Some(m) = remembered.filter(|m| accepted(m)) {
         return Some(m.clone());
     }
     [DesktopMethod::Nla, DesktopMethod::Entra, DesktopMethod::Tls].into_iter().find(|m| accepted(m))
 }
 
-/// The next step for a desktop (pure, for tests).
-fn next_step(kind: &DesktopEndpointKind, probe: Option<&DesktopProbeResult>, remembered: &Remembered, chosen: Option<&DesktopMethod>) -> (Next, Option<String>) {
-    let Some(probe) = probe else { return (Next::Probe, None) };
-    if probe.reach != DesktopReach::Rdp {
-        return (Next::Fail(failure(DesktopFailureKind::Unreachable, probe.reason.clone().unwrap_or_else(|| "The desktop cannot be reached.".into()))), None);
-    }
-    let Some(method) = chosen.filter(|m| probe.methods.iter().any(|a| a.accepted && &a.method == *m)).cloned().or_else(|| choose(probe, remembered.method.as_ref())) else {
-        return (Next::Fail(failure(DesktopFailureKind::Negotiation, probe.reason.clone().unwrap_or_else(|| "This server accepts none of the ways HIRD signs in.".into()))), None);
-    };
-    let Some(cert) = probe.certificate.as_ref() else {
-        return (Next::Fail(failure(DesktopFailureKind::Other, "The server's certificate could not be read.")), None);
-    };
-    let pin = match &remembered.pinned {
-        Some(p) if p.eq_ignore_ascii_case(&cert.sha256) => p.clone(),
-        // The pair the user accepted: the probe reads this one, the session is shown the pin.
-        Some(p) if remembered.probed.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&cert.sha256)) => p.clone(),
-        // A changed certificate, or a typed address seen for the first time: ask (P695).
-        Some(_) => return (Next::Certificate, None),
-        None if *kind == DesktopEndpointKind::Typed => return (Next::Certificate, None),
-        // A discovered endpoint's last hop stays on the target's machine: pin silently.
-        None => cert.sha256.clone(),
-    };
+fn security_protocol(method: &DesktopMethod) -> Option<hird_rdp::SecurityProtocol> {
+    use hird_rdp::SecurityProtocol as Protocol;
     match method {
-        DesktopMethod::Nla => (Next::Password, Some(pin)),
-        DesktopMethod::Entra => (Next::Entra, Some(pin)),
-        m => (Next::Connect(m), Some(pin)),
+        DesktopMethod::Nla => Some(Protocol::Nla),
+        DesktopMethod::Entra => Some(Protocol::Entra),
+        DesktopMethod::Tls => Some(Protocol::Tls),
+        _ => None,
     }
 }
 
@@ -512,12 +516,26 @@ impl Desktops {
             .iter()
             .find(|(r, o)| {
                 *r != desktop
-                    && o.live.is_some()
+                    && o.live.as_ref().is_some_and(|l| !l.inspecting)
                     && o.discovered
                     && o.machine_id.as_ref() == Some(machine)
                     && o.probe.as_ref().and_then(|p| p.certificate.as_ref()).is_some_and(|c| c.sha256.eq_ignore_ascii_case(&sha))
             })
             .map(|(r, _)| r.clone())
+    }
+
+    /// A reachable native route to the failed WSL host, confirmed by discovery's machine ID.
+    fn native_route(&self, desktop: &DesktopRef) -> Option<&DesktopRef> {
+        let d = self.desks.get(desktop)?;
+        let machine = d.machine_id.as_ref().filter(|_| d.discovered && d.kind == DesktopEndpointKind::WindowsHost)?;
+        self.desks.iter().find_map(|(r, other)| {
+            (r.target != desktop.target
+                && other.discovered
+                && other.kind == DesktopEndpointKind::ThisMachine
+                && other.machine_id.as_ref() == Some(machine)
+                && other.probe.as_ref().is_some_and(|p| p.reach == DesktopReach::Rdp))
+                .then_some(r)
+        })
     }
 
     fn entry(&self, desktop: &DesktopRef) -> Option<DesktopEntry> {
@@ -531,9 +549,9 @@ impl Desktops {
             kind: d.kind.clone(),
             name: d.probe.as_ref().and_then(|p| p.certificate.as_ref()).and_then(|c| c.name.clone()).or_else(|| d.remembered.name.clone()),
             probe: d.probe.clone(),
-            method: d.remembered.method.clone(),
+            method: d.method.clone().or_else(|| d.remembered.method.clone()),
             user_name: d.remembered.user_name.clone(),
-            pinned: d.remembered.pinned.clone(),
+            pinned: d.method.as_ref().or(d.remembered.method.as_ref()).and_then(|m| d.remembered.pin(m)).or_else(|| d.remembered.legacy_pin()).cloned(),
             presented: d.presented.clone(),
             state: d.state.clone(),
             failure: d.failure.clone(),
@@ -593,9 +611,11 @@ impl Core {
             desk.kind = e.kind;
             desk.discovered = true;
             desk.machine_id = e.machine_id;
-            if desk.live.is_none() {
+            if desk.live.is_none() && matches!(desk.state, DesktopState::Idle | DesktopState::Failed | DesktopState::Unavailable) {
                 desk.probe = Some(e.probe);
-                desk.set_state(DesktopState::Idle, None);
+                if desk.state == DesktopState::Unavailable {
+                    desk.set_state(DesktopState::Idle, None);
+                }
             }
             changed.push(key);
         }
@@ -621,7 +641,7 @@ impl Core {
         desk.remembered.saved = true;
         self.desktops.save();
         let params = DesktopProbeParams { host: desktop.host.clone(), port: desktop.port };
-        if self.send::<DesktopProbe>(&desktop.target, &params, Pending::DesktopProbe { desktop: desktop.clone(), reply: Some((client, id.clone())) }) {
+        if self.send::<DesktopProbe>(&desktop.target, &params, Pending::DesktopProbe { desktop: desktop.clone(), reply: Some((client, id.clone())), attempt: None }) {
             self.flush(&desktop.target);
             None
         } else {
@@ -649,7 +669,18 @@ impl Core {
         Ok(Value::Object(serde_json::Map::new()))
     }
 
-    pub(super) fn desktop_probed(&mut self, target: &TargetId, desktop: &DesktopRef, reply: Option<(ClientKey, RpcId)>, outcome: Result<Value, ErrorObject>) {
+    pub(super) fn desktop_probed(&mut self, target: &TargetId, desktop: &DesktopRef, reply: Option<(ClientKey, RpcId)>, attempt: Option<u64>, outcome: Result<Value, ErrorObject>) {
+        let current = self.desktops.desks.get(desktop).is_some_and(|d| match attempt {
+            Some(attempt) => d.probe_attempt == attempt && d.state == DesktopState::Connecting && d.live.is_none(),
+            None => d.live.is_none() && matches!(d.state, DesktopState::Idle | DesktopState::Failed | DesktopState::Unavailable),
+        });
+        if !current {
+            if let Some((client, id)) = reply {
+                let result = outcome.map(|_| to_value(&self.desktops.entry(desktop)));
+                self.reply(client, id, result);
+            }
+            return;
+        }
         let probed = outcome.and_then(|w| self.decode_typed::<DesktopProbe>(target, w));
         match probed {
             Ok(probe) => {
@@ -664,8 +695,7 @@ impl Core {
                     let entry = self.desktops.entry(desktop);
                     self.reply(client, id, Ok(to_value(&entry)));
                 }
-                let starting = self.desktops.desks.get(desktop).is_some_and(|d| d.state == DesktopState::Connecting && d.live.is_none());
-                if starting {
+                if attempt.is_some() {
                     self.desktop_advance(desktop);
                 } else {
                     self.desktop_changed(desktop);
@@ -687,7 +717,7 @@ impl Core {
             return Err(err(ErrorCode::InvalidParams, "unknown desktop"));
         };
         // One session per server: the same server reached another way joins the session it has.
-        let desktop = if d.live.is_none() { self.desktops.alias_with_session(&p.desktop).unwrap_or_else(|| p.desktop.clone()) } else { p.desktop.clone() };
+        let desktop = if d.live.is_none() && !d.reachability_failed() { self.desktops.alias_with_session(&p.desktop).unwrap_or_else(|| p.desktop.clone()) } else { p.desktop.clone() };
         let stream = self.next_attach_stream();
         let adaptive = p.adaptive_tiles && p.atomic_pictures && p.client_pointer;
         let paced_pictures = p.paced_pictures && adaptive;
@@ -731,7 +761,7 @@ impl Core {
             }
             let _ = self.tx.send(CoreEvent::Desktop(Event::Wake(p.desktop.clone())));
         } else if starting {
-            desk.method = None;
+            desk.reset_for_open();
             self.desktop_advance(&p.desktop);
         }
         let entry = self.desktops.entry(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
@@ -744,36 +774,45 @@ impl Core {
 
     /// Moves a desktop to its next step.
     fn desktop_advance(&mut self, desktop: &DesktopRef) {
-        let Some(d) = self.desktops.desks.get(desktop) else { return };
-        let (next, pin) = next_step(&d.kind, d.probe.as_ref(), &d.remembered, d.method.as_ref());
-        match next {
-            Next::Probe => {
-                let params = DesktopProbeParams { host: desktop.host.clone(), port: desktop.port };
-                if self.send::<DesktopProbe>(&desktop.target, &params, Pending::DesktopProbe { desktop: desktop.clone(), reply: None }) {
-                    self.flush(&desktop.target);
-                    self.desktop_set(desktop, DesktopState::Connecting, None);
-                } else {
-                    self.desktop_set(desktop, DesktopState::Unavailable, Some(failure(DesktopFailureKind::Unreachable, "The target is offline.")));
-                }
+        let Some(d) = self.desktops.desks.get_mut(desktop) else { return };
+        let Some(probe) = d.probe.as_ref() else {
+            d.probe_attempt = d.probe_attempt.wrapping_add(1);
+            let attempt = d.probe_attempt;
+            let params = DesktopProbeParams { host: desktop.host.clone(), port: desktop.port };
+            if self.send::<DesktopProbe>(&desktop.target, &params, Pending::DesktopProbe { desktop: desktop.clone(), reply: None, attempt: Some(attempt) }) {
+                self.flush(&desktop.target);
+                self.desktop_set(desktop, DesktopState::Connecting, None);
+            } else {
+                self.desktop_set(desktop, DesktopState::Unavailable, Some(failure(DesktopFailureKind::Unreachable, "The target is offline.")));
             }
-            Next::Certificate => self.desktop_set(desktop, DesktopState::NeedsCertificate, None),
-            Next::Password => {
-                self.desktop_pin(desktop, pin);
-                self.desktop_set(desktop, DesktopState::NeedsPassword, None);
+            return;
+        };
+        if probe.reach != DesktopReach::Rdp {
+            let mut message = probe.reason.clone().unwrap_or_else(|| "The desktop cannot be reached.".into());
+            if let Some(target) = self.desktops.native_route(desktop).and_then(|r| self.targets.get(&r.target)).filter(|t| t.conn.as_ref().is_some_and(|c| c.ready)) {
+                message.push_str(&format!(" Select This machine on {} to connect directly.", target.def.name));
             }
-            Next::Connect(method) => {
-                self.desktop_pin(desktop, pin);
-                let session = match method {
-                    DesktopMethod::Tls => hird_rdp::Method::RemoteScreen,
-                    _ => return,
-                };
-                self.desktop_connect(desktop, session);
-            }
-            Next::Entra => {
-                self.desktop_pin(desktop, pin);
-                self.desktop_entra_begin(desktop);
-            }
-            Next::Fail(f) => self.desktop_set(desktop, DesktopState::Failed, Some(f)),
+            self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Unreachable, message)));
+            return;
+        }
+        let preferred = d.method.as_ref().or(d.remembered.method.as_ref());
+        let Some(method) = choose(probe, preferred) else {
+            let message = probe.reason.clone().unwrap_or_else(|| "This server accepts none of the ways HIRD signs in.".into());
+            self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Negotiation, message)));
+            return;
+        };
+        let Some(protocol) = security_protocol(&method) else { return };
+        let pinned = d.remembered.pin(&method).is_some();
+        d.method = Some(method.clone());
+        if !pinned {
+            self.desktop_connect(desktop, hird_rdp::Method::Inspect(protocol));
+            return;
+        }
+        match method {
+            DesktopMethod::Nla => self.desktop_set(desktop, DesktopState::NeedsPassword, None),
+            DesktopMethod::Entra => self.desktop_entra_begin(desktop),
+            DesktopMethod::Tls => self.desktop_connect(desktop, hird_rdp::Method::RemoteScreen),
+            _ => {}
         }
     }
 
@@ -856,16 +895,6 @@ impl Core {
         }
     }
 
-    fn desktop_pin(&mut self, desktop: &DesktopRef, pin: Option<String>) {
-        if let (Some(pin), Some(d)) = (pin, self.desktops.desks.get_mut(desktop))
-            && d.remembered.pinned.as_deref() != Some(pin.as_str())
-        {
-            d.remembered.pinned = Some(pin);
-            d.remembered.probed = None;
-            self.desktops.save();
-        }
-    }
-
     /// `hub/desktop/answer`.
     pub(super) fn desktop_answer(&mut self, p: DesktopAnswerParams) -> Result<Value, ErrorObject> {
         self.desktops_loaded();
@@ -888,18 +917,13 @@ impl Core {
                 if d.state != DesktopState::NeedsCertificate {
                     return Err(err(ErrorCode::InvalidParams, "this desktop is not asking about a certificate"));
                 }
+                if !d.presented.as_ref().is_some_and(|c| c.sha256.eq_ignore_ascii_case(&sha256)) {
+                    return Err(err(ErrorCode::InvalidParams, "this desktop is asking about another certificate"));
+                }
                 if !accept {
                     self.desktop_set(&desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::CertificateChanged, "The certificate was not trusted.")));
-                } else if d.accept_certificate(sha256) {
+                } else if d.pin_presented(sha256) {
                     self.desktops.save();
-                    self.desktop_advance(&desktop);
-                } else if d.presented.is_some() {
-                    // A late answer about the probe's certificate (another client's, or an older
-                    // prompt): the question about what the session was shown stays open.
-                    self.desktop_changed(&desktop);
-                } else {
-                    // The certificate changed again since it was shown: probe and ask again.
-                    d.probe = None;
                     self.desktop_advance(&desktop);
                 }
             }
@@ -967,12 +991,22 @@ impl Core {
             return;
         }
         let size = d.driver.and_then(|s| self.desktops.viewers.get(&s)).map_or((1280, 800, None), |v| (v.width, v.height, v.scale));
+        let inspecting = matches!(method, hird_rdp::Method::Inspect(_));
+        let certificate = if inspecting {
+            None
+        } else {
+            let Some(pin) = d.method.as_ref().and_then(|m| d.remembered.pin(m)) else {
+                self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Other, "The desktop is missing a certificate pin.")));
+                return;
+            };
+            Some(pin.clone())
+        };
         let options = hird_rdp::Options {
             server_name: d.probe.as_ref().and_then(|p| p.certificate.as_ref()).and_then(|c| c.name.clone()).unwrap_or_else(|| desktop.host.clone()),
             width: size.0.clamp(200, 8192) & !1,
             height: size.1.clamp(200, 8192),
             client_name: "HIRD".into(),
-            certificate: d.remembered.pinned.clone(),
+            certificate,
             scale: size.2,
         };
         let woken = Arc::new(AtomicBool::new(false));
@@ -984,10 +1018,10 @@ impl Core {
                 let _ = tx.send(CoreEvent::Desktop(Event::Wake(key.clone())));
             }
         });
-        let relay = self.desktops.start_relay(desktop);
+        let relay = if inspecting { None } else { self.desktops.start_relay(desktop) };
         let session = hird_rdp::Session::start_with_relay(options, method, wake, relay);
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
-            d.live = Some(Live { session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting });
+            d.live = Some(Live { session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting, inspecting });
         }
         self.desktop_viewers_restart(desktop);
         let params = TunnelOpenParams { host: Some(desktop.host.clone()), port: desktop.port, initial_credit: TUNNEL_CREDIT, opaque: true };
@@ -1096,6 +1130,21 @@ impl Core {
         if changed {
             match status {
                 hird_rdp::Status::Connecting => {}
+                hird_rdp::Status::Inspected { sha256, name } => {
+                    let pending_relay = self.desktops.desks.get_mut(desktop).and_then(|d| d.relay.take());
+                    self.desktop_end(desktop, None);
+                    let Some(d) = self.desktops.desks.get_mut(desktop) else { return };
+                    d.relay = pending_relay;
+                    let trusted = d.inspection_trusted(&sha256);
+                    d.presented = Some(DesktopCertificate { name, dns_names: Vec::new(), sha256: sha256.clone(), not_after: None });
+                    if trusted && d.pin_presented(sha256) {
+                        self.desktops.save();
+                        self.desktop_advance(desktop);
+                    } else {
+                        self.desktop_set(desktop, DesktopState::NeedsCertificate, None);
+                    }
+                    return;
+                }
                 hird_rdp::Status::Connected { .. } => self.desktop_set(desktop, DesktopState::Connected, None),
                 hird_rdp::Status::Closed(reason) => {
                     // The session was shown another certificate than the pinned one, before any
@@ -1406,67 +1455,69 @@ mod tests {
         assert_eq!(choose(&probe(&[], "AA"), None), None);
     }
 
-    #[test]
-    fn a_discovered_endpoint_pins_silently_and_a_typed_one_asks() {
-        let p = probe(&[DesktopMethod::Nla], "AA");
-        let found = next_step(&DesktopEndpointKind::WindowsHost, Some(&p), &Remembered::default(), None);
-        assert_eq!(found, (Next::Password, Some("AA".into())));
-        let typed = next_step(&DesktopEndpointKind::Typed, Some(&p), &Remembered::default(), None);
-        assert_eq!(typed.0, Next::Certificate);
-        let trusted = Remembered { pinned: Some("aa".into()), ..Remembered::default() };
-        assert_eq!(next_step(&DesktopEndpointKind::Typed, Some(&p), &trusted, None).0, Next::Password);
+    fn certificate(sha: &str) -> DesktopCertificate {
+        DesktopCertificate { name: None, dns_names: vec![], sha256: sha.into(), not_after: None }
     }
 
     #[test]
-    fn a_changed_certificate_stops_before_any_credential() {
-        let mut d = Desk::new(DesktopEndpointKind::WindowsHost, Remembered::default());
-        d.probe = Some(probe(&[DesktopMethod::Nla], "AA"));
-        d.set_state(DesktopState::Failed, Some(failure_of(&hird_rdp::Failure::CertificateChanged { seen: "BB".into(), name: None })));
-        assert!(d.probe.is_none());
-        let p = probe(&[DesktopMethod::Nla], "BB");
-        let pinned = Remembered { pinned: Some("AA".into()), ..Remembered::default() };
-        assert_eq!(next_step(&DesktopEndpointKind::WindowsHost, Some(&p), &pinned, None).0, Next::Certificate);
+    fn first_use_can_bootstrap_only_a_discovered_endpoint_with_the_same_certificate() {
+        for (kind, trust) in [(DesktopEndpointKind::ThisMachine, true), (DesktopEndpointKind::Typed, false)] {
+            let mut d = Desk::new(kind, Remembered::default());
+            d.probe = Some(probe(&[DesktopMethod::Nla], "AA"));
+            assert_eq!(d.inspection_trusted("aa"), trust);
+            assert!(!d.inspection_trusted("BB"));
+        }
     }
 
     #[test]
-    fn a_certificate_the_session_was_shown_is_the_one_decided_and_is_not_asked_again() {
-        // The probe read AA and it was pinned silently; the session was shown BB.
-        let mut d = Desk::new(DesktopEndpointKind::ThisMachine, Remembered { pinned: Some("AA".into()), ..Remembered::default() });
-        d.probe = Some(probe(&[DesktopMethod::Nla], "AA"));
-        d.presented = Some(DesktopCertificate { name: None, dns_names: vec![], sha256: "BB".into(), not_after: None });
+    fn legacy_pins_migrate_only_from_the_certificate_the_session_method_presents() {
+        let remembered: Remembered = serde_json::from_str(r#"{"pinned":"AA","probed":"BB"}"#).unwrap();
+        let mut d = Desk::new(DesktopEndpointKind::ThisMachine, remembered);
+        d.probe = Some(probe(&[DesktopMethod::Entra, DesktopMethod::Tls], "BB"));
+        d.method = Some(DesktopMethod::Entra);
+        assert!(d.inspection_trusted("aa"));
+        assert!(!d.inspection_trusted("BB"));
+        d.presented = Some(certificate("AA"));
+        assert!(d.pin_presented("aa".into()));
+        assert_eq!(d.remembered.pin(&DesktopMethod::Entra).map(String::as_str), Some("aa"));
+        assert!(!d.inspection_trusted("AA"), "the other method needs its own decision");
+        assert!(!d.inspection_trusted("BB"));
+    }
+
+    #[test]
+    fn certificate_answers_are_scoped_to_the_presented_certificate_and_method() {
+        let mut remembered = Remembered::default();
+        remembered.set_pin(DesktopMethod::Entra, "AA".into());
+        let mut d = Desk::new(DesktopEndpointKind::Typed, remembered);
+        d.method = Some(DesktopMethod::Tls);
+        d.probe = Some(probe(&[DesktopMethod::Entra, DesktopMethod::Tls], "BB"));
+        d.presented = Some(certificate("CC"));
         d.set_state(DesktopState::NeedsCertificate, None);
-        assert!(d.presented.is_some() && d.probe.is_some(), "the question stays open with the probe");
-        // An answer about the probe's certificate is not an answer about the one presented.
-        let mut stale = Desk::new(DesktopEndpointKind::ThisMachine, d.remembered.clone());
-        stale.probe.clone_from(&d.probe);
-        stale.presented.clone_from(&d.presented);
-        assert!(!stale.accept_certificate("AA".into()));
-        assert_eq!(stale.remembered.pinned.as_deref(), Some("AA"), "nothing new is pinned");
-        assert_eq!(stale.presented.as_ref().map(|c| c.sha256.as_str()), Some("BB"), "and the question about BB stays open");
-        // Accepting BB pins it for the session and keeps AA as the probe's side of the pair.
-        assert!(d.accept_certificate("bb".into()));
-        assert_eq!((d.remembered.pinned.as_deref(), d.remembered.probed.as_deref()), (Some("bb"), Some("AA")));
-        let (next, pin) = next_step(&d.kind, d.probe.as_ref(), &d.remembered, None);
-        assert_eq!((next, pin.as_deref()), (Next::Password, Some("bb")), "the session is held to what it was shown");
-        // A third certificate from the probe is a change again.
-        assert_eq!(next_step(&d.kind, Some(&probe(&[DesktopMethod::Nla], "CC")), &d.remembered, None).0, Next::Certificate);
-        // Accepting a certificate the probe read ends the pair.
-        d.probe = Some(probe(&[DesktopMethod::Nla], "CC"));
-        assert!(d.accept_certificate("CC".into()));
-        assert_eq!((d.remembered.pinned.as_deref(), d.remembered.probed.as_deref()), (Some("CC"), None));
-        // Leaving the question drops what was presented.
-        d.presented = Some(DesktopCertificate { name: None, dns_names: vec![], sha256: "DD".into(), not_after: None });
-        d.set_state(DesktopState::Idle, None);
-        assert!(d.presented.is_none());
+        assert!(!d.pin_presented("BB".into()));
+        assert_eq!(d.presented.as_ref().map(|c| c.sha256.as_str()), Some("CC"));
+        assert!(d.pin_presented("cc".into()));
+        assert_eq!(d.remembered.pin(&DesktopMethod::Tls).map(String::as_str), Some("cc"));
+        assert_eq!(d.remembered.pin(&DesktopMethod::Entra).map(String::as_str), Some("AA"));
+        d.probe = Some(probe(&[DesktopMethod::Entra, DesktopMethod::Tls], "DD"));
+        assert_eq!(d.remembered.pin(&DesktopMethod::Entra).map(String::as_str), Some("AA"));
     }
 
     #[test]
-    fn tls_only_connects_without_asking_and_no_probe_means_probe() {
-        let p = probe(&[DesktopMethod::Tls], "AA");
-        assert_eq!(next_step(&DesktopEndpointKind::ThisMachine, Some(&p), &Remembered::default(), None).0, Next::Connect(DesktopMethod::Tls));
-        assert_eq!(next_step(&DesktopEndpointKind::ThisMachine, None, &Remembered::default(), None).0, Next::Probe);
-        let none = probe(&[], "AA");
-        assert!(matches!(next_step(&DesktopEndpointKind::ThisMachine, Some(&none), &Remembered::default(), None).0, Next::Fail(_)));
+    fn explicit_reopen_discards_cached_reachability_failure() {
+        let mut d = Desk::new(DesktopEndpointKind::WindowsHost, Remembered::default());
+        d.probe = Some(DesktopProbeResult { reach: DesktopReach::Timeout, ..probe(&[], "AA") });
+        d.set_state(DesktopState::Failed, Some(failure(DesktopFailureKind::Unreachable, "timed out")));
+        d.reset_for_open();
+        assert!(d.probe.is_none());
+        // A failed tunnel can also follow a successful probe.
+        d.probe = Some(probe(&[DesktopMethod::Nla], "AA"));
+        d.reset_for_open();
+        assert!(d.probe.is_none());
+        // An ordinary sign-in failure can reuse a successful probe.
+        d.probe = Some(probe(&[DesktopMethod::Nla], "AA"));
+        d.set_state(DesktopState::Failed, Some(failure(DesktopFailureKind::SignInRefused, "refused")));
+        d.reset_for_open();
+        assert!(d.probe.is_some());
     }
 
     #[test]
@@ -1579,7 +1630,7 @@ mod tests {
             hird_rdp::Method::RemoteScreen,
             Arc::new(|| {}),
         );
-        desktops.desks.get_mut(&r("a")).unwrap().live = Some(Live { session: live, remote: None, early: Vec::new(), woken: Arc::new(AtomicBool::new(false)), last: hird_rdp::Status::Connecting });
+        desktops.desks.get_mut(&r("a")).unwrap().live = Some(Live { session: live, remote: None, early: Vec::new(), woken: Arc::new(AtomicBool::new(false)), last: hird_rdp::Status::Connecting, inspecting: false });
         assert_eq!(desktops.alias_with_session(&r("b")), Some(r("a")), "same machine, same certificate");
         assert_eq!(desktops.alias_with_session(&r("c")), None, "the same certificate on another machine is another desktop");
         assert_eq!(desktops.alias_with_session(&r("d")), None, "no machine identity, no alias");
