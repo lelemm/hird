@@ -229,6 +229,7 @@ fn the_address_field_asks_for_suggestions_once_typing_pauses() {
     assert!(c.state.target_browser.suggest.is_none());
     settle(&mut c, &hub);
     assert_eq!(asked(&hub).len(), 1);
+}
 
 /// P746: a thread with no chosen profile learns again where its agents go when the target's
 /// profiles change (`targetBrowser/changed`), since `hirdd` sends it no `tabsChanged`.
