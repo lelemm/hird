@@ -623,6 +623,12 @@ and the extension is not reloaded.
   screencast would take them over), or no frame comes within 5 s, or the picture is of an
   element, `Page.captureScreenshot` is used, also bounded by 5 s: "The page did not draw a
   picture in time".
+- **A zoomed-out page.** A page laid out wider than a phone's screen (a cast to the phone
+  emulates its viewport) is shown zoomed out. Input takes the page's CSS pixels; screencast
+  frames and the DevTools overlay are in viewport pixels. A picture's area is the visual
+  viewport in CSS pixels (the frame's size divided by the page's scale), so its pixels still map
+  exactly; a JPEG of such a page is then smaller than its CSS size, and the observation's
+  scale says so.
 - **Acting on a picture.** A pointer action that names `observation` takes its points in that
   picture's pixels and maps them to the page exactly. Before anything is sent, the page is read
   again (its scroll position and size on the page's own thread, in a HIRD isolated world that

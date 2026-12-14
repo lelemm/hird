@@ -20,6 +20,19 @@ export interface Geometry {
   zoom: number;
   /** Device pixels per CSS pixel. */
   dpr: number;
+  /**
+   * The visual viewport: its offset in the layout viewport and size, in CSS pixels, and its
+   * scale (viewport pixels per CSS pixel; below 1 when a page laid out wider than a phone's
+   * screen is zoomed out). Input takes CSS pixels; the DevTools overlay and screencast frames
+   * are in viewport pixels.
+   */
+  visual: { x: number; y: number; width: number; height: number; scale: number };
+}
+
+/** A point in viewport CSS pixels as viewport pixels (the overlay's and the frames' space). */
+export function toViewportPixels(g: Pick<Geometry, "visual"> | null | undefined, p: Point): Point {
+  if (!g) return p;
+  return { x: (p.x - g.visual.x) * g.visual.scale, y: (p.y - g.visual.y) * g.visual.scale };
 }
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
@@ -27,7 +40,7 @@ type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 /** A HIRD isolated world in the tab's current document, for readings page script cannot fake. */
 export interface World { document?: string; context?: number }
 
-const READ = "JSON.stringify({ x: scrollX, y: scrollY, w: document.documentElement.clientWidth, h: document.documentElement.clientHeight, s: visualViewport ? visualViewport.scale : 1 })";
+const READ = "JSON.stringify({ x: scrollX, y: scrollY, w: document.documentElement.clientWidth, h: document.documentElement.clientHeight, v: visualViewport ? [visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.width, visualViewport.height, visualViewport.scale] : null })";
 
 /**
  * The page's state now. Scroll and size are read on the page's main thread, in an isolated
@@ -47,6 +60,7 @@ export async function geometry(send: Send, world?: World): Promise<Geometry> {
     scroll: { x: Number(v.pageX ?? 0), y: Number(v.pageY ?? 0) },
     zoom: Number(v.zoom ?? 1) * Number(v.scale ?? 1),
     dpr: typeof device === "number" && width > 0 ? device / width : 1,
+    visual: { x: Number(v.offsetX ?? 0), y: Number(v.offsetY ?? 0), width: width, height: Number(v.clientHeight ?? 0), scale: Number(v.scale ?? 1) },
   };
   if (!world || !frame.id) return out;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -61,6 +75,11 @@ export async function geometry(send: Send, world?: World): Promise<Geometry> {
     if (value && [value.x, value.y, value.w, value.h].every(n => typeof n === "number")) {
       out.scroll = { x: value.x, y: value.y };
       out.viewport = { width: Math.round(value.w), height: Math.round(value.h) };
+      if (Array.isArray(value.v) && value.v.every((n: unknown) => typeof n === "number")) {
+        const [x, y, w, h, scale] = value.v;
+        out.visual = { x, y, width: w, height: h, scale };
+        out.zoom = Number(v.zoom ?? 1) * scale;
+      }
       return out;
     }
     world.context = undefined;   // the document changed under it: make the world again, once
@@ -103,7 +122,7 @@ export function imageSize(b64: string): BrowserSize | null {
 
 interface Kept { observation: BrowserObservation; geometry: Geometry }
 
-export interface Frame { data: string; metadata: { deviceWidth?: number; deviceHeight?: number } }
+export interface Frame { data: string; metadata: { deviceWidth?: number; deviceHeight?: number; pageScaleFactor?: number } }
 
 /** A picture that has not come in this long has failed. */
 export const PICTURE_LIMIT_MS = 5000;
@@ -133,8 +152,14 @@ export class Observations {
   private next = 0;
   private readonly kept = new Map<string, Kept>();
   private readonly world: World = {};
+  /** The page as last read (for the agent's cursor, which is drawn in viewport pixels). */
+  last: Geometry | null = null;
 
   constructor(private readonly tab: () => string) {}
+
+  private async read(send: Send): Promise<Geometry> {
+    return this.last = await geometry(send, this.world);
+  }
 
   /** Forget every picture (the tab changed hands or closed). */
   clear(): void { this.kept.clear(); }
@@ -146,8 +171,9 @@ export class Observations {
    */
   async capture(send: Send, format: BrowserImageFormat, area?: { x: number; y: number; width: number; height: number }, frames?: FrameSource): Promise<BrowserScreenshot> {
     for (let attempt = 0; ; attempt++) {
-      const before = await geometry(send, this.world);
-      const region = area ?? { x: 0, y: 0, width: before.viewport.width, height: before.viewport.height };
+      const before = await this.read(send);
+      // The visible part of the page: the visual viewport (the whole layout viewport unless zoomed).
+      const region = area ?? { x: before.visual.x, y: before.visual.y, width: Math.round(before.visual.width) || before.viewport.width, height: Math.round(before.visual.height) || before.viewport.height };
       if (!(region.width > 0 && region.height > 0)) throw new RpcError("invalid_params", "The page has no visible area to capture.");
       const jpeg = format === "jpeg";
       const clip = jpeg || area
@@ -161,7 +187,11 @@ export class Observations {
       if (!area && frames && !frames.casting()) {
         // A page that has just come back to drawing first sends placeholders (1×1 on Edge on
         // Windows): only a frame with the viewport's shape is taken.
-        const size = (f: Frame | null) => f && f.metadata.deviceWidth && f.metadata.deviceHeight ? { w: Math.round(f.metadata.deviceWidth), h: Math.round(f.metadata.deviceHeight) } : null;
+        // Frames are in viewport pixels: divided by the page's scale they are CSS pixels.
+        const size = (f: Frame | null) => {
+          const m = f?.metadata, scale = m?.pageScaleFactor || 1;
+          return m?.deviceWidth && m.deviceHeight ? { w: Math.round(m.deviceWidth / scale), h: Math.round(m.deviceHeight / scale) } : null;
+        };
         const usable = (f: Frame | null) => {
           const css = size(f), img = f ? imageSize(f.data) : null;
           return !!(css && img && img.width >= 16 && img.height >= 16 && Math.abs(img.width / img.height - css.w / css.h) < 0.03);
@@ -188,7 +218,7 @@ export class Observations {
         if (shot === TIMED_OUT) throw new RpcError("internal_error", "The page did not draw a picture in time (its window may be hidden); try again.");
         data = String(shot?.data ?? "");
       }
-      const after = await geometry(send, this.world);
+      const after = await this.read(send);
       if (change(before, after)) {
         if (attempt === 0) continue;
         // The picture would not match any one state of the page: no observation for it.
@@ -216,7 +246,7 @@ export class Observations {
    * the visible page.
    */
   async resolve(send: Send, observation: string | null | undefined, points: Point[]): Promise<Point[]> {
-    const now = await geometry(send, this.world);
+    const now = await this.read(send);
     let out = points;
     if (observation !== undefined && observation !== null) {
       const kept = this.kept.get(observation);
@@ -243,10 +273,10 @@ export class Observations {
   /** Waits (bounded) until the page stops scrolling, for a picture after an action. */
   async settle(send: Send): Promise<void> {
     const since = Date.now();
-    let last = await geometry(send, this.world);
+    let last = await this.read(send);
     while (Date.now() - since < SETTLE_LIMIT_MS) {
       await new Promise(r => setTimeout(r, SETTLE_STEP_MS));
-      const now = await geometry(send, this.world);
+      const now = await this.read(send);
       if (!change(last, now)) return;
       last = now;
     }

@@ -156,7 +156,7 @@ test("points outside the picture or the visible page are refused", async () => {
 });
 
 test("same-document navigation counts as a change", () => {
-  const g: Geometry = { document: "L", url: "http://x/#a", viewport: { width: 1, height: 1 }, scroll: { x: 0, y: 0 }, zoom: 1, dpr: 1 };
+  const g: Geometry = { document: "L", url: "http://x/#a", viewport: { width: 1, height: 1 }, scroll: { x: 0, y: 0 }, zoom: 1, dpr: 1, visual: { x: 0, y: 0, width: 1, height: 1, scale: 1 } };
   assert.match(change(g, { ...g, url: "http://x/#b" })!, /moved to/);
   assert.equal(change(g, { ...g }), null);
 });
@@ -315,4 +315,24 @@ test("a selector picture waits for a drag in flight on the same tab", async () =
   const picture = runOnTab(tab, { kind: "screenshot", tab: "tb-1", selector: "#x" } as any);
   await Promise.all([dragging, picture]);
   assert.ok(sent.indexOf("Runtime.evaluate") > sent.indexOf("mouseReleased"), sent.join(" "));
+});
+
+test("a zoomed-out page (a phone's viewport): frames are viewport pixels, the picture's area CSS pixels", async () => {
+  const { toViewportPixels } = await import("../src/browser/observation.js");
+  // A page laid out at 980 CSS pixels on a 360-pixel phone screen: scale 360/980.
+  const scale = 360 / 980;
+  const send = async (method: string) => {
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 980, clientHeight: 1742, pageX: 0, pageY: 0, offsetX: 0, offsetY: 0, zoom: 1, scale }, visualViewport: { clientWidth: 360 } };
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: "L", url: "http://x/" } } };
+    return {};
+  };
+  // A 360×640 frame (JPEG header for 640×480 stands in; only the shape check reads it).
+  const frame = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0x02, 0x80, 0x01, 0x68, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]).toString("base64");
+  const o = new Observations(() => "tb-1");
+  const shot = await o.capture(send, "jpeg", undefined, { casting: () => false, oneFrame: async () => ({ data: frame, metadata: { deviceWidth: 360, deviceHeight: 640, pageScaleFactor: scale } }) });
+  assert.deepEqual(shot.observation!.area, { width: 980, height: 1742 });
+  assert.deepEqual(shot.observation!.image, { width: 360, height: 640 });
+  // Image pixel 180 is CSS 490.
+  assert.deepEqual((await o.resolve(send, shot.observation!.id, [{ x: 180, y: 320 }]))[0], { x: 490, y: 871 });
+  assert.deepEqual(toViewportPixels(o.last, { x: 490, y: 0 }), { x: 180, y: 0 });
 });
