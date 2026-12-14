@@ -22,7 +22,7 @@ default = ["desktop", "glow", "wgpu", "hub"]
 # (ureq). Without it the crate builds only the window controller that the
 # Android frontend drives (`view_protocol`); each missing piece is a hook in `platform`.
 # Android and the headless Linux hub build it with `default-features = false, features = ["hub"]`.
-desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:flate2", "dep:rustix", "dep:tar", "fontdb/fontconfig"]
+desktop = ["hird-core/teams-calls", "dep:slimcore-arch", "dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:flate2", "dep:rustix", "dep:tar", "fontdb/fontconfig"]
 # The real hub: `hird hub` and attaching to it. Without it the binary runs only `--demo`
 # (a window-only build for UI work).
 hub = ["dep:hird-hub", "dep:ureq"]
@@ -85,6 +85,7 @@ pollster = { version = "1.0.3", optional = true }
 fontdb = { version = "0.24", default-features = false, features = ["fs", "memmap"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+slimcore-arch = { workspace = true, optional = true }
 # The desktop microphone uses ALSA on Linux.
 cpal = { version = "0.17.3", default-features = false, optional = true }
 # The desktop updater reads the release archive and checks install permissions without elevation.
