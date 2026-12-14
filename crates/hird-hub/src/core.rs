@@ -99,6 +99,16 @@ pub(crate) struct AckCandidate {
 /// Internal holder of a blocked thread subscription. Attach clients are numbered from zero.
 const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
 
+/// Attach DATA may carry sensitive content. Even debug-only event dumps
+/// can report only its length.
+pub(crate) struct ClientBytes(pub(crate) Vec<u8>);
+
+impl std::fmt::Debug for ClientBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ClientBytes").field(&self.0.len()).finish()
+    }
+}
+
 /// Everything the core reacts to. Moved once through a channel; boxing the large variants
 /// would only make every match clumsier.
 #[allow(clippy::large_enum_variant)]
@@ -114,7 +124,7 @@ pub(crate) enum CoreEvent {
     /// Remote metadata carries the keepalive socket and current path (P620, P701).
     Attached { client: ClientKey, tx: crate::attach_writer::Sender, remote: Option<crate::tailnet::Remote> },
     /// Raw interactive input from a window.
-    ClientData { client: ClientKey, stream: StreamId, bytes: Vec<u8>, permit: Option<tokio::sync::OwnedSemaphorePermit> },
+    ClientData { client: ClientKey, stream: StreamId, bytes: ClientBytes, permit: Option<tokio::sync::OwnedSemaphorePermit> },
     /// A message from a window.
     FromClient { client: ClientKey, message: Message, queued_at: Instant },
     LoadDumpFinished,
@@ -1042,7 +1052,7 @@ impl Core {
                     },
                 );
             }
-            CoreEvent::ClientData { client, stream, bytes, permit: _permit } => {
+            CoreEvent::ClientData { client, stream, bytes: ClientBytes(bytes), permit: _permit } => {
                 let class = stream.0 & !attach::STREAM_MASK;
                 if class == attach::PICTURE_FRAGMENT_BIT {
                     self.picture_credit(client, stream, &bytes);

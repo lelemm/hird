@@ -145,3 +145,48 @@ impl Reader {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fragments_never_escape_as_terminal_or_partial_data() {
+        let mut reader = Reader::default();
+        let (tx, mut rx) = crate::attach_writer::channel();
+        let id = StreamId(PICTURE_FRAGMENT_BIT | 1);
+        let other = StreamId(PICTURE_FRAGMENT_BIT | 2);
+        let first = vec![0; PICTURE_FRAGMENT_BYTES + 1];
+        *reader.routes.picture.lock().unwrap() = Some((id, tx.realtime(id, 4, None)));
+        assert_eq!(reader.receive(id, first.clone()), Ok(None));
+        assert_eq!(reader.receive(other, vec![1, 2]), Ok(None));
+        assert_eq!(
+            reader.receive(StreamId(REALTIME_BIT | 1), vec![1]),
+            Ok(None)
+        );
+        let mut expected = vec![0; PICTURE_FRAGMENT_BYTES];
+        expected.push(5);
+        assert_eq!(
+            reader.receive(id, vec![1, 5]),
+            Ok(Some((StreamId(1), expected)))
+        );
+        assert!(rx.try_recv().is_some());
+        assert!(rx.try_recv().is_some());
+        assert!(rx.try_recv().is_none());
+        for malformed in [
+            vec![],
+            vec![1],
+            vec![0, 1],
+            vec![2, 1],
+            vec![1; PICTURE_FRAGMENT_BYTES + 2],
+        ] {
+            assert!(reader.receive(id, malformed).is_err());
+        }
+        reader.receive(id, first).unwrap();
+        *reader.routes.picture.lock().unwrap() = Some((other, tx.realtime(other, 4, None)));
+        assert_eq!(
+            reader.receive(other, vec![1, 7]),
+            Ok(Some((StreamId(2), vec![7])))
+        );
+    }
+}

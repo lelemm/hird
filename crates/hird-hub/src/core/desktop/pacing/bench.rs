@@ -4,7 +4,10 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::{client::HubClient, core::CoreEvent};
+use crate::{
+    client::HubClient,
+    core::{ClientBytes, CoreEvent},
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, mpsc};
@@ -44,9 +47,12 @@ async fn realtime_picture_latency() {
                 .expect("stalled picture or missing echo");
         }
     }
-    tokio::time::timeout(Duration::from_secs(90), measure(true, Load::Paced16WithControl))
-        .await
-        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(90),
+        measure(true, Load::Paced16WithControl),
+    )
+    .await
+    .unwrap();
 }
 
 async fn measure(mobile: bool, load: Load) {
@@ -54,7 +60,8 @@ async fn measure(mobile: bool, load: Load) {
     let (writers, _handles) = mpsc::unbounded_channel();
     let wake = Arc::new(Notify::new());
     let reader_wake = wake.clone();
-    let connect = move |address| HubClient::connect_tcp(address, move || reader_wake.notify_one()).unwrap();
+    let connect =
+        move |address| HubClient::connect_tcp(address, move || reader_wake.notify_one()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let proxy;
     let mut client;
@@ -101,7 +108,9 @@ async fn measure(mobile: bool, load: Load) {
         let mut pictures = Pictures::new(PICTURE, kib / 4);
         assert!(client.pace_pictures(Some(PICTURE)));
         let Some(CoreEvent::ClientData {
-            stream: CREDIT, bytes, ..
+            stream: CREDIT,
+            bytes: ClientBytes(bytes),
+            ..
         }) = core.recv().await
         else {
             panic!("missing ready")
@@ -112,8 +121,8 @@ async fn measure(mobile: bool, load: Load) {
         None
     };
 
-    let up = client.realtime(AUDIO, 512, None);
-    let down = tx.realtime(AUDIO, 512, None);
+    let up = client.realtime(AUDIO, 128, None);
+    let down = tx.realtime(AUDIO, 128, None);
     let (echo, mut echoes) = mpsc::unbounded_channel();
     let _guard = client.listen_realtime(AUDIO, move |bytes| {
         echo.send((Instant::now(), bytes)).unwrap();
@@ -157,11 +166,11 @@ async fn measure(mobile: bool, load: Load) {
                     probing = waiting || sent.len() < 200;
                 }
                 event = core.recv() => match event {
-                    Some(CoreEvent::ClientData { stream: AUDIO, bytes, .. }) => {
+                    Some(CoreEvent::ClientData { stream: AUDIO, bytes: ClientBytes(bytes), .. }) => {
                         echoed.push(Instant::now());
                         assert!(down.send(bytes).is_ok());
                     }
-                    Some(CoreEvent::ClientData { stream: CREDIT, bytes, .. }) => {
+                    Some(CoreEvent::ClientData { stream: CREDIT, bytes: ClientBytes(bytes), .. }) => {
                         pictures.as_mut().unwrap().credit(&tx, &bytes);
                     }
                     other => panic!("unexpected event {other:?}"),
@@ -192,7 +201,12 @@ async fn measure(mobile: bool, load: Load) {
     assert_eq!(received.len(), echoed.len());
     if let Some(i) = control {
         let (a, b, c) = (sent.remove(i), echoed.remove(i), received.remove(i));
-        eprintln!("64 KiB control up {:.3?}, down {:.3?}, RTT {:.3?}", b - a, c - b, c - a);
+        eprintln!(
+            "64 KiB control up {:.3?}, down {:.3?}, RTT {:.3?}",
+            b - a,
+            c - b,
+            c - a
+        );
     }
     let report = |from: &[Instant], to: &[Instant]| {
         let mut times: Vec<_> = from.iter().zip(to).map(|(a, b)| *b - *a).collect();

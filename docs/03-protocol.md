@@ -1468,6 +1468,22 @@ slow or lossy window link (a phone on mobile data) from carrying what it does no
 
 The journal, its numbering and replay between the hub and `hirdd` are unchanged.
 
+### Realtime attach DATA and paced pictures (P717, Proposed)
+
+The attach allocator uses the low 28 bits of a stream id. The upper nibble
+selects a negotiated stream class. Ordinary streams keep zero. Class 4 carries
+picture fragments and their reverse credit. Classes 8–15 are reserved for
+realtime DATA with stream-specific negotiation. A receiver without a handler
+discards these frames. No new frame kind or protocol version is involved.
+
+Both writers check a priority FIFO before selecting ordinary packets. A stream
+has a bounded quota, shared by its sender clones, and can set a queue deadline.
+The connection accepts up to 128 queued priority frames of at most 65,600 bytes
+each, including any stream header. Enqueue is nonblocking and reports saturation.
+Dropping the last sender cancels its queued packets. Realtime DATA skips stream
+compression and ends the batch. A write already handed to the socket cannot be
+preempted. See [desktop flow control](18-desktop.md#paced-pictures-p717-proposed).
+
 ## Versioning and compatibility
 
 **Decided.** The protocol version is negotiated **once per connection, in the handshake**.

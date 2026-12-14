@@ -642,7 +642,7 @@ Attach protocol (client → hub), *Proposed*:
 | --- | --- |
 | `hub/desktop/list` | The desktops of every target and the saved typed ones, with their probe, remembered method and state; changes arrive as `hub/desktop/changed` |
 | `hub/desktop/add` / `remove` | Save or forget a typed address (and its pin) |
-| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures? }` → `{ stream, desktop }` joins or starts the session. Frames arrive on `stream`. |
+| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures?, adaptiveTiles?, pacedPictures? }` → `{ stream, desktop, pacedPictures? }` joins or starts the session. Frames arrive on `stream`. |
 | `hub/desktop/pointer` | Hub → opted-in viewer, `{ stream, position?, shape? }`. Shape is `arrow`, `hidden` or `bitmap` with width, height, hotspot and base64 straight-alpha RGBA up to 384 × 384. |
 | `hub/desktop/answer` | A sign-in step: the method, a certificate decision, user name and password (a secret method), or the Entra code from the client's browser |
 | `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |
@@ -664,6 +664,30 @@ AVC444 received graphics version 10.7 with flags 0x02. A 1080p Notepad drag prod
 ClearCodec and 12 progressive surface updates, with no AVC payload. Offering AVC420 alone
 gave 8.1 with the AVC bit cleared. This result applies to that server and workload.
 Forwarding AVC alone would leave these viewers without the desktop.
+
+### Paced pictures (P717, Proposed)
+
+A viewer needing low-latency streams can request `pacedPictures` alongside
+`adaptiveTiles`, `atomicPictures` and `clientPointer`. Both directions use
+the existing attach connection. The hub confirms `pacedPictures` in the open
+result. Without confirmation the old picture transport applies. Ordinary opens
+continue to use that path.
+
+For a grant, the reader sends one byte `0` on the picture id ORed with
+`0x40000000` after installing the route. This grants four fragments. The hub
+sends each original opaque picture DATA frame on that id as ordered pieces of
+4,096 bytes (the final piece may be shorter), each prefixed by 0 for more or 1
+for final. A one-byte `1` from the reader returns one fragment credit. The
+reader reconstructs the original frame before waking the viewer. The picture
+decoder, reference and one ACK per complete picture stay the same, including
+the lossless fallback. Hiding retires the route.
+
+A full-size 512 KiB tile piece occupies about 4.2 seconds at 1 Mbit/s. The
+fragment window bounds the picture bytes already ahead of a priority message
+on that stream to 16 KiB plus headers. At 1 Mbit/s that is about 131 ms of
+serialization. Other traffic, link stalls and the underlying TCP path can add
+delay. Run `cargo test -p hird-hub --lib realtime_picture_latency -- --ignored --nocapture`
+on Unix to compare 4, 8 and 16 KiB windows with unpaced delivery.
 
 ### Session checks
 

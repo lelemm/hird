@@ -19,7 +19,7 @@ pub(crate) enum Packet {
     Rpc(Message),
     Data(StreamId, Vec<u8>),
     OpaqueData(StreamId, Vec<u8>),
-    /// A revoked realtime must not drain queued messages to a former driver.
+    /// Recheck expiry and sender lifetime just before encoding.
     Realtime(StreamId, Vec<u8>, Ticket),
     /// Everything after this packet may be compressed: queued right after the hello answer
     /// that agreed to it, so that answer itself is always plain.
@@ -288,7 +288,8 @@ impl Receiver {
                 }
                 continue;
             }
-            let end_batch = matches!(packet, Packet::Realtime(..) | Packet::OpaqueData(..));
+            let end_batch = matches!(packet, Packet::Realtime(..))
+                || matches!(&packet, Packet::OpaqueData(id, _) if id.0 & hird_protocol::attach::PICTURE_FRAGMENT_BIT != 0);
             let compress = writer.encoder.is_some() && !matches!(packet, Packet::OpaqueData(..) | Packet::Realtime(..));
             let kind = packet.kind();
             if let Err(error) = packet.encode(&mut frame) {
