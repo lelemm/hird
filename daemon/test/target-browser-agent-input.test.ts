@@ -179,7 +179,7 @@ test("a refused input command stops the action, releases, and is reported", asyn
     if (method === "Input.dispatchMouseEvent" && params.type === "mouseMoved" && params.buttons) return Promise.reject(new Error("Debugger is not attached"));
     return Promise.resolve({});
   } };
-  await assert.rejects(new AgentInput(target, fast).run(s => drag(s, [{ x: 0, y: 0 }, { x: 100, y: 0 }], "left", 0, 0)), /The browser refused: Debugger is not attached/);
+  await assert.rejects(new AgentInput(target, fast).run(s => drag(s, [{ x: 0, y: 0 }, { x: 100, y: 0 }], "left", 0, 0)), /The browser refused the input event: Debugger is not attached/);
   const m = sent.filter(s => s.method === "Input.dispatchMouseEvent").map(s => s.params.type);
   assert.deepEqual(m, ["mouseMoved", "mousePressed", "mouseMoved", "mouseReleased"]);
 });
@@ -358,4 +358,57 @@ test("navigation waits for a drag in flight on the same tab", async () => {
   const going = runOnTab(tab, { kind: "navigate", tab: "tb-1", url: "http://y/" } as any);
   await Promise.all([dragging, going]);
   assert.ok(sent.indexOf("navigate") > sent.indexOf("mouseReleased"), sent.join(" "));
+});
+
+test("while the user has control: pictures and reads go on, input and scripts are refused", async () => {
+  const { runOnTab, agentSide } = await import("../src/browser/actions.js");
+  const sent: string[] = [];
+  const send = async (method: string) => {
+    sent.push(method);
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 640, clientHeight: 480, pageX: 0, pageY: 0, zoom: 1, scale: 1 }, visualViewport: { clientWidth: 640 } };
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: "L", url: "http://x/" } } };
+    if (method === "Page.captureScreenshot") return { data: PNG_1x1 };
+    return { result: { value: 1 } };
+  };
+  const side = agentSide(send, () => "tb-1");
+  const tab = { send, state: () => ({ tab: "tb-1", url: "http://x/", title: "", loading: false }), diagnostics: () => [],
+    navigate: async () => {}, history: async () => {}, waitLoad: async () => ({ tab: "tb-1", url: "", title: "", loading: false }), agent: () => side } as any;
+  side.input.block("The user has taken control of this tab.");
+  const shot = await runOnTab(tab, { kind: "screenshot", tab: "tb-1" } as any);
+  assert.equal(shot.kind, "screenshot");
+  await assert.rejects(runOnTab(tab, { kind: "eval", tab: "tb-1", expression: "1" } as any), /taken control/);
+  await assert.rejects(runOnTab(tab, { kind: "move", tab: "tb-1", x: 1, y: 1 } as any), /taken control/);
+  assert.ok(!sent.includes("Input.dispatchMouseEvent"));
+});
+
+test("an input action waits at its gate and is refused in words; a read neither waits nor holds the user's input", async () => {
+  const t = fakeTab();
+  const input = new AgentInput(t.target, fast);
+  input.gate = async () => "The user is pressing in this tab.";
+  await assert.rejects(input.run(s => click(s, { x: 1, y: 1 }, "left", 1, 0)), /user is pressing/);
+  assert.equal(t.mouse().length, 0, "nothing sent");
+  let busyDuringRead = true;
+  await input.run(async () => { busyDuringRead = input.busy; }, { read: true });
+  assert.equal(busyDuringRead, false);
+});
+
+test("taking control while an action waits at the gate stops it", async () => {
+  const t = fakeTab();
+  const input = new AgentInput(t.target, fast);
+  input.gate = async stopped => { while (!stopped()) await new Promise(r => setTimeout(r, 5)); return null; };
+  const waiting = input.run(s => click(s, { x: 1, y: 1 }, "left", 1, 0));
+  await new Promise(r => setTimeout(r, 30));
+  input.block("The user has taken control of this tab.");
+  await assert.rejects(waiting, /taken control/);
+  assert.equal(t.mouse().length, 0, "nothing sent");
+});
+
+test("a picture of an element scrolls the page: refused while the user has control", async () => {
+  const { runOnTab, agentSide } = await import("../src/browser/actions.js");
+  const send = async () => ({});
+  const side = agentSide(send, () => "tb-1");
+  const tab = { send, state: () => ({ tab: "tb-1", url: "http://x/", title: "", loading: false }), diagnostics: () => [],
+    navigate: async () => {}, history: async () => {}, waitLoad: async () => ({ tab: "tb-1", url: "", title: "", loading: false }), agent: () => side } as any;
+  side.input.block("The user has taken control of this tab.");
+  await assert.rejects(runOnTab(tab, { kind: "screenshot", tab: "tb-1", selector: "#x" } as any), /taken control/);
 });

@@ -16,7 +16,14 @@ import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -139,6 +146,38 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
             // Forget the ended cast. The ready transition requests a fresh viewport.
             if (target["showAgain"].flag()) TextAction("Show again", true) { emit("Hide") }
         }
+        // An agent using the tab (P735): its cursor when the frames do not carry it, and a band
+        // with Take control or Hand back.
+        val agent = target["agent"] as? JsonObject
+        if (agent != null) {
+            val cursor = agent["cursor"] as? JsonObject
+            if (cursor != null) AgentCursor(cursor["x"].long?.toFloat() ?: 0f, cursor["y"].long?.toFloat() ?: 0f, cursor["pressed"].flag(), scale)
+            val user = agent["userControl"].flag()
+            Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(colors.panel).padding(horizontal = metrics.m, vertical = metrics.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                T(agent["text"].text ?: "", LocalType.current.ui, colors.text, Modifier.weight(1f))
+                TextAction(agent["button"].text ?: "", true) { emit("AgentControl", mapOf("take" to !user)) }
+            }
+        }
+    }
+}
+
+/** HIRD's agent cursor, as `hirdd` draws it in the tab; glides between positions (CSS pixels). */
+@Composable
+private fun AgentCursor(x: Float, y: Float, pressed: Boolean, density: Float) {
+    val ax by animateFloatAsState(x, tween(120), label = "agentCursorX")
+    val ay by animateFloatAsState(y, tween(120), label = "agentCursorY")
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+        val tx = ax * density
+        val ty = ay * density
+        val u = density
+        val arrow = Path().apply {
+            moveTo(tx, ty); lineTo(tx, ty + 20 * u); lineTo(tx + 5.5f * u, ty + 15.5f * u); lineTo(tx + 14.5f * u, ty + 16 * u); close()
+        }
+        drawPath(arrow, if (pressed) Color(0xFF787880) else Color(0xFF1C1C20))
+        drawPath(arrow, Color.White, style = Stroke(width = 1.5f * u))
     }
 }
 

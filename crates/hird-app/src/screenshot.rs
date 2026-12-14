@@ -42,6 +42,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("schedule-run", "schedule-run"),
     ("schedules-strip", "schedules-strip"),
     ("target-browser-tab", "target-browser-tab"),
+    ("target-browser-agent", "target-browser-agent"),
     ("target-browser-settings", "target-browser-settings"),
     ("browser-permission", "browser-permission"),
     ("wake-active", "wake-active"),
@@ -1266,15 +1267,28 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         schedules_fixture(app, id == "schedules-draft");
         return;
     }
+    if id == "target-browser-agent" {
+        setup(app, "03");
+        target_browser_fixture(app, false, "http://localhost:3000/customers?agent=1");
+        // Show the cast itself: the agent band and the cursor the client draws (P735).
+        let key = app.client.state.selected_thread().expect("a thread").clone();
+        let tab = app.browsers.areas.get(&key).and_then(|a| a.tabs.iter().rev().find(|t| matches!(t.kind, crate::file_pane::TabKind::TargetBrowser(_))).map(|t| t.id));
+        if let (Some(area), Some(tab)) = (app.browsers.areas.get_mut(&key), tab) {
+            area.active = tab;
+            area.chat = false;
+        }
+        app.browsers.fit_window(&key, true, crate::preview_controller::ViewFocus::Pane);
+        return;
+    }
     if matches!(id, "target-browser-tab" | "target-browser-settings") {
         setup(app, "03");
-        target_browser_fixture(app, id == "target-browser-settings");
+        target_browser_fixture(app, id == "target-browser-settings", "http://localhost:3000/customers");
         return;
     }
     if id == "target-browser-suggest" {
         // P737: the user typed "dev" in a new target tab's address field.
         setup(app, "03");
-        target_browser_fixture(app, false);
+        target_browser_fixture(app, false, "http://localhost:3000/customers");
         let key = app.client.state.selected_thread().expect("a thread").clone();
         let tab = app.browsers.target_new_tab(&key);
         app.preview_ui.focus_address = Some(tab);
@@ -3990,7 +4004,7 @@ fn proposal_fixture(app: &mut HirdApp) {
 /// The browser on the target (P638) against the demo hub: the open thread uses the paired "Work"
 /// profile of Edge on its machine and has one tab there, cast with the demo page; or Settings →
 /// Browsers for that machine.
-fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
+fn target_browser_fixture(app: &mut HirdApp, settings: bool, url: &str) {
     let key = app.client.state.selected_thread().expect("a thread").clone();
     if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target) {
         let mut d = t.entry.state.daemon.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({
@@ -4007,7 +4021,7 @@ fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
         return;
     }
     app.client.target_browser_use(&key, Some("p-demo-work"));
-    app.client.target_tab_open(&key, "http://localhost:3000/customers");
+    app.client.target_tab_open(&key, url);
     app.browsers.target_new_tab(&key);
     // The offscreen renderer does not run `logic()`, where the window mirrors the thread's tabs.
     for _ in 0..3 {

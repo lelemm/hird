@@ -47,6 +47,11 @@ export interface CastTarget {
   keepsFocus?: boolean;
   /** A press (a mouse button or a finger down) reached the browser. */
   pressed?(): void;
+  /**
+   * An agent action is in flight on the tab (P735): only releases of the user's presses already
+   * delivered are delivered meanwhile, also of samples queued before it started.
+   */
+  agentActing?(): boolean;
 }
 
 /** Chrome can lose the last change made while a frame awaited acknowledgement. */
@@ -108,6 +113,8 @@ export class Cast {
   private failures = 0;
   /** Presses delivered to the page and not yet released, so a release is never dropped. */
   private readonly held = new Set<string>();
+  /** Presses dropped while an agent acted (P735), whose releases are dropped too. */
+  private readonly suppressed = new Set<string>();
   /** Nothing can be drawn: not frames, not stills (the only case the client is told). */
   private stalled = false;
   private probing = false;
@@ -492,6 +499,22 @@ export class Cast {
           this.dropped++;
           continue;
         }
+        // Decided when it is delivered, not when it arrived: a sample queued before an agent
+        // action started does not reach the page during it, unless it lets go of a press.
+        if (this.t.agentActing?.() && !this.releases(d.sample)) {
+          // Its release, whenever it comes, is not delivered either: the page never saw the press.
+          const k = Cast.holdKey(d.sample);
+          if (k && Cast.presses(d.sample)) this.suppressed.add(k);
+          this.dropped++;
+          continue;
+        }
+        if (this.suppressed.size) {
+          const k = Cast.holdKey(d.sample);
+          if (k && this.suppressed.has(k) && !this.held.has(k)) {
+            this.suppressed.delete(k);
+            if (!Cast.presses(d.sample)) { this.dropped++; continue; }
+          }
+        }
         await this.dispatchBounded(d.sample);
         if ((d.sample.kind === "mouse" && d.sample.mouse?.kind === "down") || (d.sample.kind === "touch" && d.sample.touch?.kind === "down")) this.t.pressed?.();
         this.dispatched++;
@@ -531,6 +554,19 @@ export class Cast {
     if (s.kind === "touch" && s.touch) return "touch";
     if (s.kind === "key" && s.key) return `key:${s.key.code || s.key.key}`;
     return undefined;
+  }
+
+  /** A press of the user's (a button, a finger, a key) was delivered and not yet let go. */
+  get holding(): boolean { return this.held.size > 0 || this.queue.some(d => Cast.presses(d.sample)); }
+
+  /** Whether `s` puts something down (a button, a finger, a key), delivered or still queued. */
+  private static presses(s: TargetBrowserInput): boolean {
+    return (s.kind === "mouse" && s.mouse?.kind === "down") || (s.kind === "touch" && s.touch?.kind === "down") || (s.kind === "key" && s.key?.down === true);
+  }
+
+  /** Of `samples`, those that let go of presses already delivered (P735: they always go through). */
+  releasesOf(samples: TargetBrowserInput[]): TargetBrowserInput[] {
+    return samples.filter(s => this.releases(s));
   }
 
   /** Whether `s` ends a press already delivered. */

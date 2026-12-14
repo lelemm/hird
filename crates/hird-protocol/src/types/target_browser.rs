@@ -508,4 +508,45 @@ pub struct TargetBrowserCastState {
     /// disconnected, the user pressed Cancel on the browser's bar).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
+    /// An agent's use of this tab (P735), whole each time it is sent. Absent from a `hirdd` that
+    /// predates it; its presence is what lets the client offer **Take control**.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<TargetBrowserAgentState>,
+}
+
+/// An agent's use of a cast tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserAgentState {
+    /// An agent is acting on the tab, or did in the last seconds.
+    pub driving: bool,
+    /// The user took control: the agent's input on this tab is refused until handed back.
+    pub user_control: bool,
+    /// The agent's cursor, for the client to draw, when it is not already in the frames (the
+    /// cast is on stills, or the browser could not draw it). Absent: nothing to draw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<TargetBrowserCursor>,
+}
+
+/// Where the agent's cursor is, in the page's CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserCursor {
+    /// Horizontal position.
+    pub x: i32,
+    /// Vertical position.
+    pub y: i32,
+    /// A button is held.
+    pub pressed: bool,
+}
+
+/// Take control of a cast tab from its agent, or hand it back (P735).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserAgentControlParams {
+    /// The cast showing the tab.
+    pub cast: String,
+    /// `true` takes control (the agent's action in flight is stopped, its input refused);
+    /// `false` hands it back.
+    pub take: bool,
 }

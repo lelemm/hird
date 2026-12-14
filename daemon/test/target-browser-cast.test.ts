@@ -526,3 +526,39 @@ test("a screencast cropped to the window gets its viewport set again, a few time
   assert.equal(overrides(), before + 1, "not again within a second");
   await c.stop();
 });
+
+test("the cast knows the user's held presses and lets their releases through (P735)", async () => {
+  const f = fake();
+  const cast = new Cast("c", "t", f.target, viewport);
+  await cast.start();
+  const down = { kind: "mouse", mouse: { t: 1, kind: "down", x: 5, y: 5, button: "left", buttons: 1, clickCount: 1, modifiers: 0 } } as TargetBrowserInput;
+  const up = { kind: "mouse", mouse: { t: 2, kind: "up", x: 5, y: 5, button: "left", buttons: 0, clickCount: 1, modifiers: 0 } } as TargetBrowserInput;
+  const move = { kind: "mouse", mouse: { t: 2, kind: "move", x: 6, y: 6, buttons: 1, modifiers: 0 } } as TargetBrowserInput;
+  assert.equal(cast.holding, false);
+  assert.deepEqual(cast.releasesOf([up, move]), [], "nothing held: nothing to let go");
+  await cast.input([down], undefined);
+  await new Promise(r => setTimeout(r, PLAYOUT_MS + 60));
+  assert.equal(cast.holding, true);
+  assert.deepEqual(cast.releasesOf([move, up]), [up]);
+  await cast.stop();
+});
+
+test("a user press still queued when an agent starts acting is not delivered; a queued press counts as held (P735)", async () => {
+  const f = fake();
+  let acting = false;
+  const cast = new Cast("c", "t", { ...f.target, agentActing: () => acting }, viewport);
+  await cast.start();
+  const down = { kind: "mouse", mouse: { t: 1, kind: "down", x: 5, y: 5, button: "left", buttons: 1, clickCount: 1, modifiers: 0 } } as TargetBrowserInput;
+  await cast.input([down], undefined);
+  assert.equal(cast.holding, true, "queued, not yet delivered, already counts");
+  acting = true;   // the agent starts before the playout delay ends
+  await new Promise(r => setTimeout(r, PLAYOUT_MS + 60));
+  assert.ok(!f.sent.some(s => s.method === "Input.dispatchMouseEvent" && s.params.type === "mousePressed"), "the press was not delivered");
+  assert.equal(cast.holding, false);
+  // The agent is done; the user lets go: the page never saw the press, so it gets no release.
+  acting = false;
+  await cast.input([{ kind: "mouse", mouse: { t: 30, kind: "up", x: 5, y: 5, button: "left", buttons: 0, clickCount: 1, modifiers: 0 } } as TargetBrowserInput], undefined);
+  await new Promise(r => setTimeout(r, PLAYOUT_MS + 60));
+  assert.ok(!f.sent.some(s => s.method === "Input.dispatchMouseEvent" && s.params.type === "mouseReleased"), "no lone release");
+  await cast.stop();
+});

@@ -1815,6 +1815,11 @@ export class Core {
     return {};
   }
 
+  async targetBrowserAgentControl(p: { cast: string; take: boolean }): Promise<Record<string, never>> {
+    await this.targetBrowser.agentControl(String(p.cast), p.take === true);
+    return {};
+  }
+
   async worktreeList(p: { projectId: string }): Promise<WorktreeListResult> {
     const project = this.projects.require(p.projectId);
     const repo = fs.existsSync(project.folder) ? await this.repoOf(project.folder, true) : null;

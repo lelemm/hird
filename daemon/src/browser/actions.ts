@@ -227,7 +227,12 @@ async function pointer(tab: TabDriver, o: { observation?: string | null; observe
   });
   if (!o.observe) return {};
   await side.pictures.settle(tab.send);
-  return { picture: await side.pictures.capture(tab.send, "jpeg", undefined, tab.frames?.()) };
+  return { picture: await shoot(side, () => side.pictures.capture(tab.send, "jpeg", undefined, tab.frames?.())) };
+}
+
+/** An agent's picture never shows the agent's own cursor (P735). */
+function shoot<T>(side: AgentSide, f: () => Promise<T>): Promise<T> {
+  return side.input.cursor ? side.input.cursor.without(f) : f();
 }
 
 /** One action on an existing tab of the calling thread (everything but `list` and `open`). */
@@ -269,8 +274,10 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
           const scroll = await evaluated(tab, { expression: "({ x: scrollX, y: scrollY })", returnByValue: true });
           area = { x: Number(r.x) - Number(scroll?.x ?? 0), y: Number(r.y) - Number(scroll?.y ?? 0), width: Number(r.width), height: Number(r.height) };
         }
-        return side.pictures.capture(tab.send, format, area, tab.frames?.());
-      })) };
+        return shoot(side, () => side.pictures.capture(tab.send, format, area, tab.frames?.()));
+      // A picture of the page is a read; finding an element scrolls the page, which is input:
+      // refused while the user has control, and it waits for the user's press like a click.
+      }, { read: !action.selector })) };
     }
     case "click": {
       // A click by ref or selector finds its element in its turn in the queue; a point is used as given.
@@ -326,8 +333,13 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
       });
       return { kind };
     }
-    case "eval":
+    case "eval": {
+      // A script can do anything a click can: refused while the user has taken control (P735).
+      // Reading the outline (`snapshot`, sensitive fields masked, P731) and pictures stay allowed.
+      const blocked = tab.agent().input.blockedReason;
+      if (blocked) throw new RpcError("invalid_params", blocked);
       return { kind, value: await evaluated(tab, { expression: action.expression, returnByValue: true, awaitPromise: true, userGesture: true }) };
+    }
   }
   throw new RpcError("method_not_found", `this target does not know the browser action ${(action as { kind: string }).kind}`);
 }

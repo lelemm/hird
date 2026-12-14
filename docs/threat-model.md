@@ -480,6 +480,20 @@ inspection executes catalog files, and neither alters a loaded revision.
   as pointer, key and text events the browser dispatches; it is never logged. Choosing a
   profile for a thread (`targetBrowser/use`) does not open it to that thread's agents: they
   still ask in the thread (P680).
+- **The agent's cursor** (P735) is drawn by the browser's DevTools overlay
+  (`Overlay.highlightQuad`) through the debugger the extension already holds, with `DOM.enable`
+  and `Overlay.enable` on only while it is shown. It adds no element to the page and takes no
+  part in hit-testing, so the page's script cannot read or click it; a page can still infer that
+  a debugger is attached, as it already could. It is only drawn while someone can see the tab (a
+  cast, or the tab selected in a window that is not minimized). It is taken away for the agent's
+  own pictures, so an agent never reasons about its own cursor. When `hirdd` goes away the
+  extension detaches every tab and the browser drops the overlay with it.
+- **Take control** (`targetBrowser/agentControl`, P735) reaches only the tab of a cast the client
+  holds. It only stops and refuses the agent's input, keys, navigation and `browser_eval`; the
+  agent may still read the page (outline with sensitive fields masked, pictures, console,
+  network). It grants nothing. A release of the user's own held press always reaches the page,
+  even while an agent acts. `castState.agent` tells
+  the client what the debugging bar already shows: that an agent is using the tab.
 - A page-to-`hirdd` channel for focus lives only in an isolated world, invisible to the page's
   own script; what arrives on it is a hint for the client's keyboard, never a command.
 - HIRD does not alter what the browser reports about itself and does not shape an agent's input

@@ -124,10 +124,23 @@ impl TargetPipe {
                 cast.and_then(|(_, c)| c.notice.as_deref())
             }
         });
+        // An agent using the tab (P735): the band's words and button, and its cursor when the
+        // frames do not carry it.
+        let agent = cast.filter(|_| ended.is_none()).and_then(|(_, c)| {
+            let user = c.agent_controls()?;
+            let (text, button) = if user {
+                (crate::preview_ui::target::YOU_CONTROL, "Hand back")
+            } else {
+                (crate::preview_ui::target::AGENT_USING, "Take control")
+            };
+            let cursor = c.agent.as_ref().and_then(|a| a.cursor);
+            Some(json!({"userControl":user,"text":text,"button":button,
+                "cursor":cursor.map(|k| json!({"x":k.x,"y":k.y,"pressed":k.pressed}))}))
+        });
         // The address field's suggestions (P737), only while the user types in it.
         let suggestions: Vec<Value> = tb.suggest.as_ref().filter(|s| &s.key == key && s.tab == name)
             .map(|s| s.visible().into_iter().map(|x| json!({"url": x.url, "title": x.title})).collect()).unwrap_or_default();
-        json!({"cast":cast.map(|(id,_)|id), "notice":notice, "suggestions":suggestions, "ready":connected && !name.is_empty() && ended.is_none(),
+        json!({"cast":cast.map(|(id,_)|id), "notice":notice, "suggestions":suggestions, "agent":agent, "ready":connected && !name.is_empty() && ended.is_none(),
         "editable":connected && ended.is_none() && cast.is_some_and(|(_,c)|c.editable),
         "showAgain":connected && ended.is_some(),
         "waiting":crate::preview_ui::target::CONNECTING})
@@ -236,6 +249,11 @@ pub(super) fn command(
                 }
                 "browser.targetHide" => {
                     client.target_uncast(&id);
+                    return Ok(true);
+                }
+                "browser.targetAgentControl" if c.ended.is_none() => {
+                    let take = p["take"].as_bool().ok_or("Invalid agent control")?;
+                    client.target_agent_control(&id, take);
                     return Ok(true);
                 }
                 "browser.targetInput" if c.ended.is_none() => {

@@ -230,3 +230,36 @@ fn the_address_field_asks_for_suggestions_once_typing_pauses() {
     settle(&mut c, &hub);
     assert_eq!(asked(&hub).len(), 1);
 }
+
+/// P735: a cast of a tab an agent is using offers Take control; taking it reaches `hirdd`,
+/// and Hand back is offered until the user presses it.
+#[test]
+fn the_user_takes_an_agents_tab_and_hands_it_back() {
+    let (mut c, hub) = boot();
+    let target = c.state.targets.iter().find(|t| t.connected()).unwrap().entry.id.clone();
+    enable(&mut c, &target);
+    let thread = c.state.threads.keys().find(|k| k.target == target).unwrap().thread.clone();
+    let key = ThreadKey::new(target.clone(), thread);
+    c.target_browser_refresh(&target);
+    settle(&mut c, &hub);
+    let pairing = c.state.target_browser.paired(&target)[0].pairing.clone();
+    c.target_browser_use(&key, Some(&pairing));
+    settle(&mut c, &hub);
+    c.target_tab_open(&key, "http://localhost:5173/?agent=1");
+    settle(&mut c, &hub);
+    let tab = c.state.target_browser.threads[&key].tabs[0].tab.clone();
+    let viewport = TargetBrowserViewport { width: 412, height: 640, scale: 1., mobile: false, touch: false };
+    let cast = c.target_cast(&key, &tab, viewport);
+    settle(&mut c, &hub);
+    assert_eq!(c.state.target_browser.casts[&cast].agent_controls(), Some(false), "Take control is offered");
+    assert!(c.state.target_browser.casts[&cast].agent.as_ref().unwrap().cursor.is_some(), "the cursor to draw");
+    c.target_agent_control(&cast, true);
+    settle(&mut c, &hub);
+    let sent: Vec<_> = hub.target_browser_seen().into_iter().filter(|(m, _)| m == "targetBrowser/agentControl").collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1["take"], true);
+    assert_eq!(c.state.target_browser.casts[&cast].agent_controls(), Some(true), "Hand back is offered");
+    c.target_agent_control(&cast, false);
+    settle(&mut c, &hub);
+    assert_eq!(c.state.target_browser.casts[&cast].agent_controls(), Some(false));
+}

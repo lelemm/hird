@@ -127,7 +127,10 @@ impl Inner {
                 let cast = p["cast"].as_str().unwrap_or("").to_owned();
                 let url = self.target_browser.tabs.iter().find(|t| Some(t.2.as_str()) == p["tab"].as_str()).map(|t| t.3.clone()).unwrap_or_default();
                 self.ready.push_back(result(id, json!({})));
-                self.ready.push_back(routed(target, m::TARGET_BROWSER_CAST_STATE, json!({ "cast": cast, "url": url, "title": "Customers — Contoso CRM", "loading": false })));
+                // A tab whose address asks for it shows an agent at work (P735), its cursor drawn by
+                // the client as when the cast runs on stills.
+                let agent = url.contains("agent=1").then(|| json!({ "driving": true, "userControl": false, "cursor": { "x": 190, "y": 214, "pressed": false } }));
+                self.ready.push_back(routed(target, m::TARGET_BROWSER_CAST_STATE, json!({ "cast": cast, "url": url, "title": "Customers — Contoso CRM", "loading": false, "agent": agent })));
                 self.target_browser.seq += 1;
                 let seq = self.target_browser.seq;
                 self.ready.push_back(routed(target, m::TARGET_BROWSER_FRAME, json!({ "cast": cast, "seq": seq, "data": base64(FRAME), "width": 412, "height": 640 })));
@@ -146,6 +149,11 @@ impl Inner {
                     && (url.to_lowercase().contains(&needle) || title.to_lowercase().contains(&needle)))
                     .map(|(url, title)| json!({ "url": url, "title": title })).collect();
                 self.ready.push_back(result(id, json!({ "text": text, "suggestions": suggestions })));
+            }
+            m::TARGET_BROWSER_AGENT_CONTROL => {
+                let take = p["take"].as_bool().unwrap_or(false);
+                self.ready.push_back(result(id, json!({})));
+                self.ready.push_back(routed(target, m::TARGET_BROWSER_CAST_STATE, json!({ "cast": p["cast"], "agent": { "driving": !take, "userControl": take } })));
             }
             m::TARGET_BROWSER_UNCAST | m::TARGET_BROWSER_FRAME_ACK | m::TARGET_BROWSER_INPUT => self.ready.push_back(result(id, json!({}))),
             _ => self.ready.push_back(error(id, ErrorCode::MethodNotFound, method)),

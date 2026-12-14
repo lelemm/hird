@@ -4,6 +4,7 @@
 // whose outcome is unknown is reported as such, never sent again (invariant 10).
 import type { BrowserButton, BrowserModifier } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
+import type { CursorSink } from "./cursor.js";
 
 /** A command not answered in this long is nudged with a one-pixel picture (a page that does not draw holds input). */
 export const NUDGE_MS = 150;
@@ -87,12 +88,22 @@ export class AgentInput {
   private nudging = false;
   /** Where the agent's pointer is, in viewport CSS pixels; for the cursor. */
   pointer: Point | null = null;
+  /** The visible cursor that follows this input (P735), if any. */
+  cursor: CursorSink | null = null;
 
   constructor(private readonly t: InputTarget, private readonly timing = {
     nudgeMs: NUDGE_MS, eventLimitMs: EVENT_LIMIT_MS, releaseLimitMs: RELEASE_LIMIT_MS, stepMs: DRAG_STEP_MS,
   }) {}
 
-  get busy(): boolean { return this.current !== null; }
+  /** An action that sends input is in flight (a picture or another read is not). */
+  get busy(): boolean { return this.current !== null && this.acting; }
+  private acting = false;
+  /**
+   * Asked before an input action starts, once it is in flight (so the user's new input is held
+   * off): a reason to refuse it, or null. The service uses it to wait, bounded, for a press the
+   * user holds in a cast to be let go (P735).
+   */
+  gate: ((stopped: () => boolean) => Promise<string | null>) | null = null;
   get blockedReason(): string | null { return this.blocked; }
 
   /** Stops the action in flight, if any. */
@@ -103,14 +114,18 @@ export class AgentInput {
   unblock(): void { this.blocked = null; }
 
   /** Runs one action after the ones before it. */
-  run<T>(action: (s: Steps) => Promise<T>): Promise<T> {
-    const next = this.tail.then(() => this.runNow(action));
+  /**
+   * Runs one action after the ones before it. `read`: it only looks (a picture): it is allowed
+   * while the user has taken control, does not hold off the user's input, and waits for no gate.
+   */
+  run<T>(action: (s: Steps) => Promise<T>, o: { read?: boolean } = {}): Promise<T> {
+    const next = this.tail.then(() => this.runNow(action, !!o.read));
     this.tail = next.catch(() => { /* reported to its caller */ });
     return next;
   }
 
-  private async runNow<T>(action: (s: Steps) => Promise<T>): Promise<T> {
-    if (this.blocked) throw new RpcError("invalid_params", this.blocked);
+  private async runNow<T>(action: (s: Steps) => Promise<T>, read: boolean): Promise<T> {
+    if (this.blocked && !read) throw new RpcError("invalid_params", this.blocked);
     let cancelled: string | null = null;
     let wake: (() => void) | null = null;
     this.current = { cancel: reason => { cancelled ??= reason; wake?.(); } };
@@ -125,9 +140,14 @@ export class AgentInput {
           buttons: o.buttons ?? 0, ...(o.clickCount ? { clickCount: o.clickCount } : {}),
           ...(type === "mouseWheel" ? { deltaX: o.deltaX ?? 0, deltaY: o.deltaY ?? 0 } : {}),
         };
+        // The cursor glides to where a free move goes, ahead of it (bounded); while a button
+        // is held it follows each event.
+        if (type === "mouseMoved" && !this.held) { await this.cursor?.travel(at); check(); }
         // Recorded before it is sent, so a press whose answer is lost still gets its release.
+        const held = this.held as Held | null;
         if (pressing) this.held = { kind: "mouse", button, at, modifiers: o.modifiers ?? 0 };
-        else if (this.held && type === "mouseMoved") this.held.at = at;
+        else if (held && type === "mouseMoved") held.at = at;
+        if (pressing || held || type !== "mouseMoved") this.cursor?.show(at, pressing || (!!held && type === "mouseMoved"));
         const ok = await this.bounded(this.t.send("Input.dispatchMouseEvent", params));
         if (!ok) {
           throw uncertain(type === "mousePressed" ? "The press was sent." : type === "mouseReleased" ? "The release was sent."
@@ -145,6 +165,14 @@ export class AgentInput {
       check,
     };
     try {
+      if (!read) {
+        this.acting = true;
+        const why = await this.gate?.(() => cancelled !== null || this.blocked !== null);
+        // Taken over or stopped while it waited: it does not run.
+        check();
+        if (this.blocked) throw new RpcError("invalid_params", this.blocked);
+        if (why) throw new RpcError("invalid_params", why);
+      }
       return await action(steps);
     } catch (e) {
       await this.release();
@@ -152,6 +180,8 @@ export class AgentInput {
       throw e;
     } finally {
       this.current = null;
+      this.acting = false;
+      if (cancelled !== null) void this.cursor?.hide(); else if (!read) this.cursor?.idle();
     }
   }
 
@@ -182,7 +212,7 @@ export class AgentInput {
       if (performance.now() - since >= this.timing.eventLimitMs) return false;
       void this.nudge();
     }
-    if (refused) throw new RpcError("internal_error", `The browser refused: ${(refused as Error).message}`);
+    if (refused) throw new RpcError("internal_error", `The browser refused the input event: ${(refused as Error).message}`);
     return true;
   }
 
