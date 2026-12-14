@@ -40,7 +40,7 @@ impl HubClient {
         let worker = std::thread::Builder::new()
             .name("desktop-observer".into())
             .spawn(move || {
-                let _ = observe(rx, &outbound, &active, &wake, activity.as_deref());
+                let _ = observe(&rx, &outbound, &active, &wake, activity.as_deref());
             });
         if worker.is_err() {
             return false;
@@ -74,7 +74,7 @@ impl HubClient {
 }
 
 fn observe(
-    rx: mpsc::Receiver<(Instant, Vec<u8>)>,
+    rx: &mpsc::Receiver<(Instant, Vec<u8>)>,
     tx: &RealtimeSender,
     active: &Weak<Mutex<String>>,
     wake: &Wake,
@@ -104,7 +104,7 @@ fn observe(
         if let Some((received, bytes)) = input {
             let frame = Frame::decode(&bytes).ok_or(())?;
             if let Some(reply) = observer.receive(&frame) {
-                send(reply)?
+                send(reply)?;
             }
             send(Frame {
                 event: Event::Ack,

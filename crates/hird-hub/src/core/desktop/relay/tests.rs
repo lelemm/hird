@@ -311,16 +311,16 @@ fn relay_payload_never_enters_logs_or_diagnostics() {
     core.desktop_pump_relay(&desk);
     assert_eq!(packet(&mut rx, stream).event, Event::Opened);
     let sent = rx.try_recv().unwrap();
-    let frame = Some(Frame {
+    let frame = Frame {
         channel_id: 9,
         generation: 1,
         event: Event::Data(SECRET.to_vec()),
-    });
+    };
     let permit = Arc::new(tokio::sync::Semaphore::new(1)).try_acquire_owned().unwrap();
     let input = CoreEvent::ClientData {
         client: 1,
         stream,
-        bytes: crate::core::ClientBytes(frame.unwrap().encode().unwrap()),
+        bytes: crate::core::ClientBytes(frame.encode().unwrap()),
         queued_at: Instant::now(),
         permit: Some(permit),
     };
