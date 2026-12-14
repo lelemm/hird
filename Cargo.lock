@@ -6155,7 +6155,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "slimcore-android"
 version = "0.1.0"
-source = "git+https://github.com/lelemm/slimcore-rs?rev=c6c6cf9e17fd6ca32530cc8a060d2f506f79cb23#c6c6cf9e17fd6ca32530cc8a060d2f506f79cb23"
+source = "git+https://github.com/lelemm/slimcore-rs?rev=2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4#2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4"
 dependencies = [
  "jni 0.21.1",
  "slimcore-core",
@@ -6164,7 +6164,7 @@ dependencies = [
 [[package]]
 name = "slimcore-arch"
 version = "0.1.0"
-source = "git+https://github.com/lelemm/slimcore-rs?rev=c6c6cf9e17fd6ca32530cc8a060d2f506f79cb23#c6c6cf9e17fd6ca32530cc8a060d2f506f79cb23"
+source = "git+https://github.com/lelemm/slimcore-rs?rev=2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4#2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4"
 dependencies = [
  "pipewire",
  "serde_json",
@@ -6174,7 +6174,7 @@ dependencies = [
 [[package]]
 name = "slimcore-core"
 version = "0.1.0"
-source = "git+https://github.com/lelemm/slimcore-rs?rev=c6c6cf9e17fd6ca32530cc8a060d2f506f79cb23#c6c6cf9e17fd6ca32530cc8a060d2f506f79cb23"
+source = "git+https://github.com/lelemm/slimcore-rs?rev=2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4#2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4"
 dependencies = [
  "opus",
  "rtc-dtls",

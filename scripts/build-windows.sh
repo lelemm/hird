@@ -5,7 +5,8 @@
 #   scripts/build-windows.sh --demo     window-only build (no hub), for UI work
 #
 # Needs, all user-space or already on a typical Ubuntu:
-#   - rustup with the x86_64-pc-windows-gnu target (added here if missing)
+#   - Rust 1.94 or later through rustup, with the x86_64-pc-windows-gnu target (added here if missing)
+#   - CMake and Ninja, to build bundled Opus
 #   - the MinGW-w64 cross toolchain: x86_64-w64-mingw32-gcc and -windres
 #     (Ubuntu: the gcc-mingw-w64-x86-64 and binutils-mingw-w64-x86-64 packages)
 #   - Node.js 22 and npm, to bundle the hirdd daemon that the hub uploads to WSL targets

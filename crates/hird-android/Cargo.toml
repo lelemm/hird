@@ -15,12 +15,13 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # The controller only: no eframe, winit, tray, file dialogs, system clipboard or updater.
 hird-app = { path = "../hird-app", default-features = false, features = ["hub"] }
-hird-core = { path = "../hird-core", features = ["teams-calls"] }
+hird-core = { path = "../hird-core" }
 serde.workspace = true
 serde_json.workspace = true
 jni = { version = "0.21.1", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
+hird-core = { path = "../hird-core", features = ["teams-calls"] }
 slimcore-android.workspace = true
 
 # The workspace lints, except `unsafe_code`: the JNI entry points must be `#[unsafe(no_mangle)]`

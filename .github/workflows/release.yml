@@ -62,11 +62,11 @@ jobs:
           [[ $build =~ ^[0-9]+$ ]] || exit 1
           echo "HIRD_BUILD_ID=$build" >> "$GITHUB_ENV"
 
-      - name: Linux desktop audio dependency
+      - name: Linux desktop native build dependencies
         if: matrix.suite == 'rust'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config cmake ninja-build
 
       - name: Rust toolchain
         id: rust
@@ -171,7 +171,7 @@ jobs:
         run: |
           set -eu
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 libarchive-tools
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 libarchive-tools cmake ninja-build
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add x86_64-pc-windows-gnu
@@ -304,10 +304,10 @@ jobs:
           npm ci
           npm run build
 
-      - name: Linux desktop audio dependency
+      - name: Linux desktop native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config cmake ninja-build
 
       - name: Build and package the desktop window
         env:
@@ -413,6 +413,11 @@ jobs:
             android/**/*.gradle.kts
             android/gradle/wrapper/gradle-wrapper.properties
 
+      - name: Android native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+
       # The runner image has the SDK and sdkmanager; the exact NDK and platform are added.
       - name: Android SDK and NDK
         shell: bash
@@ -421,6 +426,7 @@ jobs:
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           yes | "$sdkmanager" --licenses >/dev/null || true
           "$sdkmanager" --install "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          # opusic-sys uses the NDK CMake toolchain through this variable.
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 

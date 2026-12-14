@@ -41,10 +41,10 @@ jobs:
           cache: npm
           cache-dependency-path: daemon/package-lock.json
 
-      - name: Linux desktop audio dependency
+      - name: Linux desktop native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config cmake ninja-build
 
       - name: Rust toolchain
         id: rust
@@ -103,7 +103,7 @@ jobs:
         id: rust
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 cmake ninja-build
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add x86_64-pc-windows-gnu
