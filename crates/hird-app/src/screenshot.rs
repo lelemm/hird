@@ -3882,7 +3882,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
     app.ui.focus_composer = false;
 }
 
-fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
+pub(crate) fn write_png(path: &std::path::Path, img: &ColorImage) -> Result<(), String> {
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let w = std::io::BufWriter::new(file);
     let [width, height] = img.size;

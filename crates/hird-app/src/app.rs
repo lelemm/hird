@@ -1895,6 +1895,19 @@ impl HirdApp {
 
     #[cfg(feature = "desktop")]
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, launch: crate::Launch) -> Self {
+        #[cfg(feature = "wgpu")]
+        if let Some(rs) = &cc.wgpu_render_state
+            && std::env::var_os("HIRD_DESKTOP_MEDIA").is_some()
+        {
+            let mut app = Self::from_ctx(&cc.egui_ctx, launch);
+            app.ui.desktop.video_gpu = Some(crate::desktop_ui::native_video::install(
+                &cc.egui_ctx,
+                &rs.device,
+                &rs.queue,
+                &rs.renderer,
+            ));
+            return app;
+        }
         Self::from_ctx(&cc.egui_ctx, launch)
     }
 

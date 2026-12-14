@@ -68,8 +68,21 @@ impl Shape {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Tiles {
+    pub(super) bounds: [Option<Rect>; hird_core::desktop_media::MAX_STREAMS],
+    pub(super) dragging: bool,
+}
+
+impl Tiles {
+    fn captures(self, pos: Pos2) -> bool {
+        self.dragging || self.bounds.iter().flatten().any(|r| r.contains(pos))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Input {
+    pub(super) tiles: Tiles,
     hit: Option<(Rect, Option<Rect>)>,
     key_bar: Option<Rect>,
     drag: bool,
@@ -262,7 +275,9 @@ pub(super) fn keys(app: &mut HirdApp, ctx: &egui::Context, blocked: bool) {
             && i.pointer.interact_pos().is_some_and(|p| {
                 !s.key_bar.is_some_and(|bar| bar.contains(p))
                     && !s.hit.is_some_and(|(area, block)| {
-                        area.contains(p) && !block.is_some_and(|b| b.contains(p))
+                        area.contains(p)
+                            && !s.tiles.captures(p)
+                            && !block.is_some_and(|b| b.contains(p))
                     })
             })
     });
@@ -595,7 +610,9 @@ pub(super) fn pointer(
     {
         return;
     }
-    let inside = |p: Pos2| hit.contains(p) && !block.is_some_and(|r| r.contains(p));
+    let tiles = s.tiles;
+    let inside =
+        |p: Pos2| !tiles.captures(p) && hit.contains(p) && !block.is_some_and(|r| r.contains(p));
     let point = |p: Pos2| {
         ((p - rect.min) / rect.size() * screen).clamp(Vec2::ZERO, screen - Vec2::splat(1.))
     };
