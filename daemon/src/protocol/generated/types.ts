@@ -7584,6 +7584,40 @@ export interface TargetBrowser {
 }
 
 /**
+ * Take control of a cast tab from its agent, or hand it back (P735).
+ */
+export interface TargetBrowserAgentControlParams {
+  /**
+   * The cast showing the tab.
+   */
+  cast: string;
+  /**
+   * `true` takes control (the agent's action in flight is stopped, its input refused);
+   * `false` hands it back.
+   */
+  take: boolean;
+}
+
+/**
+ * An agent's use of a cast tab.
+ */
+export interface TargetBrowserAgentState {
+  /**
+   * The agent's cursor, for the client to draw, when it is not already in the frames (the
+   * cast is on stills, or the browser could not draw it). Absent: nothing to draw.
+   */
+  cursor?: TargetBrowserCursor | null;
+  /**
+   * An agent is acting on the tab, or did in the last seconds.
+   */
+  driving: boolean;
+  /**
+   * The user took control: the agent's input on this tab is refused until handed back.
+   */
+  userControl: boolean;
+}
+
+/**
  * Start casting a tab to this client. One cast per tab: a new one ends the previous (its client
  * gets `targetBrowser/castState` with `ended`).
  */
@@ -7622,6 +7656,11 @@ export interface TargetBrowserCastRef {
  */
 export interface TargetBrowserCastState {
   /**
+   * An agent's use of this tab (P735), whole each time it is sent. Absent from a `hirdd` that
+   * predates it; its presence is what lets the client offer **Take control**.
+   */
+  agent?: TargetBrowserAgentState | null;
+  /**
    * The cast.
    */
   cast: string;
@@ -7655,6 +7694,24 @@ export interface TargetBrowserCastState {
    * The page's address.
    */
   url?: string | null;
+}
+
+/**
+ * Where the agent's cursor is, in the page's CSS pixels.
+ */
+export interface TargetBrowserCursor {
+  /**
+   * A button is held.
+   */
+  pressed: boolean;
+  /**
+   * Horizontal position.
+   */
+  x: number;
+  /**
+   * Vertical position.
+   */
+  y: number;
 }
 
 /**

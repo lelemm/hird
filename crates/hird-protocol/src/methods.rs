@@ -742,6 +742,9 @@ catalogue! {
         /// Timed input for a cast tab.
         TargetBrowserInput = "targetBrowser/input" as TARGET_BROWSER_INPUT:
             t::TargetBrowserInputParams => t::Empty, HostToDaemon, request Control, response Control;
+        /// The user takes a cast tab from its agent, or hands it back (P735).
+        TargetBrowserAgentControl = "targetBrowser/agentControl" as TARGET_BROWSER_AGENT_CONTROL:
+            t::TargetBrowserAgentControlParams => t::Empty, HostToDaemon, request Control, response Control;
 
         // ── Agent mesh ─────────────────────────────────────────────────────────────────
         /// Target → hub: carry a message to another target; answered once durably queued.

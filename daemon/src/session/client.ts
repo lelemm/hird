@@ -315,6 +315,8 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.targetBrowserFrameAck(p as never);
       case METHODS.TARGET_BROWSER_INPUT:
         return core.targetBrowserInput(p as never);
+      case METHODS.TARGET_BROWSER_AGENT_CONTROL:
+        return core.targetBrowserAgentControl(p as never);
       case METHODS.PROJECT_SET_DEFAULT_TIER:
         return core.projectSetDefaultTier(p as never);
       case METHODS.WORKTREE_LIST:

@@ -227,7 +227,12 @@ async function pointer(tab: TabDriver, o: { observation?: string | null; observe
   });
   if (!o.observe) return {};
   await side.pictures.settle(tab.send);
-  return { picture: await side.pictures.capture(tab.send, "jpeg", undefined, tab.frames?.()) };
+  return { picture: await shoot(side, () => side.pictures.capture(tab.send, "jpeg", undefined, tab.frames?.())) };
+}
+
+/** An agent's picture never shows the agent's own cursor (P735). */
+function shoot<T>(side: AgentSide, f: () => Promise<T>): Promise<T> {
+  return side.input.cursor ? side.input.cursor.without(f) : f();
 }
 
 /** One action on an existing tab of the calling thread (everything but `list` and `open`). */
@@ -269,7 +274,7 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
           const scroll = await evaluated(tab, { expression: "({ x: scrollX, y: scrollY })", returnByValue: true });
           area = { x: Number(r.x) - Number(scroll?.x ?? 0), y: Number(r.y) - Number(scroll?.y ?? 0), width: Number(r.width), height: Number(r.height) };
         }
-        return side.pictures.capture(tab.send, format, area, tab.frames?.());
+        return shoot(side, () => side.pictures.capture(tab.send, format, area, tab.frames?.()));
       })) };
     }
     case "click": {

@@ -165,6 +165,8 @@ pub struct Cast {
     /// Why the cast ended, in words.
     pub notice: Option<String>,
     pub ended: Option<String>,
+    /// An agent's use of the tab (P735); `None` from a `hirdd` that predates it.
+    pub agent: Option<hird_protocol::TargetBrowserAgentState>,
     /// Samples waiting for this frame's flush.
     pub(crate) input: Vec<TargetBrowserInput>,
     /// The viewport to send with the next input, when it changed.
@@ -178,7 +180,7 @@ impl Cast {
     pub(crate) fn new(key: ThreadKey, tab: String, viewport: TargetBrowserViewport) -> Self {
         Self {
             key, tab, viewport, frame: None, url: String::new(), title: String::new(), loading: false, editable: false,
-            stalled: false, notice: None, ended: None, input: Vec::new(), new_viewport: None, drawing: None, started: Instant::now(),
+            stalled: false, notice: None, ended: None, agent: None, input: Vec::new(), new_viewport: None, drawing: None, started: Instant::now(),
         }
     }
 
@@ -190,6 +192,13 @@ impl Cast {
         if let Some(st) = s.stalled { self.stalled = st; }
         if s.notice.is_some() { self.notice = s.notice; }
         if s.ended.is_some() { self.ended = s.ended; }
+        if s.agent.is_some() { self.agent = s.agent; }
+    }
+
+    /// Whether the client offers **Take control** or **Hand back** (P735).
+    pub fn agent_controls(&self) -> Option<bool> {
+        let a = self.agent.as_ref()?;
+        (a.driving || a.user_control).then_some(a.user_control)
     }
 
     /// Milliseconds on this cast's own clock, for input samples' capture times.
@@ -233,5 +242,23 @@ mod tests {
         assert_eq!(decode_base64("/9j/4A==").unwrap(), vec![0xff, 0xd8, 0xff, 0xe0]);
         assert_eq!(decode_base64("aGlyZA").unwrap(), b"hird");
         assert!(decode_base64("a b").is_none());
+    }
+
+    #[test]
+    fn take_control_is_offered_only_while_an_agent_uses_the_tab() {
+        let viewport = TargetBrowserViewport { width: 400, height: 300, scale: 1., mobile: false, touch: false };
+        let mut c = Cast::new(ThreadKey::new("local", "t"), "tb-1".into(), viewport);
+        assert_eq!(c.agent_controls(), None, "an older hirdd sends no agent state");
+        let state = |agent: serde_json::Value| serde_json::from_value::<TargetBrowserCastState>(serde_json::json!({ "cast": "c", "agent": agent })).unwrap();
+        c.apply(state(serde_json::json!({ "driving": false, "userControl": false })));
+        assert_eq!(c.agent_controls(), None);
+        c.apply(state(serde_json::json!({ "driving": true, "userControl": false, "cursor": { "x": 3, "y": 4, "pressed": true } })));
+        assert_eq!(c.agent_controls(), Some(false));
+        assert_eq!(c.agent.as_ref().and_then(|a| a.cursor).map(|k| (k.x, k.y, k.pressed)), Some((3, 4, true)));
+        // A state without `agent` leaves it as it was.
+        c.apply(serde_json::from_value(serde_json::json!({ "cast": "c", "loading": true })).unwrap());
+        assert_eq!(c.agent_controls(), Some(false));
+        c.apply(state(serde_json::json!({ "driving": false, "userControl": true })));
+        assert_eq!(c.agent_controls(), Some(true), "Hand back stays offered after the agent stops");
     }
 }

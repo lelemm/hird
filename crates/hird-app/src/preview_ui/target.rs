@@ -356,8 +356,21 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
         painter.rect_filled(band, 0., p.bg.gamma_multiply(0.9));
         painter.galley(band.center() - galley.size() / 2., galley, p.text);
     }
+    // An agent using the tab (P735): its cursor when the frames do not carry it, and a band
+    // with Take control or Hand back.
+    let agent_controls = c.agent_controls();
+    let agent_cursor = c.agent.as_ref().and_then(|a| a.cursor);
+    let band = agent_controls.map(|_| egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 30.), rect.max));
     // Input: CSS pixels of the page from points on screen.
     let area = shown.unwrap_or(rect);
+    if let Some(cur) = agent_cursor {
+        let sx = area.width().max(1.) / viewport.width.max(1) as f32;
+        let sy = area.height().max(1.) / viewport.height.max(1) as f32;
+        // Glide to each new position; egui repaints only while the value moves.
+        let x = ui.ctx().animate_value_with_time(ui.id().with(("agent-cursor-x", &cast_id)), cur.x as f32, 0.12);
+        let y = ui.ctx().animate_value_with_time(ui.id().with(("agent-cursor-y", &cast_id)), cur.y as f32, 0.12);
+        agent_arrow(&painter, egui::pos2(area.left() + x * sx, area.top() + y * sy), cur.pressed);
+    }
     let css = |pos: egui::Pos2| -> (f64, f64) {
         let sx = f64::from(viewport.width) / f64::from(area.width().max(1.));
         let sy = f64::from(viewport.height) / f64::from(area.height().max(1.));
@@ -377,6 +390,8 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     let mut space_sent = false;
     for event in events {
         match event {
+            // The agent band's button is not the page.
+            Event::PointerMoved(pos) | Event::PointerButton { pos, .. } if band.is_some_and(|b| b.contains(pos)) => {}
             Event::PointerMoved(pos) if hovered && area.contains(pos) => {
                 let (x, y) = css(pos);
                 samples.push(mouse(clock, TargetBrowserPointerKind::Move, x, y, None, buttons(ui), 0, 0., 0., mods));
@@ -442,6 +457,31 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     for s in samples {
         app.client.target_input(&cast_id, s);
     }
+    if let (Some(user_control), Some(band)) = (agent_controls, band) {
+        painter.rect_filled(band, 0., p.bg.gamma_multiply(0.92));
+        let (text, label) = if user_control { (YOU_CONTROL, "Hand back") } else { (AGENT_USING, "Take control") };
+        let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.), p.text);
+        painter.galley(egui::pos2(band.left() + 10., band.center().y - galley.size().y / 2.), galley, p.text);
+        let button = egui::Rect::from_min_size(egui::pos2(band.right() - 110., band.top() + 4.), egui::vec2(100., band.height() - 8.));
+        if ui.put(button, egui::Button::new(label)).clicked() {
+            app.client.target_agent_control(&cast_id, !user_control);
+        }
+    }
+}
+
+pub(crate) const AGENT_USING: &str = "An agent is using this tab";
+pub(crate) const YOU_CONTROL: &str = "You have control; the agent waits";
+
+/// HIRD's agent cursor (as `hirdd` draws it in the tab, P735): a dark arrow with a light edge,
+/// grey while a button is held. `tip` is in screen points.
+fn agent_arrow(painter: &egui::Painter, tip: egui::Pos2, pressed: bool) {
+    let p = |x: f32, y: f32| tip + egui::vec2(x, y);
+    let (left, notch, right) = (p(0., 20.), p(5.5, 15.5), p(14.5, 16.));
+    let fill = if pressed { egui::Color32::from_rgb(120, 120, 128) } else { egui::Color32::from_rgb(28, 28, 32) };
+    // Concave: two triangles, then the outline.
+    painter.add(egui::Shape::convex_polygon(vec![tip, left, notch], fill, egui::Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(vec![tip, notch, right], fill, egui::Stroke::NONE));
+    painter.add(egui::Shape::closed_line(vec![tip, left, notch, right], egui::Stroke::new(1.5, egui::Color32::WHITE)));
 }
 
 // Edge can send one JPEG pixel per CSS pixel even on a high-DPI display. Fit the

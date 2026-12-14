@@ -247,6 +247,17 @@ impl Client {
         self.routed(&target, m::TARGET_BROWSER_FRAME_ACK, json!({ "cast": cast, "seq": seq }), Call::TargetBrowser(TbCall::Quiet(cast.to_owned())));
     }
 
+    /// The user takes the cast tab from its agent (`take`), or hands it back (P735).
+    pub fn target_agent_control(&mut self, cast: &str, take: bool) {
+        let Some(c) = self.state.target_browser.casts.get_mut(cast).filter(|c| c.ended.is_none()) else { return };
+        if take {
+            // What the user captured while the agent acted would not reach the page anyway.
+            c.input.clear();
+        }
+        let target = c.key.target.clone();
+        self.routed(&target, m::TARGET_BROWSER_AGENT_CONTROL, json!({ "cast": cast, "take": take }), Call::TargetBrowser(TbCall::Quiet(cast.to_owned())));
+    }
+
     /// A sample the front end captured, with its capture time from [`Cast::clock_ms`].
     pub fn target_input(&mut self, cast: &str, sample: TargetBrowserInput) {
         if let Some(c) = self.state.target_browser.casts.get_mut(cast).filter(|c| c.ended.is_none()) {

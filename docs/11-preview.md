@@ -657,6 +657,49 @@ and the extension is not reloaded.
 - Masking (P731) is unchanged: a picture shows what the browser draws (password inputs are drawn
   masked), and no new tool reads text from the page.
 
+### The agent's cursor and Take control (P735)
+
+***Proposed** (2026-12-14); Take control **decided by the owner** (2026-12-14).* A person
+watching, in a HIRD cast or at the tab itself, sees where an agent points.
+
+- **Drawn by the browser.** `hirdd` draws HIRD's arrow (dark, with a light edge; grey while a
+  button is held) with the DevTools overlay, `Overlay.highlightQuad` with a concave quad, through
+  the debugger the extension already holds: no extension permission, no reload. It adds nothing
+  to the page's DOM, takes no part in hit-testing, and is invisible to the page's script. It is
+  in the tab as drawn and therefore in the cast's frames, also with the window covered,
+  minimized or on another workspace (verified headed, Edge 158 on X11), so one arrow serves the
+  physical tab and the cast. A headed browser also puts it in `Page.captureScreenshot`, so it
+  is taken away while the agent's own picture is taken and drawn again after: an agent never
+  sees its own cursor in an observation. (Headless Edge leaves it out of screenshots anyway.)
+- **Movement.** Before an action's first move the arrow glides from where it was (ease-out,
+  80–300 ms by distance, 16 ms steps); the real input waits for the glide, never more than
+  300 ms. During a drag it follows each held move without waiting, and turns grey while pressed.
+  The glide is skipped, and nothing is drawn, when nobody can see the tab: no client casts it
+  and it is not the selected tab of a window that is not minimized (read through `tabs.get` and
+  `windows.get`, at most once a second).
+- **Lifetime.** `DOM.enable` and `Overlay.enable` are on only while the arrow is shown. It is
+  taken away, and both are turned off, 3 s after the agent's last action, at once when the
+  action is cancelled (Take control, tab closed, another thread took the tab), and by the
+  browser itself when the debugger detaches (Cancel on its bar, or `hirdd` going away, which
+  makes the extension detach every tab). A navigation drops it; the next action draws it again.
+- **In the cast, when frames do not show it.** When the cast runs on stills (the screencast is
+  silent, [frames](#frames)), stills do not carry the overlay; `castState.agent.cursor` then
+  gives its position in CSS pixels and the client draws the same arrow, gliding 120 ms, painting
+  only while it moves. Positions go at most every 50 ms and only when they change.
+- **Take control** (owner's decision). While an agent uses the tab, both clients show a band:
+  "An agent is using this tab" with **Take control**. Taking control stops the agent's action in
+  flight (its button is released, bounded), takes the arrow away, and refuses the agent's input
+  on that tab ("The user has taken control of this tab. Ask them in the thread to hand it back;
+  nothing was done") until the user presses **Hand back**. While an agent action is in flight and
+  the user has not taken control, the user's own input in the cast does not reach the page, so
+  the two never interleave; the viewport still follows the pane. The thread's own Stop ends the
+  turn as before. Nothing is taken over silently: moving the mouse over the cast does not stop
+  the agent.
+- An older `hirdd` sends no `agent` state, and the client shows no band; an older client ignores
+  it, and the agent's input still stops while it acts.
+- Not verified: Windows, Android on a device (the Kotlin builds), the user's own DevTools open on
+  the same tab (both overlays would draw).
+
 <a id="with-a-window-or-headless-p624"></a><a id="frames"></a><a id="input-p625"></a>
 
 ### In the window (slice 2)

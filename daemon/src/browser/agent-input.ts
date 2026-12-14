@@ -4,6 +4,7 @@
 // whose outcome is unknown is reported as such, never sent again (invariant 10).
 import type { BrowserButton, BrowserModifier } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
+import type { CursorSink } from "./cursor.js";
 
 /** A command not answered in this long is nudged with a one-pixel picture (a page that does not draw holds input). */
 export const NUDGE_MS = 150;
@@ -87,6 +88,8 @@ export class AgentInput {
   private nudging = false;
   /** Where the agent's pointer is, in viewport CSS pixels; for the cursor. */
   pointer: Point | null = null;
+  /** The visible cursor that follows this input (P735), if any. */
+  cursor: CursorSink | null = null;
 
   constructor(private readonly t: InputTarget, private readonly timing = {
     nudgeMs: NUDGE_MS, eventLimitMs: EVENT_LIMIT_MS, releaseLimitMs: RELEASE_LIMIT_MS, stepMs: DRAG_STEP_MS,
@@ -125,9 +128,14 @@ export class AgentInput {
           buttons: o.buttons ?? 0, ...(o.clickCount ? { clickCount: o.clickCount } : {}),
           ...(type === "mouseWheel" ? { deltaX: o.deltaX ?? 0, deltaY: o.deltaY ?? 0 } : {}),
         };
+        // The cursor glides to where a free move goes, ahead of it (bounded); while a button
+        // is held it follows each event.
+        if (type === "mouseMoved" && !this.held) { await this.cursor?.travel(at); check(); }
         // Recorded before it is sent, so a press whose answer is lost still gets its release.
+        const held = this.held as Held | null;
         if (pressing) this.held = { kind: "mouse", button, at, modifiers: o.modifiers ?? 0 };
-        else if (this.held && type === "mouseMoved") this.held.at = at;
+        else if (held && type === "mouseMoved") held.at = at;
+        if (pressing || held || type !== "mouseMoved") this.cursor?.show(at, pressing || (!!held && type === "mouseMoved"));
         const ok = await this.bounded(this.t.send("Input.dispatchMouseEvent", params));
         if (!ok) {
           throw uncertain(type === "mousePressed" ? "The press was sent." : type === "mouseReleased" ? "The release was sent."
@@ -152,6 +160,7 @@ export class AgentInput {
       throw e;
     } finally {
       this.current = null;
+      if (cancelled !== null) void this.cursor?.hide(); else this.cursor?.idle();
     }
   }
 

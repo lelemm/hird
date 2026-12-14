@@ -147,7 +147,7 @@ impl Inner {
                     .map(|(url, title)| json!({ "url": url, "title": title })).collect();
                 self.ready.push_back(result(id, json!({ "text": text, "suggestions": suggestions })));
             }
-            m::TARGET_BROWSER_UNCAST | m::TARGET_BROWSER_FRAME_ACK | m::TARGET_BROWSER_INPUT => self.ready.push_back(result(id, json!({}))),
+            m::TARGET_BROWSER_UNCAST | m::TARGET_BROWSER_FRAME_ACK | m::TARGET_BROWSER_INPUT | m::TARGET_BROWSER_AGENT_CONTROL => self.ready.push_back(result(id, json!({}))),
             _ => self.ready.push_back(error(id, ErrorCode::MethodNotFound, method)),
         }
     }

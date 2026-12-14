@@ -7,11 +7,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { browserPasskeyScript, PASSKEY_BINDING, PASSKEY_CONTROL, PASSKEY_EXTENSION_UPDATE, PASSKEY_LEASE_MS, PASSKEY_NOTICE } from "./passkeys.js";
 import type {
-  BrowserAction, BrowserCallParams, BrowserCallResult, BrowserTab, TargetBrowser, TargetBrowserCastParams, TargetBrowserInputParams,
+  BrowserAction, BrowserCallParams, BrowserCallResult, BrowserTab, TargetBrowser, TargetBrowserAgentState, TargetBrowserCastParams, TargetBrowserInputParams,
   TargetBrowserListResult, TargetBrowserProfile, TargetBrowserSuggestParams, TargetBrowserSuggestResult, TargetBrowserThreadState,
 } from "../protocol/generated/types.js";
 import { writeAtomic } from "../util/fsx.js";
 import { Cast } from "./cast.js";
+import { AgentCursor } from "./cursor.js";
 import { RpcError } from "../protocol/rpc.js";
 import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, agentSide, noTab, runOnTab, type AgentSide, type Diagnostic, type TabDriver } from "./actions.js";
 import { Bridge, BrowserRefusal, type Connection, type Pairing } from "./bridge.js";
@@ -98,6 +99,13 @@ interface AgentTab {
   agent?: AgentSide;
   /** Waits for one screencast frame for an agent's picture. */
   frameWaiter?: (frame: { data: string; metadata: Record<string, number> } | null) => boolean;
+  /** The agent's cursor on this tab (P735), with `agent`. */
+  cursor?: AgentCursor;
+  /** What the casts of this tab were last told about the agent, to send only changes. */
+  agentSent?: string;
+  agentTimer?: NodeJS.Timeout;
+  /** Whether someone could see the tab in its browser window, and when that was read. */
+  seen?: { at: number; visible: boolean };
 }
 
 export interface TargetBrowserOptions {
@@ -333,6 +341,8 @@ export class TargetBrowserService {
     if (!t) return;
     this.tabs.delete(name);
     t.agent?.input.cancel("The tab was closed.");
+    void t.cursor?.hide();
+    clearTimeout(t.agentTimer);
     this.bridge.setOwner(t.pairing, t.tabId, undefined);
   }
 
@@ -341,7 +351,9 @@ export class TargetBrowserService {
     if (t.threadId !== threadId && t.agent) {
       // Another thread's actions and pictures do not carry over.
       t.agent.input.cancel("Another thread took this tab.");
+      t.agent.input.unblock();
       t.agent.pictures.clear();
+      void t.cursor?.hide();
     }
     t.threadId = threadId;
     this.bridge.setOwner(t.pairing, t.tabId, threadId);
@@ -700,8 +712,10 @@ export class TargetBrowserService {
       throw new RpcError("internal_error", `The browser would not cast this tab: ${(e as Error).message}`);
     }
     if (cast.stopped) return;
+    tab.agentSent = undefined;
     this.opts.broadcast("targetBrowser/castState", {
       cast: id, url: tab.url, title: tab.title, loading: tab.loading,
+      ...(tab.agent ? { agent: this.agentState(tab, cast) } : {}),
       ...(conn.info?.passkeyGuard ? {} : { notice: PASSKEY_EXTENSION_UPDATE }),
     });
     if (tab.passkeyBlocked) this.reportPasskeyBlock(id);
@@ -727,6 +741,92 @@ export class TargetBrowserService {
     await this.casts.get(id)?.cast.ack(seq);
   }
 
+  /** The agent's side of a tab, with its cursor, made on first use. */
+  private agentOf(tab: AgentTab): AgentSide {
+    if (tab.agent) return tab.agent;
+    // The agent's input and cursor outlive a reconnection of the profile: they send through
+    // whichever connection the profile has now.
+    const now = () => {
+      const c = this.bridge.connections.get(tab.pairing);
+      if (!c?.open) throw new Error("the browser profile is not connected");
+      return c;
+    };
+    const send = async (method: string, params?: Record<string, unknown>) => now().call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
+    const side = agentSide(send, () => tab.name);
+    const cursor = new AgentCursor(send, async () => { try { return await this.someoneSees(now(), tab); } catch { return false; } });
+    cursor.onChange = () => this.agentChanged(tab);
+    side.input.cursor = cursor;
+    tab.agent = side;
+    tab.cursor = cursor;
+    return side;
+  }
+
+  /**
+   * Whether anyone could see the agent's cursor: a client casts the tab, or it is the selected
+   * tab of a browser window that is not minimized. Read at most once a second.
+   */
+  private async someoneSees(conn: Connection, tab: AgentTab): Promise<boolean> {
+    for (const x of this.casts.values()) if (x.tab === tab && !x.cast.stopped) return true;
+    if (tab.seen && Date.now() - tab.seen.at < 1000) return tab.seen.visible;
+    let visible = false;
+    try {
+      const t = await conn.call("tabs.get", { tabId: tab.tabId }, 2000);
+      if (t?.active) {
+        const w = await conn.call("windows.get", { windowId: t.windowId ?? tab.windowId }, 2000);
+        visible = w?.state !== "minimized";
+      }
+    } catch { /* unknown: not drawn */ }
+    tab.seen = { at: Date.now(), visible };
+    return visible;
+  }
+
+  /** The agent state the casts of `tab` show (P735). */
+  private agentState(tab: AgentTab, cast: Cast): TargetBrowserAgentState {
+    const input = tab.agent?.input;
+    const pos = tab.cursor?.position;
+    const driving = !!input?.busy || !!pos?.at;
+    // The overlay's arrow is in the screencast's frames but not in stills: then the client draws it.
+    const drawn = !!tab.cursor?.drawing && !cast.stills;
+    return {
+      driving, userControl: !!input?.blockedReason,
+      ...(pos?.at && !drawn ? { cursor: { x: Math.round(pos.at.x), y: Math.round(pos.at.y), pressed: pos.pressed } } : {}),
+    };
+  }
+
+  /** Tells the casts of `tab` about the agent, at most every 50 ms, only what changed. */
+  private agentChanged(tab: AgentTab): void {
+    if (tab.agentTimer) return;
+    tab.agentTimer = setTimeout(() => {
+      tab.agentTimer = undefined;
+      for (const [id, x] of this.casts) {
+        if (x.tab !== tab || x.cast.stopped) continue;
+        const agent = this.agentState(tab, x.cast);
+        const key = JSON.stringify(agent);
+        if (key === tab.agentSent) continue;
+        tab.agentSent = key;
+        this.opts.broadcast("targetBrowser/castState", { cast: id, agent });
+      }
+    }, 50);
+    tab.agentTimer.unref?.();
+  }
+
+  /** The user takes the cast tab from its agent, or hands it back (P735, decided by the owner). */
+  async agentControl(id: string, take: boolean): Promise<void> {
+    const x = this.casts.get(id);
+    if (!x || x.cast.stopped) throw new RpcError("invalid_params", "That cast has ended.");
+    const conn = this.bridge.connections.get(x.tab.pairing);
+    if (!conn?.open) throw new RpcError("invalid_params", "That browser profile is not connected.");
+    const side = this.agentOf(x.tab);
+    if (take) {
+      side.input.block("The user has taken control of this tab. Ask them in the thread to hand it back; nothing was done.");
+      await x.tab.cursor?.hide();
+    } else {
+      side.input.unblock();
+    }
+    x.tab.agentSent = undefined;
+    this.agentChanged(x.tab);
+  }
+
   async input(p: TargetBrowserInputParams): Promise<void> {
     const x = this.casts.get(p.cast);
     if (!x || x.cast.stopped) throw new RpcError("invalid_params", "That cast has ended.");
@@ -734,6 +834,12 @@ export class TargetBrowserService {
     // Batches reach the cast one after another, so waiting below cannot let a later batch (a
     // release) overtake an earlier one (its press).
     const run = async () => {
+      // While an agent action is in flight, the user's input does not reach the page (owner,
+      // P735): the two never interleave. Taking control stops the action first.
+      if (x.tab.agent?.input.busy && !x.tab.agent.input.blockedReason) {
+        await x.cast.input([], p.viewport ?? undefined);
+        return;
+      }
       // Read the window's state before the press can change it; a slow answer is not waited for long.
       let before: RaiseWatch | undefined;
       if (!x.raiseNoticed && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) {
@@ -897,13 +1003,7 @@ export class TargetBrowserService {
           .catch(e => { if (step !== "reload") throw new RpcError("invalid_params", `There is no page to go ${step} to.`); throw e; });
       },
       waitLoad: since => this.waitLoad(tab, since),
-      // The agent's input outlives a reconnection of the profile: it sends through whichever
-      // connection the profile has now.
-      agent: () => tab.agent ??= agentSide((method, params) => {
-        const now = this.bridge.connections.get(tab.pairing);
-        if (!now?.open) return Promise.reject(new Error("the browser profile is not connected"));
-        return now.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
-      }, () => tab.name),
+      agent: () => this.agentOf(tab),
       frames: () => ({
         casting: () => [...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped),
         oneFrame: async (params, limitMs, accept) => {
@@ -965,6 +1065,7 @@ export class TargetBrowserService {
         tab.passkeyBlocked = false;
         tab.focusOn = false;
         tab.agent?.input.cancel("The browser stopped HIRD from driving this tab (Cancel on its bar).");
+        tab.cursor?.forget();
         for (const [id, x] of this.casts) if (x.tab === tab) void this.endCast(id, "The browser stopped HIRD from showing this tab (Cancel on its bar).");
         break;
       case "debugger.passkeyBlocked":

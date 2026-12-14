@@ -156,6 +156,7 @@ import type {
   SkillsListParams,
   SkillsListResult,
   StreamCreditParams,
+  TargetBrowserAgentControlParams,
   TargetBrowserCastParams,
   TargetBrowserCastRef,
   TargetBrowserCastState,
@@ -467,6 +468,7 @@ export const METHODS = {
   TARGET_BROWSER_UNCAST: "targetBrowser/uncast",
   TARGET_BROWSER_FRAME_ACK: "targetBrowser/frameAck",
   TARGET_BROWSER_INPUT: "targetBrowser/input",
+  TARGET_BROWSER_AGENT_CONTROL: "targetBrowser/agentControl",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
   MESH_RECEIPT: "mesh/receipt",
@@ -900,6 +902,8 @@ export interface RequestMap {
   "targetBrowser/frameAck": { params: TargetBrowserFrameAckParams; result: Empty };
   /** Timed input for a cast tab. */
   "targetBrowser/input": { params: TargetBrowserInputParams; result: Empty };
+  /** The user takes a cast tab from its agent, or hands it back (P735). */
+  "targetBrowser/agentControl": { params: TargetBrowserAgentControlParams; result: Empty };
   /** Target → hub: carry a message to another target; answered once durably queued. */
   "mesh/relay": { params: MeshRelayParams; result: MeshReceiptResult };
   /** Hub → target: put a message into a recipient's mailbox; answered once on disk. */
@@ -1184,6 +1188,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "targetBrowser/uncast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/frameAck": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/input": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/agentControl": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/receipt": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
