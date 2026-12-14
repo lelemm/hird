@@ -181,6 +181,21 @@ private fun AgentCursor(x: Float, y: Float, pressed: Boolean, density: Float) {
     }
 }
 
+/**
+ * The rows of the cast kept from Android's side-edge Back gesture, so a drag that starts at the
+ * screen's edge reaches the page: a band at most [EDGE_BAND_DP] tall (Android honours no more per
+ * edge), centred on [centre] (the last touch) or the middle, inside the view. `null`: none.
+ */
+internal fun castEdgeBand(height: Int, density: Float, centre: Float?): IntRange? {
+    val band = minOf((EDGE_BAND_DP * density).toInt(), height)
+    if (band <= 0) return null
+    val middle = centre ?: (height / 2f)
+    val top = (middle - band / 2f).toInt().coerceIn(0, height - band)
+    return top until top + band
+}
+
+internal const val EDGE_BAND_DP = 200
+
 internal fun isMouse(tool: Int, action: Int) =
     tool == MotionEvent.TOOL_TYPE_MOUSE || action == MotionEvent.ACTION_SCROLL
 
@@ -198,6 +213,18 @@ private class CastView(context: Context, val flush: (List<Sample>, Boolean) -> U
 
     init {
         isFocusableInTouchMode = true
+    }
+
+    private var bandCentre: Float? = null
+
+    private fun excludeEdges() {
+        val band = castEdgeBand(height, density, bandCentre)
+        systemGestureExclusionRects = if (band == null || width <= 0) emptyList() else listOf(Rect(0, band.first, width, band.last + 1))
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        excludeEdges()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -238,6 +265,8 @@ private class CastView(context: Context, val flush: (List<Sample>, Boolean) -> U
         if (kind == "down") {
             requestFocus()
             parent?.requestDisallowInterceptTouchEvent(true)
+            // The next drag near this height is kept from the Back gesture too.
+            if (bandCentre != e.y) { bandCentre = e.y; excludeEdges() }
         }
         finger = !isMouse(e.getToolType(index), action)
         val mods = modifiers(e.metaState)

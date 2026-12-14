@@ -535,7 +535,10 @@ last picture; a covered or minimized window keeps casting (P732). The page gets 
 pane size in CSS pixels, the phone density and a mobile viewport. Each pointer event chooses
 touch or mouse by tool type. Finger samples carry all remaining points, and scroll sends wheel
 deltas. Android batches input once per display frame with the original event times, including
-historical moves. The target replays the spacing.
+historical moves. The target replays the spacing. A band of the cast up to 200 dp tall (Android's limit per edge), around
+the last touch and at first in the middle, is kept from the system's side-edge Back gesture, so
+a drag that starts at the screen's edge reaches the page; the rest of the screen keeps the
+gesture.
 
 An editable page field opens the keyboard. **Keyboard** in the toolbar also opens it.
 The keyboard covers the picture without moving or resizing the viewport. Composing text,
