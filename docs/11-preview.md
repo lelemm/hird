@@ -682,7 +682,7 @@ Leaving the tab or backgrounding the client stops the cast.
   **not** the selected one, a press reaches the page trusted and nothing is raised, restored or
   reselected on either system, with the window in front, covered or minimized. That is why
   HIRD's tabs are inactive tabs. When the user has selected HIRD's tab in a window that is not
-  in front, HIRD reads the window's state before a press and again 0.6 s after it; only if the
+  in front, HIRD reads the window's state before a press and again 0.4 s after the press reached the browser; only if the
   window did come forward does the cast's client get, once, "A click here brought this tab's
   browser window forward on the machine, because the tab is the one in front in that window".
   HIRD never moves or reselects the user's tabs to avoid it.

@@ -186,3 +186,30 @@ test("an extension with tab groups puts HIRD's new tab in the HIRD group (P736)"
     await f.done();
   }
 });
+
+test("a press held behind slow input is checked once it reached the browser", async () => {
+  const windows = [{ id: 1, state: "normal", focused: false }];
+  const tabs = [{ tabId: 1, windowId: 1, url: "https://a.example/", title: "A", status: "complete", active: false }];
+  const f = setup(windows, tabs);
+  try {
+    await f.service.use("t1", f.id);
+    const opened = await f.service.userTab("t1", { kind: "open", url: "https://example.org/" } as any);
+    await f.service.cast({ cast: "c1", threadId: "t1", tab: opened.tabs[0].tab, viewport: { width: 400, height: 300, scale: 1, mobile: false, touch: false } } as any);
+    for (const t of tabs) t.active = t.tabId !== 1;
+    const conn: any = f.service.bridge.connections.get(f.id);
+    const call = conn.call;
+    conn.call = async (op: string, args: any) => {
+      // A move the page answers slowly, then the press, which raises the window (as on X11).
+      if (op === "debugger.send" && args.params?.type === "mouseMoved") await sleep(900);
+      const r = await call(op, args);
+      if (op === "debugger.send" && args.params?.type === "mousePressed") windows[0].focused = true;
+      return r;
+    };
+    const m = (t: number, kind: string) => ({ kind: "mouse", mouse: { t, kind, x: 1, y: 1, button: "left", buttons: kind === "down" ? 1 : 0, clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 } });
+    await f.service.input({ cast: "c1", samples: [m(1, "move"), m(2, "down")] } as any);
+    await sleep(2200);
+    assert.equal(f.notes.filter(n => n.params?.notice === RAISE_NOTICE).length, 1);
+  } finally {
+    await f.done();
+  }
+});

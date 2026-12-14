@@ -19,8 +19,8 @@ import { detectBrowsers, findInstance, openProfile, profilesOf, type BrowserKind
 
 /** How long a press waits for the window's state to be read before it goes out (local calls). */
 const RAISE_CHECK_MS = 100;
-/** When the window is looked at again after such a press (past the playout delay). */
-const RAISE_SEEN_MS = 600;
+/** When the window is looked at again after such a press reached the browser. */
+const RAISE_SEEN_MS = 400;
 interface RaiseWatch { windowId: number; state: string; focused: boolean }
 /** How long focus emulation outlasts an agent's last action on a tab. */
 const AGENT_FOCUS_MS = 3000;
@@ -118,7 +118,7 @@ export class TargetBrowserService {
   private readonly threadsFile: string;
   private readonly replacements = new Map<string, Promise<void>>();
   private readonly pendingCasts = new Set<TargetBrowserCastParams>();
-  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean; raiseNoticed?: boolean; inputs?: Promise<void> }>();
+  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean; raiseNoticed?: boolean; raiseWatch?: RaiseWatch; inputs?: Promise<void> }>();
   private readonly tabsTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly opts: TargetBrowserOptions) {
@@ -633,6 +633,7 @@ export class TargetBrowserService {
       frame: (seq, data, width, height) => this.opts.broadcast("targetBrowser/frame", { cast: id, seq, data, width, height }),
       state: s => this.opts.broadcast("targetBrowser/castState", { cast: id, ...s }),
       keepsFocus: true,
+      pressed: () => this.pressed(id),
     }, p.viewport);
     this.casts.set(id, { cast, tab });
     await this.holdFocus(conn, tab);
@@ -682,8 +683,9 @@ export class TargetBrowserService {
       if (!x.raiseNoticed && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) {
         before = await Promise.race([this.raiseWatch(p.cast), new Promise<undefined>(r => setTimeout(() => r(undefined), RAISE_CHECK_MS))]);
       }
+      // Looked at again once the press has reached the browser (it may wait behind input).
+      if (before) x.raiseWatch = before;
       await x.cast.input(samples, p.viewport ?? undefined);
-      if (before) setTimeout(() => void this.raiseSeen(p.cast, before), RAISE_SEEN_MS).unref?.();
     };
     const next = (x.inputs ?? Promise.resolve()).then(run, run);
     x.inputs = next.catch(() => {});
@@ -706,6 +708,14 @@ export class TargetBrowserService {
       if (w?.focused && w.state !== "minimized") return undefined;
       return { windowId: t.windowId, state: String(w?.state ?? ""), focused: !!w?.focused };
     } catch { return undefined; }
+  }
+
+  private pressed(id: string): void {
+    const x = this.casts.get(id);
+    const before = x?.raiseWatch;
+    if (!x || !before) return;
+    x.raiseWatch = undefined;
+    setTimeout(() => void this.raiseSeen(id, before), RAISE_SEEN_MS).unref?.();
   }
 
   /** …and after it: a window that came forward is said once per cast, in words. HIRD never

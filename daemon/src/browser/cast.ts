@@ -35,6 +35,8 @@ export interface CastTarget {
   state(s: Omit<TargetBrowserCastState, "cast">): void;
   /** Focus emulation is the tab's for as long as HIRD holds its debugger (the cast neither sets nor clears it). */
   keepsFocus?: boolean;
+  /** A press (a mouse button or a finger down) reached the browser. */
+  pressed?(): void;
 }
 
 /** Chrome can lose the last change made while a frame awaited acknowledgement. */
@@ -430,6 +432,7 @@ export class Cast {
           continue;
         }
         await this.dispatchBounded(d.sample);
+        if ((d.sample.kind === "mouse" && d.sample.mouse?.kind === "down") || (d.sample.kind === "touch" && d.sample.touch?.kind === "down")) this.t.pressed?.();
         this.dispatched++;
         this.changed();
       }
