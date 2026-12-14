@@ -171,3 +171,22 @@ test("a plain click stays the action every host knows; button, count or observat
   const dragDef = BROWSER_TOOLS.find(t => t.name === "browser_drag")!;
   assert.deepEqual(parseAction(dragDef, { tab: "a", path: [{ x: 0, y: 0 }, { x: 5, y: 5 }] }), { kind: "drag", tab: "a", path: [{ x: 0, y: 0 }, { x: 5, y: 5 }] });
 });
+
+test("a refused input command stops the action, releases, and is reported", async () => {
+  const sent: any[] = [];
+  const target = { send: (method: string, params?: any) => {
+    sent.push({ method, params });
+    if (method === "Input.dispatchMouseEvent" && params.type === "mouseMoved" && params.buttons) return Promise.reject(new Error("Debugger is not attached"));
+    return Promise.resolve({});
+  } };
+  await assert.rejects(new AgentInput(target, fast).run(s => drag(s, [{ x: 0, y: 0 }, { x: 100, y: 0 }], "left", 0, 0)), /The browser refused: Debugger is not attached/);
+  const m = sent.filter(s => s.method === "Input.dispatchMouseEvent").map(s => s.params.type);
+  assert.deepEqual(m, ["mouseMoved", "mousePressed", "mouseMoved", "mouseReleased"]);
+});
+
+test("a picture taken while the page keeps moving gets no observation", async () => {
+  const p = page({});
+  const o = new Observations(() => "tb-1");
+  const send = async (method: string, params?: any) => { if (method === "Page.captureScreenshot") p.state.scrollY += 10; return p.send(method, params); };
+  await assert.rejects(o.capture(send, "jpeg"), /kept changing while the picture was taken \(the page scrolled/);
+});

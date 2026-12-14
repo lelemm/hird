@@ -107,7 +107,11 @@ export class Observations {
       }
       const data = String(shot?.data ?? "");
       const after = await geometry(send);
-      if (change(before, after) && attempt === 0) continue;
+      if (change(before, after)) {
+        if (attempt === 0) continue;
+        // The picture would not match any one state of the page: no observation for it.
+        throw new RpcError("invalid_params", `The page kept changing while the picture was taken (${change(before, after)}); take it again.`);
+      }
       const image = imageSize(data);
       if (!image) throw new RpcError("internal_error", "The browser returned a picture HIRD could not read.");
       const id = `o${++this.next}`;

@@ -895,7 +895,13 @@ export class TargetBrowserService {
           .catch(e => { if (step !== "reload") throw new RpcError("invalid_params", `There is no page to go ${step} to.`); throw e; });
       },
       waitLoad: since => this.waitLoad(tab, since),
-      agent: () => tab.agent ??= agentSide(send, () => tab.name),
+      // The agent's input outlives a reconnection of the profile: it sends through whichever
+      // connection the profile has now.
+      agent: () => tab.agent ??= agentSide((method, params) => {
+        const now = this.bridge.connections.get(tab.pairing);
+        if (!now?.open) return Promise.reject(new Error("the browser profile is not connected"));
+        return now.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
+      }, () => tab.name),
     };
   }
 

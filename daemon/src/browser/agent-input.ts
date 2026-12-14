@@ -162,13 +162,14 @@ export class AgentInput {
   }
 
   /**
-   * Whether the command was answered (an error answer counts: the page may be navigating) within
-   * the bound. A page that does not draw holds input until its next frame, so a slow answer is
-   * nudged with a one-pixel picture, as the cast does.
+   * Whether the command was answered within the bound; a refusal is thrown, so the action stops
+   * and its release runs. A page that does not draw holds input until its next frame, so a slow
+   * answer is nudged with a one-pixel picture, as the cast does.
    */
   private async bounded(p: Promise<unknown>): Promise<boolean> {
     let answered = false;
-    const done = p.then(() => { answered = true; }, () => { answered = true; });
+    let refused: Error | null = null;
+    const done = p.then(() => { answered = true; }, e => { answered = true; refused = e instanceof Error ? e : new Error(String(e)); });
     const since = performance.now();
     while (!answered) {
       await Promise.race([done, new Promise(r => setTimeout(r, this.timing.nudgeMs))]);
@@ -176,6 +177,7 @@ export class AgentInput {
       if (performance.now() - since >= this.timing.eventLimitMs) return false;
       void this.nudge();
     }
+    if (refused) throw new RpcError("internal_error", `The browser refused: ${(refused as Error).message}`);
     return true;
   }
 
