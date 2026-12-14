@@ -3,6 +3,8 @@
 //! It drops the layer (including retained textures) on hide or a change of owner.
 
 mod placement;
+mod reduce;
+pub use reduce::{half, reduction};
 mod synthetic;
 mod timeout;
 use timeout::{SILENCE, Timeout};

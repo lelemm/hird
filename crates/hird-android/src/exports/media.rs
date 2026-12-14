@@ -2,6 +2,7 @@
 //! buffer. JNI never puts a native address in a Java handle.
 use super::guarded;
 use hird_core::desktop_media::{MediaLayer, Placement, Presentation, Rect, Synthetic, Viewport};
+use hird_core::desktop_media::{half, reduction};
 use jni::JNIEnv;
 use jni::objects::{JByteBuffer, JFloatArray, JObject, JValue};
 use jni::sys::{jboolean, jint, jlong};
@@ -210,39 +211,6 @@ pub(super) extern "system" fn Java_dev_hird_android_ui_DesktopMedia_runSource(
     })
 }
 
-/// Avoid uploading multiple full-resolution textures for small tiles. The
-/// previous draw is a size hint only. Never change aspect or crop an odd row.
-fn reduction(width: u32, height: u32, target: i32) -> u32 {
-    for d in [4, 2] {
-        if target > 0 && width % d == 0 && height % d == 0 && width / d >= target as u32 {
-            return d;
-        }
-    }
-    1
-}
-
-/// 2 × 2 box filter, same packed opaque RGBA format in both directions.
-fn half(src: &[u8], dest: &mut [u8], width: usize) {
-    let stride = width * 4;
-    for (pair, output) in src
-        .chunks_exact(stride * 2)
-        .zip(dest.chunks_exact_mut(stride / 2))
-    {
-        let (top, bottom) = pair.split_at(stride);
-        for ((a, b), pixel) in top
-            .chunks_exact(8)
-            .zip(bottom.chunks_exact(8))
-            .zip(output.chunks_exact_mut(4))
-        {
-            for i in 0..4 {
-                let sum =
-                    u16::from(a[i]) + u16::from(a[i + 4]) + u16::from(b[i]) + u16::from(b[i + 4]);
-                pixel[i] = ((sum + 2) >> 2).to_le_bytes()[0];
-            }
-        }
-    }
-}
-
 /// In-place mapping avoids Java object allocation in onDraw. Android rotates
 /// the whole window and recomputes picture geometry, so turns is always 0.
 #[allow(
@@ -350,51 +318,4 @@ pub(super) extern "system" fn Java_dev_hird_android_ui_MediaScene_pictures(
             }
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{half, reduction};
-
-    #[test]
-    fn preserve_aspect_and_resolution_when_target_or_source_changes() {
-        for (target, divisor) in [
-            (0, 1),
-            (481, 2),
-            (480, 4),
-            (960, 2),
-            (961, 1),
-            (1920, 1),
-            (2560, 1),
-        ] {
-            assert_eq!(reduction(1920, 1080, target), divisor);
-        }
-        assert_eq!(reduction(1080, 1920, 270), 4);
-        assert_eq!(reduction(1280, 719, 300), 1);
-        assert_eq!(reduction(1279, 720, 300), 1);
-        assert_eq!(reduction(1280, 718, 300), 2);
-    }
-
-    #[test]
-    fn average_four_pixels_per_channel_including_extremes_and_rounding() {
-        let block = [
-            [0, 255, 128, 255],
-            [0, 255, 128, 255],
-            [0, 255, 128, 255],
-            [0, 255, 128, 255],
-            [1, 255, 130, 255],
-            [0, 255, 128, 255],
-            [2, 255, 129, 255],
-            [0, 255, 128, 255],
-        ];
-        let mut out = [42; 12];
-        half(block.as_flattened(), &mut out, 4);
-        assert_eq!(out, [0, 255, 129, 255, 1, 255, 128, 255, 42, 42, 42, 42]);
-
-        let mut scratch = vec![0; 4 * 4];
-        let white = vec![255; 16 * 4];
-        half(&white, &mut scratch, 4);
-        half(&scratch, &mut out, 2);
-        assert_eq!(out[..4], [255; 4]);
-    }
 }
