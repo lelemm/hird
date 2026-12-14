@@ -342,7 +342,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                         }
                     }
                 }
-                Control::Resize { width, height, scale } => resize.request(width, height, scale)?,
+                Control::Resize { width, height, scale } => resize.request(Instant::now(), width, height, scale)?,
                 Control::Relay => {
                     if let Some(endpoint) = &relay {
                         send_relay(&mut framed, &mut stage, endpoint)?;
@@ -377,19 +377,29 @@ fn send_touch(framed: &mut TlsFramed, stage: &mut ActiveStage, event: ironrdp_rd
 /// Windows can advertise Display Control but ignore a layout during reconnect.
 /// This is idempotent desired display state (invariant 10). Only resend if the actual
 /// activation still disagrees at the deadline, and only for the latest request.
+///
+/// A request first waits [`SETTLE`] for the size to settle (a phone rotating or a window
+/// being dragged reports several sizes); a newer request replaces it and restarts the
+/// wait, so one change costs one reactivation. A request for the size already shown at the
+/// scale last sent is dropped: it would only cost a reactivation.
 #[derive(Default)]
 struct Resize {
     requested: Option<DisplayControlMonitorLayout>,
     deadline: Option<Instant>,
     sent: usize,
+    /// The scale of the last layout sent; `None` until one was sent.
+    last_scale: Option<Option<u32>>,
 }
 
+/// How long a size must stay unchanged before its layout is sent.
+const SETTLE: Duration = Duration::from_millis(150);
+
 impl Resize {
-    fn request(&mut self, width: u16, height: u16, scale: Option<u32>) -> Result<(), Failure> {
+    fn request(&mut self, now: Instant, width: u16, height: u16, scale: Option<u32>) -> Result<(), Failure> {
         let (w, h) = MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
         let layout = DisplayControlMonitorLayout::new_single_primary_monitor(w, h, scale.filter(|s| (100..=500).contains(s)), None)
             .map_err(|e| Failure::Other(format!("The resize could not be sent: {e}")))?;
-        *self = Self { requested: Some(layout), ..Self::default() };
+        *self = Self { requested: Some(layout), deadline: Some(now + SETTLE), last_scale: self.last_scale, ..Self::default() };
         Ok(())
     }
 
@@ -400,11 +410,13 @@ impl Resize {
         }
         // Compare with the dimensions going on the wire, including the server's area limit.
         let layout = layout.fit_to_capabilities(caps).map_err(|e| Failure::Other(format!("The resize could not be sent: {e}")))?;
-        // Always send once, even for a scale-only change.
-        if self.sent > 0 && layout.desktop_size() == current {
-            *self = Self::default();
+        let scale = layout.monitors().first().and_then(|m| m.desktop_scale_factor());
+        // Send once even for a scale-only change, but not a layout that changes nothing.
+        if layout.desktop_size() == current && (self.sent > 0 || self.last_scale == Some(scale)) {
+            *self = Self { last_scale: self.last_scale, ..Self::default() };
             return Ok(None);
         }
+        self.last_scale = Some(scale);
         self.deadline = [500, 1000, 2000].get(self.sent).map(|ms| now + Duration::from_millis(*ms));
         self.sent += 1;
         if self.deadline.is_none() {
@@ -673,15 +685,16 @@ mod tests {
         let old = (1280, 800);
         let caps = DisplayControlCapabilities::single_monitor();
         let ready = Some(&caps);
-        resize.request(1025, 768, None).unwrap();
+        resize.request(at(0), 1025, 768, None).unwrap();
         assert!(resize.poll(at(0), old, None).unwrap().is_none());
-        assert_eq!(resize.poll(at(10), old, ready).unwrap().unwrap().desktop_size(), (1024, 768));
+        assert!(resize.poll(at(149), old, ready).unwrap().is_none());
+        assert_eq!(resize.poll(at(150), old, ready).unwrap().unwrap().desktop_size(), (1024, 768));
         // The server stays at the old size and closes the channel before the check.
-        assert!(resize.poll(at(509), old, ready).unwrap().is_none());
-        assert!(resize.poll(at(510), old, None).unwrap().is_none());
-        assert!(resize.poll(at(600), old, ready).unwrap().is_some());
-        assert!(resize.poll(at(1599), old, ready).unwrap().is_none());
-        assert!(resize.poll(at(1600), (1024, 768), ready).unwrap().is_none());
+        assert!(resize.poll(at(649), old, ready).unwrap().is_none());
+        assert!(resize.poll(at(650), old, None).unwrap().is_none());
+        assert!(resize.poll(at(740), old, ready).unwrap().is_some());
+        assert!(resize.poll(at(1739), old, ready).unwrap().is_none());
+        assert!(resize.poll(at(1740), (1024, 768), ready).unwrap().is_none());
         assert!(resize.deadline.is_none());
         assert!(resize.poll(at(5000), old, ready).unwrap().is_none());
     }
@@ -691,8 +704,8 @@ mod tests {
         let caps = DisplayControlCapabilities::single_monitor();
         let mut resize = Resize::default();
         let now = Instant::now();
-        resize.request(7680, 4800, None).unwrap();
-        let actual = resize.poll(now, (1280, 800), Some(&caps)).unwrap().unwrap().desktop_size();
+        resize.request(now, 7680, 4800, None).unwrap();
+        let actual = resize.poll(now + SETTLE, (1280, 800), Some(&caps)).unwrap().unwrap().desktop_size();
         assert_ne!(actual, (7680, 4800));
         assert!(resize.poll(now + Duration::from_secs(1), actual, Some(&caps)).unwrap().is_none());
         assert!(resize.deadline.is_none());
@@ -702,20 +715,56 @@ mod tests {
     fn latest_resize_wins_and_a_silent_server_gets_a_bounded_number_of_layouts() {
         let mut resize = Resize::default();
         let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
         let caps = DisplayControlCapabilities::single_monitor();
-        let poll = |r: &mut Resize, ms| r.poll(start + Duration::from_millis(ms), (1280, 800), Some(&caps)).unwrap();
-        resize.request(1024, 768, None).unwrap();
-        assert!(poll(&mut resize, 0).is_some());
-        resize.request(1280, 800, Some(200)).unwrap();
-        let scale = poll(&mut resize, 10).unwrap();
+        let poll = |r: &mut Resize, ms| r.poll(at(ms), (1280, 800), Some(&caps)).unwrap();
+        resize.request(at(0), 1024, 768, None).unwrap();
+        assert!(poll(&mut resize, 150).is_some());
+        resize.request(at(160), 1280, 800, Some(200)).unwrap();
+        let scale = poll(&mut resize, 310).unwrap();
         assert_eq!(scale.monitors()[0].desktop_scale_factor(), Some(200));
-        assert!(poll(&mut resize, 510).is_none());
-        resize.request(1152, 864, None).unwrap();
-        for ms in [600, 1100, 2100, 4100] {
+        assert!(poll(&mut resize, 809).is_none());
+        resize.request(at(900), 1152, 864, None).unwrap();
+        for ms in [1050, 1550, 2550, 4550] {
             assert_eq!(poll(&mut resize, ms).unwrap().desktop_size(), (1152, 864));
         }
         assert!(resize.deadline.is_none());
         assert!(poll(&mut resize, 10000).is_none());
+    }
+
+    #[test]
+    fn a_rotation_burst_sends_one_layout_for_the_settled_size() {
+        let mut resize = Resize::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let caps = DisplayControlCapabilities::single_monitor();
+        let portrait = (1080, 2090);
+        for (ms, (w, h)) in [(0, (2268, 1080)), (40, (2268, 1016)), (90, (2268, 1000))] {
+            resize.request(at(ms), w, h, None).unwrap();
+            assert!(resize.poll(at(ms + 1), portrait, Some(&caps)).unwrap().is_none());
+        }
+        assert!(resize.poll(at(239), portrait, Some(&caps)).unwrap().is_none());
+        assert_eq!(resize.poll(at(240), portrait, Some(&caps)).unwrap().unwrap().desktop_size(), (2268, 1000));
+    }
+
+    #[test]
+    fn a_layout_that_changes_nothing_is_not_sent() {
+        let mut resize = Resize::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let caps = DisplayControlCapabilities::single_monitor();
+        let shown = (1280, 800);
+        // Nothing sent yet: the scale in use is unknown, so the first layout goes out.
+        resize.request(at(0), 1280, 800, Some(150)).unwrap();
+        assert!(resize.poll(at(150), shown, Some(&caps)).unwrap().is_some());
+        assert!(resize.poll(at(650), shown, Some(&caps)).unwrap().is_none());
+        // A second viewer or a driver change asking for the same size and scale.
+        resize.request(at(1000), 1280, 800, Some(150)).unwrap();
+        assert!(resize.poll(at(1150), shown, Some(&caps)).unwrap().is_none());
+        assert!(resize.requested.is_none() && resize.deadline.is_none());
+        // A scale-only change still goes out.
+        resize.request(at(2000), 1280, 800, Some(200)).unwrap();
+        assert!(resize.poll(at(2150), shown, Some(&caps)).unwrap().is_some());
     }
 
     #[test]

@@ -353,7 +353,12 @@ screen with its dirty rectangle, and a wake when there is something new.
   answers it. Before signing in, the sign-in step says that signing in may disconnect a
   session of the same account elsewhere.
 - **Size.** The session asks for the driving client's area in device pixels; a resize after connecting
-  uses the Display Control channel when the server offers it, else the picture scales.
+  uses the Display Control channel when the server offers it, else the picture scales. A new
+  size waits 150 ms to settle before its layout goes out, and a newer size restarts the wait:
+  a phone rotating or a window being dragged reports several sizes and should cost one
+  reactivation. A layout that would change nothing (the size shown, at the scale last sent)
+  is not sent. The re-sends for a server that ignored a layout (0.5, 1 and 2 s after the send)
+  start after that first send.
 - **Nobody looking.** When no client shows the desktop, the session sends Suppress Output and
   the server stops sending pictures; when one does again, it asks for a full redraw.
 

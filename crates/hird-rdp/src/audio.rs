@@ -164,7 +164,7 @@ impl RdpsndClientHandler for Sink {
             WaveFormat::AAC_MS if bytes.len() <= 4096 => WaveData::Aac(bytes.into_owned()),
             WaveFormat::OPUS if bytes.len() <= 4096 => WaveData::Opus(bytes.into_owned()),
             WaveFormat::PCM if bytes.len().is_multiple_of(usize::from(format.n_block_align)) => WaveData::Pcm {
-                samples: bytes.chunks_exact(2).map(|p| i16::from_le_bytes([p[0], p[1]])).collect(),
+                samples: bytes.as_chunks::<2>().0.iter().map(|p| i16::from_le_bytes(*p)).collect(),
                 rate: format.n_samples_per_sec,
                 channels: format.n_channels,
             },
@@ -275,7 +275,7 @@ mod tests {
             },
             AudioFormat {
                 data: Some(vec![0; 257]),
-                ..aac.clone()
+                ..aac
             },
             AudioFormat {
                 n_block_align: 0,
