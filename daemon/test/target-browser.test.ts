@@ -319,6 +319,11 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
     const groups = await Promise.all(ids.map(async (tabId: number) => (await conn.call("tabs.get", { tabId })).groupId));
     assert.ok(groups[0] >= 0 && groups.every((g: number) => g === groups[0]), `one HIRD group (${groups})`);
     assert.equal((await conn.call("tabs.groupHird", { tabId: ids[0] })).title, "HIRD", "named, and found again by its name");
+    // Two tabs grouped at the same moment end up in that one group, not in two "HIRD" groups.
+    const extra = await Promise.all([0, 1].map(() => conn.call("tabs.create", { url: "about:blank", active: false })));
+    const both = await Promise.all(extra.map((t: any) => conn.call("tabs.groupHird", { tabId: t.tabId })));
+    assert.deepEqual(both.map((g: any) => g.groupId), [groups[0], groups[0]], "grouped together, one group");
+    await Promise.all(extra.map((t: any) => conn.call("tabs.remove", { tabId: t.tabId })));
   }
   await until("the user's tab to load", () => notes.some(n => n.method === "targetBrowser/tabsChanged" && n.params.threadId === thread2
     && n.params.tabs[0]?.title === "Spike page" && !n.params.tabs[0].loading));

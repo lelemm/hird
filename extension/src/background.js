@@ -331,6 +331,16 @@ function onPasskeyEvent(src, method, params) {
 
 // ── The operations hirdd may ask for ─────────────────────────────────────────────────────────
 const HIRD_GROUP = "HIRD";
+let grouping = Promise.resolve();
+// HIRD's tabs gather in one group named "HIRD" per window (P736): found by its title, made
+// when missing. Grouping neither selects the tab nor raises its window.
+async function groupHird(a) {
+  const tab = await chrome.tabs.get(a.tabId);
+  const [group] = await chrome.tabGroups.query({ windowId: tab.windowId, title: HIRD_GROUP });
+  const groupId = await chrome.tabs.group(group ? { groupId: group.id, tabIds: [a.tabId] } : { tabIds: [a.tabId], createProperties: { windowId: tab.windowId } });
+  if (!group) await chrome.tabGroups.update(groupId, { title: HIRD_GROUP, color: "grey" });
+  return { groupId, title: (await chrome.tabGroups.get(groupId)).title };
+}
 const tabInfo = t => ({ tabId: t.id, windowId: t.windowId, url: t.url || t.pendingUrl || "", title: t.title || "", status: t.status || "", active: !!t.active, groupId: t.groupId ?? -1 });
 const OPS = {
   "ping": async () => ({ at: Date.now() }),
@@ -348,15 +358,8 @@ const OPS = {
   },
   "windows.get": async a => { const w = await chrome.windows.get(a.windowId); return { windowId: w.id, state: w.state, focused: w.focused, width: w.width, height: w.height }; },
   "windows.update": async a => { const w = await chrome.windows.update(a.windowId, a.props || {}); return { windowId: w.id, state: w.state }; },
-  // HIRD's tabs gather in one group named "HIRD" per window (P736): found by its title, made
-  // when missing. Grouping neither selects the tab nor raises its window.
-  "tabs.groupHird": async a => {
-    const tab = await chrome.tabs.get(a.tabId);
-    const [group] = await chrome.tabGroups.query({ windowId: tab.windowId, title: HIRD_GROUP });
-    const groupId = await chrome.tabs.group(group ? { groupId: group.id, tabIds: [a.tabId] } : { tabIds: [a.tabId], createProperties: { windowId: tab.windowId } });
-    if (!group) await chrome.tabGroups.update(groupId, { title: HIRD_GROUP, color: "grey" });
-    return { groupId, title: (await chrome.tabGroups.get(groupId)).title };
-  },
+  // One at a time, so two tabs opened together find the group the first one made.
+  "tabs.groupHird": a => (grouping = grouping.catch(() => {}).then(() => groupHird(a))),
   "debugger.attach": async a => { await chrome.debugger.attach({ tabId: a.tabId }, "1.3"); await held(a.tabId, true); return {}; },
   "debugger.attachWithPasskeyGuard": attachWithPasskeyGuard,
   "debugger.detach": async a => { await detach(a.tabId); return {}; },
