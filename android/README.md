@@ -58,8 +58,8 @@ as the PC's HIRD (see Releases and updates).
 
 ## Releases and updates
 
-The native viewer build requires Rust 1.94 or later, CMake and Ninja on the
-host. Set `ANDROID_NDK_HOME` to the installed NDK directory so bundled Opus
+The native viewer build requires Rust 1.95 or later for the locked egui
+controller. Install CMake and Ninja on the host. Set `ANDROID_NDK_HOME` to the installed NDK directory so bundled Opus
 uses the NDK's CMake toolchain. CI uses NDK 27.2.12479018.
 
 **Releases.** `.github/workflows/release.yml` builds the APK in its `android` job, after the
