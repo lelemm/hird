@@ -46,17 +46,22 @@ export function buttonName(b: BrowserButton | null | undefined): "left" | "right
 
 /** The moves of a drag: each segment cut into steps of at most `DRAG_STEP_PX`, the last point exact. */
 export function dragMoves(path: Point[]): Point[] {
-  const out: Point[] = [];
-  for (let i = 1; i < path.length; i++) {
-    const a = path[i - 1], b = path[i];
-    const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / DRAG_STEP_PX));
-    for (let k = 1; k <= n; k++) out.push({ x: a.x + (b.x - a.x) * k / n, y: a.y + (b.y - a.y) * k / n });
+  const segments = path.slice(1).map((b, i) => {
+    const a = path[i];
+    return { a, b, steps: Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / DRAG_STEP_PX)) };
+  });
+  const total = segments.reduce((n, s) => n + s.steps, 0);
+  if (total > DRAG_MAX_MOVES) {
+    // Too long: every segment keeps its end (the caller's own point), and the steps between are
+    // thinned in proportion, so the whole path stays within the budget and none of it is dropped.
+    const room = DRAG_MAX_MOVES - segments.length;
+    for (const s of segments) s.steps = Math.max(1, Math.floor(s.steps * room / total));
   }
-  if (out.length <= DRAG_MAX_MOVES) return out;
-  // Too long: keep the path's own points and as many even steps as fit.
-  const keep = new Set(path.slice(1).map(p => `${p.x},${p.y}`));
-  const every = Math.ceil(out.length / DRAG_MAX_MOVES);
-  return out.filter((p, i) => i % every === every - 1 || i === out.length - 1 || keep.has(`${p.x},${p.y}`)).slice(-DRAG_MAX_MOVES);
+  const out: Point[] = [];
+  for (const { a, b, steps } of segments) {
+    for (let k = 1; k <= steps; k++) out.push(k === steps ? { x: b.x, y: b.y } : { x: a.x + (b.x - a.x) * k / steps, y: a.y + (b.y - a.y) * k / steps });
+  }
+  return out;
 }
 
 class Cancelled extends Error {}

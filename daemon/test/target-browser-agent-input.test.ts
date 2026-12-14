@@ -211,3 +211,17 @@ test("an element click finds its element in its turn, after the action before it
   const located = sent.indexOf("Runtime.evaluate");
   assert.ok(released >= 0 && located > released, sent.join(" "));
 });
+
+test("a drag longer than the move budget keeps every point it was given, in order", () => {
+  const path = Array.from({ length: 100 }, (_, i) => ({ x: [0, 150, 350, 200][i % 4], y: i * 3 }));
+  const moves = dragMoves(path);
+  assert.ok(moves.length <= DRAG_MAX_MOVES, String(moves.length));
+  let at = 0;
+  for (const p of path.slice(1)) {
+    const i = moves.findIndex((m, j) => j >= at && m.x === p.x && m.y === p.y);
+    assert.ok(i >= 0, `waypoint ${p.x},${p.y} kept`);
+    at = i + 1;
+  }
+  // The first held move starts near the first point, not somewhere down the path.
+  assert.ok(Math.hypot(moves[0].x - path[0].x, moves[0].y - path[0].y) <= 160);
+});
