@@ -3,6 +3,7 @@
 // that is not running, and carries out agents' `browser_*` tools in a paired profile, with no
 // window or phone attached. Listing tabs needs nothing more; everything else needs the user's
 // permission for that thread and that profile, asked in the thread (P680).
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { browserPasskeyScript, PASSKEY_BINDING, PASSKEY_CONTROL, PASSKEY_EXTENSION_UPDATE, PASSKEY_LEASE_MS, PASSKEY_NOTICE } from "./passkeys.js";
@@ -76,9 +77,6 @@ interface OpenTab {
 
 interface AgentTab {
   name: string;
-  /** The current agent call sent input, a load or its own script (P750): an interruption
-   *  leaves its outcome unknown. */
-  acted?: boolean;
   threadId: string;
   pairing: string;
   tabId: number;
@@ -580,11 +578,12 @@ export class TargetBrowserService {
       await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* already gone */ });
       return { kind: "close" };
     }
+    const acts = { acted: false };
     try {
-      return await this.runExisting(conn, tab, action);
+      return await this.runExisting(conn, tab, action, acts);
     } catch (e) {
       if (!foreignFrame(e)) throw e;
-      return await this.foreignFallback(p.threadId, conn, tab, action);
+      return await this.foreignFallback(p.threadId, conn, tab, action, acts.acted);
     }
   }
 
@@ -596,14 +595,14 @@ export class TargetBrowserService {
    * origin: the next refusal on that origin is said in words, and a reopened tab refused too is
    * closed (HIRD opened it). The user's own tabs are never closed.
    */
-  private async foreignFallback(threadId: string, conn: Connection, tab: AgentTab, action: BrowserAction): Promise<BrowserCallResult> {
+  private async foreignFallback(threadId: string, conn: Connection, tab: AgentTab, action: BrowserAction, acted: boolean): Promise<BrowserCallResult> {
     const name = tab.name;
     const reads = action.kind === "snapshot" || action.kind === "screenshot" || action.kind === "console" || action.kind === "network";
     // While the user has taken control, a call that acts stays refused (P735), as on any tab.
     const blocked = tab.agent?.input.blockedReason;
     if (!reads && blocked) throw new RpcError("invalid_params", blocked);
     // An action may have been under way when the browser took the tab away.
-    const partial = !reads && tab.acted === true;
+    const partial = !reads && acted;
     const lost = partial ? ` Its outcome on tab ${name} is unknown: the browser took HIRD's control away while it ran.` : "";
     const url = tab.url;
     let origin = "";
@@ -653,8 +652,11 @@ export class TargetBrowserService {
   /** Tabs whose cast was already reopened (P750). */
   private readonly castReopened = new Set<string>();
 
-  private async runExisting(conn: Connection, tab: AgentTab, action: BrowserAction): Promise<BrowserCallResult> {
-    tab.acted = false;
+  private async runExisting(conn: Connection, tab: AgentTab, action: BrowserAction, acts = { acted: false }): Promise<BrowserCallResult> {
+    return callActs.run(acts, () => this.runExistingNow(conn, tab, action));
+  }
+
+  private async runExistingNow(conn: Connection, tab: AgentTab, action: BrowserAction): Promise<BrowserCallResult> {
     if (!tab.attached) await this.attach(conn, tab);
     await this.holdFocus(conn, tab);
     try {
@@ -976,7 +978,10 @@ export class TargetBrowserService {
       if (!c?.open) throw new Error("the browser profile is not connected");
       return c;
     };
-    const send = async (method: string, params?: Record<string, unknown>) => now().call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
+    const send = async (method: string, params?: Record<string, unknown>) => {
+      noteAct(method, params);
+      return now().call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
+    };
     const side = agentSide(send, () => tab.name);
     const cursor = new AgentCursor(send, async () => { try { return await this.someoneSees(now(), tab); } catch { return false; } },
       p => toViewportPixels(side.pictures.last, p));
@@ -1228,9 +1233,7 @@ export class TargetBrowserService {
 
   private driver(conn: Connection, tab: AgentTab): TabDriver {
     const send = (method: string, params?: Record<string, unknown>) => {
-      // Whether the page may have changed: input, a load, or the agent's own script (P750).
-      if (/^Input\.|^Page\.(navigate|reload|navigateToHistoryEntry|stopLoading)$/.test(method)
-        || (method === "Runtime.evaluate" && params?.userGesture === true)) tab.acted = true;
+      noteAct(method, params);
       return conn.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
     };
     return {
@@ -1359,6 +1362,19 @@ const FOREIGN_SETTLE_MS = 1000;
 const FOREIGN_CAST = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD opened the same address in a new tab of this thread; choose it in the tab strip.";
 const FOREIGN_CAST_TWICE = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD opened the address in a new tab once, the same happened there, and HIRD closed that tab. Turn off that extension for this site to show it here.";
 const FOREIGN_CAST_AGAIN = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD already opened this address in a new tab once; turn off that extension for this site to show it here.";
+
+/**
+ * Each agent call's own record of whether it changed the page (P750): input, a load, or the
+ * agent's own script. Kept per call (not per tab), so overlapping calls neither clear nor
+ * borrow each other's mark; the agent input queue runs an action in its caller's context.
+ */
+const callActs = new AsyncLocalStorage<{ acted: boolean }>();
+
+function noteAct(method: string, params?: Record<string, unknown>): void {
+  const call = callActs.getStore();
+  if (call && (/^Input\./.test(method) || /^Page\.(navigate|reload|navigateToHistoryEntry|stopLoading)$/.test(method)
+    || (method === "Runtime.evaluate" && params?.userGesture === true))) call.acted = true;
+}
 
 function summarize(action: BrowserAction, tab: AgentTab): string {
   const page = tab.title ? `“${tab.title}” (${tab.url})` : tab.url || "a tab";

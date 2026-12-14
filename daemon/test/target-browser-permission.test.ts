@@ -500,3 +500,51 @@ test("an action lost right after attaching is unknown; a failed reopen leaves th
     await done();
   }
 });
+
+// P750 (review): pointer input marks the call too, and the mark is the call's own, so an
+// overlapping call cannot clear it.
+test("an interrupted drag is an unknown outcome, also while another call on the tab overlaps", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d, "p-work");
+    const service = d.core.targetBrowser as any;
+    const conn = service.bridge.connections.get("p-work");
+    const inner = conn.call;
+    let mouse = 0;
+    let breakAfter = Infinity;
+    conn.call = async (op: string, args: any) => {
+      if (op === "debugger.send" && args.method === "Input.dispatchMouseEvent" && ++mouse > breakAfter) {
+        throw new Error("Cannot access a chrome-extension:// URL of different extension");
+      }
+      if (op === "debugger.send" && args.method === "Page.getLayoutMetrics") {
+        return { cssVisualViewport: { clientWidth: 800, clientHeight: 600, pageX: 0, pageY: 0, scale: 1, zoom: 1 }, visualViewport: { clientWidth: 800 } };
+      }
+      if (op === "debugger.send" && args.method === "Page.getFrameTree") return { frameTree: { frame: {} } };
+      return inner(op, args);
+    };
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-work", threadId);
+    const listed = await call(d, threadId, "browser_list");
+    const tab = /(tb-[a-z0-9]+-1)\b/.exec(listed.text)?.[1];
+    assert.ok(tab, listed.text);
+    const drag = { tab, path: [{ x: 10, y: 10 }, { x: 40, y: 40 }, { x: 80, y: 80 }] };
+
+    // The press went out, then the tab was taken away mid-drag.
+    mouse = 0; breakAfter = 2;
+    const lost = await call(d, threadId, "browser_drag", drag);
+    assert.equal(lost.isError, true, lost.text);
+    assert.match(lost.text, /Its outcome on tab tb-[a-z0-9]+-1 is unknown/);
+
+    // Again, with another call on the same tab started while the drag runs: the drag's mark stays.
+    mouse = 0; breakAfter = 2;
+    const [dragged] = await Promise.all([
+      call(d, threadId, "browser_drag", drag),
+      call(d, threadId, "browser_console", { tab }),
+    ]);
+    assert.equal(dragged.isError, true, dragged.text);
+    assert.match(dragged.text, /Its outcome on tab tb-[a-z0-9]+-1 is unknown/);
+    assert.ok(fake.tabs.length >= 1);
+  } finally {
+    await done();
+  }
+});
