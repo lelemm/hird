@@ -17,6 +17,12 @@ class CallIceInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
+        if (mode == "teams-settings") {
+            val result = runCatching { checkTeamsSettings() }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
+                Bundle().apply { putString("stream", "\n${result.getOrElse { it.stackTraceToString() }}\n") })
+            return
+        }
         if (mode == "teams-media") {
             val result = runCatching {
                 check(NativeController.available)

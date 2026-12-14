@@ -384,3 +384,7 @@ APK installed on a dedicated emulator, run the offline synthetic check:
 adb -s "$ANDROID_SERIAL" shell am instrument -w -e mode teams-media \
   dev.hird.android.test/dev.hird.android.core.CallIceInstrumentation
 ```
+
+Run the same command with `-e mode teams-settings` on a fresh debug install to
+exercise the Teams settings with a synthetic view, a dismissed microphone
+permission dialog and an explicit sanitized trace copy.

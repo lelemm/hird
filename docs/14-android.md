@@ -718,7 +718,7 @@ a new remote size only for a change of desktop area or density that lasts 300 ms
 
 Teams media settings are in the desktop's sign-in options and connected menu. Choosing
 **Use this device for Teams calls (experimental)** sets the desktop's mode. Turning on
-**Allow Teams calls on this device** can request microphone permission and grants local
+**Allow this device to answer Teams' media offer** can request microphone permission and grants local
 consent for this viewer. The active Teams bar is scoped to a call generation. Its camera starts off and only
 **Turn camera on** can request camera permission. Permission results are bound to the
 desktop stream, call generation and foreground viewer that requested them. Backgrounding

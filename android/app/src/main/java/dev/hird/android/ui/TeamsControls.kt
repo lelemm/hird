@@ -98,10 +98,9 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        T("Allow Teams calls on this device", modifier = Modifier.weight(1f).padding(end = m.s))
+        T("Allow this device to answer Teams' media offer", modifier = Modifier.weight(1f).padding(end = m.s))
         Switch(checked = consent, onCheckedChange = null, enabled = pending == null)
     }
-    T("Applies on the next connection.", color = c.muted)
     d["teamsHelp"].text?.let { T(it, color = c.muted) }
     d["teamsStatus"].text?.let { T(it) }
     error?.let { T(it, color = c.failure) }
