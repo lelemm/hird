@@ -394,7 +394,7 @@ enum Pending {
     /// `desktop/endpoints` after the target connected.
     DesktopEndpoints,
     /// `desktop/probe`; `reply`: the window that added it.
-    DesktopProbe { desktop: hird_protocol::attach::DesktopRef, reply: Option<(ClientKey, RpcId)> },
+    DesktopProbe { desktop: hird_protocol::attach::DesktopRef, reply: Option<(ClientKey, RpcId)>, attempt: Option<u64> },
     /// `desktop/entraSignIn` for a desktop that requires Entra.
     DesktopEntra { desktop: hird_protocol::attach::DesktopRef, attempt: u64 },
     /// `daemon/handover`; **Update now** answers the window that asked.
@@ -3403,7 +3403,7 @@ impl Core {
             Pending::VoiceCall { client, id: rid, ask } => self.voice_call_response(id, client, rid, method, ask, outcome),
             Pending::TunnelOpen { owner, opaque } => self.tunnel_opened(id, owner, opaque, outcome),
             Pending::DesktopEndpoints => self.desktop_endpoints_answered(id, outcome),
-            Pending::DesktopProbe { desktop, reply } => self.desktop_probed(id, &desktop, reply, outcome),
+            Pending::DesktopProbe { desktop, reply, attempt } => self.desktop_probed(id, &desktop, reply, attempt, outcome),
             Pending::DesktopEntra { desktop, attempt } => self.desktop_entra_answered(id, &desktop, attempt, outcome),
             Pending::Receipt { message_id, receipt } => {
                 if outcome.is_ok() {

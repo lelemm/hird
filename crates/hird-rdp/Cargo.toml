@@ -39,6 +39,7 @@ url = "2.5"
 [dev-dependencies]
 # Only for `examples/connect.rs`, which saves what it saw.
 png = "0.17"
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 
 [lints]
 workspace = true

@@ -41,7 +41,7 @@ fn fixture(root: &Path) -> (Core, DesktopRef, mpsc::UnboundedReceiver<CoreEvent>
     };
     let mut d = Desk::new(DesktopEndpointKind::Typed, Default::default());
     d.remembered.saved = true;
-    d.remembered.pinned = Some("AA".into());
+    d.remembered.set_pin(DesktopMethod::Nla, "AA".into());
     d.probe = Some(super::super::tests::probe(&[DesktopMethod::Nla], "AA"));
     core.desktops_loaded().desks.insert(desktop.clone(), d);
     (core, desktop, rx)
