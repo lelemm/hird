@@ -17,6 +17,18 @@ class CallIceInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
+        if (mode == "teams-media") {
+            val result = runCatching {
+                check(NativeController.available)
+                org.slimcore.media.MediaHost(targetContext).use { host ->
+                    NativeController.teamsMediaSynthetic(host, TeamsVideoCodec::class.java)
+                }
+                "Teams synthetic AVC and disabled device grant checks passed"
+            }
+            finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
+                Bundle().apply { putString("stream", "\n${result.getOrElse { it.stackTraceToString() }}\n") })
+            return
+        }
         if (mode == "ui" || mode == "proximity" || mode == "route" || mode == "route-strict" || mode == "route-webrtc" || mode == "incoming-webrtc") {
             val result = runCatching { when (mode) {
                 "ui" -> checkCallUi()

@@ -67,6 +67,8 @@ internal class TeamsVideoCodec private constructor(
         if (encode) require(bytes.size == width * height * 3 / 2)
         else require(bytes.size <= MAX_PACKET && annexB(bytes))
         val input = codec.dequeueInputBuffer(WAIT_US)
+        // An overloaded decoder cannot skip an inter frame and still decode its dependants.
+        check(input >= 0 || encode) { "Android AVC decoder input queue is full" }
         if (input >= 0) {
             if (encode) {
                 requireNotNull(codec.getInputImage(input)).use { image -> putI420(image, bytes) }

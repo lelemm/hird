@@ -716,6 +716,21 @@ list beside the desktop outside full screen. The chat uses the existing thread s
 The keyboard covers the picture and the view follows the cursor. The controller requests
 a new remote size only for a change of desktop area or density that lasts 300 ms.
 
+Teams media settings are in the desktop's sign-in options and connected menu. Choosing
+**Use this device for Teams calls (experimental)** can request microphone permission.
+The active Teams bar is scoped to a call generation. Its camera starts off and only
+**Turn camera on** can request camera permission. Permission results are bound to the
+desktop stream, call generation and foreground viewer that requested them. Backgrounding
+or switching hubs hides an active local Teams viewer. The desktop menu copies the
+controller's sanitized Teams trace only when the user chooses to copy it.
+
+The Android media adapter uses system MediaCodec for Baseline H.264 Annex B and
+the pinned SlimCore Android audio and Camera2 provider. Capture additionally requires
+call-local consent and transient audio focus, and loss of focus invalidates the device
+lease. The current opening ends before device startup. The adapter's
+`teams-media` instrumentation mode exercises the AVC path with a generated I420
+image and checks that a host without a call grant refuses all device opens.
+
 Checked against Windows 11 on the phone and tablet emulators in both orientations. The
 server reported 1080 × 2090 on the portrait phone and 2268 × 1080 in landscape with the
 cutout inset. The tablet reported 1600 × 2360 in portrait and 1880 × 1400 beside the list

@@ -35,6 +35,11 @@ private data class TeamsSession(val id: JsonObject, val stream: Long, val genera
     }
 }
 
+private data class TeamsPermissionRequest(val session: TeamsSession, val epoch: Long) {
+    fun isCurrent(session: TeamsSession): Boolean =
+        this.session == session && HirdRuntime.shown && epoch == HirdRuntime.teamsPermissionEpoch
+}
+
 @Composable
 internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
     val session = TeamsSession.from(d) ?: return
@@ -43,11 +48,11 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
     val m = LocalMetrics.current
     val context = LocalContext.current
     val canCall = d["teamsCallsAvailable"].flag()
-    var pending by remember { mutableStateOf<TeamsSession?>(null) }
+    var pending by remember { mutableStateOf<TeamsPermissionRequest?>(null) }
     var error by remember(session) { mutableStateOf<String?>(null) }
     val requestMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (pending == session && canCall) {
-            if (granted) send("desktop.teamsMode", session.payload("mode" to "calls"))
+        if (canCall && pending?.isCurrent(session) == true) {
+            if (granted && context.checkSelfPermission(RECORD_AUDIO) == PERMISSION_GRANTED) send("desktop.teamsMode", session.payload("mode" to "calls"))
             else error = "Microphone permission is required to use this device for Teams calls."
         }
         pending = null
@@ -66,7 +71,7 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
                     if (value == mode) return@selectable
                     error = null
                     if (value == "calls" && context.checkSelfPermission(RECORD_AUDIO) != PERMISSION_GRANTED) {
-                        pending = session
+                        pending = TeamsPermissionRequest(session, HirdRuntime.teamsPermissionEpoch)
                         requestMic.launch(RECORD_AUDIO)
                     } else send("desktop.teamsMode", session.payload("mode" to value))
                 },
@@ -103,11 +108,11 @@ internal fun TeamsCallBar(d: JsonElement, send: SendDesktop, modifier: Modifier)
     val m = LocalMetrics.current
     val muted = d["teamsMuted"].flag(true)
     val camera = d["teamsCamera"].flag()
-    var pending by remember { mutableStateOf<TeamsSession?>(null) }
+    var pending by remember { mutableStateOf<TeamsPermissionRequest?>(null) }
     var denied by remember(session) { mutableStateOf(false) }
     val requestCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (active && session != null && pending == session && !camera) {
-            if (granted) send("desktop.teamsCamera", session.payload("generation" to generation, "enabled" to true))
+        if (active && session != null && pending?.isCurrent(session) == true && !camera) {
+            if (granted && context.checkSelfPermission(CAMERA) == PERMISSION_GRANTED) send("desktop.teamsCamera", session.payload("generation" to generation, "enabled" to true))
             else denied = true
         }
         pending = null
@@ -123,7 +128,7 @@ internal fun TeamsCallBar(d: JsonElement, send: SendDesktop, modifier: Modifier)
             TextAction(if (camera) "Turn camera off" else "Turn camera on", enabled = pending == null) {
                 denied = false
                 if (!camera && context.checkSelfPermission(CAMERA) != PERMISSION_GRANTED) {
-                    pending = session
+                    pending = TeamsPermissionRequest(session, HirdRuntime.teamsPermissionEpoch)
                     requestCamera.launch(CAMERA)
                 } else send("desktop.teamsCamera", session.payload("generation" to generation, "enabled" to !camera))
             }
