@@ -261,3 +261,24 @@ test("the visible page's picture comes from a screencast frame unless a cast is 
   await o.capture(p.send, "png", undefined, { casting: () => false, oneFrame: async () => null });
   assert.equal(p.shots.length, 2, "no frame came: the ordinary picture");
 });
+
+test("scroll and size come from the page's main thread, not the last drawn frame", async () => {
+  const { geometry } = await import("../src/browser/observation.js");
+  let scrollY = 0;
+  const calls: string[] = [];
+  const send = async (method: string, params?: any) => {
+    calls.push(method);
+    // The last drawn frame says the page is still at the top.
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 640, clientHeight: 480, pageX: 0, pageY: 0, zoom: 1, scale: 1 }, visualViewport: { clientWidth: 640 } };
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F", loaderId: "L", url: "http://x/" } } };
+    if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+    if (method === "Runtime.evaluate") { assert.equal(params.contextId, 7); return { result: { value: JSON.stringify({ x: 0, y: scrollY, w: 625, h: 480, s: 1 }) } }; }
+    return {};
+  };
+  const world = {};
+  assert.deepEqual((await geometry(send, world)).scroll, { x: 0, y: 0 });
+  scrollY = 1400;
+  const g = await geometry(send, world);
+  assert.deepEqual([g.scroll.y, g.viewport.width], [1400, 625]);
+  assert.equal(calls.filter(c => c === "Page.createIsolatedWorld").length, 1, "one world per document");
+});

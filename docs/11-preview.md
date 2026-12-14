@@ -625,7 +625,9 @@ and the extension is not reloaded.
   picture in time".
 - **Acting on a picture.** A pointer action that names `observation` takes its points in that
   picture's pixels and maps them to the page exactly. Before anything is sent, the page is read
-  again: if it loaded a new document, moved to another address (also within the document),
+  again (its scroll position and size on the page's own thread, in a HIRD isolated world that
+  page script cannot alter: `Page.getLayoutMetrics` reports the last drawn frame, which an
+  undrawn page on Windows did not update after it scrolled): if it loaded a new document, moved to another address (also within the document),
   resized, scrolled or zoomed since the picture, the action is refused, nothing is done, and the
   error says what changed ("the page scrolled from 0,0 to 0,400") and to take a new picture.
   Nothing is guessed. Points outside the picture or the visible page are refused. Without
