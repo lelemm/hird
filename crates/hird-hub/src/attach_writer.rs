@@ -90,6 +90,7 @@ pub struct RealtimeSender {
     global: Option<Arc<tokio::sync::Semaphore>>,
     load: Arc<WriterLoad>,
     slots: Arc<tokio::sync::Semaphore>,
+    capacity: usize,
     active: Arc<()>,
 }
 
@@ -111,6 +112,12 @@ impl Ticket {
 pub struct RealtimeUnavailable;
 
 impl RealtimeSender {
+    /// Every packet this sender queued has left the queue (written, or expired). A caller
+    /// that must not lose its last packet keeps the sender until this is true.
+    pub fn drained(&self) -> bool {
+        self.slots.available_permits() >= self.capacity
+    }
+
     /// Nonblocking. Each accepted payload is one opaque message. Dropping
     /// the last sender cancels packets still in the queue.
     pub fn send(&self, bytes: Vec<u8>) -> Result<(), RealtimeUnavailable> {
@@ -224,6 +231,7 @@ impl Sender {
         RealtimeSender {
             stream, max_age, tx, global, load: self.load.clone(),
             slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(CAPACITY))),
+            capacity: capacity.min(CAPACITY),
             active: Arc::new(()),
         }
     }

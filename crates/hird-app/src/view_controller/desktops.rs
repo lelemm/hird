@@ -5,7 +5,7 @@ use hird_core::{
     desktops::{self, Size},
     schedules::SidebarTab,
 };
-use hird_protocol::attach::{DesktopAnswer, DesktopInput, DesktopRef};
+use hird_protocol::attach::{DesktopAnswer, DesktopInput, DesktopRef, DesktopTeamsMode};
 
 pub(super) fn sidebar(app: &HirdApp, map: &AttentionMap, view: &mut Value) {
     if app.ui.sidebar_tab != SidebarTab::Desktops {
@@ -37,10 +37,29 @@ pub(super) fn sidebar(app: &HirdApp, map: &AttentionMap, view: &mut Value) {
         "rows":rows, "targets":targets, "new":app.ui.desktop.new,
         "selected":d.selected, "entry":d.current(), "stream":d.stream, "error":d.error,
         "failure":d.current().and_then(|e|e.failure.as_ref()).map(desktops::failure),
-        "teamsLabel":desktops::OBSERVE_TEAMS, "teamsHelp":desktops::OBSERVE_TEAMS_HELP,
-        "teamsStatus":d.teams_status(),
+        "teamsLabel":desktops::OBSERVE_TEAMS, "teamsHelp":teams_help(app),
+        "teamsStatus":d.teams_notice.as_deref().or(d.teams_status()),
+        "teamsMode":d.current().map(desktops::teams_mode),
+        "teamsCallsAvailable":app.client.teams_calls_available(),
+        "teamsLocalConsent":d.teams_consent(),
+        "teamsAudioActive":app.client.teams_audio_active(),
+        "teamsMuted":false,
+        "teamsCamera":false,
+        "teamsGeneration":d.generation().to_string(),
+        "teamsTrace":app.client.teams_trace(),
         "methods":methods,"thread":thread,
     });
+}
+
+/// One line: what the setting does, and why calls cannot be chosen here if they cannot.
+fn teams_help(app: &HirdApp) -> String {
+    let d = &app.client.desktops;
+    let mut help = format!("{}. ", desktops::TEAMS_APPLIES);
+    match d.current().and_then(desktops::teams_calls_unavailable) {
+        Some(why) => help.push_str(why),
+        None => help.push_str(desktops::TEAMS_CALLS_NOTE),
+    }
+    help
 }
 
 pub(super) fn present(app: &mut HirdApp, area: Option<Size>, ctx: &egui::Context) {
@@ -107,6 +126,11 @@ pub(super) fn command(
                 crate::desktop_ui::select(app, Some(id));
             }
         }
+        // Device-local: any time, whether or not a desktop is open.
+        "desktop.teamsConsent" => {
+            let Some(granted) = p["granted"].as_bool() else { return false };
+            app.client.desktop_teams_consent(granted);
+        }
         "desktop.hide" => {
             app.client.desktop_hide();
             app.ui.desktop.new = false;
@@ -118,6 +142,13 @@ pub(super) fn command(
             return false;
         }
         "desktop.area" => *area = size(p),
+        "desktop.teamsMode" => {
+            let Ok(mode) = serde_json::from_value::<DesktopTeamsMode>(p["mode"].clone()) else { return false };
+            if mode == DesktopTeamsMode::Calls && !app.client.teams_calls_available() {
+                return false;
+            }
+            app.client.desktop_teams_mode(mode);
+        }
         "desktop.chat" => {
             app.client.desktop_release();
             app.ui.desktop.chat_shown = p["shown"] == true;
@@ -146,6 +177,26 @@ pub(super) fn command(
         "desktop.observeTeams" => {
             let Some(enabled) = p["enabled"].as_bool() else { return false };
             app.client.desktop_observe_teams(enabled);
+        }
+        // Commands for a running call carry the view's generation; a stale one is ignored.
+        "desktop.teamsMute" | "desktop.teamsCamera"
+            if p["generation"].as_str() != Some(&app.client.desktops.generation().to_string()) =>
+        {
+            return false;
+        }
+        "desktop.teamsMute" => {
+            if p["muted"].as_bool().is_none() {
+                return false;
+            }
+            // No call has audio yet; nothing to mute. Say so rather than pretend.
+            if !app.client.teams_audio_active() {
+                app.client.desktops.teams_notice = Some(desktops::TEAMS_NO_CALL.into());
+            }
+        }
+        "desktop.teamsCamera" => {
+            if p["enabled"].as_bool() == Some(true) {
+                app.client.desktops.teams_notice = Some(desktops::TEAMS_CAMERA_UNAVAILABLE.into());
+            }
         }
         "desktop.disconnect" => app.client.desktop_disconnect(),
         "desktop.release" => app.client.desktop_release(),
@@ -196,6 +247,23 @@ mod tests {
         assert!(!command(&mut app, "desktop.observeTeams", &toggle(5), &mut area));
         assert!(command(&mut app, "desktop.observeTeams", &toggle(7), &mut area));
         assert_eq!(app.client.desktops.stream, Some(StreamId(7)));
+        // Teams calls (P728): the entry's hub knows no calls mode, so calls are refused.
+        assert_eq!(view["desktops"]["teamsMode"], "off");
+        assert_eq!(view["desktops"]["teamsCallsAvailable"], false);
+        assert_eq!(view["desktops"]["teamsLocalConsent"], false);
+        assert_eq!(view["desktops"]["teamsAudioActive"], false);
+        assert!(view["desktops"]["teamsGeneration"].is_string());
+        assert!(view["desktops"]["teamsTrace"].is_null());
+        assert!(!command(&mut app, "desktop.teamsMode", &json!({"id":id,"mode":"calls"}), &mut area));
+        assert!(command(&mut app, "desktop.teamsMode", &json!({"id":id,"mode":"observe"}), &mut area));
+        assert!(command(&mut app, "desktop.teamsConsent", &json!({"granted":false}), &mut area));
+        let generation = app.client.desktops.generation().to_string();
+        let camera = json!({"id":id,"stream":7,"generation":generation,"enabled":true});
+        assert!(!command(&mut app, "desktop.teamsCamera", &json!({"id":id,"stream":7,"generation":"0x","enabled":true}), &mut area));
+        assert!(command(&mut app, "desktop.teamsCamera", &camera, &mut area));
+        let view = sidebar_view::view(&app, &AttentionMap::compute(&app.client.state), 0);
+        assert_eq!(view["desktops"]["teamsStatus"], desktops::TEAMS_CAMERA_UNAVAILABLE);
+        assert!(app.client.desktops.error.is_none(), "a refusal never blocks the desktop");
         assert_eq!(view["desktops"]["rows"][0]["status"], "Needs you");
         command(
             &mut app,
