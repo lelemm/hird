@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.94"
 license = "UNLICENSED"
 publish = false
 
@@ -16,6 +16,10 @@ serde_json = "1.0.140"
 schemars = { version = "1.0.4", default-features = false, features = ["derive", "std"] }
 thiserror = "2.0.12"
 proptest = "1.12.0"
+
+# Viewer only. The platform-video API does not enable a bundled codec.
+slimcore-core = { git = "https://github.com/lelemm/slimcore-rs", rev = "2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4", default-features = false, features = ["keying", "platform-video"] }
+slimcore-android = { git = "https://github.com/lelemm/slimcore-rs", rev = "2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

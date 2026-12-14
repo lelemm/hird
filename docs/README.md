@@ -26,6 +26,7 @@ Read in order the first time; each doc stands alone afterwards.
 Reference:
 
 - [Decisions](decisions.md) — the decision log. **Check here before changing a design choice.**
+- [Third-party notices](third-party.md) — SlimCore and its native media dependencies.
 - [Threat model](threat-model.md) — assets, actors, trust boundaries and the security rules every
   pull request is reviewed against.
 - [Pending definitions](pending.md) — choices made without the owner, awaiting review.
