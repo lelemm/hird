@@ -336,3 +336,26 @@ test("a zoomed-out page (a phone's viewport): frames are viewport pixels, the pi
   assert.deepEqual((await o.resolve(send, shot.observation!.id, [{ x: 180, y: 320 }]))[0], { x: 490, y: 871 });
   assert.deepEqual(toViewportPixels(o.last, { x: 490, y: 0 }), { x: 180, y: 0 });
 });
+
+test("a panned zoomed view makes a picture out of date", () => {
+  const g = { document: "L", url: "http://x/", viewport: { width: 980, height: 1742 }, scroll: { x: 0, y: 0 }, zoom: 2, dpr: 1, visual: { x: 0, y: 0, width: 490, height: 871, scale: 2 } };
+  assert.match(change(g, { ...g, visual: { ...g.visual, x: 200 } })!, /visible part of the page moved/);
+});
+
+test("navigation waits for a drag in flight on the same tab", async () => {
+  const { runOnTab, agentSide } = await import("../src/browser/actions.js");
+  const sent: string[] = [];
+  const send = async (method: string, params?: any) => {
+    sent.push(method === "Input.dispatchMouseEvent" ? params.type : method);
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 800, clientHeight: 600, pageX: 0, pageY: 0, zoom: 1, scale: 1 } };
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: "L", url: "http://x/" } } };
+    return {};
+  };
+  const side = agentSide(send, () => "tb-1");
+  const tab = { send, state: () => ({ tab: "tb-1", url: "http://x/", title: "", loading: false }), diagnostics: () => [],
+    navigate: async () => { sent.push("navigate"); }, history: async () => {}, waitLoad: async () => ({ tab: "tb-1", url: "", title: "", loading: false }), agent: () => side } as any;
+  const dragging = runOnTab(tab, { kind: "drag", tab: "tb-1", path: [{ x: 0, y: 0 }, { x: 200, y: 0 }] } as any);
+  const going = runOnTab(tab, { kind: "navigate", tab: "tb-1", url: "http://y/" } as any);
+  await Promise.all([dragging, going]);
+  assert.ok(sent.indexOf("navigate") > sent.indexOf("mouseReleased"), sent.join(" "));
+});

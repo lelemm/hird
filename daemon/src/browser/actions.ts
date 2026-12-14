@@ -236,10 +236,17 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
   const kind = action.kind;
   if (kind === "close" || kind === "list" || kind === "open") throw new RpcError("internal_error", "unexpected browser action");
   if (kind === "navigate") {
-    const started = Date.now();
-    if (action.url !== undefined && action.url !== null) await tab.navigate(address(action.url));
-    else if (action.history === "back" || action.history === "forward" || action.history === "reload") await tab.history(action.history);
-    else throw pageError("Give url, or history back, forward or reload.");
+    const url = action.url !== undefined && action.url !== null ? address(action.url) : null;
+    const step = action.history === "back" || action.history === "forward" || action.history === "reload" ? action.history : null;
+    if (!url && !step) throw pageError("Give url, or history back, forward or reload.");
+    // Leaving the page takes its turn in the tab's input queue: a drag in flight finishes (or is
+    // released) on the document it started on.
+    let started = 0;
+    await tab.agent().input.run(async () => {
+      started = Date.now();
+      if (url) await tab.navigate(url);
+      else await tab.history(step!);
+    });
     return { kind: "navigate", ...(await tab.waitLoad(started)) };
   }
   if (kind === "console") return { kind, ...consoleEntries(tab.diagnostics(), action.cursor ?? 0) };

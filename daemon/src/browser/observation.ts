@@ -98,6 +98,9 @@ export function change(was: Geometry, now: Geometry): string | null {
     return `the page scrolled from ${Math.round(was.scroll.x)},${Math.round(was.scroll.y)} to ${Math.round(now.scroll.x)},${Math.round(now.scroll.y)}`;
   }
   if (Math.abs(was.zoom - now.zoom) > 1e-3) return "the page zoom changed";
+  // A pinch-zoomed page can pan without scrolling: the visible part moved all the same.
+  const v = (g: Geometry) => [g.visual.x, g.visual.y, g.visual.width, g.visual.height].map(n => Math.round(n)).join(",");
+  if (v(was) !== v(now)) return `the visible part of the page moved (zoomed view panned from ${Math.round(was.visual.x)},${Math.round(was.visual.y)} to ${Math.round(now.visual.x)},${Math.round(now.visual.y)})`;
   return null;
 }
 
