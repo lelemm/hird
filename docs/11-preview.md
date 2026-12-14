@@ -643,7 +643,9 @@ Leaving the tab or backgrounding the client stops the cast.
   the target is left alone** (never moved or resized: it is the user's own window; P732), and
   the picture has the pane's size whatever the window's (a 1600×1000 page from a 900×700
   window, measured). The window fits both CSS-pixel and device-pixel images to the pane. Each
-  frame reports its JPEG's own pixel size.
+  frame reports its JPEG's own pixel size. A frame two pixels or less across is not shown (once, from Edge 159 on
+  Windows with the window minimized, the screencast sent 1×1 frames for a while; cause
+  unknown): `hirdd` acknowledges it to the browser and shows a still instead.
 - **Covered, minimized or on another workspace (P732).** For the cast's life the tab has
   DevTools focus emulation on (`Emulation.setFocusEmulationEnabled`): the page believes itself
   focused and visible (`document.hasFocus()`, `visibilityState`), keeps running animation
@@ -673,17 +675,19 @@ Leaving the tab or backgrounding the client stops the cast.
   everything waiting behind it is dropped except the release of a press already delivered, so
   a press never stays without its release. A DevTools command cannot be withdrawn: an event
   held by a page that never draws lands when it draws again.
-- **A press and the window (P733).** A mouse press or a touch start through the DevTools
-  protocol on **the selected tab** of a window activates that window on Linux (X11: a covered
+- **A press and the window (P733).** On **Linux** (X11), a mouse press or a touch start through
+  the DevTools protocol on **the selected tab** of a window activates that window (a covered
   window comes to the front, a minimized one is restored), with or without focus emulation;
-  keys, text, movement and wheel do not. On a tab that is **not** the selected one, a press
-  reaches the page and nothing is raised, restored or reselected, with the window focused,
-  covered or minimized (measured through the extension on Edge 158, X11, 2026-12-14). That is
-  why HIRD's tabs are inactive tabs. If the user selects HIRD's tab in its window, or it is
-  alone in a window, a click raises that window again: HIRD tells the cast's client once, in
-  words ("This tab is the one in front in its window on the machine, so a click here also
-  brings that window forward there"), and never moves or reselects the user's tabs to avoid it.
-  **Unverified on Windows.**
+  keys, text, movement and wheel do not. On **Windows** (Edge 159, Windows 11, measured
+  2026-12-14 in an interactive session) it does not: the foreground window, the window's Z
+  order and its minimized state stayed as they were, for the selected tab too. On a tab that is
+  **not** the selected one, a press reaches the page trusted and nothing is raised, restored or
+  reselected on either system, with the window in front, covered or minimized. That is why
+  HIRD's tabs are inactive tabs. When the user has selected HIRD's tab in a window that is not
+  in front, HIRD reads the window's state before a press and again 0.4 s after the press reached the browser; only if the
+  window did come forward does the cast's client get, once, "A click here brought this tab's
+  browser window forward on the machine, because the tab is the one in front in that window".
+  HIRD never moves or reselects the user's tabs to avoid it.
 - Input (P625, owner): per pointer event, touch from a finger and mouse from a mouse; samples
   carry their capture time and `hirdd` replays them at their spacing after a short playout
   delay, dropping what went stale in a stall, so a page never gets a burst. Text as inserted

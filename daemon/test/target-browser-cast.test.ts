@@ -470,3 +470,19 @@ test("stills keep coming during continuous input on a silent screencast", async 
   assert.ok(f.frames.length >= 3, `pictures during the motion (${f.frames.length})`);
   await c.stop();
 });
+
+test("a screencast frame a pixel across is not shown; a still is taken instead", async () => {
+  const f = fake();
+  let shots = 0;
+  const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 0, pageY: 0, scale: 1 } };
+    if (method === "Page.captureScreenshot") return { data: `S${++shots}` };
+    return f.target.send(method, params);
+  } }, viewport, { quietMs: 10_000, probeMs: 20, checkMs: 1000 });
+  await c.start();
+  c.onEvent("Page.screencastFrame", { sessionId: 5, data: jpegHead(1, 1) });
+  await until(() => f.frames.length === 1);
+  assert.equal(shots, 1, "the picture is a still, not the 1×1 frame");
+  assert.ok(f.sent.some(s => s.method === "Page.screencastFrameAck" && s.params.sessionId === 5), "the browser may go on");
+  await c.stop();
+});
