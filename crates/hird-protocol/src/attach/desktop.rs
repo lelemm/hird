@@ -384,7 +384,7 @@ pub struct DesktopStreamParams {
     pub stream: StreamId,
 }
 
-/// `hub/targetBrowser/pictures` (P747): this client's cast `cast` on `target` takes its pictures
+/// `hub/targetBrowser/pictures` (P748): this client's cast `cast` on `target` takes its pictures
 /// as a desktop picture stream (adaptive tiles, atomic, paced as asked) instead of JPEG frames.
 /// The cast must be started (`targetBrowser/cast`) by the same client. Acknowledgements and
 /// hiding use `hub/desktop/frameAck` and `hub/desktop/hide` with the returned stream. A hub

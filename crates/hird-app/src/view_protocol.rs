@@ -70,7 +70,7 @@ pub struct ViewController {
     /// bounded input (which its wakes share).
     commands: mpsc::Sender<Input>,
     picture: Picture,
-    /// The shown browser cast's picture (P747), beside the desktop's.
+    /// The shown browser cast's picture (P748), beside the desktop's.
     cast_picture: Picture,
     frames: Mutex<mpsc::Receiver<String>>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -183,7 +183,7 @@ impl ViewController {
         self.tile(&self.picture, "desktop.invalid")
     }
 
-    /// The browser cast's picture, as [`ViewController::desktop_tile`] (P747).
+    /// The browser cast's picture, as [`ViewController::desktop_tile`] (P748).
     pub fn cast_tile(&self) -> Option<([u8; 16], Vec<u8>)> {
         self.tile(&self.cast_picture, "browser.castInvalid")
     }

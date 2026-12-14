@@ -14,7 +14,7 @@ pub(super) struct TargetPipe {
     selected: Option<ThreadKey>,
     mirrored: Option<TargetBrowserThreadState>,
     frame_cast: Option<String>,
-    /// The embedder's slot for the shown cast's tile pictures (P747); without one (tests) the
+    /// The embedder's slot for the shown cast's tile pictures (P748); without one (tests) the
     /// casts stay JPEG.
     pub(super) slot: Option<crate::view_protocol::Picture>,
     /// The decoder for the picture stream in the slot; a new stream starts a new one.

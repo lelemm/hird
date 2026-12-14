@@ -1,4 +1,4 @@
-//! The browser on the target on the desktop picture path (P747): a cast's JPEG frames from
+//! The browser on the target on the desktop picture path (P748): a cast's JPEG frames from
 //! `hirdd` become a screen the desktop encoder reads, so its viewer gets the same adaptive tiles,
 //! atomic and paced pictures, acknowledgements and hiding as a desktop's. Only the tiles that
 //! changed go out. Input stays on the cast's own path (`targetBrowser/input`, P625).

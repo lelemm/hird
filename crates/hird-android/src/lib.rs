@@ -280,7 +280,7 @@ pub mod exports {
         })
     }
 
-    /// The browser cast's tile picture (P747), as `desktopTile`.
+    /// The browser cast's tile picture (P748), as `desktopTile`.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_hird_android_core_NativeController_castTile(
         mut env: JNIEnv<'_>, _this: JObject<'_>, handle: jlong,

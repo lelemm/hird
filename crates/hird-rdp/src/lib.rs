@@ -300,7 +300,7 @@ impl ScreenReader {
     }
 }
 
-/// A screen written by something other than an RDP session (the browser on the target, P747):
+/// A screen written by something other than an RDP session (the browser on the target, P748):
 /// the same [`Screen`] and [`ScreenReader`] the picture encoder reads, so its pictures go out
 /// exactly as a desktop's do.
 #[derive(Clone)]

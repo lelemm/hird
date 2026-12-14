@@ -31,7 +31,7 @@ pub(super) enum TbCall {
     Cast(String),
     /// `uncast`, `frameAck`, `input`: nothing to do with the answer.
     Quiet(String),
-    /// `hub/targetBrowser/pictures` for this cast (P747).
+    /// `hub/targetBrowser/pictures` for this cast (P748).
     Pictures(String),
     /// `suggest`: for this field and text.
     Suggest(ThreadKey, String, String, u64),
@@ -219,7 +219,7 @@ impl Client {
         self.state.target_browser.casts.insert(id.clone(), Cast::new(key.clone(), tab.to_owned(), viewport.clone()));
         self.routed(&key.target, m::TARGET_BROWSER_CAST, json!({ "cast": id, "threadId": key.thread, "tab": tab, "viewport": viewport }),
             Call::TargetBrowser(TbCall::Cast(id.clone())));
-        // Its pictures on the desktop picture path where the front end and the hub can (P747); a
+        // Its pictures on the desktop picture path where the front end and the hub can (P748); a
         // hub that cannot answers method_not_found and the JPEG frames go on.
         if self.state.target_browser.tile_pictures {
             self.request(attach::names::TARGET_BROWSER_PICTURES, json!(attach::TargetBrowserPicturesParams {
@@ -273,7 +273,7 @@ impl Client {
     }
 
     /// The pieces of the next whole desktop picture of a cast on the desktop picture path
-    /// (P747), for the front end to decode; call [`Self::target_picture_drawn`] once it is
+    /// (P748), for the front end to decode; call [`Self::target_picture_drawn`] once it is
     /// on screen. `None` while one is being drawn or none is whole yet.
     pub fn target_take_picture(&mut self, cast: &str) -> Option<(hird_protocol::StreamId, Vec<Vec<u8>>)> {
         let c = self.state.target_browser.casts.get_mut(cast)?;
@@ -551,7 +551,7 @@ mod tests {
         assert!(!asked(false));
     }
 
-    /// A cast on the desktop picture path (P747): the stream is paced, its pieces are taken a
+    /// A cast on the desktop picture path (P748): the stream is paced, its pieces are taken a
     /// whole picture at a time, acknowledged once drawn, and hidden with the cast.
     #[test]
     fn a_casts_pictures_come_whole_on_its_stream_and_are_acknowledged_once_drawn() {

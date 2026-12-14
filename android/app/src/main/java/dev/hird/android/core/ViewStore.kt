@@ -190,7 +190,7 @@ private class TranscriptFrame {
 class ViewStore {
     internal var desktopPointer by mutableStateOf<DesktopPointer?>(null)
     internal var desktopTile by mutableStateOf<DesktopTile?>(null)
-    /** The browser cast's newest tile picture (P747), drawn by its pane like a desktop's. */
+    /** The browser cast's newest tile picture (P748), drawn by its pane like a desktop's. */
     internal var castTile by mutableStateOf<DesktopTile?>(null)
     private val views = HashMap<String, androidx.compose.runtime.MutableState<JsonElement?>>()
     private val main = Handler(Looper.getMainLooper())

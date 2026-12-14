@@ -22,7 +22,7 @@ pub struct TargetBrowserModel {
     pub codes: HashMap<TargetId, (String, u64)>,
     /// The casts this window shows, by cast id.
     pub casts: HashMap<String, Cast>,
-    /// The front end draws casts from desktop tile pictures (P747); without it they stay JPEG.
+    /// The front end draws casts from desktop tile pictures (P748); without it they stay JPEG.
     pub tile_pictures: bool,
     /// Outstanding profile queries.
     pub(crate) asked_lists: Vec<TargetId>,
@@ -175,7 +175,7 @@ pub struct Cast {
     pub(crate) new_viewport: Option<TargetBrowserViewport>,
     /// A frame was taken and not yet acknowledged.
     pub(crate) drawing: Option<u64>,
-    /// Its pictures come as a desktop picture stream (P747): the stream, once the hub gave it.
+    /// Its pictures come as a desktop picture stream (P748): the stream, once the hub gave it.
     pub pictures: Option<hird_protocol::StreamId>,
     /// That stream's pieces not yet taken, in order.
     pub(crate) picture_pieces: std::collections::VecDeque<Vec<u8>>,

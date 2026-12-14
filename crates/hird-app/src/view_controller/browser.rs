@@ -24,7 +24,7 @@ pub(super) struct BrowserPipe {
 }
 
 impl BrowserPipe {
-    /// Where the shown cast's tile pictures go for the embedder to draw (P747).
+    /// Where the shown cast's tile pictures go for the embedder to draw (P748).
     pub(super) fn cast_slot(&mut self, slot: crate::view_protocol::Picture) {
         self.target.slot = Some(slot);
     }

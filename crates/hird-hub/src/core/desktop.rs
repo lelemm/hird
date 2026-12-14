@@ -47,7 +47,7 @@ pub(crate) enum Event {
     /// The session has something (bytes, a picture, a status change).
     Wake(DesktopRef),
     Encoded(StreamId, Arc<()>, tiles::Output),
-    /// A browser cast's screen changed (P747).
+    /// A browser cast's screen changed (P748).
     BrowserWake(StreamId),
     /// A proof-of-possession key for an Entra sign-in is made (off the core's thread), for attempt
     /// number `.1`.
@@ -294,7 +294,7 @@ impl Desk {
 pub(super) struct Desktops {
     desks: BTreeMap<DesktopRef, Desk>,
     viewers: HashMap<StreamId, Viewer>,
-    /// Browser casts shown as desktop pictures (P747), by picture stream.
+    /// Browser casts shown as desktop pictures (P748), by picture stream.
     browser: HashMap<StreamId, browser::BrowserViewer>,
     /// The tunnel stream on a target → its desktop.
     remotes: HashMap<(TargetId, StreamId), DesktopRef>,

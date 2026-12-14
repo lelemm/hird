@@ -765,7 +765,7 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
 - **One cast per tab, in the client that shows it.** The window casts only the visible
   thread's active target tab; a tab no longer drawn is uncast at the end of that frame. The
   JPEG is decoded off the UI thread, and the frame is acknowledged once it is drawn.
-- **On the desktop picture path (P747).** A window that draws desktop pictures asks the hub
+- **On the desktop picture path (P748).** A window that draws desktop pictures asks the hub
   for the cast's pictures (`hub/targetBrowser/pictures`, [18](18-desktop.md)). The hub then
   takes the cast's JPEG frames itself: it decodes each off its loop into a screen, marks the
   64 × 64 tiles that changed, and the desktop encoder sends only those, with the desktop's

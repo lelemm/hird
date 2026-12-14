@@ -761,7 +761,7 @@ Attach protocol (client → hub), *Proposed*:
 | `hub/desktop/answer` | A sign-in step: the method, a certificate decision, user name and password (a secret method), or the Entra code from the client's browser |
 | `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |
 | `hub/desktop/frameAck`, `hub/desktop/hide` | Pacing; this client no longer shows it |
-| `hub/targetBrowser/pictures` | `{ target, cast, pacedPictures? }` → `{ stream, pacedPictures? }`: the browser cast this window started comes on `stream` as these pictures, with the same `frameAck`, `hide` and fragment credits (P747; [11](11-preview.md#browser-on-the-target)) |
+| `hub/targetBrowser/pictures` | `{ target, cast, pacedPictures? }` → `{ stream, pacedPictures? }`: the browser cast this window started comes on `stream` as these pictures, with the same `frameAck`, `hide` and fragment credits (P748; [11](11-preview.md#browser-on-the-target)) |
 | `hub/desktop/disconnect` | End the session now |
 | `hub/desktop/moved` | Hub → the window concerned: its stream now shows the same machine's session reached another way; the window selects that entry |
 

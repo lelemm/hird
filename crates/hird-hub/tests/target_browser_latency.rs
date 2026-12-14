@@ -13,7 +13,7 @@
 //! for 4 s and acknowledges each frame as it arrives (plus `HIRD_CAST_DRAW_MS`, default 8). The
 //! page paints a marker whose colour encodes the newest move; every JPEG and `frames.json` go to
 //! `HIRD_CAST_OUT`, read by `docs/research/browser-cast-latency/analyze.py`. With
-//! `HIRD_CAST_PICTURES=1` the viewer takes the cast on the desktop picture path (P747): it decodes
+//! `HIRD_CAST_PICTURES=1` the viewer takes the cast on the desktop picture path (P748): it decodes
 //! each tile picture as a viewer does, saves the screen as a lossless PNG and records the bytes the
 //! link carried.
 

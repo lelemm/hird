@@ -83,7 +83,7 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
     val ready = target["ready"].flag()
     val editable = target["editable"].flag()
     // The page gets the pane's own pixels at scale 1, as a remote desktop does: sharp, and
-    // laid out as wide as the pane has pixels (P747).
+    // laid out as wide as the pane has pixels (P748).
     val metrics = LocalMetrics.current
     val colors = LocalHird.current
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -104,7 +104,7 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
         if (cast != null) key(cast) {
             val frame = HirdRuntime.controller?.store?.view("castFrame")
             val seq = frame["seq"].long.takeIf { frame["cast"].text == cast }
-            // Tile pictures on the desktop picture path, when the hub sends them (P747).
+            // Tile pictures on the desktop picture path, when the hub sends them (P748).
             val pictures = target["pictures"].long
             val tile = HirdRuntime.controller?.store?.castTile?.takeIf { pictures != null && it.stream == pictures }
             var surface by remember { mutableStateOf<CastView?>(null) }
@@ -175,7 +175,7 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
 }
 
 /** HIRD's agent cursor, as `hirdd` draws it in the tab; glides between positions (the page's
- *  CSS pixels, which are the pane's pixels at scale 1, P747); drawn at the phone's density. */
+ *  CSS pixels, which are the pane's pixels at scale 1, P748); drawn at the phone's density. */
 @Composable
 private fun AgentCursor(x: Float, y: Float, pressed: Boolean, density: Float) {
     val ax by animateFloatAsState(x, tween(120), label = "agentCursorX")
@@ -225,7 +225,7 @@ private class CastView(
     private val samples = mutableListOf<Sample>()
     private val config = ViewConfiguration.get(context)
     private val density get() = resources.displayMetrics.density
-    // The page's pixels are the pane's (scale 1, P747): input goes in view pixels.
+    // The page's pixels are the pane's (scale 1, P748): input goes in view pixels.
     private val page = 1f
     var finger = true
 

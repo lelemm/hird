@@ -528,7 +528,7 @@ through HIRD and its open tabs. The rows lie over the cast, so the page keeps it
 show the title above the address. A tap opens one. Leaving the field drops them. An older
 `hirdd` gives none. See [Address suggestions](11-preview.md#address-suggestions-p737).
 
-Only the visible target tab casts, on the desktop picture path (P747): the controller puts
+Only the visible target tab casts, on the desktop picture path (P748): the controller puts
 one whole tile picture at a time in a second native slot beside the desktop's and wakes the
 frame reader (`castTile`), which decodes it there; the cast pane composites it and
 acknowledges it after drawing (`browser.targetTileDrawn`). A picture it cannot decode, or a

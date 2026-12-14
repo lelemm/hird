@@ -124,7 +124,7 @@ Review any change that touches one of these with the matching rules below.
     listener** in `hirdd`; **an artefact HIRD ships that runs inside the user's browser** with
     the `debugger` permission; a per-profile pairing secret on disk; agents driving a signed-in
     browser profile with no client attached; read-only history search for the user's own
-    address field (P737). With P747 **the hub decodes the cast's JPEG frames** from `hirdd`
+    address field (P737). With P748 **the hub decodes the cast's JPEG frames** from `hirdd`
     (the `image` crate, on a thread of its own, sizes capped at 8192 × 8192; an undecodable
     frame changes nothing) and re-encodes them as desktop pictures to the one window that
     started the cast (`hub/targetBrowser/pictures` refuses any other client).
