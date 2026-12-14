@@ -3996,6 +3996,7 @@ fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
         let mut d = t.entry.state.daemon.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({
             "build": "demo", "older": false, "schemaHashMatches": true })).expect("summary"));
         d.target_browser = true;
+        d.target_browser_suggest = true;
         t.entry.state.daemon = Some(d);
     }
     app.client.target_browser_refresh(&key.target);
