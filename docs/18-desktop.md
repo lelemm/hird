@@ -729,6 +729,24 @@ Use the picture still on screen while a new desktop size is pending. An
 orientation change that merely lays out an upright picture again needs zero
 turns. All remote rectangles here are synthetic.
 
+### Future camera preview and indicator
+
+The call integration would reserve one of the four slots for self-view
+when the user grants camera access. A local preview source would use the
+same contract and its own generation. It would take frames from the existing
+camera worker, so showing a preview never opens a second camera. Distinguish
+the preview by its local source binding, never by remote labels or pixels.
+Default to a movable floating tile. Hiding or pausing a preview does not
+prove the camera stopped.
+
+The viewer should display a camera icon and **Camera on** beside the tiles
+in HIRD's own controls, above the remote pixels, including full screen
+and docked layouts. Keep it visible if self-view is hidden or stalls.
+Drive it from actual local capture state. Keep the indicator through a stop
+request until the device is released. A remote message cannot switch it off.
+Stop capture and retire the generation when the controlling viewer leaves.
+Neither capture nor the indicator is part of these synthetic scenes.
+
 ### Android measurements on yaac-phone, Rust release opt-level 2, LTO off, 16 codegen units, non-debuggable APK
 
 The 60 Hz emulator used host graphics acceleration. This measures guest
