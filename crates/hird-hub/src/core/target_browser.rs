@@ -22,6 +22,7 @@ impl Core {
             }
             names::TARGET_BROWSER_UNCAST => {
                 self.target_casts.by_key.remove(&(target.clone(), cast.to_owned()));
+                self.browser_pictures_cast_gone(target, cast);
             }
             _ => {}
         }
@@ -35,6 +36,13 @@ impl Core {
         let Some(cast) = params.get("cast").and_then(Value::as_str).map(str::to_owned) else { return true };
         let key = (target.clone(), cast.clone());
         let ended = params.get("ended").is_some_and(|e| !e.is_null());
+        // A cast shown as desktop pictures (P744): the hub takes the frame, the client its pictures.
+        if method == names::TARGET_BROWSER_FRAME && self.target_casts.by_key.contains_key(&key) && self.browser_pictures_frame(target, &params) {
+            return true;
+        }
+        if ended {
+            self.browser_pictures_cast_gone(target, &cast);
+        }
         match self.target_casts.by_key.get(&key).copied() {
             Some(client) if self.clients.contains_key(&client) => {
                 self.send_to(client, Self::routed_notification(target, method, params));
@@ -53,8 +61,14 @@ impl Core {
         true
     }
 
+    /// The client that cast `cast` on `target`, if it is still cast.
+    pub(super) fn target_cast_owner(&self, target: &TargetId, cast: &str) -> Option<ClientKey> {
+        self.target_casts.by_key.get(&(target.clone(), cast.to_owned())).copied()
+    }
+
     /// A window detached: its casts stop.
     pub(super) fn target_browser_window_closed(&mut self, client: ClientKey) {
+        self.browser_pictures_client_gone(client);
         let gone: Vec<_> = self.target_casts.by_key.iter().filter(|(_, c)| **c == client).map(|(k, _)| k.clone()).collect();
         for (target, cast) in gone {
             self.target_casts.by_key.remove(&(target.clone(), cast.clone()));

@@ -1952,6 +1952,7 @@ impl Core {
             name if name.starts_with("hub/terminal/") => self.terminal_request(client, id, name, params),
             name if name.starts_with("hub/voice/") => self.voice_request(client, id, name, params),
             name if name.starts_with("hub/desktop/") => self.desktop_request(client, id, name, params),
+            attach::names::TARGET_BROWSER_PICTURES => Some(parse::<attach::TargetBrowserPicturesParams>(params).and_then(|p| self.browser_pictures_open(client, &p))),
             attach::names::USER_ACTIVITY => { self.agent_call_user_activity(client); Some(Ok(json!({}))) },
             attach::names::AGENT_CALL_ANSWER => Some(self.agent_call_answer(client, params)),
             attach::names::AGENT_CALL_DISMISS => Some(self.agent_call_dismiss(client, params)),

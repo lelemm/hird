@@ -130,6 +130,8 @@ struct State {
     next_voice: u32,
     /// Every `voiceCall/*` request, in order.
     call_requests: Vec<(String, Value)>,
+    /// `targetBrowser/*` requests, in order.
+    target_browser: Vec<(String, Value)>,
     suppress_call_ended: bool,
     /// `hubHost/*` (moving the hub here).
     hub_host: HubHost,
@@ -723,6 +725,10 @@ impl FakeDaemon {
     }
 
     /// Every `voiceCall/*` request received.
+    pub fn target_browser_requests(&self) -> Vec<(String, Value)> {
+        self.lock().target_browser.clone()
+    }
+
     pub fn call_requests(&self) -> Vec<(String, Value)> {
         self.lock().call_requests.clone()
     }
@@ -1441,7 +1447,10 @@ impl FakeDaemon {
                     .unwrap(),
                 )
             }
-            other if other.starts_with("targetBrowser/") => Ok(json!({})),
+            other if other.starts_with("targetBrowser/") => {
+                s.target_browser.push((other.to_owned(), params));
+                Ok(json!({}))
+            }
             other => Err(ErrorObject::new(
                 ErrorCode::MethodNotFound,
                 format!("fake daemon: unknown method {other}"),

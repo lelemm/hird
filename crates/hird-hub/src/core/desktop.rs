@@ -11,6 +11,7 @@
 //! What the hub remembers (the method, the user name — never a password —, the pinned
 //! certificate, typed addresses) is in `<data>/desktop/servers.json`, user-only.
 
+mod browser;
 mod relay;
 mod pacing;
 mod tiles;
@@ -46,6 +47,8 @@ pub(crate) enum Event {
     /// The session has something (bytes, a picture, a status change).
     Wake(DesktopRef),
     Encoded(StreamId, Arc<()>, tiles::Output),
+    /// A browser cast's screen changed (P744).
+    BrowserWake(StreamId),
     /// A proof-of-possession key for an Entra sign-in is made (off the core's thread), for attempt
     /// number `.1`.
     EntraKey(DesktopRef, u64, Result<Box<hird_rdp::entra::PopKey>, String>),
@@ -291,6 +294,8 @@ impl Desk {
 pub(super) struct Desktops {
     desks: BTreeMap<DesktopRef, Desk>,
     viewers: HashMap<StreamId, Viewer>,
+    /// Browser casts shown as desktop pictures (P744), by picture stream.
+    browser: HashMap<StreamId, browser::BrowserViewer>,
     /// The tunnel stream on a target → its desktop.
     remotes: HashMap<(TargetId, StreamId), DesktopRef>,
     path: Option<PathBuf>,
@@ -1086,8 +1091,12 @@ impl Core {
 
     pub(super) fn desktop_event(&mut self, event: Event) {
         match event {
+            Event::BrowserWake(stream) => self.browser_pictures(stream),
             Event::Encoded(stream, generation, result) => {
-                let Some(v) = self.desktops.viewers.get_mut(&stream) else { return };
+                let Some(v) = self.desktops.viewers.get_mut(&stream) else {
+                    self.browser_pictures_encoded(stream, &generation, result);
+                    return;
+                };
                 let Some(sender) = v.tiles.as_mut().filter(|s| s.current(&generation)) else { return };
                 let Some(c) = self.clients.get(&v.client) else { return };
                 match sender.finish(result, |frame| match &mut v.pacing { Some(p) => p.send(&c.tx, frame), None => c.tx.opaque_data(stream, frame) }) {
@@ -1209,7 +1218,7 @@ impl Core {
                 continue;
             }
             if let Some(sender) = &mut v.tiles {
-                if sender.schedule(stream, &mut v.dirty, &live.session, &self.tx) {
+                if sender.schedule(stream, &mut v.dirty, live.session.screen_reader(), &self.tx) {
                     continue;
                 }
                 v.tiles = None;
@@ -1314,6 +1323,9 @@ impl Core {
 
     pub(super) fn picture_credit(&mut self, client: ClientKey, stream: StreamId, bytes: &[u8]) {
         let picture = StreamId(stream.0 & attach::STREAM_MASK);
+        if self.browser_pictures_credit(client, picture, bytes) {
+            return;
+        }
         if let Some(v) = self.desktops.viewers.get_mut(&picture).filter(|v| v.client == client)
             && let Some(p) = &mut v.pacing
             && let Some(c) = self.clients.get(&client)
@@ -1403,6 +1415,7 @@ impl Core {
             }
         }
         for desktop in refine { self.desktop_pictures(&desktop); }
+        self.browser_pictures_refine(now);
         let idle: Vec<DesktopRef> = self.desktops.desks.iter().filter(|(_, d)| d.live.is_some() && d.unwatched_since.is_some_and(|t| now.duration_since(t) >= IDLE_DISCONNECT)).map(|(r, _)| r.clone()).collect();
         for key in idle {
             self.desktop_end(&key, None);
@@ -1426,12 +1439,16 @@ impl Core {
             attach::names::DESKTOP_INPUT => parse::<DesktopInputParams>(params).and_then(|p| self.desktop_input(client, &p)),
             attach::names::DESKTOP_RESIZE => parse::<DesktopResizeParams>(params).and_then(|p| self.desktop_resize(client, &p)),
             attach::names::DESKTOP_FRAME_ACK => parse::<DesktopStreamParams>(params).map(|p| {
-                self.desktop_frame_ack(client, &p);
+                if !self.browser_pictures_ack(client, p.stream) {
+                    self.desktop_frame_ack(client, &p);
+                }
                 Value::Object(serde_json::Map::new())
             }),
             attach::names::DESKTOP_HIDE => parse::<DesktopStreamParams>(params).map(|p| {
                 if self.desktops.viewers.get(&p.stream).is_some_and(|v| v.client == client) {
                     self.desktop_hide(p.stream);
+                } else if self.desktops.browser.get(&p.stream).is_some_and(|v| v.client == client) {
+                    self.browser_pictures_close(p.stream);
                 }
                 Value::Object(serde_json::Map::new())
             }),
@@ -1442,7 +1459,7 @@ impl Core {
 
     /// Whether `stream` is a desktop picture stream (for `next_attach_stream`).
     pub(super) fn desktop_stream_used(&self, stream: StreamId) -> bool {
-        self.desktops.viewers.contains_key(&stream)
+        self.desktops.viewers.contains_key(&stream) || self.desktops.browser.contains_key(&stream)
     }
 }
 

@@ -384,6 +384,31 @@ pub struct DesktopStreamParams {
     pub stream: StreamId,
 }
 
+/// `hub/targetBrowser/pictures` (P744): this client's cast `cast` on `target` takes its pictures
+/// as a desktop picture stream (adaptive tiles, atomic, paced as asked) instead of JPEG frames.
+/// The cast must be started (`targetBrowser/cast`) by the same client. Acknowledgements and
+/// hiding use `hub/desktop/frameAck` and `hub/desktop/hide` with the returned stream. A hub
+/// without it answers `method_not_found` and the frames stay JPEG.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserPicturesParams {
+    pub target: TargetId,
+    pub cast: String,
+    /// The viewer reassembles credited fragments (as `hub/desktop/open`'s `pacedPictures`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paced_pictures: bool,
+}
+
+/// `hub/targetBrowser/pictures` result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserPicturesResult {
+    pub stream: StreamId,
+    /// Credited fragments confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paced_pictures: bool,
+}
+
 /// The header of a kind 1 or 2 band on a desktop stream, followed by `zstd(RGBA)` of the
 /// rectangle, `width * 4` bytes per row. Little-endian, 13 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

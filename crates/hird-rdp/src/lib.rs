@@ -175,7 +175,8 @@ impl Screen {
         self.dirty.take()
     }
 
-    pub(crate) fn reset(&mut self, width: u16, height: u16) {
+    /// A new size: all pixels opaque black and all of it changed.
+    pub fn reset(&mut self, width: u16, height: u16) {
         self.width = width;
         self.height = height;
         self.rgba = vec![0; usize::from(width) * usize::from(height) * 4];
@@ -185,7 +186,8 @@ impl Screen {
         self.dirty = Some(Rect { left: 0, top: 0, right: width, bottom: height });
     }
 
-    pub(crate) fn mark(&mut self, r: Rect) {
+    /// `r` changed.
+    pub fn mark(&mut self, r: Rect) {
         self.dirty = Some(self.dirty.map_or(r, |d| d.union(r)));
     }
 }
@@ -295,6 +297,41 @@ impl ScreenReader {
     /// Only copy the requested pixels under the lock. Compress after returning.
     pub fn read<R>(&self, f: impl FnOnce(&Screen) -> R) -> R {
         f(&lock(&self.0.screen))
+    }
+}
+
+/// A screen written by something other than an RDP session (the browser on the target, P744):
+/// the same [`Screen`] and [`ScreenReader`] the picture encoder reads, so its pictures go out
+/// exactly as a desktop's do.
+#[derive(Clone)]
+pub struct ScreenSource(Arc<Shared>);
+
+impl fmt::Debug for ScreenSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScreenSource").finish_non_exhaustive()
+    }
+}
+
+impl Default for ScreenSource {
+    fn default() -> Self {
+        Self(Arc::new(Shared {
+            screen: Mutex::new(Screen::default()),
+            status: Mutex::new(Status::Connecting),
+            consumed: AtomicU64::new(0),
+            closing: AtomicBool::new(false),
+        }))
+    }
+}
+
+impl ScreenSource {
+    /// A reader for the picture encoder.
+    pub fn reader(&self) -> ScreenReader {
+        ScreenReader(self.0.clone())
+    }
+
+    /// Runs `f` with the screen locked. Keep it short: readers wait meanwhile.
+    pub fn with_screen<R>(&self, f: impl FnOnce(&mut Screen) -> R) -> R {
+        f(&mut lock(&self.0.screen))
     }
 }
 

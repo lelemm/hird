@@ -416,6 +416,8 @@ pub mod names {
     pub const DESKTOP_HIDE: &str = "hub/desktop/hide";
     /// Window → hub: end the desktop's session now (`DesktopRef`).
     pub const DESKTOP_DISCONNECT: &str = "hub/desktop/disconnect";
+    /// Window → hub: a browser cast's pictures as a desktop picture stream (P744).
+    pub const TARGET_BROWSER_PICTURES: &str = "hub/targetBrowser/pictures";
     /// Window → hub, first message: exchange builds.
     pub const HELLO: &str = "hub/hello";
     /// Hub → a window that offered compression in its hello, sent plain right before the hello
