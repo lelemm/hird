@@ -1,5 +1,5 @@
 // P733: HIRD's tabs are inactive tabs in one of the profile's windows, focus emulation is held
-// only while a cast or an agent uses a tab, and a press that would raise a window is said once.
+// only while a cast or an agent uses a tab, and a press that raised a window is said once.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -83,17 +83,31 @@ test("a new tab is an inactive tab in the focused window, and a cast holds focus
     await f.service.input({ cast: "c1", samples: [{ kind: "mouse", mouse: { t: 1, kind: "down", x: 1, y: 1, button: "left", buttons: 1, clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 } }] } as any);
     await sleep(20);
     assert.ok(!f.notes.some(n => n.params?.notice === RAISE_NOTICE));
-    // The user selects HIRD's tab in that window and works elsewhere: a press would raise it.
+    // The user selects HIRD's tab in that window and works elsewhere.
     for (const t of tabs) if (t.windowId === 2) t.active = t.url === "about:blank" || t.title === "Opened";
     windows[1].focused = false;
-    for (let i = 0; i < 2; i++) {
-      await f.service.input({ cast: "c1", samples: [{ kind: "mouse", mouse: { t: 100 + i, kind: "down", x: 1, y: 1, button: "left", buttons: 1, clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 } }] } as any);
-      await sleep(20);
-    }
+    const press = (t: number) => f.service.input({ cast: "c1", samples: [{ kind: "mouse", mouse: { t, kind: "down", x: 1, y: 1, button: "left", buttons: 1, clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 } }] } as any);
+    // As on Windows (measured): the press raises nothing, so nothing is said.
+    await press(100);
+    await sleep(700);
+    assert.ok(!f.notes.some(n => n.params?.notice === RAISE_NOTICE), "only a raise that happened is told");
+    // As on X11: the press brings the window forward. Said once, after it is seen.
+    const conn: any = f.service.bridge.connections.get(f.id);
+    const call = conn.call;
+    conn.call = async (op: string, args: any) => {
+      const r = await call(op, args);
+      if (op === "debugger.send" && args.method === "Input.dispatchMouseEvent" && args.params.type === "mousePressed") windows[1].focused = true;
+      return r;
+    };
+    await press(200);
+    await sleep(700);
+    windows[1].focused = false;
+    await press(300);
+    await sleep(700);
     assert.equal(f.notes.filter(n => n.params?.notice === RAISE_NOTICE).length, 1, "said once");
     const order = f.calls.map(c => c.op === "debugger.send" ? c.args.method : c.op);
-    const lastPress = order.lastIndexOf("Input.dispatchMouseEvent");
-    assert.ok(order.lastIndexOf("windows.get") < lastPress || lastPress === -1, "the window is read before the press goes out");
+    const firstPress = order.indexOf("Input.dispatchMouseEvent", order.indexOf("tabs.get"));
+    assert.ok(order.indexOf("windows.get") < firstPress, "the window is read before the press goes out");
     assert.ok(!f.calls.some(c => c.op === "tabs.update" && c.args.active !== undefined), "the user's selection is never changed");
     await f.service.uncast("c1");
     await sleep(20);

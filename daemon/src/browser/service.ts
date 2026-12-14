@@ -17,12 +17,15 @@ import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, noTab, runOnTab, type Diagnostic
 import { Bridge, BrowserRefusal, type Connection, type Pairing } from "./bridge.js";
 import { detectBrowsers, findInstance, openProfile, profilesOf, type BrowserKind } from "./profiles.js";
 
-/** How long a press waits for the check of whether it would raise the window (local calls). */
+/** How long a press waits for the window's state to be read before it goes out (local calls). */
 const RAISE_CHECK_MS = 100;
+/** When the window is looked at again after such a press (past the playout delay). */
+const RAISE_SEEN_MS = 600;
+interface RaiseWatch { windowId: number; state: string; focused: boolean }
 /** How long focus emulation outlasts an agent's last action on a tab. */
 const AGENT_FOCUS_MS = 3000;
 /** Why a click in the cast brought the browser window forward on the target (P733). */
-export const RAISE_NOTICE = "This tab is the one in front in its window on the machine, so a click here also brings that window forward there.";
+export const RAISE_NOTICE = "A click here brought this tab's browser window forward on the machine, because the tab is the one in front in that window.";
 
 /** HIRD's extension id: Chrome derives it from the public key in extension/src/manifest.json. */
 export const EXTENSION_ID = "epdphlcmihhcbdglgplobajpclnfkfjk";
@@ -115,7 +118,7 @@ export class TargetBrowserService {
   private readonly threadsFile: string;
   private readonly replacements = new Map<string, Promise<void>>();
   private readonly pendingCasts = new Set<TargetBrowserCastParams>();
-  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean; raiseChecked?: boolean; inputs?: Promise<void> }>();
+  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean; raiseNoticed?: boolean; inputs?: Promise<void> }>();
   private readonly tabsTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly opts: TargetBrowserOptions) {
@@ -675,10 +678,12 @@ export class TargetBrowserService {
     // release) overtake an earlier one (its press).
     const run = async () => {
       // Read the window's state before the press can change it; a slow answer is not waited for long.
-      if (!x.raiseChecked && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) {
-        await Promise.race([this.checkRaise(p.cast), new Promise(r => setTimeout(r, RAISE_CHECK_MS))]);
+      let before: RaiseWatch | undefined;
+      if (!x.raiseNoticed && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) {
+        before = await Promise.race([this.raiseWatch(p.cast), new Promise<undefined>(r => setTimeout(() => r(undefined), RAISE_CHECK_MS))]);
       }
       await x.cast.input(samples, p.viewport ?? undefined);
+      if (before) setTimeout(() => void this.raiseSeen(p.cast, before), RAISE_SEEN_MS).unref?.();
     };
     const next = (x.inputs ?? Promise.resolve()).then(run, run);
     x.inputs = next.catch(() => {});
@@ -686,22 +691,36 @@ export class TargetBrowserService {
   }
 
   /**
-   * A press on the selected tab of a window that is not in front brings that window forward on
-   * the target (P733); on any other tab it does not. Said once per cast, in words, from the state
-   * read before the press goes out, and without changing the user's tabs or windows.
+   * A press on the selected tab of a window that is not in front may bring that window forward
+   * (it does on Linux; on Windows it did not, measured 2026-12-14). So HIRD looks: the window's
+   * state before the press, when the tab is the selected one and its window is not in front…
    */
-  private async checkRaise(id: string): Promise<void> {
+  private async raiseWatch(id: string): Promise<RaiseWatch | undefined> {
     const x = this.casts.get(id);
     const conn = x && this.bridge.connections.get(x.tab.pairing);
-    if (!x || !conn?.open || x.raiseChecked) return;
-    x.raiseChecked = true;
+    if (!x || !conn?.open || x.raiseNoticed) return undefined;
     try {
       const t = await conn.call("tabs.get", { tabId: x.tab.tabId });
-      if (!t?.active) { x.raiseChecked = false; return; }
+      if (!t?.active) return undefined;
       const w = await conn.call("windows.get", { windowId: t.windowId });
-      if (w?.focused && w.state !== "minimized") { x.raiseChecked = false; return; }
-      if (!x.cast.stopped) this.opts.broadcast("targetBrowser/castState", { cast: id, notice: RAISE_NOTICE });
-    } catch { x.raiseChecked = false; }
+      if (w?.focused && w.state !== "minimized") return undefined;
+      return { windowId: t.windowId, state: String(w?.state ?? ""), focused: !!w?.focused };
+    } catch { return undefined; }
+  }
+
+  /** …and after it: a window that came forward is said once per cast, in words. HIRD never
+   * changes the user's tabs or windows to avoid it. */
+  private async raiseSeen(id: string, before: RaiseWatch): Promise<void> {
+    const x = this.casts.get(id);
+    const conn = x && this.bridge.connections.get(x.tab.pairing);
+    if (!x || !conn?.open || x.raiseNoticed || x.cast.stopped) return;
+    try {
+      const w = await conn.call("windows.get", { windowId: before.windowId });
+      const raised = (before.state === "minimized" && w?.state !== "minimized") || (!before.focused && !!w?.focused);
+      if (!raised || x.raiseNoticed || x.cast.stopped) return;
+      x.raiseNoticed = true;
+      this.opts.broadcast("targetBrowser/castState", { cast: id, notice: RAISE_NOTICE });
+    } catch { /* not known: nothing said */ }
   }
 
   private wire(t: AgentTab): BrowserTab {
