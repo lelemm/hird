@@ -274,6 +274,9 @@ pub(super) fn command(
                 "browser.targetTileDrawn" => {
                     if p["stream"] == json!(c.pictures) {
                         client.target_picture_drawn(&id);
+                        // Run the pipe again: the next picture may already be waiting, with
+                        // nothing else to wake the controller.
+                        return Ok(true);
                     }
                 }
                 "browser.targetHide" => {
@@ -537,14 +540,16 @@ mod tests {
         assert!(update(&mut app, &mut pipe).contains(r#"{"castTile":true}"#));
         assert!(slot.lock().unwrap().as_ref().is_some_and(|(s, pieces, _)| *s == stream && pieces.len() == 1));
         assert!(app.client.state.target_browser.casts[&id].picture_drawing);
+        // The next picture came while this one was drawn: the acknowledgement runs the pipe
+        // again, which hands it over (nothing else would wake the controller).
+        app.client.state.target_browser.casts.get_mut(&id).unwrap().picture_pieces.push_back(vec![DesktopFrame::TILES_END, 3]);
+        slot.lock().unwrap().take();
         p["stream"] = json!(stream);
-        pipe.command(&mut app, true, "browser.targetTileDrawn", &p).unwrap();
+        assert!(pipe.command(&mut app, true, "browser.targetTileDrawn", &p).unwrap(), "the pipe runs again");
         assert!(!app.client.state.target_browser.casts[&id].picture_drawing, "drawn: the next may come");
+        assert!(update(&mut app, &mut pipe).contains(r#"{"castTile":true}"#));
 
         // The next picture waits in the slot when the cast leaves the path: it is dropped.
-        app.client.state.target_browser.casts.get_mut(&id).unwrap().picture_pieces.push_back(vec![DesktopFrame::TILES_END, 3]);
-        update(&mut app, &mut pipe);
-        assert!(slot.lock().unwrap().is_some());
         app.client.state.target_browser.casts.get_mut(&id).unwrap().pictures = None;
         update(&mut app, &mut pipe);
         assert!(slot.lock().unwrap().is_none(), "nothing left for a stream no longer shown");
