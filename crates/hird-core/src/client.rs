@@ -1819,6 +1819,7 @@ impl Client {
                 self.state.hub.offer_recovery = false;
                 let resumed = std::mem::take(&mut self.state.hub.reconnecting);
                 self.state.hub.attached = true;
+                self.state.hub.desktop_time_zone = hello.desktop_time_zone == Some(true);
                 self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
                 self.state.hub.thread_family_delete = hello.thread_family_delete == Some(true);
                 self.state.hub.thread_wake = hello.thread_wake == Some(true);

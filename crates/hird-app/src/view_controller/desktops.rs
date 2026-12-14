@@ -66,7 +66,7 @@ pub(super) fn present(app: &mut HirdApp, area: Option<Size>, ctx: &egui::Context
     let Some(size) = area else {
         return;
     };
-    app.client.desktop_open(size);
+    crate::desktop_ui::open(app, size);
     let d = &mut app.client.desktops;
     let enabled = d.stream.is_some() && d.current().is_some_and(|e| e.resizable);
     let (request, wait) = d.resize.update(size, Instant::now(), enabled);

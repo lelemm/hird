@@ -2154,6 +2154,7 @@ impl Core {
             host_name: Some(self.cfg.host_name.clone()).filter(|n| !n.is_empty()),
             moved_from: self.settings.moved_from.clone(),
             hub_kind: self.cfg.hub_kind,
+            desktop_time_zone: Some(true),
             thread_family_retention: Some(true),
             thread_family_delete: Some(true),
             message_source: Some(true),

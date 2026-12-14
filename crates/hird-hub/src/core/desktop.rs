@@ -204,6 +204,8 @@ struct Desk {
     discovered: bool,
     /// Since when no client shows it.
     unwatched_since: Option<Instant>,
+    /// The initiating viewer’s civil time, held through sign-in and method changes.
+    time_zone: Option<hird_rdp::ViewerTimeZone>,
     /// The method chosen for the attempt in progress.
     method: Option<DesktopMethod>,
     driver: Option<StreamId>,
@@ -281,7 +283,7 @@ impl Desk {
     }
 
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
-        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, relay: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, probe_attempt: 0, machine_id: None, presented: None }
+        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, time_zone: None, method: None, driver: None, relay: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, probe_attempt: 0, machine_id: None, presented: None }
     }
 }
 
@@ -750,6 +752,12 @@ impl Core {
             desk.driver = Some(stream);
         }
         if starting {
+            desk.time_zone = p.time_zone.as_ref()
+                .filter(|zone| (-14 * 60..=14 * 60).contains(&zone.offset_minutes))
+                .map(|zone| hird_rdp::ViewerTimeZone {
+                    iana: zone.iana.as_ref().filter(|id| id.len() <= 255).cloned(),
+                    offset_minutes: zone.offset_minutes,
+                });
             // Calls need this setting, the viewer's offer, and the confirmation in the reply.
             // Any other relay-capable viewer, including an older one, only observes.
             let mode = desk.remembered.teams_mode();
@@ -1011,6 +1019,7 @@ impl Core {
             client_name: "HIRD".into(),
             certificate,
             scale: size.2,
+            time_zone: d.time_zone.clone(),
         };
         let woken = Arc::new(AtomicBool::new(false));
         let tx = self.tx.clone();
@@ -1631,7 +1640,7 @@ mod tests {
         assert_eq!(desktops.alias_with_session(&r("b")), None, "nobody has a session yet");
         // Give `a` a session, as far as aliasing is concerned.
         let live = hird_rdp::Session::start(
-            hird_rdp::Options { server_name: "x".into(), width: 200, height: 200, client_name: "t".into(), certificate: None, scale: None },
+            hird_rdp::Options { server_name: "x".into(), width: 200, height: 200, client_name: "t".into(), certificate: None, scale: None, time_zone: None },
             hird_rdp::Method::RemoteScreen,
             Arc::new(|| {}),
         );

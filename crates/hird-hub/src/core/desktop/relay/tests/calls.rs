@@ -23,6 +23,7 @@ fn open_calls(core: &mut Core, desk: &DesktopRef, client: u64, teams_calls: bool
         height: 480,
         scale: None,
         client_pointer: false,
+        time_zone: None,
         atomic_pictures: false,
         adaptive_tiles: false,
         teams_relay: true,

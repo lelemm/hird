@@ -35,20 +35,28 @@ impl Client {
         self.desktop_hide();
         self.desktops.selected = Some(key);
     }
-    pub fn desktop_open(&mut self, size: Size) {
+    pub fn desktop_can_open(&self) -> bool {
+        self.desktops.selected.is_some()
+            && !self.desktops.opening
+            && self.desktops.stream.is_none()
+            && self.desktops.error.is_none()
+    }
+
+    pub fn desktop_time_zone_supported(&self) -> bool {
+        self.state.hub.attached && self.state.hub.desktop_time_zone
+    }
+
+    pub fn desktop_open(&mut self, size: Size, time_zone: Option<DesktopTimeZone>) {
         let observe = self.desktops.selected.as_ref().and_then(|key| self.desktops.entries.get(key)).is_some_and(|entry| entry.observe_teams);
-        self.desktop_open_with_pacing(size, observe);
+        self.desktop_open_with_pacing(size, observe, time_zone);
     }
 
     /// Request a small picture window when this viewer needs low-latency DATA.
-    pub fn desktop_open_with_pacing(&mut self, size: Size, paced_pictures: bool) {
-        let Some(desktop) = self.desktops.selected.clone() else {
-            return;
-        };
-        if self.desktops.opening || self.desktops.stream.is_some() || self.desktops.error.is_some()
-        {
+    pub fn desktop_open_with_pacing(&mut self, size: Size, paced_pictures: bool, time_zone: Option<DesktopTimeZone>) {
+        if !self.desktop_can_open() {
             return;
         }
+        let desktop = self.desktops.selected.clone().unwrap();
         self.desktops.opening = true;
         let consent = self.teams_consent();
         let calls_mode = self.desktops.entries.get(&desktop).is_some_and(|e| desktops::teams_mode(e) == DesktopTeamsMode::Calls);
@@ -66,7 +74,8 @@ impl Client {
                 desktop,
                 width: size.width,
                 height: size.height,
-                scale: size.scale
+                scale: size.scale,
+                time_zone: time_zone.filter(|_| self.desktop_time_zone_supported()),
             }),
             Request::Open,
         );
@@ -424,7 +433,7 @@ mod tests {
         .unwrap();
         client.desktops.entries.insert(id.clone(), entry);
         client.desktop_select(id);
-        client.desktop_open(Size { width: 1024, height: 768, scale: None });
+        client.desktop_open(Size { width: 1024, height: 768, scale: None }, None);
         let generation = client.desktops.generation;
         client.desktop_reply(Request::Open, generation, Ok(json!({"stream":2,"relayStream":2 | RELAY_STREAM_BIT,
             "teamsCalls": true, "desktop":{"target":"lab","host":"host","port":3389,"kind":"typed",
@@ -490,6 +499,33 @@ mod tests {
     }
 
     #[test]
+    fn desktop_open_sends_viewer_time_only_when_hello_advertises_it() {
+        for advertised in [None, Some(false), Some(true)] {
+            let link = Rc::new(RefCell::new(RelayLink::default()));
+            let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("viewer"));
+            let mut hello = json!({"build":"test","targets":[]});
+            if let Some(advertised) = advertised {
+                hello["desktopTimeZone"] = advertised.into();
+            }
+            client.on_result(Call::Hello, hello);
+            client.state.hub.effective_time_zone = Some("Etc/UTC".into());
+            client.desktop_select(crate::desktops::address("lab".into(), "host").unwrap());
+            client.desktop_open(
+                Size { width: 1024, height: 768, scale: None },
+                Some(DesktopTimeZone { iana: Some("America/Sao_Paulo".into()), offset_minutes: -180 }),
+            );
+            let link = link.borrow();
+            let (method, params) = link.requests.last().unwrap();
+            assert_eq!(method, n::DESKTOP_OPEN);
+            if advertised == Some(true) {
+                assert_eq!(params["timeZone"], json!({"iana":"America/Sao_Paulo","offsetMinutes":-180}));
+            } else {
+                assert!(params.get("timeZone").is_none());
+            }
+        }
+    }
+
+    #[test]
     fn relay_follows_only_a_granted_current_open_and_never_reaches_other_consumers() {
         let link = Rc::new(RefCell::new(RelayLink::default()));
         let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("observer"));
@@ -498,7 +534,7 @@ mod tests {
             width: 1024,
             height: 768,
             scale: None,
-        });
+        }, None);
         assert_eq!(link.borrow().requests.last().unwrap().1["teamsRelay"], true);
         let relay = StreamId(2 | RELAY_STREAM_BIT);
         let generation = client.desktops.generation;
@@ -649,7 +685,7 @@ mod tests {
             width: 1024,
             height: 768,
             scale: None,
-        });
+        }, None);
         let old = client.desktops.generation;
         client.desktop_select(crate::desktops::address("another".into(), "alias").unwrap());
         let answer = json!({"stream":2,"desktop":{"target":"lab","host":"host","port":3389,"kind":"typed","state":"connected"}});

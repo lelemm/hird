@@ -326,6 +326,8 @@ impl HubState {
 pub struct HubState {
     /// `hub/hello` completed with the same build.
     pub attached: bool,
+    /// The attached hub knows how to redirect the opening viewer's RDP time zone (P741).
+    pub desktop_time_zone: bool,
     /// The attached hub supports reviewed family archive and restore.
     pub thread_family_retention: bool,
     /// The hub can coordinate native Delete and keep orphan threads.

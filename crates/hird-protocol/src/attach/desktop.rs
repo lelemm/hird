@@ -184,6 +184,16 @@ pub const PICTURE_FRAGMENT_BYTES: usize = 1024;
 /// 64 KiB plus space for the negotiated stream's binary envelope.
 pub const MAX_REALTIME_FRAME: usize = 64 * 1024 + 64;
 
+/// Civil time on the device viewing the desktop (P741).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopTimeZone {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iana: Option<String>,
+    /// Minutes east of UTC, for devices or rules the hub cannot represent.
+    pub offset_minutes: i16,
+}
+
 /// `hub/desktop/open`: show a desktop on this client, starting its session if it has none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,6 +227,8 @@ pub struct DesktopOpenParams {
     /// A scale factor in percent (100–500) for Display Control, from the screen's density.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<DesktopTimeZone>,
 }
 
 /// `hub/desktop/pointer`. A missing field leaves that part unchanged.
@@ -453,6 +465,26 @@ mod tests {
         open.client_pointer = true;
         wire["clientPointer"] = true.into();
         assert_eq!(serde_json::to_value(open).unwrap(), wire);
+    }
+
+    #[test]
+    fn desktop_time_zone_is_optional_and_uses_viewer_offset() {
+        #[derive(Deserialize)]
+        struct LegacyOpen {
+            host: String,
+            width: u16,
+        }
+        let legacy = serde_json::json!({"target":"a","host":"h","port":3389,"width":800,"height":600});
+        let mut params: DesktopOpenParams = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(params.time_zone.is_none());
+        assert_eq!(serde_json::to_value(&params).unwrap(), legacy);
+
+        params.time_zone = Some(DesktopTimeZone { iana: Some("America/Sao_Paulo".into()), offset_minutes: -180 });
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire["timeZone"], serde_json::json!({"iana":"America/Sao_Paulo","offsetMinutes":-180}));
+        assert_eq!(serde_json::from_value::<DesktopOpenParams>(wire.clone()).unwrap(), params);
+        let older: LegacyOpen = serde_json::from_value(wire).unwrap();
+        assert_eq!((older.host.as_str(), older.width), ("h", 800));
     }
 
     #[test]

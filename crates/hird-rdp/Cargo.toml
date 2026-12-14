@@ -35,6 +35,9 @@ base64 = "0.22"
 serde_json.workspace = true
 getrandom = "0.3"
 url = "2.5"
+chrono = { version = "0.4.42", default-features = false, features = ["now"] }
+chrono-tz = "0.10"
+num-traits = "0.2"
 
 [dev-dependencies]
 # Only for `examples/connect.rs`, which saves what it saw.

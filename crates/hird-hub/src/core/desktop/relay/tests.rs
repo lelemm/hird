@@ -77,6 +77,7 @@ fn open(core: &mut Core, desk: &DesktopRef, client: u64, teams_relay: bool) -> a
         height: 480,
         scale: None,
         client_pointer: false,
+        time_zone: None,
         atomic_pictures: false,
         adaptive_tiles: false,
         teams_relay,
@@ -84,6 +85,33 @@ fn open(core: &mut Core, desk: &DesktopRef, client: u64, teams_relay: bool) -> a
         paced_pictures: false,
     };
     serde_json::from_value(core.desktop_open(client, &params).unwrap()).unwrap()
+}
+
+#[test]
+fn desktop_time_zone_follows_the_initiator_through_sign_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut core, desk, _events) = fixture(tmp.path());
+    let mut params = serde_json::to_value(&desk).unwrap();
+    params["width"] = 640.into();
+    params["height"] = 480.into();
+    params["timeZone"] = serde_json::json!({"iana": "America/Sao_Paulo", "offsetMinutes": -180});
+    let open = |core: &mut Core, client, wire| {
+        let p = serde_json::from_value(wire).unwrap();
+        core.desktop_open(client, &p).unwrap();
+    };
+
+    open(&mut core, 1, params.clone());
+    assert_eq!(core.desktops.desks[&desk].state, attach::DesktopState::NeedsPassword);
+    params["timeZone"] = serde_json::json!({"iana": "Asia/Kathmandu", "offsetMinutes": 345});
+    open(&mut core, 2, params.clone());
+    let zone = core.desktops.desks[&desk].time_zone.as_ref().unwrap();
+    assert_eq!(zone.iana.as_deref(), Some("America/Sao_Paulo"));
+    assert_eq!(zone.offset_minutes, -180);
+
+    core.desktop_disconnect(&desk).unwrap();
+    params.as_object_mut().unwrap().remove("timeZone");
+    open(&mut core, 2, params);
+    assert!(core.desktops.desks[&desk].time_zone.is_none());
 }
 
 fn ready(core: &mut Core, stream: StreamId) {

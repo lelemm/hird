@@ -16,6 +16,7 @@ use hird_core::{
     schedules::SidebarTab,
 };
 use hird_protocol::{TargetId, attach::*};
+use std::sync::mpsc;
 #[cfg(feature = "desktop")]
 pub(crate) use picture::finish_video_workers;
 
@@ -35,10 +36,64 @@ pub(crate) struct View {
     query: String,
     picture: picture::Picture,
     input: input::Input,
+    time_zone: Option<(u64, mpsc::Receiver<DesktopTimeZone>)>,
 }
 impl std::fmt::Debug for View {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Desktop view")
+    }
+}
+
+/// Both renderers open with their local time. Look up the OS zone off the UI thread.
+pub(crate) fn open(app: &mut HirdApp, size: Size) {
+    let pending = &mut app.ui.desktop.time_zone;
+    if !app.client.desktop_can_open() {
+        *pending = None;
+        return;
+    }
+    if !app.client.desktop_time_zone_supported() {
+        *pending = None;
+        app.client.desktop_open(size, None);
+        return;
+    }
+    let generation = app.client.desktops.generation();
+    if let Some((g, receiver)) = pending.as_ref()
+        && *g == generation
+    {
+        let zone = match receiver.try_recv() {
+            Ok(zone) => Some(zone),
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        *pending = None;
+        app.client.desktop_open(size, zone);
+        return;
+    }
+    let (sender, receiver) = mpsc::channel();
+    let ctx = app.ctx.clone();
+    let lookup = std::thread::Builder::new()
+        .name("desktop-time-zone".into())
+        .spawn(move || {
+            // Chrono honors TZ on Unix. Only offer names from the IANA database.
+            let iana = cfg!(unix)
+                .then(|| std::env::var("TZ").ok())
+                .flatten()
+                .filter(|zone| !zone.is_empty())
+                .or_else(|| iana_time_zone::get_timezone().ok())
+                .map(|zone| zone.strip_prefix(':').unwrap_or(&zone).to_owned())
+                .filter(|zone| hird_core::time::Zone::named(zone).is_some());
+            let offset = chrono::Local::now().offset().local_minus_utc();
+            if let Ok(offset_minutes) = i16::try_from(offset / 60) {
+                let _ = sender.send(DesktopTimeZone { iana, offset_minutes });
+            }
+            drop(sender);
+            ctx.request_repaint();
+        });
+    if lookup.is_ok() {
+        *pending = Some((generation, receiver));
+    } else {
+        *pending = None;
+        app.client.desktop_open(size, None);
     }
 }
 
@@ -601,7 +656,7 @@ pub(crate) fn show(
         height: pixel((area.height() * ui.ctx().pixels_per_point()).clamp(200., 8192.)),
         scale: None,
     };
-    app.client.desktop_open(size);
+    open(app, size);
     let (request, delay) = app.client.desktops.resize.update(
         size,
         std::time::Instant::now(),

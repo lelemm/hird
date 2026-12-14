@@ -374,6 +374,53 @@ RDP over TLS is already encrypted and, for the picture, compressed. On HIRD's li
   frame acknowledgements. It sets no RDP bulk compression type. The opaque tunnel starts
   with 1 MiB of credit, replenished as the RDP worker consumes bytes.
 
+## Viewer time zone (P741, proposed)
+
+If the hub advertises `desktopTimeZone: true` in `hub/hello`, the desktop or Android viewer
+reads its device's civil time and sends optional `timeZone: { iana?, offsetMinutes }` on
+`hub/desktop/open`. The offset is in minutes
+east of UTC. The viewer opening a new session supplies its zone for the initial RDP handshake,
+including when a sign-in step delays the connection. Joining a shared session or taking
+control leaves its time zone as negotiated. A fresh open samples the device again. The hub
+holds the offer in memory and does not use its scheduling time zone for RDP.
+
+The hub sends the 172-byte `clientTimeZone` in RDP Client Info. It translates the device offset
+to the RDP bias (`UTC = local time + bias`) and supplies standard and daylight transition
+dates for stable yearly DST rules that fit the RDP format. Otherwise it sends the device's
+current offset with both transition dates zero. With an absent or invalid offer it keeps
+the previous default (zero bias, no rules). Older hubs receive opens without the field, and
+older viewers omit it. The target and daemon protocol are unaffected.
+[MS-RDPBCGR Extended Info](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/05ada9e4-a468-494b-8694-eb806a0ecc89),
+[Time Zone Information](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/526ed635-d7a9-4d3c-bbe1-4e3fb17585f4),
+[System Time](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/41b1f581-53c9-4f75-b9c2-9afc3cb9d08f).
+
+CLDR maps `America/Sao_Paulo` to the Windows key `E. South America Standard Time`, which
+Microsoft lists for Brasília at UTC−03:00. Windows documents the time zone key separately
+from the localized standard and daylight names. The legacy RDP fields carry names for
+display and explicit bias and transition data. The optional Dynamic DST fields carry
+the key and use the client and server Dynamic DST capabilities. The pinned IronRDP
+connector emits the legacy fields only and supplies no Dynamic DST key. For São Paulo,
+HIRD sends bias +180, zero transition dates and the descriptive name `UTC-03:00`.
+[CLDR Windows zones](https://github.com/unicode-org/cldr/blob/main/common/supplemental/windowsZones.xml),
+[Microsoft default time zones](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/default-time-zones?view=windows-11),
+[Windows Dynamic Time Zone Information](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/ns-timezoneapi-dynamic_time_zone_information),
+[MS-RDPBCGR client capabilities](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/00f1da4a-ee9c-421a-852f-c19f92343d73),
+[MS-RDPBCGR product behavior](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/cbe1ed0a-d320-4ea5-be5a-f2eb6e032853).
+
+Windows honors redirection when its **Allow time zone redirection** policy is enabled and
+otherwise uses the server's time zone. HIRD sends client data only. The Windows policy and system clock are
+administered on the server.
+[Microsoft Windows policy documentation](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-terminalserver#ts_time_zone),
+[Windows 365 provisioning behavior](https://learn.microsoft.com/en-us/troubleshoot/windows-365/provisioning-errors#time-zone-redirection-error).
+
+On 2026-12-14, a headless client tested a disposable Windows 11 VM snapshot with native UTC
+and the Terminal Services policy `fEnableTimeZoneRedirection=1`. The lab runner issued a
+logoff for the test user before each connection. The control run with no viewer data
+reported `+00:00` in `Get-Date -Format o` and `Local` in `Get-TimeZone`. With
+`America/Sao_Paulo` and offset −180, those commands reported `-03:00` and `UTC-03:00`,
+respectively. `Get-TimeZone` also reported `UTC-03:00` as the standard name and
+`-03:00:00` as the base UTC offset.
+
 ## Who owns a session (P698)
 
 The owner's decision of 2026-12-12: the desktop belongs to the hub, not to a thread or a window.
@@ -656,7 +703,7 @@ Attach protocol (client → hub), *Proposed*:
 | `hub/desktop/list` | The desktops of every target and the saved typed ones, with their probe, remembered method and state; changes arrive as `hub/desktop/changed` |
 | `hub/desktop/add` / `remove` | Save or forget a typed address (and its pin) |
 | `hub/desktop/observeTeams` | `{ target, host, port, enabled }` → `{}`. Save the choice for the next connection. |
-| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures?, adaptiveTiles?, pacedPictures?, teamsRelay? }` → `{ stream, desktop, pacedPictures?, relayStream? }` joins or starts the session. Frames arrive on `stream`. |
+| `hub/desktop/open` | `{ target, host, port, width, height, scale?, timeZone?, clientPointer?, atomicPictures?, adaptiveTiles?, pacedPictures?, teamsRelay? }` → `{ stream, desktop, pacedPictures?, relayStream? }` joins or starts the session. Frames arrive on `stream`. |
 | `hub/desktop/pointer` | Hub → opted-in viewer, `{ stream, position?, shape? }`. Shape is `arrow`, `hidden` or `bitmap` with width, height, hotspot and base64 straight-alpha RGBA up to 384 × 384. |
 | `hub/desktop/answer` | A sign-in step: the method, a certificate decision, user name and password (a secret method), or the Entra code from the client's browser |
 | `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |

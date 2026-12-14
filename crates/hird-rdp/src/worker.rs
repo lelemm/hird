@@ -19,7 +19,7 @@ use ironrdp_input::{Database, MousePosition, Operation, Scancode, WheelRotations
 use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, MultiTransportFlags};
 use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel, client_codecs_capabilities};
-use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
+use ironrdp_pdu::rdp::client_info::PerformanceFlags;
 use ironrdp_pdu::rdp::headers::ShareDataPdu;
 use ironrdp_pdu::rdp::suppress_output::SuppressOutputPdu;
 use ironrdp_session::image::DecodedImage;
@@ -176,7 +176,7 @@ fn config(options: &Options, method: &mut Method) -> Config {
         enable_audio_capture: false,
         performance_flags: PerformanceFlags::default(),
         license_cache: None,
-        timezone_info: TimezoneInfo::default(),
+        timezone_info: crate::time_zone::rdp_time_zone(options.time_zone.as_ref(), chrono::Utc::now()),
         compression_type: None,
         enable_server_pointer: true,
         pointer_software_rendering: false,
@@ -769,7 +769,7 @@ mod tests {
                 }
             });
 
-            let options = Options { server_name: name.into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+            let options = Options { server_name: name.into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None, time_zone: None };
             let session = Session::start(options, Method::Inspect(method), Arc::new(|| {}));
             let started = Instant::now();
             let mut buf = [0; 4096];
@@ -802,7 +802,7 @@ mod tests {
     fn advertises_udp_multitransport_in_the_gcc_request() {
         use ironrdp_connector::Sequence as _;
         use ironrdp_pdu::{mcs::ConnectInitial, nego, x224::{X224, X224Data}};
-        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None, time_zone: None };
         let cfg = config(&options, &mut Method::RemoteScreen);
         assert_eq!(cfg.multitransport_flags, Some(MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR));
         let mut connector = ClientConnector::new(cfg, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
@@ -831,7 +831,7 @@ mod tests {
         use ironrdp_pdu::rdp::headers::{BasicSecurityHeader, BasicSecurityHeaderFlags};
         use ironrdp_pdu::rdp::multitransport::{MultitransportRequestPdu, MultitransportResponsePdu, RequestedProtocol};
         use ironrdp_pdu::{mcs::SendDataRequest, x224::X224};
-        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None, time_zone: None };
         let mut connector = ClientConnector::new(config(&options, &mut Method::RemoteScreen), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
         connector.state = ClientConnectorState::MultitransportPending {
             io_channel_id: 1003,
@@ -859,8 +859,36 @@ mod tests {
     }
 
     #[test]
+    fn client_info_contains_the_viewer_time_zone() {
+        use ironrdp_connector::{ClientConnectorState, Sequence as _};
+        use ironrdp_pdu::{mcs::SendDataRequest, rdp::ClientInfoPdu, x224::X224};
+
+        let mut options = Options {
+            server_name: "test".into(), width: 800, height: 600, client_name: "test".into(),
+            certificate: None, scale: None, time_zone: None,
+        };
+        for (zone, bias) in [(None, 0), (Some(-180), 180), (Some(345), -345)] {
+            options.time_zone = zone.map(|offset_minutes| crate::ViewerTimeZone { iana: None, offset_minutes });
+            let cfg = config(&options, &mut Method::RemoteScreen);
+            let mut connector = ClientConnector::new(cfg, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+            connector.state = ClientConnectorState::SecureSettingsExchange {
+                io_channel_id: 1003,
+                user_channel_id: 1007,
+            };
+            let mut buf = ironrdp_core::WriteBuf::new();
+            let n = connector.step_no_input(&mut buf).unwrap().size().unwrap();
+            let X224(request) = ironrdp_core::decode::<X224<SendDataRequest<'_>>>(&buf[..n]).unwrap();
+            let pdu = ironrdp_core::decode::<ClientInfoPdu>(&request.user_data).unwrap();
+            let tz = pdu.client_info.extra_info.optional_data.timezone().unwrap();
+            assert_eq!(tz.bias, bias);
+            assert!(tz.standard_date.0.is_none());
+            assert!(tz.daylight_date.0.is_none());
+        }
+    }
+
+    #[test]
     fn desktop_asks_for_separate_cursor_updates() {
-        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None, time_zone: None };
         let cfg = config(&options, &mut Method::RemoteScreen);
         assert!(cfg.enable_server_pointer);
         assert!(!cfg.pointer_software_rendering);
