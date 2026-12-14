@@ -717,8 +717,9 @@ The keyboard covers the picture and the view follows the cursor. The controller 
 a new remote size only for a change of desktop area or density that lasts 300 ms.
 
 Teams media settings are in the desktop's sign-in options and connected menu. Choosing
-**Use this device for Teams calls (experimental)** can request microphone permission.
-The active Teams bar is scoped to a call generation. Its camera starts off and only
+**Use this device for Teams calls (experimental)** sets the desktop's mode. Turning on
+**Allow Teams calls on this device** can request microphone permission and grants local
+consent for this viewer. The active Teams bar is scoped to a call generation. Its camera starts off and only
 **Turn camera on** can request camera permission. Permission results are bound to the
 desktop stream, call generation and foreground viewer that requested them. Backgrounding
 or switching hubs hides an active local Teams viewer. The desktop menu copies the

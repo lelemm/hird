@@ -12,7 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,14 +24,14 @@ import dev.hird.android.core.*
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-private data class TeamsSession(val id: JsonObject, val stream: Long, val generation: String?) {
+private data class TeamsSession(val id: JsonObject, val stream: Long?, val generation: String?) {
     fun payload(vararg fields: Pair<String, Any?>): Map<String, Any?> =
         mapOf("id" to id, "stream" to stream) + fields
 
     companion object {
         fun from(d: JsonElement): TeamsSession? {
             val id = d["selected"].obj ?: return null
-            val stream = d["stream"].long ?: return null
+            val stream = d["stream"].long
             return TeamsSession(id, stream, d["teamsGeneration"].text)
         }
     }
@@ -48,11 +50,14 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
     val m = LocalMetrics.current
     val context = LocalContext.current
     val canCall = d["teamsCallsAvailable"].flag()
+    val consent = d["teamsLocalConsent"].flag()
     var pending by remember { mutableStateOf<TeamsPermissionRequest?>(null) }
     var error by remember(session) { mutableStateOf<String?>(null) }
     val requestMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (canCall && pending?.isCurrent(session) == true) {
-            if (granted && context.checkSelfPermission(RECORD_AUDIO) == PERMISSION_GRANTED) send("desktop.teamsMode", session.payload("mode" to "calls"))
+        if (!consent && pending?.isCurrent(session) == true) {
+            if (granted && context.checkSelfPermission(RECORD_AUDIO) == PERMISSION_GRANTED) {
+                send("desktop.teamsConsent", session.payload("granted" to true))
+            }
             else error = "Microphone permission is required to use this device for Teams calls."
         }
         pending = null
@@ -68,12 +73,7 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
             val enabled = pending == null && (value != "calls" || canCall)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = m.touch).selectable(selected = mode == value, enabled = enabled, role = Role.RadioButton) {
-                    if (value == mode) return@selectable
-                    error = null
-                    if (value == "calls" && context.checkSelfPermission(RECORD_AUDIO) != PERMISSION_GRANTED) {
-                        pending = TeamsPermissionRequest(session, HirdRuntime.teamsPermissionEpoch)
-                        requestMic.launch(RECORD_AUDIO)
-                    } else send("desktop.teamsMode", session.payload("mode" to value))
+                    if (value != mode) send("desktop.teamsMode", session.payload("mode" to value))
                 },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -81,6 +81,20 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
                 T(label, modifier = Modifier.padding(start = m.s))
             }
         }
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = m.touch)
+            .toggleable(value = consent, enabled = pending == null, role = Role.Switch) { granted ->
+                error = null
+                if (granted && context.checkSelfPermission(RECORD_AUDIO) != PERMISSION_GRANTED) {
+                    pending = TeamsPermissionRequest(session, HirdRuntime.teamsPermissionEpoch)
+                    requestMic.launch(RECORD_AUDIO)
+                } else send("desktop.teamsConsent", session.payload("granted" to granted))
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        T("Allow Teams calls on this device", modifier = Modifier.weight(1f).padding(end = m.s))
+        Switch(checked = consent, onCheckedChange = null, enabled = pending == null)
     }
     T("Applies on the next connection.", color = c.muted)
     d["teamsHelp"].text?.let { T(it, color = c.muted) }
@@ -101,7 +115,7 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
 internal fun TeamsCallBar(d: JsonElement, send: SendDesktop, modifier: Modifier) {
     val session = TeamsSession.from(d)
     val generation = session?.generation
-    val active = session != null && generation != null &&
+    val active = session?.stream != null && generation != null &&
         d["teamsLocalConsent"].flag() && d["teamsAudioActive"].flag()
     val context = LocalContext.current
     val c = LocalHird.current

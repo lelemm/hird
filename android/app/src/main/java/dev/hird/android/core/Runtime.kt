@@ -332,7 +332,9 @@ object HirdRuntime {
 
     private fun HubRuntime.leaveTeamsDesktop() {
         val desktop = store.view("sidebar")["desktops"]
-        if (!desktop["teamsLocalConsent"].flag() && !desktop["teamsAudioActive"].flag()) return
+        val opening = desktop["stream"].long != null && desktop["teamsMode"].text == "calls" &&
+            desktop["teamsLocalConsent"].flag()
+        if (!opening && !desktop["teamsAudioActive"].flag()) return
         controller.send("desktop.hide", mapOf("id" to desktop["selected"], "stream" to desktop["stream"]))
     }
 
