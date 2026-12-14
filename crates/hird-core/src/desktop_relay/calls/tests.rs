@@ -77,7 +77,8 @@ fn a_later_echo_covers_the_earlier_unechoed_request() {
 fn every_fatal_path_sends_exactly_one_close() {
     let t = Instant::now();
     let goodbye = br#"{"contentType":"scpie","messageName":"VMGoodbye"}"#.to_vec();
-    let cases: Vec<(Box<dyn Fn(&mut Caller) -> Vec<Frame>>, &str)> = vec![
+    type Path = Box<dyn Fn(&mut Caller) -> Vec<Frame>>;
+    let cases: Vec<(Path, &str)> = vec![
         (Box::new(move |c| c.receive(&f(1, Event::Data(b"opaque".to_vec())), t)), "unexpected-message"),
         (Box::new(move |c| c.receive(&f(1, Event::Data(br#"{"contentType":"scpie","messageName":"Ping","timestamp":false}"#.to_vec())), t)), "malformed"),
         (Box::new(move |c| c.receive(&f(1, Event::Data(goodbye.clone())), t)), "peer-goodbye"),

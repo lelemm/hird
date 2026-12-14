@@ -3,57 +3,52 @@
 //! so another device's choice can never make this one answer. Reads and writes run off the
 //! UI thread; until the file is read the answer is "no".
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The file's name in the client's data directory.
 pub(crate) const FILE: &str = "teams-consent.json";
 
-#[derive(Debug, Default)]
-struct State {
-    /// `None` until the file was read or the user chose.
-    granted: Option<bool>,
-    /// The newest choice's number; an older write never lands after a newer one.
-    written: u64,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct Consent {
     path: PathBuf,
-    state: Arc<Mutex<State>>,
-    next: u64,
+    /// What the window shows: `None` until the file was read or the user chose. Never held
+    /// during file I/O, so the UI thread cannot wait on the disk.
+    granted: Arc<Mutex<Option<bool>>>,
+    /// The newest choice's number; a write for an older one is skipped (latest wins).
+    latest: Arc<AtomicU64>,
+    /// Serializes the writer threads. Only they take it.
+    writing: Arc<Mutex<()>>,
 }
 
 impl Consent {
     pub(crate) fn open(dir: &Path) -> Self {
         let path = dir.join(FILE);
-        let state = Arc::new(Mutex::new(State::default()));
-        let (p, s) = (path.clone(), state.clone());
+        let granted = Arc::new(Mutex::new(None));
+        let (p, g) = (path.clone(), granted.clone());
         let _ = std::thread::Builder::new().name("teams-consent".into()).spawn(move || {
-            let granted = read(&p);
-            if let Ok(mut g) = s.lock() {
-                g.granted.get_or_insert(granted);
+            let stored = read(&p);
+            if let Ok(mut g) = g.lock() {
+                g.get_or_insert(stored);
             }
         });
-        Self { path, state, next: 0 }
+        Self { path, granted, latest: Arc::default(), writing: Arc::default() }
     }
 
     pub(crate) fn granted(&self) -> bool {
-        self.state.lock().is_ok_and(|g| g.granted == Some(true))
+        self.granted.lock().is_ok_and(|g| *g == Some(true))
     }
 
     pub(crate) fn set(&mut self, granted: bool) {
-        self.next += 1;
-        let n = self.next;
-        if let Ok(mut g) = self.state.lock() {
-            g.granted = Some(granted);
+        let n = self.latest.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(mut g) = self.granted.lock() {
+            *g = Some(granted);
         }
-        let (path, state) = (self.path.clone(), self.state.clone());
+        let (path, latest, writing) = (self.path.clone(), self.latest.clone(), self.writing.clone());
         let _ = std::thread::Builder::new().name("teams-consent".into()).spawn(move || {
-            // Hold the lock across the write so writes are ordered and only the newest lands.
-            if let Ok(mut g) = state.lock()
-                && n > g.written
-            {
-                g.written = n;
+            let Ok(_turn) = writing.lock() else { return };
+            // A newer choice has its own writer; let it land last.
+            if latest.load(Ordering::SeqCst) == n {
                 let _ = write(&path, granted);
             }
         });
