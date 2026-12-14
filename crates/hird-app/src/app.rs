@@ -1516,6 +1516,7 @@ struct Cc {
 
 /// The window.
 pub(crate) struct HirdApp {
+    pub(crate) desktop_audio: crate::desktop_audio::Playback,
     painting_startup: bool,
     painting_hub_recovery: Option<String>,
     deferred_hub_recovery: Vec<Action>,
@@ -1965,6 +1966,7 @@ impl HirdApp {
             shell.install_tray(&cc.egui_ctx);
         }
         let mut app = Self {
+            desktop_audio: Default::default(),
             painting_startup: false,
             painting_hub_recovery: None,
             deferred_hub_recovery: Vec::new(),
@@ -4507,6 +4509,7 @@ impl eframe::App for HirdApp {
         let hidden = self.shell.hidden || ctx.input(|i| i.viewport().minimized == Some(true));
         if hidden {
             crate::desktop_ui::suspend(self);
+            self.sync_desktop_audio(true);
         }
         if hidden || !ctx.input(|i| i.focused) {
             self.client.desktop_release();
@@ -4633,6 +4636,7 @@ impl HirdApp {
         }
         crate::preview_ui::fit_window(&ctx, self, window.width());
         crate::desktop_ui::prepare(self, &ctx);
+        self.sync_desktop_audio(true);
         // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
         crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         crate::ux_side::note_input(&ctx);

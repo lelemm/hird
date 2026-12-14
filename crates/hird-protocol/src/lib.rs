@@ -30,6 +30,7 @@ pub mod adpcm;
 pub mod attach;
 pub mod codegen;
 pub mod compress;
+pub mod desktop_audio;
 pub mod dialect;
 pub mod dialog_tree;
 pub mod flows;

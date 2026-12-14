@@ -461,7 +461,7 @@ jobs:
       - name: Build libhird_android.so (arm64-v8a)
         env:
           HIRD_BUILD_ID: ${{ needs.build.outputs.build }}
-        run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release --locked -p hird-android
+        run: cargo ndk --platform 29 -t arm64-v8a -o android/app/src/main/jniLibs build --release --locked -p hird-android
 
       - name: Build and sign the APK
         shell: bash

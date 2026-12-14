@@ -629,6 +629,82 @@ traffic will go the way RDP does: `desktop/kdc { realm }` asks `hirdd` for the r
 (DNS SRV `_kerberos._tcp.<realm>`, resolved on the target), and IronRDP's network client sends
 each KDC request through its own tunnel to port 88. Not in the first slices.
 
+## Sound
+
+### Playback (P721, proposed)
+
+Sound follows a visible desktop. Each unmuted viewer gets its own copy. Leaving
+the desktop, hiding the window or putting the app in the background releases
+playback. **Mute** affects only that viewer. **Audio on next connection** chooses
+between playing here (default) and leaving sound at the remote console. The hub
+remembers the choice per desktop. It sets the Client Info audio flags and registers
+channels before activation. A running session retains its original route and format.
+A session opened without playback needs a reconnect to add it. If the attach
+link drops, the window drops its stream and keeps its local mute choice. When
+the link returns it checks the desktop list before rejoining a live session.
+It does not supply credentials or restore an input lease from the old link.
+
+The hub joins RDPSND and AUDIO_PLAYBACK_DVC with IronRDP. Windows also needs
+RDPDR to offer redirected audio. Its no-op backend announces zero devices. No
+drive, printer, smart card, port or clipboard is redirected. The hub keeps
+processing wave acknowledgements even with no listeners. In that case it skips
+encoding and sends no audio over attach.
+
+The viewer offers `desktopAudio` with `pacedPictures` on open. Both must be
+confirmed. Older clients and hubs keep their picture behavior and get no audio.
+The viewer listens on the picture stream number with its high nibble set to 9.
+One binary DATA frame carries one compressed packet. The 41-byte little-endian
+header holds codec (1 AAC, 2 Opus), sequence and RDP timestamp (two u32s),
+then Unix microseconds at tunnel ingress, after encoding, at attach enqueue
+and at wave dispatch (four u64s). Ingress uses the latest tunnel chunk read
+by TLS, which can read ahead. For PCM spanning multiple waves, ingress refers
+to the first and dispatch to the last. Payload length is 1–4096 bytes. There is no media in RPC, logs or
+the journal. Each viewer has five send slots with a 100 ms expiry. Picture
+fragments share the existing credited writer (P717).
+
+The hub passes through stereo Opus at 48 kHz or AAC_MS at 44.1 kHz. For
+16-bit PCM it resamples and encodes stereo 20 ms Opus at 80 kbit/s on a
+session worker. A mono-only server supplies both sides of that stream. The
+viewer preserves both channels through clock correction and mixes them only
+at a device that grants a single output channel.
+It selects a single format at connect. A write stall in the last 30 seconds or an unknown or
+relayed remote path selects 48 kbit/s AAC for all viewers, otherwise 96 kbit/s.
+Later joins and path changes do not renegotiate. The viewer uses the existing
+opus-pure decoder or unmodified [Symphonia AAC](https://crates.io/crates/symphonia-codec-aac/0.6.1)
+and [Symphonia core](https://crates.io/crates/symphonia-core/0.6.1), both
+[MPL-2.0](https://www.mozilla.org/MPL/2.0/). Source is available from the linked crates.
+
+One worker per listening viewer decodes into a bounded stereo ring. The target
+starts at 30 ms and tracks packet arrival variation between 20 and 80 ms.
+The device callback interpolates at the device rate with up to 0.5% correction
+for clock drift. Late packets and excess samples are discarded. A decoder error
+or sequence discontinuity resets the decoder and drains pending samples. Repeated
+failures stop playback and show Retry. Diagnostic telemetry reports sizes,
+timestamps, queue depth, missing and late packets, resets, underruns and sample
+corrections. Compare absolute hub and viewer times only with synchronized clocks.
+On Android, check the `HirdDesktopAudio` tag in logcat while diagnostics are on.
+`device=AAudio` means Android granted a low-latency stream. `device=AudioTrack`
+means the viewer used the fallback. `channels` is the device channel count.
+A callback timestamp excludes the operating system, radio and speaker queues.
+
+### Research and measurement
+
+On 2026-12-13 Windows 11 Pro offered AAC_MS stereo at 44.1 kHz in descending
+order (192, 160, 128, 96, 64, 48, 32 and 16 kbit/s), then PCM, Microsoft ADPCM,
+IMA ADPCM and lower-rate formats. It did not offer Opus. On separate connections
+PCM arrived in 32,768-byte blocks and the two ADPCM codecs in 8,192-byte blocks,
+each about 186 ms. AAC arrived as raw 1,024-sample AAC-LC units (23.2 ms).
+The decoder uses the fixed AudioSpecificConfig `12 10` for stereo at 44.1 kHz.
+A synthetic impulse through the FFmpeg AAC encoder and the viewer decoder
+peaked 1,024 samples later at both rates. This includes encoder priming.
+The decoder produced one block from the first packet.
+
+The LAN targets are p95 80 ms from hub ingress to viewer device callback and
+80 ms absolute picture skew. A 75–105 ms one-way shaped link already uses
+the LAN budget before decoding. Run the synthetic drift replay with
+`cargo test -p hird-app --lib playback_stability -- --ignored --nocapture`.
+It takes 30 minutes and uses a simulated device clock, with no hardware access.
+
 ## Protocol summary
 
 HIRD protocol (hub → `hirdd`):
@@ -647,7 +723,8 @@ Attach protocol (client → hub), *Proposed*:
 | `hub/desktop/list` | The desktops of every target and the saved typed ones, with their probe, remembered method and state; changes arrive as `hub/desktop/changed` |
 | `hub/desktop/add` / `remove` | Save or forget a typed address (and its pin) |
 | `hub/desktop/observeTeams` | `{ target, host, port, enabled }` → `{}`. Save the choice for the next connection. |
-| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures?, adaptiveTiles?, pacedPictures?, teamsRelay? }` → `{ stream, desktop, pacedPictures?, relayStream? }` joins or starts the session. Frames arrive on `stream`. |
+| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures?, adaptiveTiles?, pacedPictures?, desktopAudio?, teamsRelay? }` → `{ stream, desktop, pacedPictures?, desktopAudio?, relayStream? }` joins or starts the session. Frames arrive on `stream`. |
+| `hub/desktop/audio` | `{ stream, muted?, remote? }` → `{}`. Mute this viewer now or remember where the server should play at next connection. |
 | `hub/desktop/pointer` | Hub → opted-in viewer, `{ stream, position?, shape? }`. Shape is `arrow`, `hidden` or `bitmap` with width, height, hotspot and base64 straight-alpha RGBA up to 384 × 384. |
 | `hub/desktop/answer` | A sign-in step: the method, a certificate decision, user name and password (a secret method), or the Entra code from the client's browser |
 | `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |

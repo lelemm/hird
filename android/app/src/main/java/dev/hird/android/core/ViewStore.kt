@@ -188,6 +188,7 @@ private class TranscriptFrame {
  */
 @Stable
 class ViewStore {
+    internal var playbackHandle: () -> Long = { 0L }
     internal var desktopPointer by mutableStateOf<DesktopPointer?>(null)
     internal var desktopTile by mutableStateOf<DesktopTile?>(null)
     private val views = HashMap<String, androidx.compose.runtime.MutableState<JsonElement?>>()
@@ -306,6 +307,7 @@ internal fun startupChat(shell: JsonElement?): Boolean =
 /** Sends controller commands: `{"command": name, "payload": …}`. */
 class Controller(private val transport: FrameTransport, val store: ViewStore) {
     init {
+        if (transport is NativeTransport) store.playbackHandle = { transport.playbackHandle }
         if (transport is NativeTransport) transport.onDesktopTile = { tile ->
             main.post { if (!stopped) store.desktopTile = tile }
         }

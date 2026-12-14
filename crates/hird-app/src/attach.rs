@@ -455,6 +455,15 @@ fn read_prefs(config: &AttachConfig) -> Vec<(String, serde_json::Value)> {
 }
 
 impl HubAttach {
+    pub(crate) fn desktop_sound(
+        &self,
+        stream: hird_protocol::StreamId,
+        handler: impl FnMut(Vec<u8>) + Send + 'static,
+    ) -> Option<hird_hub::client::RealtimeListener> {
+        let slot = self.slot.lock().ok()?;
+        Some(slot.client.as_ref()?.listen_realtime(stream, handler))
+    }
+
     /// Connect (or start the hub) in the background.
     pub fn start(config: AttachConfig, waker: Waker) -> Self {
         Self::launch(config, waker, false, false)

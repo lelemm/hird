@@ -22,8 +22,7 @@ jni = { version = "0.21.1", default-features = false }
 
 # The workspace lints, except `unsafe_code`: the JNI entry points must be `#[unsafe(no_mangle)]`
 # for the JVM to find them, which `forbid` rejects. It is `deny` here and allowed only on the
-# `exports` module (src/lib.rs), which also copies pixels into a checked direct buffer. No other
-# crate changes its lints.
+# JNI exports and Android AAudio playback modules. No other crate changes its lints.
 [lints.rust]
 unsafe_code = "deny"
 unused_must_use = "deny"

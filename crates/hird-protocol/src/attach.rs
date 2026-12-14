@@ -402,6 +402,8 @@ pub mod names {
     pub const DESKTOP_REMOVE: &str = "hub/desktop/remove";
     /// Window → hub: show a desktop here, starting its session if needed.
     pub const DESKTOP_OPEN: &str = "hub/desktop/open";
+    /// Set viewer mute or the next desktop session’s playback route.
+    pub const DESKTOP_AUDIO: &str = "hub/desktop/audio";
     /// Window → hub: a sign-in step's answer. A secret method (it may carry a password).
     pub const DESKTOP_ANSWER: &str = "hub/desktop/answer";
     /// Window → hub (interactive): input on an open desktop.

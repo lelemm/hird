@@ -663,6 +663,18 @@ touch. A second frame adds the side pane with a diff beside the chat.
 
 **Frames:** A29a the tablet orchestrator. A29b the tablet with the side pane.
 
+### A30 — Remote desktop audio
+
+In [Desktops](../14-android.md#desktops-p698), show audio controls when the selected
+desktop offers them. On a session playing here, the speaker beside ⋮ mutes this viewer.
+A crossed speaker unmutes it. Keep the same control beside **Keys** in short landscape.
+The menu repeats the action in words and reports a call interruption or playback failure.
+When sound stays on the remote machine, explain that in the menu and omit local mute.
+
+In the menu and sign-in form, **Audio on next connection** has two rows, **Play here**
+and **Leave on remote**, with a check beside the saved choice. A change leaves the
+current connection and the speaker button alone.
+
 ## Open points (for the owner)
 
 - **Key files and imports** come from the phone's own storage and are sent to the hub. Today the

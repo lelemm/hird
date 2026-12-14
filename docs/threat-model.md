@@ -634,6 +634,14 @@ confirmed.
   or program. HIRD only tells the user what is missing.
 - The desktop's data frames are opaque (`opaque` tunnels) and travel uncompressed, as do its
   pictures to clients.
+- Remote playback (P721) carries sound from the server to each listening viewer.
+  The RDPDR handshake is required by Windows for audio. The no-op backend
+  announces zero devices and refuses I/O. HIRD redirects no drive, printer,
+  smart card, port or clipboard through it. Audio is never journaled or logged.
+  The hub forwards compressed frames without decoding them. Viewers bound packet
+  size and format and discard malformed frames. Regression tests cover malformed
+  synthetic audio, without coverage-guided decoder fuzzing. A hostile server could
+  still abort the viewer process through a decoder panic in release builds.
 - Every client of the hub can see and drive every desktop session, as it can every thread: a
   client is the user (attach is user-only, or the same Tailscale login). No thread id, agent
   tool or MCP surface reaches a desktop.

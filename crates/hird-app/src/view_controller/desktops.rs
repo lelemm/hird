@@ -39,7 +39,7 @@ pub(super) fn sidebar(app: &HirdApp, map: &AttentionMap, view: &mut Value) {
         "failure":d.current().and_then(|e|e.failure.as_ref()).map(desktops::failure),
         "teamsLabel":desktops::OBSERVE_TEAMS, "teamsHelp":desktops::OBSERVE_TEAMS_HELP,
         "teamsStatus":d.teams_status(),
-        "methods":methods,"thread":thread,
+        "methods":methods,"thread":thread,"audio":d.audio,"audioStopped":app.desktop_audio.output.failed(),
     });
 }
 
@@ -146,6 +146,17 @@ pub(super) fn command(
         "desktop.observeTeams" => {
             let Some(enabled) = p["enabled"].as_bool() else { return false };
             app.client.desktop_observe_teams(enabled);
+        }
+        "desktop.retryAudio" => app.retry_desktop_audio(),
+        "desktop.mute" => {
+            if let Some(muted) = p["muted"].as_bool() {
+                app.client.desktop_mute(muted);
+            }
+        }
+        "desktop.audioRemote" => {
+            if let Some(remote) = p["remote"].as_bool() {
+                app.client.desktop_audio_remote(remote);
+            }
         }
         "desktop.disconnect" => app.client.desktop_disconnect(),
         "desktop.release" => app.client.desktop_release(),

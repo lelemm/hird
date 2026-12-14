@@ -14,6 +14,14 @@ use std::{
 
 pub const OBSERVE_TEAMS: &str = "Observe Teams media offer (experimental)";
 pub const OBSERVE_TEAMS_HELP: &str = "Applies on the next connection. This won’t restart the session. HIRD has no media engine yet. Observing the offer may degrade Teams calls.";
+/// Local mute is scoped to a viewer. Routing belongs to the desktop.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopAudioState {
+    pub muted: bool,
+    pub remote: bool,
+    pub active_remote: bool,
+}
 
 #[derive(Debug, Default)]
 pub struct Desktops {
@@ -22,6 +30,9 @@ pub struct Desktops {
     pub stream: Option<StreamId>,
     pub(crate) relay_stream: Option<StreamId>,
     pub(crate) relay_status: Option<String>,
+    pub audio: Option<DesktopAudioState>,
+    pub(crate) awaiting_resume: bool,
+    pub(crate) muted: std::collections::BTreeSet<DesktopRef>,
     pub error: Option<String>,
     pub keyboard: bool,
     pub direct_touch: bool,
@@ -37,6 +48,16 @@ pub struct Desktops {
 impl Desktops {
     pub fn teams_status(&self) -> Option<&str> {
         self.relay_status.as_deref()
+    }
+
+    pub(crate) fn refresh_audio(&mut self) {
+        if let Some(e) = self.current() {
+            let (remote, active) = (e.audio_remote, e.active_audio_remote);
+            if let Some(a) = &mut self.audio {
+                a.remote = remote;
+                a.active_remote = active;
+            }
+        }
     }
 
     /// Coalesced independently of picture delivery and acknowledgements.
@@ -164,6 +185,7 @@ impl Desktops {
             refresh |= was_connected != (entry.state == DesktopState::Connected);
             self.entries.insert(entry.desktop.clone(), entry);
         }
+        self.refresh_audio();
         refresh
     }
 }

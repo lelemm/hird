@@ -52,6 +52,7 @@ mod linux_hub_update;
 
 mod agents_ui;
 mod app_icon;
+pub mod desktop_audio;
 mod app;
 mod browser;
 mod preview_agent;
@@ -88,6 +89,7 @@ mod pr_ui;
 mod schedules_ui;
 mod desktop_ui;
 mod desktop_frame;
+mod desktop_output;
 mod screenshot;
 mod seltext;
 mod settings;

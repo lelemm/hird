@@ -44,6 +44,9 @@
 //! thread is safe: it finishes on the controller it already holds.
 
 mod bridge;
+#[cfg(target_os = "android")]
+#[allow(unsafe_code, reason = "AAudio native playback and its JNI entry points")]
+mod playback;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -157,6 +160,8 @@ pub fn start(config: &str) -> Result<i64, String> {
         return Err(format!("the dataDir {} is already in use by another controller", dir.display()));
     }
     let controller = ViewController::start(options).map_err(|e| format!("could not start the controller: {e}"))?;
+    #[cfg(target_os = "android")]
+    controller.desktop_audio().set_diagnostic_writer(playback::diagnostics);
     table.next += 1;
     let handle = table.next;
     table.live.insert(handle, Live { controller: Arc::new(controller), data_dir, stopping: false });
@@ -223,7 +228,7 @@ pub mod exports {
     const ILLEGAL_ARGUMENT: &str = "java/lang/IllegalArgumentException";
     const ILLEGAL_STATE: &str = "java/lang/IllegalStateException";
 
-    fn guarded<T>(env: &mut JNIEnv<'_>, fallback: T, f: impl FnOnce(&mut JNIEnv<'_>) -> T) -> T {
+    pub(super) fn guarded<T>(env: &mut JNIEnv<'_>, fallback: T, f: impl FnOnce(&mut JNIEnv<'_>) -> T) -> T {
         match catch_unwind(AssertUnwindSafe(|| f(env))) {
             Ok(value) => value,
             Err(_) => {

@@ -122,6 +122,7 @@ pub(crate) struct Connection {
     sender: mpsc::SyncSender<Input>,
     receiver: mpsc::Receiver<Input>,
     pub(crate) picture: crate::view_protocol::Picture,
+    pub(crate) audio: Arc<crate::desktop_audio::Output>,
 }
 
 impl Connection {
@@ -129,7 +130,7 @@ impl Connection {
     /// loop) through [`Connection::sender`].
     pub(crate) fn channel() -> Self {
         let (sender, receiver) = mpsc::sync_channel(64);
-        Self { sender, receiver, picture: Default::default() }
+        Self { sender, receiver, picture: Default::default(), audio: Default::default() }
     }
 
     pub(crate) fn sender(&self) -> mpsc::SyncSender<Input> {
@@ -151,14 +152,14 @@ impl Connection {
             }
             let _ = stdin_sender.send(Input::Closed);
         });
-        Self { sender, receiver, picture: Default::default() }
+        Self { sender, receiver, picture: Default::default(), audio: Default::default() }
     }
 }
 
 /// Runs the window controller until the input closes or the window quits. Each view frame is
 /// written to `stdout` as one line of JSON and flushed.
 pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: impl Write, startup_cache: bool) -> io::Result<()> {
-    let Connection { sender, receiver, picture } = commands;
+    let Connection { sender, receiver, picture, audio } = commands;
     let mut area = None;
     let mut drawing = None;
     let mut decoder: Option<(_, crate::desktop_frame::Decoder)> = None;
@@ -189,6 +190,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
     let kind = hird_protocol::MessageClientKind::Android;
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("message-client-kind"), kind));
     let mut app = HirdApp::from_ctx(&ctx, launch);
+    app.desktop_audio.output = audio;
     let mut pane_focus = std::collections::HashMap::new();
     app.display.first_frame();
     app.images.use_view_frames();
@@ -283,6 +285,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 if app.client.desktops.selected.is_none() { area = None; }
                 crate::desktop_ui::suspend(&mut app);
             }
+            app.sync_desktop_audio(false);
             app.persist_prefs();
             if let Some(image) = app.images.take_viewer_frame() {
                 write_frame(&mut stdout, &json!({ "imageViewer": image }))?;

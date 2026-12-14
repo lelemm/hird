@@ -59,7 +59,7 @@ as the PC's HIRD (see Releases and updates).
 ## Releases and updates
 
 **Releases.** `.github/workflows/release.yml` builds the APK in its `android` job, after the
-build id is chosen: `cargo ndk -t arm64-v8a -t x86_64 build --release -p hird-android` with the
+build id is chosen: `cargo ndk --platform 29 -t arm64-v8a -t x86_64 build --release -p hird-android` with the
 same `HIRD_BUILD_ID` as `hird.exe`, then `./gradlew assembleRelease`. The release carries it as
 `hird-android-<version>-build.<id>.apk` (asset names keep to GitHub's safe characters, as the
 installer's do; release 1048's hand-built `hird-android-0.1.0+1048.apk` is also recognised) and

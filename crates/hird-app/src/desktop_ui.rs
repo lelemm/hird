@@ -93,8 +93,10 @@ pub(crate) fn prepare_session(app: &mut HirdApp) -> bool {
     if active && !app.ui.desktop.active {
         app.client.desktop_list();
     }
-    if !active && app.ui.desktop.active {
-        app.client.desktop_hide();
+    if !active && (app.ui.desktop.active || app.client.desktops.selected.is_some()) {
+        if !app.client.state.hub.reconnecting || app.ui.sidebar_tab != SidebarTab::Desktops {
+            app.client.desktop_hide();
+        }
         let v = &mut app.ui.desktop;
         v.picture = Default::default();
         v.input = Default::default();
@@ -406,6 +408,46 @@ fn step(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry, actions: &mut Vec<Acti
     }
 }
 
+fn audio_controls(ui: &mut Ui, app: &mut HirdApp) {
+    let Some(audio) = app.client.desktops.audio else {
+        return;
+    };
+    if app.desktop_audio.output.failed() {
+        ui.label("Desktop audio stopped.");
+        if ui.button("Retry audio").clicked() { app.retry_desktop_audio(); }
+        return;
+    }
+    let label = if audio.muted { "Unmute" } else { "Mute" };
+    if ui
+        .add_enabled(
+            !audio.active_remote,
+            egui::Button::new(label).selected(audio.muted),
+        )
+        .on_hover_text("Toggle desktop sound in this viewer only. Calls are unaffected.")
+        .on_disabled_hover_text("Sound stays on the remote computer for this connection.")
+        .clicked()
+    {
+        app.client.desktop_mute(!audio.muted);
+    }
+    ui.menu_button("Audio", |ui| {
+        ui.label(if audio.active_remote {
+            "Sound stays on the remote computer."
+        } else {
+            "Each viewer can mute desktop sound independently."
+        });
+        ui.separator();
+        ui.strong("Next connection");
+        let mut remote = audio.remote;
+        ui.radio_value(&mut remote, false, "Play here");
+        ui.radio_value(&mut remote, true, "Leave on remote");
+        ui.weak("Changes apply when the desktop reconnects.");
+        if remote != audio.remote {
+            app.client.desktop_audio_remote(remote);
+            ui.close();
+        }
+    });
+}
+
 fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
     ui.horizontal_wrapped(|ui| {
         ui.weak(desktops::method_label(desktops::preferred(e).as_ref()));
@@ -431,6 +473,7 @@ fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
         {
             app.client.desktop_input(input::cad());
         }
+        audio_controls(ui, app);
         let direct = app.client.desktops.direct_touch;
         let toggle = ui
             .add_enabled(e.touch, egui::Button::new("Touch").selected(direct))

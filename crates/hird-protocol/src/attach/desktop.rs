@@ -3,7 +3,7 @@
 //!
 //! A desktop is identified by the target that reaches it and the host and port it reaches.
 //! Pictures travel on an attach data stream given by `hub/desktop/open`, as [`DesktopFrame`]s;
-//! everything else is JSON.
+//! negotiated sound uses [`crate::desktop_audio`] on its own opaque stream.
 use serde::{Deserialize, Serialize};
 
 use crate::macros::open_enum;
@@ -91,6 +91,12 @@ pub struct DesktopEntry {
     /// Effective at the next connection. Absent on older hubs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub observe_teams: bool,
+    /// Remembered route for the next session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio_remote: bool,
+    /// The current session plays sound on the remote machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active_audio_remote: bool,
     #[serde(flatten)]
     pub desktop: DesktopRef,
     pub kind: DesktopEndpointKind,
@@ -189,6 +195,9 @@ pub struct DesktopOpenParams {
     /// Accept/confirm credited fragments, reassembled before picture decoding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paced_pictures: bool,
+    /// Offer or confirm desktop playback. Requires paced pictures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_audio: bool,
     /// Draw the cursor locally once the hub sends the initial pointer shape.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub client_pointer: bool,
@@ -208,6 +217,18 @@ pub struct DesktopOpenParams {
     /// A scale factor in percent (100–500) for Display Control, from the screen's density.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<u32>,
+}
+
+/// `hub/desktop/audio`. The stream is the viewer's original picture id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopAudioParams {
+    pub stream: StreamId,
+    /// Applies immediately to this viewer only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+    /// Shared across viewers, takes effect on the next session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<bool>,
 }
 
 /// `hub/desktop/pointer`. A missing field leaves that part unchanged.
@@ -238,6 +259,9 @@ pub struct DesktopOpenResult {
     /// Accept/confirm credited fragments, reassembled before picture decoding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paced_pictures: bool,
+    /// Offer or confirm desktop playback. Requires paced pictures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_audio: bool,
     pub stream: StreamId,
     pub desktop: DesktopEntry,
 }

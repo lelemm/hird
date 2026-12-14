@@ -26,7 +26,8 @@ interface FrameTransport {
  */
 class NativeTransport(private val config: String) : FrameTransport {
     internal var onDesktopTile: (DesktopTile) -> Unit = {}
-    private var handle = 0L // writer thread only
+    @Volatile private var handle = 0L // set by the writer, also read by desktop playback
+    internal val playbackHandle get() = if (running) handle else 0L
     @Volatile private var running = false
     private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "hird-commands").apply { isDaemon = true } }
 

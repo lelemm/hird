@@ -100,6 +100,10 @@ impl Pictures {
         }
     }
 
+    pub(super) fn ready(&self) -> bool {
+        self.ready
+    }
+
     pub(super) fn adaptive(stream: StreamId) -> Self {
         Self {
             feedback: Some(Feedback::default()),

@@ -24,6 +24,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+mod audio;
+pub use audio::{Playback, Wave, WaveData};
 pub mod entra;
 mod pointer;
 pub use ironrdp_graphics::pointer::DecodedPointer;
@@ -244,7 +246,7 @@ pub(crate) enum Control {
 }
 
 pub(crate) enum ToWorker {
-    Data(Vec<u8>),
+    Data(Vec<u8>, std::time::Instant),
     Eof,
     Control(Control),
     Close,
@@ -296,6 +298,11 @@ impl Session {
 
     /// Like [Self::start], with an optional server-opened dynamic channel.
     pub fn start_with_relay(options: Options, method: Method, wake: Wake, relay: Option<RelayEndpoint>) -> Self {
+        Self::start_with_channels(options, method, wake, relay, Playback::Disabled)
+    }
+
+    /// Like [Self::start], with optional relay and playback channels.
+    pub fn start_with_channels(options: Options, method: Method, wake: Wake, relay: Option<RelayEndpoint>, audio: Playback) -> Self {
         let shared = Arc::new(Shared {
             screen: Mutex::new(Screen::default()),
             status: Mutex::new(Status::Connecting),
@@ -310,7 +317,7 @@ impl Session {
         let pipe = worker::Pipe::new(from_session, to_session, shared.clone(), wake.clone());
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new().name("hird-rdp".into()).spawn(move || {
-            let outcome = worker::run(&options, method, pipe, &thread_shared, &wake, relay);
+            let outcome = worker::run(&options, method, pipe, &thread_shared, &wake, relay, audio);
             let reason = match outcome {
                 Ok(reason) => reason,
                 Err(_) if thread_shared.closing.load(Ordering::Acquire) => None,
@@ -327,7 +334,7 @@ impl Session {
 
     /// Bytes the server sent, in order.
     pub fn feed(&self, bytes: Vec<u8>) {
-        let _ = self.to_worker.send(ToWorker::Data(bytes));
+        let _ = self.to_worker.send(ToWorker::Data(bytes, std::time::Instant::now()));
     }
 
     /// The server closed its side.

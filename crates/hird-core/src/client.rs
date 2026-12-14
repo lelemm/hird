@@ -887,7 +887,15 @@ impl Client {
         self.browser_calls.clear();
         self.theme_calls.clear();
         self.tunnel_streams.clear();
-        self.desktops = Default::default();
+        // Preserve a negotiated desktop's selection across a transient link loss.
+        // No stream, input ownership, relay or media survives. Wait for a fresh
+        // list to confirm the session is still connected before rejoining it.
+        let previous = std::mem::take(&mut self.desktops);
+        self.desktops.muted = previous.muted;
+        if previous.awaiting_resume || previous.audio.is_some() {
+            self.desktops.selected = previous.selected;
+            self.desktops.awaiting_resume = self.desktops.selected.is_some();
+        }
         self.tunnel_data.clear();
         self.tunnel_notes.clear();
         self.terminal_data.clear();
