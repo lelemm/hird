@@ -65,6 +65,8 @@ struct State {
     /// `target/telemetry`'s answer; absent: the method is unknown.
     telemetry: Option<Value>,
     telemetry_reads: u64,
+    desktop_probe: Option<Value>,
+    desktop_probe_reads: u64,
     /// The stream compression this daemon speaks; `None`: an older daemon that ignores the offer.
     compression: Option<hird_protocol::compress::Algorithm>,
     /// What each connection agreed on in `initialize`.
@@ -296,6 +298,14 @@ impl FakeDaemon {
     /// How many times `target/telemetry` was read.
     pub fn telemetry_reads(&self) -> u64 {
         self.lock().telemetry_reads
+    }
+
+    pub fn set_desktop_probe(&self, probe: Value) {
+        self.lock().desktop_probe = Some(probe);
+    }
+
+    pub fn desktop_probe_reads(&self) -> u64 {
+        self.lock().desktop_probe_reads
     }
 
     pub fn set_features(&self, features: Vec<hird_protocol::Capability>) {
@@ -1022,6 +1032,11 @@ impl FakeDaemon {
                 Ok(serde_json::to_value(result).unwrap())
             }
             names::PING => Ok(json!({})),
+            names::DESKTOP_ENDPOINTS if s.desktop_probe.is_some() => Ok(json!({"endpoints": []})),
+            names::DESKTOP_PROBE if s.desktop_probe.is_some() => {
+                s.desktop_probe_reads += 1;
+                Ok(s.desktop_probe.clone().unwrap())
+            }
             names::TARGET_TELEMETRY if s.telemetry.is_some() => {
                 s.telemetry_reads += 1;
                 Ok(s.telemetry.clone().unwrap_or_default())

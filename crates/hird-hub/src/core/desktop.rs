@@ -249,7 +249,10 @@ impl Desk {
 
     fn reset_for_open(&mut self) {
         self.method = None;
-        if self.reachability_failed() {
+        if self.reachability_failed()
+            || self.failure.as_ref().is_some_and(|f| f.kind == DesktopFailureKind::Negotiation)
+            || self.probe.as_ref().is_some_and(|p| choose(p, None).is_none())
+        {
             self.probe = None;
         }
     }
