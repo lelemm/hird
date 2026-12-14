@@ -75,6 +75,10 @@ function size(raw: unknown): number {
   return String(raw).length;
 }
 
+/** The extension answered that the browser refused the operation: it did not happen. A timeout
+ * or a lost connection is a plain Error, since the operation may have happened. */
+export class BrowserRefusal extends Error {}
+
 export class Connection extends EventEmitter {
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
@@ -96,7 +100,7 @@ export class Connection extends EventEmitter {
     if (!p) return;
     this.pending.delete(m.id);
     clearTimeout(p.timer);
-    if (m.ok) p.resolve(m.value); else p.reject(new Error(String(m.error ?? "failed")));
+    if (m.ok) p.resolve(m.value); else p.reject(new BrowserRefusal(String(m.error ?? "failed")));
   }
   /** @internal */ onClosed(): void {
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error("the browser profile disconnected")); }

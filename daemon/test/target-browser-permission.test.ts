@@ -31,6 +31,13 @@ function pairFake(d: Daemon, id = "p-work"): { calls: string[]; tabs: FakeTab[] 
     call: async (op: string, args: any) => {
       calls.push(op);
       if (op === "tabs.query") return tabs.map(t => ({ ...t }));
+      if (op === "windows.get") return { windowId: args.windowId, state: "normal", focused: true };
+      if (op === "tabs.create") {
+        next += 1;
+        const t = { tabId: next, windowId: args.windowId, url: "about:blank", title: "", status: "complete" };
+        tabs.push(t);
+        return { ...t, active: !!args.active };
+      }
       if (op === "windows.create") {
         next += 1;
         tabs.push({ tabId: next, windowId: next, url: "about:blank", title: "", status: "complete" });
@@ -92,14 +99,15 @@ test("listing needs no permission and gives titles and addresses only; anything 
     assert.equal(item.pairing, "p-work");
     assert.equal(item.profile, "Work");
     assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new window$/);
-    assert.ok(!fake.calls.includes("windows.create"), "nothing opened before the user answers");
+    assert.ok(!fake.calls.includes("windows.create") && !fake.calls.includes("tabs.create"), "nothing opened before the user answers");
     // The composer stays free (P600): a message sent now redirects the running agent.
     await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say redirected"), delivery: "now" });
 
     await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: true } });
     const opened = await opening;
     assert.equal(opened.isError, false, opened.text);
-    assert.ok(fake.calls.includes("windows.create"));
+    assert.ok(fake.calls.includes("tabs.create"), "an inactive tab in the profile's window (P733)");
+    assert.ok(!fake.calls.includes("windows.create"));
     const list = await c.request("targetBrowser/list", {}) as any;
     const grants = list.browsers.flatMap((b: any) => b.profiles).find((p: any) => p.pairing?.id === "p-work").pairing.grants;
     assert.deepEqual(grants.map((g: any) => g.threadId), [threadId], "Settings sees the thread that holds the grant");

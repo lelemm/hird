@@ -313,10 +313,14 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   const castTab = opened2.tabs[0].tab;
   await until("the user's tab to load", () => notes.some(n => n.method === "targetBrowser/tabsChanged" && n.params.threadId === thread2
     && n.params.tabs[0]?.title === "Spike page" && !n.params.tabs[0].loading));
-  const focusOf = async () => (await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "document.visibilityState + ' ' + document.hasFocus()" } } as any) as any).value;
-  assert.equal(await focusOf(), "visible false", "headless: an unfocused window");
+  // Read past HIRD's agent path, which would itself turn focus emulation on.
+  const rawTab = () => [...(service as any).tabs.values()].find((x: any) => x.name === castTab).tabId;
+  const focusOf = async () => (await service.bridge.connections.get(placed.pairing!.id)!.call("debugger.send", {
+    tabId: rawTab(), method: "Runtime.evaluate", params: { expression: "document.visibilityState + ' ' + document.hasFocus()", returnByValue: true },
+  })).result.value;
+  assert.equal(await focusOf(), "hidden false", "an inactive tab in the profile's window (P733)");
   await service.cast({ cast: "c1", threadId: thread2, tab: castTab, viewport: { width: 412, height: 700, scale: 2, mobile: true, touch: true } } as any);
-  assert.equal(await focusOf(), "visible true", "while cast, the page draws as if its window were in front (P732)");
+  assert.equal(await focusOf(), "visible true", "while cast, the page draws as if it were in front (P732)");
   const frame = (await until("a frame", () => notes.find(n => n.method === "targetBrowser/frame" && n.params.cast === "c1")))!;
   assert.ok(Buffer.from(frame.params.data, "base64").subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), "a JPEG");
   assert.equal((await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "innerWidth + 'x' + navigator.maxTouchPoints" } } as any) as any).value, "412x5",
@@ -365,6 +369,7 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
     tabId: castTabId, method: "Runtime.evaluate", params: { expression: "typeof PublicKeyCredential", returnByValue: true },
   });
   assert.equal(legacy.result.value, "function");
+  assert.equal(await focusOf(), "hidden false", "a lost debugger took focus emulation with it");
   await castConnection.call("debugger.detach", { tabId: castTabId });
   await service.uncast("c1");
   // Stopping closes the thread's tabs there, as a host handoff does.
