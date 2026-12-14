@@ -329,7 +329,9 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     }
     // On the desktop picture path (P748): decoded on the desktop pane's worker, only the changed
     // tiles; acknowledged once on screen.
-    if app.client.state.target_browser.casts.get(&cast_id).is_some_and(|c| c.pictures.is_some()) {
+    // A picture it cannot decode or show (a texture too large, say) returns the cast to JPEG
+    // frames, as on Android; so does the hub leaving the path. The tiles go with it.
+    if let Some(stream) = app.client.state.target_browser.casts.get(&cast_id).and_then(|c| c.pictures) {
         let picture = app.client.target_take_picture(&cast_id);
         let tiles = app.preview_ui.target.tiles.entry(cast_id.clone()).or_default();
         let fed = picture.is_none_or(|(_, pieces)| tiles.feed(ui.ctx(), pieces));
@@ -337,6 +339,12 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
         if drawn > 0 || invalid || !fed {
             app.client.target_picture_drawn(&cast_id);
         }
+        if invalid || !fed {
+            app.client.target_pictures_failed(stream);
+            app.preview_ui.target.tiles.remove(&cast_id);
+        }
+    } else {
+        app.preview_ui.target.tiles.remove(&cast_id);
     }
     let tu = &mut app.preview_ui.target;
     if !tu.decoding.contains_key(&cast_id) && let Some(frame) = app.client.target_take_frame(&cast_id) {

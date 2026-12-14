@@ -178,9 +178,9 @@ pub struct Cast {
     /// Its pictures come as a desktop picture stream (P748): the stream, once the hub gave it.
     pub pictures: Option<hird_protocol::StreamId>,
     /// That stream's pieces not yet taken, in order.
-    pub(crate) picture_pieces: std::collections::VecDeque<Vec<u8>>,
+    pub picture_pieces: std::collections::VecDeque<Vec<u8>>,
     /// A picture was taken and not yet acknowledged.
-    pub(crate) picture_drawing: bool,
+    pub picture_drawing: bool,
     pub(crate) started: Instant,
 }
 

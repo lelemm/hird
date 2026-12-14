@@ -364,6 +364,13 @@ impl Client {
             m::TARGET_BROWSER_FRAME => {
                 let Ok(f) = serde_json::from_value::<TargetBrowserFrame>(params) else { return true };
                 let Some(c) = tb.casts.get_mut(&f.cast) else { return true };
+                // A JPEG frame for a cast on the picture path: the hub left that path (it closed
+                // the stream, or this client hid it), so the front end draws JPEG frames again.
+                if let Some(stream) = c.pictures.take() {
+                    c.picture_pieces.clear();
+                    c.picture_drawing = false;
+                    self.link.pace_stream(stream, false);
+                }
                 if let Some(jpeg) = decode_base64(&f.data) {
                     c.frame = Some(CastFrame { seq: f.seq, jpeg, width: f.width, height: f.height });
                 }
@@ -533,6 +540,37 @@ mod tests {
         fn poll_data(&mut self) -> Option<(hird_protocol::StreamId, Vec<u8>)> {
             self.borrow_mut().data.pop_front()
         }
+    }
+
+    /// Leaving the picture path: a picture the front end cannot decode hides the stream, and a
+    /// JPEG frame for a cast on the path (the hub closed it, or the hide took effect) returns
+    /// the cast to JPEG frames, so neither front end waits on tiles that no longer come.
+    #[test]
+    fn a_failed_picture_or_a_jpeg_frame_returns_the_cast_to_jpeg() {
+        let link = std::rc::Rc::new(std::cell::RefCell::new(Pictures::default()));
+        let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("pictures"));
+        let key = ThreadKey::new(TargetId::new("t"), ThreadId::new("th"));
+        let viewport = hird_protocol::TargetBrowserViewport { width: 400, height: 300, scale: 1., mobile: false, touch: false };
+        client.state.target_browser.casts.insert("c1".into(), Cast::new(key.clone(), "tb-1".into(), viewport.clone()));
+        client.on_target_browser_result(TbCall::Pictures("c1".into()), json!({ "stream": 6, "pacedPictures": true }));
+        let stream = hird_protocol::StreamId(6);
+
+        // A picture that could not be decoded: hidden, unpaced, its pieces gone.
+        client.state.target_browser.casts.get_mut("c1").unwrap().picture_pieces.push_back(vec![1]);
+        client.target_pictures_failed(stream);
+        let c = &client.state.target_browser.casts["c1"];
+        assert_eq!((c.pictures, c.picture_pieces.len(), c.picture_drawing), (None, 0, false));
+        assert_eq!(link.borrow().paced.last(), Some(&(stream, false)));
+        assert!(link.borrow().requests.iter().any(|(m, p)| m == attach::names::DESKTOP_HIDE && p["stream"] == 6));
+
+        // The hub closing the stream itself: its next JPEG frame takes the cast off the path.
+        client.on_target_browser_result(TbCall::Pictures("c1".into()), json!({ "stream": 8, "pacedPictures": true }));
+        client.state.target_browser.casts.get_mut("c1").unwrap().picture_drawing = true;
+        assert!(client.on_target_browser_note(&key.target, m::TARGET_BROWSER_FRAME, json!({ "cast": "c1", "seq": 4, "data": "AAAA", "width": 4, "height": 4 })));
+        let c = &client.state.target_browser.casts["c1"];
+        assert_eq!((c.pictures, c.picture_drawing), (None, false));
+        assert_eq!(c.frame.as_ref().map(|f| f.seq), Some(4), "the frame is drawn");
+        assert_eq!(link.borrow().paced.last(), Some(&(hird_protocol::StreamId(8), false)));
     }
 
     /// Only a front end that draws tile pictures asks for them; the phone's pane keeps JPEG.

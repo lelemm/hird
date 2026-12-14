@@ -121,7 +121,9 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
                 }).also { it.finger = touch; surface = it }
             }, modifier = Modifier.fillMaxSize(), update = { v ->
                 v.isEnabled = ready
-                tile?.let(v::present)
+                // Off the picture path (a picture it could not decode, or the hub left it): the
+                // JPEG frames are drawn and acknowledged again.
+                if (pictures == null) v.dropTiles() else tile?.let(v::present)
             })
             DisposableEffect(Unit) { onDispose { emit("Hide") } }
             LaunchedEffect(seq, surface) {
@@ -243,6 +245,13 @@ private class CastView(
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         excludeEdges()
+    }
+
+    fun dropTiles() {
+        if (screen == null) return
+        screen = null
+        tile = null
+        invalidate()
     }
 
     fun present(t: DesktopTile) {
