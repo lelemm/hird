@@ -686,6 +686,8 @@ pub struct TargetPane {
     pub profiles: Vec<crate::target_browser::PairedProfile>,
     /// The pairing the thread uses.
     pub using: Option<String>,
+    /// Agents' calls go to a profile there without a choice (P746): offer the device's browser.
+    pub serves_agents: bool,
 }
 
 /// Words of the browser on the target.
@@ -743,7 +745,7 @@ pub fn add_pane_rows(
             let reason = (!p.connected && !p.can_open).then(|| TARGET_BROWSER_NOT_RUNNING.to_owned());
             rows.push(AddPaneRow::item(&format!("pane.tab.target.{i}"), &p.label, PaneChoice::TargetBrowser(p.pairing.clone()), reason));
         }
-        if t.using.is_some() {
+        if t.using.is_some() || t.serves_agents {
             rows.push(AddPaneRow::item("pane.tab.target.stop", TARGET_BROWSER_STOP, PaneChoice::TargetBrowserStop, None));
         }
         rows.push(AddPaneRow::item("pane.tab.target.pair", TARGET_BROWSER_PAIR, PaneChoice::TargetBrowserPair, None));

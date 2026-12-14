@@ -266,17 +266,28 @@ test("a connected profile serves agents before a window; the device's browser wh
     assert.doesNotMatch(out.text, /CEF|runtime file|\.so\b/);
 
     // A profile is connected: it serves the agent, and the window is not asked.
-    pairFake(d);
+    const fake = pairFake(d);
     const before = c.messages.filter(m => m.type === "request" && m.method === "browser/call").length;
     out = await call(d, threadId, "browser_list");
     assert.equal(out.isError, false, out.text);
     assert.match(out.text, /Intranet/);
     assert.equal(c.messages.filter(m => m.type === "request" && m.method === "browser/call").length, before);
 
-    // The user chose this device's browser for the thread: the window first, the profile when
-    // the hub has no window that can open one.
+    // Clients learn agents go there without a choice, so they offer the device's browser.
+    assert.equal(d.core.targetBrowser.threadState(threadId).servesAgents, true);
+    // An agent's tab there, from the profile-first default (no profile chosen).
+    (d.core.targetBrowser as any).grant("p-work", threadId);
+    out = await call(d, threadId, "browser_open", { url: "https://intranet.example/a" });
+    assert.equal(out.isError, false, out.text);
+    assert.equal(d.core.targetBrowser.servesThread(threadId), true);
+
+    // The user chose this device's browser for the thread: the agent's tab there closes (a
+    // handoff), then the window first, the profile when the hub has no window that can open one.
     await c.request("targetBrowser/use", { threadId, opId: opId() });
     assert.equal(d.core.targetBrowser.prefersDevice(threadId), true);
+    assert.equal(d.core.targetBrowser.servesThread(threadId), false);
+    assert.ok(fake.calls.includes("tabs.remove"), "the agent's tab there closed");
+    assert.equal(d.core.targetBrowser.threadState(threadId).servesAgents, undefined);
     pendingCall = call(d, threadId, "browser_list");
     answerWindow(await windowCall(), { code: "no_window", message: "No HIRD window is open; the browser needs one" });
     out = await pendingCall;

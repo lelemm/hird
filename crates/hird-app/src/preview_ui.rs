@@ -618,7 +618,12 @@ pub(crate) fn target_menu(client: &hird_core::client::Client, key: &ThreadKey) -
     if !client.target_browser_supported(&key.target) { return None; }
     let machine = client.state.target_name(&key.target);
     let tb = &client.state.target_browser;
-    Some(pane_view::TargetPane { machine, profiles: tb.paired(&key.target), using: tb.threads.get(key).and_then(|s| s.pairing.clone()) })
+    let thread = tb.threads.get(key);
+    Some(pane_view::TargetPane {
+        machine, profiles: tb.paired(&key.target),
+        using: thread.and_then(|s| s.pairing.clone()),
+        serves_agents: thread.is_some_and(|s| s.serves_agents),
+    })
 }
 
 /// Act on the + menu's choice for a thread.

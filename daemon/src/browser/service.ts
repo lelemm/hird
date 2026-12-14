@@ -407,6 +407,11 @@ export class TargetBrowserService {
     return this.deviceThreads.has(threadId);
   }
 
+  /** Agents' calls for the thread go here (P746): the routing `mesh.ts` applies. */
+  servesAgents(threadId: string): boolean {
+    return this.servesThread(threadId) || (this.available() && !this.prefersDevice(threadId));
+  }
+
   /** A paired profile is connected: agents can at least list its tabs. */
   available(): boolean {
     return this.connected().length > 0;
@@ -580,6 +585,7 @@ export class TargetBrowserService {
       connected: pairing ? !!this.bridge.connections.get(pairing)?.open : connectedTabs.length > 0,
       connectedTabs,
       tabs: tabs.map(t => this.wire(t)),
+      ...(this.servesAgents(threadId) ? { servesAgents: true } : {}),
     };
   }
 
@@ -598,13 +604,20 @@ export class TargetBrowserService {
     if (pairing !== undefined && !this.bridge.pairings().some(x => x.id === pairing)) {
       throw new RpcError("invalid_params", "There is no such pairing.");
     }
+    await this.settled();
     const before = this.threadPairing.get(threadId);
     const device = pairing === undefined;
-    if (this.deviceThreads.has(threadId) !== device) {
+    const deviceChanged = this.deviceThreads.has(threadId) !== device;
+    if (deviceChanged) {
       if (device) this.deviceThreads.add(threadId); else this.deviceThreads.delete(threadId);
-      if (pairing === before) this.saveThreads();
     }
-    if (pairing === before) return this.threadState(threadId);
+    // Choosing the device is a handoff even when no profile was chosen: agents' tabs there,
+    // opened by the profile-first default, close, so the thread stops being served here.
+    const held = [...this.tabs.values()].some(t => t.threadId === threadId);
+    if (pairing === before && !(device && held)) {
+      if (deviceChanged) { this.saveThreads(); this.tabsChanged(threadId); }
+      return this.threadState(threadId);
+    }
     // A handoff closes the tabs of the previous host (P444).
     for (const t of [...this.tabs.values()]) {
       if (t.threadId !== threadId) continue;
