@@ -17,6 +17,11 @@ import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, noTab, runOnTab, type Diagnostic
 import { Bridge, type Connection, type Pairing } from "./bridge.js";
 import { detectBrowsers, findInstance, openProfile, profilesOf, type BrowserKind } from "./profiles.js";
 
+/** How long focus emulation outlasts an agent's last action on a tab. */
+const AGENT_FOCUS_MS = 3000;
+/** Why a click in the cast brought the browser window forward on the target (P733). */
+export const RAISE_NOTICE = "This tab is the one in front in its window on the machine, so a click here also brings that window forward there.";
+
 /** HIRD's extension id: Chrome derives it from the public key in extension/src/manifest.json. */
 export const EXTENSION_ID = "epdphlcmihhcbdglgplobajpclnfkfjk";
 
@@ -74,6 +79,10 @@ interface AgentTab {
   attached: boolean;
   attaching?: Promise<void>;
   passkeyBlocked?: boolean;
+  /** Casts and recent agent actions using the tab: focus emulation is on while any does (P733). */
+  focusHolds?: number;
+  focusOn?: boolean;
+  focusTimer?: NodeJS.Timeout;
   events: Diagnostic[];
   /** The JSON size of `events`, and of each, for the byte budget. */
   eventBytes?: number;
@@ -104,7 +113,7 @@ export class TargetBrowserService {
   private readonly threadsFile: string;
   private readonly replacements = new Map<string, Promise<void>>();
   private readonly pendingCasts = new Set<TargetBrowserCastParams>();
-  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean }>();
+  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean; raiseChecked?: boolean }>();
   private readonly tabsTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly opts: TargetBrowserOptions) {
@@ -160,7 +169,7 @@ export class TargetBrowserService {
   private async onConnected(c: Connection): Promise<void> {
     c.on("event", (m: any) => this.onEvent(c, m));
     c.on("close", () => {
-      for (const t of this.tabs.values()) if (t.pairing === c.pairing.id) { t.attached = false; t.passkeyBlocked = false; }
+      for (const t of this.tabs.values()) if (t.pairing === c.pairing.id) { t.attached = false; t.passkeyBlocked = false; t.focusOn = false; }
       for (const [id, x] of this.casts) if (x.tab.pairing === c.pairing.id) void this.endCast(id, "The browser profile disconnected.");
       this.profileChanged(c.pairing.id);
     });
@@ -437,18 +446,34 @@ export class TargetBrowserService {
       return { kind: "close" };
     }
     if (!tab.attached) await this.attach(conn, tab);
-    return runOnTab(this.driver(conn, tab), action);
+    await this.holdFocus(conn, tab);
+    try {
+      return await runOnTab(this.driver(conn, tab), action);
+    } finally {
+      this.releaseFocus(tab, AGENT_FOCUS_MS);
+    }
   }
 
   /**
-   * A new tab for the thread, in a window of its own (P635: only the tab in front of a window
-   * renders). The window opens blank so console and network are watched from the first request.
+   * A new tab for the thread: an inactive tab in one of the profile's windows (P733), or a
+   * window of its own, unfocused, when the profile has none or the browser refuses. It opens
+   * blank so console and network are watched from the first request.
    */
   private async openTab(threadId: string, conn: Connection, url: string): Promise<{ tab: AgentTab; started: number }> {
-    const w = await conn.call("windows.create", { url: "about:blank", focused: false });
-    const t0 = w.tabs?.[0];
-    if (!t0) throw new RpcError("internal_error", "The browser did not open a window.");
-    const tab: AgentTab = { name: tabName(conn, t0.tabId), threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: w.windowId,
+    const host = await this.hostWindow(conn);
+    let t0: OpenTab | undefined;
+    if (host !== undefined) {
+      t0 = await conn.call("tabs.create", { url: "about:blank", active: false, windowId: host }).catch(() => undefined);
+      if (typeof t0?.tabId !== "number") t0 = undefined;
+      // A window that cannot hold tabs (a popup) puts it elsewhere, maybe in front: undo that.
+      else if ((t0 as OpenTab & { active?: boolean }).active) { await conn.call("tabs.remove", { tabId: t0.tabId }).catch(() => {}); t0 = undefined; }
+    }
+    if (!t0) {
+      const w = await conn.call("windows.create", { url: "about:blank", focused: false });
+      t0 = w.tabs?.[0] && { ...w.tabs[0], windowId: w.windowId };
+    }
+    if (!t0) throw new RpcError("internal_error", "The browser did not open a tab.");
+    const tab: AgentTab = { name: tabName(conn, t0.tabId), threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: t0.windowId,
       url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
     this.tabs.set(tab.name, tab);
     this.own(tab, threadId);
@@ -458,7 +483,7 @@ export class TargetBrowserService {
       tab.loadStarted = started;
       await conn.call("tabs.update", { tabId: tab.tabId, url });
     } catch (e) {
-      // Nothing is left behind: not the entry, not the window.
+      // Nothing is left behind: not the entry, not the tab.
       this.dropTab(tab.name);
       await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* gone */ });
       throw e instanceof RpcError ? e : new RpcError("internal_error", (e as Error).message);
@@ -594,8 +619,10 @@ export class TargetBrowserService {
       send: (method, params) => conn.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} }),
       frame: (seq, data, width, height) => this.opts.broadcast("targetBrowser/frame", { cast: id, seq, data, width, height }),
       state: s => this.opts.broadcast("targetBrowser/castState", { cast: id, ...s }),
+      keepsFocus: true,
     }, p.viewport);
     this.casts.set(id, { cast, tab });
+    await this.holdFocus(conn, tab);
     try {
       await cast.start();
     } catch (e) {
@@ -620,7 +647,10 @@ export class TargetBrowserService {
     const x = this.casts.get(id);
     if (!x) return;
     await x.cast.stop(reason);
-    if (this.casts.get(id) === x) this.casts.delete(id);
+    if (this.casts.get(id) === x) {
+      this.casts.delete(id);
+      this.releaseFocus(x.tab);
+    }
   }
 
   async frameAck(id: string, seq: number): Promise<void> {
@@ -630,7 +660,28 @@ export class TargetBrowserService {
   async input(p: TargetBrowserInputParams): Promise<void> {
     const x = this.casts.get(p.cast);
     if (!x || x.cast.stopped) throw new RpcError("invalid_params", "That cast has ended.");
-    await x.cast.input(Array.isArray(p.samples) ? p.samples.slice(0, 500) : [], p.viewport ?? undefined);
+    const samples = Array.isArray(p.samples) ? p.samples.slice(0, 500) : [];
+    if (!x.raiseChecked && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) void this.checkRaise(p.cast);
+    await x.cast.input(samples, p.viewport ?? undefined);
+  }
+
+  /**
+   * A press on the selected tab of a window that is not in front brings that window forward on
+   * the target (P733); on any other tab it does not. Said once per cast, in words, without
+   * waiting for it and without changing the user's tabs or windows.
+   */
+  private async checkRaise(id: string): Promise<void> {
+    const x = this.casts.get(id);
+    const conn = x && this.bridge.connections.get(x.tab.pairing);
+    if (!x || !conn?.open || x.raiseChecked) return;
+    x.raiseChecked = true;
+    try {
+      const t = await conn.call("tabs.get", { tabId: x.tab.tabId });
+      if (!t?.active) { x.raiseChecked = false; return; }
+      const w = await conn.call("windows.get", { windowId: t.windowId });
+      if (w?.focused && w.state !== "minimized") { x.raiseChecked = false; return; }
+      if (!x.cast.stopped) this.opts.broadcast("targetBrowser/castState", { cast: id, notice: RAISE_NOTICE });
+    } catch { x.raiseChecked = false; }
   }
 
   private wire(t: AgentTab): BrowserTab {
@@ -666,6 +717,56 @@ export class TargetBrowserService {
     for (const method of guarded ? ["Network.enable"] : ["Page.enable", "Runtime.enable", "Network.enable"]) {
       await conn.call("debugger.send", { tabId: tab.tabId, method }).catch(() => { /* reported on use */ });
     }
+    if (tab.focusHolds) await this.setFocus(conn, tab, true);
+  }
+
+  /**
+   * While a cast shows the tab or an agent acts on it (and for a few seconds after), it draws
+   * and takes input as if its window were in front, though it is not the selected tab or its
+   * window is covered or minimized (P732, P733). The browser drops this with the debugger.
+   */
+  private async holdFocus(conn: Connection, tab: AgentTab): Promise<void> {
+    tab.focusHolds = (tab.focusHolds ?? 0) + 1;
+    clearTimeout(tab.focusTimer);
+    if (!tab.focusOn && tab.attached) await this.setFocus(conn, tab, true);
+  }
+
+  private releaseFocus(tab: AgentTab, afterMs = 0): void {
+    tab.focusHolds = Math.max(0, (tab.focusHolds ?? 0) - 1);
+    if (tab.focusHolds) return;
+    clearTimeout(tab.focusTimer);
+    tab.focusTimer = setTimeout(() => {
+      const conn = this.bridge.connections.get(tab.pairing);
+      if (!tab.focusHolds && tab.focusOn && tab.attached && conn?.open) void this.setFocus(conn, tab, false);
+    }, afterMs);
+    tab.focusTimer.unref?.();
+  }
+
+  private async setFocus(conn: Connection, tab: AgentTab, on: boolean): Promise<void> {
+    tab.focusOn = on;
+    await conn.call("debugger.send", { tabId: tab.tabId, method: "Emulation.setFocusEmulationEnabled", params: { enabled: on } })
+      .catch(() => { /* casts fall back to stills */ });
+  }
+
+  /**
+   * Where a new tab goes (P733): an inactive tab in one of the profile's existing windows, so a
+   * press on it reaches the page without bringing that window forward or changing its selected
+   * tab. The focused window if any, else one that is not minimized, else the one with the most
+   * tabs. `undefined` when the profile has no window.
+   */
+  private async hostWindow(conn: Connection): Promise<number | undefined> {
+    const listed = await conn.call("tabs.query", {}).catch(() => []);
+    const tabs: OpenTab[] = Array.isArray(listed) ? listed : [];
+    const counts = new Map<number, number>();
+    for (const t of tabs) if (typeof t?.windowId === "number") counts.set(t.windowId, (counts.get(t.windowId) ?? 0) + 1);
+    let best: { id: number; rank: number } | undefined;
+    for (const [id, n] of counts) {
+      const w = await conn.call("windows.get", { windowId: id }).catch(() => undefined);
+      if (!w) continue;
+      const rank = (w.focused ? 1_000_000 : 0) + (w.state !== "minimized" ? 10_000 : 0) + Math.min(n, 9_999);
+      if (!best || rank > best.rank) best = { id, rank };
+    }
+    return best?.id;
   }
 
   private reportPasskeyBlock(cast: string): void {
@@ -728,6 +829,7 @@ export class TargetBrowserService {
         // The user pressed Cancel on the browser's bar, or the tab went away.
         tab.attached = false;
         tab.passkeyBlocked = false;
+        tab.focusOn = false;
         for (const [id, x] of this.casts) if (x.tab === tab) void this.endCast(id, "The browser stopped HIRD from showing this tab (Cancel on its bar).");
         break;
       case "debugger.passkeyBlocked":

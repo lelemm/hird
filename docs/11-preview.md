@@ -553,10 +553,19 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   `tb-` and name the profile, the browser run and the browser's tab: a tab keeps its id when
   `hirdd` restarts, and after the browser restarts (when Chrome may give old ids to other tabs)
   every tab gets a new id and no thread owns it until it drives it again.
-- **Each agent tab is a window of its own** (P635): only the tab in front of a window renders.
-  It opens blank, gets `chrome.debugger`, console and network watching, and then loads the
-  address, so the page's first requests are seen. The user sees the window and the debugging
-  bar; Cancel on the bar detaches, and the next tool call attaches again.
+- **A new tab is an inactive tab in one of the profile's windows** (P733; it replaces P635's
+  window per tab): the focused window, else one that is not minimized, else the one with the
+  most tabs. The selected tab of that window stays selected, and the window is not raised. With
+  no window, or when the browser puts the tab elsewhere or in front, it gets a window of its
+  own, unfocused, as before. It opens blank, gets `chrome.debugger`, console and network
+  watching, and then loads the address, so the page's first requests are seen. The user sees
+  the tab in the tab strip and the debugging bar; Cancel on the bar detaches, and the next tool
+  call attaches again.
+- **Focus emulation while used** (P732, P733): while a cast shows the tab, and while an agent
+  acts on it and for 3 s after, the tab has DevTools focus emulation on, so though it is not
+  the selected tab (or its window is covered or minimized) it draws, runs its timers and
+  animation frames, and takes input. The rest of the time it is an ordinary background tab.
+  The browser drops it with the debugger.
 
 ### What a managed machine may forbid (spike, Edge 158)
 
@@ -659,11 +668,16 @@ Leaving the tab or backgrounding the client stops the cast.
   everything waiting behind it is dropped except the release of a press already delivered, so
   a press never stays without its release. A DevTools command cannot be withdrawn: an event
   held by a page that never draws lands when it draws again.
-- **Open: a press raises the window.** A mouse press or a touch start through the DevTools
-  protocol activates the tab's window on Linux (X11: a covered window comes to the front, a
-  minimized one is restored), with or without focus emulation; keys, text, movement and wheel
-  do not. This predates P732. A tab that is not the active tab of its window receives presses
-  without the window coming forward (research, 2026-12-14), which a later change may use.
+- **A press and the window (P733).** A mouse press or a touch start through the DevTools
+  protocol on **the selected tab** of a window activates that window on Linux (X11: a covered
+  window comes to the front, a minimized one is restored), with or without focus emulation;
+  keys, text, movement and wheel do not. On a tab that is **not** the selected one, a press
+  reaches the page and nothing is raised, restored or reselected, with the window focused,
+  covered or minimized (measured through the extension on Edge 158, X11, 2026-12-14). That is
+  why HIRD's tabs are inactive tabs. If the user selects HIRD's tab in its window, or it is
+  alone in a window, a click raises that window again: HIRD tells the cast's client once, in
+  words ("This tab is the one in front in its window on the machine, so a click here also
+  brings that window forward there"), and never moves or reselects the user's tabs to avoid it.
   **Unverified on Windows.**
 - Input (P625, owner): per pointer event, touch from a finger and mouse from a mouse; samples
   carry their capture time and `hirdd` replays them at their spacing after a short playout

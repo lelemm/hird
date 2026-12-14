@@ -1,0 +1,110 @@
+// P733: HIRD's tabs are inactive tabs in one of the profile's windows, focus emulation is held
+// only while a cast or an agent uses a tab, and a press that would raise a window is said once.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { EventEmitter } from "node:events";
+import { RAISE_NOTICE, TargetBrowserService } from "../src/browser/service.js";
+
+interface FakeWindow { id: number; state: string; focused: boolean }
+interface FakeTab { tabId: number; windowId: number; url: string; title: string; status: string; active: boolean }
+
+function setup(windows: FakeWindow[], tabs: FakeTab[]) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "tb-place-"));
+  const notes: { method: string; params: any }[] = [];
+  const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: (method, params) => notes.push({ method, params }) });
+  const bridge = service.bridge as any;
+  const id = "p-work";
+  bridge.stored.pairings.push({ id, secret: "s", pairedAt: 0, browserVersion: "Work" });
+  const calls: { op: string; args: any }[] = [];
+  let next = 100;
+  const conn: any = Object.assign(new EventEmitter(), {
+    pairing: bridge.stored.pairings.find((p: any) => p.id === id), info: { instance: "", extensionVersion: "", browser: "", platform: "" },
+    open: true, close: () => {},
+    call: async (op: string, args: any) => {
+      calls.push({ op, args });
+      if (op === "tabs.query") return tabs.map(t => ({ ...t }));
+      if (op === "tabs.get") return { ...tabs.find(t => t.tabId === args.tabId)! };
+      if (op === "windows.get") { const w = windows.find(x => x.id === args.windowId)!; return { windowId: w.id, state: w.state, focused: w.focused }; }
+      if (op === "tabs.create") {
+        const t = { tabId: ++next, windowId: args.windowId, url: "about:blank", title: "", status: "complete", active: !!args.active };
+        tabs.push(t);
+        return { ...t };
+      }
+      if (op === "windows.create") {
+        const w = { id: ++next, state: "normal", focused: !!args.focused };
+        windows.push(w);
+        const t = { tabId: ++next, windowId: w.id, url: "about:blank", title: "", status: "complete", active: true };
+        tabs.push(t);
+        return { windowId: w.id, tabs: [t] };
+      }
+      if (op === "tabs.update") {
+        const t = tabs.find(x => x.tabId === args.tabId)!;
+        if (args.url) { t.url = args.url; t.title = "Opened"; }
+        setTimeout(() => (service as any).onEvent(conn, { name: "tabs.updated", ...t }), 5);
+        return { ...t };
+      }
+      return {};
+    },
+  });
+  service.bridge.connections.set(id, conn);
+  const focus = () => calls.filter(c => c.op === "debugger.send" && c.args.method === "Emulation.setFocusEmulationEnabled").map(c => c.args.params.enabled);
+  return { service, calls, notes, id, focus, done: async () => { await service.close(); fs.rmSync(home, { recursive: true, force: true }); } };
+}
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+test("a new tab is an inactive tab in the focused window, and a cast holds focus emulation only while it lasts", async () => {
+  const windows = [{ id: 1, state: "normal", focused: false }, { id: 2, state: "normal", focused: true }, { id: 3, state: "minimized", focused: false }];
+  const tabs = [
+    { tabId: 1, windowId: 1, url: "https://a.example/", title: "A", status: "complete", active: true },
+    { tabId: 2, windowId: 2, url: "https://b.example/", title: "B", status: "complete", active: true },
+    { tabId: 3, windowId: 3, url: "https://c.example/", title: "C", status: "complete", active: true },
+    { tabId: 4, windowId: 3, url: "https://d.example/", title: "D", status: "complete", active: false },
+  ];
+  const f = setup(windows, tabs);
+  try {
+    await f.service.use("t1", f.id);
+    const opened = await f.service.userTab("t1", { kind: "open", url: "https://example.org/" } as any);
+    const created = f.calls.filter(c => c.op === "tabs.create");
+    assert.deepEqual(created.map(c => c.args), [{ url: "about:blank", active: false, windowId: 2 }], "inactive, in the focused window");
+    assert.ok(!f.calls.some(c => c.op === "windows.create" || (c.op === "tabs.update" && c.args.active !== undefined)), "no window, nothing selected");
+    assert.deepEqual(f.focus(), [], "no focus emulation for a tab nobody uses");
+
+    const tab = opened.tabs[0].tab;
+    await f.service.cast({ cast: "c1", threadId: "t1", tab, viewport: { width: 400, height: 300, scale: 1, mobile: false, touch: false } } as any);
+    assert.deepEqual(f.focus(), [true], "the cast holds it");
+    // A press on an inactive tab raises nothing: no notice.
+    await f.service.input({ cast: "c1", samples: [{ kind: "mouse", mouse: { t: 1, kind: "down", x: 1, y: 1, button: "left", buttons: 1, clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 } }] } as any);
+    await sleep(20);
+    assert.ok(!f.notes.some(n => n.params?.notice === RAISE_NOTICE));
+    // The user selects HIRD's tab in that window and works elsewhere: a press would raise it.
+    for (const t of tabs) if (t.windowId === 2) t.active = t.url === "about:blank" || t.title === "Opened";
+    windows[1].focused = false;
+    for (let i = 0; i < 2; i++) {
+      await f.service.input({ cast: "c1", samples: [{ kind: "mouse", mouse: { t: 100 + i, kind: "down", x: 1, y: 1, button: "left", buttons: 1, clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 } }] } as any);
+      await sleep(20);
+    }
+    assert.equal(f.notes.filter(n => n.params?.notice === RAISE_NOTICE).length, 1, "said once");
+    assert.ok(!f.calls.some(c => c.op === "tabs.update" && c.args.active !== undefined), "the user's selection is never changed");
+    await f.service.uncast("c1");
+    await sleep(20);
+    assert.deepEqual(f.focus(), [true, false], "released when the cast ends");
+  } finally {
+    await f.done();
+  }
+});
+
+test("a profile with no window gets an unfocused window of its own", async () => {
+  const f = setup([], []);
+  try {
+    await f.service.use("t1", f.id);
+    await f.service.userTab("t1", { kind: "open", url: "https://example.org/" } as any);
+    assert.deepEqual(f.calls.filter(c => c.op === "windows.create").map(c => c.args), [{ url: "about:blank", focused: false }]);
+    assert.ok(!f.calls.some(c => c.op === "tabs.create"));
+  } finally {
+    await f.done();
+  }
+});
