@@ -384,14 +384,86 @@ export class TargetBrowserService {
   }
 
   /**
-   * The profile an agent's new tab opens in: the one the user chose for the thread's browser,
-   * else one this thread may use already, else the first connected.
+   * The profile an agent's new tab opens in (P749): a profile this thread may use comes first
+   * (the one the user chose for the thread's browser, else any granted one), then the chosen
+   * one, then the first connected. Which profile's window is in front never decides it. When
+   * the thread may use a profile that is not connected now, its extension is given a moment to
+   * reconnect (an MV3 worker re-dials within 30 s); a profile it may not use is never taken
+   * instead, since that would ask the user about the wrong profile.
    */
-  private openConnection(threadId: string): Connection | undefined {
+  private async openConnection(threadId: string): Promise<Connection> {
     const chosen = this.threadPairing.get(threadId);
-    if (chosen) return this.bridge.connections.get(chosen)?.open ? this.bridge.connections.get(chosen) : undefined;
-    const all = this.connected();
-    return all.find(c => this.granted(c.pairing.id, threadId)) ?? all[0];
+    const live = (id: string) => { const c = this.bridge.connections.get(id); return c?.open ? c : undefined; };
+    const grantedIds = this.bridge.pairings().map(p => p.id).filter(id => this.granted(id, threadId));
+    const preferred = chosen && grantedIds.includes(chosen) ? [chosen, ...grantedIds.filter(id => id !== chosen)] : grantedIds;
+    const refused = this.refused.get(threadId);
+    const pick = (): Connection | undefined => {
+      for (const id of preferred) { const c = live(id); if (c) return c; }
+      if (preferred.length > 0) return undefined;
+      // Not yet allowed anywhere: the chosen profile, else the first paired one in the order
+      // they were paired, skipping those the user refused while another is left.
+      const order = [...(chosen ? [chosen] : []), ...this.connected().map(c => c.pairing.id).filter(id => id !== chosen)];
+      const open = order.filter(id => live(id));
+      const fresh = open.filter(id => !refused?.has(id));
+      const id = (fresh.length > 0 ? fresh : open)[0];
+      return id ? live(id) : undefined;
+    };
+    const now = pick();
+    if (now) return now;
+    const waitFor = preferred.length > 0 ? preferred : chosen ? [chosen] : [];
+    if (waitFor.length > 0) {
+      const c = await this.waitConnected(waitFor, this.reconnectWaitMs);
+      if (c) return c;
+      const names = await Promise.all(waitFor.map(id => this.names(id)));
+      const which = names.map(n => `${n.browser} · ${n.profile}`).join(" or ");
+      throw new RpcError("no_window", preferred.length > 0
+        ? `${which}, which this thread's agents may use, is not connected on this machine. Ask the user to open that profile there (HIRD's extension then reconnects), and try again.`
+        : `${which}, the profile this thread's browser uses, is not connected on this machine. Ask the user to open it there, and try again.`);
+    }
+    throw new RpcError("no_window", NO_PROFILE);
+  }
+
+  /** Resolves with the first of these pairings to connect within `ms`, else undefined. */
+  private waitConnected(ids: string[], ms: number): Promise<Connection | undefined> {
+    return new Promise(resolve => {
+      const done = (c: Connection | undefined) => { clearTimeout(timer); this.bridge.off("connected", on); resolve(c); };
+      const on = (c: Connection) => { if (ids.includes(c.pairing.id) && c.open) done(c); };
+      const timer = setTimeout(() => done(undefined), ms);
+      timer.unref?.();
+      this.bridge.on("connected", on);
+    });
+  }
+
+  /** How long an agent's call waits for a profile it may use to reconnect. */
+  reconnectWaitMs = 30_000;
+
+  /** Profiles the user refused a thread's agents (P749), not asked about again while another
+   *  paired profile is left; in memory, so a restart asks again. */
+  private readonly refused = new Map<string, Set<string>>();
+
+  /** The user refused this thread's agents a profile (the agent mesh tells us). */
+  refuse(pairing: string, threadId: string): void {
+    const set = this.refused.get(threadId) ?? new Set<string>();
+    set.add(pairing);
+    this.refused.set(threadId, set);
+  }
+
+  /** Whether a connected paired profile other than this one is left to ask about (P749). */
+  otherCandidate(threadId: string, pairing: string): boolean {
+    const refused = this.refused.get(threadId);
+    return this.connected().some(c => c.pairing.id !== pairing && !refused?.has(c.pairing.id));
+  }
+
+  /** Why HIRD asks about this profile and which it would ask about next, for the card (P749). */
+  private async askReason(threadId: string, pairing: string): Promise<string> {
+    const chosen = this.threadPairing.get(threadId);
+    const why = chosen === pairing ? "it is the profile chosen for this thread's browser"
+      : "it is the first paired profile on this machine that this thread has not been refused";
+    const refused = this.refused.get(threadId);
+    const next = this.connected().map(c => c.pairing.id).find(id => id !== pairing && !refused?.has(id) && !this.granted(id, threadId));
+    if (!next) return ` HIRD asks about this profile because ${why}.`;
+    const n = await this.names(next);
+    return ` HIRD asks about this profile because ${why}; if you deny it, the agent's next try asks about ${n.browser} · ${n.profile} instead.`;
   }
 
   /** The thread's browser uses a profile here, or the thread drives tabs here: its calls stay here. */
@@ -474,18 +546,18 @@ export class TargetBrowserService {
     await this.settled();
     if (action.kind === "list") return { kind: "list", tabs: await this.listAll() };
     if (action.kind === "open") {
-      const conn = this.openConnection(p.threadId);
-      if (!conn) {
-        throw new RpcError("no_window", this.threadPairing.has(p.threadId)
-          ? "The browser profile this thread uses on its machine is not connected; open it there."
-          : NO_PROFILE);
-      }
+      const conn = await this.openConnection(p.threadId);
       const url = address(action.url);
-      await this.permit(p.threadId, conn.pairing.id, `Open ${url} in a new window`);
+      await this.permit(p.threadId, conn.pairing.id, `Open ${url} in a new tab.${await this.askReason(p.threadId, conn.pairing.id)}`);
       if (!conn.open) throw new RpcError("internal_error", "The browser profile disconnected.");
-      const { tab, started } = await this.openTab(p.threadId, conn, url);
-      const state = await this.waitLoad(tab, started);
-      return { kind: "open", ...state };
+      try {
+        const { tab, started } = await this.openTab(p.threadId, conn, url);
+        const state = await this.waitLoad(tab, started);
+        return { kind: "open", ...state };
+      } catch (e) {
+        if (foreignFrame(e)) throw new RpcError("internal_error", `HIRD opened ${url}, but another browser extension put a frame of its own into the page, and the browser does not let HIRD control a tab that holds another extension's frame. Ask the user to turn off that extension for this site, or carry on without this page.`);
+        throw e;
+      }
     }
     const name = (action as { tab: string }).tab;
     const tab = this.tabs.get(name);
@@ -505,6 +577,36 @@ export class TargetBrowserService {
       await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* already gone */ });
       return { kind: "close" };
     }
+    try {
+      return await this.runExisting(conn, tab, action);
+    } catch (e) {
+      if (!foreignFrame(e)) throw e;
+      // Decided by the owner (P750): open the tab's address once in a new HIRD tab and run the
+      // call there; if that tab is refused the same way, say so in words. Never a loop.
+      const url = tab.url;
+      if (!/^https?:/i.test(url)) throw new RpcError("internal_error", foreignWords(name));
+      let fresh: AgentTab;
+      try {
+        const opened = await this.openTab(p.threadId, conn, url);
+        await this.waitLoad(opened.tab, opened.started);
+        fresh = opened.tab;
+      } catch (e2) {
+        if (foreignFrame(e2)) throw new RpcError("internal_error", `${foreignWords(name)} HIRD opened ${url} in a new tab once, and the browser refused it there too; it will not try again. Ask the user to turn off the other extension for this site, or carry on without this page.`);
+        throw e2;
+      }
+      const note = `HIRD could not control tab ${name}: another browser extension has put a frame of its own into that page, and the browser does not let HIRD control a tab that holds another extension's frame. HIRD opened ${url} in a new tab, ${fresh.name}, and ran this call there; use ${fresh.name} from now on.`;
+      try {
+        const result = await this.runExisting(conn, fresh, { ...action, tab: fresh.name } as BrowserAction);
+        this.notes.set(p.threadId, note);
+        return result;
+      } catch (e3) {
+        if (foreignFrame(e3)) throw new RpcError("internal_error", `${foreignWords(name)} HIRD opened ${url} in a new tab once (${fresh.name}), and the browser refused it there too; it will not try again. Ask the user to turn off the other extension for this site, or carry on without this page.`);
+        throw e3;
+      }
+    }
+  }
+
+  private async runExisting(conn: Connection, tab: AgentTab, action: BrowserAction): Promise<BrowserCallResult> {
     if (!tab.attached) await this.attach(conn, tab);
     await this.holdFocus(conn, tab);
     try {
@@ -512,6 +614,14 @@ export class TargetBrowserService {
     } finally {
       this.releaseFocus(tab, AGENT_FOCUS_MS);
     }
+  }
+
+  /** A note for the agent about what HIRD did on its last call (P750), taken once. */
+  private readonly notes = new Map<string, string>();
+  takeNote(threadId: string): string | undefined {
+    const n = this.notes.get(threadId);
+    this.notes.delete(threadId);
+    return n;
   }
 
   /**
@@ -736,7 +846,26 @@ export class TargetBrowserService {
     if (typeof p.cast !== "string" || !p.cast || p.cast.length > 128) throw new RpcError("invalid_params", "A cast id is required.");
     for (const [id, x] of this.casts) if (x.tab.name === tab.name && id !== p.cast) await this.endCast(id, "The tab is shown on another device.");
     await this.endCast(p.cast);
-    if (!tab.attached) await this.attach(conn, tab);
+    if (!tab.attached) {
+      try {
+        await this.attach(conn, tab);
+      } catch (e) {
+        if (!foreignFrame(e) || !/^https?:/i.test(tab.url)) throw e;
+        // P750: the user's tab cannot be shown; open its address once in a new tab of the
+        // thread (it appears in the tab strip) and say why. Never a loop.
+        try {
+          const opened = await this.openTab(p.threadId, conn, tab.url);
+          await this.waitLoad(opened.tab, opened.started);
+          // A frame an extension adds once the page is idle detaches HIRD after the load: look.
+          await new Promise(r => setTimeout(r, FOREIGN_SETTLE_MS));
+          await conn.call("debugger.send", { tabId: opened.tab.tabId, method: "Runtime.evaluate", params: { expression: "1" } });
+        } catch (e2) {
+          if (foreignFrame(e2)) throw new RpcError("internal_error", FOREIGN_CAST_TWICE);
+          throw e2;
+        }
+        throw new RpcError("internal_error", FOREIGN_CAST);
+      }
+    }
     if (!this.pendingCasts.has(p)) return;
     if (this.tabs.get(p.tab) !== tab) throw noTab(p.tab);
     const id = p.cast;
@@ -1159,6 +1288,21 @@ export class TargetBrowserService {
 }
 
 /** One plain line for the request: what the agent asked to do, and where. */
+/** Chromium refuses `chrome.debugger` on a tab holding another extension's frame, and detaches a
+ *  session when such a frame appears (measured on Edge 158, P750). */
+function foreignFrame(e: unknown): boolean {
+  return /Cannot access a chrome-extension:\/\/ URL of different extension/i.test((e as Error)?.message ?? "");
+}
+
+function foreignWords(name: string): string {
+  return `HIRD cannot control tab ${name}: another browser extension has put a frame of its own into that page, and the browser does not let HIRD control a tab that holds another extension's frame.`;
+}
+
+/** How long after a load HIRD looks whether another extension's frame took the tab away. */
+const FOREIGN_SETTLE_MS = 1000;
+const FOREIGN_CAST = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD opened the same address in a new tab of this thread; choose it in the tab strip.";
+const FOREIGN_CAST_TWICE = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD opened the address in a new tab once, and the same happened there. Turn off that extension for this site to show it here.";
+
 function summarize(action: BrowserAction, tab: AgentTab): string {
   const page = tab.title ? `“${tab.title}” (${tab.url})` : tab.url || "a tab";
   switch (action.kind) {

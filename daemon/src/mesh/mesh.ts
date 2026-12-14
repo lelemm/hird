@@ -1126,9 +1126,13 @@ export class Mesh implements CoreMeshHooks {
               return target.call(params);
             };
             try {
-              return await inspectBrowser(browser, a, rt.id,
+              target.takeNote(rt.id);
+              const out = await inspectBrowser(browser, a, rt.id,
                 window || target.available() || target.servesThread(rt.id) ? request : null,
                 async () => (await this.core.computeEffective(rt)).imageInput === "supported", this.selfName());
+              // What HIRD did on the agent's behalf (a new tab, P750) comes first in the result.
+              const note = target.takeNote(rt.id);
+              return note ? { ...out, text: out.text ? `${note}\n\n${out.text}` : note } : out;
             } catch (e) {
               if (e instanceof RpcError && e.code === "no_window" && e.message === NO_PROFILE) {
                 throw new RpcError("no_window", noBrowserText(this.selfName()));
@@ -1984,7 +1988,7 @@ export class Mesh implements CoreMeshHooks {
     const key = `${threadId}\n${ask.pairing}`;
     const where = `${ask.browser} · ${ask.profile}`;
     if (rt.activeTurn && this.browserDenied.get(key) === rt.activeTurn) {
-      throw new RpcError("policy_denied", `The user did not allow this thread's agents to use ${where} on this machine. Carry on without it.`);
+      throw new RpcError("policy_denied", this.deniedWords(threadId, ask.pairing, where));
     }
     if (this.stopping.signal.aborted) throw new ToolError("hirdd is stopping");
     let id = this.browserOpen.get(key);
@@ -2022,7 +2026,15 @@ export class Mesh implements CoreMeshHooks {
     if (answer === null) {
       throw new RpcError("policy_denied", `The user has not yet answered whether this thread's agents may use ${where}. The request stays open in the thread; try again after they answer. Listing the tabs needs no permission.`);
     }
-    if (!answer) throw new RpcError("policy_denied", `The user did not allow this thread's agents to use ${where} on this machine. Carry on without it.`);
+    if (!answer) throw new RpcError("policy_denied", this.deniedWords(threadId, ask.pairing, where));
+  }
+
+  /** A refusal in words; with another paired profile left, the next try asks about that (P749). */
+  private deniedWords(threadId: string, pairing: string, where: string): string {
+    const other = this.core.targetBrowser.otherCandidate(threadId, pairing);
+    return other
+      ? `The user did not allow this thread's agents to use ${where} on this machine. Another paired profile is available: calling browser_open again asks the user about that one instead. Otherwise carry on without a browser.`
+      : `The user did not allow this thread's agents to use ${where} on this machine. Carry on without it.`;
   }
 
   /** `request/respond` for a `browserPermission` (from `Core.requestRespond`). */
@@ -2038,7 +2050,10 @@ export class Mesh implements CoreMeshHooks {
     let granted = false;
     if (response.allow) {
       try { this.core.targetBrowser.grant(asked.pairing, rt.id); granted = true; } catch { /* the profile was forgotten meanwhile */ }
-    } else if (rec.turnId) this.browserDenied.set(key, rec.turnId);
+    } else {
+      this.core.targetBrowser.refuse(asked.pairing, rt.id);
+      if (rec.turnId) this.browserDenied.set(key, rec.turnId);
+    }
     if (this.browserOpen.get(key) === rec.requestId) this.browserOpen.delete(key);
     const waiters = this.browserWaiters.get(rec.requestId) ?? [];
     this.browserWaiters.delete(rec.requestId);

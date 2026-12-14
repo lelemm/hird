@@ -566,6 +566,27 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   A denial is remembered for the turn it answered, so the agent is not asked again at once. The
   answer is journaled before the grant is written: a crash between the two leaves no grant, and
   the agent is asked again.
+- **Which profile an agent's new tab uses, and which one HIRD asks about (P749).** A profile the
+  thread may use comes first: the one chosen for the thread's browser if it holds a grant, else
+  any granted one. When such a profile is paired but not connected right now, the call waits up
+  to 30 s for its extension to reconnect and otherwise says so, naming it; it never takes a
+  profile the thread may not use instead. Without any grant, HIRD asks about the thread's chosen
+  profile, else the first paired profile in the order they were paired, skipping one the user
+  refused this thread while another is left. Which window is in front never decides it. The
+  card says why it asks about this profile and which one the next try would ask about, and a
+  refusal tells the agent that calling `browser_open` again asks about the other profile.
+  Refusals are kept in memory: a restarted `hirdd` asks again.
+- **A tab holding another extension's frame (P750, decided by the owner on 2026-12-14).**
+  Chromium refuses `chrome.debugger` on a tab whose page holds a frame of another extension
+  ("Cannot access a chrome-extension:// URL of different extension"), and detaches HIRD when
+  such a frame appears after HIRD attached (measured on Edge 158, Linux: attaching before the
+  frame and auto-attaching to iframes do not help). Password managers and assistants add such
+  frames. When an agent's call on an existing tab hits it, HIRD opens the tab's address once in
+  a new HIRD tab, runs the call there, and the result begins by saying so and naming the new
+  tab. If the new tab is refused the same way, the agent is told in words and nothing more is
+  opened. A new tab from `browser_open` that is refused is said in words. The user's cast does
+  the same once: the address opens in a new tab of the thread (shown in the tab strip) with a
+  notice saying why; if that tab is refused too, the notice says so.
 - With a grant, an agent may also drive a tab the user opened in that profile; from then on it
   is that thread's tab (owner, 2026-12-12). The user's own tabs and casts need no grant: only
   agents' tools ask. A tab another thread drives stays that thread's.

@@ -100,7 +100,7 @@ test("listing needs no permission and gives titles and addresses only; anything 
     assert.equal(item.blocking, false, "it holds neither the thread nor its composer (P600)");
     assert.equal(item.pairing, "p-work");
     assert.equal(item.profile, "Work");
-    assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new window$/);
+    assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new tab\. HIRD asks about this profile because it is the first paired profile on this machine that this thread has not been refused\.$/);
     assert.ok(!fake.calls.includes("windows.create") && !fake.calls.includes("tabs.create"), "nothing opened before the user answers");
     // The composer stays free (P600): a message sent now redirects the running agent.
     await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say redirected"), delivery: "now" });
@@ -297,6 +297,115 @@ test("a connected profile serves agents before a window; the device's browser wh
     // Choosing a profile again clears the device choice; it is kept on disk as `null`.
     await c.request("targetBrowser/use", { threadId, pairing: "p-work", opId: opId() });
     assert.equal(d.core.targetBrowser.prefersDevice(threadId), false);
+  } finally {
+    await done();
+  }
+});
+
+// P749: with several paired profiles, an agent's new tab goes to one its thread may use, never
+// to another it was not allowed (which asked the user about the wrong profile); a granted
+// profile that is away is waited for briefly, then named.
+test("an agent's tab opens in the profile its thread may use, not another connected one", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const other = pairFake(d, "p-other");
+    const mine = pairFake(d, "p-mine");
+    const service = d.core.targetBrowser as any;
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-mine", threadId);
+
+    let out = await call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso" });
+    assert.equal(out.isError, false, out.text);
+    assert.equal(pending(d, threadId), undefined, "nobody asked about the other profile");
+    assert.ok(mine.calls.includes("tabs.update"), "opened in the granted profile");
+    assert.ok(!other.calls.includes("tabs.update") && !other.calls.includes("tabs.create"));
+
+    // The granted profile's extension is away: the call waits for it, never takes the other.
+    const conn = service.bridge.connections.get("p-mine");
+    conn.open = false;
+    service.reconnectWaitMs = 300;
+    out = await call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso/2" });
+    assert.equal(out.isError, true);
+    assert.match(out.text, /which this thread's agents may use, is not connected on this machine/);
+    assert.equal(pending(d, threadId), undefined, "still nobody asked about the other profile");
+
+    // It reconnects while the call waits: served there.
+    service.reconnectWaitMs = 5000;
+    const opening = call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso/3" });
+    await sleep(100);
+    conn.open = true;
+    service.bridge.emit("connected", conn);
+    out = await opening;
+    assert.equal(out.isError, false, out.text);
+    assert.equal(pending(d, threadId), undefined);
+  } finally {
+    await done();
+  }
+});
+
+// P749: with no grant yet, HIRD asks about the thread's chosen profile or the first paired one,
+// says why on the card, and a refused profile is not asked about again while another is left.
+test("a refused profile is not asked again while another paired profile is left; the card says why", async () => {
+  const { d, c, done } = await setup();
+  try {
+    pairFake(d, "p-other");
+    const mine = pairFake(d, "p-mine");
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    let opening = call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso" });
+    let req = await until(() => pending(d, threadId), "the first request");
+    let item = (await itemsOf(c, threadId)).find((i: any) => i.kind === "request" && i.requestId === req.requestId) as any;
+    assert.equal(item.pairing, "p-other", "the first paired profile, deterministically");
+    assert.match(item.summary, /first paired profile on this machine.*if you deny it, the agent's next try asks about/);
+    await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: false } });
+    let out = await opening;
+    assert.equal(out.isError, true);
+    assert.match(out.text, /Another paired profile is available: calling browser_open again asks the user about that one/);
+
+    // The agent tries again: now the other profile, not the refused one.
+    opening = call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso" });
+    req = await until(() => pending(d, threadId), "the second request");
+    item = (await itemsOf(c, threadId)).find((i: any) => i.kind === "request" && i.requestId === req.requestId) as any;
+    assert.equal(item.pairing, "p-mine");
+    await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: true } });
+    out = await opening;
+    assert.equal(out.isError, false, out.text);
+    assert.ok(mine.calls.includes("tabs.update"));
+  } finally {
+    await done();
+  }
+});
+
+// P750 (decided by the owner): a tab holding another extension's frame cannot be driven; HIRD
+// opens its address once in a new tab, runs the call there and says so; never twice.
+test("a tab another extension's frame blocks is reopened once in a new tab, and the agent is told", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d, "p-work");
+    const service = d.core.targetBrowser as any;
+    const conn = service.bridge.connections.get("p-work");
+    const inner = conn.call;
+    let refuseAll = false;
+    conn.call = async (op: string, args: any) => {
+      if (op === "debugger.attach" && (args.tabId === 1 || refuseAll)) throw new Error("Cannot access a chrome-extension:// URL of different extension");
+      return inner(op, args);
+    };
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-work", threadId);
+    const listed = await call(d, threadId, "browser_list");
+    const user = /(tb-[a-z0-9]+-\d+)[^\n]*Intranet/.exec(listed.text)?.[1];
+    assert.ok(user, listed.text);
+    const out = await call(d, threadId, "browser_eval", { tab: user, expression: "1 + 1" });
+    assert.equal(out.isError, false, out.text);
+    assert.match(out.text, /^HIRD could not control tab tb-.*another browser extension.*opened https:\/\/intranet\.example\/ in a new tab, (tb-[a-z0-9]+-\d+), and ran this call there/s);
+    assert.equal(fake.tabs.filter(t => t.url === "https://intranet.example/").length, 2, "one new tab, once");
+
+    // Refused there too: words, no third tab.
+    refuseAll = true;
+    const before = fake.tabs.length;
+    const again = await call(d, threadId, "browser_eval", { tab: user, expression: "1 + 1" });
+    assert.equal(again.isError, true);
+    assert.match(again.text, /refused it there too; it will not try again/);
+    assert.equal(fake.tabs.length, before + 1, "exactly one more tab, never a loop");
   } finally {
     await done();
   }

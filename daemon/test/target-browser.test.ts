@@ -268,7 +268,7 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   assert.match(tab, /^tb-/);
   assert.equal(asked.length, 1);
   assert.equal(asked[0].threadId, thread);
-  assert.match(asked[0].summary, /^Open http:\/\/127\.0\.0\.1:\d+\/ in a new window$/);
+  assert.match(asked[0].summary, /^Open http:\/\/127\.0\.0\.1:\d+\/ in a new tab\. HIRD asks about this profile because/);
   assert.equal(asked[0].browser, (await service.list()).browsers.find(b => b.id === "edge")!.name, "the request names the browser");
   const listed = (await call({ kind: "list" })).tabs;
   assert.ok(listed.some((x: any) => x.tab === tab && x.title === "Spike page"), "the agent's tab is listed");
