@@ -791,6 +791,8 @@ impl Inner {
                 self.ready.push_back(result(id, json!({ "views": [] })));
             }
             "hub/notifications/visible" | crate::client::hub_names::VIEW_SHOWING => self.ready.push_back(result(id, json!({}))),
+            // The demo sends every event to every client, so nothing is missed in the background.
+            attach::names::CLIENT_VISIBILITY => self.ready.push_back(result(id, json!(attach::ClientVisibilityResult::default()))),
             attach::names::PREVIEW_TUNNEL => {
                 // The demo's one server: a dev server on port 5173 of every machine.
                 if params.get("port").and_then(Value::as_u64) == Some(sidepane::DEV_PORT) {
