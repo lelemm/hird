@@ -1,7 +1,7 @@
 // The cast's input replay (P625) and frame and stall handling (P622, P634), against a fake tab.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Cast, PLAYOUT_MS, SETTLE_MS } from "../src/browser/cast.js";
+import { Cast, INPUT_GIVE_UP_MS, INPUT_NUDGE_MS, PLAYOUT_MS, SETTLE_MS, STILL_GAP_MS, jpegSize } from "../src/browser/cast.js";
 import type { TargetBrowserInput } from "../src/protocol/generated/types.js";
 
 const viewport = { width: 400, height: 800, scale: 2, mobile: true, touch: true };
@@ -35,6 +35,9 @@ test("starting a cast sets the viewport, touch emulation, focus watching and a o
   const methods = f.sent.map(s => s.method);
   assert.deepEqual(f.sent.find(s => s.method === "Emulation.setDeviceMetricsOverride")!.params, { width: 400, height: 800, deviceScaleFactor: 2, mobile: true });
   assert.deepEqual(f.sent.find(s => s.method === "Emulation.setTouchEmulationEnabled")!.params, { enabled: true, maxTouchPoints: 5 });
+  assert.deepEqual(f.sent.find(s => s.method === "Emulation.setFocusEmulationEnabled")!.params, { enabled: true },
+    "the page keeps drawing while its window is covered or minimized");
+  assert.ok(methods.indexOf("Emulation.setFocusEmulationEnabled") < methods.indexOf("Page.startScreencast"));
   assert.equal(f.sent.find(s => s.method === "Runtime.addBinding")!.params.executionContextName, "hird-cast", "the focus binding lives in an isolated world");
   assert.equal(f.sent.find(s => s.method === "Page.startScreencast")!.params.maxFramesInFlight, 1);
   assert.ok(methods.indexOf("Page.startScreencast") > methods.indexOf("Emulation.setDeviceMetricsOverride"));
@@ -68,6 +71,8 @@ test("one frame is in flight: the browser's frame is acknowledged only after the
   assert.deepEqual(f.sent.filter(s => s.method === "Page.screencastFrameAck").map(s => s.params.sessionId), [41]);
   await c.stop("The tab was closed.");
   assert.deepEqual(f.states.at(-1), { ended: "The tab was closed." });
+  assert.deepEqual(f.sent.filter(s => s.method === "Emulation.setFocusEmulationEnabled").map(s => s.params.enabled), [true, false],
+    "an ended cast gives the page its real focus and visibility back");
 });
 
 test("focus in an editable element is reported once per change", async () => {
@@ -82,7 +87,7 @@ test("focus in an editable element is reported once per change", async () => {
   await c.stop();
 });
 
-test("no frames and no animation frame means stalled; a static page that still animates is not", async () => {
+test("no frames, no animation frame and no still means stalled; a static page that still animates is not", async () => {
   const timing = { quietMs: 30, probeMs: 20, checkMs: 10 };
   const stalled = fake(0);
   const a = new Cast("c1", "tb-1", stalled.target, viewport, timing);
@@ -194,10 +199,11 @@ test("stopping during startup cancels remaining commands and unwinds a late scre
 test("damage while a frame waits for ack gets one catch-up picture, never a static-page loop", async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const f = fake();
+  let shots = 0;
   const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
     const result = await f.target.send(method, params);
     if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 3, pageY: 90, scale: 1 } };
-    if (method === "Page.captureScreenshot") return { data: "JPEG" };
+    if (method === "Page.captureScreenshot") return { data: `JPEG${++shots}` };
     return result;
   } }, viewport);
   await c.start();
@@ -217,7 +223,7 @@ test("damage while a frame waits for ack gets one catch-up picture, never a stat
   await advance();
   assert.deepEqual(f.frames, [1, 2]);
   assert.deepEqual(captures()[0].params, { format: "jpeg", quality: 70, clip: { x: 3, y: 90, width: 600, height: 800, scale: 0.5 } });
-  assert.deepEqual(f.states, [{ stalled: true }], "a screenshot cannot clear a stall");
+  assert.deepEqual(f.states, [], "a hidden window is followed with stills, so the client is told nothing");
   await c.ack(2);
   await advance();
   await advance();
@@ -319,5 +325,126 @@ test("a finger lifted while another stays down updates the rest; only the last r
   await until(() => c.dispatched === 3);
   const touches = f.sent.filter(s => s.method === "Input.dispatchTouchEvent").map(s => [s.params.type, s.params.touchPoints.length]);
   assert.deepEqual(touches, [["touchStart", 2], ["touchMove", 1], ["touchEnd", 0]]);
+  await c.stop();
+});
+
+/** A JPEG's first bytes: SOI, an APP0 segment, then a baseline start of frame. */
+function jpegHead(width: number, height: number): string {
+  const app0 = [0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00];
+  const sof = [0xff, 0xc0, 0x00, 0x11, 0x08, height >> 8, height & 255, width >> 8, width & 255, 0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1];
+  return Buffer.from([0xff, 0xd8, ...app0, ...sof, 0xff, 0xd9]).toString("base64");
+}
+
+test("a frame reports its JPEG's own size, whatever the page's zoom", async () => {
+  assert.deepEqual(jpegSize(jpegHead(412, 860)), { width: 412, height: 860 });
+  assert.equal(jpegSize("AAAA"), undefined);
+  const f = fake();
+  const sizes: [number, number][] = [];
+  const c = new Cast("c1", "tb-1", { ...f.target, frame: (_seq, _data, w, h) => sizes.push([w, h]) }, viewport);
+  await c.start();
+  // A page that is not mobile-friendly, laid out wider and zoomed out by the browser.
+  c.onEvent("Page.screencastFrame", { sessionId: 1, data: jpegHead(412, 860), metadata: { deviceWidth: 412, deviceHeight: 860, pageScaleFactor: 0.42 } });
+  assert.deepEqual(sizes, [[412, 860]]);
+  await c.stop();
+});
+
+test("a hidden window is followed with stills during motion, one in flight and spaced; only failing stills stall", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const f = fake();
+  let shots = 0, fail = false;
+  const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 0, pageY: 0, scale: 1 } };
+    if (method === "Page.captureScreenshot") { if (fail) throw new Error("Unable to capture screenshot"); return { data: `S${++shots}` }; }
+    return f.target.send(method, params);
+  } }, viewport);
+  await c.start();
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); for (let i = 0; i < 5; i++) await new Promise<void>(r => setImmediate(r)); };
+  c.onEvent("Page.screencastVisibilityChanged", { visible: false });
+  await tick(0);
+  assert.deepEqual(f.frames, [1], "a still at once");
+  assert.deepEqual(f.states, [], "a still is a picture: nothing to tell the client");
+  // Continuous changes (input) while the client holds the still: nothing more goes out.
+  for (let i = 0; i < 5; i++) { c.onEvent("Page.loadEventFired", {}); await tick(10); }
+  assert.deepEqual(f.frames, [1], "one picture in flight");
+  await c.ack(1);
+  await tick(0);
+  assert.deepEqual(f.frames, [1], "the next still waits its turn");
+  await tick(STILL_GAP_MS);
+  assert.deepEqual(f.frames, [1, 2], "then follows the changes, during the motion");
+  await c.ack(2);
+  await tick(STILL_GAP_MS);
+  assert.deepEqual(f.frames, [1, 2], "nothing changed since: no picture");
+  // Stills fail too: only now is the client told.
+  fail = true;
+  c.onEvent("Page.loadEventFired", {});
+  await tick(STILL_GAP_MS);
+  assert.deepEqual(f.states, [], "one failure may be a navigation");
+  c.onEvent("Page.loadEventFired", {});
+  await tick(STILL_GAP_MS);
+  assert.deepEqual(f.states, [{ stalled: true }]);
+  fail = false;
+  c.onEvent("Page.loadEventFired", {});
+  await tick(STILL_GAP_MS);
+  assert.deepEqual(f.states, [{ stalled: true }, { stalled: false }], "a still clears it");
+  assert.deepEqual(f.frames, [1, 2, 3]);
+  // A native frame: the stream is back, and stills stop.
+  await c.ack(3);
+  c.onEvent("Page.screencastFrame", { sessionId: 9, data: "N" });
+  assert.deepEqual(f.frames, [1, 2, 3, 4]);
+  await c.stop();
+});
+
+test("input a page holds is nudged with a tiny still, nothing piles up behind it, and a press keeps its release", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const f = fake();
+  // The first press is held until a screenshot draws a frame; later ones hang for good.
+  let release: (() => void) | undefined;
+  let hangForever = false;
+  const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+    const r = await f.target.send(method, params);
+    if (method === "Input.dispatchMouseEvent" && (params as any)?.type === "mousePressed") await new Promise<void>(res => { release = res; if (hangForever) release = undefined; });
+    if (method === "Page.captureScreenshot" && (params as any)?.clip?.width === 1) release?.();
+    return r;
+  } }, viewport);
+  await c.start();
+  const tick = async (ms: number) => { now += ms; t.mock.timers.tick(ms); for (let i = 0; i < 5; i++) await new Promise<void>(r => setImmediate(r)); };
+  const mouse = () => f.sent.filter(s => s.method === "Input.dispatchMouseEvent").map(s => s.params.type);
+  const up = (tt: number): TargetBrowserInput => ({ kind: "mouse", mouse: { t: tt, kind: "up", x: 1, y: 1, button: "left", buttons: 0, clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 } });
+  await c.input([down(0), move(5, 2), up(10)], undefined, now);
+  await tick(PLAYOUT_MS);
+  assert.deepEqual(mouse(), ["mousePressed"]);
+  await tick(INPUT_NUDGE_MS);
+  assert.ok(f.sent.some(s => s.method === "Page.captureScreenshot" && s.params.clip.width === 1), "a tiny still draws a frame");
+  await tick(20);
+  assert.deepEqual(mouse(), ["mousePressed", "mouseMoved", "mouseReleased"], "then the rest, in order");
+
+  // A page that holds a press for good: nothing else goes to it, and once given up only the
+  // press's own release remains, never a backlog.
+  hangForever = true;
+  await c.input([down(100), move(105, 3), move(110, 4), down(115), up(120)], undefined, now);
+  await tick(PLAYOUT_MS + 20);
+  assert.deepEqual(mouse().slice(3), ["mousePressed"]);
+  await tick(INPUT_GIVE_UP_MS + INPUT_NUDGE_MS);
+  assert.deepEqual(mouse().slice(3), ["mousePressed"], "nothing is sent while a press is held");
+  assert.ok(c.dropped >= 3, `the waiting samples were dropped (${c.dropped})`);
+  await c.stop();
+});
+
+test("a slow still is not made obsolete by the next poll", async () => {
+  const f = fake();
+  let shots = 0;
+  const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 0, pageY: 0, scale: 1 } };
+    // Each still takes longer than several polls.
+    if (method === "Page.captureScreenshot") { await new Promise(r => setTimeout(r, 120)); return { data: `S${++shots}` }; }
+    return f.target.send(method, params);
+  } }, viewport, { quietMs: 10_000, probeMs: 20, checkMs: 5, pollMs: 1 });
+  await c.start();
+  c.onEvent("Page.screencastVisibilityChanged", { visible: false });
+  await until(() => f.frames.length >= 1, 2000);
+  await c.ack(f.frames[0]);
+  await until(() => f.frames.length >= 2, 2000);
   await c.stop();
 });

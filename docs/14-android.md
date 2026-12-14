@@ -524,7 +524,8 @@ cast ends, **Show again** starts a new one once that profile is connected.
 
 Only the visible target tab casts. The controller sends one JPEG at a time in a separate
 `castFrame` view. Android decodes it off the UI thread and acknowledges it after drawing.
-A covered window or an ended cast shows a message over the last picture. The page gets the
+A page the browser on the target cannot draw at all, or an ended cast, shows a message over the
+last picture; a covered or minimized window keeps casting (P732). The page gets the
 pane size in CSS pixels, the phone density and a mobile viewport. Each pointer event chooses
 touch or mouse by tool type. Finger samples carry all remaining points, and scroll sends wheel
 deltas. Android batches input once per display frame with the original event times, including

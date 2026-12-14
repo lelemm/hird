@@ -313,7 +313,10 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   const castTab = opened2.tabs[0].tab;
   await until("the user's tab to load", () => notes.some(n => n.method === "targetBrowser/tabsChanged" && n.params.threadId === thread2
     && n.params.tabs[0]?.title === "Spike page" && !n.params.tabs[0].loading));
+  const focusOf = async () => (await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "document.visibilityState + ' ' + document.hasFocus()" } } as any) as any).value;
+  assert.equal(await focusOf(), "visible false", "headless: an unfocused window");
   await service.cast({ cast: "c1", threadId: thread2, tab: castTab, viewport: { width: 412, height: 700, scale: 2, mobile: true, touch: true } } as any);
+  assert.equal(await focusOf(), "visible true", "while cast, the page draws as if its window were in front (P732)");
   const frame = (await until("a frame", () => notes.find(n => n.method === "targetBrowser/frame" && n.params.cast === "c1")))!;
   assert.ok(Buffer.from(frame.params.data, "base64").subarray(0, 2).equals(Buffer.from([0xff, 0xd8])), "a JPEG");
   assert.equal((await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "innerWidth + 'x' + navigator.maxTouchPoints" } } as any) as any).value, "412x5",

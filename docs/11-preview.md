@@ -600,7 +600,8 @@ Intune-managed Cloud PC**, as is everything about that machine.
   thread's active target tab; a tab no longer drawn is uncast at the end of that frame. The
   JPEG is decoded off the UI thread, and the frame is acknowledged once it is drawn.
 - The toolbar has back, forward, reload or stop, and the address. A cast that ended, or whose
-  window on the target is covered or minimized, says so over the last picture. Losing the
+  page the browser on the target cannot draw at all, says so over the last picture (a covered
+  or minimized window keeps casting, P732). Losing the
   connection to the hub ends the cast. Reattaching to that hub keeps the target tabs,
   selection and last picture while the window refreshes the thread's tabs. **Show again**
   starts a new cast. The window drops its local browser tabs on reattach and all tabs
@@ -622,21 +623,48 @@ Leaving the tab or backgrounding the client stops the cast.
 - Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1`, acknowledged
   only when the client has the frame; only to a client that shows the tab; bulk class; not
   journaled. The viewport follows the client that last interacted. The picture can grow with
-  the pane or display scale without restarting the cast. The window fits both CSS-pixel
-  and device-pixel images to the pane.
+  the pane or display scale without restarting the cast, and without input: a client sends a
+  new viewport as soon as its pane changes size (full screen, a divider, a rotated phone). The
+  page's viewport follows the pane through device-metrics emulation; **the browser window on
+  the target is left alone** (never moved or resized: it is the user's own window; P732), and
+  the picture has the pane's size whatever the window's (a 1600×1000 page from a 900×700
+  window, measured). The window fits both CSS-pixel and device-pixel images to the pane. Each
+  frame reports its JPEG's own pixel size.
+- **Covered, minimized or on another workspace (P732).** For the cast's life the tab has
+  DevTools focus emulation on (`Emulation.setFocusEmulationEnabled`): the page believes itself
+  focused and visible (`document.hasFocus()`, `visibilityState`), keeps running animation
+  frames and timers, and the screencast keeps its rate. HIRD turns it off when the cast ends;
+  the browser drops it by itself when the debugger detaches (Cancel on its bar, a lost
+  bridge). Measured on Edge 158 (X11 and Wayland, 2026-12-14): a covered window went from
+  0 frames (and input that never completed) to 30 fps and 80 ms input-to-picture, the same as a
+  window in front; minimized, the same. **Unverified on Windows.**
 - Chrome can miss the final change while a frame waits for acknowledgement. After input,
-  viewport changes or a load, if no new frame arrives within 250 ms of the last change or
-  acknowledgement (whichever is later), `hirdd` asks for one JPEG of the visible page.
-  A native frame supersedes a pending screenshot. The client acknowledges either kind
-  once drawn. A screenshot never clears the covered-window notice or restarts the timer
-  on a static page.
-- A covered or minimized window gives no frames on Wayland, and on Windows when the browser was
-  not started with the anti-throttling switches (it is the user's browser, so HIRD cannot add
-  them; P634). Silence alone is not enough, since a page that does not change sends no frames
-  either: HIRD also asks the page for one `requestAnimationFrame`, which a covered or minimized
-  window does not run. Only then does it say so in words — "The window on the target is covered or minimized" —
-  and never switches host by itself. **Unverified on Windows through the extension**: it needs
-  an interactive Windows session.
+  viewport changes or a load, if no new frame arrives within 250 ms of the first change not
+  yet shown (or of the last acknowledgement, whichever is later), `hirdd` asks for one JPEG of
+  the visible page (a still). Continuous input does not push the still back. A native frame
+  supersedes a pending still. The client acknowledges either kind once drawn. A still
+  identical to the last picture is not sent.
+- **When the screencast is silent** anyway (the browser reports the screencast hidden, a
+  requested `requestAnimationFrame` does not run, two stills in a row were needed, or an input
+  event waits for a frame that does not come), `hirdd` follows the page with stills: one in
+  flight, at most one every 100 ms, after every change, and one look a second for the page's
+  own changes. A screenshot draws a hidden page (measured: 33 ms, fresh content, the window
+  not raised). Only when stills fail as well (twice in a row) does the client say so — "The
+  browser on the machine is not drawing this page right now" — and a picture clears it. HIRD
+  never switches host by itself.
+- A dispatched input event completes only with the page's next frame. If one has not
+  completed within 150 ms, `hirdd` asks for a 1×1 screenshot, which draws a frame and
+  completes it. Nothing more is sent while one is outstanding, so nothing can pile up in the
+  browser and land as a burst; stale movements behind it are dropped as usual. Held past 1 s,
+  everything waiting behind it is dropped except the release of a press already delivered, so
+  a press never stays without its release. A DevTools command cannot be withdrawn: an event
+  held by a page that never draws lands when it draws again.
+- **Open: a press raises the window.** A mouse press or a touch start through the DevTools
+  protocol activates the tab's window on Linux (X11: a covered window comes to the front, a
+  minimized one is restored), with or without focus emulation; keys, text, movement and wheel
+  do not. This predates P732. A tab that is not the active tab of its window receives presses
+  without the window coming forward (research, 2026-12-14), which a later change may use.
+  **Unverified on Windows.**
 - Input (P625, owner): per pointer event, touch from a finger and mouse from a mouse; samples
   carry their capture time and `hirdd` replays them at their spacing after a short playout
   delay, dropping what went stale in a stall, so a page never gets a burst. Text as inserted
