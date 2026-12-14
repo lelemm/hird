@@ -733,11 +733,14 @@ mod tests {
         ] {
             let cert = rcgen::generate_simple_self_signed([name.to_owned()]).unwrap();
             let sha256 = crate::tls::fingerprint(cert.cert.der().as_ref());
-            let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .with_safe_default_protocol_versions().unwrap()
                 .with_no_client_auth()
                 .with_single_cert(vec![cert.cert.der().clone()], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())))
                 .unwrap();
+            // The inspection closes as soon as TLS finishes. Avoid unread post-handshake
+            // tickets producing a TCP reset when the test bridge is dropped.
+            config.send_tls13_tickets = 0;
 
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
