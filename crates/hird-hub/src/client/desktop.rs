@@ -1,10 +1,12 @@
-//! A single bounded observer per viewer. The reader hands it whole binary
-//! frames. Its deadline, parsing and replies never run on the UI or hub loop.
+//! A single bounded relay endpoint per viewer: the observer for an observe grant, the calls
+//! preflight for a confirmed calls grant (P726). The reader hands it whole binary frames. Its
+//! deadlines, parsing and replies never run on the UI or hub loop.
 use super::{HubClient, RealtimeListener, RealtimeSender};
 use hird_protocol::{
     StreamId,
     attach::{DesktopRelayEvent as Event, DesktopRelayFrame as Frame},
 };
+use hird_core::desktop_relay::{Endpoint, RelayView};
 use std::{
     sync::{Arc, Mutex, Weak, mpsc},
     time::Instant,
@@ -14,12 +16,13 @@ pub(super) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub(super) struct Route {
     stream: StreamId,
-    status: Arc<Mutex<String>>,
+    view: Arc<Mutex<RelayView>>,
     _listener: RealtimeListener,
 }
 
 impl HubClient {
-    pub fn start_relay(&self, stream: StreamId) -> bool {
+    /// `calls`: the hub confirmed a calls grant (`teamsCalls` in the open result).
+    pub fn start_relay(&self, stream: StreamId, calls: bool) -> bool {
         let Ok(mut route) = self.observer.lock() else {
             return false;
         };
@@ -33,21 +36,21 @@ impl HubClient {
             // window because ACKs are returned only after dispatch.
             let _ = tx.try_send((Instant::now(), bytes));
         });
-        let status = Arc::new(Mutex::new(String::new()));
-        let active = Arc::downgrade(&status);
+        let view = Arc::new(Mutex::new(RelayView::default()));
+        let active = Arc::downgrade(&view);
         let wake = self.relay_wake.clone();
         let activity = self.liveness.clone();
         let worker = std::thread::Builder::new()
             .name("desktop-observer".into())
             .spawn(move || {
-                let _ = observe(&rx, &outbound, &active, &wake, activity.as_deref());
+                let _ = serve(Endpoint::new(calls), &rx, &outbound, &active, &wake, activity.as_deref());
             });
         if worker.is_err() {
             return false;
         }
         *route = Some(Route {
             stream,
-            status,
+            view,
             _listener: listener,
         });
         true
@@ -61,67 +64,93 @@ impl HubClient {
         }
     }
 
-    pub fn relay_status(&self, stream: StreamId) -> Option<String> {
+    pub fn relay_view(&self, stream: StreamId) -> Option<RelayView> {
         let route = self.observer.lock().ok()?;
-        let status = route
-            .as_ref()
-            .filter(|r| r.stream == stream)?
-            .status
-            .lock()
-            .ok()?;
-        (!status.is_empty()).then(|| status.clone())
+        let view = route.as_ref().filter(|r| r.stream == stream)?.view.lock().ok()?;
+        (!view.status.is_empty()).then(|| view.clone())
     }
 }
 
-fn observe(
+
+/// Every hub frame is acknowledged after its replies. When the route ends here (hidden,
+/// driver change, consent withdrawn, link loss) a held calls opening is closed, best effort,
+/// so Teams can fall back; the hub's own close and the viewer's renewal timeout cover a close
+/// that cannot be sent.
+pub(super) fn serve(
+    mut endpoint: Endpoint,
     rx: &mpsc::Receiver<(Instant, Vec<u8>)>,
     tx: &RealtimeSender,
-    active: &Weak<Mutex<String>>,
+    active: &Weak<Mutex<RelayView>>,
     wake: &Wake,
     activity: Option<&crate::liveness::Liveness>,
 ) -> Result<(), ()> {
     let send = |frame: Frame| tx.send(frame.encode().ok_or(())?).map_err(|_| ());
-    let mut observer = hird_core::desktop_relay::Observer::default();
+    let stop = |endpoint: &mut Endpoint| {
+        if let Some(close) = endpoint.stop(Instant::now()) {
+            let _ = send(close);
+        }
+    };
     send(Frame {
         channel_id: 0,
         generation: 0,
         event: Event::Ready,
     })?;
+    let mut shown = RelayView::default();
     loop {
-        let input = match observer.deadline() {
-            None => Some(rx.recv().map_err(|_| ())?),
+        let input = match endpoint.deadline() {
+            None => rx.recv().ok(),
             Some(deadline) => {
                 match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     Ok(data) => Some(data),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        stop(&mut endpoint);
+                        break;
+                    }
                 }
             }
         };
-        let Some(status) = active.upgrade() else {
+        let Some(view) = active.upgrade() else {
+            stop(&mut endpoint);
             break;
         };
-        if let Some((received, bytes)) = input {
-            let frame = Frame::decode(&bytes).ok_or(())?;
-            if let Some(reply) = observer.receive(&frame) {
-                send(reply)?;
-            }
-            send(Frame {
-                event: Event::Ack,
-                ..frame
-            })?;
-            if let Some(l) = activity {
-                l.relay_dispatch(bytes.len(), received.elapsed());
-            }
-        } else if let Some(close) = observer.expire(Instant::now()) {
-            send(close)?;
+        if endpoint.deadline().is_none() && input.is_none() {
+            // The listener is gone: the route was dropped.
+            stop(&mut endpoint);
+            break;
         }
-        let mut current = status.lock().map_err(|_| ())?;
-        if *current != observer.status() {
-            *current = observer.status().to_owned();
-            drop(current);
+        let result = (|| {
+            if let Some((received, bytes)) = input {
+                let Some(frame) = Frame::decode(&bytes) else {
+                    stop(&mut endpoint);
+                    return Err(());
+                };
+                for reply in endpoint.receive(&frame, Instant::now()) {
+                    send(reply)?;
+                }
+                send(Frame {
+                    event: Event::Ack,
+                    ..frame
+                })?;
+                if let Some(l) = activity {
+                    l.relay_dispatch(bytes.len(), received.elapsed());
+                }
+            }
+            for frame in endpoint.poll(Instant::now()) {
+                send(frame)?;
+            }
+            Ok(())
+        })();
+        let next = endpoint.view();
+        if next != shown {
+            shown = next.clone();
+            if let Ok(mut current) = view.lock() {
+                *current = next;
+            }
+            drop(view);
             wake();
         }
+        result?;
     }
     Ok(())
 }

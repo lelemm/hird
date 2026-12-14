@@ -253,6 +253,8 @@ struct Slot {
 pub struct HubAttach {
     slot: Arc<Mutex<Slot>>,
     outbox: VecDeque<Message>,
+    /// The device-local Teams consent (P726), beside the device's drafts.
+    consent: Option<crate::teams_consent::Consent>,
 }
 
 impl std::fmt::Debug for HubAttach {
@@ -472,6 +474,7 @@ impl HubAttach {
     }
 
     fn launch(config: AttachConfig, waker: Waker, after_shutdown: bool, load_drafts: bool) -> Self {
+        let consent = Some(crate::teams_consent::Consent::open(&config.paths.data_dir));
         let slot: Arc<Mutex<Slot>> = Arc::default();
         let s = slot.clone();
         let spawned = std::thread::Builder::new().name("hird-attach".into()).spawn(move || {
@@ -502,7 +505,7 @@ impl HubAttach {
         {
             g.error = Some(format!("could not start a thread: {e}"));
         }
-        Self { slot, outbox: VecDeque::new() }
+        Self { slot, outbox: VecDeque::new(), consent }
     }
 
     /// Race only a TCP attach. A connect alone is insufficient (a proxy or
@@ -525,7 +528,7 @@ impl HubAttach {
             }
         });
         if let Err(e) = spawned && let Ok(mut g) = slot.lock() { g.error = Some(e.to_string()); }
-        Self { slot, outbox: VecDeque::new() }
+        Self { slot, outbox: VecDeque::new(), consent: None }
     }
 
     pub(crate) fn screen_woke(&self) {
@@ -543,7 +546,7 @@ impl HubAttach {
     /// An attempt that never ends (tests: a connect stuck on a path that went away).
     #[cfg(test)]
     pub(crate) fn stuck() -> Self {
-        Self { slot: Arc::default(), outbox: VecDeque::new() }
+        Self { slot: Arc::default(), outbox: VecDeque::new(), consent: None }
     }
 
     /// Where the connection is.
@@ -634,16 +637,26 @@ impl HubLink for HubAttach {
         }
     }
 
-    fn start_relay(&mut self, stream: hird_protocol::StreamId) -> bool {
-        self.slot.lock().is_ok_and(|g| g.client.as_ref().is_some_and(|c| c.start_relay(stream)))
+    fn start_relay(&mut self, stream: hird_protocol::StreamId, calls: bool) -> bool {
+        self.slot.lock().is_ok_and(|g| g.client.as_ref().is_some_and(|c| c.start_relay(stream, calls)))
     }
 
     fn stop_relay(&mut self, stream: hird_protocol::StreamId) {
         if let Ok(g) = self.slot.lock() && let Some(c) = &g.client { c.stop_relay(stream); }
     }
 
-    fn relay_status(&mut self, stream: hird_protocol::StreamId) -> Option<String> {
-        self.slot.lock().ok()?.client.as_ref()?.relay_status(stream)
+    fn relay_view(&mut self, stream: hird_protocol::StreamId) -> Option<hird_core::desktop_relay::RelayView> {
+        self.slot.lock().ok()?.client.as_ref()?.relay_view(stream)
+    }
+
+    fn teams_consent(&mut self) -> bool {
+        self.consent.as_ref().is_some_and(crate::teams_consent::Consent::granted)
+    }
+
+    fn set_teams_consent(&mut self, granted: bool) {
+        if let Some(c) = &mut self.consent {
+            c.set(granted);
+        }
     }
 
     fn pace_pictures(&mut self, stream: Option<hird_protocol::StreamId>) -> bool {
@@ -678,16 +691,24 @@ impl HubLink for SharedAttach {
         }
     }
 
-    fn start_relay(&mut self, stream: hird_protocol::StreamId) -> bool {
-        self.0.lock().is_ok_and(|mut a| a.start_relay(stream))
+    fn start_relay(&mut self, stream: hird_protocol::StreamId, calls: bool) -> bool {
+        self.0.lock().is_ok_and(|mut a| a.start_relay(stream, calls))
     }
 
     fn stop_relay(&mut self, stream: hird_protocol::StreamId) {
         if let Ok(mut a) = self.0.lock() { a.stop_relay(stream); }
     }
 
-    fn relay_status(&mut self, stream: hird_protocol::StreamId) -> Option<String> {
-        self.0.lock().ok()?.relay_status(stream)
+    fn relay_view(&mut self, stream: hird_protocol::StreamId) -> Option<hird_core::desktop_relay::RelayView> {
+        self.0.lock().ok()?.relay_view(stream)
+    }
+
+    fn teams_consent(&mut self) -> bool {
+        self.0.lock().is_ok_and(|mut a| a.teams_consent())
+    }
+
+    fn set_teams_consent(&mut self, granted: bool) {
+        if let Ok(mut a) = self.0.lock() { a.set_teams_consent(granted); }
     }
 
     fn pace_pictures(&mut self, stream: Option<hird_protocol::StreamId>) -> bool {

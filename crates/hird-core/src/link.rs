@@ -16,14 +16,21 @@ pub trait HubLink {
     /// Queue raw bytes on a data stream (terminal input, docs/13-terminal.md). Links without
     /// data streams drop them.
     fn send_data(&mut self, _stream: StreamId, _bytes: Vec<u8>) {}
-    /// Install the private observer on the attach reader before granting credit.
-    fn start_relay(&mut self, _stream: StreamId) -> bool {
+    /// Install the private relay endpoint on the attach reader before granting credit: the
+    /// observer, or with `calls` (a confirmed calls grant) the calls preflight.
+    fn start_relay(&mut self, _stream: StreamId, _calls: bool) -> bool {
         false
     }
     fn stop_relay(&mut self, _stream: StreamId) {}
-    fn relay_status(&mut self, _stream: StreamId) -> Option<String> {
+    fn relay_view(&mut self, _stream: StreamId) -> Option<crate::desktop_relay::RelayView> {
         None
     }
+    /// The user's consent, on this device, to use it for Teams calls (P726). Stored by the
+    /// window beside its device-local files, never on the hub.
+    fn teams_consent(&mut self) -> bool {
+        false
+    }
+    fn set_teams_consent(&mut self, _granted: bool) {}
     /// Enable picture fragmentation on a link that can return credit from its reader.
     fn pace_pictures(&mut self, _stream: Option<StreamId>) -> bool { false }
     /// The next raw data frame from the hub (terminal output), if one has arrived.

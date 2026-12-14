@@ -15,13 +15,51 @@ use std::{
 pub const OBSERVE_TEAMS: &str = "Observe Teams media offer (experimental)";
 pub const OBSERVE_TEAMS_HELP: &str = "Applies on the next connection. This won’t restart the session. HIRD has no media engine yet. Observing the offer may degrade Teams calls.";
 
+/// The three-way Teams setting (P725). Wording approved by the owner.
+pub const TEAMS_OFF: &str = "Off";
+pub const TEAMS_OBSERVE: &str = "Observe Teams media offer";
+pub const TEAMS_CALLS: &str = "Use this device for Teams calls (experimental)";
+pub const TEAMS_APPLIES: &str = "Applies at the next connection";
+pub const TEAMS_CALLS_NOTE: &str = "HIRD answers Teams' media offer on this device; calls are not expected to work yet.";
+/// The separate local consent (P726), kept on this device.
+pub const TEAMS_CONSENT: &str = "Allow this device to answer Teams' media offer";
+pub const TEAMS_CAMERA_UNAVAILABLE: &str = "The camera is not available for Teams calls yet.";
+pub const TEAMS_NO_CALL: &str = "No Teams call is running on this device.";
+
+/// Why this viewer cannot offer Teams calls, if it cannot (P726).
+pub fn teams_calls_unavailable(entry: &DesktopEntry) -> Option<&'static str> {
+    if entry.teams_calls.is_none() {
+        Some("This hub can only observe Teams' media offer. Update it to use calls.")
+    } else if !crate::desktop_relay::ENGINE {
+        Some("This build of HIRD has no Teams call endpoint.")
+    } else if cfg!(windows) {
+        Some("On Windows, HIRD only observes Teams' media offer.")
+    } else {
+        None
+    }
+}
+
+pub fn teams_mode(entry: &DesktopEntry) -> DesktopTeamsMode {
+    match (entry.teams_calls, entry.observe_teams) {
+        (Some(true), _) => DesktopTeamsMode::Calls,
+        (_, true) => DesktopTeamsMode::Observe,
+        _ => DesktopTeamsMode::Off,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Desktops {
     pub entries: BTreeMap<DesktopRef, DesktopEntry>,
     pub selected: Option<DesktopRef>,
     pub stream: Option<StreamId>,
     pub(crate) relay_stream: Option<StreamId>,
-    pub(crate) relay_status: Option<String>,
+    pub(crate) relay_view: Option<crate::desktop_relay::RelayView>,
+    /// The open result confirmed a calls grant for the running relay.
+    pub(crate) relay_calls: bool,
+    /// The device-local Teams consent, as last read from the link.
+    pub(crate) consent: Option<bool>,
+    /// A refusal of a call control (mute, camera), shown in place of the relay status.
+    pub teams_notice: Option<String>,
     pub error: Option<String>,
     pub keyboard: bool,
     pub direct_touch: bool,
@@ -36,7 +74,34 @@ pub struct Desktops {
 
 impl Desktops {
     pub fn teams_status(&self) -> Option<&str> {
-        self.relay_status.as_deref()
+        self.relay_view.as_ref().map(|v| v.status.as_str())
+    }
+
+    /// The sanitized structural trace; counts and timings only with `diagnostics`.
+    pub fn teams_trace(&self, diagnostics: bool) -> Option<String> {
+        let v = self.relay_view.as_ref()?;
+        let mut trace = v.trace.clone()?;
+        if diagnostics && let Some(d) = &v.diagnostics {
+            trace.push_str("diagnostics: ");
+            trace.push_str(d);
+            trace.push('\n');
+        }
+        Some(trace)
+    }
+
+    /// True only while a Teams call on this device has audio running. Always false while the
+    /// port has no engine: the preflight never starts audio.
+    pub fn teams_audio_active(&self) -> bool {
+        self.relay_view.as_ref().is_some_and(|v| v.audio_active)
+    }
+
+    pub fn teams_consent(&self) -> bool {
+        self.consent == Some(true)
+    }
+
+    /// The running relay is a confirmed calls grant.
+    pub fn teams_calls_granted(&self) -> bool {
+        self.relay_calls && self.relay_stream.is_some()
     }
 
     /// Coalesced independently of picture delivery and acknowledgements.

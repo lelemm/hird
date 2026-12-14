@@ -156,7 +156,7 @@ async fn run(samples: u64) {
             core.desktop_pump_relay(&desk);
             // Replacing the listener for this synthetic test retires the
             // echo callback without changing ownership on the hub.
-            assert!(viewer.start_relay(stream));
+            assert!(viewer.start_relay(stream, false));
         } else {
             assert!(matches!(
                 command,
@@ -186,8 +186,8 @@ async fn run(samples: u64) {
                 }
             }
             while !viewer
-                .relay_status(stream)
-                .is_some_and(|s| s.contains("1.2.3"))
+                .relay_view(stream)
+                .is_some_and(|v| v.status.contains("1.2.3"))
             {
                 wake.notified().await;
             }

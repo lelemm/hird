@@ -1,6 +1,7 @@
 //! One picture stream per visible desktop. Late opens must be hidden too.
 use super::{Call, Client};
-use crate::desktops::Size;
+use crate::desktops::{self, Size};
+use crate::desktop_relay;
 use hird_protocol::{
     StreamId,
     attach::{names as n, *},
@@ -49,6 +50,9 @@ impl Client {
             return;
         }
         self.desktops.opening = true;
+        let consent = self.teams_consent();
+        let calls_mode = self.desktops.entries.get(&desktop).is_some_and(|e| desktops::teams_mode(e) == DesktopTeamsMode::Calls);
+        let teams_calls = desktop_relay::offer_calls(desktop_relay::ENGINE, cfg!(windows), calls_mode, consent);
         self.desktop_request(
             n::DESKTOP_OPEN,
             json!(DesktopOpenParams {
@@ -57,8 +61,8 @@ impl Client {
                 adaptive_tiles: true,
                 client_pointer: true,
                 teams_relay: true,
-                // Offered only by a viewer with a call engine and local consent (P725).
-                teams_calls: false,
+                // Offered only by a viewer with a call engine and local consent (P725, P726).
+                teams_calls,
                 desktop,
                 width: size.width,
                 height: size.height,
@@ -101,19 +105,59 @@ impl Client {
         }
     }
 
+    /// The user's consent on this device to answer Teams' media offer (P726).
+    pub fn teams_consent(&mut self) -> bool {
+        let granted = self.link.teams_consent();
+        self.desktops.consent = Some(granted);
+        granted
+    }
+
+    /// Given or withdrawn on this device; offered at the next connection. Withdrawing ends a
+    /// running calls relay at once, which closes its opening so Teams falls back.
+    pub fn desktop_teams_consent(&mut self, granted: bool) {
+        self.link.set_teams_consent(granted);
+        self.desktops.consent = Some(granted);
+        if !granted && self.desktops.relay_calls {
+            self.stop_desktop_relay();
+        }
+    }
+
+    /// Calls can be chosen for the selected desktop on this viewer (P726).
+    pub fn teams_calls_available(&self) -> bool {
+        self.desktops.current().is_some_and(|e| desktops::teams_calls_unavailable(e).is_none())
+    }
+
+    /// True only while a Teams call on this device has audio running (always false with the
+    /// preflight). The RDP sound path gates on this.
+    pub fn teams_audio_active(&self) -> bool {
+        self.desktops.teams_audio_active()
+    }
+
+    /// The trace the owner may copy; counts and timings only with diagnostic telemetry on.
+    pub fn teams_trace(&self) -> Option<String> {
+        self.desktops.teams_trace(self.state.hub.diagnostic_telemetry == Some(true))
+    }
+
     pub(super) fn stop_desktop_relay(&mut self) {
         if let Some(stream) = self.desktops.relay_stream.take() {
             self.link.stop_relay(stream);
         }
-        self.desktops.relay_status = None;
+        self.desktops.relay_view = None;
+        self.desktops.relay_calls = false;
+        self.desktops.teams_notice = None;
     }
 
     pub(super) fn poll_desktop_relay(&mut self) -> bool {
+        // The device file is read off the UI thread; show its answer once it arrives.
+        if self.desktops.selected.is_some() && self.desktops.consent != Some(self.link.teams_consent()) {
+            self.teams_consent();
+            return true;
+        }
         if let Some(stream) = self.desktops.relay_stream
-            && let Some(status) = self.link.relay_status(stream)
-            && self.desktops.relay_status.as_ref() != Some(&status)
+            && let Some(view) = self.link.relay_view(stream)
+            && self.desktops.relay_view.as_ref() != Some(&view)
         {
-            self.desktops.relay_status = Some(status);
+            self.desktops.relay_view = Some(view);
             return true;
         }
         false
@@ -265,11 +309,16 @@ impl Client {
                         && p.stream.0 & RELAY_STREAM_BIT == 0
                         && stream.0 == (p.stream.0 | RELAY_STREAM_BIT)
                     {
-                        if self.link.start_relay(stream) {
+                        // A calls grant only answers an offer this viewer made.
+                        let calls = p.teams_calls && self.desktops.consent == Some(true) && desktop_relay::ENGINE && !cfg!(windows);
+                        if self.link.start_relay(stream, calls) {
                             self.desktops.relay_stream = Some(stream);
+                            self.desktops.relay_calls = calls;
                         } else {
-                            self.desktops.relay_status =
-                                Some("Teams observation unavailable.".into());
+                            self.desktops.relay_view = Some(desktop_relay::RelayView {
+                                status: "Teams relay unavailable.".into(),
+                                ..Default::default()
+                            });
                         }
                     }
                 }
@@ -322,6 +371,8 @@ mod tests {
     struct RelayLink {
         requests: Vec<(String, Value)>,
         routes: Vec<(StreamId, bool)>,
+        calls: Vec<bool>,
+        consent: bool,
         input: Vec<(StreamId, Vec<u8>)>,
     }
 
@@ -334,18 +385,75 @@ mod tests {
         fn poll(&mut self) -> Option<Message> {
             None
         }
-        fn start_relay(&mut self, stream: StreamId) -> bool {
+        fn start_relay(&mut self, stream: StreamId, calls: bool) -> bool {
             self.borrow_mut().routes.push((stream, true));
+            self.borrow_mut().calls.push(calls);
             true
+        }
+        fn teams_consent(&mut self) -> bool {
+            self.borrow().consent
+        }
+        fn set_teams_consent(&mut self, granted: bool) {
+            self.borrow_mut().consent = granted;
         }
         fn stop_relay(&mut self, stream: StreamId) {
             self.borrow_mut().routes.push((stream, false));
         }
-        fn relay_status(&mut self, _: StreamId) -> Option<String> {
-            Some("Waiting".into())
+        fn relay_view(&mut self, _: StreamId) -> Option<crate::desktop_relay::RelayView> {
+            Some(crate::desktop_relay::RelayView { status: "Waiting".into(), ..Default::default() })
         }
         fn poll_data(&mut self) -> Option<(StreamId, Vec<u8>)> {
             self.borrow_mut().input.pop()
+        }
+    }
+
+    fn open_calls_desktop(client: &mut Client, calls_mode: bool) {
+        let id = crate::desktops::address("lab".into(), "host").unwrap();
+        let entry: DesktopEntry = serde_json::from_value(json!({
+            "target":"lab","host":"host","port":3389,"kind":"typed","state":"connected",
+            "observeTeams":true, "teamsCalls": calls_mode
+        }))
+        .unwrap();
+        client.desktops.entries.insert(id.clone(), entry);
+        client.desktop_select(id);
+        client.desktop_open(Size { width: 1024, height: 768, scale: None });
+        let generation = client.desktops.generation;
+        client.desktop_reply(Request::Open, generation, Ok(json!({"stream":2,"relayStream":2 | RELAY_STREAM_BIT,
+            "teamsCalls": true, "desktop":{"target":"lab","host":"host","port":3389,"kind":"typed",
+            "state":"connected","observeTeams":true,"teamsCalls":calls_mode}})));
+    }
+
+    #[test]
+    fn calls_are_offered_only_after_local_consent_in_calls_mode_on_an_engine_build() {
+        let link = Rc::new(RefCell::new(RelayLink::default()));
+        let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("calls"));
+        let offered = |link: &Rc<RefCell<RelayLink>>| {
+            link.borrow().requests.iter().rev().find(|(m, _)| m == n::DESKTOP_OPEN).map(|(_, p)| p["teamsCalls"] == true).unwrap()
+        };
+        // Calls mode without consent: observe only.
+        open_calls_desktop(&mut client, true);
+        assert!(!offered(&link));
+        assert_eq!(link.borrow().calls.last(), Some(&false), "a grant without our offer is never hosted as calls");
+        client.desktop_hide();
+        // Consent without calls mode: observe only.
+        client.desktop_teams_consent(true);
+        assert!(link.borrow().consent, "consent is kept by the link, on this device");
+        open_calls_desktop(&mut client, false);
+        assert!(!offered(&link));
+        client.desktop_hide();
+        // Both: offered on an engine build that is not Windows.
+        open_calls_desktop(&mut client, true);
+        let expected = crate::desktop_relay::ENGINE && !cfg!(windows);
+        assert_eq!(offered(&link), expected);
+        assert_eq!(client.teams_calls_available(), expected);
+        assert_eq!(client.desktops.teams_calls_granted(), expected);
+        assert!(!client.teams_audio_active());
+        // Withdrawing consent ends a calls relay at once.
+        let before = link.borrow().routes.len();
+        client.desktop_teams_consent(false);
+        if expected {
+            assert_eq!(link.borrow().routes.len(), before + 1);
+            assert!(!client.desktops.teams_calls_granted());
         }
     }
 
