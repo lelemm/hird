@@ -76,6 +76,9 @@ interface OpenTab {
 
 interface AgentTab {
   name: string;
+  /** The current agent call sent input, a load or its own script (P750): an interruption
+   *  leaves its outcome unknown. */
+  acted?: boolean;
   threadId: string;
   pairing: string;
   tabId: number;
@@ -577,12 +580,11 @@ export class TargetBrowserService {
       await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* already gone */ });
       return { kind: "close" };
     }
-    const wasAttached = tab.attached;
     try {
       return await this.runExisting(conn, tab, action);
     } catch (e) {
       if (!foreignFrame(e)) throw e;
-      return await this.foreignFallback(p.threadId, conn, tab, action, wasAttached);
+      return await this.foreignFallback(p.threadId, conn, tab, action);
     }
   }
 
@@ -594,14 +596,14 @@ export class TargetBrowserService {
    * origin: the next refusal on that origin is said in words, and a reopened tab refused too is
    * closed (HIRD opened it). The user's own tabs are never closed.
    */
-  private async foreignFallback(threadId: string, conn: Connection, tab: AgentTab, action: BrowserAction, wasAttached: boolean): Promise<BrowserCallResult> {
+  private async foreignFallback(threadId: string, conn: Connection, tab: AgentTab, action: BrowserAction): Promise<BrowserCallResult> {
     const name = tab.name;
     const reads = action.kind === "snapshot" || action.kind === "screenshot" || action.kind === "console" || action.kind === "network";
     // While the user has taken control, a call that acts stays refused (P735), as on any tab.
     const blocked = tab.agent?.input.blockedReason;
     if (!reads && blocked) throw new RpcError("invalid_params", blocked);
     // An action may have been under way when the browser took the tab away.
-    const partial = !reads && wasAttached && action.kind !== "navigate";
+    const partial = !reads && tab.acted === true;
     const lost = partial ? ` Its outcome on tab ${name} is unknown: the browser took HIRD's control away while it ran.` : "";
     const url = tab.url;
     let origin = "";
@@ -611,8 +613,6 @@ export class TargetBrowserService {
     if (tried.has(origin)) {
       throw new RpcError(partial ? "outcome_unknown" : "internal_error", `${foreignWords(name)}${lost} HIRD already opened a page of ${origin} in a new tab for this thread once and will not open another; ask the user to turn off the other extension for this site, or carry on without it.`);
     }
-    tried.add(origin);
-    this.reopened.set(threadId, tried);
     let fresh: AgentTab | undefined;
     const refusedAgain = async () => {
       if (fresh) {
@@ -624,6 +624,9 @@ export class TargetBrowserService {
     try {
       const opened = await this.openTab(threadId, conn, url);
       fresh = opened.tab;
+      // Spent only once a tab really opened: another failure leaves the try for later.
+      tried.add(origin);
+      this.reopened.set(threadId, tried);
       await this.waitLoad(opened.tab, opened.started);
       // A frame added once the page is idle takes the tab away after the load: look.
       await new Promise(r => setTimeout(r, FOREIGN_SETTLE_MS));
@@ -651,6 +654,7 @@ export class TargetBrowserService {
   private readonly castReopened = new Set<string>();
 
   private async runExisting(conn: Connection, tab: AgentTab, action: BrowserAction): Promise<BrowserCallResult> {
+    tab.acted = false;
     if (!tab.attached) await this.attach(conn, tab);
     await this.holdFocus(conn, tab);
     try {
@@ -890,12 +894,12 @@ export class TargetBrowserService {
         if (!foreignFrame(e) || !/^https?:/i.test(tab.url)) throw e;
         // Once per tab: Show again or another device's cast does not open more tabs.
         if (this.castReopened.has(tab.name)) throw new RpcError("internal_error", FOREIGN_CAST_AGAIN);
-        this.castReopened.add(tab.name);
         // P750: the user's tab cannot be shown; open its address once in a new tab of the
         // thread (it appears in the tab strip) and say why. Never a loop.
         let opened: { tab: AgentTab; started: number } | undefined;
         try {
           opened = await this.openTab(p.threadId, conn, tab.url);
+          this.castReopened.add(tab.name);
           this.castReopened.add(opened.tab.name);
           await this.waitLoad(opened.tab, opened.started);
           // A frame an extension adds once the page is idle detaches HIRD after the load: look.
@@ -1223,7 +1227,12 @@ export class TargetBrowserService {
   }
 
   private driver(conn: Connection, tab: AgentTab): TabDriver {
-    const send = (method: string, params?: Record<string, unknown>) => conn.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
+    const send = (method: string, params?: Record<string, unknown>) => {
+      // Whether the page may have changed: input, a load, or the agent's own script (P750).
+      if (/^Input\.|^Page\.(navigate|reload|navigateToHistoryEntry|stopLoading)$/.test(method)
+        || (method === "Runtime.evaluate" && params?.userGesture === true)) tab.acted = true;
+      return conn.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
+    };
     return {
       send,
       state: () => this.wire(tab),

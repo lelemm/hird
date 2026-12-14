@@ -585,11 +585,13 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   in a new HIRD tab. A call that only reads (snapshot, screenshot, console, network) runs there
   and its result begins by saying so and naming the new tab. A call that acts is **not**
   replayed on a page the agent has not seen: the agent is told the new tab and to look at it
-  first; if the browser took the tab away while that action ran, its outcome on the old tab is
-  `outcome_unknown`. This happens once per thread and origin: the next refusal on that origin is
+  first; if the browser took the tab away after the action had sent input, a load or its script,
+  its outcome on the old tab is `outcome_unknown`. The once is spent only when a new tab really
+  opened. This happens once per thread and origin: the next refusal on that origin is
   said in words, and a reopened tab refused too is closed (HIRD opened it; the user's own tabs
   are never closed). While the user has taken control of a tab, an action on it stays refused
-  and nothing opens. A new tab from `browser_open` that is refused is said in words. The user's
+  and nothing opens; a read (snapshot, screenshot) still may open the new tab and run there, since
+  it changes nothing on the page (P735). A new tab from `browser_open` that is refused is said in words. The user's
   cast does the same once per tab (Show again does not open more): the address opens in a new
   tab of the thread, shown in the tab strip, with a notice saying why; if that tab is refused
   too, HIRD closes it and the notice says so.

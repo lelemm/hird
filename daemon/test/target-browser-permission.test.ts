@@ -454,3 +454,49 @@ test("a refused tab under the user's control opens nothing; one lost mid-action 
     await done();
   }
 });
+
+// P750 (review): an action interrupted after it started on a tab HIRD only just attached is an
+// unknown outcome too; and a reopen that failed for another reason does not spend the once.
+test("an action lost right after attaching is unknown; a failed reopen leaves the once for later", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d, "p-work");
+    fake.tabs.push({ tabId: 3, windowId: 1, url: "https://third.example/", title: "Third", status: "complete" });
+    const service = d.core.targetBrowser as any;
+    const conn = service.bridge.connections.get("p-work");
+    const inner = conn.call;
+    let mode: "none" | "midAction" | "attach" = "none";
+    let failOpen = false;
+    conn.call = async (op: string, args: any) => {
+      const foreign = new Error("Cannot access a chrome-extension:// URL of different extension");
+      if (mode === "midAction" && op === "debugger.send" && args.params?.userGesture === true) throw foreign;
+      if (mode === "attach" && op === "debugger.attach" && args.tabId !== 99) throw foreign;
+      if (failOpen && (op === "tabs.create" || op === "windows.create")) throw new Error("the window went away");
+      return inner(op, args);
+    };
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-work", threadId);
+    const listed = await call(d, threadId, "browser_list");
+    const intranet = /(tb-[a-z0-9]+-1)\b/.exec(listed.text)?.[1];
+    const third = /(tb-[a-z0-9]+-3)\b/.exec(listed.text)?.[1];
+    assert.ok(intranet && third, listed.text);
+
+    // Not attached before this call: attach works, the script starts, then the tab is lost.
+    mode = "midAction";
+    const lost = await call(d, threadId, "browser_eval", { tab: intranet, expression: "1" });
+    assert.equal(lost.isError, true);
+    assert.match(lost.text, /Its outcome on tab tb-[a-z0-9]+-1 is unknown/);
+
+    // A reopen that fails for another reason does not spend the once for that origin.
+    mode = "attach";
+    failOpen = true;
+    const first = await call(d, threadId, "browser_snapshot", { tab: third });
+    assert.equal(first.isError, true);
+    assert.doesNotMatch(first.text, /already opened/);
+    failOpen = false;
+    const second = await call(d, threadId, "browser_snapshot", { tab: third });
+    assert.doesNotMatch(second.text, /already opened a page of https:\/\/third\.example/, second.text);
+  } finally {
+    await done();
+  }
+});
