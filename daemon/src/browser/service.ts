@@ -14,9 +14,11 @@ import { writeAtomic } from "../util/fsx.js";
 import { Cast } from "./cast.js";
 import { RpcError } from "../protocol/rpc.js";
 import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, noTab, runOnTab, type Diagnostic, type TabDriver } from "./actions.js";
-import { Bridge, type Connection, type Pairing } from "./bridge.js";
+import { Bridge, BrowserRefusal, type Connection, type Pairing } from "./bridge.js";
 import { detectBrowsers, findInstance, openProfile, profilesOf, type BrowserKind } from "./profiles.js";
 
+/** How long a press waits for the check of whether it would raise the window (local calls). */
+const RAISE_CHECK_MS = 100;
 /** How long focus emulation outlasts an agent's last action on a tab. */
 const AGENT_FOCUS_MS = 3000;
 /** Why a click in the cast brought the browser window forward on the target (P733). */
@@ -463,7 +465,12 @@ export class TargetBrowserService {
     const host = await this.hostWindow(conn);
     let t0: OpenTab | undefined;
     if (host !== undefined) {
-      t0 = await conn.call("tabs.create", { url: "about:blank", active: false, windowId: host }).catch(() => undefined);
+      // Only a definite refusal falls back to a window: a timeout may have made the tab (P733,
+      // invariant 10), so it is reported, never followed by a second attempt.
+      t0 = await conn.call("tabs.create", { url: "about:blank", active: false, windowId: host }).catch((e: Error) => {
+        if (e instanceof BrowserRefusal) return undefined;
+        throw new RpcError("internal_error", `The browser did not confirm opening the tab (${e.message}); it may have opened one in that profile.`);
+      });
       if (typeof t0?.tabId !== "number") t0 = undefined;
       // A window that cannot hold tabs (a popup) puts it elsewhere, maybe in front: undo that.
       else if ((t0 as OpenTab & { active?: boolean }).active) { await conn.call("tabs.remove", { tabId: t0.tabId }).catch(() => {}); t0 = undefined; }
@@ -661,14 +668,17 @@ export class TargetBrowserService {
     const x = this.casts.get(p.cast);
     if (!x || x.cast.stopped) throw new RpcError("invalid_params", "That cast has ended.");
     const samples = Array.isArray(p.samples) ? p.samples.slice(0, 500) : [];
-    if (!x.raiseChecked && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) void this.checkRaise(p.cast);
+    // Read the window's state before the press can change it; a slow answer is not waited for long.
+    if (!x.raiseChecked && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) {
+      await Promise.race([this.checkRaise(p.cast), new Promise(r => setTimeout(r, RAISE_CHECK_MS))]);
+    }
     await x.cast.input(samples, p.viewport ?? undefined);
   }
 
   /**
    * A press on the selected tab of a window that is not in front brings that window forward on
-   * the target (P733); on any other tab it does not. Said once per cast, in words, without
-   * waiting for it and without changing the user's tabs or windows.
+   * the target (P733); on any other tab it does not. Said once per cast, in words, from the state
+   * read before the press goes out, and without changing the user's tabs or windows.
    */
   private async checkRaise(id: string): Promise<void> {
     const x = this.casts.get(id);

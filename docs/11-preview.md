@@ -557,7 +557,8 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   window per tab): the focused window, else one that is not minimized, else the one with the
   most tabs. The selected tab of that window stays selected, and the window is not raised. With
   no window, or when the browser puts the tab elsewhere or in front, it gets a window of its
-  own, unfocused, as before. It opens blank, gets `chrome.debugger`, console and network
+  own, unfocused, as before; a request the browser did not answer is reported to the caller (the
+  tab may exist) and never followed by a window. It opens blank, gets `chrome.debugger`, console and network
   watching, and then loads the address, so the page's first requests are seen. The user sees
   the tab in the tab strip and the debugging bar; Cancel on the bar detaches, and the next tool
   call attaches again.

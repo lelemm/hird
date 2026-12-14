@@ -7,11 +7,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { EventEmitter } from "node:events";
 import { RAISE_NOTICE, TargetBrowserService } from "../src/browser/service.js";
+import { BrowserRefusal } from "../src/browser/bridge.js";
 
 interface FakeWindow { id: number; state: string; focused: boolean }
 interface FakeTab { tabId: number; windowId: number; url: string; title: string; status: string; active: boolean }
 
-function setup(windows: FakeWindow[], tabs: FakeTab[]) {
+function setup(windows: FakeWindow[], tabs: FakeTab[], _features: Record<string, never> = {}, create?: () => Promise<never>) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tb-place-"));
   const notes: { method: string; params: any }[] = [];
   const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: (method, params) => notes.push({ method, params }) });
@@ -29,6 +30,7 @@ function setup(windows: FakeWindow[], tabs: FakeTab[]) {
       if (op === "tabs.get") return { ...tabs.find(t => t.tabId === args.tabId)! };
       if (op === "windows.get") { const w = windows.find(x => x.id === args.windowId)!; return { windowId: w.id, state: w.state, focused: w.focused }; }
       if (op === "tabs.create") {
+        if (create) return create();
         const t = { tabId: ++next, windowId: args.windowId, url: "about:blank", title: "", status: "complete", active: !!args.active };
         tabs.push(t);
         return { ...t };
@@ -88,6 +90,9 @@ test("a new tab is an inactive tab in the focused window, and a cast holds focus
       await sleep(20);
     }
     assert.equal(f.notes.filter(n => n.params?.notice === RAISE_NOTICE).length, 1, "said once");
+    const order = f.calls.map(c => c.op === "debugger.send" ? c.args.method : c.op);
+    const lastPress = order.lastIndexOf("Input.dispatchMouseEvent");
+    assert.ok(order.lastIndexOf("windows.get") < lastPress || lastPress === -1, "the window is read before the press goes out");
     assert.ok(!f.calls.some(c => c.op === "tabs.update" && c.args.active !== undefined), "the user's selection is never changed");
     await f.service.uncast("c1");
     await sleep(20);
@@ -106,5 +111,26 @@ test("a profile with no window gets an unfocused window of its own", async () =>
     assert.ok(!f.calls.some(c => c.op === "tabs.create"));
   } finally {
     await f.done();
+  }
+});
+
+test("an unanswered tabs.create is reported, never followed by a window; a refusal falls back", async () => {
+  const win = [{ id: 1, state: "normal", focused: true }];
+  const tab = [{ tabId: 1, windowId: 1, url: "https://a.example/", title: "A", status: "complete", active: true }];
+  const lost = setup(structuredClone(win), structuredClone(tab), {}, () => Promise.reject(new Error("tabs.create: the browser did not answer")));
+  try {
+    await lost.service.use("t1", lost.id);
+    await assert.rejects(lost.service.userTab("t1", { kind: "open", url: "https://example.org/" } as any), /may have opened one/);
+    assert.ok(!lost.calls.some(c => c.op === "windows.create"), "no second attempt (invariant 10)");
+  } finally {
+    await lost.done();
+  }
+  const refused = setup(structuredClone(win), structuredClone(tab), {}, () => Promise.reject(new BrowserRefusal("Tabs cannot be created in this window")));
+  try {
+    await refused.service.use("t1", refused.id);
+    await refused.service.userTab("t1", { kind: "open", url: "https://example.org/" } as any);
+    assert.ok(refused.calls.some(c => c.op === "windows.create"), "a definite refusal opens a window of its own");
+  } finally {
+    await refused.done();
   }
 });

@@ -81,6 +81,8 @@ export class Cast {
   private silent = false;
   /** Catch-up stills since the last native frame. */
   private catchUps = 0;
+  /** Counts viewport changes: a still taken across one is not shown. */
+  private viewGen = 0;
   private lastStill = -Infinity;
   /** The last picture sent, so an unchanged still is not sent again. */
   private lastData?: string;
@@ -302,8 +304,10 @@ export class Cast {
     this.capturing = true;
     this.lastStill = Date.now();
     if (++this.catchUps >= 2) this.silent = true;
-    const seq = this.seq;
-    const obsolete = () => this.ended || this.seq !== seq || this.dirty;
+    const seq = this.seq, view = this.viewGen;
+    // Superseded by a newer picture or a new viewport. Newer input is not a reason: the still is
+    // still newer than what the client shows, and the changes since get the next one.
+    const obsolete = () => this.ended || this.seq !== seq || this.viewGen !== view;
     let failed = false;
     try {
       const { width, height, scale } = metrics(this.viewport);
@@ -385,6 +389,7 @@ export class Cast {
     if (this.ended) return;
     if (viewport && JSON.stringify(viewport) !== JSON.stringify(this.viewport)) {
       this.viewport = viewport;
+      this.viewGen++;
       await this.applyViewport(viewport).catch(() => { /* reported by the next frame */ });
       this.changed();
     }
