@@ -1,6 +1,8 @@
 //! Desktops in the existing sidebar and shell. Session state lives in hird-core.
 mod chat;
 mod input;
+#[cfg(feature = "wgpu")]
+pub(crate) mod native_video;
 mod picture;
 use crate::{
     app::{Action, HirdApp, Surface},
@@ -14,9 +16,13 @@ use hird_core::{
     schedules::SidebarTab,
 };
 use hird_protocol::{TargetId, attach::*};
+#[cfg(feature = "desktop")]
+pub(crate) use picture::finish_video_workers;
 
 #[derive(Default)]
 pub(crate) struct View {
+    #[cfg(feature = "wgpu")]
+    pub(crate) video_gpu: Option<std::sync::Arc<native_video::Gpu>>,
     active: bool,
     pub(crate) layout: desktops::Layout,
     pub(crate) next_need: usize,
