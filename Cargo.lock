@@ -2639,6 +2639,7 @@ dependencies = [
  "hird-term",
  "hird-transport",
  "hird-winsys",
+ "iana-time-zone",
  "image",
  "png 0.17.16",
  "pollster",
@@ -2768,6 +2769,8 @@ name = "hird-rdp"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
+ "chrono-tz",
  "getrandom 0.3.4",
  "ironrdp-blocking",
  "ironrdp-connector",
@@ -2780,6 +2783,7 @@ dependencies = [
  "ironrdp-rdpei",
  "ironrdp-session",
  "ironrdp-svc",
+ "num-traits",
  "picky",
  "png 0.17.16",
  "rustls",

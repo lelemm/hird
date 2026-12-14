@@ -135,6 +135,11 @@ Everything else a mismatched client sends is refused with `hub_outdated` or `win
 The types live in `hird_protocol::attach` beside `HelloParams`. `crates/hird-hub/tests/host_update.rs`
 pins this behaviour.
 
+Within an accepted attach, the hub advertises `desktopTimeZone: true` in `hub/hello` (P734).
+A viewer sends optional `timeZone` in `hub/desktop/open` only after that advertisement.
+Older viewers omit the field and get the legacy RDP time zone data. The attach build gate
+still applies.
+
 The [stage-0 bootstrap line](02-architecture.md#stage-0) is frozen in the same spirit: it is a
 list of `key=value` tokens, new keys may be added, and unknown keys are ignored.
 

@@ -30,6 +30,7 @@ pub use ironrdp_graphics::pointer::DecodedPointer;
 pub use pointer::{Cursor, Pointer, Shape};
 mod relay;
 pub use relay::{RelayCommand, RelayEndpoint, RelayEvent, RelayHandle, relay_pair};
+mod time_zone;
 mod tls;
 mod touch;
 mod worker;
@@ -74,6 +75,14 @@ pub enum Method {
     RemoteScreen,
 }
 
+/// Device time at desktop open, from the viewer rather than the machine running RDP.
+#[derive(Clone, Debug)]
+pub struct ViewerTimeZone {
+    pub iana: Option<String>,
+    /// Minutes east of UTC.
+    pub offset_minutes: i16,
+}
+
 /// How to connect.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -90,6 +99,7 @@ pub struct Options {
     pub certificate: Option<String>,
     /// The desktop scale factor to ask for, in percent (100–500), if any.
     pub scale: Option<u32>,
+    pub time_zone: Option<ViewerTimeZone>,
 }
 
 /// A mouse button.

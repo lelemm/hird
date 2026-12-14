@@ -83,6 +83,9 @@ async fn run(samples: u64) {
             }
             tokio::select! {event=events.recv()=>core.handle(event.unwrap()), ()=wake.notified()=>{}}
         }
+        if method == attach::names::HELLO {
+            assert_eq!(result["desktopTimeZone"], true);
+        }
     }
     let opened: attach::DesktopOpenResult = serde_json::from_value(result).unwrap();
     let stream = opened.relay_stream.unwrap();

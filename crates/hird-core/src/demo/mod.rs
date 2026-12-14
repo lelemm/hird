@@ -304,6 +304,7 @@ impl DemoHub {
             client_id: None,
             moved_from: Vec::new(),
             hub_kind: None,
+            desktop_time_zone: None,
             thread_family_retention: None,
             thread_family_delete: None,
             thread_wake: None,
