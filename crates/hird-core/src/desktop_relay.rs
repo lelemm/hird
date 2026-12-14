@@ -30,6 +30,9 @@ pub struct RelayView {
     pub diagnostics: Option<String>,
     /// True only while a call has audio running. A preflight never does.
     pub audio_active: bool,
+    /// When the traced opening began, on this device's monotonic clock: layout changes are
+    /// placed against it in the exported trace.
+    pub opened: Option<std::time::Instant>,
 }
 
 /// The endpoint the relay worker hosts: the observer for an observe grant, the calls
@@ -112,6 +115,7 @@ impl Endpoint {
                 trace: (!c.trace().is_empty()).then(|| c.trace().export()),
                 diagnostics: Some(c.diagnostics()),
                 audio_active: c.audio_active(),
+                opened: c.trace_since(),
             },
         }
     }

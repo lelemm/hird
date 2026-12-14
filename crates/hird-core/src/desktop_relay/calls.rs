@@ -48,6 +48,8 @@ pub struct Caller {
     fallback_ms: Option<u64>,
     /// Engine trace events already copied into `trace` (dropped ones included).
     engine_seen: u64,
+    /// When the traced opening began.
+    trace_since: Option<Instant>,
 }
 
 impl std::fmt::Debug for Caller {
@@ -72,6 +74,7 @@ impl Default for Caller {
             stats: OpeningStats::default(),
             fallback_ms: None,
             engine_seen: 0,
+            trace_since: None,
         }
     }
 }
@@ -129,6 +132,11 @@ impl Caller {
 
     pub fn trace(&self) -> &Trace {
         &self.trace
+    }
+
+    /// When the traced opening began, if any opening was traced.
+    pub fn trace_since(&self) -> Option<Instant> {
+        self.trace_since
     }
 
     /// Counts and timings for diagnostic telemetry; shown only when it is on.
@@ -274,6 +282,7 @@ impl Caller {
                 pinged: false,
             });
             self.trace = Trace::default();
+            self.trace_since = Some(now);
             self.engine_seen = 0;
             let opened = self.engine.open(channel_id);
             self.drain_engine();
