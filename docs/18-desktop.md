@@ -272,6 +272,31 @@ never journaled, logged, cached or shown; `desktop/entraSignIn` is a secret meth
 frames never enter the compressed context (P616); and the hub drops the token as soon as
 the server has accepted the assertion.
 
+## Windows 365 and Azure Virtual Desktop sessions
+
+On a Windows 365 Cloud PC tested on 2026-12-14, the user's working session came through
+Windows App and the Windows 365 gateway. HIRD signed in over loopback with Entra on the classic
+`rdp-tcp` listener. The Windows account was the same and single-session-per-user was enabled.
+Windows disconnected the gateway client (Local Session Manager event 40, reason 5) and logged
+on a second session. Later HIRD connections rejoined that second session. An explicit Windows
+session switch returned 7069 (`ERROR_TS_INCOMPATIBLE_SESSIONS`). The sequence is consistent
+with a split between the reverse-connect and classic RDP stacks. Microsoft's error reference
+does not specify the internal compatibility rule.
+[Windows 365 transport](https://learn.microsoft.com/en-us/windows-365/enterprise/understanding-remote-desktop-protocol-traffic),
+[SxS stack](https://learn.microsoft.com/en-us/azure/virtual-desktop/troubleshoot-agent),
+[Windows error codes](https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--6000-8199-).
+
+The Entra primary refresh token renewed and the network checks passed in the HIRD session.
+Teams, Outlook and Edge were already running in the original session, and none of those
+processes were in the second. Separate sessions using the same profile may explain why those
+apps fail when opened again. The diagnostic did not inspect the apps' connection state.
+
+A direct HIRD connection can disconnect an active Windows App client without warning. The
+second session cannot be relied on for SSO-dependent apps or HIRD's Teams-call work in this
+configuration. Ordinary Windows PCs without a gateway stack are expected to avoid this session
+split. That expectation remains unverified. The [warning and gateway test](pending.md#windows-365-session-follow-ups)
+are on hold at the owner's request.
+
 ## Typed failures (P694)
 
 The session reports failures as values, not sentences, and the desktop chooses the next step
