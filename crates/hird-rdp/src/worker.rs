@@ -17,7 +17,7 @@ use ironrdp_dvc::DrdynvcClient;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::{Database, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp_pdu::geometry::InclusiveRectangle;
-use ironrdp_pdu::gcc::{ConnectionType, KeyboardType};
+use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, MultiTransportFlags};
 use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel, client_codecs_capabilities};
 use ironrdp_pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp_pdu::rdp::headers::ShareDataPdu;
@@ -180,7 +180,12 @@ fn config(options: &Options, method: &mut Method) -> Config {
         compression_type: None,
         enable_server_pointer: true,
         pointer_software_rendering: false,
-        multitransport_flags: None,
+        // Advertise UDP multitransport as mstsc and FreeRDP do, then decline the server's
+        // Initiate Multitransport Request (both sign-in paths call `skip_multitransport`), so
+        // the session stays on TCP and no UDP socket is opened. Without this block Windows
+        // fails, instead of queueing, a dynamic-channel write that falls inside a
+        // Deactivation-Reactivation and closes that channel for the rest of the session.
+        multitransport_flags: Some(MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR),
         support_dyn_vc_gfx_protocol: false,
     }
 }
@@ -706,6 +711,66 @@ mod tests {
         }
         assert!(resize.deadline.is_none());
         assert!(poll(&mut resize, 10000).is_none());
+    }
+
+    #[test]
+    fn advertises_udp_multitransport_in_the_gcc_request() {
+        use ironrdp_connector::Sequence as _;
+        use ironrdp_pdu::{mcs::ConnectInitial, nego, x224::{X224, X224Data}};
+        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+        let cfg = config(&options, &mut Method::RemoteScreen);
+        assert_eq!(cfg.multitransport_flags, Some(MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR));
+        let mut connector = ClientConnector::new(cfg, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        let mut buf = ironrdp_core::WriteBuf::new();
+        connector.step_no_input(&mut buf).unwrap();
+        buf.clear();
+        let confirm = ironrdp_core::encode_vec(&X224(nego::ConnectionConfirm::Response {
+            flags: nego::ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED,
+            protocol: nego::SecurityProtocol::SSL,
+        }))
+        .unwrap();
+        connector.step(&confirm, None, &mut buf).unwrap();
+        connector.mark_security_upgrade_as_done();
+        buf.clear();
+        let written = connector.step_no_input(&mut buf).unwrap();
+        let n = written.size().unwrap();
+        let X224(data) = ironrdp_core::decode::<X224<X224Data<'_>>>(&buf[..n]).unwrap();
+        let gcc = ironrdp_core::decode::<ConnectInitial>(&data.data).unwrap().conference_create_request.into_gcc_blocks();
+        assert_eq!(gcc.multi_transport_channel.map(|m| m.flags), Some(MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR));
+        assert!(gcc.message_channel.is_some());
+    }
+
+    #[test]
+    fn declines_the_servers_multitransport_request() {
+        use ironrdp_connector::ClientConnectorState;
+        use ironrdp_pdu::rdp::headers::{BasicSecurityHeader, BasicSecurityHeaderFlags};
+        use ironrdp_pdu::rdp::multitransport::{MultitransportRequestPdu, MultitransportResponsePdu, RequestedProtocol};
+        use ironrdp_pdu::{mcs::SendDataRequest, x224::X224};
+        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+        let mut connector = ClientConnector::new(config(&options, &mut Method::RemoteScreen), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        connector.state = ClientConnectorState::MultitransportPending {
+            io_channel_id: 1003,
+            user_channel_id: 1007,
+            message_channel_id: Some(1008),
+            request: MultitransportRequestPdu {
+                security_header: BasicSecurityHeader { flags: BasicSecurityHeaderFlags::TRANSPORT_REQ },
+                request_id: 7,
+                requested_protocol: RequestedProtocol::UdpFecR,
+                security_cookie: [0; 16],
+            },
+            requests_seen: 1,
+            soft_sync: false,
+        };
+        // Both sign-in paths (connect_finalize and finalize_entra) take this branch.
+        assert!(connector.should_perform_multitransport());
+        let mut buf = ironrdp_core::WriteBuf::new();
+        let n = connector.skip_multitransport(&mut buf).unwrap().size().unwrap();
+        let X224(request) = ironrdp_core::decode::<X224<SendDataRequest<'_>>>(&buf[..n]).unwrap();
+        assert_eq!(request.channel_id, 1008);
+        let response = ironrdp_core::decode::<MultitransportResponsePdu>(&request.user_data).unwrap();
+        assert_eq!(response.request_id, 7);
+        assert_eq!(response.hr_response, MultitransportResponsePdu::E_ABORT);
+        assert!(!connector.should_perform_multitransport());
     }
 
     #[test]
