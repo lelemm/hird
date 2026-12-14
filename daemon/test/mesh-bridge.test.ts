@@ -107,7 +107,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     assert.equal(unknown.error.code, -32601);
     const list = await mcp.request("tools/list", {});
     const names = list.result.tools.map((x: any) => x.name).sort();
-    assert.deepEqual(names, ["browser_click", "browser_close", "browser_console", "browser_eval", "browser_list", "browser_navigate", "browser_network", "browser_open", "browser_press", "browser_screenshot", "browser_snapshot", "browser_type", "connection_diagnostics", "create_skill", "decide_worker_plan", "find_thread", "import_theme", "list_models", "list_skills", "list_targets", "list_themes", "list_threads", "load_skill", "notify_when_done", "pr_checks", "pr_comments", "pr_create", "pr_get", "pr_list", "pr_reply", "pr_rerun_checks", "present_artifact", "preview_theme", "propose_schedule", "read_skill", "read_thread", "remove_skill", "search_threads", "select_theme", "send_message", "settle_thread", "spawn_thread", "stop_all", "stop_thread", "update_skill", "wait", "wake_me_in", "whoami"]);
+    assert.deepEqual(names, ["browser_click", "browser_close", "browser_console", "browser_drag", "browser_eval", "browser_list", "browser_move", "browser_navigate", "browser_network", "browser_open", "browser_press", "browser_screenshot", "browser_scroll", "browser_snapshot", "browser_type", "connection_diagnostics", "create_skill", "decide_worker_plan", "find_thread", "import_theme", "list_models", "list_skills", "list_targets", "list_themes", "list_threads", "load_skill", "notify_when_done", "pr_checks", "pr_comments", "pr_create", "pr_get", "pr_list", "pr_reply", "pr_rerun_checks", "present_artifact", "preview_theme", "propose_schedule", "read_skill", "read_thread", "remove_skill", "search_threads", "select_theme", "send_message", "settle_thread", "spawn_thread", "stop_all", "stop_thread", "update_skill", "wait", "wake_me_in", "whoami"]);
     const who = await mcp.request("tools/call", { name: "whoami", arguments: {}, _meta: { threadId: native } });
     assert.equal(who.result.isError, undefined);
     assert.match(who.result.content[0].text, new RegExp(`Address: local/${threadId}`));
@@ -271,6 +271,11 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
       ["browser_navigate", { tab: "a", history: "sideways" }], ["browser_click", { tab: "a" }], ["browser_click", { tab: "a", x: 1 }],
       ["browser_click", { tab: "a", ref: "1", selector: "b" }], ["browser_type", { tab: "a" }], ["browser_press", { tab: "a", key: "" }],
       ["browser_eval", { tab: "a", expression: "1", threadId: "other" }],
+      ["browser_click", { tab: "a", x: 1, y: 1, count: 4 }], ["browser_click", { tab: "a", x: 1, y: 1, button: "fourth" }],
+      ["browser_click", { tab: "a", ref: "e1", observation: "o1" }], ["browser_click", { tab: "a", x: 1, y: 1, modifiers: ["hyper"] }],
+      ["browser_move", { tab: "a", x: 1 }], ["browser_move", { tab: "a", x: -1, y: 1 }], ["browser_scroll", { tab: "a", x: 1, y: 1 }],
+      ["browser_drag", { tab: "a", path: [{ x: 1, y: 1 }] }], ["browser_drag", { tab: "a", path: [{ x: 1, y: 1 }, { x: 2 }] }],
+      ["browser_screenshot", { tab: "a", format: "gif" }],
     ] as const) {
       const start = c.messages.length;
       const r = await browser(name, args);

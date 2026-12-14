@@ -2,10 +2,18 @@
 // `chrome.debugger`. This is the window host's logic (crates/hird-app/src/preview_agent.rs,
 // `mod engine`) in TypeScript, so a tool behaves and fails the same whichever host serves it.
 import type {
-  BrowserAction, BrowserCallResult, BrowserConsole, BrowserNetwork, BrowserNetworkEntry, BrowserTab,
+  BrowserAction, BrowserCallResult, BrowserConsole, BrowserScreenshot, BrowserNetwork, BrowserNetworkEntry, BrowserTab,
 } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { CENTER_JS, FOCUS_JS, RECT_JS, SNAPSHOT_JS } from "./page-scripts.js";
+import { AgentInput, buttonName, click, drag, modifierMask, move, wheel, type Point, type Steps } from "./agent-input.js";
+import { Observations } from "./observation.js";
+
+/** An agent's input queue and pictures on one tab. */
+export interface AgentSide { input: AgentInput; pictures: Observations }
+export function agentSide(send: (method: string, params?: Record<string, unknown>) => Promise<any>, tab: () => string): AgentSide {
+  return { input: new AgentInput({ send }), pictures: new Observations(tab) };
+}
 
 /** How long `open` and `navigate` wait for the load before answering `loading: true`. */
 export const LOAD_LIMIT_MS = 20_000;
@@ -161,6 +169,8 @@ export interface TabDriver {
   history(step: "back" | "forward" | "reload"): Promise<void>;
   /** Resolves when the tab's load settled or the bound passed. */
   waitLoad(sinceMs: number): Promise<BrowserTab>;
+  /** The agent's input queue and pictures on this tab. */
+  agent(): AgentSide;
 }
 
 /** `Runtime.evaluate` of a page function applied to JSON arguments. */
@@ -191,9 +201,30 @@ async function cdp(tab: TabDriver, method: string, params: Record<string, unknow
   }
 }
 
-function clickEvents(x: number, y: number): [string, Record<string, unknown>][] {
-  return ["mouseMoved", "mousePressed", "mouseReleased"].map(type =>
-    ["Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 }]);
+/** The viewport centre of a snapshot ref or selector, scrolled into view. */
+async function centre(tab: TabDriver, ref: string | null | undefined, selector: string | null | undefined): Promise<Point> {
+  const r = await evaluated(tab, callExpr(CENTER_JS, { ref: ref ?? null, selector: selector ?? null }));
+  return { x: Number(r?.x ?? 0), y: Number(r?.y ?? 0) };
+}
+
+function integer(v: unknown, what: string): number {
+  if (typeof v !== "number" || !Number.isInteger(v)) throw pageError(`${what} is an integer.`);
+  return v;
+}
+
+/** A pointer action through the tab's agent input, with the picture asked for after it. */
+async function pointer(tab: TabDriver, o: { observation?: string | null; observe?: boolean | null }, points: Point[] | null,
+  act: (steps: Steps, at: Point[]) => Promise<void>): Promise<{ picture?: BrowserScreenshot }> {
+  const side = tab.agent();
+  await side.input.run(async steps => {
+    // Resolved inside the queue, so an earlier action's scroll counts against this one's picture.
+    const at = points ? await side.pictures.resolve(tab.send, o.observation, points) : [];
+    steps.check();
+    await act(steps, at);
+  });
+  if (!o.observe) return {};
+  await side.pictures.settle(tab.send);
+  return { picture: await side.pictures.capture(tab.send, "jpeg") };
 }
 
 /** One action on an existing tab of the calling thread (everything but `list` and `open`). */
@@ -215,24 +246,54 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
     case "snapshot":
       return { kind, tree: String(await evaluated(tab, callExpr(SNAPSHOT_JS, {})) ?? "") };
     case "screenshot": {
-      let clip: Record<string, unknown> | undefined;
+      const format = action.format ?? "png";
+      if (format !== "png" && format !== "jpeg") throw pageError("format is png or jpeg.");
+      let area: { x: number; y: number; width: number; height: number } | undefined;
       if (action.selector) {
+        // RECT_JS gives page coordinates; the picture's origin is in viewport coordinates.
         const r = await evaluated(tab, callExpr(RECT_JS, { ref: null, selector: action.selector }));
-        clip = { x: r.x, y: r.y, width: r.width, height: r.height, scale: 1 };
+        const scroll = await evaluated(tab, { expression: "({ x: scrollX, y: scrollY })", returnByValue: true });
+        area = { x: Number(r.x) - Number(scroll?.x ?? 0), y: Number(r.y) - Number(scroll?.y ?? 0), width: Number(r.width), height: Number(r.height) };
       }
-      const shot = await cdp(tab, "Page.captureScreenshot", { format: "png", ...(clip ? { clip } : {}) });
-      return { kind, data: String(shot?.data ?? "") };
+      return { kind, ...(await tab.agent().pictures.capture(tab.send, format, area)) };
     }
     case "click": {
-      let x: number, y: number;
-      if (action.x !== undefined && action.x !== null && action.y !== undefined && action.y !== null) {
-        x = action.x; y = action.y;
-      } else {
-        const r = await evaluated(tab, callExpr(CENTER_JS, { ref: action.ref ?? null, selector: action.selector ?? null }));
-        x = Number(r?.x ?? 0); y = Number(r?.y ?? 0);
-      }
-      for (const [m, p] of clickEvents(x, y)) await cdp(tab, m, p);
+      // A click by ref or selector is located before it joins the queue; a point is used as given.
+      const at = action.x !== undefined && action.x !== null && action.y !== undefined && action.y !== null
+        ? { x: action.x, y: action.y } : await centre(tab, action.ref, action.selector);
+      await tab.agent().input.run(s => click(s, at, "left", 1, 0));
       return { kind };
+    }
+    case "pointerClick": {
+      const button = buttonName(action.button);
+      const count = action.count ?? 1;
+      if (!Number.isInteger(count) || count < 1 || count > 3) throw pageError("count is 1, 2 or 3.");
+      const modifiers = modifierMask(action.modifiers);
+      const atPoint = action.x !== undefined && action.x !== null && action.y !== undefined && action.y !== null;
+      if (!atPoint && action.observation) throw pageError("observation goes with x and y, not with ref or selector.");
+      const target = atPoint ? null : await centre(tab, action.ref, action.selector);
+      const r = await pointer(tab, action, atPoint ? [{ x: action.x!, y: action.y! }] : null,
+        (s, at) => click(s, target ?? at[0], button, count, modifiers));
+      return { kind, ...r };
+    }
+    case "move": {
+      const modifiers = modifierMask(action.modifiers);
+      const p = { x: integer(action.x, "x"), y: integer(action.y, "y") };
+      return { kind, ...(await pointer(tab, action, [p], (s, at) => move(s, at[0], modifiers))) };
+    }
+    case "scroll": {
+      const modifiers = modifierMask(action.modifiers);
+      const p = { x: integer(action.x, "x"), y: integer(action.y, "y") };
+      const dx = integer(action.dx ?? 0, "dx"), dy = integer(action.dy ?? 0, "dy");
+      if (!dx && !dy) throw pageError("Give dx or dy.");
+      return { kind, ...(await pointer(tab, action, [p], (s, at) => wheel(s, at[0], dx, dy, modifiers))) };
+    }
+    case "drag": {
+      const button = buttonName(action.button);
+      const modifiers = modifierMask(action.modifiers);
+      if (!Array.isArray(action.path) || action.path.length < 2 || action.path.length > 100) throw pageError("path has 2 to 100 points.");
+      const path = action.path.map((p, i) => ({ x: integer(p?.x, `path[${i}].x`), y: integer(p?.y, `path[${i}].y`) }));
+      return { kind, ...(await pointer(tab, action, path, (s, at) => drag(s, at, button, modifiers))) };
     }
     case "type":
       await evaluated(tab, callExpr(FOCUS_JS, { ref: action.ref ?? null, selector: action.selector ?? null, clear: action.clear ?? false, empty: action.text === "" }));

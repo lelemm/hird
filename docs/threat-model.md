@@ -425,6 +425,15 @@ inspection executes catalog files, and neither alters a loaded revision.
   screenshot shows what the page draws (browsers mask password inputs). `browser_eval` runs the
   agent's own script and can read any value on the page; it is under the same grant and is not
   masked.
+- **Pointer tools add no access** (P734). `browser_move`, `browser_scroll`, `browser_drag` and
+  the click's button, count and modifiers are new MCP tools and options, but they need the same
+  P680 grant as `browser_click`, act only on the calling thread's tabs, and use the same
+  `chrome.debugger` input the extension already had: no extension permission, no new command
+  in the extension, no new listener. They do what a user could do with a mouse in that tab, so a
+  page can be driven as far as a click could already drive it. Pictures carry only geometry and
+  the address the agent could already read. An uncertain press is reported, never repeated.
+  Out of scope, and not reachable through these tools: page dialogs, file choosers, downloads,
+  credentials, history, tab groups and raw DevTools commands.
 - **What a page can make `hirdd` hold.** Console and network events of a tab HIRD drives are
   kept in a bounded copy: strings cut at 4 KiB, arrays at 100 items, nesting at 8 levels, and
   at most 2,000 events or 4 MiB per tab, the oldest dropped first.

@@ -406,7 +406,22 @@ export type BrowserAction = ({
   kind: "press";
 } & BrowserPressParams) | ({
   kind: "eval";
-} & BrowserEvalParams);
+} & BrowserEvalParams) | ({
+  kind: "pointerClick";
+} & BrowserPointerClickParams) | ({
+  kind: "move";
+} & BrowserMoveParams) | ({
+  kind: "scroll";
+} & BrowserScrollParams) | ({
+  kind: "drag";
+} & BrowserDragParams);
+
+/**
+ * A mouse button.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type BrowserButton = "left" | "right" | "middle";
 
 /**
  * A request from the thread authenticated by hirdd.
@@ -451,7 +466,15 @@ export type BrowserCallResult = ({
   kind: "press";
 } & Empty) | ({
   kind: "eval";
-} & BrowserEvalResult);
+} & BrowserEvalResult) | ({
+  kind: "pointerClick";
+} & BrowserPointerResult) | ({
+  kind: "move";
+} & BrowserPointerResult) | ({
+  kind: "scroll";
+} & BrowserPointerResult) | ({
+  kind: "drag";
+} & BrowserPointerResult);
 
 /**
  * Click an element (snapshot reference or CSS selector) or a viewport point in CSS pixels.
@@ -508,6 +531,36 @@ export interface BrowserConsoleEntry {
 }
 
 /**
+ * Press a button at the first point, move through the rest with it held, release at the last.
+ */
+export interface BrowserDragParams {
+  /**
+   * Button; left when absent.
+   */
+  button?: BrowserButton | null;
+  /**
+   * Modifier keys held during the action.
+   */
+  modifiers?: BrowserModifier[] | null;
+  /**
+   * The picture the points refer to; refused if the page changed since.
+   */
+  observation?: string | null;
+  /**
+   * Return a new picture (JPEG, with its observation) after the action.
+   */
+  observe?: boolean | null;
+  /**
+   * Two or more points.
+   */
+  path: BrowserPoint[];
+  /**
+   * Opaque identifier scoped to the calling thread.
+   */
+  tab: string;
+}
+
+/**
  * Evaluate JavaScript in the page.
  */
 export interface BrowserEvalParams {
@@ -539,6 +592,13 @@ export interface BrowserEvalResult {
 export type BrowserHistory = "back" | "forward" | "reload" | "stop";
 
 /**
+ * Encoding of a browser picture.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type BrowserImageFormat = "png" | "jpeg";
+
+/**
  * Read a tab’s bounded diagnostics buffer.
  */
 export interface BrowserLogParams {
@@ -550,6 +610,43 @@ export interface BrowserLogParams {
    * Opaque identifier scoped to the calling thread.
    */
   tab: string;
+}
+
+/**
+ * A modifier key held during a pointer action.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type BrowserModifier = "alt" | "control" | "meta" | "shift";
+
+/**
+ * Move the pointer to a point (hover).
+ */
+export interface BrowserMoveParams {
+  /**
+   * Modifier keys held during the action.
+   */
+  modifiers?: BrowserModifier[] | null;
+  /**
+   * The picture the points refer to; refused if the page changed since.
+   */
+  observation?: string | null;
+  /**
+   * Return a new picture (JPEG, with its observation) after the action.
+   */
+  observe?: boolean | null;
+  /**
+   * Opaque identifier scoped to the calling thread.
+   */
+  tab: string;
+  /**
+   * Horizontal position.
+   */
+  x: number;
+  /**
+   * Vertical position.
+   */
+  y: number;
 }
 
 /**
@@ -611,6 +708,49 @@ export interface BrowserNetworkEntry {
 }
 
 /**
+ * The page state a picture was taken in. An action that names it is refused once the page
+ * navigated, resized or scrolled, instead of landing somewhere else.
+ */
+export interface BrowserObservation {
+  /**
+   * Size of the captured area in CSS pixels.
+   */
+  area: BrowserSize;
+  /**
+   * The main frame's document (changes on every cross-document navigation).
+   */
+  document: string;
+  /**
+   * Opaque identifier, scoped to the tab.
+   */
+  id: string;
+  /**
+   * The image's size in pixels; `image / area` is the scale.
+   */
+  image: BrowserSize;
+  /**
+   * Top left of the captured area, in viewport CSS pixels.
+   */
+  origin: BrowserPoint;
+  /**
+   * The visible page's scroll position in CSS pixels.
+   */
+  scroll: BrowserPoint;
+  /**
+   * The tab.
+   */
+  tab: string;
+  /**
+   * The page address when the picture was taken.
+   */
+  url: string;
+  /**
+   * The visible page's size in CSS pixels.
+   */
+  viewport: BrowserSize;
+}
+
+/**
  * Open a tab in the calling thread's browser area.
  */
 export interface BrowserOpenParams {
@@ -655,6 +795,76 @@ export interface BrowserPermissionRequest {
 }
 
 /**
+ * A point.
+ */
+export interface BrowserPoint {
+  /**
+   * Horizontal position.
+   */
+  x: number;
+  /**
+   * Vertical position.
+   */
+  y: number;
+}
+
+/**
+ * A click with a chosen button and count, on an element or at a point.
+ */
+export interface BrowserPointerClickParams {
+  /**
+   * Button; left when absent.
+   */
+  button?: BrowserButton | null;
+  /**
+   * 1 to 3 (double, triple click); 1 when absent.
+   */
+  count?: number | null;
+  /**
+   * Modifier keys held during the action.
+   */
+  modifiers?: BrowserModifier[] | null;
+  /**
+   * The picture the points refer to; refused if the page changed since.
+   */
+  observation?: string | null;
+  /**
+   * Return a new picture (JPEG, with its observation) after the action.
+   */
+  observe?: boolean | null;
+  /**
+   * Element reference from the latest snapshot.
+   */
+  ref?: string | null;
+  /**
+   * CSS selector; the first match is used.
+   */
+  selector?: string | null;
+  /**
+   * Opaque identifier scoped to the calling thread.
+   */
+  tab: string;
+  /**
+   * Horizontal position, with `y`.
+   */
+  x?: number | null;
+  /**
+   * Vertical position, with `x`.
+   */
+  y?: number | null;
+}
+
+/**
+ * A pointer action done, with the picture asked for by `observe`.
+ */
+export interface BrowserPointerResult {
+  /**
+   * The page after the action.
+   */
+  picture?: BrowserScreenshot | null;
+}
+
+/**
  * Press a key, optionally with modifiers (`Enter`, `Tab`, `Control+a`).
  */
 export interface BrowserPressParams {
@@ -677,19 +887,31 @@ export interface BrowserPressParams {
 }
 
 /**
- * A PNG suitable for MCP image content.
+ * A picture suitable for MCP image content.
  */
 export interface BrowserScreenshot {
   /**
-   * Base64 encoded PNG.
+   * Base64 encoded image.
    */
   data: string;
+  /**
+   * Its encoding; PNG when absent (hosts that predate JPEG).
+   */
+  format?: BrowserImageFormat | null;
+  /**
+   * What the picture shows, so its pixels map to the page; absent from hosts that predate it.
+   */
+  observation?: BrowserObservation | null;
 }
 
 /**
  * Capture a tab or an element.
  */
 export interface BrowserScreenshotParams {
+  /**
+   * Image format; PNG when absent. JPEG is drawn at CSS size (one image pixel per CSS pixel).
+   */
+  format?: BrowserImageFormat | null;
   /**
    * CSS selector to capture.
    */
@@ -698,6 +920,58 @@ export interface BrowserScreenshotParams {
    * Opaque identifier scoped to the calling thread.
    */
   tab: string;
+}
+
+/**
+ * Turn the wheel over a point, by CSS pixels.
+ */
+export interface BrowserScrollParams {
+  /**
+   * Horizontal distance; positive scrolls right.
+   */
+  dx?: number;
+  /**
+   * Vertical distance; positive scrolls down.
+   */
+  dy?: number;
+  /**
+   * Modifier keys held during the action.
+   */
+  modifiers?: BrowserModifier[] | null;
+  /**
+   * The picture the points refer to; refused if the page changed since.
+   */
+  observation?: string | null;
+  /**
+   * Return a new picture (JPEG, with its observation) after the action.
+   */
+  observe?: boolean | null;
+  /**
+   * Opaque identifier scoped to the calling thread.
+   */
+  tab: string;
+  /**
+   * Horizontal position.
+   */
+  x: number;
+  /**
+   * Vertical position.
+   */
+  y: number;
+}
+
+/**
+ * A width and height.
+ */
+export interface BrowserSize {
+  /**
+   * Height.
+   */
+  height: number;
+  /**
+   * Width.
+   */
+  width: number;
 }
 
 /**

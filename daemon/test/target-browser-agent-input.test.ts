@@ -1,0 +1,173 @@
+// Agents' pointer input and pictures on a target tab (P734), against a fake tab.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { AgentInput, DRAG_MAX_MOVES, click, drag, dragMoves, wheel } from "../src/browser/agent-input.js";
+import { Observations, change, imageSize, type Geometry } from "../src/browser/observation.js";
+import { BROWSER_TOOLS, parseAction } from "../src/mesh/browser.js";
+import { RpcError } from "../src/protocol/rpc.js";
+
+const fast = { nudgeMs: 5, eventLimitMs: 60, releaseLimitMs: 30, stepMs: 0 };
+
+function fakeTab(opts: { hang?: (p: any) => boolean } = {}) {
+  const sent: any[] = [];
+  return {
+    sent,
+    mouse: () => sent.filter(s => s.method === "Input.dispatchMouseEvent").map(s => s.params),
+    target: {
+      send: (method: string, params?: any) => {
+        sent.push({ method, params });
+        if (method === "Input.dispatchMouseEvent" && opts.hang?.(params)) return new Promise(() => {});
+        return Promise.resolve({});
+      },
+    },
+  };
+}
+
+test("a double click is two press/release pairs with a rising click count", async () => {
+  const t = fakeTab();
+  const input = new AgentInput(t.target, fast);
+  await input.run(s => click(s, { x: 10, y: 20 }, "left", 2, 8));
+  assert.deepEqual(t.mouse().map(p => [p.type, p.button, p.buttons, p.clickCount ?? 0, p.modifiers]), [
+    ["mouseMoved", "none", 0, 0, 8],
+    ["mousePressed", "left", 1, 1, 8], ["mouseReleased", "left", 0, 1, 8],
+    ["mousePressed", "left", 1, 2, 8], ["mouseReleased", "left", 0, 2, 8],
+  ]);
+});
+
+test("right and middle buttons carry their button bit while pressed", async () => {
+  const t = fakeTab();
+  const input = new AgentInput(t.target, fast);
+  await input.run(s => click(s, { x: 1, y: 1 }, "right", 1, 0));
+  await input.run(s => click(s, { x: 1, y: 1 }, "middle", 1, 0));
+  const presses = t.mouse().filter(p => p.type === "mousePressed").map(p => [p.button, p.buttons]);
+  assert.deepEqual(presses, [["right", 2], ["middle", 4]]);
+});
+
+test("a wheel moves to the point first", async () => {
+  const t = fakeTab();
+  await new AgentInput(t.target, fast).run(s => wheel(s, { x: 5, y: 6 }, 0, 120, 0));
+  assert.deepEqual(t.mouse().map(p => [p.type, p.deltaY ?? null]), [["mouseMoved", null], ["mouseWheel", 120]]);
+});
+
+test("a drag presses, moves held in small steps, and releases at the last point", async () => {
+  const t = fakeTab();
+  await new AgentInput(t.target, fast).run(s => drag(s, [{ x: 0, y: 0 }, { x: 100, y: 0 }], "left", 0, 0));
+  const m = t.mouse();
+  assert.equal(m[1].type, "mousePressed");
+  const held = m.slice(2, -1);
+  assert.ok(held.length >= 5 && held.every(p => p.type === "mouseMoved" && p.buttons === 1 && p.button === "left"));
+  assert.deepEqual([m.at(-1).type, m.at(-1).x, m.at(-1).buttons], ["mouseReleased", 100, 0]);
+  assert.ok(dragMoves([{ x: 0, y: 0 }, { x: 100000, y: 0 }]).length <= DRAG_MAX_MOVES);
+});
+
+test("a cancelled drag releases its button, bounded, and says so", async () => {
+  const t = fakeTab();
+  const input = new AgentInput(t.target, { ...fast, stepMs: 20 });
+  const running = input.run(s => drag(s, [{ x: 0, y: 0 }, { x: 500, y: 0 }], "left", 0, 20));
+  await new Promise(r => setTimeout(r, 50));
+  input.cancel("The user took control of this tab.");
+  await assert.rejects(running, /took control.*stopped and nothing is left pressed/);
+  const m = t.mouse();
+  assert.equal(m.at(-1).type, "mouseReleased");
+  assert.ok(m.length < 25, "it stopped early");
+});
+
+test("a press the browser never confirms is uncertain, released, and not sent again", async () => {
+  const t = fakeTab({ hang: p => p.type === "mousePressed" });
+  const input = new AgentInput(t.target, fast);
+  await assert.rejects(input.run(s => click(s, { x: 3, y: 4 }, "left", 1, 0)),
+    (e: unknown) => e instanceof RpcError && e.code === "outcome_unknown" && /may or may not have happened; it was not sent again/.test(e.message));
+  const m = t.mouse();
+  assert.equal(m.filter(p => p.type === "mousePressed").length, 1);
+  assert.equal(m.at(-1).type, "mouseReleased");
+  // The page was nudged to draw while the press waited.
+  assert.ok(t.sent.some(s => s.method === "Page.captureScreenshot"));
+});
+
+test("a blocked tab refuses agent input until handed back", async () => {
+  const t = fakeTab();
+  const input = new AgentInput(t.target, fast);
+  input.block("The user has taken control of this tab.");
+  await assert.rejects(input.run(s => click(s, { x: 1, y: 1 }, "left", 1, 0)), /taken control/);
+  assert.equal(t.mouse().length, 0);
+  input.unblock();
+  await input.run(s => click(s, { x: 1, y: 1 }, "left", 1, 0));
+  assert.equal(t.mouse().length, 3);
+});
+
+// ── Pictures ────────────────────────────────────────────────────────────────────────────
+
+const PNG_1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+// A JPEG header with a start-of-frame for 640×480.
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+  0xff, 0xc0, 0, 17, 8, 0x01, 0xe0, 0x02, 0x80, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]).toString("base64");
+
+test("picture sizes are read from the image itself", () => {
+  assert.deepEqual(imageSize(PNG_1x1), { width: 1, height: 1 });
+  assert.deepEqual(imageSize(JPEG), { width: 640, height: 480 });
+  assert.equal(imageSize("AAAA"), null);
+});
+
+function page(g: Partial<Geometry> & { jpeg?: string }) {
+  const state = { document: "L1", url: "http://x/", scrollY: 0, width: 640, height: 480, dpr: 2, ...g } as any;
+  const shots: any[] = [];
+  return {
+    state, shots,
+    send: async (method: string, params?: any) => {
+      if (method === "Page.getLayoutMetrics") {
+        return { cssVisualViewport: { clientWidth: state.width, clientHeight: state.height, pageX: 0, pageY: state.scrollY, zoom: 1, scale: 1 }, visualViewport: { clientWidth: state.width * state.dpr } };
+      }
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: state.document, url: state.url } } };
+      if (method === "Page.captureScreenshot") { shots.push(params); return { data: params.format === "jpeg" ? JPEG : PNG_1x1 }; }
+      return {};
+    },
+  };
+}
+
+test("a JPEG picture is CSS-sized, and its pixels map to the viewport", async () => {
+  const p = page({});
+  const o = new Observations(() => "tb-1");
+  const shot = await o.capture(p.send, "jpeg");
+  assert.equal(p.shots[0].clip.scale, 0.5, "device pixels are scaled down to CSS pixels");
+  assert.equal(shot.format, "jpeg");
+  assert.deepEqual(shot.observation!.image, { width: 640, height: 480 });
+  assert.deepEqual(await o.resolve(p.send, shot.observation!.id, [{ x: 100, y: 50 }]), [{ x: 100, y: 50 }]);
+});
+
+test("an action on a picture taken before a scroll, resize or navigation is refused, saying what changed", async () => {
+  const p = page({});
+  const o = new Observations(() => "tb-1");
+  const id = (await o.capture(p.send, "jpeg")).observation!.id;
+  p.state.scrollY = 250;
+  await assert.rejects(o.resolve(p.send, id, [{ x: 1, y: 1 }]), /out of date: the page scrolled from 0,0 to 0,250.*Nothing was done/);
+  p.state.scrollY = 0; p.state.width = 500;
+  await assert.rejects(o.resolve(p.send, id, [{ x: 1, y: 1 }]), /resized from 640×480 to 500×480/);
+  p.state.width = 640; p.state.document = "L2"; p.state.url = "http://y/";
+  await assert.rejects(o.resolve(p.send, id, [{ x: 1, y: 1 }]), /new document \(http:\/\/y\/\)/);
+  await assert.rejects(o.resolve(p.send, "o99", [{ x: 1, y: 1 }]), /no picture o99/);
+});
+
+test("points outside the picture or the visible page are refused", async () => {
+  const p = page({});
+  const o = new Observations(() => "tb-1");
+  const id = (await o.capture(p.send, "jpeg")).observation!.id;
+  await assert.rejects(o.resolve(p.send, id, [{ x: 641, y: 1 }]), /outside picture/);
+  await assert.rejects(o.resolve(p.send, null, [{ x: 700, y: 1 }]), /outside the visible page/);
+});
+
+test("same-document navigation counts as a change", () => {
+  const g: Geometry = { document: "L", url: "http://x/#a", viewport: { width: 1, height: 1 }, scroll: { x: 0, y: 0 }, zoom: 1, dpr: 1 };
+  assert.match(change(g, { ...g, url: "http://x/#b" })!, /moved to/);
+  assert.equal(change(g, { ...g }), null);
+});
+
+test("a plain click stays the action every host knows; button, count or observation make it a pointer click", () => {
+  const def = BROWSER_TOOLS.find(t => t.name === "browser_click")!;
+  assert.deepEqual(parseAction(def, { tab: "a", x: 1, y: 2 }), { kind: "click", tab: "a", x: 1, y: 2 });
+  assert.deepEqual(parseAction(def, { tab: "a", x: 1, y: 2, count: 2 }), { kind: "pointerClick", tab: "a", x: 1, y: 2, count: 2 });
+  assert.deepEqual(parseAction(def, { tab: "a", ref: "e1", button: "right" }), { kind: "pointerClick", tab: "a", ref: "e1", button: "right" });
+  assert.deepEqual(parseAction(def, { tab: "a", x: 1, y: 2, observation: "o1", observe: true, modifiers: ["shift", "shift"] }),
+    { kind: "pointerClick", tab: "a", x: 1, y: 2, observation: "o1", observe: true, modifiers: ["shift"] });
+  const dragDef = BROWSER_TOOLS.find(t => t.name === "browser_drag")!;
+  assert.deepEqual(parseAction(dragDef, { tab: "a", path: [{ x: 0, y: 0 }, { x: 5, y: 5 }] }), { kind: "drag", tab: "a", path: [{ x: 0, y: 0 }, { x: 5, y: 5 }] });
+});
