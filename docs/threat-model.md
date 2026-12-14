@@ -703,6 +703,10 @@ confirmed.
   accepted) is parsed by IronRDP in the hub process; a parser flaw there is a client-side
   risk of any RDP client. HIRD keeps IronRDP current and does not enable channels it does not
   use (clipboard, drives, audio).
+- HIRD advertises RDP UDP multitransport (`TRANSPORT_TYPE_UDP_FECR`, P729) and always
+  declines the server's Initiate Multitransport Request. It opens no UDP socket and accepts
+  no inbound connection. The decline is a short message on the existing TLS connection, so
+  this adds no new boundary. A server that asks anyway gets `E_ABORT`.
 - The first certificate of a discovered endpoint is trusted without asking (P695).
 - A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
   runs and see that target's threads; it must not be able to reach other targets or the host

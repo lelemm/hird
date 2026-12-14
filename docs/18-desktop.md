@@ -339,6 +339,14 @@ screen with its dirty rectangle, and a wake when there is something new.
   logon screen to the user's desktop, after "sign in anyway", and on a resolution change) runs
   the Deactivation–Reactivation sequence (MS-RDPBCGR 1.3.1.3) with IronRDP's
   `ConnectionActivationSequence` and continues; it does not end the session.
+- **Multitransport advertised, always declined (P729, Proposed).** The client's GCC request
+  carries Client Multitransport Channel Data with `TRANSPORT_TYPE_UDP_FECR`, as mstsc and
+  FreeRDP do. Both sign-in paths answer the server's Initiate Multitransport Request with
+  `E_ABORT` (MS-RDPBCGR 2.2.15.2, 3.2.5.15.1), so the session stays on TCP and HIRD opens no
+  UDP socket. Without the block, Windows fails a server-to-client dynamic channel write that
+  falls inside a Deactivation–Reactivation and closes that channel for the rest of the
+  session: sound, the Teams relay and any other dynamic channel could be lost on a resize
+  (see [the research note](#dynamic-channels-across-a-reactivation-2026-12-14)).
 - **"Another user is signed in."** Windows asks this inside the session when the account already
   has a session (a Cloud PC used from the Windows app, a laptop in use). It is ordinary screen
   content: the desktop shows it and the user answers with the pointer or keys. HIRD never
@@ -1006,6 +1014,50 @@ AVC444 received graphics version 10.7 with flags 0x02. A 1080p Notepad drag prod
 ClearCodec and 12 progressive surface updates, with no AVC payload. Offering AVC420 alone
 gave 8.1 with the AVC bit cleared. This result applies to that server and workload.
 Forwarding AVC alone would leave these viewers without the desktop.
+
+### Dynamic channels across a reactivation (2026-12-14)
+
+Symptom: after some Display Control resizes (a phone rotating, a second viewer joining)
+Windows closed a dynamic channel (RdpCoreTS event 148) a few milliseconds after the
+reactivation, and never reopened it in that session. FreeRDP 3.33.1 against the same Windows 11
+VM never lost it.
+
+Cause, read in Windows' own trace (RdpCoreTS debug state machine and the sound endpoint's
+WPP events via `logman`): the close follows only a reactivation during which the server
+*writes* to the channel, in practice a write while RdpCoreTS waits for the client's Confirm
+Active. A channel that is silent across the reactivation survives. The same write is queued
+for a client that sent Client Multitransport Channel Data and fails for one that did not.
+IronRDP 0.12 writes that block only when `Config::multitransport_flags` is set, and HIRD left
+it unset. HIRD's Confirm Active wait was about 3 ms on the test LAN (FreeRDP's 0.3 ms), so about one
+rotation in seven lost sound. Over a WAN the wait is at least one round trip, so a channel
+written every 20–30 ms would be lost on nearly every rotation.
+
+Evidence on the VM. A forced 30 ms delay before the Confirm Active makes a server write fall
+inside every reactivation. The test channel was opened by a program in the Windows session
+with `WTSVirtualChannelOpenEx(WTS_CHANNEL_OPTION_DYNAMIC)` and written every 20–30 ms:
+
+| Client | Block | Forced delay | Result |
+| --- | --- | --- | --- |
+| HIRD (IronRDP) | absent | yes | sound lost at the first rotation (10 of 10 runs); test channel closed 3 of 3 |
+| HIRD (IronRDP) | absent | no | sound lost after 1–14 rotations (every one of 25+ runs) |
+| HIRD (IronRDP) | `UDP_FECR` | yes | sound kept 24 of 24 rotations, 2 runs; test channel 650 messages over 24 of 24 |
+| HIRD (IronRDP) | `UDP_FECR` | no | sound kept 24 of 24, 2 runs |
+| FreeRDP 3.33.1 | `UDP_FECR` (its default) | yes | sound kept 24 of 24; test channel 48 of 48 |
+| FreeRDP 3.33.1 | removed | no | the server dropped the transport after 3 reactivations (2 runs) |
+
+What does not change the result (each tried on one client or both): rdpdr announcements and
+replies, static channel option flags and order, early capability flags (monitor layout,
+heartbeat, relative mouse, dynamic time zone, skip channel join), RDP version, connection type,
+bulk compression, performance flags, `INFO_VIDEO_DISABLE`, `INFO_FORCE_ENCRYPTED_CS_PDU`, OS
+type, the whole Confirm Active (FreeRDP sending IronRDP's bytes), the finalization PDUs'
+stream ids, Synchronize target and Font List entry size, the timing of the Confirm Active
+and Synchronize, a focus-in after reactivation, wave-confirm timing, the dynamic channel
+create-response status code, the audio format and quality mode.
+
+No recovery inside the session works once the channel is closed. A dynamic channel is created only by the server (MS-RDPEDYC), and the
+audio format exchange starts from the server (MS-RDPEA). A further reactivation (2 px
+nudge and back, 3 tries per run, 2 runs) and a display off/on (Suppress Output, then allow
+with the full rect, 0.5 s and 3 s) did not make Windows create the channel again.
 
 ### Paced pictures (P717, Proposed)
 
