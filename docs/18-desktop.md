@@ -729,6 +729,57 @@ Use the picture still on screen while a new desktop size is pending. An
 orientation change that merely lays out an upright picture again needs zero
 turns. All remote rectangles here are synthetic.
 
+### Android measurements on yaac-phone, Rust release opt-level 2, LTO off, 16 codegen units, non-debuggable APK
+
+The 60 Hz emulator used host graphics acceleration. This measures guest
+presentation, with no physical phone or screen scanout. See the
+[device instructions](14-android.md#viewer-local-video-test) for reproduction
+and timestamp matching. Each case ran for ten seconds after three seconds of
+warm-up. All committed draws matched SurfaceFlinger presentation times. PixelCopy
+verified the last stable sequence and timestamp in each surface.
+
+Handoff → display is p50/p95/p99. Skips count missing sequences between the
+first and last committed sequence per stream, summed across streams. The
+span can differ from requested fps × time when production runs late or a
+boundary frame lands outside the interval. UI time is p95 for the window
+from DrawStart to SyncQueued. The video draw alone took at most 0.09 ms p95.
+Deltas include generation and measurement, relative to a separate run with
+zero video streams. CPU is percentage points of one core. PSS is the median
+sampled process memory. The still baseline used 1.0% and 78.7 MiB. With a
+changing 1280 × 720 desktop through the picture decoder and one ACK per draw,
+the baseline was 96.0%, 88.3 MiB and 59.5 pictures/s.
+
+| Desktop | Video | Handoff → display ms | Skipped / span | UI ms | ΔCPU pp | ΔPSS MiB | Desktop fps |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Still | 1 × 720p30 | 27.79/28.07/35.84 | 0 / 299 | 0.49 | 18.4 | 3.3 | — |
+| Still | 4 × 720p30 | 25.93/42.86/43.30 | 0 / 1196 | 0.56 | 29.7 | 26.5 | — |
+| Still | 1 × 720p60 | 35.29/36.65/37.47 | 6 / 600 | 0.48 | 40.1 | 12.4 | — |
+| Still | 4 × 720p60 | 35.20/38.22/40.26 | 33 / 2384 | 0.53 | 64.1 | 16.0 | — |
+| Still | 1 × 1080p30 | 27.07/27.76/41.16 | 0 / 300 | 0.61 | 35.6 | 40.2 | — |
+| Still | 4 × 1080p30 | 38.40/42.13/52.73 | 4 / 1196 | 0.62 | 63.9 | 48.4 | — |
+| Busy | 1 × 720p30 | 22.09/31.17/38.30 | 0 / 301 | 0.82 | 6.7 | 12.0 | 58.8 |
+| Busy | 4 × 720p30 | 26.86/43.20/44.59 | 1 / 1202 | 0.97 | 21.9 | 22.1 | 55.9 |
+| Busy | 1 × 720p60 | 24.07/25.59/30.98 | 40 / 599 | 0.71 | 20.4 | 43.0 | 56 |
+| Busy | 4 × 720p60 | 27.07/37.81/40.66 | 148 / 2389 | 1.42 | 33.3 | 56.0 | 56.4 |
+| Busy | 1 × 1080p30 | 29.37/31.35/43.83 | 0 / 300 | 0.78 | 13.8 | 58.2 | 58.6 |
+| Busy | 4 × 1080p30 | 40.06/49.19/62.26 | 15 / 1194 | 1.16 | 36.5 | 76.3 | 53.9 |
+
+The existing AndroidView Canvas met 50 ms at p95 across this matrix. The
+four-stream 1080p30 case has little headroom and exceeds 50 ms at p99.
+At 720p60 the changing desktop and video both lose frames. Lower CPU deltas
+in busy cases also reflect fewer desktop pictures drawn. Sampling with a
+forced GC instead of `meminfo --local` raised the worst observed p95 to
+54.47 ms in a separate run. The emulator and its phase relative to the
+producer matter. Treat these as measurements of this setup.
+
+The first full-size bitmap path took 83.67 ms p95 for four busy 1080p30
+streams (644 of 704 shown, 258 MiB PSS). Reducing each input by two on the
+worker when the mapped tile could use that resolution brought the same
+six-second probe to 46.08 ms (716 of 720, 175 MiB). Keep the Canvas path
+and redraw on the next animation frame. In a separate busy single-stream
+720p60 trial immediate invalidation skipped 79 of 600 and the desktop fell
+to 23.5 fps. Recheck on real hardware before committing to a phone budget.
+
 ## What is verified
 
 ### Graphics pipeline research (2026-12-13)
