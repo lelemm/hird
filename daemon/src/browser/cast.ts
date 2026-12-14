@@ -33,6 +33,8 @@ export interface CastTarget {
   frame(seq: number, data: string, width: number, height: number): void;
   /** A change for the client. */
   state(s: Omit<TargetBrowserCastState, "cast">): void;
+  /** Focus emulation is the tab's for as long as HIRD holds its debugger (the cast neither sets nor clears it). */
+  keepsFocus?: boolean;
 }
 
 /** Chrome can lose the last change made while a frame awaited acknowledgement. */
@@ -78,7 +80,9 @@ export class Cast {
   /** The screencast gives no frames although the page changes: pictures come as stills. */
   private silent = false;
   /** Catch-up stills since the last native frame. */
-  private stills = 0;
+  private catchUps = 0;
+  /** Counts viewport changes: a still taken across one is not shown. */
+  private viewGen = 0;
   private lastStill = -Infinity;
   /** The last picture sent, so an unchanged still is not sent again. */
   private lastData?: string;
@@ -116,6 +120,9 @@ export class Cast {
 
   get stopped(): boolean { return this.ended; }
 
+  /** The screencast is silent: what the client sees are stills (a Page.captureScreenshot, which shows no DevTools overlay). */
+  get stills(): boolean { return this.silent; }
+
   start(): Promise<void> {
     return this.starting ??= this.begin();
   }
@@ -127,8 +134,10 @@ export class Cast {
     // The page keeps drawing (and believes itself focused and visible) while its window is
     // covered, minimized or on another workspace; the screencast and input go on. Cleared at
     // the end, and by the browser itself when the debugger detaches.
-    this.focusEmulated = true;
-    await this.t.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => { /* stills then cover it */ });
+    if (!this.t.keepsFocus) {
+      this.focusEmulated = true;
+      await this.t.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => { /* stills then cover it */ });
+    }
     if (this.ended) return;
     await this.focusWatch().catch(() => { /* focus reporting is a hint */ });
     if (this.ended) return;
@@ -203,7 +212,7 @@ export class Cast {
       this.clearSettle();
       this.lastFrame = Date.now();
       this.silent = false;
-      this.stills = 0;
+      this.catchUps = 0;
       this.picture();
       const data = String(params.data ?? "");
       const size = jpegSize(data) ?? { width: this.viewport.width, height: this.viewport.height };
@@ -294,9 +303,11 @@ export class Cast {
     this.dirty = false;
     this.capturing = true;
     this.lastStill = Date.now();
-    if (++this.stills >= 2) this.silent = true;
-    const seq = this.seq;
-    const obsolete = () => this.ended || this.seq !== seq || this.dirty;
+    if (++this.catchUps >= 2) this.silent = true;
+    const seq = this.seq, view = this.viewGen;
+    // Superseded by a newer picture or a new viewport. Newer input is not a reason: the still is
+    // still newer than what the client shows, and the changes since get the next one.
+    const obsolete = () => this.ended || this.seq !== seq || this.viewGen !== view;
     let failed = false;
     try {
       const { width, height, scale } = metrics(this.viewport);
@@ -378,6 +389,7 @@ export class Cast {
     if (this.ended) return;
     if (viewport && JSON.stringify(viewport) !== JSON.stringify(this.viewport)) {
       this.viewport = viewport;
+      this.viewGen++;
       await this.applyViewport(viewport).catch(() => { /* reported by the next frame */ });
       this.changed();
     }

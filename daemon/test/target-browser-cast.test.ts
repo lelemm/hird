@@ -448,3 +448,25 @@ test("a slow still is not made obsolete by the next poll", async () => {
   await until(() => f.frames.length >= 2, 2000);
   await c.stop();
 });
+
+test("stills keep coming during continuous input on a silent screencast", async () => {
+  const f = fake();
+  let shots = 0;
+  const c = new Cast("c", "tab", { ...f.target, send: async (method, params) => {
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 0, pageY: 0, scale: 1 } };
+    if (method === "Page.captureScreenshot") { await new Promise(r => setTimeout(r, 120)); return { data: `S${++shots}` }; }
+    return f.target.send(method, params);
+  } }, viewport, { quietMs: 10_000, probeMs: 20, checkMs: 1000 });
+  await c.start();
+  c.onEvent("Page.screencastVisibilityChanged", { visible: false });
+  // Moves every 20 ms for 1 s; the client acknowledges each picture at once.
+  const t0 = performance.now();
+  let acked = 0;
+  while (performance.now() - t0 < 1000) {
+    await c.input([move(performance.now(), 5)], undefined);
+    for (; acked < f.frames.length; acked++) await c.ack(f.frames[acked]);
+    await new Promise(r => setTimeout(r, 20));
+  }
+  assert.ok(f.frames.length >= 3, `pictures during the motion (${f.frames.length})`);
+  await c.stop();
+});
