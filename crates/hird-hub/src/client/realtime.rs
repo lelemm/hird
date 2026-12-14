@@ -29,13 +29,16 @@ impl std::fmt::Debug for RealtimeListener {
 #[derive(Default, Clone)]
 pub(super) struct Routes {
     listeners: Arc<Mutex<Vec<Listener>>>,
-    picture: Arc<Mutex<Option<(StreamId, RealtimeSender)>>>,
+    /// Paced picture streams: the desktop's (`true`, at most one) and others such as browser
+    /// casts (P744).
+    picture: Arc<Mutex<Vec<(StreamId, RealtimeSender, bool)>>>,
 }
 
 pub(super) struct Reader {
     pieces: crate::attach_writer::Pieces,
     pub routes: Routes,
-    partial: Option<(StreamId, Vec<u8>)>,
+    /// A picture being reassembled, per stream: pieces of two streams may interleave.
+    partial: Vec<(StreamId, Vec<u8>)>,
 }
 
 impl HubClient {
@@ -68,28 +71,44 @@ impl HubClient {
     /// A shared client has one visible desktop. Grant initial credit only
     /// after the open reply installs the route and retire it on hide.
     pub fn pace_pictures(&self, stream: Option<StreamId>) -> bool {
-        let Ok(mut route) = self.routes.picture.lock() else {
+        let Ok(mut routes) = self.routes.picture.lock() else {
             return false;
         };
-        *route = None;
-        if let Some(s) = stream {
-            if s.0 & !STREAM_MASK != 0 {
-                return false;
-            }
-            let id = StreamId(s.0 | PICTURE_FRAGMENT_BIT);
-            let tx = self.realtime(id, 64, None);
-            if tx.send(vec![0]).is_err() {
-                return false;
-            }
-            *route = Some((id, tx));
+        routes.retain(|(_, _, desktop)| !desktop);
+        match stream {
+            Some(s) => Self::add_picture_route(&mut routes, s, true, self),
+            None => true,
         }
+    }
+
+    /// Paces another picture stream beside the desktop's (a browser cast, P744), or stops.
+    pub fn pace_stream(&self, stream: StreamId, on: bool) -> bool {
+        let Ok(mut routes) = self.routes.picture.lock() else {
+            return false;
+        };
+        let id = StreamId(stream.0 | PICTURE_FRAGMENT_BIT);
+        routes.retain(|(s, _, _)| *s != id);
+        !on || Self::add_picture_route(&mut routes, stream, false, self)
+    }
+
+    fn add_picture_route(routes: &mut Vec<(StreamId, RealtimeSender, bool)>, s: StreamId, desktop: bool, client: &Self) -> bool {
+        if s.0 & !STREAM_MASK != 0 {
+            return false;
+        }
+        let id = StreamId(s.0 | PICTURE_FRAGMENT_BIT);
+        let tx = client.realtime(id, 64, None);
+        if tx.send(vec![0]).is_err() {
+            return false;
+        }
+        routes.retain(|(r, _, _)| *r != id);
+        routes.push((id, tx, desktop));
         true
     }
 }
 
 impl Reader {
     pub(super) fn new(tx: &crate::attach_writer::Sender) -> Self {
-        Self { pieces: tx.pieces(), routes: Routes::default(), partial: None }
+        Self { pieces: tx.pieces(), routes: Routes::default(), partial: Vec::new() }
     }
 
     pub(super) fn receive(
@@ -124,14 +143,20 @@ impl Reader {
         if class != PICTURE_FRAGMENT_BIT {
             return Ok(None);
         }
-        let route = self.routes.picture.lock().map_err(|_| ())?;
-        let Some((_, tx)) = route.as_ref().filter(|(s, _)| *s == stream) else {
+        let routes = self.routes.picture.lock().map_err(|_| ())?;
+        let Some((_, tx, _)) = routes.iter().find(|(s, _, _)| *s == stream) else {
             return Ok(None);
         };
-        if self.partial.as_ref().is_some_and(|(id, _)| *id != stream) {
-            self.partial = None;
-        }
-        let (_, data) = self.partial.get_or_insert_with(|| (stream, Vec::new()));
+        // Pieces of a stream no longer paced are forgotten.
+        self.partial.retain(|(id, _)| routes.iter().any(|(s, _, _)| s == id));
+        let at = match self.partial.iter().position(|(id, _)| *id == stream) {
+            Some(at) => at,
+            None => {
+                self.partial.push((stream, Vec::new()));
+                self.partial.len() - 1
+            }
+        };
+        let data = &mut self.partial[at].1;
         let (&last, part) = bytes.split_first().ok_or(())?;
         if last > 1
             || part.is_empty()
@@ -146,10 +171,9 @@ impl Reader {
         if last == 0 {
             return Ok(None);
         }
-        Ok(Some((
-            StreamId(stream.0 & STREAM_MASK),
-            std::mem::take(data),
-        )))
+        let whole = std::mem::take(data);
+        self.partial.remove(at);
+        Ok(Some((StreamId(stream.0 & STREAM_MASK), whole)))
     }
 }
 
@@ -164,7 +188,7 @@ mod tests {
         let id = StreamId(PICTURE_FRAGMENT_BIT | 1);
         let other = StreamId(PICTURE_FRAGMENT_BIT | 2);
         let first = vec![0; PICTURE_FRAGMENT_BYTES + 1];
-        *reader.routes.picture.lock().unwrap() = Some((id, tx.realtime(id, 4, None)));
+        *reader.routes.picture.lock().unwrap() = vec![(id, tx.realtime(id, 4, None), true)];
         assert_eq!(reader.receive(id, first.clone()), Ok(None));
         assert_eq!(reader.receive(other, vec![1, 2]), Ok(None));
         assert_eq!(
@@ -190,10 +214,27 @@ mod tests {
             assert!(reader.receive(id, malformed).is_err());
         }
         reader.receive(id, first).unwrap();
-        *reader.routes.picture.lock().unwrap() = Some((other, tx.realtime(other, 4, None)));
+        *reader.routes.picture.lock().unwrap() = vec![(other, tx.realtime(other, 4, None), true)];
         assert_eq!(
             reader.receive(other, vec![1, 7]),
             Ok(Some((StreamId(2), vec![7])))
         );
+    }
+
+    #[test]
+    fn two_paced_streams_interleave_without_mixing() {
+        let (tx, _rx) = crate::attach_writer::channel();
+        let mut reader = Reader::new(&tx);
+        let a = StreamId(PICTURE_FRAGMENT_BIT | 1);
+        let b = StreamId(PICTURE_FRAGMENT_BIT | 2);
+        *reader.routes.picture.lock().unwrap() = vec![(a, tx.realtime(a, 8, None), true), (b, tx.realtime(b, 8, None), false)];
+        let mut half = vec![0u8];
+        half.extend(std::iter::repeat_n(7, PICTURE_FRAGMENT_BYTES));
+        assert_eq!(reader.receive(a, half.clone()), Ok(None));
+        assert_eq!(reader.receive(b, vec![1, 9]), Ok(Some((StreamId(2), vec![9]))));
+        let whole = reader.receive(a, vec![1, 8]).unwrap().unwrap();
+        assert_eq!(whole.0, StreamId(1));
+        assert_eq!(whole.1.len(), PICTURE_FRAGMENT_BYTES + 1);
+        assert_eq!(*whole.1.last().unwrap(), 8);
     }
 }

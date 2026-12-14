@@ -71,6 +71,55 @@ impl Worker {
     }
 }
 
+/// One picture stream's decoder worker and texture, for a pane that shows desktop pictures
+/// other than the desktop's own (the browser on the target, P744).
+#[derive(Default)]
+pub(crate) struct Tiles {
+    worker: Option<Worker>,
+    texture: Option<egui::TextureHandle>,
+}
+
+impl Tiles {
+    /// Queues one whole picture's pieces for decoding. False if the decoder could not start.
+    pub(crate) fn feed(&mut self, ctx: &egui::Context, pieces: Vec<Vec<u8>>) -> bool {
+        if self.worker.is_none() {
+            self.worker = Worker::start(ctx.clone());
+        }
+        self.worker.as_ref().is_some_and(|w| w.send.send(pieces).is_ok())
+    }
+
+    /// Applies the pictures decoded so far: how many, and whether one was invalid.
+    pub(crate) fn poll(&mut self, ctx: &egui::Context) -> (usize, bool) {
+        let mut drawn = 0;
+        while let Some(patch) = self.worker.as_ref().and_then(|w| w.recv.try_recv().ok()) {
+            if !patch.is_some_and(|p| apply(&mut self.texture, ctx, p, "browser-picture")) {
+                return (drawn, true);
+            }
+            drawn += 1;
+        }
+        (drawn, false)
+    }
+
+    pub(crate) fn texture(&self) -> Option<&egui::TextureHandle> {
+        self.texture.as_ref()
+    }
+}
+
+/// Puts a decoded patch on the texture, making it at a new size. False if it cannot.
+fn apply(texture: &mut Option<egui::TextureHandle>, ctx: &egui::Context, p: Patch, name: &str) -> bool {
+    let h = p.header;
+    let size = [usize::from(h.screen_width), usize::from(h.screen_height)];
+    let opts = egui::TextureOptions::LINEAR;
+    if let Some(texture) = texture.as_mut().filter(|t| t.size() == size) {
+        texture.set_partial([h.x.into(), h.y.into()], p.image, opts);
+    } else if size == p.image.size && size.iter().all(|&n| n <= ctx.input(|i| i.max_texture_side)) {
+        *texture = Some(ctx.load_texture(name, p.image, opts));
+    } else {
+        return false;
+    }
+    true
+}
+
 #[derive(Default)]
 pub(super) struct Picture {
     stream: Option<StreamId>,
@@ -81,19 +130,7 @@ pub(super) struct Picture {
 }
 impl Picture {
     fn apply(&mut self, ctx: &egui::Context, p: Patch) -> bool {
-        let h = p.header;
-        let size = [usize::from(h.screen_width), usize::from(h.screen_height)];
-        let opts = egui::TextureOptions::LINEAR;
-        if let Some(texture) = self.texture.as_mut().filter(|t| t.size() == size) {
-            texture.set_partial([h.x.into(), h.y.into()], p.image, opts);
-        } else if size == p.image.size
-            && size.iter().all(|&n| n <= ctx.input(|i| i.max_texture_side))
-        {
-            self.texture = Some(ctx.load_texture("desktop", p.image, opts));
-        } else {
-            return false;
-        }
-        true
+        apply(&mut self.texture, ctx, p, "desktop")
     }
 }
 

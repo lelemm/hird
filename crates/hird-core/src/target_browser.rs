@@ -173,6 +173,12 @@ pub struct Cast {
     pub(crate) new_viewport: Option<TargetBrowserViewport>,
     /// A frame was taken and not yet acknowledged.
     pub(crate) drawing: Option<u64>,
+    /// Its pictures come as a desktop picture stream (P744): the stream, once the hub gave it.
+    pub pictures: Option<hird_protocol::StreamId>,
+    /// That stream's pieces not yet taken, in order.
+    pub(crate) picture_pieces: std::collections::VecDeque<Vec<u8>>,
+    /// A picture was taken and not yet acknowledged.
+    pub(crate) picture_drawing: bool,
     pub(crate) started: Instant,
 }
 
@@ -181,6 +187,7 @@ impl Cast {
         Self {
             key, tab, viewport, frame: None, url: String::new(), title: String::new(), loading: false, editable: false,
             stalled: false, notice: None, ended: None, agent: None, input: Vec::new(), new_viewport: None, drawing: None, started: Instant::now(),
+            pictures: None, picture_pieces: Default::default(), picture_drawing: false,
         }
     }
 

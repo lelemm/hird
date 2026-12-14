@@ -4,6 +4,7 @@ mod input;
 #[cfg(feature = "wgpu")]
 pub(crate) mod native_video;
 mod picture;
+pub(crate) use picture::Tiles;
 use crate::{
     app::{Action, HirdApp, Surface},
     ux, ux_side,
