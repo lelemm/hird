@@ -49,6 +49,9 @@ struct Decode {
     next: Mutex<Option<Vec<u8>>>,
     ready: Condvar,
     closed: AtomicBool,
+    /// The newest change applied was the lossless picture of a settled page (decision
+    /// `cast-lossless-at-rest`).
+    lossless: AtomicBool,
 }
 
 impl Drop for BrowserViewer {
@@ -58,10 +61,14 @@ impl Drop for BrowserViewer {
     }
 }
 
-/// Decodes `jpeg` into `source`'s screen and marks the tiles that differ from what it held.
-/// Returns whether anything changed.
-pub(in crate::core) fn apply_jpeg(source: &hird_rdp::ScreenSource, jpeg: &[u8]) -> bool {
-    let Ok(image) = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg) else { return false };
+/// Decodes `picture` (a JPEG, or the PNG of a settled page) into `source`'s screen and marks the
+/// tiles that differ from what it held. Returns whether anything changed.
+pub(in crate::core) fn apply_picture(source: &hird_rdp::ScreenSource, picture: &[u8]) -> bool {
+    let format = match image::guess_format(picture) {
+        Ok(f @ (image::ImageFormat::Jpeg | image::ImageFormat::Png)) => f,
+        _ => return false,
+    };
+    let Ok(image) = image::load_from_memory_with_format(picture, format) else { return false };
     let rgba = image.to_rgba8();
     let (Ok(w), Ok(h)) = (u16::try_from(rgba.width()), u16::try_from(rgba.height())) else { return false };
     if w == 0 || h == 0 || w > 8192 || h > 8192 {
@@ -129,7 +136,10 @@ impl Core {
                     next = worker_decode.ready.wait(next).unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             };
-            apply_jpeg(&worker_source, &jpeg);
+            if apply_picture(&worker_source, &jpeg) {
+                let png = image::guess_format(&jpeg).is_ok_and(|f| f == image::ImageFormat::Png);
+                worker_decode.lossless.store(png, Ordering::Release);
+            }
             // Decoded, changed or not: the frames taken so far are acknowledged, so `hirdd`
             // captures the next while this one is sent.
             if tx.send(CoreEvent::Desktop(Event::BrowserWake(stream))).is_err() {
@@ -152,6 +162,9 @@ impl Core {
             source,
             decode,
         });
+        // A settled page then comes lossless once, where `hirdd` can (decision
+        // `cast-lossless-at-rest`).
+        self.browser_cast_lossless(&p.target, &p.cast, true);
         Ok(to_value(&TargetBrowserPicturesResult { stream, paced_pictures: p.paced_pictures }))
     }
 
@@ -175,6 +188,17 @@ impl Core {
             }
         }
         true
+    }
+
+    /// Asks `hirdd` for (or no longer for) a lossless picture once the cast's page settles,
+    /// where its `hirdd` can (decision `cast-lossless-at-rest`).
+    fn browser_cast_lossless(&mut self, target: &TargetId, cast: &str, lossless: bool) {
+        let able = self.targets.get(target).and_then(|t| t.conn.as_ref())
+            .is_some_and(|c| c.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowserLossless)));
+        if able {
+            self.send::<m::TargetBrowserCastLossless>(target, &hird_protocol::TargetBrowserCastLosslessParams { cast: cast.to_owned(), lossless }, Pending::Ignore);
+            self.flush(target);
+        }
     }
 
     /// Whether the viewer can take another picture: fewer than [IN_FLIGHT] undrawn and none
@@ -208,7 +232,8 @@ impl Core {
         let reader = v.source.reader();
         let lean = v.pacing.as_ref().is_some_and(pacing::Pictures::lean);
         let refine_budget = v.pacing.as_ref().and_then(pacing::Pictures::refine_budget);
-        if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx, lean, refine_budget) {
+        let lossless = v.decode.lossless.swap(false, Ordering::AcqRel);
+        if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx, lean, refine_budget, lossless) {
             self.browser_pictures_close(stream);
             return;
         }
@@ -333,25 +358,25 @@ mod tests {
     fn a_frame_marks_only_the_tiles_that_changed() {
         let source = hird_rdp::ScreenSource::default();
         let plain = |_, _| [200, 200, 200];
-        assert!(apply_jpeg(&source, &jpeg(320, 200, plain)));
+        assert!(apply_picture(&source, &jpeg(320, 200, plain)));
         assert_eq!(source.with_screen(|s| s.take_dirty()), Some(hird_rdp::Rect { left: 0, top: 0, right: 320, bottom: 200 }), "a first frame is all of it");
-        assert!(!apply_jpeg(&source, &jpeg(320, 200, plain)), "the same picture again changes nothing");
+        assert!(!apply_picture(&source, &jpeg(320, 200, plain)), "the same picture again changes nothing");
         assert_eq!(source.with_screen(|s| s.take_dirty()), None);
         // A dark square in the third tile of the second row.
         let dot = |x: u32, y: u32| if (140..170).contains(&x) && (70..100).contains(&y) { [0, 0, 0] } else { [200, 200, 200] };
-        assert!(apply_jpeg(&source, &jpeg(320, 200, dot)));
+        assert!(apply_picture(&source, &jpeg(320, 200, dot)));
         let r = source.with_screen(|s| s.take_dirty()).unwrap();
         assert!(r.left >= 64 && r.right <= 256 && r.top <= 64 && r.bottom <= 192, "only the tiles around the change: {r:?}");
         assert_eq!((r.left % 64, r.top % 64), (0, 0), "whole tiles");
         // A new size starts over.
-        assert!(apply_jpeg(&source, &jpeg(100, 80, plain)));
+        assert!(apply_picture(&source, &jpeg(100, 80, plain)));
         assert_eq!(source.with_screen(|s| (s.width, s.height, s.take_dirty())), (100, 80, Some(hird_rdp::Rect { left: 0, top: 0, right: 100, bottom: 80 })));
     }
 
     #[test]
     fn something_that_is_not_a_jpeg_changes_nothing() {
         let source = hird_rdp::ScreenSource::default();
-        assert!(!apply_jpeg(&source, b"not a picture"));
+        assert!(!apply_picture(&source, b"not a picture"));
         assert_eq!(source.with_screen(|s| (s.width, s.take_dirty())), (0, None));
     }
 }

@@ -33,6 +33,9 @@ struct Job {
     lean: bool,
     /// The bytes a refinement may take (about 50 ms of a measured link).
     refine_budget: Option<usize>,
+    /// The changed area goes lossless, approximate tiles in it too (a browser cast's settled
+    /// page, decision `cast-lossless-at-rest`); never cut by the refinement budget.
+    lossless: bool,
 }
 
 #[derive(Default, Debug)]
@@ -45,6 +48,8 @@ pub(super) struct Sender {
     last_refine: Option<Instant>,
     /// The last job was a refinement.
     refined_last: bool,
+    /// The next change goes lossless (decision `cast-lossless-at-rest`).
+    lossless: bool,
 }
 
 #[derive(Debug)]
@@ -88,7 +93,9 @@ impl Sender {
         tx: &tokio::sync::mpsc::UnboundedSender<CoreEvent>,
         lean: bool,
         refine_budget: Option<usize>,
+        lossless: bool,
     ) -> bool {
+        self.lossless |= lossless;
         let now = Instant::now();
         let Some(refine) = self.pick(dirty.is_some(), now) else { return true };
         if self.worker.is_none() {
@@ -102,7 +109,7 @@ impl Sender {
                     let mut size = (0, 0);
                     while let Ok(job) = recv.recv() {
                         encoder.set_lean(job.lean);
-                        encoder.set_refine_budget(job.refine_budget);
+                        encoder.set_refine_budget(if job.lossless { None } else { job.refine_budget });
                         let frames = encode(&mut encoder, &mut size, job);
                         let output = Output {
                             frames,
@@ -129,10 +136,11 @@ impl Sender {
         self.refined_last = refine;
         let job = if refine {
             self.last_refine = Some(now);
-            Job { screen, dirty: None, lean: false, refine_budget }
+            Job { screen, dirty: None, lean: false, refine_budget, lossless: false }
         } else {
-            let lean = lean && dirty.is_some_and(motion);
-            Job { screen, dirty: dirty.take(), lean, refine_budget }
+            let lossless = std::mem::take(&mut self.lossless);
+            let lean = lean && !lossless && dirty.is_some_and(motion);
+            Job { screen, dirty: dirty.take(), lean, refine_budget, lossless }
         };
         self.busy = true;
         self.worker.as_ref().is_some_and(|worker| worker.send(job).is_ok())
@@ -163,7 +171,7 @@ fn encode(
     size: &mut (u16, u16),
     job: Job,
 ) -> Result<Vec<Vec<u8>>, hird_desktop_codec::Error> {
-    let refine = job.dirty.is_none();
+    let refine = job.dirty.is_none() || job.lossless;
     let area = job
         .dirty
         .map(|r| Rect {

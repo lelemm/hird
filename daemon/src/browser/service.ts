@@ -930,6 +930,7 @@ export class TargetBrowserService {
       pressed: () => this.pressed(id),
       agentActing: () => !!tab.agent?.input.busy && !tab.agent.input.blockedReason,
     }, p.viewport);
+    if (this.lossless.has(id)) cast.setLossless(true);
     this.casts.set(id, { cast, tab });
     await this.holdFocus(conn, tab);
     try {
@@ -951,6 +952,7 @@ export class TargetBrowserService {
   async uncast(id: string): Promise<void> {
     // The request can still be queued behind another device or attaching the debugger.
     for (const p of this.pendingCasts) if (p.cast === id) this.pendingCasts.delete(p);
+    this.lossless.delete(id);
     await this.endCast(id);
   }
 
@@ -962,6 +964,17 @@ export class TargetBrowserService {
       this.casts.delete(id);
       this.releaseFocus(x.tab);
     }
+  }
+
+  /**
+   * Casts whose settled page gets one lossless picture (P749): the hub asks while it draws the
+   * cast as desktop pictures, possibly before the cast has started.
+   */
+  private readonly lossless = new Set<string>();
+
+  castLossless(id: string, on: boolean): void {
+    if (on && id && id.length <= 128) this.lossless.add(id); else this.lossless.delete(id);
+    this.casts.get(id)?.cast.setLossless(on);
   }
 
   async frameAck(id: string, seq: number): Promise<void> {
