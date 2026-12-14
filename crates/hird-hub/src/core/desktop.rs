@@ -70,8 +70,28 @@ struct Remembered {
     saved: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     observe_teams: bool,
+    /// Calls mode; wins over `observe_teams` (P725).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    teams_calls: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+}
+
+impl Remembered {
+    fn teams_mode(&self) -> attach::DesktopTeamsMode {
+        use attach::DesktopTeamsMode as M;
+        match (self.teams_calls, self.observe_teams) {
+            (true, _) => M::Calls,
+            (false, true) => M::Observe,
+            _ => M::Off,
+        }
+    }
+
+    fn set_teams_mode(&mut self, mode: attach::DesktopTeamsMode) {
+        use attach::DesktopTeamsMode as M;
+        self.observe_teams = mode == M::Observe;
+        self.teams_calls = mode == M::Calls;
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -524,7 +544,8 @@ impl Desktops {
             same_as: if d.live.is_none() { self.alias_with_session(desktop) } else { None },
             entra_url: None,
             saved: d.remembered.saved,
-            observe_teams: d.remembered.observe_teams,
+            observe_teams: d.remembered.teams_mode() != attach::DesktopTeamsMode::Off,
+            teams_calls: Some(d.remembered.teams_calls),
             viewers: u32::try_from(self.viewers.values().filter(|v| &v.desktop == desktop).count()).unwrap_or(u32::MAX),
         })
     }
@@ -696,7 +717,11 @@ impl Core {
             desk.driver = Some(stream);
         }
         if starting {
-            desk.relay = (desk.remembered.observe_teams && p.teams_relay).then(|| relay::Relay::new(client, stream));
+            // Calls need this setting, the viewer's offer, and the confirmation in the reply.
+            // Any other relay-capable viewer, including an older one, only observes.
+            let mode = desk.remembered.teams_mode();
+            let calls = mode == attach::DesktopTeamsMode::Calls && p.teams_calls;
+            desk.relay = (mode != attach::DesktopTeamsMode::Off && p.teams_relay).then(|| relay::Relay::new(client, stream, calls));
         }
         if let Some(live) = &desk.live {
             live.session.set_visible(true);
@@ -711,9 +736,10 @@ impl Core {
         }
         let entry = self.desktops.entry(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         self.desktop_changed(&p.desktop);
-        let relay_stream = self.desktops.desks.get(&p.desktop).and_then(|d| d.relay.as_ref())
-            .filter(|r| r.owner == stream).map(relay::Relay::stream);
-        Ok(to_value(&DesktopOpenResult { stream, desktop: entry, relay_stream, paced_pictures }))
+        let relay = self.desktops.desks.get(&p.desktop).and_then(|d| d.relay.as_ref()).filter(|r| r.owner == stream);
+        let relay_stream = relay.map(relay::Relay::stream);
+        let teams_calls = relay.is_some_and(|r| r.calls);
+        Ok(to_value(&DesktopOpenResult { stream, desktop: entry, relay_stream, teams_calls, paced_pictures }))
     }
 
     /// Moves a desktop to its next step.
@@ -1334,6 +1360,7 @@ impl Core {
             },
             attach::names::DESKTOP_REMOVE => parse::<DesktopRef>(params).and_then(|p| self.desktop_remove(&p)),
             attach::names::DESKTOP_OBSERVE_TEAMS => parse::<attach::DesktopObserveTeamsParams>(params).and_then(|p| self.desktop_observe_teams(&p)),
+            attach::names::DESKTOP_TEAMS_MODE => parse::<attach::DesktopTeamsModeParams>(params).and_then(|p| self.desktop_teams_mode(&p.desktop, p.mode)),
             attach::names::DESKTOP_OPEN => parse::<DesktopOpenParams>(params).and_then(|p| self.desktop_open(client, &p)),
             attach::names::DESKTOP_ANSWER => parse::<DesktopAnswerParams>(params).and_then(|p| self.desktop_answer(p)),
             attach::names::DESKTOP_INPUT => parse::<DesktopInputParams>(params).and_then(|p| self.desktop_input(client, &p)),

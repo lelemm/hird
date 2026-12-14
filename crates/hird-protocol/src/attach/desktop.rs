@@ -91,6 +91,11 @@ pub struct DesktopEntry {
     /// Effective at the next connection. Absent on older hubs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub observe_teams: bool,
+    /// Whether the next connection may grant Teams calls. Present (even `false`) on hubs
+    /// that take `hub/desktop/teamsMode`; absent on older hubs. `observeTeams` is also true
+    /// in calls mode, so an older viewer still shows the relay as on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teams_calls: Option<bool>,
     #[serde(flatten)]
     pub desktop: DesktopRef,
     pub kind: DesktopEndpointKind,
@@ -186,6 +191,10 @@ pub struct DesktopOpenParams {
     /// Accept a private binary Teams control stream on this attach.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub teams_relay: bool,
+    /// With `teamsRelay`: this viewer can run a Teams call and its user consented on this
+    /// device. It sends Renew while it holds an opening.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_calls: bool,
     /// Accept/confirm credited fragments, reassembled before picture decoding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paced_pictures: bool,
@@ -235,6 +244,9 @@ pub enum DesktopPointerShape {
 pub struct DesktopOpenResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_stream: Option<StreamId>,
+    /// The relay is a Teams calls grant (Renew is accepted). Without it, observe only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_calls: bool,
     /// Accept/confirm credited fragments, reassembled before picture decoding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paced_pictures: bool,

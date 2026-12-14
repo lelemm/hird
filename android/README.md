@@ -58,8 +58,12 @@ as the PC's HIRD (see Releases and updates).
 
 ## Releases and updates
 
+The native viewer build requires Rust 1.94 or later, CMake and Ninja on the
+host. Set `ANDROID_NDK_HOME` to the installed NDK directory so bundled Opus
+uses the NDK's CMake toolchain. CI uses NDK 27.2.12479018.
+
 **Releases.** `.github/workflows/release.yml` builds the APK in its `android` job, after the
-build id is chosen: `cargo ndk -t arm64-v8a -t x86_64 build --release -p hird-android` with the
+build id is chosen: `cargo ndk -t arm64-v8a build --release -p hird-android` with the
 same `HIRD_BUILD_ID` as `hird.exe`, then `./gradlew assembleRelease`. The release carries it as
 `hird-android-<version>-build.<id>.apk` (asset names keep to GitHub's safe characters, as the
 installer's do; release 1048's hand-built `hird-android-0.1.0+1048.apk` is also recognised) and

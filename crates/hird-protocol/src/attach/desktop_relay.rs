@@ -14,6 +14,27 @@ pub struct DesktopObserveTeamsParams {
     pub enabled: bool,
 }
 
+/// How a desktop treats Teams' media offer, from its next connection on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DesktopTeamsMode {
+    #[default]
+    Off,
+    /// The opaque relay to an observer that closes after the first offer.
+    Observe,
+    /// The relay to a viewer that offered and was confirmed `teamsCalls` and
+    /// whose user consented on that device. Experimental: no working engine yet.
+    Calls,
+}
+
+/// `hub/desktop/teamsMode`, offered by hubs whose entries carry `teamsCalls`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopTeamsModeParams {
+    #[serde(flatten)]
+    pub desktop: DesktopRef,
+    pub mode: DesktopTeamsMode,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopRelayFrame {
     pub channel_id: u32,
@@ -32,6 +53,10 @@ pub enum DesktopRelayEvent {
     Oversized(u32),
     /// One viewer acknowledgment for each hub frame, including lifecycle events.
     Ack,
+    /// Only on a confirmed `teamsCalls` grant. The viewer asks whether it still
+    /// owns the current opening; the hub echoes the nonce only while it does.
+    /// The viewer ends the call when no echo arrives in time.
+    Renew(u32),
 }
 
 impl std::fmt::Debug for DesktopRelayEvent {
@@ -43,6 +68,7 @@ impl std::fmt::Debug for DesktopRelayEvent {
             Self::Closed => f.write_str("Closed"),
             Self::Oversized(n) => f.debug_tuple("Oversized").field(n).finish(),
             Self::Ack => f.write_str("Ack"),
+            Self::Renew(n) => f.debug_tuple("Renew").field(n).finish(),
         }
     }
 }
@@ -61,6 +87,7 @@ impl DesktopRelayFrame {
             E::Closed => (3, 0),
             E::Oversized(n) if *n as usize > MAX_RELAY_MESSAGE => (4, *n),
             E::Ack => (5, 0),
+            E::Renew(nonce) => (6, *nonce),
             _ => return None,
         };
         let mut bytes = vec![kind];
@@ -86,6 +113,7 @@ impl DesktopRelayFrame {
             (3, 0, 0) => E::Closed,
             (4, _, 0) if len as usize > MAX_RELAY_MESSAGE => E::Oversized(len),
             (5, 0, 0) => E::Ack,
+            (6, nonce, 0) => E::Renew(nonce),
             _ => return None,
         };
         Some(Self {
@@ -110,6 +138,7 @@ mod tests {
             E::Closed,
             E::Oversized(u32::MAX),
             E::Ack,
+            E::Renew(u32::MAX),
             E::Data(vec![173; MAX_RELAY_MESSAGE]),
         ] {
             let f = DesktopRelayFrame {

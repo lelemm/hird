@@ -24,6 +24,11 @@ serde.workspace = true
 serde_json.workspace = true
 jni = { version = "0.21.1", default-features = false }
 
+[target.'cfg(target_os = "android")'.dependencies]
+hird-core = { path = "../hird-core", features = ["teams-calls"] }
+slimcore-android.workspace = true
+slimcore-core.workspace = true
+
 # The workspace lints, except `unsafe_code`: the JNI entry points must be `#[unsafe(no_mangle)]`
 # for the JVM to find them, which `forbid` rejects. It is `deny` here and allowed only on the
 # `exports` module (src/lib.rs), which also copies pixels into a checked direct buffer. No other

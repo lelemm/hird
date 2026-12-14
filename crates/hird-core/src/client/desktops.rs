@@ -57,6 +57,8 @@ impl Client {
                 adaptive_tiles: true,
                 client_pointer: true,
                 teams_relay: true,
+                // Offered only by a viewer with a call engine and local consent (P725).
+                teams_calls: false,
                 desktop,
                 width: size.width,
                 height: size.height,
@@ -84,6 +86,18 @@ impl Client {
                 json!(DesktopObserveTeamsParams { desktop, enabled }),
                 Request::Command,
             );
+        }
+    }
+
+    /// Off, observe or calls on the next connection. A hub without `teamsCalls` in its
+    /// entries knows only the observe switch, and calls cannot be chosen there.
+    pub fn desktop_teams_mode(&mut self, mode: DesktopTeamsMode) {
+        let Some(desktop) = self.desktops.selected.clone() else { return };
+        let calls_known = self.desktops.entries.get(&desktop).is_some_and(|e| e.teams_calls.is_some());
+        if calls_known {
+            self.desktop_request(n::DESKTOP_TEAMS_MODE, json!(DesktopTeamsModeParams { desktop, mode }), Request::Command);
+        } else if mode != DesktopTeamsMode::Calls {
+            self.desktop_observe_teams(mode == DesktopTeamsMode::Observe);
         }
     }
 

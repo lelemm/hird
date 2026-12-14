@@ -662,9 +662,10 @@ missing feature, and Desktops lists that target's desktops as unavailable with t
 ## Media layer
 
 **Proposed (P723, P724).** This is a local rendering experiment with synthetic
-pixels. There is no call engine, new media connection, SlimCore dependency,
-Teams negotiation, camera capture or Settings entry. No change to **Observe
-Teams media offer**. A future engine would run on the controlling viewer.
+pixels. It adds a rendering surface without a call engine, new media connection,
+Teams negotiation, camera capture or Settings entry. It leaves the existing
+Teams relay and observer independent. A future engine would run on the
+controlling viewer.
 Decoded call frames never travel through the hub, attach link or JSON views.
 A busy desktop still owes one ACK for each ordered picture. Video can discard
 any number of intermediate frames independently of that ACK.
@@ -948,6 +949,39 @@ cannot claim the stream. The grant binds the initiating viewer and picture
 stream. A change of driver, hide, detach, session end or target loss cancels it.
 No other viewer inherits an opening. A new connection is needed for a new grant.
 
+**Teams mode and the calls grant (P725, Proposed).** The per-desktop setting
+is now one of **Off**, **Observe Teams media offer** and **Use this device for
+Teams calls (experimental)**, default Off, saved in `servers.json` and applied
+at the next connection. Calls are granted only when the setting is calls, the
+initiating viewer offers `teamsCalls` beside `teamsRelay`, and the hub confirms
+`teamsCalls` in the open reply. The viewer offers it only after a separate
+consent on that device. A viewer that does not offer it, including any older
+viewer, gets at most the observe relay: legacy viewers never receive call
+access. Leaving calls mode before the session starts withdraws a pending calls
+grant entirely. The older on/off switch still works: on means observe, off
+means off. The hub runs no engine in any mode and still sees only opaque
+complete control messages.
+
+The close sent on a change of driver is best effort: it is lost when the
+window is full or the route is torn down silently. A calls grant therefore
+adds **ownership renewal**: while it holds an opening, the viewer sends Renew
+with a nonce for that opening, and the hub echoes it only while this grant is
+current, its owner still drives, and that opening is neither closed nor
+closing. Renew is never forwarded to the server. An echo waits for window room
+rather than revoking the route. The viewer measures each request on its own
+monotonic clock and ends the call, releasing devices and closing the channel,
+when no echo arrives by its deadline. Renew on an observe grant is a protocol
+error that ends only the relay.
+
+**What a first release can attempt.** The engine port (lelemm/slimcore-rs)
+has no real engine yet. A first live release can open the DVC, answer Ping
+with Pong, receive VMHello, classify a startup failure, close the channel and
+time Teams' fallback. It cannot complete a ClientHello or answer a service
+offer: readiness and identity, framing after the hello, signalling, ICE and
+relay, authenticated keying and the service's media profiles are unknown.
+Nothing in HIRD claims a working call. Audio is offered as Opus only and video
+as H.264 only; HIRD ships no H.264 implementation.
+
 The RDP worker accepts one opening at a time, tags events and commands with
 the channel id and a process-unique generation, and writes on its session
 thread. It rejects stale replies. A local close cancels pending writes and
@@ -979,10 +1013,8 @@ SCPie protocol, IronRDP adapter and upgrade guide in lelemm/slimcore-rs at
 `dce116fdf6360024f5d6ab43f404d7d55af7fb66`. Its owner reports a native
 Pong to a synthetic Ping, no live VMHello and no verified fallback response.
 Its MIT license was added at `65b40f8c584472cec080d26f7ad576603b5fd71f`.
-It is not a build input. The observation phase needs no new toolchain or
-engine. A future viewer dependency would require a reviewed full revision
-and a workspace Rust bump from 1.88 to at least 1.94. HIRD never loads the
-Windows plug-in. IronRDP synthetic tests drive the DVC client. The loopback
+The observer needs only the relay and still sends no engine messages.
+IronRDP synthetic tests drive the DVC client. The loopback
 test substitutes the RDP worker at its relay queue and uses a real core,
 attach connection and viewer.
 
@@ -1003,6 +1035,18 @@ viewer sees no inherited offer. Turn observation off and reconnect. Report
 only builds, safe status, elapsed times, sizes and counts. Never collect
 raw frames, identities or sign-in content. No Cloud PC or call success has
 been verified by the automated tests.
+
+### Teams viewer build dependencies
+
+Desktop viewers and Android JNI builds resolve SlimCore at full revision
+`bfcdce1307ba5522ee993265cda42c1b8ced1459`. The workspace requires Rust 1.94
+or later. The existing egui desktop stack requires Rust 1.95. The viewer enables `slimcore-core` with defaults disabled and
+`keying` plus `platform-video`. Keying enables SRTP and Opus voice. The platform
+video API includes the viewer API and leaves codec implementation to the
+platform. The Android JNI build adds `slimcore-android`. The headless hub and
+hirdd do not use SlimCore.
+This dependency stage adds no media startup or device access. See the
+[third-party notices](third-party.md) and [build prerequisites](install.md#using-it).
 
 ### Session checks
 
