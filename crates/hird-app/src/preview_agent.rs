@@ -1150,6 +1150,9 @@ pub(crate) mod scripts {
     (el.getAttribute("aria-labelledby") || "").split(" ").map((id) => (document.getElementById(id) || {}).innerText || "").join(" ") ||
     (el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute("alt") || el.getAttribute("title") ||
     el.getAttribute("placeholder") || (LEAF.has(role) && role !== "textbox" && role !== "combobox" ? el.innerText || el.textContent : ""));
+  const SECRET = new Set(["current-password", "new-password", "one-time-code", "cc-number", "cc-csc", "cc-exp", "cc-exp-month", "cc-exp-year"]);
+  const secret = (el) => (el.tagName === "INPUT" && (el.type || "").toLowerCase() === "password") ||
+    (el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).some((t) => SECRET.has(t));
   const hidden = (el) => { if (el.hidden || el.getAttribute("aria-hidden") === "true") return true; const cs = getComputedStyle(el); return cs.display === "none" || cs.visibility === "hidden"; };
   const walk = (node, depth) => {
     const kids = node.shadowRoot ? [...node.shadowRoot.childNodes, ...node.childNodes] : node.childNodes;
@@ -1164,7 +1167,7 @@ pub(crate) mod scripts {
       const name = nameOf(child, role);
       if (name) line += " " + q(name);
       if (role === "heading" && /^H[1-6]$/.test(child.tagName)) line += " level=" + child.tagName[1];
-      if ("value" in child && (role === "textbox" || role === "searchbox" || role === "combobox" || role === "slider" || role === "spinbutton")) line += " value=" + q(String(child.value));
+      if ("value" in child && (role === "textbox" || role === "searchbox" || role === "combobox" || role === "slider" || role === "spinbutton")) line += secret(child) ? (String(child.value) ? " sensitive filled" : " sensitive empty") : " value=" + q(String(child.value));
       if (role === "checkbox" || role === "radio" || role === "switch") line += child.checked || child.getAttribute("aria-checked") === "true" ? " checked" : " unchecked";
       if (child.disabled || child.getAttribute("aria-disabled") === "true") line += " disabled";
       if (role === "link") line += " -> " + child.getAttribute("href");

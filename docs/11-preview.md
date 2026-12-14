@@ -221,7 +221,11 @@ on desktop through the DevTools protocol of each tab inside the browser host:
 - `open` and `navigate` wait for the load: done when the page has loaded, or after 1.5 s idle;
   at most 20 s, after which the tab is returned with `loading: true`.
 - `snapshot` is an outline of the page (roles, names, values, `[ref=eN]` on interactive
-  elements, at most about 200 kB). A ref stays the same for the element's life; a ref to an
+  elements, at most about 200 kB). A sensitive field never shows its value, only
+  `sensitive filled` or `sensitive empty` (P731): a password input, or a field whose
+  `autocomplete` names a password, a one-time code or a payment card (`current-password`,
+  `new-password`, `one-time-code`, `cc-number`, `cc-csc`, `cc-exp`, `cc-exp-month`,
+  `cc-exp-year`). A ref stays the same for the element's life; a ref to an
   element no longer on the page is an error asking for a new snapshot.
 - `click` scrolls the element into view and dispatches mouse events at its centre; `type`
   focuses it and inserts text (`clear` replaces the current value); `press` dispatches the key

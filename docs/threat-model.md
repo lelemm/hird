@@ -417,6 +417,12 @@ inspection executes catalog files, and neither alters a loaded revision.
   same target may read the titles and addresses of the paired profiles' tabs. That is the
   user's data: it stays on that target's agents (other targets' agents reach their own `hirdd`
   only), and each listing is recorded in the transcript as the tool call it is.
+- **Sensitive fields stay out of the outline** (P731). `browser_snapshot`, in the window's
+  browser and on the target, gives a password, one-time-code or payment-card field (by input
+  type or `autocomplete` token) as `sensitive filled` or `sensitive empty`, never its value. A
+  screenshot shows what the page draws (browsers mask password inputs). `browser_eval` runs the
+  agent's own script and can read any value on the page; it is under the same grant and is not
+  masked.
 - **What a page can make `hirdd` hold.** Console and network events of a tab HIRD drives are
   kept in a bounded copy: strings cut at 4 KiB, arrays at 100 items, nesting at 8 levels, and
   at most 2,000 events or 4 MiB per tab, the oldest dropped first.
