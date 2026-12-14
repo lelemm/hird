@@ -58,9 +58,9 @@ test("a growing pane and higher display scale are not capped at the initial view
   await c.stop();
 });
 
-test("one frame is in flight: the browser's frame is acknowledged only after the client's", async () => {
+test("with a window of one, the browser's frame is acknowledged only after the client's", async () => {
   const f = fake();
-  const c = new Cast("c1", "tb-1", f.target, viewport);
+  const c = new Cast("c1", "tb-1", f.target, viewport, undefined, 1);
   await c.start();
   c.onEvent("Page.screencastFrame", { sessionId: 41, data: "AAA", metadata: { deviceWidth: 400, deviceHeight: 800, pageScaleFactor: 1 } });
   assert.deepEqual(f.frames, [1]);
@@ -205,7 +205,7 @@ test("damage while a frame waits for ack gets one catch-up picture, never a stat
     if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { pageX: 3, pageY: 90, scale: 1 } };
     if (method === "Page.captureScreenshot") return { data: `JPEG${++shots}` };
     return result;
-  } }, viewport);
+  } }, viewport, undefined, 1);
   await c.start();
   const advance = async () => {
     t.mock.timers.tick(SETTLE_MS);
@@ -484,5 +484,28 @@ test("a screencast frame a pixel across is not shown; a still is taken instead",
   await until(() => f.frames.length === 1);
   assert.equal(shots, 1, "the picture is a still, not the 1×1 frame");
   assert.ok(f.sent.some(s => s.method === "Page.screencastFrameAck" && s.params.sessionId === 5), "the browser may go on");
+  await c.stop();
+});
+
+test("two pictures in flight: the browser makes the next while one crosses, never a third", async () => {
+  const f = fake();
+  const c = new Cast("c1", "tb-1", f.target, viewport, undefined, 2);
+  await c.start();
+  const browserAcks = () => f.sent.filter(s => s.method === "Page.screencastFrameAck").map(s => s.params.sessionId);
+  c.onEvent("Page.screencastFrame", { sessionId: 1, data: "A" });
+  assert.deepEqual(f.frames, [1]);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(browserAcks(), [1], "room for one more: the browser may make it");
+  c.onEvent("Page.screencastFrame", { sessionId: 2, data: "B" });
+  assert.deepEqual(f.frames, [1, 2]);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(browserAcks(), [1], "the window is full: no third frame");
+  c.onEvent("Page.screencastFrame", { sessionId: 3, data: "C" });
+  assert.deepEqual(f.frames, [1, 2], "a newer frame waits");
+  // The client drew only the newest (it replaced 1 with 2): both leave the window.
+  await c.ack(2);
+  assert.deepEqual(f.frames, [1, 2, 3]);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(browserAcks(), [1, 2, 3]);
   await c.stop();
 });

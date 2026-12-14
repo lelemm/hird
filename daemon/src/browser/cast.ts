@@ -8,6 +8,13 @@ import type {
 export const PLAYOUT_MS = 40;
 /** A pointer movement whose slot passed by more than this is stale when a newer one is due. */
 export const STALE_MS = 17;
+/**
+ * Pictures a client may have received and not yet drawn. Two let the browser make the next frame
+ * while one crosses the link: measured through the real hub, 30 → 60 fps and 94 → 79 ms
+ * input-to-picture on LAN, 4 → 8 fps and 318 → 307 ms on 1 Mbit/s, control round trips unchanged.
+ * `HIRDD_CAST_WINDOW` overrides it, for measuring.
+ */
+export const FRAMES_IN_FLIGHT = 2;
 /** After this long without a frame, the page is asked for one animation frame. */
 export const QUIET_MS = 2500;
 /** A requested animation frame that does not run in this long means the window is not drawn. */
@@ -69,7 +76,9 @@ const BUTTON = (b: string | undefined | null) => (b === "right" || b === "middle
 export class Cast {
   private seq = 0;
   /** A catch-up picture has a client sequence but no DevTools session to acknowledge. */
-  private inFlight: { seq: number; session: number | null } | null = null;
+  /** Pictures sent and not yet drawn by the client, oldest first. A native frame's DevTools
+   * acknowledgement goes out once there is room for the next (`chromeAcked`). */
+  private sent: { seq: number; session: number | null; chromeAcked: boolean }[] = [];
   private acking = false;
   /** A native frame may arrive while the client is drawing a catch-up picture. */
   private waiting?: { session: number; data: string; width: number; height: number };
@@ -116,7 +125,9 @@ export class Cast {
   private lastEditable: boolean | undefined;
 
   constructor(readonly id: string, readonly tabName: string, private readonly t: CastTarget, viewport: TargetBrowserViewport,
-    private readonly timing: { quietMs: number; probeMs: number; checkMs: number; pollMs?: number } = { quietMs: QUIET_MS, probeMs: PROBE_MS, checkMs: 500 }) {
+    private readonly timing: { quietMs: number; probeMs: number; checkMs: number; pollMs?: number } = { quietMs: QUIET_MS, probeMs: PROBE_MS, checkMs: 500 },
+    /** Pictures the client may hold undrawn. */
+    private window = Number(process.env.HIRDD_CAST_WINDOW) || FRAMES_IN_FLIGHT) {
     this.viewport = viewport;
   }
 
@@ -245,13 +256,28 @@ export class Cast {
     }
   }
 
+  /** Pictures at the client: none while a still is being decided on, up to `window` frames. */
+  private get inFlight(): boolean { return this.sent.length > 0; }
+
   private deliver(): void {
-    if (this.ended || this.inFlight || !this.waiting) return;
+    if (this.ended || this.sent.length >= this.window || !this.waiting) return;
     const frame = this.waiting;
     this.waiting = undefined;
-    this.inFlight = { seq: ++this.seq, session: frame.session };
+    const entry = { seq: ++this.seq, session: frame.session, chromeAcked: false };
+    this.sent.push(entry);
     this.lastData = frame.data;
     this.t.frame(this.seq, frame.data, frame.width, frame.height);
+    this.releaseChrome();
+  }
+
+  /** While there is room at the client, the browser may make the next frame. */
+  private releaseChrome(): void {
+    if (this.sent.length >= this.window) return;
+    for (const f of this.sent) {
+      if (f.chromeAcked || f.session === null) continue;
+      f.chromeAcked = true;
+      void this.t.send("Page.screencastFrameAck", { sessionId: f.session }).catch(() => { /* tab gone */ });
+    }
   }
 
   /** A picture came: the client is no longer told that nothing can be drawn. */
@@ -275,14 +301,18 @@ export class Cast {
 
   /** The client drew frame `seq`: let the browser produce the next. */
   async ack(seq: number): Promise<void> {
-    const f = this.inFlight;
-    if (this.ended || this.acking || !f || f.seq !== seq) return;
-    if (f.session !== null) {
+    const i = this.sent.findIndex(f => f.seq === seq);
+    if (this.ended || this.acking || i < 0) return;
+    const f = this.sent[i];
+    if (f.session !== null && !f.chromeAcked) {
       this.acking = true;
+      f.chromeAcked = true;
       await this.t.send("Page.screencastFrameAck", { sessionId: f.session }).catch(() => { /* tab gone */ });
       this.acking = false;
     }
-    this.inFlight = null;
+    // Drawn in order: an older picture still listed was replaced on the client.
+    this.sent.splice(0, this.sent.indexOf(f) + 1);
+    this.releaseChrome();
     this.deliver();
     this.clearSettle();
     this.settle();
@@ -334,7 +364,7 @@ export class Cast {
       this.picture();
       // Unchanged since the last picture (a poll of a page at rest): nothing to send.
       if (obsolete() || data === this.lastData) return;
-      this.inFlight = { seq: ++this.seq, session: null };
+      this.sent.push({ seq: ++this.seq, session: null, chromeAcked: true });
       this.lastData = data;
       const size = jpegSize(data) ?? { width: Math.round(width * scale), height: Math.round(height * scale) };
       this.t.frame(this.seq, data, size.width, size.height);
