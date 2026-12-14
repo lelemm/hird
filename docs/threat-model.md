@@ -590,7 +590,9 @@ confirmed.
 - **Teams DVC (P718–P720).** A hostile server reaches IronRDP in the hub and,
   only after explicit opt-in, the controlling viewer's message parser.
   Treat every byte as sensitive. Bound reassembly, queues and complete messages
-  (64 KiB). Cancel on overflow or driver loss. Discard stale replies and verify
+  (64 KiB). Cancel on overflow or driver loss: retiring a route for any reason
+  closes its open channel toward the server from the hub, without waiting for
+  the viewer. Discard stale replies and verify
   client, stream, channel and generation before returning bytes to the server.
   Control bytes never enter JSON, diagnostics, logs, telemetry or journals.
   Show fixed text and numeric fields only. Opt-in diagnostics contain timings

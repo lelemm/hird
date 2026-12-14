@@ -778,13 +778,22 @@ because dropping the sender would cancel it; only a lost link loses it, and
 then the hub's own revocation closes the channel. Every hub frame, renewal echoes included, is acknowledged after its
 replies.
 
-**Known limits of this round (follow-ups).** (1) The Closed sent when the hub
-stops echoing renewals is covered by a viewer unit test only, not yet by a test
-through the real attach and hub relay. (2) On a lost link the viewer's Closed is
-lost, and closing the Teams channel then relies on the hub revoking the relay
-when the client goes or the driver changes. The hub does not yet close the
-opening by itself when a viewer's route is retired, so a clean close still
-depends on one side. No device is opened: the preflight starts no audio, so
+**The hub closes the opening itself.** A clean close never depends on the
+viewer alone. Whenever the hub retires a viewer's route while an opening is
+held and not already closing — the client goes, the driver changes, the
+viewer hides, the relay stalls for 15 s, the viewer breaks the protocol, or
+its window overflows — releasing the route queues one close for that channel
+and generation to the RDP worker and wakes it, so Windows sees the DVC close
+whether or not the viewer's Closed arrives. An opening the viewer or the
+server already closed gets no second close. When the session itself ends
+(disconnect, target loss, idle timeout) the RDP connection goes and Windows
+tears down every dynamic channel with it; no separate close is needed or
+possible then. The renewal timeout is covered end to end: a loopback test
+through the real attach and hub relay withholds the hub's echoes and checks
+that the viewer's Closed reaches the server as a close for that opening
+within the renewal deadline.
+
+No device is opened: the preflight starts no audio, so
 `teamsAudioActive` stays false and the RDP sound path is never muted by it.
 Mute has nothing to act on and says so; the camera is refused with *The camera
 is not available for Teams calls yet.*
