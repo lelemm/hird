@@ -773,7 +773,9 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
   The viewer may hold two pictures not yet drawn; while it holds two, the hub holds back its
   acknowledgement to `hirdd`, so the browser paints no faster than the viewer draws. Input
   stays on the cast's own path. Hiding the stream, an older hub (`method_not_found`), or a
-  picture the viewer cannot decode returns the cast to JPEG frames. The window draws them
+  picture the viewer cannot decode returns the cast to JPEG frames; on a hide the hub forwards
+  the newest frame it took at once, so a still page is not left on an older picture. The
+  window draws the pictures
   with the desktop pane's decoder; Android composites them in its cast pane
   ([14](14-android.md)).
 - The toolbar has back, forward, reload or stop, and the address. A cast that ended, or whose

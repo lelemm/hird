@@ -34,6 +34,9 @@ pub(in crate::core) struct BrowserViewer {
     /// `hirdd`'s frames taken but not yet acknowledged: held while the viewer cannot take more,
     /// so `hirdd` paints no faster than the viewer draws.
     held: Vec<u64>,
+    /// The newest frame `hirdd` sent, for the window once the cast leaves this path: a still
+    /// page sends no other.
+    last: Option<Value>,
     source: hird_rdp::ScreenSource,
     decode: Arc<Decode>,
 }
@@ -139,6 +142,7 @@ impl Core {
             tiles: tiles::Sender::default(),
             in_flight: 0,
             held: Vec::new(),
+            last: None,
             dirty: None,
             source,
             decode,
@@ -158,6 +162,7 @@ impl Core {
                 v.decode.ready.notify_one();
             }
             v.held.push(frame.seq);
+            v.last = Some(params.clone());
             self.browser_pictures_release(stream);
         }
         true
@@ -249,8 +254,17 @@ impl Core {
     }
 
     /// `hub/desktop/hide` for a browser stream, the cast ended, or its client left.
+    /// The window gets the newest frame at once, so a still page is not left on a stale
+    /// picture until it repaints (its acknowledgement of a frame the hub already acknowledged
+    /// is ignored by `hirdd`).
     pub(in crate::core) fn browser_pictures_close(&mut self, stream: StreamId) {
+        let last = self.desktops.browser.get_mut(&stream).and_then(|v| Some((v.client, v.target.clone(), v.last.take()?)));
         self.browser_pictures_drop(|s, _| *s == stream);
+        if let Some((client, target, frame)) = last
+            && self.clients.contains_key(&client)
+        {
+            self.send_to(client, Self::routed_notification(&target, hird_protocol::methods::names::TARGET_BROWSER_FRAME, frame));
+        }
     }
 
     /// The cast ended or its window went: its picture stream goes too.

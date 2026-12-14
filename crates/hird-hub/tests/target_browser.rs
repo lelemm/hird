@@ -181,6 +181,13 @@ fn a_cast_can_take_its_pictures_on_the_desktop_picture_path() {
     // Hiding the stream: the cast's frames go back to the window as JPEG frames, as before.
     window.call(attach::names::DESKTOP_HIDE, json!({ "stream": stream })).expect("hide");
     wait_until("the held frame acknowledged", || acked(4));
+    // The window gets the newest frame at once: a still page sends no other.
+    let mut newest = Vec::new();
+    wait_until("the newest frame at the window", || {
+        newest.extend(notes(&window, names::TARGET_BROWSER_FRAME));
+        !newest.is_empty()
+    });
+    assert_eq!(newest[0]["params"]["seq"], 4);
     daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 5, "data": "AAAA", "width": 320, "height": 200 }));
     let mut got = Vec::new();
     wait_until("the JPEG frame at the window again", || {
