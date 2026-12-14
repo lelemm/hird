@@ -107,13 +107,24 @@ export class AgentCursor implements CursorSink {
 
   async without<T>(f: () => Promise<T>): Promise<T> {
     if (!this.enabled) return f();
+    // A picture can take seconds (a headed page without a screencast): the idle countdown waits
+    // for it, then starts again.
+    const idle = this.idleTimer !== undefined;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
     await this.chain.catch(() => {});
     await this.send("Overlay.hideHighlight").catch(() => {});
     try {
       return await f();
     } finally {
       const at = this.at;
-      if (at && this.enabled) await this.draw(at);
+      if (at && this.enabled) {
+        await this.draw(at);
+        // A redraw right after a capture is sometimes not painted (headed Edge on X11): once more
+        // a moment later, unless the arrow moved or went away meanwhile.
+        setTimeout(() => { if (this.at === at && this.enabled) this.chain = this.chain.then(() => this.draw(at)).catch(() => {}); }, 150).unref?.();
+      }
+      if (idle && at) this.idle();
     }
   }
 
