@@ -1,0 +1,275 @@
+//! The browser on the target, end to end, for measuring (P622, P732): a real Edge/Chromium with
+//! HIRD's extension and a throwaway profile → the real `hirdd` → the real hub → a viewer, on an
+//! unshaped or a shaped link. Wall-clock, so ignored; run on demand:
+//!
+//! ```text
+//! HIRD_TEST_BROWSER=/usr/bin/microsoft-edge-stable HIRD_CAST_LINK=mobile HIRD_CAST_OUT=/tmp/cast \
+//!   cargo test -p hird-hub --test target_browser_latency -- --ignored --nocapture
+//! ```
+//!
+//! `HIRD_CAST_LINK` is `lan` (unshaped) or `mobile` (1 Mbit/s each way, 75–105 ms one way);
+//! `HIRD_CAST_VIEWPORT` is `desktop` (1280×800 @1) or `phone` (412×860 @3); `HIRD_CAST_ARGS`
+//! adds browser switches (default `--headless=new`). The viewer sends a mouse move every 16 ms
+//! for 4 s and acknowledges each frame as it arrives (plus `HIRD_CAST_DRAW_MS`, default 8). The
+//! page paints a marker whose colour encodes the newest move; every JPEG and `frames.json` go to
+//! `HIRD_CAST_OUT`, read by `docs/research/browser-cast-latency/analyze.py`.
+
+mod support;
+
+#[allow(unexpected_cfgs, unreachable_pub, missing_debug_implementations, dead_code)]
+#[rustfmt::skip]
+#[path = "../../hird-app/tests/support/link.rs"]
+mod link;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use hird_hub::client::HubClient;
+use hird_hub::{DefaultConnectors, HubConfig};
+use hird_protocol::attach::{self, ConnectionStatus};
+use hird_protocol::methods::names;
+use hird_protocol::rpc::{Message, RpcId};
+use hird_transport::LocalConfig;
+use serde_json::{Value, json};
+use support::{BUILD, Home, wait_until};
+
+const PAGE: &str = r#"<!doctype html><title>mark</title><body style="margin:0;background:#fff;font:20px sans-serif;height:3000px">
+<div id=m style="position:fixed;left:0;top:0;width:60px;height:60px;background:#000"></div>
+<div id=b style="position:absolute;left:0;top:250px;width:80px;height:80px;background:#36c;border-radius:40px"></div>
+<p style="margin-top:400px">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer nec odio. Praesent libero.</p>
+<script>
+addEventListener('mousemove',e=>{const i=Math.round((e.clientX-20)/4);document.getElementById('m').style.background=`rgb(${i&255},${(i*37)&255},0)`;document.getElementById('b').style.left=(e.clientX-40)+'px'});
+</script>"#;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A one-page HTTP server on loopback.
+fn serve_page() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut s = stream;
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{PAGE}", PAGE.len());
+        }
+    });
+    port
+}
+
+fn kill_profile(udd: &Path) {
+    let needle = format!("--user-data-dir={}", udd.display());
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Ok(cmd) = std::fs::read(entry.path().join("cmdline")) else { continue };
+        if String::from_utf8_lossy(&cmd).contains(&needle)
+            && let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>()
+        {
+            let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
+    }
+}
+
+struct Viewer {
+    link: HubClient,
+    next: i64,
+}
+
+impl Viewer {
+    fn send(&mut self, method: &str, target: &Value, params: Value) {
+        self.next += 1;
+        let _ = self.link.send(Message::Request {
+            id: RpcId::Number(1_000_000 + self.next),
+            method: attach::names::REQUEST.into(),
+            params: json!({ "target": target, "method": method, "params": params }),
+        });
+    }
+}
+
+#[test]
+#[ignore = "wall-clock measurement with a real browser"]
+fn cast_latency_through_the_real_hub() {
+    let Some(browser) = std::env::var_os("HIRD_TEST_BROWSER") else {
+        eprintln!("SKIPPED: set HIRD_TEST_BROWSER to an Edge or Chromium executable");
+        return;
+    };
+    let bundle = LocalConfig::default_bundle(&root());
+    assert!(bundle.is_file(), "build the daemon first (daemon/dist/hirdd.mjs)");
+    let link_kind = std::env::var("HIRD_CAST_LINK").unwrap_or_else(|_| "lan".into());
+    let phone = std::env::var("HIRD_CAST_VIEWPORT").is_ok_and(|v| v == "phone");
+    let draw_ms: u64 = std::env::var("HIRD_CAST_DRAW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    let out = PathBuf::from(std::env::var("HIRD_CAST_OUT").unwrap_or_else(|_| "/tmp/hird-cast-latency".into()));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+
+    let home = Home::new();
+    let work = home.dir.path();
+    let daemon_home = work.join("target-home");
+    let udd = work.join("profile");
+    let ext = work.join("extension");
+    std::fs::create_dir_all(&daemon_home).unwrap();
+    // The extension as the release builds it.
+    let built = std::process::Command::new("node")
+        .current_dir(root())
+        .args(["-e", &format!(
+            "import('./scripts/build-extension.mjs').then(b => {{ const fs = require('fs'), path = require('path'); for (const [n, d] of b.extensionFiles().entries) {{ const p = path.join({:?}, n); fs.mkdirSync(path.dirname(p), {{ recursive: true }}); fs.writeFileSync(p, d); }} }})",
+            ext.display().to_string()
+        )])
+        .status()
+        .unwrap();
+    assert!(built.success(), "the extension did not build");
+    let extra = std::env::var("HIRD_CAST_ARGS").unwrap_or_else(|_| "--headless=new".into());
+    let mut args: Vec<String> = vec![
+        "--no-first-run".into(), "--no-default-browser-check".into(),
+        format!("--user-data-dir={}", udd.display()), format!("--load-extension={}", ext.display()),
+    ];
+    args.extend(extra.split_whitespace().map(str::to_owned));
+    let browsers = json!([{ "id": "edge", "name": "Test browser", "userDataDir": udd, "executable": browser.to_string_lossy(), "args": args }]);
+    let local = LocalConfig { runtime: "node".into(), bundle, env: vec![], inherit_stderr: false, build: None, install_files: vec![] }
+        .with_env("HIRD_FAKE_PROVIDER", "1")
+        .with_env("HIRD_CODEX_PROVIDER", "0")
+        .with_env("HIRD_CLAUDE_PROVIDER", "0")
+        .with_env("HIRD_HOME", daemon_home.join(".hird"))
+        .with_env("HIRD_SOCKET", work.join("d.sock"))
+        .with_env("HIRD_IDLE_TIMEOUT_MS", "3000")
+        .with_env("HOME", &daemon_home)
+        .with_env("HIRDD_TARGET_BROWSERS", browsers.to_string());
+    // `HIRDD_CAST_WINDOW` compares picture windows; unset, hirdd uses its own.
+    let local = match std::env::var("HIRDD_CAST_WINDOW") { Ok(w) => local.with_env("HIRDD_CAST_WINDOW", w), Err(_) => local };
+    let mut config = HubConfig::new(BUILD, home.paths(), Arc::new(DefaultConnectors { local, wsl: Default::default() }));
+    config.seed_local_target = false;
+    config.handle_signals = false;
+    let hub = home.start_with(config);
+    let setup = hub.client();
+    let target = setup.add_target("local").id;
+    setup.wait_status(&target, ConnectionStatus::Connected);
+    let t = json!(target);
+
+    // Pair a profile through the test hook, open it, give a thread its browser, open the page.
+    let code = setup.routed(&target, names::TARGET_BROWSER_PAIR, json!({ "opId": "pair-1" })).expect("pair")["code"].as_str().unwrap().to_owned();
+    std::fs::write(ext.join("test-pairing.json"), json!({ "code": code }).to_string()).unwrap();
+    setup.routed(&target, names::TARGET_BROWSER_OPEN, json!({ "opId": "open-1", "browser": "edge", "profileDir": "Default" })).expect("open");
+    let mut pairing = String::new();
+    wait_until("the profile to pair", || {
+        let l = setup.routed(&target, names::TARGET_BROWSER_LIST, json!({})).unwrap_or_default();
+        let found = l["browsers"].as_array().into_iter().flatten().flat_map(|b| b["profiles"].as_array().cloned().unwrap_or_default())
+            .find(|p| p["connected"] == true && p["pairing"].is_object());
+        if let Some(p) = found { pairing = p["pairing"]["id"].as_str().unwrap().to_owned(); }
+        !pairing.is_empty()
+    });
+    let thread = "latency-thread";
+    setup.routed(&target, names::TARGET_BROWSER_USE, json!({ "opId": "use-1", "threadId": thread, "pairing": pairing })).expect("use");
+    let port = serve_page();
+    let opened = setup.routed(&target, names::TARGET_BROWSER_TAB, json!({ "opId": "tab-1", "threadId": thread,
+        "action": { "kind": "open", "url": format!("http://127.0.0.1:{port}/") } })).expect("tab");
+    let tab = opened["tabs"][0]["tab"].as_str().unwrap().to_owned();
+    std::thread::sleep(Duration::from_secs(2));
+
+    // The viewer, on the chosen link.
+    let _proxy;
+    let link = if link_kind == "mobile" {
+        let l = link::Link::start(hub.socket.clone(), link::Shape::mobile());
+        let c = HubClient::connect_tcp(l.address.parse().unwrap(), || {}).unwrap();
+        _proxy = Some(l);
+        c
+    } else {
+        _proxy = None;
+        HubClient::connect(&hub.socket).unwrap()
+    };
+    link.request_blocking(attach::names::HELLO, json!({ "build": BUILD }), Duration::from_secs(30)).expect("hello");
+    let mut v = Viewer { link, next: 0 };
+    let viewport = if phone {
+        json!({ "width": 412, "height": 860, "scale": 3.0, "mobile": true, "touch": false })
+    } else {
+        json!({ "width": 1280, "height": 800, "scale": 1.0, "mobile": false, "touch": false })
+    };
+    let origin = Instant::now();
+    let ms = |at: Instant| at.duration_since(origin).as_secs_f64() * 1000.;
+    v.send(names::TARGET_BROWSER_CAST, &t, json!({ "cast": "lat-1", "threadId": thread, "tab": tab, "viewport": viewport }));
+
+    let mut frames = Vec::new();
+    let mut sends = Vec::new();
+    let mut acks: Vec<(Instant, u64)> = Vec::new();
+    // Control traffic beside the pictures: a hub/ping every 100 ms during the motion.
+    let pings: std::cell::RefCell<std::collections::HashMap<i64, Instant>> = Default::default();
+    let rtts: std::cell::RefCell<Vec<f64>> = Default::default();
+    let take = |v: &mut Viewer, frames: &mut Vec<Value>, acks: &mut Vec<(Instant, u64)>, keep: bool| {
+        while let Some(m) = v.link.try_recv() {
+            if let Message::Response { id: RpcId::Number(n), .. } = &m
+                && let Some(at) = pings.borrow_mut().remove(n)
+            {
+                rtts.borrow_mut().push(at.elapsed().as_secs_f64() * 1000.);
+                continue;
+            }
+            let Message::Notification { method, params } = m else { continue };
+            if method != attach::names::NOTIFICATION || params["method"] != names::TARGET_BROWSER_FRAME { continue }
+            let p = &params["params"];
+            let now = Instant::now();
+            let seq = p["seq"].as_u64().unwrap();
+            let data = p["data"].as_str().unwrap_or_default();
+            if keep {
+                let jpeg = base64::engine::general_purpose::STANDARD.decode(data).unwrap_or_default();
+                std::fs::write(out.join(format!("{:05}.jpg", frames.len() + 1)), &jpeg).unwrap();
+                frames.push(json!({ "seq": seq, "arrive": ms(now), "bytes": data.len(), "w": p["width"], "h": p["height"] }));
+            }
+            acks.push((now + Duration::from_millis(draw_ms), seq));
+        }
+        let now = Instant::now();
+        while let Some(&(at, seq)) = acks.first() {
+            if at > now { break }
+            acks.remove(0);
+            v.send(names::TARGET_BROWSER_FRAME_ACK, &t, json!({ "cast": "lat-1", "seq": seq }));
+        }
+    };
+    // Warm up: let the first pictures come and go.
+    let warm = Instant::now();
+    while warm.elapsed() < Duration::from_secs(3) {
+        take(&mut v, &mut frames, &mut acks, false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // 250 moves, 16 ms apart, one per message (as a client sends once per pass).
+    let x = |i: usize| 20 + (i % 250) as u32 * 4;
+    let mut next_move = Instant::now();
+    let mut i = 0;
+    while i < 250 {
+        take(&mut v, &mut frames, &mut acks, true);
+        if Instant::now() >= next_move {
+            let at = Instant::now();
+            sends.push(json!({ "i": i, "t": ms(at), "x": x(i) }));
+            v.send(names::TARGET_BROWSER_INPUT, &t, json!({ "cast": "lat-1", "samples": [{ "kind": "mouse",
+                "mouse": { "t": ms(at), "kind": "move", "x": x(i), "y": 300, "buttons": 0, "clickCount": 0, "deltaX": 0, "deltaY": 0, "modifiers": 0 } }] }));
+            if i % 6 == 0 {
+                let id = 2_000_000 + i as i64;
+                pings.borrow_mut().insert(id, Instant::now());
+                let _ = v.link.send(Message::Request { id: RpcId::Number(id), method: attach::names::PING.into(), params: json!({}) });
+            }
+            i += 1;
+            next_move += Duration::from_millis(16);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let tail = Instant::now();
+    while tail.elapsed() < Duration::from_secs(4) {
+        take(&mut v, &mut frames, &mut acks, true);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut r = rtts.borrow().clone();
+    r.sort_by(|a, b| a.total_cmp(b));
+    let q = |f: f64| r.get(((r.len() as f64 * f) as usize).min(r.len().saturating_sub(1))).copied().unwrap_or(f64::NAN);
+    eprintln!("control ping during the cast: p50 {:.0} ms, p95 {:.0} ms, n {}", q(0.5), q(0.95), r.len());
+    std::fs::write(out.join("frames.json"), json!({
+        "sends": sends, "frames": frames, "viewport": viewport, "link": link_kind, "state": "hub",
+    }).to_string()).unwrap();
+    eprintln!("frames {} → {}", frames.len(), out.display());
+    v.send(names::TARGET_BROWSER_UNCAST, &t, json!({ "cast": "lat-1" }));
+    drop(v);
+    drop(setup);
+    hub.shutdown();
+    kill_profile(&udd);
+}

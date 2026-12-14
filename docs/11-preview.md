@@ -665,9 +665,18 @@ Leaving the tab or backgrounding the client stops the cast.
 
 ### Frames and input (slices 2 and 3)
 
-- Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1`, acknowledged
-  only when the client has the frame; only to a client that shows the tab; bulk class; not
-  journaled. The viewport follows the client that last interacted. The picture can grow with
+- Frames: `Page.startScreencast` through the extension, `maxFramesInFlight: 1` towards the
+  browser, and up to **two pictures** at the client not yet drawn (P743): `hirdd` acknowledges a
+  frame to the browser as soon as the client has room for the next, so the browser makes it
+  while the last one crosses the link, and a newer one waits for a drawn one. A client draws
+  the newest it has and acknowledges what it drew; older pictures it skipped leave the window
+  with it. Only to a client that shows the tab; bulk class; not journaled. Measured through
+  the real hub (`crates/hird-hub/tests/target_browser_latency.rs`, Edge 158, a marker decoded
+  from each JPEG; [analysis](research/browser-cast-latency/analyze.py)), one picture → two:
+  LAN 30 → 60 fps, input-to-picture p50/p95 94/104 → 79/87 ms; 1 Mbit/s with 75–105 ms each way,
+  desktop 4.0 → 8.0 fps, 318/349 → 307/326 ms, phone (412×860 @3) 4.8 → 9.3 fps, 274/709 →
+  277/587 ms; a control round trip during the cast stayed at 183–199 ms on that link (idle
+  about 180). The viewport follows the client that last interacted. The picture can grow with
   the pane or display scale without restarting the cast, and without input: a client sends a
   new viewport as soon as its pane changes size (full screen, a divider, a rotated phone). The
   page's viewport follows the pane through device-metrics emulation; **the browser window on
