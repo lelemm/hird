@@ -342,7 +342,7 @@ fn relay_payload_never_enters_logs_or_diagnostics() {
 
 #[test]
 fn stale_command_during_server_reopen_does_not_cancel_the_next_generation() {
-    let mut relay = Relay::new(1, StreamId(1));
+    let mut relay = Relay::new(1, StreamId(1), false);
     let (handle, endpoint) = hird_rdp::relay_pair(CHANNEL, attach::MAX_RELAY_MESSAGE);
     relay.handle = Some(handle);
     relay.ready = true;
