@@ -19,7 +19,8 @@ use crate::app::HirdApp;
 
 /// Words the tab shows (shared with Android through `pane_view` in slice 3).
 pub(crate) const CONNECTING: &str = "Waiting for the first picture from the browser on the machine…";
-pub(crate) const STALLED: &str = "The window on the machine is covered or minimized. The picture resumes when it is shown.";
+/// Neither frames nor stills come (P634, P732): a covered or minimized window no longer causes it.
+pub(crate) const STALLED: &str = "The browser on the machine is not drawing this page right now. The picture resumes as soon as it does.";
 pub(crate) const NOT_CONNECTED: &str = "That browser profile is not connected. Open it on the machine, or pair it in Settings.";
 
 struct Decoded {

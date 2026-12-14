@@ -12,6 +12,19 @@ export const STALE_MS = 17;
 export const QUIET_MS = 2500;
 /** A requested animation frame that does not run in this long means the window is not drawn. */
 export const PROBE_MS = 1000;
+/**
+ * A dispatched input event waits for the page's next frame. One still not done after this long
+ * means the page is not drawing: a tiny screenshot makes it draw one frame, which completes it.
+ */
+export const INPUT_NUDGE_MS = 150;
+/** Input held up this long by a page that does not draw: what waits behind it is dropped. */
+export const INPUT_GIVE_UP_MS = 1000;
+/** While the screencast is silent, stills follow changes at most this often, one in flight. */
+export const STILL_GAP_MS = 100;
+/** While the screencast is silent, the page is looked at this often for changes of its own. */
+export const POLL_MS = 1000;
+/** A screenshot not answered in this long has failed. */
+export const STILL_TIMEOUT_MS = 3000;
 
 export interface CastTarget {
   /** A DevTools command on the cast tab. */
@@ -62,6 +75,19 @@ export class Cast {
   private settling?: NodeJS.Timeout;
   private capturing = false;
   private lastFrame = Date.now();
+  /** The screencast gives no frames although the page changes: pictures come as stills. */
+  private silent = false;
+  /** Catch-up stills since the last native frame. */
+  private stills = 0;
+  private lastStill = -Infinity;
+  /** The last picture sent, so an unchanged still is not sent again. */
+  private lastData?: string;
+  private nudging = false;
+  /** Stills failed in a row (one alone may be a navigation). */
+  private failures = 0;
+  /** Presses delivered to the page and not yet released, so a release is never dropped. */
+  private readonly held = new Set<string>();
+  /** Nothing can be drawn: not frames, not stills (the only case the client is told). */
   private stalled = false;
   private probing = false;
   private offset: number | null = null;
@@ -80,10 +106,11 @@ export class Cast {
   private scriptId?: string;
   private binding = false;
   private screencast = false;
+  private focusEmulated = false;
   private lastEditable: boolean | undefined;
 
   constructor(readonly id: string, readonly tabName: string, private readonly t: CastTarget, viewport: TargetBrowserViewport,
-    private readonly timing: { quietMs: number; probeMs: number; checkMs: number } = { quietMs: QUIET_MS, probeMs: PROBE_MS, checkMs: 500 }) {
+    private readonly timing: { quietMs: number; probeMs: number; checkMs: number; pollMs?: number } = { quietMs: QUIET_MS, probeMs: PROBE_MS, checkMs: 500 }) {
     this.viewport = viewport;
   }
 
@@ -96,6 +123,12 @@ export class Cast {
   private async begin(): Promise<void> {
     if (this.ended) return;
     await this.applyViewport(this.viewport);
+    if (this.ended) return;
+    // The page keeps drawing (and believes itself focused and visible) while its window is
+    // covered, minimized or on another workspace; the screencast and input go on. Cleared at
+    // the end, and by the browser itself when the debugger detaches.
+    this.focusEmulated = true;
+    await this.t.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => { /* stills then cover it */ });
     if (this.ended) return;
     await this.focusWatch().catch(() => { /* focus reporting is a hint */ });
     if (this.ended) return;
@@ -129,6 +162,7 @@ export class Cast {
       this.scriptId && undo("Page.removeScriptToEvaluateOnNewDocument", { identifier: this.scriptId }),
       this.binding && undo("Runtime.removeBinding", { name: FOCUS_BINDING }),
       undo("Emulation.clearDeviceMetricsOverride"),
+      this.focusEmulated && undo("Emulation.setFocusEmulationEnabled", { enabled: false }),
       undo("Emulation.setTouchEmulationEnabled", { enabled: false }),
     ]);
   }
@@ -164,24 +198,21 @@ export class Cast {
       // A frame that may show an earlier state (captured before the last change, delivered
       // after it) does not cancel the pending catch-up: only one arriving after a quiet
       // settle time can be trusted to include the last change.
-      if (Date.now() - this.changedAt >= SETTLE_MS) {
-        this.dirty = false;
-        clearTimeout(this.settling);
-      }
+      if (Date.now() - this.changedAt >= SETTLE_MS) this.dirty = false;
+      // The stream is live: a pending catch-up waits for this frame's acknowledgement.
+      this.clearSettle();
       this.lastFrame = Date.now();
-      if (this.stalled) { this.stalled = false; this.t.state({ stalled: false }); }
-      const meta = params.metadata ?? {};
-      this.waiting = {
-        session: params.sessionId, data: String(params.data ?? ""),
-        width: Math.round((meta.deviceWidth ?? this.viewport.width) * (meta.pageScaleFactor ?? 1)),
-        height: Math.round((meta.deviceHeight ?? this.viewport.height) * (meta.pageScaleFactor ?? 1)),
-      };
+      this.silent = false;
+      this.stills = 0;
+      this.picture();
+      const data = String(params.data ?? "");
+      const size = jpegSize(data) ?? { width: this.viewport.width, height: this.viewport.height };
+      this.waiting = { session: params.sessionId, data, ...size };
       this.deliver();
       return;
     }
-    if (method === "Page.screencastVisibilityChanged" && params.visible === false && !this.stalled) {
-      this.stalled = true;
-      this.t.state({ stalled: true });
+    if (method === "Page.screencastVisibilityChanged" && params.visible === false) {
+      this.becomeSilent();
       return;
     }
     if (method === "Runtime.bindingCalled" && params.name === FOCUS_BINDING) {
@@ -199,7 +230,27 @@ export class Cast {
     const frame = this.waiting;
     this.waiting = undefined;
     this.inFlight = { seq: ++this.seq, session: frame.session };
+    this.lastData = frame.data;
     this.t.frame(this.seq, frame.data, frame.width, frame.height);
+  }
+
+  /** A picture came: the client is no longer told that nothing can be drawn. */
+  private picture(): void {
+    if (this.stalled) { this.stalled = false; this.t.state({ stalled: false }); }
+  }
+
+  /** The screencast went quiet while the page should be drawing: follow it with stills. */
+  private becomeSilent(): void {
+    if (this.ended) return;
+    this.silent = true;
+    // A catch-up already waiting the normal settle time comes sooner now.
+    this.clearSettle();
+    this.changed();
+  }
+
+  private clearSettle(): void {
+    clearTimeout(this.settling);
+    this.settling = undefined;
   }
 
   /** The client drew frame `seq`: let the browser produce the next. */
@@ -213,6 +264,7 @@ export class Cast {
     }
     this.inFlight = null;
     this.deliver();
+    this.clearSettle();
     this.settle();
   }
 
@@ -222,22 +274,30 @@ export class Cast {
     this.settle();
   }
 
+  /**
+   * After a change, a picture is due: a native frame, or else a still. The wait runs from the
+   * first change not yet shown (or the last acknowledgement), so continuous input cannot keep
+   * pushing it back. While the screencast is silent the wait is short and the rate bounded.
+   */
   private settle(): void {
-    if (!this.dirty || this.ended || !this.screencast || this.inFlight || this.capturing) return;
-    clearTimeout(this.settling);
-    this.settling = setTimeout(() => void this.catchUp(), SETTLE_MS);
+    if (!this.dirty || this.ended || !this.screencast || this.inFlight || this.capturing || this.settling) return;
+    const wait = this.silent ? Math.max(0, this.lastStill + STILL_GAP_MS - Date.now()) : SETTLE_MS;
+    this.settling = setTimeout(() => { this.settling = undefined; void this.catchUp(); }, wait);
     this.settling.unref?.();
   }
 
-  /** One picture after activity, only if the stream stayed silent. A screenshot says
-   * nothing about visibility, so only native frames above clear a stall or reset its probe. */
+  /** A still after activity, only if the stream stayed silent. Two in a row without a native
+   * frame mean the stream is silent: stills then follow every change, and polls. */
   private async catchUp(): Promise<void> {
     // A frame went out since the timer was set: the next ack settles again.
     if (this.ended || this.inFlight || this.capturing) return;
     this.dirty = false;
     this.capturing = true;
+    this.lastStill = Date.now();
+    if (++this.stills >= 2) this.silent = true;
     const seq = this.seq;
     const obsolete = () => this.ended || this.seq !== seq || this.dirty;
+    let failed = false;
     try {
       const { width, height, scale } = metrics(this.viewport);
       // Screenshots use device pixels, but the stream uses the emulated viewport size.
@@ -246,13 +306,39 @@ export class Cast {
       if (obsolete()) return;
       const zoom = view?.scale || 1;
       const clip = { x: view?.pageX ?? 0, y: view?.pageY ?? 0, width: width / zoom, height: height / zoom, scale: zoom / scale };
-      const { data } = await this.t.send("Page.captureScreenshot", { ...JPEG, clip });
-      if (obsolete() || !data) return;
+      const { data } = await within(this.t.send("Page.captureScreenshot", { ...JPEG, clip }), STILL_TIMEOUT_MS);
+      if (!data) { failed = true; return; }
+      this.failures = 0;
+      this.picture();
+      // Unchanged since the last picture (a poll of a page at rest): nothing to send.
+      if (obsolete() || data === this.lastData) return;
       this.inFlight = { seq: ++this.seq, session: null };
-      this.t.frame(this.seq, data, width, height);
-    } catch { /* navigating or gone: wait for new activity */ } finally {
+      this.lastData = data;
+      const size = jpegSize(data) ?? { width: Math.round(width * scale), height: Math.round(height * scale) };
+      this.t.frame(this.seq, data, size.width, size.height);
+    } catch {
+      // Navigating or gone, or the browser draws nothing at all.
+      failed = true;
+    } finally {
       this.capturing = false;
+      // Only when stills fail as well is the client told that nothing can be drawn; the
+      // next poll tries again, and a picture clears it.
+      if (failed && ++this.failures >= 2 && this.silent && !this.ended && !this.stalled) {
+        this.stalled = true;
+        this.t.state({ stalled: true });
+      }
       this.settle();
+    }
+  }
+
+  /** One tiny screenshot: the page draws a frame, which completes input waiting for one. */
+  private async nudge(): Promise<void> {
+    if (this.nudging || this.ended) return;
+    this.nudging = true;
+    try {
+      await within(this.t.send("Page.captureScreenshot", { format: "jpeg", quality: 10, clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } }), STILL_TIMEOUT_MS);
+    } catch { /* the stills report it */ } finally {
+      this.nudging = false;
     }
   }
 
@@ -262,16 +348,22 @@ export class Cast {
    * visible static page runs it at once.
    */
   private async checkStall(): Promise<void> {
-    if (this.ended || this.stalled || this.probing || this.inFlight || Date.now() - this.lastFrame < this.timing.quietMs) return;
+    if (this.ended) return;
+    if (this.silent) {
+      // Changes of the page's own (a timer, a video) show within a poll.
+      // Never while a still is being taken or shown: the poll would make a slow still obsolete.
+      if (!this.dirty && !this.capturing && !this.inFlight && Date.now() - this.lastStill >= (this.timing.pollMs ?? POLL_MS)) { this.dirty = true; this.settle(); }
+      return;
+    }
+    if (this.probing || this.inFlight || Date.now() - this.lastFrame < this.timing.quietMs) return;
     this.probing = true;
     try {
       const r = await this.t.send("Runtime.evaluate", {
         expression: `new Promise(r => { requestAnimationFrame(() => r(1)); setTimeout(() => r(0), ${this.timing.probeMs}); })`,
         awaitPromise: true, returnByValue: true, ...(this.isolated ? { contextId: this.isolated } : {}),
       });
-      if (r?.result?.value === 0 && !this.ended && !this.stalled) {
-        this.stalled = true;
-        this.t.state({ stalled: true });
+      if (r?.result?.value === 0 && !this.ended) {
+        this.becomeSilent();
       } else {
         this.lastFrame = Date.now();
       }
@@ -325,7 +417,7 @@ export class Cast {
           this.dropped++;
           continue;
         }
-        await this.dispatch(d.sample).catch(() => { /* the page may be navigating */ });
+        await this.dispatchBounded(d.sample);
         this.dispatched++;
         this.changed();
       }
@@ -333,6 +425,54 @@ export class Cast {
       this.running = false;
     }
     this.pump();
+  }
+
+  /**
+   * A dispatched event completes with the page's next frame, so a page that does not draw holds
+   * it. A tiny screenshot draws one. Nothing is sent while one is outstanding, so nothing piles
+   * up in the browser to land as a burst; stale movements behind it are dropped as usual. Held
+   * past [`INPUT_GIVE_UP_MS`], everything waiting behind it is dropped except the releases of
+   * presses already delivered, so a press is never left without its release.
+   */
+  private async dispatchBounded(s: TargetBrowserInput): Promise<void> {
+    this.track(s);
+    const done = this.dispatch(s).then(() => true, () => true /* the page may be navigating */);
+    const since = performance.now();
+    while (!(await within(done, INPUT_NUDGE_MS).catch(() => false))) {
+      if (this.ended) return;
+      if (!this.silent) this.becomeSilent();
+      void this.nudge();
+      if (performance.now() - since >= INPUT_GIVE_UP_MS) {
+        const before = this.queue.length;
+        for (let i = this.queue.length - 1; i >= 0; i--) if (!this.releases(this.queue[i].sample)) this.queue.splice(i, 1);
+        this.dropped += before - this.queue.length;
+      }
+    }
+  }
+
+  private static holdKey(s: TargetBrowserInput): string | undefined {
+    if (s.kind === "mouse" && s.mouse && (s.mouse.kind === "down" || s.mouse.kind === "up")) return `mouse:${BUTTON(s.mouse.button)}`;
+    if (s.kind === "touch" && s.touch) return "touch";
+    if (s.kind === "key" && s.key) return `key:${s.key.code || s.key.key}`;
+    return undefined;
+  }
+
+  /** Whether `s` ends a press already delivered. */
+  private releases(s: TargetBrowserInput): boolean {
+    const k = Cast.holdKey(s);
+    if (!k || !this.held.has(k)) return false;
+    if (s.kind === "mouse") return s.mouse?.kind === "up";
+    if (s.kind === "touch") return s.touch?.kind === "up" || s.touch?.kind === "cancel";
+    return s.kind === "key" && s.key?.down === false;
+  }
+
+  private track(s: TargetBrowserInput): void {
+    const k = Cast.holdKey(s);
+    if (!k) return;
+    const down = s.kind === "mouse" ? s.mouse?.kind === "down"
+      : s.kind === "touch" ? s.touch?.kind === "down" || (s.touch?.kind === "move" && this.held.has(k)) || (s.touch?.kind === "up" && !!s.touch.points.length)
+      : s.key?.down === true;
+    if (down) this.held.add(k); else this.held.delete(k);
   }
 
   private async dispatch(s: TargetBrowserInput): Promise<void> {
@@ -374,6 +514,32 @@ export class Cast {
       }
     }
   }
+}
+
+/** Resolves with `p`, or rejects after `ms`. */
+function within<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([p, new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), ms); })])
+    .finally(() => clearTimeout(timer));
+}
+
+/** The pixel size of a base64 JPEG, from its start-of-frame marker. */
+export function jpegSize(base64: string): { width: number; height: number } | undefined {
+  const b = Buffer.from(base64.slice(0, 64 * 1024), "base64");
+  if (b[0] !== 0xff || b[1] !== 0xd8) return undefined;
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 0xff) return undefined;
+    const marker = b[i + 1];
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+    const len = b.readUInt16BE(i + 2);
+    // SOF0–SOF15, except DHT (C4), JPG (C8) and DAC (CC).
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { height: b.readUInt16BE(i + 5), width: b.readUInt16BE(i + 7) };
+    }
+    i += 2 + len;
+  }
+  return undefined;
 }
 
 function timeOf(s: TargetBrowserInput): number | undefined {
