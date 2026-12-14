@@ -179,10 +179,16 @@ pub(super) fn command(
     let client = &mut app.client;
     let cast = client.state.target_browser.cast_of(key, name);
     match cmd {
+        // The pipe runs again at once: it sets the wake for the pause in typing, and its view
+        // drops rows that no longer match (P737).
         "browser.targetAddressEdit" => {
             client.target_suggest_edit(key, name, string(&p["data"], "text"), std::time::Instant::now());
+            return Ok(true);
         }
-        "browser.targetAddressDone" => client.target_suggest_close(),
+        "browser.targetAddressDone" => {
+            client.target_suggest_close();
+            return Ok(true);
+        }
         "browser.targetNavigate" => {
             client.target_suggest_close();
             let url = string(&p["data"], "url").trim();
@@ -420,7 +426,8 @@ mod tests {
         update(&mut app, &mut pipe);
         p["tab"] = json!(app.browsers.areas[&key].active);
         p["data"] = json!({"text":"dev"});
-        pipe.command(&mut app, true, "browser.targetAddressEdit", &p).unwrap();
+        // The edit wakes the pipe at once, or the question would wait for an unrelated pass.
+        assert!(pipe.command(&mut app, true, "browser.targetAddressEdit", &p).unwrap(), "an edit refreshes the browser pipe");
         // The pipe asks to be woken after the pause; nothing is asked before it.
         let wake = update(&mut app, &mut pipe).expect("a wake for the pause");
         assert!(wake <= hird_core::target_browser::SUGGEST_DEBOUNCE);
