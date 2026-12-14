@@ -546,7 +546,7 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   `null`, which older `hirdd`s skip); if the hub then answers `no_window`, a connected profile
   serves it after all. A thread's state says `servesAgents` while its agents' calls go to a
   profile without the user's choice, so the **+** menu offers **Use this device's browser
-  instead** then too; choosing it closes the agents' tabs there, as any handoff does.
+  instead** then too (asked again when the profiles change); choosing it closes the agents' tabs there, as any handoff does.
 - **Permission (P680, decided by the owner on 2026-12-12).** With no permission, an agent may
   list the tabs of the paired profiles on its own machine: their titles and addresses, and an
   id for each, nothing else. Anything more needs the user's permission for that thread and that
