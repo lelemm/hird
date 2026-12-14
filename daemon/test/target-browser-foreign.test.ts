@@ -67,8 +67,8 @@ test("a tab another extension's frame holds is reopened once in a new tab; refus
   // assistants do: on /always every time, on /once only in the first tab of the origin.
   fs.mkdirSync(inject);
   fs.writeFileSync(path.join(inject, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "Frame injector", version: "1",
-    content_scripts: [{ matches: ["http://127.0.0.1/*"], js: ["cs.js"], run_at: "document_idle" }],
-    web_accessible_resources: [{ resources: ["frame.html"], matches: ["http://127.0.0.1/*"] }] }));
+    content_scripts: [{ matches: ["http://127.0.0.1/*", "http://localhost/*"], js: ["cs.js"], run_at: "document_idle" }],
+    web_accessible_resources: [{ resources: ["frame.html"], matches: ["http://127.0.0.1/*", "http://localhost/*"] }] }));
   fs.writeFileSync(path.join(inject, "cs.js"), `
     const once = location.pathname === "/once", always = location.pathname === "/always";
     if (always || (once && !localStorage.getItem("injected" + location.search))) {
@@ -87,6 +87,8 @@ test("a tab another extension's frame holds is reopened once in a new tab; refus
   });
   await new Promise<void>(r => page.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(page.address() as { port: number }).port}`;
+  // Another origin, for the refusals: HIRD reopens once per thread and origin.
+  const other = `http://localhost:${(page.address() as { port: number }).port}`;
   const service = new TargetBrowserService({ home, env, log: () => {}, broadcast: () => {} });
   t.after(async () => {
     await service.close();
@@ -118,18 +120,23 @@ test("a tab another extension's frame holds is reopened once in a new tab; refus
   await new Promise(r => setTimeout(r, 1500));
   const snap = await call({ kind: "snapshot", tab: once });
   assert.match(snap.tree, /heading "Report" level=1/);
-  const note = service.takeNote(thread)!;
+  const note = snap.note as string;
   assert.match(note, new RegExp(`^HIRD could not control tab ${once}: another browser extension has put a frame of its own into that page`));
   const fresh = /in a new tab, (tb-[^,]+), and ran this call there/.exec(note)?.[1];
   assert.ok(fresh && fresh !== once, note);
 
-  // Where the frame comes every time, the new tab is refused too: words, and no third tab.
-  const always = await userTab(`${base}/always`);
+  // Where the frame comes every time, the new tab is refused too: HIRD closes it (it opened it)
+  // and says so; the user's tab stays.
+  const always = await userTab(`${other}/always`);
   await new Promise(r => setTimeout(r, 1500));
   const before = ((await call({ kind: "list" })).tabs as any[]).length;
-  await assert.rejects(call({ kind: "snapshot", tab: always }), /refused it there too; it will not try again/);
-  const after = ((await call({ kind: "list" })).tabs as any[]).length;
-  assert.ok(after <= before + 1, `at most one new tab (${before} → ${after})`);
+  await assert.rejects(call({ kind: "snapshot", tab: always }), /refused that tab too, so HIRD closed it and will not try again/);
+  const after = (await call({ kind: "list" })).tabs as any[];
+  assert.equal(after.length, before, "the reopened tab is closed; the user's is not");
+  assert.ok(after.some(x => x.tab === always), "the user's own tab stays");
+  // That origin was tried: words, no new tab.
+  await assert.rejects(call({ kind: "snapshot", tab: always }), /already opened a page of http:\/\/localhost:\d+ in a new tab for this thread once/);
+  assert.equal(((await call({ kind: "list" })).tabs as any[]).length, before);
 
   // The user's own cast of such a tab: HIRD opens the address once in a new tab of the thread
   // and says why; where the frame comes every time, it says so and opens nothing more.
@@ -142,11 +149,14 @@ test("a tab another extension's frame holds is reopened once in a new tab; refus
   assert.equal(reopened.length, 1, "the address opened once in a new tab");
   await service.cast({ threadId: thread, tab: reopened[0].tab, cast: "c-ok", viewport } as any);
   await service.uncast("c-ok");
+  // Show again on the refused tab: no second reopen.
+  await assert.rejects(service.cast({ threadId: thread, tab: castOnce, cast: "c-0b", viewport } as any), /already opened this address in a new tab once/);
+  assert.equal(((await call({ kind: "list" })).tabs as any[]).filter(x => x.url === `${base}/once?cast`).length, 2);
   const castTab = await userTab(`${base}/always?cast`);
   await new Promise(r => setTimeout(r, 1500));
   await call({ kind: "list" });
   (service as any).own((service as any).tabs.get(castTab), thread);
   const n0 = ((await call({ kind: "list" })).tabs as any[]).length;
-  await assert.rejects(service.cast({ threadId: thread, tab: castTab, cast: "c-1", viewport } as any), /opened the address in a new tab once, and the same happened there/);
-  assert.ok(((await call({ kind: "list" })).tabs as any[]).length <= n0 + 1);
+  await assert.rejects(service.cast({ threadId: thread, tab: castTab, cast: "c-1", viewport } as any), /opened the address in a new tab once, the same happened there, and HIRD closed that tab/);
+  assert.equal(((await call({ kind: "list" })).tabs as any[]).length, n0, "the reopened tab that failed too is closed");
 });

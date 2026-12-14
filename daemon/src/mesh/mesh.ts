@@ -1125,13 +1125,17 @@ export class Mesh implements CoreMeshHooks {
               }
               return target.call(params);
             };
+            // What HIRD did on this call's behalf (a new tab, P750) rides on its own result.
+            let note: string | undefined;
+            const noted = async (params: BrowserCallParams): Promise<unknown> => {
+              const reply = await request(params) as { note?: unknown } | undefined;
+              if (reply && typeof reply.note === "string") { note = reply.note; delete reply.note; }
+              return reply;
+            };
             try {
-              target.takeNote(rt.id);
               const out = await inspectBrowser(browser, a, rt.id,
-                window || target.available() || target.servesThread(rt.id) ? request : null,
+                window || target.available() || target.servesThread(rt.id) ? noted : null,
                 async () => (await this.core.computeEffective(rt)).imageInput === "supported", this.selfName());
-              // What HIRD did on the agent's behalf (a new tab, P750) comes first in the result.
-              const note = target.takeNote(rt.id);
               return note ? { ...out, text: out.text ? `${note}\n\n${out.text}` : note } : out;
             } catch (e) {
               if (e instanceof RpcError && e.code === "no_window" && e.message === NO_PROFILE) {

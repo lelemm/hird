@@ -577,34 +577,78 @@ export class TargetBrowserService {
       await conn.call("tabs.remove", { tabId: tab.tabId }).catch(() => { /* already gone */ });
       return { kind: "close" };
     }
+    const wasAttached = tab.attached;
     try {
       return await this.runExisting(conn, tab, action);
     } catch (e) {
       if (!foreignFrame(e)) throw e;
-      // Decided by the owner (P750): open the tab's address once in a new HIRD tab and run the
-      // call there; if that tab is refused the same way, say so in words. Never a loop.
-      const url = tab.url;
-      if (!/^https?:/i.test(url)) throw new RpcError("internal_error", foreignWords(name));
-      let fresh: AgentTab;
-      try {
-        const opened = await this.openTab(p.threadId, conn, url);
-        await this.waitLoad(opened.tab, opened.started);
-        fresh = opened.tab;
-      } catch (e2) {
-        if (foreignFrame(e2)) throw new RpcError("internal_error", `${foreignWords(name)} HIRD opened ${url} in a new tab once, and the browser refused it there too; it will not try again. Ask the user to turn off the other extension for this site, or carry on without this page.`);
-        throw e2;
-      }
-      const note = `HIRD could not control tab ${name}: another browser extension has put a frame of its own into that page, and the browser does not let HIRD control a tab that holds another extension's frame. HIRD opened ${url} in a new tab, ${fresh.name}, and ran this call there; use ${fresh.name} from now on.`;
-      try {
-        const result = await this.runExisting(conn, fresh, { ...action, tab: fresh.name } as BrowserAction);
-        this.notes.set(p.threadId, note);
-        return result;
-      } catch (e3) {
-        if (foreignFrame(e3)) throw new RpcError("internal_error", `${foreignWords(name)} HIRD opened ${url} in a new tab once (${fresh.name}), and the browser refused it there too; it will not try again. Ask the user to turn off the other extension for this site, or carry on without this page.`);
-        throw e3;
-      }
+      return await this.foreignFallback(p.threadId, conn, tab, action, wasAttached);
     }
   }
+
+  /**
+   * Decided by the owner (P750): a tab the browser refuses because another extension's frame
+   * is in it is reopened at once in a new HIRD tab. Only a call that reads (snapshot,
+   * screenshot, console, network) runs there, on a page the agent has not seen; a call that
+   * acts is not replayed: the agent is told the new tab and looks first. Once per thread and
+   * origin: the next refusal on that origin is said in words, and a reopened tab refused too is
+   * closed (HIRD opened it). The user's own tabs are never closed.
+   */
+  private async foreignFallback(threadId: string, conn: Connection, tab: AgentTab, action: BrowserAction, wasAttached: boolean): Promise<BrowserCallResult> {
+    const name = tab.name;
+    const reads = action.kind === "snapshot" || action.kind === "screenshot" || action.kind === "console" || action.kind === "network";
+    // While the user has taken control, a call that acts stays refused (P735), as on any tab.
+    const blocked = tab.agent?.input.blockedReason;
+    if (!reads && blocked) throw new RpcError("invalid_params", blocked);
+    // An action may have been under way when the browser took the tab away.
+    const partial = !reads && wasAttached && action.kind !== "navigate";
+    const lost = partial ? ` Its outcome on tab ${name} is unknown: the browser took HIRD's control away while it ran.` : "";
+    const url = tab.url;
+    let origin = "";
+    try { origin = new URL(url).origin; } catch { /* not a web address */ }
+    if (!/^https?:$/i.test(origin ? new URL(url).protocol : "")) throw new RpcError(partial ? "outcome_unknown" : "internal_error", foreignWords(name) + lost);
+    const tried = this.reopened.get(threadId) ?? new Set<string>();
+    if (tried.has(origin)) {
+      throw new RpcError(partial ? "outcome_unknown" : "internal_error", `${foreignWords(name)}${lost} HIRD already opened a page of ${origin} in a new tab for this thread once and will not open another; ask the user to turn off the other extension for this site, or carry on without it.`);
+    }
+    tried.add(origin);
+    this.reopened.set(threadId, tried);
+    let fresh: AgentTab | undefined;
+    const refusedAgain = async () => {
+      if (fresh) {
+        this.forgetTab(fresh.name);
+        await conn.call("tabs.remove", { tabId: fresh.tabId }).catch(() => { /* gone */ });
+      }
+      return new RpcError(partial ? "outcome_unknown" : "internal_error", `${foreignWords(name)}${lost} HIRD opened ${url} in a new tab once, and the browser refused that tab too, so HIRD closed it and will not try again. Ask the user to turn off the other extension for this site, or carry on without this page.`);
+    };
+    try {
+      const opened = await this.openTab(threadId, conn, url);
+      fresh = opened.tab;
+      await this.waitLoad(opened.tab, opened.started);
+      // A frame added once the page is idle takes the tab away after the load: look.
+      await new Promise(r => setTimeout(r, FOREIGN_SETTLE_MS));
+      await conn.call("debugger.send", { tabId: fresh.tabId, method: "Runtime.evaluate", params: { expression: "1" } });
+    } catch (e2) {
+      if (foreignFrame(e2)) throw await refusedAgain();
+      throw e2;
+    }
+    const opened = `HIRD could not control tab ${name}: another browser extension has put a frame of its own into that page, and the browser does not let HIRD control a tab that holds another extension's frame.${lost} HIRD opened ${url} in a new tab, ${fresh.name}`;
+    if (!reads) {
+      throw new RpcError(partial ? "outcome_unknown" : "internal_error", `${opened}. Nothing was done there: take a snapshot or screenshot of ${fresh.name} before acting, and use ${fresh.name} from now on.`);
+    }
+    try {
+      const result = await this.runExisting(conn, fresh, { ...action, tab: fresh.name } as BrowserAction);
+      return { ...result, note: `${opened}, and ran this call there; use ${fresh.name} from now on.` } as BrowserCallResult;
+    } catch (e3) {
+      if (foreignFrame(e3)) throw await refusedAgain();
+      throw e3;
+    }
+  }
+
+  /** Origins a thread's tab was already reopened for (P750), so it happens once. */
+  private readonly reopened = new Map<string, Set<string>>();
+  /** Tabs whose cast was already reopened (P750). */
+  private readonly castReopened = new Set<string>();
 
   private async runExisting(conn: Connection, tab: AgentTab, action: BrowserAction): Promise<BrowserCallResult> {
     if (!tab.attached) await this.attach(conn, tab);
@@ -616,13 +660,6 @@ export class TargetBrowserService {
     }
   }
 
-  /** A note for the agent about what HIRD did on its last call (P750), taken once. */
-  private readonly notes = new Map<string, string>();
-  takeNote(threadId: string): string | undefined {
-    const n = this.notes.get(threadId);
-    this.notes.delete(threadId);
-    return n;
-  }
 
   /**
    * A new tab for the thread: an inactive tab in one of the profile's windows (P733), or a
@@ -851,17 +888,27 @@ export class TargetBrowserService {
         await this.attach(conn, tab);
       } catch (e) {
         if (!foreignFrame(e) || !/^https?:/i.test(tab.url)) throw e;
+        // Once per tab: Show again or another device's cast does not open more tabs.
+        if (this.castReopened.has(tab.name)) throw new RpcError("internal_error", FOREIGN_CAST_AGAIN);
+        this.castReopened.add(tab.name);
         // P750: the user's tab cannot be shown; open its address once in a new tab of the
         // thread (it appears in the tab strip) and say why. Never a loop.
+        let opened: { tab: AgentTab; started: number } | undefined;
         try {
-          const opened = await this.openTab(p.threadId, conn, tab.url);
+          opened = await this.openTab(p.threadId, conn, tab.url);
+          this.castReopened.add(opened.tab.name);
           await this.waitLoad(opened.tab, opened.started);
           // A frame an extension adds once the page is idle detaches HIRD after the load: look.
           await new Promise(r => setTimeout(r, FOREIGN_SETTLE_MS));
           await conn.call("debugger.send", { tabId: opened.tab.tabId, method: "Runtime.evaluate", params: { expression: "1" } });
         } catch (e2) {
-          if (foreignFrame(e2)) throw new RpcError("internal_error", FOREIGN_CAST_TWICE);
-          throw e2;
+          if (!foreignFrame(e2)) throw e2;
+          // HIRD opened it: close it rather than leave a tab that cannot be shown either.
+          if (opened) {
+            this.forgetTab(opened.tab.name);
+            await conn.call("tabs.remove", { tabId: opened.tab.tabId }).catch(() => { /* gone */ });
+          }
+          throw new RpcError("internal_error", FOREIGN_CAST_TWICE);
         }
         throw new RpcError("internal_error", FOREIGN_CAST);
       }
@@ -1301,7 +1348,8 @@ function foreignWords(name: string): string {
 /** How long after a load HIRD looks whether another extension's frame took the tab away. */
 const FOREIGN_SETTLE_MS = 1000;
 const FOREIGN_CAST = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD opened the same address in a new tab of this thread; choose it in the tab strip.";
-const FOREIGN_CAST_TWICE = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD opened the address in a new tab once, and the same happened there. Turn off that extension for this site to show it here.";
+const FOREIGN_CAST_TWICE = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD opened the address in a new tab once, the same happened there, and HIRD closed that tab. Turn off that extension for this site to show it here.";
+const FOREIGN_CAST_AGAIN = "Another browser extension has put a frame of its own into this page, and the browser does not let HIRD show a tab that holds one. HIRD already opened this address in a new tab once; turn off that extension for this site to show it here.";
 
 function summarize(action: BrowserAction, tab: AgentTab): string {
   const page = tab.title ? `“${tab.title}” (${tab.url})` : tab.url || "a tab";

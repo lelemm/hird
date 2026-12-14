@@ -394,18 +394,62 @@ test("a tab another extension's frame blocks is reopened once in a new tab, and 
     const listed = await call(d, threadId, "browser_list");
     const user = /(tb-[a-z0-9]+-\d+)[^\n]*Intranet/.exec(listed.text)?.[1];
     assert.ok(user, listed.text);
+    // An action is not replayed on a page the agent has not seen: the new tab is named, nothing run.
     const out = await call(d, threadId, "browser_eval", { tab: user, expression: "1 + 1" });
-    assert.equal(out.isError, false, out.text);
-    assert.match(out.text, /^HIRD could not control tab tb-.*another browser extension.*opened https:\/\/intranet\.example\/ in a new tab, (tb-[a-z0-9]+-\d+), and ran this call there/s);
-    assert.equal(fake.tabs.filter(t => t.url === "https://intranet.example/").length, 2, "one new tab, once");
+    assert.equal(out.isError, true);
+    assert.match(out.text, /^HIRD could not control tab tb-.*another browser extension.*opened https:\/\/intranet\.example\/ in a new tab, (tb-[a-z0-9]+-\d+)\. Nothing was done there: take a snapshot or screenshot/s);
+    assert.equal(fake.tabs.filter(t => t.url === "https://intranet.example/").length, 2, "one new tab, at once");
 
-    // Refused there too: words, no third tab.
-    refuseAll = true;
+    // Once per thread and origin: the next refusal there is words, and no tab more.
     const before = fake.tabs.length;
     const again = await call(d, threadId, "browser_eval", { tab: user, expression: "1 + 1" });
     assert.equal(again.isError, true);
-    assert.match(again.text, /refused it there too; it will not try again/);
-    assert.equal(fake.tabs.length, before + 1, "exactly one more tab, never a loop");
+    assert.match(again.text, /already opened a page of https:\/\/intranet\.example in a new tab for this thread once/);
+    assert.equal(fake.tabs.length, before, "never a pile of tabs");
+  } finally {
+    await done();
+  }
+});
+
+// P750: while the user has taken control, an action on a refused tab stays refused (no new tab);
+// a refusal that comes in the middle of an action makes its outcome unknown, not retried.
+test("a refused tab under the user's control opens nothing; one lost mid-action reports an unknown outcome", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d, "p-work");
+    fake.tabs.push({ tabId: 2, windowId: 1, url: "https://other.example/", title: "Other", status: "complete" });
+    const service = d.core.targetBrowser as any;
+    const conn = service.bridge.connections.get("p-work");
+    const inner = conn.call;
+    let refuse = false;
+    conn.call = async (op: string, args: any) => {
+      if (refuse && (op === "debugger.attach" || op === "debugger.send")) throw new Error("Cannot access a chrome-extension:// URL of different extension");
+      return inner(op, args);
+    };
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-work", threadId);
+    const listed = await call(d, threadId, "browser_list");
+    const intranet = /(tb-[a-z0-9]+-1)\b/.exec(listed.text)?.[1];
+    const other = /(tb-[a-z0-9]+-2)\b/.exec(listed.text)?.[1];
+    assert.ok(intranet && other, listed.text);
+
+    // Taken control: refused as on any tab, and no tab opens.
+    await call(d, threadId, "browser_eval", { tab: intranet, expression: "1" });
+    service.agentOf(service.tabs.get(intranet)).input.block("The user has taken control of this tab.");
+    refuse = true;
+    const n = fake.tabs.length;
+    const held = await call(d, threadId, "browser_eval", { tab: intranet, expression: "1" });
+    assert.equal(held.isError, true);
+    assert.match(held.text, /taken control/);
+    assert.equal(fake.tabs.length, n, "nothing opened while the user has control");
+
+    // Attached already, then lost during an action: the outcome there is unknown.
+    refuse = false;
+    await call(d, threadId, "browser_eval", { tab: other, expression: "1" });
+    refuse = true;
+    const lost = await call(d, threadId, "browser_eval", { tab: other, expression: "1" });
+    assert.equal(lost.isError, true);
+    assert.match(lost.text, /Its outcome on tab tb-[a-z0-9]+-2 is unknown/);
   } finally {
     await done();
   }
