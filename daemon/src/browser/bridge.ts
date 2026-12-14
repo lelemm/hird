@@ -82,7 +82,7 @@ export class BrowserRefusal extends Error {}
 export class Connection extends EventEmitter {
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
-  constructor(private readonly ws: WebSocket, readonly pairing: Pairing, readonly info: { instance: string; session?: string; passkeyGuard?: boolean; extensionVersion: string; browser: string; platform: string }) {
+  constructor(private readonly ws: WebSocket, readonly pairing: Pairing, readonly info: { instance: string; session?: string; passkeyGuard?: boolean; tabGroup?: boolean; extensionVersion: string; browser: string; platform: string }) {
     super();
   }
   call(op: string, args: Record<string, unknown> = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<any> {
@@ -337,6 +337,7 @@ export class Bridge extends EventEmitter {
           instance: String(m.instance ?? ""), session: typeof m.session === "string" ? m.session.slice(0, 40) : "",
           extensionVersion: String(m.extensionVersion ?? ""), browser: String(m.browser ?? ""), platform: String(m.platform ?? ""),
           passkeyGuard: Array.isArray(m.features) && m.features.includes("passkeyGuard"),
+          tabGroup: Array.isArray(m.features) && m.features.includes("tabGroup"),
         };
         if (mode === "pairing") {
           const c = this.codes.get(code!);

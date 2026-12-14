@@ -12,7 +12,7 @@ import { BrowserRefusal } from "../src/browser/bridge.js";
 interface FakeWindow { id: number; state: string; focused: boolean }
 interface FakeTab { tabId: number; windowId: number; url: string; title: string; status: string; active: boolean }
 
-function setup(windows: FakeWindow[], tabs: FakeTab[], _features: Record<string, never> = {}, create?: () => Promise<never>) {
+function setup(windows: FakeWindow[], tabs: FakeTab[], features: { tabGroup?: boolean } = {}, create?: () => Promise<never>) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tb-place-"));
   const notes: { method: string; params: any }[] = [];
   const service = new TargetBrowserService({ home, env: { HIRDD_TARGET_BROWSERS: "[]" }, log: () => {}, broadcast: (method, params) => notes.push({ method, params }) });
@@ -22,7 +22,7 @@ function setup(windows: FakeWindow[], tabs: FakeTab[], _features: Record<string,
   const calls: { op: string; args: any }[] = [];
   let next = 100;
   const conn: any = Object.assign(new EventEmitter(), {
-    pairing: bridge.stored.pairings.find((p: any) => p.id === id), info: { instance: "", extensionVersion: "", browser: "", platform: "" },
+    pairing: bridge.stored.pairings.find((p: any) => p.id === id), info: { instance: "", extensionVersion: "", browser: "", platform: "", ...features },
     open: true, close: () => {},
     call: async (op: string, args: any) => {
       calls.push({ op, args });
@@ -74,6 +74,7 @@ test("a new tab is an inactive tab in the focused window, and a cast holds focus
     assert.deepEqual(created.map(c => c.args), [{ url: "about:blank", active: false, windowId: 2 }], "inactive, in the focused window");
     assert.ok(!f.calls.some(c => c.op === "windows.create" || (c.op === "tabs.update" && c.args.active !== undefined)), "no window, nothing selected");
     assert.deepEqual(f.focus(), [], "no focus emulation for a tab nobody uses");
+    assert.ok(!f.calls.some(c => c.op === "tabs.groupHird"), "an older extension: no group");
 
     const tab = opened.tabs[0].tab;
     await f.service.cast({ cast: "c1", threadId: "t1", tab, viewport: { width: 400, height: 300, scale: 1, mobile: false, touch: false } } as any);
@@ -153,6 +154,20 @@ test("a release sent while its press waits for the raise check still comes after
     await sleep(150);
     const types = f.calls.filter(c => c.op === "debugger.send" && c.args.method === "Input.dispatchMouseEvent").map(c => c.args.params.type);
     assert.deepEqual(types, ["mousePressed", "mouseReleased"]);
+  } finally {
+    await f.done();
+  }
+});
+
+test("an extension with tab groups puts HIRD's new tab in the HIRD group (P736)", async () => {
+  const f = setup([{ id: 1, state: "normal", focused: true }], [{ tabId: 1, windowId: 1, url: "https://a.example/", title: "A", status: "complete", active: true }], { tabGroup: true });
+  try {
+    await f.service.use("t1", f.id);
+    await f.service.userTab("t1", { kind: "open", url: "https://example.org/" } as any);
+    const created = f.calls.find(c => c.op === "tabs.create")!;
+    const grouped = f.calls.filter(c => c.op === "tabs.groupHird");
+    assert.equal(grouped.length, 1);
+    assert.ok(f.calls.indexOf(grouped[0]) > f.calls.indexOf(created), "grouped once made");
   } finally {
     await f.done();
   }

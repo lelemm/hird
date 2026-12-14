@@ -480,6 +480,9 @@ export class TargetBrowserService {
       t0 = w.tabs?.[0] && { ...w.tabs[0], windowId: w.windowId };
     }
     if (!t0) throw new RpcError("internal_error", "The browser did not open a tab.");
+    // An extension with the tab group feature gathers HIRD's tabs in a group named "HIRD" (P736);
+    // an older one leaves the tab ungrouped.
+    if (conn.info?.tabGroup) await conn.call("tabs.groupHird", { tabId: t0.tabId }).catch(() => { /* ungrouped */ });
     const tab: AgentTab = { name: tabName(conn, t0.tabId), threadId, pairing: conn.pairing.id, tabId: t0.tabId, windowId: t0.windowId,
       url: "", title: "", loading: true, busySeen: false, attached: false, events: [], seq: 0 };
     this.tabs.set(tab.name, tab);

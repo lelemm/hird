@@ -559,7 +559,11 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
   no window, or when the browser puts the tab elsewhere or in front, it gets a window of its
   own, unfocused, as before; a request the browser did not answer is reported to the caller (the
   tab may exist) and never followed by a window. It opens blank, gets `chrome.debugger`, console and network
-  watching, and then loads the address, so the page's first requests are seen. The user sees
+  watching, and then loads the address, so the page's first requests are seen. An extension
+  with the `tabGroup` feature (P736) puts it in that window's tab group named **HIRD**, made
+  when missing and found again by its name, grey; grouping neither selects the tab nor raises
+  the window. An older extension leaves it ungrouped. HIRD never groups, ungroups or moves the
+  user's own tabs. The user sees
   the tab in the tab strip and the debugging bar; Cancel on the bar detaches, and the next tool
   call attaches again.
 - **Focus emulation while used** (P732, P733): while a cast shows the tab, and while an agent
