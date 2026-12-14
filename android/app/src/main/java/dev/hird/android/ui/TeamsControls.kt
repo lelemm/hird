@@ -37,9 +37,13 @@ private data class TeamsSession(val id: JsonObject, val stream: Long?, val gener
     }
 }
 
-private data class TeamsPermissionRequest(val session: TeamsSession, val epoch: Long) {
+private class TeamsPermissionRequest(private val session: TeamsSession) {
+    private val epoch = HirdRuntime.teamsPermissionEpoch
+    private val controller = HirdRuntime.controller
+
     fun isCurrent(session: TeamsSession): Boolean =
-        this.session == session && HirdRuntime.shown && epoch == HirdRuntime.teamsPermissionEpoch
+        this.session == session && HirdRuntime.shown && epoch == HirdRuntime.teamsPermissionEpoch &&
+            controller === HirdRuntime.controller
 }
 
 @Composable
@@ -88,7 +92,7 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
             .toggleable(value = consent, enabled = pending == null, role = Role.Switch) { granted ->
                 error = null
                 if (granted && context.checkSelfPermission(RECORD_AUDIO) != PERMISSION_GRANTED) {
-                    pending = TeamsPermissionRequest(session, HirdRuntime.teamsPermissionEpoch)
+                    pending = TeamsPermissionRequest(session)
                     requestMic.launch(RECORD_AUDIO)
                 } else send("desktop.teamsConsent", session.payload("granted" to granted))
             },
@@ -143,7 +147,7 @@ internal fun TeamsCallBar(d: JsonElement, send: SendDesktop, modifier: Modifier)
             TextAction(if (camera) "Turn camera off" else "Turn camera on", enabled = pending == null) {
                 denied = false
                 if (!camera && context.checkSelfPermission(CAMERA) != PERMISSION_GRANTED) {
-                    pending = TeamsPermissionRequest(session, HirdRuntime.teamsPermissionEpoch)
+                    pending = TeamsPermissionRequest(session)
                     requestCamera.launch(CAMERA)
                 } else send("desktop.teamsCamera", session.payload("generation" to generation, "enabled" to !camera))
             }
