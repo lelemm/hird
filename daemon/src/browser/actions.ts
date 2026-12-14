@@ -275,7 +275,9 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
           area = { x: Number(r.x) - Number(scroll?.x ?? 0), y: Number(r.y) - Number(scroll?.y ?? 0), width: Number(r.width), height: Number(r.height) };
         }
         return shoot(side, () => side.pictures.capture(tab.send, format, area, tab.frames?.()));
-      }, { read: true })) };
+      // A picture of the page is a read; finding an element scrolls the page, which is input:
+      // refused while the user has control, and it waits for the user's press like a click.
+      }, { read: !action.selector })) };
     }
     case "click": {
       // A click by ref or selector finds its element in its turn in the queue; a point is used as given.

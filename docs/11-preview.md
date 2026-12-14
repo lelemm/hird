@@ -692,14 +692,18 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
   on that tab ("The user has taken control of this tab. Ask them in the thread to hand it back;
   nothing was done") until the user presses **Hand back**. While the user has control, the agent's
   pointer input, keys, typing, navigation and `browser_eval` (a script can do what a click can)
-  are refused with those words; it may still read: `browser_snapshot` (sensitive fields masked,
-  P731), `browser_screenshot`, `browser_console`, `browser_network`, `browser_list`.
+  are refused with those words, and so is a `browser_screenshot` of an element (finding it
+  scrolls the page); it may still read: `browser_snapshot` (sensitive fields masked, P731), a
+  `browser_screenshot` of the visible page, `browser_console`, `browser_network`,
+  `browser_list`. An action waiting for its turn when the user takes control does not run.
 - **The two never interleave.** While an agent action is in flight and the user has not taken
   control, the user's input in the cast does not reach the page, except the release of a button,
   finger or key the user already holds down there: that always goes through, so nothing of the
-  user's stays held. The viewport still follows the pane. An agent action does not start while
-  the user holds a press in a cast: it waits up to 2 s for them to let go, then is refused ("The
-  user is pressing in this tab … nothing was done"). The thread's own Stop ends the turn as
+  user's stays held. This is decided when each sample is delivered (after the cast's playout
+  delay), so a press still waiting in the cast's queue when the agent starts does not reach the
+  page either. The viewport still follows the pane. An agent action does not start while the
+  user holds a press in a cast, delivered or still queued: it waits up to 2 s for them to let go,
+  then is refused ("The user is pressing in this tab … nothing was done"). The thread's own Stop ends the turn as
   before. Nothing is taken over silently: moving the mouse over the cast does not stop the agent.
 - **Pictures never show the arrow.** While any agent picture is being taken (two may overlap: a
   `browser_screenshot` and the picture after an action), nothing is drawn; the arrow is drawn

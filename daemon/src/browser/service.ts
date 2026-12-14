@@ -710,6 +710,7 @@ export class TargetBrowserService {
       state: s => this.opts.broadcast("targetBrowser/castState", { cast: id, ...s }),
       keepsFocus: true,
       pressed: () => this.pressed(id),
+      agentActing: () => !!tab.agent?.input.busy && !tab.agent.input.blockedReason,
     }, p.viewport);
     this.casts.set(id, { cast, tab });
     await this.holdFocus(conn, tab);
@@ -767,10 +768,10 @@ export class TargetBrowserService {
     side.input.cursor = cursor;
     // An agent action does not start over a press the user holds in a cast: it waits for them to
     // let go, bounded, and is refused in words if they do not.
-    side.input.gate = async () => {
+    side.input.gate = async stopped => {
       const holding = () => [...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped && x.cast.holding);
       const until = Date.now() + USER_PRESS_WAIT_MS;
-      while (holding()) {
+      while (holding() && !stopped()) {
         if (Date.now() > until) return "The user is pressing in this tab (a button, a finger or a key held down); nothing was done. Try again when they let go.";
         await new Promise(r => setTimeout(r, 50));
       }

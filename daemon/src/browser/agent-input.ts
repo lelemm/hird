@@ -103,7 +103,7 @@ export class AgentInput {
    * off): a reason to refuse it, or null. The service uses it to wait, bounded, for a press the
    * user holds in a cast to be let go (P735).
    */
-  gate: (() => Promise<string | null>) | null = null;
+  gate: ((stopped: () => boolean) => Promise<string | null>) | null = null;
   get blockedReason(): string | null { return this.blocked; }
 
   /** Stops the action in flight, if any. */
@@ -167,7 +167,10 @@ export class AgentInput {
     try {
       if (!read) {
         this.acting = true;
-        const why = await this.gate?.();
+        const why = await this.gate?.(() => cancelled !== null || this.blocked !== null);
+        // Taken over or stopped while it waited: it does not run.
+        check();
+        if (this.blocked) throw new RpcError("invalid_params", this.blocked);
         if (why) throw new RpcError("invalid_params", why);
       }
       return await action(steps);

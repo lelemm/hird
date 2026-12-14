@@ -391,3 +391,24 @@ test("an input action waits at its gate and is refused in words; a read neither 
   await input.run(async () => { busyDuringRead = input.busy; }, { read: true });
   assert.equal(busyDuringRead, false);
 });
+
+test("taking control while an action waits at the gate stops it", async () => {
+  const t = fakeTab();
+  const input = new AgentInput(t.target, fast);
+  input.gate = async stopped => { while (!stopped()) await new Promise(r => setTimeout(r, 5)); return null; };
+  const waiting = input.run(s => click(s, { x: 1, y: 1 }, "left", 1, 0));
+  await new Promise(r => setTimeout(r, 30));
+  input.block("The user has taken control of this tab.");
+  await assert.rejects(waiting, /taken control/);
+  assert.equal(t.mouse().length, 0, "nothing sent");
+});
+
+test("a picture of an element scrolls the page: refused while the user has control", async () => {
+  const { runOnTab, agentSide } = await import("../src/browser/actions.js");
+  const send = async () => ({});
+  const side = agentSide(send, () => "tb-1");
+  const tab = { send, state: () => ({ tab: "tb-1", url: "http://x/", title: "", loading: false }), diagnostics: () => [],
+    navigate: async () => {}, history: async () => {}, waitLoad: async () => ({ tab: "tb-1", url: "", title: "", loading: false }), agent: () => side } as any;
+  side.input.block("The user has taken control of this tab.");
+  await assert.rejects(runOnTab(tab, { kind: "screenshot", tab: "tb-1", selector: "#x" } as any), /taken control/);
+});

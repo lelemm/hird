@@ -542,3 +542,23 @@ test("the cast knows the user's held presses and lets their releases through (P7
   assert.deepEqual(cast.releasesOf([move, up]), [up]);
   await cast.stop();
 });
+
+test("a user press still queued when an agent starts acting is not delivered; a queued press counts as held (P735)", async () => {
+  const f = fake();
+  let acting = false;
+  const cast = new Cast("c", "t", { ...f.target, agentActing: () => acting }, viewport);
+  await cast.start();
+  const down = { kind: "mouse", mouse: { t: 1, kind: "down", x: 5, y: 5, button: "left", buttons: 1, clickCount: 1, modifiers: 0 } } as TargetBrowserInput;
+  await cast.input([down], undefined);
+  assert.equal(cast.holding, true, "queued, not yet delivered, already counts");
+  acting = true;   // the agent starts before the playout delay ends
+  await new Promise(r => setTimeout(r, PLAYOUT_MS + 60));
+  assert.ok(!f.sent.some(s => s.method === "Input.dispatchMouseEvent" && s.params.type === "mousePressed"), "the press was not delivered");
+  assert.equal(cast.holding, false);
+  // The agent is done; the user lets go: the page never saw the press, so it gets no release.
+  acting = false;
+  await cast.input([{ kind: "mouse", mouse: { t: 30, kind: "up", x: 5, y: 5, button: "left", buttons: 0, clickCount: 1, modifiers: 0 } } as TargetBrowserInput], undefined);
+  await new Promise(r => setTimeout(r, PLAYOUT_MS + 60));
+  assert.ok(!f.sent.some(s => s.method === "Input.dispatchMouseEvent" && s.params.type === "mouseReleased"), "no lone release");
+  await cast.stop();
+});
