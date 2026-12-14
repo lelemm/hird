@@ -231,6 +231,30 @@ fn the_address_field_asks_for_suggestions_once_typing_pauses() {
     assert_eq!(asked(&hub).len(), 1);
 }
 
+/// P746: a thread with no chosen profile learns again where its agents go when the target's
+/// profiles change (`targetBrowser/changed`), since `hirdd` sends it no `tabsChanged`.
+#[test]
+fn a_profile_change_asks_again_for_threads_without_a_chosen_profile() {
+    let (mut c, hub) = boot();
+    let target = c.state.targets.iter().find(|t| t.connected()).unwrap().entry.id.clone();
+    enable(&mut c, &target);
+    let thread = c.state.threads.keys().find(|k| k.target == target).unwrap().thread.clone();
+    let key = ThreadKey::new(target.clone(), thread);
+    let asked = |hub: &hird_core::demo::DemoHub| hub.target_browser_seen().iter().filter(|(m, _)| m == "targetBrowser/tabs").count();
+    c.target_browser_thread(&key);
+    settle(&mut c, &hub);
+    c.target_browser_thread(&key);
+    settle(&mut c, &hub);
+    assert_eq!(asked(&hub), 1, "once per attachment");
+    assert!(c.state.target_browser.threads[&key].pairing.is_none());
+    // Opening a profile there makes the demo hub send `targetBrowser/changed`.
+    c.target_browser_open_profile(&target, "edge", "Default");
+    settle(&mut c, &hub);
+    c.target_browser_thread(&key);
+    settle(&mut c, &hub);
+    assert_eq!(asked(&hub), 2, "asked again after the profiles changed");
+}
+
 /// P735: a cast of a tab an agent is using offers Take control; taking it reaches `hirdd`,
 /// and Hand back is offered until the user presses it.
 #[test]

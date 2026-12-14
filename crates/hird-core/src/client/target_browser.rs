@@ -291,6 +291,12 @@ impl Client {
                 if let Ok(list) = serde_json::from_value::<TargetBrowserListResult>(params) {
                     tb.lists.insert(target.clone(), list);
                 }
+                // A profile connecting or leaving changes where agents of threads without a
+                // chosen profile go (`servesAgents`, P746), and `hirdd` sends those threads no
+                // `tabsChanged`: ask their state again (the shown thread's, when next drawn).
+                let implicit: Vec<ThreadKey> = tb.threads.iter()
+                    .filter(|(k, s)| &k.target == target && s.pairing.is_none()).map(|(k, _)| k.clone()).collect();
+                tb.asked_threads.retain(|k| !implicit.contains(k));
             }
             m::TARGET_BROWSER_TABS_CHANGED => {
                 if let Ok(s) = serde_json::from_value::<TargetBrowserThreadState>(params) {

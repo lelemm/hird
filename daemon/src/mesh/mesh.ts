@@ -66,7 +66,8 @@ import { gitRunner } from "../session/git.js";
 import { normaliseRemote } from "../session/fsinfo.js";
 import { nowIso, randomId, sha256Hex } from "../util/fsx.js";
 import { MESH_TOOLS_LOST_NOTICE, clip, frameMessages, neutralise, safeLabel } from "./format.js";
-import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
+import { BROWSER_TOOLS, inspectBrowser, noBrowserText } from "./browser.js";
+import { NO_PROFILE } from "../browser/service.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { BRIDGE_DISCONNECTED } from "./link.js";
 import { NO_TIME_LIMIT, SPAWN_RESULT, TURN_REPORT, type MessageRecord, type RootState, type StateFile } from "./store.js";
@@ -1106,23 +1107,34 @@ export class Mesh implements CoreMeshHooks {
             const hub = this.hub;
             const window = hub && !hub.isClosed ? (params: BrowserCallParams) => hub.requestHost("browser/call", params, 30_000) : null;
             const target = this.core.targetBrowser;
-            // A window serves the thread's browser as before; with none, a paired profile of the
-            // user's own browser on this target serves it (P638), and keeps serving a thread
-            // whose tabs it holds.
+            // A paired profile of the user's own browser on this target (a WSL target's are on
+            // its Windows side) serves the thread when one is connected, unless the user chose
+            // the device's browser for it; else a window does (P638, P746). A window that cannot
+            // open a browser declines, and the hub then answers `no_window`.
             const request = async (params: BrowserCallParams): Promise<unknown> => {
               if (target.servesThread(params.threadId)) return target.call(params);
+              const profileFirst = target.available() && !target.prefersDevice(params.threadId);
+              if (profileFirst) return target.call(params);
               if (window) {
                 try {
                   return await window(params);
                 } catch (e) {
-                  if (!(e instanceof RpcError && e.code === "no_window" && target.available())) throw e;
+                  if (!(e instanceof RpcError && e.code === "no_window")) throw e;
+                  if (!target.available()) throw new RpcError("no_window", noBrowserText(this.selfName()));
                 }
               }
               return target.call(params);
             };
-            return await inspectBrowser(browser, a, rt.id,
-              window || target.available() || target.servesThread(rt.id) ? request : null,
-              async () => (await this.core.computeEffective(rt)).imageInput === "supported");
+            try {
+              return await inspectBrowser(browser, a, rt.id,
+                window || target.available() || target.servesThread(rt.id) ? request : null,
+                async () => (await this.core.computeEffective(rt)).imageInput === "supported", this.selfName());
+            } catch (e) {
+              if (e instanceof RpcError && e.code === "no_window" && e.message === NO_PROFILE) {
+                throw new RpcError("no_window", noBrowserText(this.selfName()));
+              }
+              throw e;
+            }
           }
           // The pull-request tools (D121), served by the forge.
           if (this.prTools && PR_TOOL_NAMES.has(call.tool)) {

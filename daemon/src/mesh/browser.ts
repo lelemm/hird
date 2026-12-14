@@ -177,11 +177,18 @@ function picture(p: BrowserScreenshot, lead = ""): MeshToolResult {
   return { isError: false, text: caption, ...(caption ? { caption } : {}), image: { type: "image", mimeType: jpeg ? "image/jpeg" : "image/png", data: p.data } };
 }
 
+/** What an agent is told when nothing can open a browser for its thread: what to do, never why
+ *  a window's own engine failed (a runtime file path means nothing to it). */
+export function noBrowserText(machine: string): string {
+  return `No browser is available for this thread: pair a browser profile on ${machine} (HIRD Settings → Browsers) and keep it open, or open a HIRD window whose browser works. Ask the user, or carry on without a browser.`;
+}
+
 export async function inspectBrowser(
   def: ToolDef, args: Record<string, unknown>, threadId: string,
   request: ((p: BrowserCallParams) => Promise<unknown>) | null, acceptsImage: () => Promise<boolean>,
+  machine = "this machine",
 ): Promise<MeshToolResult> {
-  if (!request) throw new RpcError("no_window", "No HIRD window is open, and no paired browser profile on this machine is connected; the browser needs one or the other.");
+  if (!request) throw new RpcError("no_window", noBrowserText(machine));
   const action = parseAction(def, args);
   const wantsImage = action.kind === "screenshot" ||
     ((action.kind === "pointerClick" || action.kind === "move" || action.kind === "scroll" || action.kind === "drag") && action.observe === true);

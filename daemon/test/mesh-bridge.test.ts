@@ -117,7 +117,7 @@ test(`the stdio bridge (${label}) serves the hird tools as the ticket's thread, 
     const browser = (name: string, args = {}) => mcp!.request("tools/call", { name, arguments: args });
     const offline = await browser("browser_list");
     assert.equal(offline.result.isError, true);
-    assert.match(offline.result.content[0].text, /No HIRD window is open/);
+    assert.match(offline.result.content[0].text, /^No browser is available for this thread: pair a browser profile on /);
     const noHub = await browser("connection_diagnostics");
     assert.equal(noHub.result.isError, true);
     assert.match(noHub.result.content[0].text, /unavailable from this hub/);

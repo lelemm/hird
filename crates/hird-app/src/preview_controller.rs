@@ -180,6 +180,9 @@ pub(crate) struct Browsers {
     #[cfg(all(any(windows, target_os = "linux"), feature = "preview"))]
     runtime_error: Option<String>,
     pub(crate) host_error: Option<String>,
+    /// The engine's own startup check failed (P746): unlike `host_error`, which a tab's error
+    /// also sets, this means the window cannot open a browser at all.
+    pub(crate) engine_error: Option<String>,
     pub(crate) side_by_side: bool,
     pub(crate) file_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) pending: HashMap<RpcId, Pending>,
@@ -271,6 +274,7 @@ impl Browsers {
         #[cfg(feature = "preview")]
         if let Some(result) = self.probe.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.host_error = result.err();
+            self.engine_error.clone_from(&self.host_error);
             #[cfg(any(windows, target_os = "linux"))]
             { self.runtime_error.clone_from(&self.host_error); }
             self.checked = true;
@@ -1160,7 +1164,7 @@ mod tests {
         assert!(browsers.closed_target.is_empty());
 
         let state = hird_protocol::TargetBrowserThreadState {
-            thread_id: "thread".into(), pairing: None, connected: true, connected_tabs: None,
+            thread_id: "thread".into(), pairing: None, connected: true, connected_tabs: None, serves_agents: None,
             tabs: vec![hird_protocol::BrowserTab { tab: "second".into(), url: "http://x/".into(), title: "Back".into(), loading: false }],
         };
         browsers.sync_target(&key, Some(&state));
@@ -1182,7 +1186,7 @@ mod tests {
         browsers.sync_target(&key, None);
         assert_eq!(browsers.areas[&key].tabs.len(), 1);
         let state = |pairing: Option<&str>, tabs: Vec<Remote>| State {
-            thread_id: "th".into(), pairing: pairing.map(Into::into), connected: true, connected_tabs: None, tabs };
+            thread_id: "th".into(), pairing: pairing.map(Into::into), connected: true, connected_tabs: None, tabs, serves_agents: None };
         let tab = Remote { tab: "tb-1".into(), url: "http://x/".into(), title: "X".into(), loading: false };
         browsers.sync_target(&key, Some(&state(Some("p"), vec![tab])));
         let t = &browsers.areas[&key].tabs[0];

@@ -192,6 +192,12 @@ pub struct TargetBrowserThreadState {
     pub connected_tabs: Option<Vec<String>>,
     /// The thread's tabs there, oldest first.
     pub tabs: Vec<super::BrowserTab>,
+    /// Agents' browser calls for this thread go to a paired profile here, though the user may
+    /// not have chosen one (P746): it drives tabs there, or a profile is connected and the user
+    /// has not chosen the device's browser. Clients offer **Use this device's browser instead**.
+    /// Absent from older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serves_agents: Option<bool>,
 }
 
 /// Make a thread use a paired profile for its browser, or stop (`pairing` absent). Stopping
