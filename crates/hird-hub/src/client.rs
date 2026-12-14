@@ -160,7 +160,7 @@ impl HubClient {
         let connected = Arc::new(AtomicBool::new(true));
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
-        let mut realtime = realtime::Reader::default();
+        let mut realtime = realtime::Reader::new(&out_tx);
         let routes = realtime.routes.clone();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
         let compression = Compression::default();
@@ -309,7 +309,7 @@ impl HubClient {
         let connected = Arc::new(AtomicBool::new(true));
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
-        let mut realtime = realtime::Reader::default();
+        let mut realtime = realtime::Reader::new(&out_tx);
         let routes = realtime.routes.clone();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
         let compression = Compression::default();

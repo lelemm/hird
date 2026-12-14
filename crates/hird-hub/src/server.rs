@@ -176,6 +176,7 @@ pub(crate) fn attach(
     let client: ClientKey = NEXT_CLIENT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = crate::attach_writer::channel();
     let inbound = tx.inbound();
+    let pieces = tx.pieces();
     let load = tx.load.clone();
     if core.send(CoreEvent::Attached { client, tx, remote }).is_err() {
         return false;
@@ -185,7 +186,7 @@ pub(crate) fn attach(
     let core = core.clone();
     tokio::spawn(async move {
         let reason = tokio::select! {
-            reason = read_loop(client, reader, &core, inbound, &load) => reason,
+            reason = read_loop(client, reader, &core, inbound, &load, pieces) => reason,
             Ok(reason) = failure => reason,
             () = stop => Disconnect::ListenerStopped,
         };
@@ -202,6 +203,7 @@ async fn read_loop(
     core: &mpsc::UnboundedSender<CoreEvent>,
     inbound: std::sync::Arc<std::sync::OnceLock<hird_protocol::compress::Algorithm>>,
     load: &crate::load::WriterLoad,
+    mut pieces: crate::attach_writer::Pieces,
 ) -> Disconnect {
     let side_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
     let mut decoder = message_chunks::Decoder::new(true);
@@ -230,6 +232,11 @@ async fn read_loop(
                 },
                 Ok(Some(Frame::Data { stream, bytes })) => {
                     use hird_protocol::attach::{STREAM_MASK, MAX_REALTIME_FRAME};
+                    let (stream, bytes) = match pieces.receive(stream, bytes) {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => continue,
+                        Err(()) => return Disconnect::DecodeError,
+                    };
                     let permit = if stream.0 & !STREAM_MASK == 0 { None } else {
                         if bytes.len() > MAX_REALTIME_FRAME { return Disconnect::MemoryCap; }
                         let Ok(slot) = side_slots.clone().try_acquire_owned() else { return Disconnect::Backpressure };

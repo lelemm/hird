@@ -32,8 +32,8 @@ pub(super) struct Routes {
     picture: Arc<Mutex<Option<(StreamId, RealtimeSender)>>>,
 }
 
-#[derive(Default)]
 pub(super) struct Reader {
+    pieces: crate::attach_writer::Pieces,
     pub routes: Routes,
     partial: Option<(StreamId, Vec<u8>)>,
 }
@@ -88,11 +88,18 @@ impl HubClient {
 }
 
 impl Reader {
+    pub(super) fn new(tx: &crate::attach_writer::Sender) -> Self {
+        Self { pieces: tx.pieces(), routes: Routes::default(), partial: None }
+    }
+
     pub(super) fn receive(
         &mut self,
         stream: StreamId,
         bytes: Vec<u8>,
     ) -> Result<Option<(StreamId, Vec<u8>)>, ()> {
+        let Some((stream, bytes)) = self.pieces.receive(stream, bytes)? else {
+            return Ok(None);
+        };
         let class = stream.0 & !STREAM_MASK;
         if class == 0 {
             return Ok(Some((stream, bytes)));
@@ -152,8 +159,8 @@ mod tests {
 
     #[test]
     fn fragments_never_escape_as_terminal_or_partial_data() {
-        let mut reader = Reader::default();
         let (tx, mut rx) = crate::attach_writer::channel();
+        let mut reader = Reader::new(&tx);
         let id = StreamId(PICTURE_FRAGMENT_BIT | 1);
         let other = StreamId(PICTURE_FRAGMENT_BIT | 2);
         let first = vec![0; PICTURE_FRAGMENT_BYTES + 1];
