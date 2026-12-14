@@ -378,7 +378,7 @@ RDP over TLS is already encrypted and, for the picture, compressed. On HIRD's li
   frame acknowledgements. It sets no RDP bulk compression type. The opaque tunnel starts
   with 1 MiB of credit, replenished as the RDP worker consumes bytes.
 
-## Viewer time zone (P734, proposed)
+## Viewer time zone (P741, proposed)
 
 If the hub advertises `desktopTimeZone: true` in `hub/hello`, the desktop or Android viewer
 reads its device's civil time and sends optional `timeZone: { iana?, offsetMinutes }` on

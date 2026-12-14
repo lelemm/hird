@@ -1024,7 +1024,7 @@ pub struct HelloResult {
     /// an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_kind: Option<HubKind>,
-    /// The hub accepts the opening viewer's time zone for an RDP session (P734).
+    /// The hub accepts the opening viewer's time zone for an RDP session (P741).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_time_zone: Option<bool>,
     /// This hub can coordinate ordinary thread family archive or restore.

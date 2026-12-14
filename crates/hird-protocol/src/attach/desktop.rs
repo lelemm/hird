@@ -184,7 +184,7 @@ pub const PICTURE_FRAGMENT_BYTES: usize = 1024;
 /// 64 KiB plus space for the negotiated stream's binary envelope.
 pub const MAX_REALTIME_FRAME: usize = 64 * 1024 + 64;
 
-/// Civil time on the device viewing the desktop (P734).
+/// Civil time on the device viewing the desktop (P741).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopTimeZone {
