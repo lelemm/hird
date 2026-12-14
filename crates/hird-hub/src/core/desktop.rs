@@ -11,6 +11,7 @@
 //! What the hub remembers (the method, the user name — never a password —, the pinned
 //! certificate, typed addresses) is in `<data>/desktop/servers.json`, user-only.
 
+mod pacing;
 mod tiles;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -79,6 +80,7 @@ struct Store {
 /// A client showing a desktop.
 #[derive(Debug)]
 struct Viewer {
+    pacing: Option<pacing::Pictures>,
     client_pointer: bool,
     cursor: Option<hird_rdp::Cursor>,
     client: ClientKey,
@@ -655,7 +657,9 @@ impl Core {
         let desktop = if d.live.is_none() { self.desktops.alias_with_session(&p.desktop).unwrap_or_else(|| p.desktop.clone()) } else { p.desktop.clone() };
         let stream = self.next_attach_stream();
         let adaptive = p.adaptive_tiles && p.atomic_pictures && p.client_pointer;
+        let paced_pictures = p.paced_pictures && adaptive;
         self.desktops.viewers.insert(stream, Viewer {
+            pacing: paced_pictures.then(|| pacing::Pictures::adaptive(stream)),
             tiles: adaptive.then(tiles::Sender::default),
             atomic_pictures: p.atomic_pictures,
             client_pointer: p.client_pointer,
@@ -689,7 +693,7 @@ impl Core {
         }
         let entry = self.desktops.entry(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         self.desktop_changed(&p.desktop);
-        Ok(to_value(&DesktopOpenResult { stream, desktop: entry }))
+        Ok(to_value(&DesktopOpenResult { stream, desktop: entry, paced_pictures }))
     }
 
     /// Moves a desktop to its next step.
@@ -991,7 +995,7 @@ impl Core {
                 let Some(v) = self.desktops.viewers.get_mut(&stream) else { return };
                 let Some(sender) = v.tiles.as_mut().filter(|s| s.current(&generation)) else { return };
                 let Some(c) = self.clients.get(&v.client) else { return };
-                match sender.finish(result, |frame| c.tx.opaque_data(stream, frame)) {
+                match sender.finish(result, |frame| match &mut v.pacing { Some(p) => p.send(&c.tx, frame), None => c.tx.opaque_data(stream, frame) }) {
                     Some(true) => v.in_flight = 1,
                     Some(false) => {
                         let desktop = v.desktop.clone();
@@ -1088,7 +1092,7 @@ impl Core {
             if let Some(rect) = fresh {
                 v.dirty = Some(union(v.dirty, rect));
             }
-            if v.in_flight > 0 {
+            if v.in_flight > 0 || v.pacing.as_ref().is_some_and(pacing::Pictures::pending) {
                 continue;
             }
             if let Some(sender) = &mut v.tiles {
@@ -1102,7 +1106,7 @@ impl Core {
             let client = v.client;
             let frames = live.session.with_screen(|s| encode_frames(s, rect, v.overlay(&cursor)));
             let Some(c) = self.clients.get(&client) else { continue };
-            v.in_flight = queue_picture(frames, v.atomic_pictures, |f| c.tx.opaque_data(stream, f));
+            v.in_flight = queue_picture(frames, v.atomic_pictures, |f| match &mut v.pacing { Some(p) => p.send(&c.tx, f), None => c.tx.opaque_data(stream, f) });
         }
     }
 
@@ -1196,9 +1200,26 @@ impl Core {
         Ok(Value::Object(serde_json::Map::new()))
     }
 
+    pub(super) fn picture_credit(&mut self, client: ClientKey, stream: StreamId, bytes: &[u8]) {
+        let picture = StreamId(stream.0 & attach::STREAM_MASK);
+        if let Some(v) = self.desktops.viewers.get_mut(&picture).filter(|v| v.client == client)
+            && let Some(p) = &mut v.pacing
+            && let Some(c) = self.clients.get(&client)
+        {
+            p.credit(&c.tx, bytes);
+            // A reconnect can retire the old picture ACK while its last
+            // fragments are draining. A full redraw is now safe to start.
+            if !p.pending() && v.in_flight == 0 && v.dirty.is_some() {
+                let desktop = v.desktop.clone();
+                self.desktop_pictures(&desktop);
+            }
+        }
+    }
+
     /// `hub/desktop/frameAck`.
     pub(super) fn desktop_frame_ack(&mut self, client: ClientKey, p: &DesktopStreamParams) {
         let Some(v) = self.desktops.viewers.get_mut(&p.stream).filter(|v| v.client == client) else { return };
+        if v.pacing.as_ref().is_some_and(pacing::Pictures::pending) { return; }
         v.in_flight = v.in_flight.saturating_sub(1);
         let desktop = v.desktop.clone();
         self.desktop_pictures(&desktop);
@@ -1409,7 +1430,7 @@ mod tests {
 
     #[test]
     fn pointer_updates_skip_picture_ack_and_the_originating_viewer() {
-        let mut v = Viewer { tiles: None, atomic_pictures: true,
+        let mut v = Viewer { pacing: None, tiles: None, atomic_pictures: true,
             client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
             width: 640, height: 480, scale: None, in_flight: 3, dirty: None,
             client_pointer: true, cursor: None,
@@ -1449,7 +1470,7 @@ mod tests {
         };
         for client_pointer in [false, true] {
             cursor.position = Some([1, 0]);
-            let mut v = Viewer { tiles: None, atomic_pictures: true,
+            let mut v = Viewer { pacing: None, tiles: None, atomic_pictures: true,
                 client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
                 width: 2, height: 1, scale: None, in_flight: 0, dirty: None,
                 client_pointer, cursor: None,

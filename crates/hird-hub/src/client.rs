@@ -35,6 +35,10 @@ use hird_protocol::frame::Frame;
 use hird_protocol::message_chunks;
 use hird_protocol::rpc::{ErrorCode, ErrorObject, Message, RpcId};
 
+mod realtime;
+pub use realtime::RealtimeListener;
+pub use crate::attach_writer::{RealtimeSender, RealtimeUnavailable};
+
 /// Sending failed: the connection to the hub is gone.
 #[derive(Debug, thiserror::Error)]
 #[error("the hub connection is closed")]
@@ -42,6 +46,7 @@ pub struct Disconnected;
 
 /// A connection to a hub.
 pub struct HubClient {
+    routes: realtime::Routes,
     outgoing: crate::attach_writer::Sender,
     incoming: mpsc::Receiver<Message>,
     data: mpsc::Receiver<(StreamId, Vec<u8>)>,
@@ -155,6 +160,8 @@ impl HubClient {
         let connected = Arc::new(AtomicBool::new(true));
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
+        let mut realtime = realtime::Reader::new(&out_tx);
+        let routes = realtime.routes.clone();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
         let compression = Compression::default();
         let (reading, writing) = (compression.clone(), compression.clone());
@@ -173,7 +180,7 @@ impl HubClient {
                             Ok(n) => n,
                         };
                         decoder.push(&buf[..n]);
-                        if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading, None) {
+                        if !deliver(&mut decoder, &in_tx, &data_tx, &mut realtime, &waker, &reading, None) {
                             break;
                         }
                     }
@@ -201,6 +208,7 @@ impl HubClient {
         })?;
         Ok(Self {
             outgoing: out_tx,
+            routes,
             incoming: in_rx,
             data,
             held: Mutex::new(VecDeque::new()),
@@ -301,6 +309,8 @@ impl HubClient {
         let connected = Arc::new(AtomicBool::new(true));
         let (out_tx, mut out_rx) = crate::attach_writer::channel();
         let (data_tx, data) = mpsc::channel();
+        let mut realtime = realtime::Reader::new(&out_tx);
+        let routes = realtime.routes.clone();
         let (in_tx, in_rx) = mpsc::channel::<Message>();
         let compression = Compression::default();
         let (reading, writing) = (compression.clone(), compression.clone());
@@ -345,7 +355,7 @@ impl HubClient {
                     waker();
                 }
                 decoder.push(&buf[..n]);
-                if !deliver(&mut decoder, &in_tx, &data_tx, &waker, &reading, activity.as_deref()) {
+                if !deliver(&mut decoder, &in_tx, &data_tx, &mut realtime, &waker, &reading, activity.as_deref()) {
                     break DiagnosticKind::DecodeError;
                 }
             };
@@ -355,6 +365,7 @@ impl HubClient {
         })?;
         Ok(Self {
             outgoing: out_tx,
+            routes,
             incoming: in_rx,
             data,
             held: Mutex::new(VecDeque::new()),
@@ -538,7 +549,7 @@ fn next_write(rx: &mut crate::attach_writer::Receiver, first: crate::attach_writ
 
 /// Hands every complete message in `decoder` to the reader side. False when the connection
 /// should end (garbage from the hub, or nobody listening any more).
-fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, waker: &impl Fn(), compression: &Compression, activity: Option<&crate::liveness::Liveness>) -> bool {
+fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>, data_tx: &mpsc::Sender<(StreamId, Vec<u8>)>, realtime: &mut realtime::Reader, waker: &impl Fn(), compression: &Compression, activity: Option<&crate::liveness::Liveness>) -> bool {
     loop {
         match decoder.next_frame() {
             Ok(Some(Frame::Message(payload))) => {
@@ -557,8 +568,14 @@ fn deliver(decoder: &mut message_chunks::Decoder, in_tx: &mpsc::Sender<Message>,
                 waker();
             }
             Ok(Some(Frame::Data { stream, bytes })) => {
-                if data_tx.send((stream, bytes)).is_err() { return false; }
-                waker();
+                match realtime.receive(stream, bytes) {
+                    Ok(Some(frame)) => {
+                        if data_tx.send(frame).is_err() { return false; }
+                        waker();
+                    }
+                    Ok(None) => {}
+                    Err(()) => return false,
+                }
             }
             Ok(None) => return true,
             Err(_) => return false,

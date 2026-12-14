@@ -167,10 +167,22 @@ pub struct DesktopMovedParams {
     pub desktop: DesktopEntry,
 }
 
+/// P717. The low 28 bits are allocated by the hub. The upper nibble
+/// identifies negotiated side streams on the same attach connection.
+pub const STREAM_MASK: u32 = 0x0fff_ffff;
+pub const PICTURE_FRAGMENT_BIT: u32 = 1 << 30;
+pub const REALTIME_BIT: u32 = 1 << 31;
+pub const PICTURE_FRAGMENT_BYTES: usize = 1024;
+/// 64 KiB plus space for the negotiated stream's binary envelope.
+pub const MAX_REALTIME_FRAME: usize = 64 * 1024 + 64;
+
 /// `hub/desktop/open`: show a desktop on this client, starting its session if it has none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopOpenParams {
+    /// Accept/confirm credited fragments, reassembled before picture decoding.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paced_pictures: bool,
     /// Draw the cursor locally once the hub sends the initial pointer shape.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub client_pointer: bool,
@@ -215,6 +227,9 @@ pub enum DesktopPointerShape {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopOpenResult {
+    /// Accept/confirm credited fragments, reassembled before picture decoding.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paced_pictures: bool,
     pub stream: StreamId,
     pub desktop: DesktopEntry,
 }

@@ -587,6 +587,15 @@ confirmed.
 
 ### Remote desktop (P690–P699)
 
+- Paced pictures and realtime DATA (P717) stay on the authenticated attach link.
+  Credits only advance the sending client’s own picture after a negotiated open.
+  The reader bounds each reconstruction to one DATA payload. Unknown side streams
+  never fall through to terminals. The hub caps queued side-stream inputs at 64 per
+  client and rejects oversized frames. Realtime senders have independent quotas
+  and share a 128-frame ceiling per writer. Readers check offsets and lengths
+  and allow at most 128 partial realtime messages of up to 65,600 bytes each. Their payloads bypass compression,
+  JSON histories and logs. Reader callbacks must return promptly.
+
 - The probe sends no credential and no input; it reads the server's answer and certificate and
   closes. It reaches what the target reaches, as `tunnel/open` does, and nothing on the host.
 - An RDP password goes from the client to the hub in `hub/desktop/answer` (a secret method,
