@@ -772,8 +772,10 @@ category in status and trace: an unsupported VMHello version, a malformed or
 unexpected message, Teams' goodbye, too many unanswered Pings, a message over
 the limit, no VMHello within 10 s, the hub not echoing a renewal within 3 s
 (renewals are sent every second on the viewer's monotonic clock), and a local
-stop (hide, driver change, link loss, consent withdrawn), which is sent best
-effort. Every hub frame, renewal echoes included, is acknowledged after its
+stop (hide, driver change, link loss, consent withdrawn). A stopping worker
+keeps its attach sender until the writer has taken that Closed (at most 2 s),
+because dropping the sender would cancel it; only a lost link loses it, and
+then the hub's own revocation closes the channel. Every hub frame, renewal echoes included, is acknowledged after its
 replies. No device is opened: the preflight starts no audio, so
 `teamsAudioActive` stays false and the RDP sound path is never muted by it.
 Mute has nothing to act on and says so; the camera is refused with *The camera

@@ -12,6 +12,9 @@ use std::{
     time::Instant,
 };
 
+/// How long a stopping worker waits for its final Closed to reach the writer.
+const FLUSH: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(super) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub(super) struct Route {
@@ -85,9 +88,16 @@ pub(super) fn serve(
     activity: Option<&crate::liveness::Liveness>,
 ) -> Result<(), ()> {
     let send = |frame: Frame| tx.send(frame.encode().ok_or(())?).map_err(|_| ());
+    // Dropping the last sender cancels what it queued, so the final Closed is kept alive
+    // until the writer has taken it (bounded, on this worker thread) and Teams can fall back.
     let stop = |endpoint: &mut Endpoint| {
-        if let Some(close) = endpoint.stop(Instant::now()) {
-            let _ = send(close);
+        if let Some(close) = endpoint.stop(Instant::now())
+            && send(close).is_ok()
+        {
+            let end = Instant::now() + FLUSH;
+            while !tx.drained() && Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
         }
     };
     send(Frame {

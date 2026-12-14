@@ -243,7 +243,16 @@ const VM_HELLO: &[u8] = br#"{"contentType":"scpie","messageName":"VMHello","requ
 /// answered with Pong, VMHello ends in EngineStartBlocked and one Close reaches the server.
 #[tokio::test]
 async fn calls_preflight_through_real_attach() {
-    tokio::time::timeout(Duration::from_secs(15), run_calls(1))
+    tokio::time::timeout(Duration::from_secs(15), run_calls(1, false))
+        .await
+        .unwrap();
+}
+
+/// Withdrawing consent (or hiding) mid-opening drops the viewer's route; its final Closed
+/// must still reach the server through the real attach writer.
+#[tokio::test]
+async fn calls_close_reaches_the_server_when_the_route_stops() {
+    tokio::time::timeout(Duration::from_secs(15), run_calls(1, true))
         .await
         .unwrap();
 }
@@ -251,12 +260,12 @@ async fn calls_preflight_through_real_attach() {
 #[tokio::test]
 #[ignore = "monotonic loopback timing of the calls preflight; run on an optimized build"]
 async fn relay_calls_latency() {
-    tokio::time::timeout(Duration::from_secs(60), run_calls(200))
+    tokio::time::timeout(Duration::from_secs(60), run_calls(200, false))
         .await
         .unwrap();
 }
 
-async fn run_calls(samples: u64) {
+async fn run_calls(samples: u64, stop_mid: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let (mut core, desk, mut events) = fixture(tmp.path());
     core.settings.hub.diagnostic_telemetry = true;
@@ -329,6 +338,15 @@ async fn run_calls(samples: u64) {
         assert!(
             matches!(&pong, RelayCommand::Send { channel_id: 42, generation: g, data } if *g == generation && std::str::from_utf8(data).unwrap().contains("\"Pong\""))
         );
+        if stop_mid {
+            // The same path as consent withdrawal, hide and driver change on the viewer.
+            viewer.stop_relay(stream);
+            let close = next!();
+            assert!(matches!(close, RelayCommand::Close { channel_id: 42, generation: g } if g == generation));
+            viewer.close();
+            core.finish().0.finish().unwrap();
+            return;
+        }
         let start = std::time::Instant::now();
         assert!(peer.try_send(RelayEvent::Message { channel_id: 42, generation, data: VM_HELLO.to_vec() }));
         core.desktop_pump_relay(&desk);
