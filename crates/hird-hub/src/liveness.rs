@@ -146,6 +146,10 @@ impl Liveness {
         if let Some(t) = self.watchdog.get() { t.unpark(); }
     }
 
+    pub(crate) fn relay_dispatch(&self, bytes: usize, elapsed: Duration) {
+        self.lock().record(DiagnosticKind::DesktopRelayDispatch, bytes as u64, i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX));
+    }
+
     pub(crate) fn update(&self, mobile_vpn: bool, enabled: bool, events: &mut Vec<DiagnosticEvent>) {
         let mut a = self.lock();
         a.mobile_vpn = mobile_vpn;

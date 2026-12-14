@@ -88,6 +88,9 @@ pub struct DesktopFailure {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopEntry {
+    /// Effective at the next connection. Absent on older hubs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observe_teams: bool,
     #[serde(flatten)]
     pub desktop: DesktopRef,
     pub kind: DesktopEndpointKind,
@@ -180,6 +183,9 @@ pub const MAX_REALTIME_FRAME: usize = 64 * 1024 + 64;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopOpenParams {
+    /// Accept a private binary Teams control stream on this attach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub teams_relay: bool,
     /// Accept/confirm credited fragments, reassembled before picture decoding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paced_pictures: bool,
@@ -227,6 +233,8 @@ pub enum DesktopPointerShape {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopOpenResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_stream: Option<StreamId>,
     /// Accept/confirm credited fragments, reassembled before picture decoding.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paced_pictures: bool,

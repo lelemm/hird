@@ -28,6 +28,8 @@ pub mod entra;
 mod pointer;
 pub use ironrdp_graphics::pointer::DecodedPointer;
 pub use pointer::{Cursor, Pointer, Shape};
+mod relay;
+pub use relay::{RelayCommand, RelayEndpoint, RelayEvent, RelayHandle, relay_pair};
 mod tls;
 mod touch;
 mod worker;
@@ -238,6 +240,7 @@ pub(crate) enum Control {
     Resize { width: u16, height: u16, scale: Option<u32> },
     /// Whether anyone is looking: `false` sends Suppress Output, `true` resumes and redraws.
     Visible(bool),
+    Relay,
 }
 
 pub(crate) enum ToWorker {
@@ -288,6 +291,11 @@ impl Session {
     /// Starts connecting on a new thread. The stream it talks over must already reach the
     /// server: bytes the server sent go to [`Session::feed`].
     pub fn start(options: Options, method: Method, wake: Wake) -> Self {
+        Self::start_with_relay(options, method, wake, None)
+    }
+
+    /// Like [Self::start], with an optional server-opened dynamic channel.
+    pub fn start_with_relay(options: Options, method: Method, wake: Wake, relay: Option<RelayEndpoint>) -> Self {
         let shared = Arc::new(Shared {
             screen: Mutex::new(Screen::default()),
             status: Mutex::new(Status::Connecting),
@@ -296,10 +304,13 @@ impl Session {
         });
         let (to_worker, from_session) = mpsc::channel();
         let (to_session, outgoing) = mpsc::channel();
+        if let Some(endpoint) = &relay {
+            endpoint.bind(to_worker.clone());
+        }
         let pipe = worker::Pipe::new(from_session, to_session, shared.clone(), wake.clone());
         let thread_shared = shared.clone();
         let spawned = std::thread::Builder::new().name("hird-rdp".into()).spawn(move || {
-            let outcome = worker::run(&options, method, pipe, &thread_shared, &wake);
+            let outcome = worker::run(&options, method, pipe, &thread_shared, &wake, relay);
             let reason = match outcome {
                 Ok(reason) => reason,
                 Err(_) if thread_shared.closing.load(Ordering::Acquire) => None,

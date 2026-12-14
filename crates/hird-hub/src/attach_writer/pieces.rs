@@ -19,7 +19,7 @@ const CREDIT: u32 = 0x6000_0000;
 const HEADER: usize = 12; // Original stream, offset, total (u32 LE).
 const PART: usize = 4096 - LENGTH_PREFIX - 1 - STREAM_PREFIX - HEADER;
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Control {
     Return(u32),
     Received(u32),

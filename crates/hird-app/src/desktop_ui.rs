@@ -409,7 +409,19 @@ fn step(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry, actions: &mut Vec<Acti
 fn toolbar(ui: &mut Ui, app: &mut HirdApp, e: &DesktopEntry) {
     ui.horizontal_wrapped(|ui| {
         ui.weak(desktops::method_label(desktops::preferred(e).as_ref()));
-        ui.menu_button("Sign-in options", |ui| options(ui, app, e));
+        ui.menu_button("Sign-in options", |ui| {
+            ui.set_max_width(360.);
+            options(ui, app, e);
+            ui.separator();
+            let mut enabled = e.observe_teams;
+            if ui.checkbox(&mut enabled, desktops::OBSERVE_TEAMS).changed() {
+                app.client.desktop_observe_teams(enabled);
+            }
+            ui.weak(desktops::OBSERVE_TEAMS_HELP);
+            if let Some(status) = app.client.desktops.teams_status() {
+                ui.label(status);
+            }
+        });
         if ui
             .add_enabled(
                 e.state == DesktopState::Connected,

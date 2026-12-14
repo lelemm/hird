@@ -37,6 +37,8 @@ pub(super) fn sidebar(app: &HirdApp, map: &AttentionMap, view: &mut Value) {
         "rows":rows, "targets":targets, "new":app.ui.desktop.new,
         "selected":d.selected, "entry":d.current(), "stream":d.stream, "error":d.error,
         "failure":d.current().and_then(|e|e.failure.as_ref()).map(desktops::failure),
+        "teamsLabel":desktops::OBSERVE_TEAMS, "teamsHelp":desktops::OBSERVE_TEAMS_HELP,
+        "teamsStatus":d.teams_status(),
         "methods":methods,"thread":thread,
     });
 }
@@ -141,6 +143,10 @@ pub(super) fn command(
                 app.client.desktop_answer(answer);
             }
         }
+        "desktop.observeTeams" => {
+            let Some(enabled) = p["enabled"].as_bool() else { return false };
+            app.client.desktop_observe_teams(enabled);
+        }
         "desktop.disconnect" => app.client.desktop_disconnect(),
         "desktop.release" => app.client.desktop_release(),
         "desktop.input" => {
@@ -184,6 +190,12 @@ mod tests {
         let view = sidebar_view::view(&app, &AttentionMap::compute(&app.client.state), 0);
         assert_eq!(view["scheduleTabs"][2]["selected"], true);
         assert_eq!(view["desktops"]["entry"]["userName"], "local");
+        assert_eq!(view["desktops"]["teamsLabel"], desktops::OBSERVE_TEAMS);
+        assert!(view["desktops"]["teamsStatus"].is_null());
+        let toggle = |stream| json!({"id":id,"stream":stream,"enabled":true});
+        assert!(!command(&mut app, "desktop.observeTeams", &toggle(5), &mut area));
+        assert!(command(&mut app, "desktop.observeTeams", &toggle(7), &mut area));
+        assert_eq!(app.client.desktops.stream, Some(StreamId(7)));
         assert_eq!(view["desktops"]["rows"][0]["status"], "Needs you");
         command(
             &mut app,

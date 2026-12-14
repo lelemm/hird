@@ -15,6 +15,8 @@
 pub mod project_icons;
 pub use project_icons::*;
 pub mod desktop;
+mod desktop_relay;
+pub use desktop_relay::*;
 pub use desktop::*;
 
 use serde::{Deserialize, Serialize};
@@ -385,6 +387,8 @@ pub mod names {
     pub const PREVIEW_LIST: &str = "hub/preview/list";
     /// Desktops (docs/18-desktop.md, P698). Window → hub: the hub's desktops.
     pub const DESKTOP_LIST: &str = "hub/desktop/list";
+    /// Change observation on the next session, without interrupting this one.
+    pub const DESKTOP_OBSERVE_TEAMS: &str = "hub/desktop/observeTeams";
     /// Hub → every window: one desktop changed or was removed.
     pub const DESKTOP_CHANGED: &str = "hub/desktop/changed";
     /// Hub → one window: its picture stream now shows another entry's session (the same
@@ -657,7 +661,7 @@ pub struct DiagnosticEvent {
 #[serde(rename_all = "camelCase")]
 pub enum DiagnosticKind {
     Attached, Retry, Probe, Answered, RoundTrip, Timeout, Eof, ReadError, WriteError,
-    DecodeError, EncodeError, App, Service, Network, Power,
+    DecodeError, EncodeError, App, Service, Network, Power, DesktopRelayDispatch,
 }
 
 /// `hub/notifications/activity` (P711). Attention keeps its immediate P620 path.
