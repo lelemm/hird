@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager.PERMISSION_DENIED
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import dev.hird.android.ui.TeamsSettingsFixtureActivity
 
 internal fun Instrumentation.checkTeamsSettings(): String {
     fun find(label: String): AccessibilityNodeInfo {
@@ -38,11 +39,13 @@ internal fun Instrumentation.checkTeamsSettings(): String {
 
     val activity = startActivitySync(Intent()
         .setClassName(targetContext.packageName, "dev.hird.android.ui.TeamsSettingsFixtureActivity")
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as TeamsSettingsFixtureActivity
     try {
         find("Off")
         click("Observe Teams media offer")
+        runOnMainSync { check(activity.mode == "observe") }
         click("Use this device for Teams calls (experimental)")
+        runOnMainSync { check(activity.mode == "calls") }
         find("Allow this device to answer Teams' media offer")
         find("No Teams media opening")
         check(targetContext.checkSelfPermission(RECORD_AUDIO) == PERMISSION_DENIED)

@@ -14,7 +14,8 @@ import dev.hird.android.core.jsonOf
 
 /** Offline Compose fixture for the emulator's Teams settings instrumentation. */
 class TeamsSettingsFixtureActivity : ComponentActivity() {
-    private var mode by mutableStateOf("off")
+    var mode by mutableStateOf("off")
+        private set
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
