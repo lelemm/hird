@@ -100,7 +100,7 @@ test("listing needs no permission and gives titles and addresses only; anything 
     assert.equal(item.blocking, false, "it holds neither the thread nor its composer (P600)");
     assert.equal(item.pairing, "p-work");
     assert.equal(item.profile, "Work");
-    assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new window$/);
+    assert.match(item.summary, /^Open https:\/\/intranet\.example\/reports in a new tab\. HIRD asks about this profile because it is the first paired profile on this machine that this thread has not been refused\.$/);
     assert.ok(!fake.calls.includes("windows.create") && !fake.calls.includes("tabs.create"), "nothing opened before the user answers");
     // The composer stays free (P600): a message sent now redirects the running agent.
     await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say redirected"), delivery: "now" });
@@ -297,6 +297,253 @@ test("a connected profile serves agents before a window; the device's browser wh
     // Choosing a profile again clears the device choice; it is kept on disk as `null`.
     await c.request("targetBrowser/use", { threadId, pairing: "p-work", opId: opId() });
     assert.equal(d.core.targetBrowser.prefersDevice(threadId), false);
+  } finally {
+    await done();
+  }
+});
+
+// P749: with several paired profiles, an agent's new tab goes to one its thread may use, never
+// to another it was not allowed (which asked the user about the wrong profile); a granted
+// profile that is away is waited for briefly, then named.
+test("an agent's tab opens in the profile its thread may use, not another connected one", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const other = pairFake(d, "p-other");
+    const mine = pairFake(d, "p-mine");
+    const service = d.core.targetBrowser as any;
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-mine", threadId);
+
+    let out = await call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso" });
+    assert.equal(out.isError, false, out.text);
+    assert.equal(pending(d, threadId), undefined, "nobody asked about the other profile");
+    assert.ok(mine.calls.includes("tabs.update"), "opened in the granted profile");
+    assert.ok(!other.calls.includes("tabs.update") && !other.calls.includes("tabs.create"));
+
+    // The granted profile's extension is away: the call waits for it, never takes the other.
+    const conn = service.bridge.connections.get("p-mine");
+    conn.open = false;
+    service.reconnectWaitMs = 300;
+    out = await call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso/2" });
+    assert.equal(out.isError, true);
+    assert.match(out.text, /which this thread's agents may use, is not connected on this machine/);
+    assert.equal(pending(d, threadId), undefined, "still nobody asked about the other profile");
+
+    // It reconnects while the call waits: served there.
+    service.reconnectWaitMs = 5000;
+    const opening = call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso/3" });
+    await sleep(100);
+    conn.open = true;
+    service.bridge.emit("connected", conn);
+    out = await opening;
+    assert.equal(out.isError, false, out.text);
+    assert.equal(pending(d, threadId), undefined);
+  } finally {
+    await done();
+  }
+});
+
+// P749: with no grant yet, HIRD asks about the thread's chosen profile or the first paired one,
+// says why on the card, and a refused profile is not asked about again while another is left.
+test("a refused profile is not asked again while another paired profile is left; the card says why", async () => {
+  const { d, c, done } = await setup();
+  try {
+    pairFake(d, "p-other");
+    const mine = pairFake(d, "p-mine");
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    let opening = call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso" });
+    let req = await until(() => pending(d, threadId), "the first request");
+    let item = (await itemsOf(c, threadId)).find((i: any) => i.kind === "request" && i.requestId === req.requestId) as any;
+    assert.equal(item.pairing, "p-other", "the first paired profile, deterministically");
+    assert.match(item.summary, /first paired profile on this machine.*if you deny it, the agent's next try asks about/);
+    await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: false } });
+    let out = await opening;
+    assert.equal(out.isError, true);
+    assert.match(out.text, /Another paired profile is available: calling browser_open again asks the user about that one/);
+
+    // The agent tries again: now the other profile, not the refused one.
+    opening = call(d, threadId, "browser_open", { url: "https://dev.azure.com/contoso" });
+    req = await until(() => pending(d, threadId), "the second request");
+    item = (await itemsOf(c, threadId)).find((i: any) => i.kind === "request" && i.requestId === req.requestId) as any;
+    assert.equal(item.pairing, "p-mine");
+    await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: true } });
+    out = await opening;
+    assert.equal(out.isError, false, out.text);
+    assert.ok(mine.calls.includes("tabs.update"));
+  } finally {
+    await done();
+  }
+});
+
+// P750 (decided by the owner): a tab holding another extension's frame cannot be driven; HIRD
+// opens its address once in a new tab, runs the call there and says so; never twice.
+test("a tab another extension's frame blocks is reopened once in a new tab, and the agent is told", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d, "p-work");
+    const service = d.core.targetBrowser as any;
+    const conn = service.bridge.connections.get("p-work");
+    const inner = conn.call;
+    let refuseAll = false;
+    conn.call = async (op: string, args: any) => {
+      if (op === "debugger.attach" && (args.tabId === 1 || refuseAll)) throw new Error("Cannot access a chrome-extension:// URL of different extension");
+      return inner(op, args);
+    };
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-work", threadId);
+    const listed = await call(d, threadId, "browser_list");
+    const user = /(tb-[a-z0-9]+-\d+)[^\n]*Intranet/.exec(listed.text)?.[1];
+    assert.ok(user, listed.text);
+    // An action is not replayed on a page the agent has not seen: the new tab is named, nothing run.
+    const out = await call(d, threadId, "browser_eval", { tab: user, expression: "1 + 1" });
+    assert.equal(out.isError, true);
+    assert.match(out.text, /^HIRD could not control tab tb-.*another browser extension.*opened https:\/\/intranet\.example\/ in a new tab, (tb-[a-z0-9]+-\d+)\. Nothing was done there: take a snapshot or screenshot/s);
+    assert.equal(fake.tabs.filter(t => t.url === "https://intranet.example/").length, 2, "one new tab, at once");
+
+    // Once per thread and origin: the next refusal there is words, and no tab more.
+    const before = fake.tabs.length;
+    const again = await call(d, threadId, "browser_eval", { tab: user, expression: "1 + 1" });
+    assert.equal(again.isError, true);
+    assert.match(again.text, /already opened a page of https:\/\/intranet\.example in a new tab for this thread once/);
+    assert.equal(fake.tabs.length, before, "never a pile of tabs");
+  } finally {
+    await done();
+  }
+});
+
+// P750: while the user has taken control, an action on a refused tab stays refused (no new tab);
+// a refusal that comes in the middle of an action makes its outcome unknown, not retried.
+test("a refused tab under the user's control opens nothing; one lost mid-action reports an unknown outcome", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d, "p-work");
+    fake.tabs.push({ tabId: 2, windowId: 1, url: "https://other.example/", title: "Other", status: "complete" });
+    const service = d.core.targetBrowser as any;
+    const conn = service.bridge.connections.get("p-work");
+    const inner = conn.call;
+    let refuse = false;
+    conn.call = async (op: string, args: any) => {
+      if (refuse && (op === "debugger.attach" || op === "debugger.send")) throw new Error("Cannot access a chrome-extension:// URL of different extension");
+      return inner(op, args);
+    };
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-work", threadId);
+    const listed = await call(d, threadId, "browser_list");
+    const intranet = /(tb-[a-z0-9]+-1)\b/.exec(listed.text)?.[1];
+    const other = /(tb-[a-z0-9]+-2)\b/.exec(listed.text)?.[1];
+    assert.ok(intranet && other, listed.text);
+
+    // Taken control: refused as on any tab, and no tab opens.
+    await call(d, threadId, "browser_eval", { tab: intranet, expression: "1" });
+    service.agentOf(service.tabs.get(intranet)).input.block("The user has taken control of this tab.");
+    refuse = true;
+    const n = fake.tabs.length;
+    const held = await call(d, threadId, "browser_eval", { tab: intranet, expression: "1" });
+    assert.equal(held.isError, true);
+    assert.match(held.text, /taken control/);
+    assert.equal(fake.tabs.length, n, "nothing opened while the user has control");
+
+    // Attached already, then lost during an action: the outcome there is unknown.
+    refuse = false;
+    await call(d, threadId, "browser_eval", { tab: other, expression: "1" });
+    refuse = true;
+    const lost = await call(d, threadId, "browser_eval", { tab: other, expression: "1" });
+    assert.equal(lost.isError, true);
+    assert.match(lost.text, /Its outcome on tab tb-[a-z0-9]+-2 is unknown/);
+  } finally {
+    await done();
+  }
+});
+
+// P750 (review): an action interrupted after it started on a tab HIRD only just attached is an
+// unknown outcome too; and a reopen that failed for another reason does not spend the once.
+test("an action lost right after attaching is unknown; a failed reopen leaves the once for later", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d, "p-work");
+    fake.tabs.push({ tabId: 3, windowId: 1, url: "https://third.example/", title: "Third", status: "complete" });
+    const service = d.core.targetBrowser as any;
+    const conn = service.bridge.connections.get("p-work");
+    const inner = conn.call;
+    let mode: "none" | "midAction" | "attach" = "none";
+    let failOpen = false;
+    conn.call = async (op: string, args: any) => {
+      const foreign = new Error("Cannot access a chrome-extension:// URL of different extension");
+      if (mode === "midAction" && op === "debugger.send" && args.params?.userGesture === true) throw foreign;
+      if (mode === "attach" && op === "debugger.attach" && args.tabId !== 99) throw foreign;
+      if (failOpen && (op === "tabs.create" || op === "windows.create")) throw new Error("the window went away");
+      return inner(op, args);
+    };
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-work", threadId);
+    const listed = await call(d, threadId, "browser_list");
+    const intranet = /(tb-[a-z0-9]+-1)\b/.exec(listed.text)?.[1];
+    const third = /(tb-[a-z0-9]+-3)\b/.exec(listed.text)?.[1];
+    assert.ok(intranet && third, listed.text);
+
+    // Not attached before this call: attach works, the script starts, then the tab is lost.
+    mode = "midAction";
+    const lost = await call(d, threadId, "browser_eval", { tab: intranet, expression: "1" });
+    assert.equal(lost.isError, true);
+    assert.match(lost.text, /Its outcome on tab tb-[a-z0-9]+-1 is unknown/);
+
+    // A reopen that fails for another reason does not spend the once for that origin.
+    mode = "attach";
+    failOpen = true;
+    const first = await call(d, threadId, "browser_snapshot", { tab: third });
+    assert.equal(first.isError, true);
+    assert.doesNotMatch(first.text, /already opened/);
+    failOpen = false;
+    const second = await call(d, threadId, "browser_snapshot", { tab: third });
+    assert.doesNotMatch(second.text, /already opened a page of https:\/\/third\.example/, second.text);
+  } finally {
+    await done();
+  }
+});
+
+// P750 (review): pointer input marks the call too, and the mark is the call's own, so an
+// overlapping call cannot clear it.
+test("an interrupted drag is an unknown outcome, also while another call on the tab overlaps", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const fake = pairFake(d, "p-work");
+    const service = d.core.targetBrowser as any;
+    const conn = service.bridge.connections.get("p-work");
+    const inner = conn.call;
+    let mouse = 0;
+    let breakAfter = Infinity;
+    conn.call = async (op: string, args: any) => {
+      if (op === "debugger.send" && args.method === "Input.dispatchMouseEvent" && ++mouse > breakAfter) {
+        throw new Error("Cannot access a chrome-extension:// URL of different extension");
+      }
+      if (op === "debugger.send" && args.method === "Page.getLayoutMetrics") {
+        return { cssVisualViewport: { clientWidth: 800, clientHeight: 600, pageX: 0, pageY: 0, scale: 1, zoom: 1 }, visualViewport: { clientWidth: 800 } };
+      }
+      if (op === "debugger.send" && args.method === "Page.getFrameTree") return { frameTree: { frame: {} } };
+      return inner(op, args);
+    };
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    service.grant("p-work", threadId);
+    const listed = await call(d, threadId, "browser_list");
+    const tab = /(tb-[a-z0-9]+-1)\b/.exec(listed.text)?.[1];
+    assert.ok(tab, listed.text);
+    const drag = { tab, path: [{ x: 10, y: 10 }, { x: 40, y: 40 }, { x: 80, y: 80 }] };
+
+    // The press went out, then the tab was taken away mid-drag.
+    mouse = 0; breakAfter = 2;
+    const lost = await call(d, threadId, "browser_drag", drag);
+    assert.equal(lost.isError, true, lost.text);
+    assert.match(lost.text, /Its outcome on tab tb-[a-z0-9]+-1 is unknown/);
+
+    // Again, with another call on the same tab started while the drag runs: the drag's mark stays.
+    mouse = 0; breakAfter = 2;
+    const [dragged] = await Promise.all([
+      call(d, threadId, "browser_drag", drag),
+      call(d, threadId, "browser_console", { tab }),
+    ]);
+    assert.equal(dragged.isError, true, dragged.text);
+    assert.match(dragged.text, /Its outcome on tab tb-[a-z0-9]+-1 is unknown/);
+    assert.ok(fake.tabs.length >= 1);
   } finally {
     await done();
   }
