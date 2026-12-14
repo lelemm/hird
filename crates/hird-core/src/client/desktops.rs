@@ -35,6 +35,11 @@ impl Client {
         self.desktops.selected = Some(key);
     }
     pub fn desktop_open(&mut self, size: Size) {
+        self.desktop_open_with_pacing(size, false);
+    }
+
+    /// Request a small picture window when this viewer needs low-latency DATA.
+    pub fn desktop_open_with_pacing(&mut self, size: Size, paced_pictures: bool) {
         let Some(desktop) = self.desktops.selected.clone() else {
             return;
         };
@@ -46,6 +51,7 @@ impl Client {
         self.desktop_request(
             n::DESKTOP_OPEN,
             json!(DesktopOpenParams {
+                paced_pictures,
                 atomic_pictures: true,
                 adaptive_tiles: true,
                 client_pointer: true,
@@ -141,6 +147,7 @@ impl Client {
         self.desktops.error = None;
         self.desktops.resize = Default::default();
         if let Some(stream) = self.desktops.stream.take() {
+            self.link.pace_pictures(None);
             self.hide_stream(stream);
         }
     }
@@ -200,6 +207,11 @@ impl Client {
             }
             Request::Open => match serde_json::from_value::<DesktopOpenResult>(value) {
                 Ok(p) if current => {
+                    if p.paced_pictures && !self.link.pace_pictures(Some(p.stream)) {
+                        self.hide_stream(p.stream);
+                        self.desktops.error = Some("Could not start the desktop picture stream.".into());
+                        return;
+                    }
                     self.desktop_adopt(p.desktop);
                     self.desktops.stream = Some(p.stream);
                     self.desktops.frames.retain(|s, _| *s == p.stream);

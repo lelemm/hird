@@ -16,6 +16,8 @@ pub trait HubLink {
     /// Queue raw bytes on a data stream (terminal input, docs/13-terminal.md). Links without
     /// data streams drop them.
     fn send_data(&mut self, _stream: StreamId, _bytes: Vec<u8>) {}
+    /// Enable picture fragmentation on a link that can return credit from its reader.
+    fn pace_pictures(&mut self, _stream: Option<StreamId>) -> bool { false }
     /// The next raw data frame from the hub (terminal output), if one has arrived.
     fn poll_data(&mut self) -> Option<(StreamId, Vec<u8>)> {
         None

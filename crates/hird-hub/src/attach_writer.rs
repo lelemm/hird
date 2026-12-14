@@ -15,14 +15,21 @@ use hird_protocol::frame::{FrameError, encode_data_frame};
 use hird_protocol::message_chunks;
 use hird_protocol::rpc::{ErrorCode, ErrorObject, Message};
 
-#[derive(Debug)]
 pub(crate) enum Packet {
     Rpc(Message),
     Data(StreamId, Vec<u8>),
     OpaqueData(StreamId, Vec<u8>),
+    /// A revoked realtime must not drain queued messages to a former driver.
+    Realtime(StreamId, Vec<u8>, Ticket),
     /// Everything after this packet may be compressed: queued right after the hello answer
     /// that agreed to it, so that answer itself is always plain.
     StartCompression(Algorithm),
+}
+
+impl std::fmt::Debug for Packet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Packet").field(&self.kind()).finish()
+    }
 }
 
 impl Packet {
@@ -30,7 +37,7 @@ impl Packet {
     pub(crate) fn kind(&self) -> String {
         match self {
             Self::Rpc(msg) => hird_protocol::wire_stats::message_key(msg, None),
-            Self::Data(..) | Self::OpaqueData(..) => "data".to_owned(),
+            Self::Data(..) | Self::OpaqueData(..) | Self::Realtime(..) => "data".to_owned(),
             Self::StartCompression(_) => "compression".to_owned(),
         }
     }
@@ -57,8 +64,59 @@ impl Packet {
                 }
                 Ok(())
             }
+            Self::Realtime(stream, bytes, active) => {
+                if active.valid() { encode_data_frame(stream, &bytes, buffer) } else { Ok(()) }
+            }
             Self::Data(stream, bytes) | Self::OpaqueData(stream, bytes) => encode_data_frame(stream, &bytes, buffer),
         }
+    }
+}
+
+/// A bounded, revocable FIFO on the priority lane. Hold one per negotiated
+/// stream. All clones share the same quota, independent of the other streams.
+#[derive(Clone, Debug)]
+pub struct RealtimeSender {
+    stream: StreamId,
+    max_age: Option<std::time::Duration>,
+    tx: mpsc::Sender<Queued>,
+    load: Arc<WriterLoad>,
+    slots: Arc<tokio::sync::Semaphore>,
+    active: Arc<()>,
+}
+
+pub(crate) struct Ticket {
+    _slot: tokio::sync::OwnedSemaphorePermit,
+    active: std::sync::Weak<()>,
+    expires: Option<Instant>,
+}
+
+impl Ticket {
+    fn valid(&self) -> bool {
+        self.active.upgrade().is_some() && self.expires.is_none_or(|t| Instant::now() < t)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("realtime attach stream unavailable, full or frame too large")]
+pub struct RealtimeUnavailable;
+
+impl RealtimeSender {
+    /// Nonblocking. Each accepted payload is one opaque DATA frame. Dropping
+    /// the last sender cancels packets still in the queue.
+    pub fn send(&self, bytes: Vec<u8>) -> Result<(), RealtimeUnavailable> {
+        if bytes.len() > hird_protocol::attach::MAX_REALTIME_FRAME {
+            return Err(RealtimeUnavailable);
+        }
+        let slot = self.slots.clone().try_acquire_owned().map_err(|_| RealtimeUnavailable)?;
+        let permit = self.tx.try_reserve().map_err(|_| RealtimeUnavailable)?;
+        let now = Instant::now();
+        let ticket = Ticket {
+            _slot: slot, active: Arc::downgrade(&self.active),
+            expires: self.max_age.and_then(|age| now.checked_add(age)),
+        };
+        self.load.queue.push();
+        permit.send((now, Packet::Realtime(self.stream, bytes, ticket)));
+        Ok(())
     }
 }
 
@@ -69,6 +127,7 @@ pub(crate) struct Sender {
     pub(crate) load: Arc<WriterLoad>,
     /// The algorithm this side agreed to receive in `0x03` frames, set once.
     inbound: Arc<OnceLock<Algorithm>>,
+    realtime: mpsc::Sender<Queued>,
     ordinary: mpsc::UnboundedSender<Queued>,
     bulk: mpsc::UnboundedSender<Queued>,
     terminal: mpsc::UnboundedSender<Queued>,
@@ -128,6 +187,14 @@ impl Sender {
         self.push(&self.bulk, Packet::OpaqueData(stream, bytes))
     }
 
+    pub(crate) fn realtime(&self, stream: StreamId, capacity: usize, max_age: Option<std::time::Duration>) -> RealtimeSender {
+        RealtimeSender {
+            stream, max_age, tx: self.realtime.clone(), load: self.load.clone(),
+            slots: Arc::new(tokio::sync::Semaphore::new(capacity.min(128))),
+            active: Arc::new(()),
+        }
+    }
+
     /// The hub agreed to `algorithm` in its hello answer, already queued: accept `0x03` frames
     /// from the client, and compress what is queued after the answer. Once per connection.
     pub(crate) fn start_compression(&self, algorithm: Algorithm) {
@@ -148,6 +215,7 @@ impl Sender {
 
 pub(crate) struct Receiver {
     pub(crate) load: Arc<WriterLoad>,
+    realtime: mpsc::Receiver<Queued>,
     ordinary: mpsc::UnboundedReceiver<Queued>,
     bulk: mpsc::UnboundedReceiver<Queued>,
     terminal: mpsc::UnboundedReceiver<Queued>,
@@ -156,15 +224,17 @@ pub(crate) struct Receiver {
 }
 
 pub(crate) fn channel() -> (Sender, Receiver) {
+    let (realtime, realtime_rx) = mpsc::channel(128);
     let (ordinary, o) = mpsc::unbounded_channel();
     let (bulk, b) = mpsc::unbounded_channel();
     let (terminal, t) = mpsc::unbounded_channel();
     let (reply, r) = mpsc::unbounded_channel();
     let load = Arc::new(WriterLoad::default());
     (
-        Sender { load: load.clone(), inbound: Arc::default(), ordinary, terminal, bulk, reply },
+        Sender { load: load.clone(), realtime, inbound: Arc::default(), ordinary, terminal, bulk, reply },
         Receiver {
             load,
+            realtime: realtime_rx,
             ordinary: o,
             bulk: b,
             terminal: t,
@@ -189,6 +259,7 @@ impl Receiver {
     }
 
     fn try_next(&mut self) -> Option<Queued> {
+        if let Ok(packet) = self.realtime.try_recv() { return Some(packet); }
         if self.burst >= 8 {
             self.burst = 0;
             if let Ok(packet) = self.reply.try_recv().or_else(|_| self.ordinary.try_recv()) {
@@ -217,7 +288,8 @@ impl Receiver {
                 }
                 continue;
             }
-            let compress = writer.encoder.is_some() && !matches!(packet, Packet::OpaqueData(..));
+            let end_batch = matches!(packet, Packet::Realtime(..) | Packet::OpaqueData(..));
+            let compress = writer.encoder.is_some() && !matches!(packet, Packet::OpaqueData(..) | Packet::Realtime(..));
             let kind = packet.kind();
             if let Err(error) = packet.encode(&mut frame) {
                 crate::core::log(format!("cannot send a hub message: {error}"));
@@ -225,7 +297,7 @@ impl Receiver {
                 batch.kinds.push((kind, frame.len()));
                 batch.push(compress, &frame);
             }
-            if batch.raw < BATCH_LIMIT {
+            if !end_batch && batch.raw < BATCH_LIMIT {
                 next = self.try_recv();
             }
         }
@@ -233,6 +305,7 @@ impl Receiver {
     }
 
     async fn next(&mut self) -> Option<Queued> {
+        if let Ok(packet) = self.realtime.try_recv() { return Some(packet); }
         if self.burst >= 8 {
             self.burst = 0;
             if let Ok(packet) = self.reply.try_recv().or_else(|_| self.ordinary.try_recv()) {
@@ -241,6 +314,7 @@ impl Receiver {
         }
         tokio::select! {
             biased;
+            Some(packet) = self.realtime.recv() => Some(packet),
             Some(packet) = self.terminal.recv() => { self.burst += 1; Some(packet) }
             Some(packet) = self.reply.recv() => { self.burst = 0; Some(packet) }
             Some(packet) = self.ordinary.recv() => { self.burst = 0; Some(packet) }
@@ -257,7 +331,7 @@ pub(crate) const BATCH_LIMIT: usize = 64 * 1024;
 pub(crate) const INLINE_COMPRESS: usize = 16 * 1024;
 
 /// One write's frames: runs in wire order, compressible ones together, plain ones apart.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Batch {
     pub(crate) segments: Vec<(bool, Vec<u8>)>,
     /// Raw bytes in the batch.
@@ -420,5 +494,37 @@ mod tests {
         let order: Vec<String> = batch.kinds.iter().map(|(k, _)| k.clone()).collect();
         assert_eq!(order.len(), 3, "{order:?}");
         assert!(!order[0].contains("event"), "the answer leads the batch: {order:?}");
+    }
+}
+
+#[cfg(test)]
+mod realtime_tests {
+    use super::*;
+
+    #[test]
+    fn independent_budgets_expiry_revocation_and_priority() {
+        let (tx, mut rx) = channel();
+        tx.opaque_data(StreamId(1), vec![1]).unwrap();
+        let a = tx.realtime(StreamId(9), 1, None);
+        let b = tx.realtime(StreamId(10), 1, Some(std::time::Duration::ZERO));
+        a.send(vec![234]).unwrap();
+        assert!(a.clone().send(vec![2]).is_err());
+        b.send(vec![3]).unwrap();
+        let mut writer = BatchWriter::new(compress::HUB_TO_CLIENT);
+        writer.start(Algorithm::Deflate);
+        let first = rx.try_recv().unwrap();
+        assert!(!format!("{first:?}").contains("234"));
+        let batch = rx.batch(first, &mut writer);
+        assert_eq!(batch.to_compress, 0);
+        assert_eq!(batch.raw, hird_protocol::frame::Frame::Data { stream: StreamId(9), bytes: vec![234] }.wire_len());
+        a.send(vec![4]).unwrap();
+        drop(a);
+        for _ in 0..2 {
+            let mut bytes = Vec::new();
+            rx.try_recv().unwrap().encode(&mut bytes).unwrap();
+            assert!(bytes.is_empty());
+        }
+        assert!(matches!(rx.try_recv(), Some(Packet::OpaqueData(..))));
+        assert!(b.send(vec![0; hird_protocol::attach::MAX_REALTIME_FRAME+1]).is_err());
     }
 }

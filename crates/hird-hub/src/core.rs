@@ -114,7 +114,7 @@ pub(crate) enum CoreEvent {
     /// Remote metadata carries the keepalive socket and current path (P620, P701).
     Attached { client: ClientKey, tx: crate::attach_writer::Sender, remote: Option<crate::tailnet::Remote> },
     /// Raw interactive input from a window.
-    ClientData { client: ClientKey, stream: StreamId, bytes: Vec<u8> },
+    ClientData { client: ClientKey, stream: StreamId, bytes: Vec<u8>, permit: Option<tokio::sync::OwnedSemaphorePermit> },
     /// A message from a window.
     FromClient { client: ClientKey, message: Message, queued_at: Instant },
     LoadDumpFinished,
@@ -1042,8 +1042,11 @@ impl Core {
                     },
                 );
             }
-            CoreEvent::ClientData { client, stream, bytes } => {
-                if !self.attach_tunnel_input(client, stream, bytes.clone()) && !self.voice_input(client, stream, bytes.clone()) {
+            CoreEvent::ClientData { client, stream, bytes, permit: _permit } => {
+                let class = stream.0 & !attach::STREAM_MASK;
+                if class == attach::PICTURE_FRAGMENT_BIT {
+                    self.picture_credit(client, stream, &bytes);
+                } else if class == 0 && !self.attach_tunnel_input(client, stream, bytes.clone()) && !self.voice_input(client, stream, bytes.clone()) {
                     self.terminal_input(client, stream, bytes);
                 }
             }

@@ -634,6 +634,10 @@ impl HubLink for HubAttach {
         }
     }
 
+    fn pace_pictures(&mut self, stream: Option<hird_protocol::StreamId>) -> bool {
+        self.slot.lock().is_ok_and(|g| g.client.as_ref().is_some_and(|c| c.pace_pictures(stream)))
+    }
+
     fn poll_data(&mut self) -> Option<(hird_protocol::StreamId, Vec<u8>)> {
         let g = self.slot.lock().ok()?;
         g.client.as_ref()?.try_recv_data()
@@ -660,6 +664,10 @@ impl HubLink for SharedAttach {
         if let Ok(mut a) = self.0.lock() {
             a.send_data(stream, bytes);
         }
+    }
+
+    fn pace_pictures(&mut self, stream: Option<hird_protocol::StreamId>) -> bool {
+        self.0.lock().is_ok_and(|mut a| a.pace_pictures(stream))
     }
 
     fn poll_data(&mut self) -> Option<(hird_protocol::StreamId, Vec<u8>)> {

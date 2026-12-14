@@ -203,6 +203,7 @@ async fn read_loop(
     inbound: std::sync::Arc<std::sync::OnceLock<hird_protocol::compress::Algorithm>>,
     load: &crate::load::WriterLoad,
 ) -> Disconnect {
+    let side_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
     let mut decoder = message_chunks::Decoder::new(true);
     decoder.limit_compression_window(hird_protocol::compress::HUB_WINDOW_LOG_MAX);
     let mut buf = vec![0u8; 64 * 1024];
@@ -228,7 +229,13 @@ async fn read_loop(
                     Err(_) => return Disconnect::DecodeError, // a window that sends garbage is dropped
                 },
                 Ok(Some(Frame::Data { stream, bytes })) => {
-                    if core.send(CoreEvent::ClientData { client, stream, bytes }).is_err() { return Disconnect::ListenerStopped; }
+                    use hird_protocol::attach::{STREAM_MASK, MAX_REALTIME_FRAME};
+                    let permit = if stream.0 & !STREAM_MASK == 0 { None } else {
+                        if bytes.len() > MAX_REALTIME_FRAME { return Disconnect::MemoryCap; }
+                        let Ok(slot) = side_slots.clone().try_acquire_owned() else { return Disconnect::Backpressure };
+                        Some(slot)
+                    };
+                    if core.send(CoreEvent::ClientData { client, stream, bytes, permit }).is_err() { return Disconnect::ListenerStopped; }
                 }
                 Ok(None) => break,
                 Err(hird_protocol::frame::FrameError::Oversize { .. }) => return Disconnect::MemoryCap,
