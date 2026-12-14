@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Dictation in the composer (ui/Voice.kt), asked for at the first tap on the mic. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Teams in the desktop viewer requests this only from the call bar. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <!-- A voice call with a thread (core/CallManager.kt): the call's audio routing, the WebRTC
          peer's network monitor, and the microphone foreground service that holds the call. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />

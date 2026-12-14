@@ -60,6 +60,7 @@ android {
             // No R8: the JNI entry points and the serialized frames are reached by name, and the
             // app is small enough that shrinking buys little against that risk.
             isMinifyEnabled = false
+            proguardFiles("proguard-rules.pro")
             if (releaseSigned) signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -75,7 +76,12 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = false }
+        jniLibs {
+            useLegacyPackaging = false
+            // The SlimCore Android backend is linked into libhird_android via its Rust rlib.
+            // cargo-ndk also copies the upstream standalone cdylib, which the app never loads.
+            excludes += "**/libslimcore_android.so"
+        }
     }
 }
 

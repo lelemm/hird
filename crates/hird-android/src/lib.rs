@@ -44,6 +44,8 @@
 //! thread is safe: it finishes on the controller it already holds.
 
 mod bridge;
+#[cfg(all(target_os = "android", debug_assertions))]
+mod teams_media;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -246,6 +248,21 @@ pub mod exports {
     fn frame(env: &mut JNIEnv<'_>, frame: Option<String>) -> jstring {
         let Some(frame) = frame else { return std::ptr::null_mut() };
         env.new_string(frame).map_or(std::ptr::null_mut(), jni::objects::JString::into_raw)
+    }
+
+    #[cfg(all(target_os = "android", debug_assertions))]
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_hird_android_core_NativeController_teamsMediaSynthetic(
+        mut env: JNIEnv<'_>,
+        _this: JObject<'_>,
+        host: JObject<'_>,
+        codec: jni::objects::JClass<'_>,
+    ) {
+        guarded(&mut env, (), |env| {
+            if let Err(error) = super::teams_media::synthetic(env, &host, &codec) {
+                let _ = env.throw_new(ILLEGAL_STATE, error.to_string());
+            }
+        });
     }
 
     /// JVM-owned storage: no native address can outlive its allocation.

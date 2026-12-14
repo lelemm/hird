@@ -102,6 +102,7 @@ object HirdRuntime {
     var selectedKey by mutableStateOf<String?>(null); private set
     /** Whether the activity is in front (the selected hub is then `shell.visible` shown). */
     var shown = false; private set
+    var teamsPermissionEpoch = 0L; private set
 
     val selected: HubRuntime? get() = selectedKey?.let { running[it] } ?: running.values.firstOrNull()
     /** The selected hub's controller (calls, the browser host and settings use this). */
@@ -310,6 +311,7 @@ object HirdRuntime {
         BrowserHost.select(rt.controller, key)
         if (rt.hub != null && hubs.selected != key) save(context, hubs.select(key))
         if (previous != null && previous !== rt) {
+            teamsPermissionEpoch++
             previous.controller.send("shell.visibleRequests", mapOf("cards" to emptyList<Any>()))
             previous.controller.send("shell.visible", mapOf("shown" to false, "hidden" to true))
         }
@@ -318,6 +320,7 @@ object HirdRuntime {
 
     /** The activity came to the front or left it: only the selected hub is ever shown. */
     fun visible(on: Boolean) {
+        if (!on && shown) teamsPermissionEpoch++
         if (shown != on) PhoneState.visible(on)
         shown = on
         selected?.controller?.send("shell.visible", mapOf("shown" to on, "hidden" to !on))

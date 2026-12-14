@@ -776,7 +776,15 @@ stop (hide, driver change, link loss, consent withdrawn). A stopping worker
 keeps its attach sender until the writer has taken that Closed (at most 2 s),
 because dropping the sender would cancel it; only a lost link loses it, and
 then the hub's own revocation closes the channel. Every hub frame, renewal echoes included, is acknowledged after its
-replies. No device is opened: the preflight starts no audio, so
+replies.
+
+**Known limits of this round (follow-ups).** (1) The Closed sent when the hub
+stops echoing renewals is covered by a viewer unit test only, not yet by a test
+through the real attach and hub relay. (2) On a lost link the viewer's Closed is
+lost, and closing the Teams channel then relies on the hub revoking the relay
+when the client goes or the driver changes. The hub does not yet close the
+opening by itself when a viewer's route is retired, so a clean close still
+depends on one side. No device is opened: the preflight starts no audio, so
 `teamsAudioActive` stays false and the RDP sound path is never muted by it.
 Mute has nothing to act on and says so; the camera is refused with *The camera
 is not available for Teams calls yet.*

@@ -140,6 +140,7 @@ internal fun DesktopPlace(
                         store.desktopPointer?.takeIf { it.stream == stream }?.let(v::updatePointer)
                     })
             }
+            TeamsCallBar(d, send, Modifier.align(Alignment.TopStart).padding(start = m.s, top = m.s))
             val bar = Modifier.align(Alignment.BottomStart).padding(bottom = bottom).width(maxWidth - dockWidth)
             if (short && !keyboard) {
                 Row(Modifier.align(Alignment.TopEnd).padding(end = dockWidth + m.s, top = m.s)
@@ -180,7 +181,7 @@ internal fun DesktopPlace(
                     T("Sign-in options", LocalType.current.title)
                     T("Changing method disconnects everyone on this desktop.", color = c.muted)
                     Methods(d) { act { answer(it) } }
-                    TeamsObservation(d, send)
+                    TeamsOptions(d, send)
                     DesktopCertificate(e)
                 }
             }
