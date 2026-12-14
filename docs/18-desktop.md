@@ -512,6 +512,34 @@ The rest of this section is *Proposed*.
 - **Android**: frames reach Compose through a shared buffer, not JSON view frames. Input and
   the two orientations are [below](#touch-keys-and-android-p698).
 
+### Committed text (P742)
+
+Android soft-keyboard and egui input-method commits use the `hub/desktop/input`
+text event. The egui RDP viewer discards native clipboard paste events. The hub
+hands each commit to the RDP session as a single string. The session sends Unicode key presses and releases in Fast-Path
+packets of up to 12 Unicode scalars, with at least 16 ms between text packets
+at the sender. Each scalar's full UTF-16 sequence stays in the same packet.
+Repeated characters, combining marks, and the order of later viewer input are
+preserved. The worker can receive server data between packets. Physical keys
+still use scancodes.
+
+A loopback TLS RDP receiver saw the same ordered events for both the original
+and paced paths, including for 260- and 3,120-scalar mixed Unicode commits. For
+260 scalars, the original path sent 528 transport writes in a burst. The paced
+path sent 30 writes, and the receiver saw the complete input in about 342 ms.
+A private attach client also sent both fixtures through the hub and `hirdd`'s
+tunnel. The TLS receiver saw all 564 and 6,724 keyboard events in order,
+including the physical keys around the text.
+In the Cloud PC run, a single `hub/desktop/input` text event of roughly 255
+characters dropped and repeated characters in PowerShell 5.1 with PSReadLine
+in Windows Terminal. Separate 12-character requests sent 600 ms apart were
+correct for commands of up to about 420 characters. The Cloud PC run did not
+measure the shortest reliable interval. FreeRDP Shadow accepted the Unicode
+events in a private Xvfb session and reported that its X11 backend could not
+inject them into the editor. The headless Windows VM opened the target apps,
+but the test could not verify editor or prompt focus reliably. Those captures
+are invalid. Application delivery on the Cloud PC remains to be verified.
+
 ## A thread beside the desktop (P698, the owner's request)
 
 The owner's request of 2026-12-12: while working in a desktop, the user keeps an eye on a

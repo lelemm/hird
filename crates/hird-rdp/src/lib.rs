@@ -134,6 +134,8 @@ pub enum Input {
     /// A character as a Unicode key event (soft keyboards, input methods): no scancode, so
     /// the remote keyboard layout does not change it.
     Unicode { character: char, down: bool },
+    /// Committed text, sent as ordered, paced Unicode make/break batches.
+    Text(String),
     /// One frame of changed fingers, one entry per id, up to [`MAX_TOUCH_CONTACTS`].
     /// Ignored while touch is unavailable. Begin a fresh gesture when it returns.
     Touch { contacts: Vec<TouchContact> },
@@ -258,6 +260,7 @@ impl fmt::Display for Failure {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     Input(Input, Option<u32>),
+    Text { text: String, offset: usize },
     /// Ask the server for this desktop size (Display Control).
     Resize { width: u16, height: u16, scale: Option<u32> },
     /// Whether anyone is looking: `false` sends Suppress Output, `true` resumes and redraws.
@@ -373,7 +376,12 @@ impl Session {
         {
             return;
         }
-        let _ = self.to_worker.send(ToWorker::Control(Control::Input(input, source)));
+        let control = match input {
+            Input::Text(text) if text.is_empty() => return,
+            Input::Text(text) => Control::Text { text, offset: 0 },
+            input => Control::Input(input, source),
+        };
+        let _ = self.to_worker.send(ToWorker::Control(control));
     }
 
     /// Asks the server for a new desktop size, when it is [`Status::Connected`] with `resizable`.
