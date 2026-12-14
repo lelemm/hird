@@ -283,6 +283,47 @@ mod tests {
     use hird_protocol::methods::names as m;
 
     #[test]
+    fn a_transcript_link_opens_in_a_profile_on_the_threads_machine() {
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        crate::screenshot::setup(&mut app, "target-browser-settings");
+        app.ui.settings = false;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut pipe = BrowserPipe::default();
+        let update = |app: &mut HirdApp, pipe: &mut BrowserPipe| {
+            app.demo.as_ref().unwrap().drain();
+            app.pump_demo();
+            pipe.target.update(app, Some(&key), &mut Vec::new()).unwrap();
+            crate::preview_ui::pump_links(app, std::time::Instant::now());
+        };
+        update(&mut app, &mut pipe);
+        update(&mut app, &mut pipe);
+        let view = pipe.view(&app.browsers, &app.client, Some(&key), &Default::default());
+        let rows = view["linkOpen"].as_array().unwrap();
+        let profile = rows.iter().find(|r| r["id"].as_str().unwrap().starts_with("link.open.profile.")).unwrap();
+        assert!(profile["label"].as_str().unwrap().starts_with("Open in "), "{profile}");
+        assert!(rows.iter().any(|r| r["id"] == "link.open.default"));
+
+        // Other schemes open nowhere; an unknown row is refused.
+        assert!(crate::preview_ui::link_open_rows(&mut app, &key, "mailto:a@b.c", true).is_empty());
+        let thread = key.address();
+        assert!(super::super::super::transcript::command(&mut app, "transcript.openLink",
+            &json!({"threadId": thread, "url": "https://x.example/", "id": "link.open.nowhere"})).is_err());
+
+        super::super::super::transcript::command(&mut app, "transcript.openLink",
+            &json!({"threadId": thread, "url": "https://crm.contoso.example/report", "id": profile["id"]})).unwrap();
+        let area = &app.browsers.areas[&key];
+        assert!(!area.chat, "the side pane shows the new tab");
+        for _ in 0..3 {
+            update(&mut app, &mut pipe);
+        }
+        let opened: Vec<_> = app.demo.as_ref().unwrap().target_browser_seen().into_iter()
+            .filter(|(m, p)| m == m::TARGET_BROWSER_TAB && p["action"]["kind"] == "open").map(|(_, p)| p).collect();
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert_eq!(opened[0]["action"]["url"], "https://crm.contoso.example/report");
+        assert!(app.browsers.pending_links.is_empty());
+    }
+
+    #[test]
     fn android_target_browser_menu_cast_input_ack_and_hide() {
         let mut app = crate::app::tests::demo_app(&egui::Context::default());
         crate::screenshot::setup(&mut app, "target-browser-settings");

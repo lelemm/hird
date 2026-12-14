@@ -164,11 +164,26 @@ pub(crate) struct ExternalConfirmation {
     pub(crate) url: Url,
 }
 
+/// A link waiting for its profile (P747).
+#[derive(Clone, Debug)]
+pub(crate) struct PendingLink {
+    pub key: ThreadKey,
+    pub pairing: String,
+    pub url: String,
+    pub since: Instant,
+}
+
+/// How long a link waits for its profile to connect (a profile HIRD starts connects in 1–3 s).
+pub(crate) const LINK_WAIT: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub(crate) struct Browsers {
     pub(crate) closed_btw: Vec<String>,
     /// Target-browser tabs the user closed here, for `hirdd` to close (P638).
     pub(crate) closed_target: Vec<(ThreadKey, String)>,
+    /// Links the user chose to open in a paired profile (P747): sent once the thread uses that
+    /// profile and it is connected, or given up after [`LINK_WAIT`].
+    pub(crate) pending_links: Vec<PendingLink>,
     pub(crate) areas: HashMap<ThreadKey, BrowserArea>,
     pub(crate) notice: Option<String>,
     pub(crate) external_confirmation: Option<ExternalConfirmation>,

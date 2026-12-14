@@ -55,6 +55,7 @@ pub mod key;
 pub mod limits;
 pub mod keys;
 pub mod link;
+pub mod link_open;
 pub mod markstyle;
 pub mod message;
 pub mod mode_confirm;

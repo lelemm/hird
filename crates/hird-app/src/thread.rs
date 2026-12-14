@@ -961,6 +961,8 @@ pub(crate) struct Geom {
 
 pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) {
     let p = app.p;
+    // "Open in …" for this transcript's links (P747), before the state is borrowed.
+    let link_open = crate::preview_ui::link_open_rows(app, key, "https://", true);
     let state = &app.client.state;
     use hird_core::transcript::HistoryStatus;
     let t = state.transcripts.get(key);
@@ -1294,6 +1296,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     app.ui.textsel.group_files(grouped_file_units(&bl, t));
     if !preview {
         app.ui.textsel.worktree_links = crate::file_pane::FileLinkContext::for_thread(&app.client, key);
+        app.ui.textsel.link_open = link_open;
     }
     let mut area = ui.max_rect();
     let mut rail_area = area;
@@ -1786,6 +1789,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
     }
     if app.ui.textsel.end(ui, area, jump_hit, |n| item_units(&bl, t, n)) {
         ui.ctx().request_repaint();
+    }
+    if let Some((url, choice)) = app.ui.textsel.take_link_choice() {
+        actions_local.push(Action::OpenLinkIn(key.clone(), url, choice));
     }
     if let Some(url) = app.ui.textsel.take_opened_link() {
         if crate::browser::openable(&url) {

@@ -53,7 +53,8 @@ impl BrowserPipe {
         }
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         let agent = app.browser_agent.step_view(&mut app.client, &mut app.browsers, Instant::now());
-        let mut next = [next, agent, suggest_wake].into_iter().flatten().min();
+        let links = crate::preview_ui::pump_links(app, Instant::now());
+        let mut next = [next, agent, suggest_wake, links].into_iter().flatten().min();
 
         self.files.prepare(
             thread
@@ -228,6 +229,13 @@ impl BrowserPipe {
                     row["target"] = self.target.describe(client, key, name);
                 }
             }
+        }
+        // "Open in …" on a transcript link (P747): the same rows for every `http(s)` link, by id.
+        // The device's default browser is the embedder's own (`link.open.default`).
+        if let Some(key) = thread {
+            let here = state["reason"].is_null() && client.browser_host(key).is_none_or(|h| h.here);
+            state["linkOpen"] = json!(hird_core::link_open::link_open_rows("https://", target.as_ref(), here, true)
+                .into_iter().map(|r| json!({ "id": r.id, "label": r.label })).collect::<Vec<_>>());
         }
         let rows = pane_view::add_pane_rows(browser, state["filesReason"].as_str().map(str::to_owned),
             state["terminalReason"].as_str().map(str::to_owned), host, shells, target.as_ref());

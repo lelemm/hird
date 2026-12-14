@@ -1131,6 +1131,8 @@ pub(crate) enum Action {
     /// Open a URL in the host's default browser (a pull request, D119).
     OpenUrl(String),
     OpenWorktreeLink(ThreadKey, String),
+    /// "Open in …" on a transcript link (P747).
+    OpenLinkIn(ThreadKey, String, hird_core::link_open::LinkOpenChoice),
     /// Open the Create PR modal for a thread (D120).
     OpenCreatePr(ThreadKey),
     /// The modal's Create.
@@ -3282,6 +3284,11 @@ impl HirdApp {
                     // In the demo and while taking screenshots nothing leaves the window.
                     if self.demo.is_none() {
                         crate::browser::open(&url);
+                    }
+                }
+                Action::OpenLinkIn(key, url, choice) => {
+                    if self.demo.is_none() || !matches!(choice, hird_core::link_open::LinkOpenChoice::Default) {
+                        crate::preview_ui::open_link_in(self, &key, &url, choice);
                     }
                 }
                 Action::OpenWorktreeLink(key, dest) => {

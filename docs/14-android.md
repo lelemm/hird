@@ -544,6 +544,15 @@ An editable page field opens the keyboard. **Keyboard** in the toolbar also open
 The keyboard covers the picture without moving or resizing the viewport. Composing text,
 committed text and key events travel separately. See [Browser on the target](11-preview.md#browser-on-the-target).
 
+### Open in … on a link (Proposed, P747)
+
+A long press on a link in the transcript opens a menu: **Copy link**, then for an `http(s)`
+link the controller's "Open in …" rows (`browser.linkOpen`, `{id, label}`), the same rows as
+egui's ([07](07-ui.md)). A row is sent as `transcript.openLink {threadId, url, id}`; the
+controller opens it in the thread's browser on its machine or in the phone's own browser, and
+**Open in default browser** (`link.open.default`) is opened by the app itself. A tap still opens
+the link as before.
+
 ## Importing from the phone (Confirmed, P445)
 
 In Appearance, **Export theme…** beside each custom theme opens the Storage Access Framework

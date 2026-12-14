@@ -536,7 +536,8 @@ private fun HirdApp(
                             dev.hird.android.ui.ConversationPlaceholder(shell, opening, openTimedOut, onList ?: showList.takeIf { compact }, listDrawer = onList != null) {
                                 if (shell["hub"]["unreachable"].flag()) onRetry() else navigate(opening.command, mapOf("id" to opening.id))
                             }
-                        } else androidx.compose.runtime.CompositionLocalProvider(dev.hird.android.ui.LocalBrowserInput provides input) {
+                        } else androidx.compose.runtime.CompositionLocalProvider(dev.hird.android.ui.LocalBrowserInput provides input,
+                            dev.hird.android.ui.LocalLinkOpen provides dev.hird.android.ui.LinkOpenMenu.from(store.view("browser"), store.view("transcript")["threadId"].str, navigate)) {
                             ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
                                 onBack = onList ?: showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact || onList != null, expanded = expanded,
                                 covered = covered || settingsCover, short = onList != null)
