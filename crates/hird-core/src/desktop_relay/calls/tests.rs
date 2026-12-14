@@ -28,7 +28,7 @@ fn ping_is_answered_and_vmhello_closes_cleanly_without_claiming_a_call() {
     assert_eq!(c.status(), "Ping answered. Waiting for VMHello.");
     let out = c.receive(&f(1, Event::Data(HELLO.to_vec())), t + Duration::from_millis(5));
     assert_eq!(out, [closed(1)]);
-    assert!(c.status().starts_with("Ping answered. Teams offered media (VMHello). No successful ClientHello"));
+    assert!(c.status().starts_with("Ping answered. Teams offer received; HIRD's engine cannot answer it yet (EngineStartBlocked). No successful ClientHello."), "{}", c.status());
     assert!(!c.audio_active());
     assert_eq!(c.codec(), None);
     assert_eq!(c.deadline(), None, "no renewals after the close");
@@ -36,8 +36,10 @@ fn ping_is_answered_and_vmhello_closes_cleanly_without_claiming_a_call() {
     assert!(c.receive(&closed(1), t + Duration::from_millis(45)).is_empty());
     assert!(c.status().ends_with("The channel closed 40 ms later."));
     let trace = c.trace().export();
-    assert!(trace.contains("engine-unavailable"));
-    assert!(trace.contains("\tIn\tVmHello\t"));
+    assert!(trace.contains("engine-start-blocked"));
+    for row in ["\tEngine\tPing\t", "\tEngine\tPong\t", "\tEngine\tVmHello\t", "\tEngine\tEngineStartBlocked\t", "\tEngine\tCloseRequested\t", "\tEngine\tClosed\t", "\tOut\tClosed\t", "\tIn\tClosed\t"] {
+        assert_eq!(trace.matches(row).count(), 1, "{row} once in\n{trace}");
+    }
 }
 
 #[test]

@@ -80,6 +80,17 @@ impl Endpoint {
         }
     }
 
+    /// The worker acknowledged `frame` (traced for a held calls opening).
+    pub fn acked(&mut self, frame: &DesktopRelayFrame, now: Instant) {
+        match self {
+            Self::Observe(_) => {
+                let _ = (frame, now);
+            }
+            #[cfg(feature = "teams-calls")]
+            Self::Calls(c) => c.acked(frame, now),
+        }
+    }
+
     /// The route is ending on this device: the Closed to send for a held opening.
     pub fn stop(&mut self, now: Instant) -> Option<DesktopRelayFrame> {
         match self {

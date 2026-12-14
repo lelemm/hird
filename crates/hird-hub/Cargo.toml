@@ -39,6 +39,8 @@ hird-winsys = { path = "../hird-winsys" }
 notify-rust = "4.11"
 
 [dev-dependencies]
+# The viewer's calls preflight, for the loopback test through the real relay (P726).
+hird-core = { path = "../hird-core", features = ["teams-calls"] }
 rusty-fork = { version = "0.3", default-features = false }
 tokio = { version = "1.43", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
 

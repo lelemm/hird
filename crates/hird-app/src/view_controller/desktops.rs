@@ -45,7 +45,7 @@ pub(super) fn sidebar(app: &HirdApp, map: &AttentionMap, view: &mut Value) {
         "teamsAudioActive":app.client.teams_audio_active(),
         "teamsMuted":false,
         "teamsCamera":false,
-        "teamsGeneration":d.generation.to_string(),
+        "teamsGeneration":d.generation().to_string(),
         "teamsTrace":app.client.teams_trace(),
         "methods":methods,"thread":thread,
     });
@@ -180,7 +180,7 @@ pub(super) fn command(
         }
         // Commands for a running call carry the view's generation; a stale one is ignored.
         "desktop.teamsMute" | "desktop.teamsCamera"
-            if p["generation"].as_str() != Some(&app.client.desktops.generation.to_string()) =>
+            if p["generation"].as_str() != Some(&app.client.desktops.generation().to_string()) =>
         {
             return false;
         }
@@ -247,6 +247,23 @@ mod tests {
         assert!(!command(&mut app, "desktop.observeTeams", &toggle(5), &mut area));
         assert!(command(&mut app, "desktop.observeTeams", &toggle(7), &mut area));
         assert_eq!(app.client.desktops.stream, Some(StreamId(7)));
+        // Teams calls (P728): the entry's hub knows no calls mode, so calls are refused.
+        assert_eq!(view["desktops"]["teamsMode"], "off");
+        assert_eq!(view["desktops"]["teamsCallsAvailable"], false);
+        assert_eq!(view["desktops"]["teamsLocalConsent"], false);
+        assert_eq!(view["desktops"]["teamsAudioActive"], false);
+        assert!(view["desktops"]["teamsGeneration"].is_string());
+        assert!(view["desktops"]["teamsTrace"].is_null());
+        assert!(!command(&mut app, "desktop.teamsMode", &json!({"id":id,"mode":"calls"}), &mut area));
+        assert!(command(&mut app, "desktop.teamsMode", &json!({"id":id,"mode":"observe"}), &mut area));
+        assert!(command(&mut app, "desktop.teamsConsent", &json!({"granted":false}), &mut area));
+        let generation = app.client.desktops.generation().to_string();
+        let camera = json!({"id":id,"stream":7,"generation":generation,"enabled":true});
+        assert!(!command(&mut app, "desktop.teamsCamera", &json!({"id":id,"stream":7,"generation":"0x","enabled":true}), &mut area));
+        assert!(command(&mut app, "desktop.teamsCamera", &camera, &mut area));
+        let view = sidebar_view::view(&app, &AttentionMap::compute(&app.client.state), 0);
+        assert_eq!(view["desktops"]["teamsStatus"], desktops::TEAMS_CAMERA_UNAVAILABLE);
+        assert!(app.client.desktops.error.is_none(), "a refusal never blocks the desktop");
         assert_eq!(view["desktops"]["rows"][0]["status"], "Needs you");
         command(
             &mut app,

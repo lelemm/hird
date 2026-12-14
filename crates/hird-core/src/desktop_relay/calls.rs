@@ -10,7 +10,7 @@ use super::trace::{Class, Direction, Failure, Stage, Trace};
 use hird_protocol::attach::{DesktopRelayEvent as Event, DesktopRelayFrame as Frame};
 use slimcore_core::{
     transport::ChannelEndpoint,
-    voice::opening::{MessageClass, OpeningStats, Outcome, VoiceOpening},
+    voice::opening::{MessageClass, OpeningStats, Outcome, Stage as EngineStage, VoiceOpening},
 };
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,8 @@ pub struct Caller {
     stats: OpeningStats,
     /// Milliseconds from this viewer's close to the channel's close (Teams' fallback).
     fallback_ms: Option<u64>,
+    /// Engine trace events already copied into `trace` (dropped ones included).
+    engine_seen: u64,
 }
 
 impl std::fmt::Debug for Caller {
@@ -69,6 +71,7 @@ impl Default for Caller {
             trace: Trace::default(),
             stats: OpeningStats::default(),
             fallback_ms: None,
+            engine_seen: 0,
         }
     }
 }
@@ -99,7 +102,7 @@ fn failure(o: Outcome) -> Failure {
 fn ended(f: Failure, pinged: bool, size: Option<u32>) -> String {
     let pinged = if pinged { "Ping answered. " } else { "" };
     let what = match f {
-        Failure::EngineUnavailable => "Teams offered media (VMHello). No successful ClientHello: this device has no call engine yet.".to_owned(),
+        Failure::EngineUnavailable => "Teams offer received; HIRD's engine cannot answer it yet (EngineStartBlocked). No successful ClientHello.".to_owned(),
         Failure::UnsupportedVersion => "Teams offered media with an unsupported VMHello version. No successful ClientHello.".to_owned(),
         Failure::Malformed => "Teams sent a message HIRD could not read.".to_owned(),
         Failure::UnexpectedMessage => "Teams sent an unexpected message before VMHello.".to_owned(),
@@ -172,6 +175,36 @@ impl Caller {
         }
     }
 
+    /// Copy the engine's new trace events into the ring, in order. The engine keeps its own
+    /// bounded tail; events it dropped before we read them are simply absent.
+    fn drain_engine(&mut self) {
+        let dropped = self.engine.dropped_events();
+        let skip = usize::try_from(self.engine_seen.saturating_sub(dropped)).unwrap_or(usize::MAX);
+        let stage = self.open.as_ref().map_or(Stage::Closed, |o| o.stage);
+        let mut seen = 0u64;
+        let events: Vec<_> = self.engine.trace().copied().collect();
+        for e in events.iter().skip(skip) {
+            let class = match e.stage {
+                EngineStage::Opened => Class::Opened,
+                EngineStage::Received(m) => class(Some(m)),
+                EngineStage::PongDequeued => Class::Pong,
+                EngineStage::EngineStartBlocked => Class::EngineStartBlocked,
+                EngineStage::CloseRequested => Class::CloseRequested,
+                EngineStage::Closed => Class::Closed,
+            };
+            self.trace.push(e.elapsed, Direction::Engine, class, e.bytes, stage, e.outcome.map(failure));
+            seen += 1;
+        }
+        self.engine_seen = dropped.saturating_add(u64::try_from(skip.min(events.len())).unwrap_or(0)).saturating_add(seen);
+    }
+
+    /// Record the viewer's acknowledgement of a hub frame for the held opening.
+    pub fn acked(&mut self, frame: &Frame, now: Instant) {
+        if self.open.as_ref().is_some_and(|o| o.channel == frame.channel_id && o.generation == frame.generation) {
+            self.note(now, Direction::Out, Class::Ack, 0, None);
+        }
+    }
+
     /// End the current opening once: close the engine and return the Closed for the hub.
     fn finish(&mut self, now: Instant, why: Failure, size: Option<u32>) -> Option<Frame> {
         let o = self.open.as_mut().filter(|o| o.closed_at.is_none())?;
@@ -181,6 +214,7 @@ impl Caller {
         let (channel_id, generation, pinged) = (o.channel, o.generation, o.pinged);
         self.stats = self.engine.stats();
         let _ = self.engine.close(channel_id);
+        self.drain_engine();
         self.note(now, Direction::Out, Class::Closed, 0, Some(why));
         self.status = ended(why, pinged, size);
         Some(Frame { channel_id, generation, event: Event::Closed })
@@ -240,8 +274,10 @@ impl Caller {
                 pinged: false,
             });
             self.trace = Trace::default();
-            self.note(now, Direction::In, Class::Opened, 0, None);
-            if self.engine.open(channel_id).is_err() {
+            self.engine_seen = 0;
+            let opened = self.engine.open(channel_id);
+            self.drain_engine();
+            if opened.is_err() {
                 return self.finish(now, Failure::EngineError, None).into_iter().collect();
             }
             self.status = "Teams opened its media channel. Waiting for VMHello.".into();
@@ -262,6 +298,7 @@ impl Caller {
                 } else {
                     self.stats = self.engine.stats();
                     let _ = self.engine.close(channel_id);
+                    self.drain_engine();
                     self.trace.push(at, Direction::In, Class::Closed, 0, Stage::Closed, Some(Failure::RemoteClosed));
                     self.status = ended(Failure::RemoteClosed, o.pinged, None);
                 }
@@ -291,31 +328,36 @@ impl Caller {
     fn data(&mut self, bytes: &[u8], now: Instant) -> Vec<Frame> {
         let Some(o) = self.open.as_ref() else { return Vec::new() };
         let (channel_id, generation) = (o.channel, o.generation);
-        if self.engine.receive(channel_id, bytes).is_err() {
+        let received = self.engine.receive(channel_id, bytes);
+        if received.is_err() {
+            self.drain_engine();
             return self.finish(now, Failure::EngineError, None).into_iter().collect();
         }
         let stats = self.engine.stats();
-        let got = class(stats.last);
         let failed = stats.outcome.map(failure);
         if let Some(o) = self.open.as_mut() {
-            if got == Class::VmHello {
+            if stats.last == Some(MessageClass::VmHello) {
                 o.stage = o.stage.max(Stage::VmHello);
             }
+            if failed == Some(Failure::EngineUnavailable) {
+                o.stage = o.stage.max(Stage::EngineStartBlocked);
+            }
         }
-        self.note(now, Direction::In, got, bytes.len(), failed);
+        self.drain_engine();
         let mut out = Vec::new();
         while let Ok(Some(reply)) = self.engine.poll_outbound() {
             if let Some(o) = self.open.as_mut() {
                 o.pinged = true;
                 o.stage = o.stage.max(Stage::PingAnswered);
             }
-            self.note(now, Direction::Out, Class::Pong, reply.payload.len(), None);
             out.push(Frame { channel_id, generation, event: Event::Data(reply.payload) });
         }
+        self.drain_engine();
         if let Ok(Some(_)) = self.engine.poll_close() {
+            self.drain_engine();
             let size = (failed == Some(Failure::TooLarge)).then(|| u32::try_from(bytes.len()).unwrap_or(u32::MAX));
             out.extend(self.finish(now, failed.unwrap_or(Failure::EngineError), size));
-        } else if out.iter().any(|f| matches!(f.event, Event::Data(_))) && self.open.as_ref().is_some_and(|o| o.stage == Stage::PingAnswered) {
+        } else if !out.is_empty() && self.open.as_ref().is_some_and(|o| o.stage == Stage::PingAnswered) {
             self.status = "Ping answered. Waiting for VMHello.".into();
         }
         out

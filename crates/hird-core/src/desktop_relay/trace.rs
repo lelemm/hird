@@ -17,7 +17,7 @@ pub enum Direction {
     Out,
     /// Decided on this device (a timer, a local stop).
     Local,
-    /// Reported by the port's engine. Reserved until the pinned port exposes its own trace.
+    /// Reported by the port's engine (`VoiceOpening::trace`).
     Engine,
 }
 
@@ -35,6 +35,9 @@ pub enum Class {
     Renew,
     RenewEcho,
     Ack,
+    /// The engine reached VMHello and cannot start: no offer was sent.
+    EngineStartBlocked,
+    CloseRequested,
 }
 
 /// How far an opening got. Ordered: a later stage implies the earlier ones.
@@ -44,6 +47,8 @@ pub enum Stage {
     Opened,
     PingAnswered,
     VmHello,
+    /// VMHello arrived and the engine could not start (tonight's last stage).
+    EngineStartBlocked,
     Closing,
     Closed,
 }
@@ -51,7 +56,8 @@ pub enum Stage {
 /// Why an opening ended. Every fatal path has a name; none carries text from the peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// VMHello arrived; this device has no engine that can answer it with ClientHello.
+    /// VMHello arrived; this device has no engine that can answer it with ClientHello
+    /// (the port's EngineStartBlocked).
     EngineUnavailable,
     UnsupportedVersion,
     Malformed,
@@ -76,7 +82,7 @@ pub enum Failure {
 impl Failure {
     pub fn name(self) -> &'static str {
         match self {
-            Self::EngineUnavailable => "engine-unavailable",
+            Self::EngineUnavailable => "engine-start-blocked",
             Self::UnsupportedVersion => "unsupported-version",
             Self::Malformed => "malformed",
             Self::UnexpectedMessage => "unexpected-message",

@@ -690,6 +690,18 @@ One tile at a time crosses JNI in a direct buffer. The Android frame reader
 decodes it off the UI thread. Drawing the changed rectangle triggers its acknowledgement.
 Leaving the desktop or backgrounding the window releases input and hides the stream.
 
+The desktop's sign-in options carry the Teams setting (P725, P728): **Off**,
+**Observe Teams media offer** or **Use this device for Teams calls
+(experimental)**, applied at the next connection. The projection gives
+`teamsMode`, `teamsCallsAvailable` (the hub can grant calls, this build has the
+engine, not Windows), `teamsHelp`, `teamsStatus`, `teamsLocalConsent`,
+`teamsAudioActive`, `teamsMuted`, `teamsCamera`, `teamsGeneration` (a decimal
+string) and, after an opening, `teamsTrace`. `desktop.teamsMode {id, mode}` and
+`desktop.teamsConsent {granted}` work before a session opens; the consent is kept
+on the phone, not on the hub. `desktop.teamsMute` and `desktop.teamsCamera` carry
+`stream` and `generation`; with no call running they only explain why. See
+[18](18-desktop.md#observe-teams-media-offer-p718p720-proposed).
+
 Pointer mode starts with a virtual arrow. Move a finger to move the arrow, tap to click,
 hold and drag to drag, tap with two fingers to right-click, drag two fingers to scroll
 and pinch for local zoom. A mouse uses absolute coordinates. A desktop offering real

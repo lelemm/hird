@@ -95,6 +95,11 @@ impl Desktops {
         self.relay_view.as_ref().is_some_and(|v| v.audio_active)
     }
 
+    /// The view generation a call control must name (`teamsGeneration`).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn teams_consent(&self) -> bool {
         self.consent == Some(true)
     }
