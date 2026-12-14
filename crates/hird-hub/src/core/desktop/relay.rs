@@ -134,25 +134,6 @@ impl Relay {
         let Some(handle) = self.handle.as_ref().filter(|_| self.ready) else {
             return Ok(());
         };
-        // A renewal waits for window room rather than revoking the route; the
-        // viewer's own deadline bounds the wait.
-        if let Some((key, nonce)) = self.renewal
-            && self.outstanding.len() < WINDOW
-        {
-            self.renewal = None;
-            if self.opening == Some(key) && !self.closing {
-                let frame = Frame {
-                    channel_id: key.0,
-                    generation: key.1,
-                    event: Event::Renew(nonce),
-                };
-                send(frame.encode().ok_or(())?, 0, Instant::now())?;
-                if self.outstanding.is_empty() {
-                    self.progress = Instant::now();
-                }
-                self.outstanding.push_back(key);
-            }
-        }
         while let Some((queued, event)) = handle.try_recv_timed() {
             let (channel_id, generation, event) = match event {
                 RelayEvent::Opened { channel_id, generation } => {
@@ -194,6 +175,28 @@ impl Relay {
                 self.progress = Instant::now();
             }
             self.outstanding.push_back(key);
+        }
+        // Decide on a renewal only after every queued lifecycle event: the RDP
+        // worker retires a generation when it queues its Closed, so an echo before
+        // draining could confirm an opening that has already ended (or been
+        // replaced). A renewal waits for window room rather than revoking the
+        // route; the viewer's own deadline bounds the wait.
+        if let Some((key, nonce)) = self.renewal
+            && self.outstanding.len() < WINDOW
+        {
+            self.renewal = None;
+            if self.opening == Some(key) && !self.closing {
+                let frame = Frame {
+                    channel_id: key.0,
+                    generation: key.1,
+                    event: Event::Renew(nonce),
+                };
+                send(frame.encode().ok_or(())?, 0, Instant::now())?;
+                if self.outstanding.is_empty() {
+                    self.progress = Instant::now();
+                }
+                self.outstanding.push_back(key);
+            }
         }
         Ok(())
     }

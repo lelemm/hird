@@ -167,3 +167,34 @@ fn renewal_ends_with_the_drivers_grant_and_is_refused_on_observe_grants() {
     assert!(core.desktops.viewers.contains_key(&observed.stream));
     core.finish().0.finish().unwrap();
 }
+
+#[test]
+fn renewal_is_decided_after_queued_lifecycle_events() {
+    for reopen in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut core, desk, _events) = fixture(tmp.path());
+        let mut rx = viewer(&mut core, 1);
+        set_mode(&mut core, &desk, Mode::Calls);
+        let owner = open_calls(&mut core, &desk, 1, true);
+        let stream = owner.relay_stream.unwrap();
+        let peer = core.desktops.start_relay(&desk).unwrap();
+        ready(&mut core, stream);
+        assert!(peer.try_send(RelayEvent::Opened { channel_id: 9, generation: 1 }));
+        core.desktop_pump_relay(&desk);
+        assert_eq!(packet(&mut rx, stream).event, Event::Opened);
+        reply(&mut core, stream, 1, Event::Ack);
+        // The server closes (and maybe reopens) before the hub's next wake, and the
+        // viewer's Renew for the old opening arrives first.
+        assert!(peer.try_send(RelayEvent::Closed { channel_id: 9, generation: 1 }));
+        if reopen {
+            assert!(peer.try_send(RelayEvent::Opened { channel_id: 9, generation: 2 }));
+        }
+        renew(&mut core, stream, 1, 5);
+        assert_eq!(packet(&mut rx, stream), Frame { channel_id: 9, generation: 1, event: Event::Closed });
+        if reopen {
+            assert_eq!(packet(&mut rx, stream), Frame { channel_id: 9, generation: 2, event: Event::Opened });
+        }
+        assert!(rx.try_recv().is_none(), "a closed opening was renewed");
+        core.finish().0.finish().unwrap();
+    }
+}
