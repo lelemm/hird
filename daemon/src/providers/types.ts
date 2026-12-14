@@ -289,7 +289,10 @@ export interface MeshToolCall {
 }
 
 export interface MeshToolResult {
-  image?: { type: "image"; mimeType: "image/png"; data: string };
+  /** An image result; it replaces `text` for the harness. */
+  image?: { type: "image"; mimeType: "image/png" | "image/jpeg"; data: string };
+  /** Words sent with `image` (a picture's observation, P734). */
+  caption?: string;
   text: string;
   isError: boolean;
   /** Internal transport callbacks, never serialized as part of the tool result. */

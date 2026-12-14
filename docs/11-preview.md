@@ -204,8 +204,12 @@ element is named by `ref` (from the latest snapshot) or `selector` (CSS, first m
 | `close` | `tab` | — |
 | `navigate` | `tab`, and `url` or `history: "back" \| "forward" \| "reload"` | `{ tab, url, title, loading }` after the load (bounded) |
 | `snapshot` | `tab` | `tree` (accessible text) |
-| `screenshot` | `tab, selector?` | `data` (base64 PNG) |
+| `screenshot` | `tab, selector?, format?` (`png`, the default, or `jpeg`) | `data` (base64), and from hosts that have them `format` and `observation` ([computer use](#computer-use-p734)) |
 | `click` | `tab`, and `ref`, `selector`, or `x, y` (viewport CSS pixels) | — |
+| `pointerClick` | as `click`, plus `button?` (`left`, `right`, `middle`), `count?` (1–3), and the pointer options | `picture?` |
+| `move` | `tab, x, y`, pointer options | `picture?` |
+| `scroll` | `tab, x, y, dx, dy` (CSS pixels; positive is down and right), pointer options | `picture?` |
+| `drag` | `tab, path` (2–100 points), `button?`, pointer options | `picture?` |
 | `type` | `tab, text, ref?, selector?, clear?` (no element: the focused one) | — |
 | `press` | `tab, key, ref?, selector?` (`Enter`, `Tab`, `Escape`, `ArrowDown`, `F5`, `Control+a`, …) | — |
 | `eval` | `tab, expression` (a promise is awaited) | `value` (JSON; `null` for `undefined`) |
@@ -247,7 +251,8 @@ applies to clients that have not registered the browser-host capability.
 The daemon immediately reports `no_window` if no host is attached. The hub can return
 the same error when it has no window. Successful results use bulk priority and must fit
 one protocol message frame, including JSON and base64 overhead. Screenshots require confirmed
-effective image support and reach the harness as MCP `image` content with MIME type `image/png`.
+effective image support and reach the harness as MCP `image` content with MIME type `image/png`
+or `image/jpeg`; a picture with an observation is preceded by a text block describing it.
 
 An agent can use its own thread's browser through tools `hirdd` serves to the harness, like the
 mesh tools ([10](10-agent-mesh.md)):
@@ -258,9 +263,10 @@ mesh tools ([10](10-agent-mesh.md)):
 | `browser_list` | The thread's tabs: id, URL, title, loading. |
 | `browser_close` | Closes a tab. |
 | `browser_navigate` | URL, back, forward, reload; waits for the load to finish (bounded). |
-| `browser_screenshot` | A PNG of a tab (or of an element), returned as an image to harnesses that take images. |
+| `browser_screenshot` | A PNG (device pixels) or JPEG (CSS pixels) of a tab or an element, returned as an image to harnesses that take images, with its observation ([computer use](#computer-use-p734)). |
 | `browser_snapshot` | The page's accessible text tree, with references the actions below can use. |
-| `browser_click` · `browser_type` · `browser_press` | Act on an element (by snapshot reference or CSS selector) or at coordinates. |
+| `browser_click` · `browser_type` · `browser_press` | Act on an element (by snapshot reference or CSS selector) or at coordinates. A click may use the right or middle button, be a double or triple click, and hold modifier keys. |
+| `browser_move` · `browser_scroll` · `browser_drag` | Hover at a point, turn the wheel over a point, or press, move through a path and release ([computer use](#computer-use-p734)). |
 | `browser_eval` | Run JavaScript in the page and return its JSON result. |
 | `browser_console` | Console messages and uncaught exceptions since a cursor. |
 | `browser_network` | Failed and recent requests (URL, method, status, timing) since a cursor. |
@@ -582,6 +588,74 @@ The policy documentation says `DeveloperToolsAvailability`'s default (0) disallo
 "in the context of extensions installed by enterprise policy", which may refuse
 `chrome.debugger` to a **force-installed** copy. **Unverified until it runs on the owner's
 Intune-managed Cloud PC**, as is everything about that machine.
+
+### Computer use (P734)
+
+***Proposed** (2026-12-14).* Agents work a page by its pictures as well as by its outline: they
+look, then point, click, scroll and drag where they saw something. The tools stay typed (no
+script console), all input is the browser's own trusted input (`Input.dispatchMouseEvent`), and
+everything falls under the same P680 grant as the other tools. No extension permission is added
+and the extension is not reloaded.
+
+- **Pointer tools.** `browser_click` takes `button` (`left`, `right`, `middle`), `count` (1–3)
+  and `modifiers` (`alt`, `control`, `meta`, `shift`); a double click is two press and release
+  pairs with click counts 1 and 2, so the page sees `dblclick` and a word is selected.
+  `browser_move` hovers (`:hover` applies). `browser_scroll` sends a wheel of `dx, dy` CSS pixels
+  over a point. `browser_drag` moves to the first point, presses, moves through the rest with
+  the button held in steps of at most 24 px, 16 ms apart, and releases at the last point.
+  A plain left click still travels as `click`; a click with any of the new options travels as
+  `pointerClick`, which a host that predates it refuses (`method_not_found`) and the tool reports
+  as "this browser can only do a plain left click", never as a different click.
+- **Pictures with an observation.** Every screenshot from a host that has them carries an
+  observation: an id (`o1`, `o2`, … per tab), the tab, the main frame's document (`loaderId`),
+  the address, the visible page's size and scroll position in CSS pixels, the captured area's
+  origin and size in viewport CSS pixels, and the image's size in pixels (read from the image
+  itself); `image / area` is the scale. `format: "jpeg"` is drawn at CSS size, one image pixel
+  per CSS pixel (quality 80); PNG stays at device pixels. The agent receives the image after a
+  line describing it.
+- **How a picture is taken.** A page that is not drawn (an inactive tab, a covered or minimized
+  window) may never answer `Page.captureScreenshot`; on Edge on Windows it did not, at a scrolled
+  position, within 30 s. So the visible page's picture is one fresh frame of a short screencast
+  (started, one frame taken and acknowledged, stopped), which such a page still produces. The
+  frame shows the whole viewport with its scrollbars; its own size in CSS pixels is the
+  picture's area. With a screen scale above 1 a first frame tells that size and a JPEG is asked
+  for at it. When a client's cast is streaming the tab (its frames are drawn, and a second
+  screencast would take them over), or no frame comes within 5 s, or the picture is of an
+  element, `Page.captureScreenshot` is used, also bounded by 5 s: "The page did not draw a
+  picture in time".
+- **A zoomed-out page.** A page laid out wider than a phone's screen (a cast to the phone
+  emulates its viewport) is shown zoomed out. Input takes the page's CSS pixels; screencast
+  frames and the DevTools overlay are in viewport pixels. A picture's area is the visual
+  viewport in CSS pixels (the frame's size divided by the page's scale), so its pixels still map
+  exactly; a JPEG of such a page is then smaller than its CSS size, and the observation's
+  scale says so.
+- **Acting on a picture.** A pointer action that names `observation` takes its points in that
+  picture's pixels and maps them to the page exactly. Before anything is sent, the page is read
+  again (its scroll position and size on the page's own thread, in a HIRD isolated world that
+  page script cannot alter: `Page.getLayoutMetrics` reports the last drawn frame, which an
+  undrawn page on Windows did not update after it scrolled): if it loaded a new document, moved to another address (also within the document),
+  resized, scrolled or zoomed since the picture, the action is refused, nothing is done, and the
+  error says what changed ("the page scrolled from 0,0 to 0,400") and to take a new picture.
+  Nothing is guessed. Points outside the picture or the visible page are refused. Without
+  `observation`, points are viewport CSS pixels of the page as it is. `observe: true` returns a
+  new JPEG picture after the action, once the page has stopped scrolling (at most 1 s), so an
+  agent that scrolls does not need another call. HIRD keeps 16 pictures per tab.
+- **The agent's input is its own** (`daemon/src/browser/agent-input.ts`), separate from the
+  replay of the user's input in a cast (P625, which is unchanged). A tab's agent actions run one
+  at a time. Each input event waits for the browser's answer; a page that does not draw holds
+  input, so after 150 ms the page is nudged with a one-pixel picture (as the cast does), and
+  after 5 s the event's outcome is unknown. Then the tool fails with `outcome_unknown` ("it may
+  or may not have happened; it was not sent again"), and the agent is told to look before
+  acting again (invariant 10). A press is recorded before it is sent, so when an action fails,
+  is cancelled, or its press is uncertain, its button is released, waiting at most 1 s: no
+  button is left down. An action is cancelled when its tab closes, the browser's bar detaches
+  HIRD, another thread takes the tab, or the user takes control (below).
+- **In the window's browser** the same input kinds work (sent at once, without pacing); it does
+  not keep pictures, so it refuses `observation` and `observe` in words and returns PNG
+  without an observation. A host that predates all this (an older window, the Android WebView
+  host) answers `method_not_found` and the tool says the browser does not support it yet.
+- Masking (P731) is unchanged: a picture shows what the browser draws (password inputs are drawn
+  masked), and no new tool reads text from the page.
 
 <a id="with-a-window-or-headless-p624"></a><a id="frames"></a><a id="input-p625"></a>
 

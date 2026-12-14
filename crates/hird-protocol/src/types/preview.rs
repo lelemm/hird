@@ -119,14 +119,78 @@ pub struct BrowserScreenshotParams {
     /// CSS selector to capture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
+    /// Image format; PNG when absent. JPEG is drawn at CSS size (one image pixel per CSS pixel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<BrowserImageFormat>,
 }
 
-/// A PNG suitable for MCP image content.
+open_enum! {
+    /// Encoding of a browser picture.
+    pub enum BrowserImageFormat fallback Unknown {
+        /// PNG at device pixels.
+        Png = "png",
+        /// JPEG at CSS pixels.
+        Jpeg = "jpeg",
+    }
+}
+
+/// A picture suitable for MCP image content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserScreenshot {
-    /// Base64 encoded PNG.
+    /// Base64 encoded image.
     pub data: String,
+    /// Its encoding; PNG when absent (hosts that predate JPEG).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<BrowserImageFormat>,
+    /// What the picture shows, so its pixels map to the page; absent from hosts that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<BrowserObservation>,
+}
+
+/// A width and height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserSize {
+    /// Width.
+    pub width: u32,
+    /// Height.
+    pub height: u32,
+}
+
+/// A point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPoint {
+    /// Horizontal position.
+    pub x: i32,
+    /// Vertical position.
+    pub y: i32,
+}
+
+/// The page state a picture was taken in. An action that names it is refused once the page
+/// navigated, resized or scrolled, instead of landing somewhere else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserObservation {
+    /// Opaque identifier, scoped to the tab.
+    pub id: String,
+    /// The tab.
+    pub tab: String,
+    /// The main frame's document (changes on every cross-document navigation).
+    pub document: String,
+    /// The page address when the picture was taken.
+    pub url: String,
+    /// The visible page's size in CSS pixels.
+    pub viewport: BrowserSize,
+    /// The visible page's scroll position in CSS pixels.
+    pub scroll: BrowserPoint,
+    /// Top left of the captured area, in viewport CSS pixels.
+    pub origin: BrowserPoint,
+    /// Size of the captured area in CSS pixels.
+    pub area: BrowserSize,
+    /// The image's size in pixels; `image / area` is the scale.
+    pub image: BrowserSize,
 }
 
 /// Accessible text tree with element references.
@@ -253,6 +317,138 @@ pub struct BrowserClickParams {
     pub y: Option<i32>,
 }
 
+open_enum! {
+    /// A mouse button.
+    pub enum BrowserButton fallback Unknown {
+        /// Primary.
+        Left = "left",
+        /// Secondary (context menu).
+        Right = "right",
+        /// Middle (wheel).
+        Middle = "middle",
+    }
+}
+
+open_enum! {
+    /// A modifier key held during a pointer action.
+    pub enum BrowserModifier fallback Unknown {
+        /// Alt (Option).
+        Alt = "alt",
+        /// Control.
+        Control = "control",
+        /// Meta (Command, Windows key).
+        Meta = "meta",
+        /// Shift.
+        Shift = "shift",
+    }
+}
+
+/// Where a pointer action happens and what it may assume. With `observation`, points are pixels
+/// of that picture; without, viewport CSS pixels of the page as it is now.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPointerOptions {
+    /// Modifier keys held during the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifiers: Option<Vec<BrowserModifier>>,
+    /// The picture the points refer to; refused if the page changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<String>,
+    /// Return a new picture (JPEG, with its observation) after the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe: Option<bool>,
+}
+
+/// A click with a chosen button and count, on an element or at a point.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPointerClickParams {
+    /// Opaque identifier scoped to the calling thread.
+    pub tab: String,
+    /// Element reference from the latest snapshot.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// CSS selector; the first match is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    /// Horizontal position, with `y`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    /// Vertical position, with `x`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    /// Button; left when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<BrowserButton>,
+    /// 1 to 3 (double, triple click); 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u8>,
+    /// Modifiers, observation and follow-up picture.
+    #[serde(flatten)]
+    pub options: BrowserPointerOptions,
+}
+
+/// Move the pointer to a point (hover).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserMoveParams {
+    /// Opaque identifier scoped to the calling thread.
+    pub tab: String,
+    /// Horizontal position.
+    pub x: i32,
+    /// Vertical position.
+    pub y: i32,
+    /// Modifiers, observation and follow-up picture.
+    #[serde(flatten)]
+    pub options: BrowserPointerOptions,
+}
+
+/// Turn the wheel over a point, by CSS pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserScrollParams {
+    /// Opaque identifier scoped to the calling thread.
+    pub tab: String,
+    /// Horizontal position.
+    pub x: i32,
+    /// Vertical position.
+    pub y: i32,
+    /// Horizontal distance; positive scrolls right.
+    #[serde(default)]
+    pub dx: i32,
+    /// Vertical distance; positive scrolls down.
+    #[serde(default)]
+    pub dy: i32,
+    /// Modifiers, observation and follow-up picture.
+    #[serde(flatten)]
+    pub options: BrowserPointerOptions,
+}
+
+/// Press a button at the first point, move through the rest with it held, release at the last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserDragParams {
+    /// Opaque identifier scoped to the calling thread.
+    pub tab: String,
+    /// Two or more points.
+    pub path: Vec<BrowserPoint>,
+    /// Button; left when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<BrowserButton>,
+    /// Modifiers, observation and follow-up picture.
+    #[serde(flatten)]
+    pub options: BrowserPointerOptions,
+}
+
+/// A pointer action done, with the picture asked for by `observe`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPointerResult {
+    /// The page after the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<BrowserScreenshot>,
+}
+
 /// Type text into an element, or into the focused element when none is named.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -334,6 +530,15 @@ open_union! {
         Press(BrowserPressParams) = "press",
         /// Evaluate JavaScript.
         Eval(BrowserEvalParams) = "eval",
+        /// Click with a button and count. A host that predates it answers `method_not_found`,
+        /// so the click never silently falls back to a plain left click.
+        PointerClick(BrowserPointerClickParams) = "pointerClick",
+        /// Move the pointer.
+        Move(BrowserMoveParams) = "move",
+        /// Turn the wheel.
+        Scroll(BrowserScrollParams) = "scroll",
+        /// Drag along a path.
+        Drag(BrowserDragParams) = "drag",
     }
 }
 
@@ -364,6 +569,14 @@ open_union! {
         Press(Empty) = "press",
         /// Evaluated.
         Eval(BrowserEvalResult) = "eval",
+        /// Clicked.
+        PointerClick(BrowserPointerResult) = "pointerClick",
+        /// Moved.
+        Move(BrowserPointerResult) = "move",
+        /// Scrolled.
+        Scroll(BrowserPointerResult) = "scroll",
+        /// Dragged.
+        Drag(BrowserPointerResult) = "drag",
     }
 }
 

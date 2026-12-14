@@ -153,7 +153,8 @@ mod engine {
     use hird_preview::wire::Action;
     use hird_protocol::{
         BrowserConsole, BrowserConsoleEntry, BrowserEvalResult, BrowserHistory, BrowserNetwork,
-        BrowserNetworkEntry, BrowserScreenshot, BrowserSnapshot, BrowserTabs, Empty,
+        BrowserButton, BrowserModifier, BrowserNetworkEntry, BrowserPointerOptions,
+        BrowserPointerResult, BrowserScreenshot, BrowserSnapshot, BrowserTabs, Empty,
     };
 
     /// The renderer's engine handles. The desktop renderer holds the
@@ -219,6 +220,8 @@ mod engine {
         Clip,
         /// The element's centre is known; click it.
         ClickAt,
+        /// The element's centre is known; click it with this button, count and modifiers.
+        PointerAt(&'static str, u8, i64),
         /// The input events were sent.
         Done(&'static str),
         Type(String),
@@ -585,6 +588,10 @@ mod engine {
             BrowserAction::Type(p) => &p.tab,
             BrowserAction::Press(p) => &p.tab,
             BrowserAction::Eval(p) => &p.tab,
+            BrowserAction::PointerClick(p) => &p.tab,
+            BrowserAction::Move(p) => &p.tab,
+            BrowserAction::Scroll(p) => &p.tab,
+            BrowserAction::Drag(p) => &p.tab,
             BrowserAction::List(_) | BrowserAction::Open(_) | BrowserAction::Unknown(_) => {
                 return None;
             }
@@ -696,8 +703,135 @@ mod engine {
                 )],
                 Next::Eval,
             ),
+            BrowserAction::PointerClick(p) => {
+                let mods = pointer_options(&p.options)?;
+                let button = button_name(p.button.as_ref())?;
+                let count = p.count.unwrap_or(1);
+                if !(1..=3).contains(&count) {
+                    return Err(page_error("count is 1, 2 or 3."));
+                }
+                match (p.x, p.y) {
+                    (Some(x), Some(y)) => send(
+                        engine,
+                        pointer_click_events(f64::from(x), f64::from(y), button, count, mods),
+                        Next::Done("pointerClick"),
+                    ),
+                    _ => send(
+                        engine,
+                        vec![call(&CENTER_JS, target(&p.reference, &p.selector))],
+                        Next::PointerAt(button, count, mods),
+                    ),
+                }
+            }
+            BrowserAction::Move(p) => {
+                let mods = pointer_options(&p.options)?;
+                send(engine, vec![mouse("mouseMoved", f64::from(p.x), f64::from(p.y), "none", 0, 0, mods)], Next::Done("move"))
+            }
+            BrowserAction::Scroll(p) => {
+                let mods = pointer_options(&p.options)?;
+                if p.dx == 0 && p.dy == 0 {
+                    return Err(page_error("Give dx or dy."));
+                }
+                let (x, y) = (f64::from(p.x), f64::from(p.y));
+                let mut wheel = mouse("mouseWheel", x, y, "none", 0, 0, mods);
+                wheel.1["deltaX"] = json!(p.dx);
+                wheel.1["deltaY"] = json!(p.dy);
+                send(engine, vec![mouse("mouseMoved", x, y, "none", 0, 0, mods), wheel], Next::Done("scroll"))
+            }
+            BrowserAction::Drag(p) => {
+                let mods = pointer_options(&p.options)?;
+                let button = button_name(p.button.as_ref())?;
+                if p.path.len() < 2 || p.path.len() > 100 {
+                    return Err(page_error("path has 2 to 100 points."));
+                }
+                let path: Vec<(f64, f64)> = p.path.iter().map(|q| (f64::from(q.x), f64::from(q.y))).collect();
+                send(engine, drag_events(&path, button, mods), Next::Done("drag"))
+            }
             _ => return Err(error(ErrorCode::InternalError, "unexpected browser action")),
         })
+    }
+
+    /// The modifier mask of a pointer action. The window's browser does not keep pictures, so
+    /// an action that names one, or asks for one, is refused in words rather than guessed.
+    fn pointer_options(o: &BrowserPointerOptions) -> Result<i64, ErrorObject> {
+        if o.observation.is_some() || o.observe == Some(true) {
+            return Err(error(
+                ErrorCode::CapabilityMissing,
+                "This browser does not check pictures yet; give x and y in CSS pixels of the visible page, without observation or observe.",
+            ));
+        }
+        let mut mask = 0;
+        for m in o.modifiers.iter().flatten() {
+            mask |= match m {
+                BrowserModifier::Alt => 1,
+                BrowserModifier::Control => 2,
+                BrowserModifier::Meta => 4,
+                BrowserModifier::Shift => 8,
+                BrowserModifier::Unknown(v) => {
+                    return Err(page_error(format!("Unknown modifier {v}; use alt, control, meta or shift.")));
+                }
+            };
+        }
+        Ok(mask)
+    }
+
+    fn button_name(b: Option<&BrowserButton>) -> Result<&'static str, ErrorObject> {
+        Ok(match b {
+            None | Some(BrowserButton::Left) => "left",
+            Some(BrowserButton::Right) => "right",
+            Some(BrowserButton::Middle) => "middle",
+            Some(BrowserButton::Unknown(v)) => {
+                return Err(page_error(format!("Unknown button {v}; use left, right or middle.")));
+            }
+        })
+    }
+
+    fn button_bit(button: &str) -> i64 {
+        match button {
+            "left" => 1,
+            "right" => 2,
+            "middle" => 4,
+            _ => 0,
+        }
+    }
+
+    fn mouse(kind: &str, x: f64, y: f64, button: &str, buttons: i64, count: u8, modifiers: i64) -> (&'static str, Value) {
+        let mut p = json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": buttons, "modifiers": modifiers });
+        if count > 0 {
+            p["clickCount"] = json!(count);
+        }
+        ("Input.dispatchMouseEvent", p)
+    }
+
+    /// A move, then `count` press and release pairs with a rising click count (a real double click).
+    pub(super) fn pointer_click_events(x: f64, y: f64, button: &'static str, count: u8, modifiers: i64) -> Vec<(&'static str, Value)> {
+        let mut out = vec![mouse("mouseMoved", x, y, "none", 0, 0, modifiers)];
+        for n in 1..=count {
+            out.push(mouse("mousePressed", x, y, button, button_bit(button), n, modifiers));
+            out.push(mouse("mouseReleased", x, y, button, 0, n, modifiers));
+        }
+        out
+    }
+
+    /// Press at the first point, held moves in steps of at most 24 px, release at the last.
+    pub(super) fn drag_events(path: &[(f64, f64)], button: &'static str, modifiers: i64) -> Vec<(&'static str, Value)> {
+        let bit = button_bit(button);
+        let (x0, y0) = path[0];
+        let mut out = vec![
+            mouse("mouseMoved", x0, y0, "none", 0, 0, modifiers),
+            mouse("mousePressed", x0, y0, button, bit, 1, modifiers),
+        ];
+        for w in path.windows(2) {
+            let ((ax, ay), (bx, by)) = (w[0], w[1]);
+            let steps = ((bx - ax).hypot(by - ay) / 24.0).ceil().clamp(1.0, 400.0) as u32;
+            for k in 1..=steps {
+                let t = f64::from(k) / f64::from(steps);
+                out.push(mouse("mouseMoved", ax + (bx - ax) * t, ay + (by - ay) * t, button, bit, 0, modifiers));
+            }
+        }
+        let (xn, yn) = path[path.len() - 1];
+        out.push(mouse("mouseReleased", xn, yn, button, 0, 1, modifiers));
+        out
     }
 
     /// The value of a `Runtime.evaluate` reply, or the page's exception as an error.
@@ -727,7 +861,7 @@ mod engine {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                Started::Now(BrowserCallResult::Screenshot(BrowserScreenshot { data }))
+                Started::Now(BrowserCallResult::Screenshot(BrowserScreenshot { data, format: None, observation: None }))
             }
             Next::Clip => {
                 let r = evaluated(reply)?;
@@ -745,6 +879,11 @@ mod engine {
                 let r = evaluated(reply)?;
                 let (x, y) = (r["x"].as_f64().unwrap_or(0.), r["y"].as_f64().unwrap_or(0.));
                 send(engine, click_events(x, y), Next::Done("click"))
+            }
+            Next::PointerAt(button, count, mods) => {
+                let r = evaluated(reply)?;
+                let (x, y) = (r["x"].as_f64().unwrap_or(0.), r["y"].as_f64().unwrap_or(0.));
+                send(engine, pointer_click_events(x, y, button, count, mods), Next::Done("pointerClick"))
             }
             Next::Type(text) => {
                 evaluated(reply)?;
@@ -774,6 +913,10 @@ mod engine {
             Next::Done(kind) => Started::Now(match kind {
                 "click" => BrowserCallResult::Click(Empty {}),
                 "type" => BrowserCallResult::Type(Empty {}),
+                "pointerClick" => BrowserCallResult::PointerClick(BrowserPointerResult { picture: None }),
+                "move" => BrowserCallResult::Move(BrowserPointerResult { picture: None }),
+                "scroll" => BrowserCallResult::Scroll(BrowserPointerResult { picture: None }),
+                "drag" => BrowserCallResult::Drag(BrowserPointerResult { picture: None }),
                 _ => BrowserCallResult::Press(Empty {}),
             }),
         })
@@ -1209,6 +1352,32 @@ mod target_browser_scripts {
 mod tests {
     use super::engine::*;
     use serde_json::json;
+
+    #[test]
+    fn a_double_right_click_is_two_pairs_with_a_rising_count() {
+        let events = pointer_click_events(5.0, 6.0, "right", 2, 8);
+        let seen: Vec<(String, String, i64, i64)> = events
+            .iter()
+            .map(|(_, p)| (p["type"].as_str().unwrap().to_owned(), p["button"].as_str().unwrap().to_owned(), p["buttons"].as_i64().unwrap(), p["clickCount"].as_i64().unwrap_or(0)))
+            .collect();
+        let row = |t: &str, b: &str, bs: i64, c: i64| (t.to_owned(), b.to_owned(), bs, c);
+        assert_eq!(seen, vec![
+            row("mouseMoved", "none", 0, 0),
+            row("mousePressed", "right", 2, 1), row("mouseReleased", "right", 0, 1),
+            row("mousePressed", "right", 2, 2), row("mouseReleased", "right", 0, 2),
+        ]);
+        assert!(events.iter().all(|(_, p)| p["modifiers"] == 8));
+    }
+
+    #[test]
+    fn a_drag_holds_the_button_through_small_steps() {
+        let events = drag_events(&[(0.0, 0.0), (100.0, 0.0)], "left", 0);
+        assert_eq!(events[1].1["type"], "mousePressed");
+        let held = &events[2..events.len() - 1];
+        assert!(held.len() >= 5 && held.iter().all(|(_, p)| p["type"] == "mouseMoved" && p["buttons"] == 1));
+        let last = &events.last().unwrap().1;
+        assert_eq!((last["type"].as_str(), last["x"].as_f64()), (Some("mouseReleased"), Some(100.0)));
+    }
 
     #[test]
     fn key_names_become_down_and_up_events() {

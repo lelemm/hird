@@ -13,7 +13,7 @@ import type {
 import { writeAtomic } from "../util/fsx.js";
 import { Cast } from "./cast.js";
 import { RpcError } from "../protocol/rpc.js";
-import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, noTab, runOnTab, type Diagnostic, type TabDriver } from "./actions.js";
+import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, agentSide, noTab, runOnTab, type AgentSide, type Diagnostic, type TabDriver } from "./actions.js";
 import { Bridge, BrowserRefusal, type Connection, type Pairing } from "./bridge.js";
 import { detectBrowsers, findInstance, openProfile, profilesOf, type BrowserKind } from "./profiles.js";
 import { HISTORY_DAYS, HISTORY_RESULTS, RecentAddresses, TEXT_MAX, rank, type Candidate } from "./suggest.js";
@@ -94,6 +94,10 @@ interface AgentTab {
   eventBytes?: number;
   eventSizes?: number[];
   seq: number;
+  /** The agent's input and pictures on this tab (P734), made on first use. */
+  agent?: AgentSide;
+  /** Waits for one screencast frame for an agent's picture. */
+  frameWaiter?: (frame: { data: string; metadata: Record<string, number> } | null) => boolean;
 }
 
 export interface TargetBrowserOptions {
@@ -328,11 +332,17 @@ export class TargetBrowserService {
     const t = this.tabs.get(name);
     if (!t) return;
     this.tabs.delete(name);
+    t.agent?.input.cancel("The tab was closed.");
     this.bridge.setOwner(t.pairing, t.tabId, undefined);
   }
 
   /** A thread drives this tab from now on, also after `hirdd` restarts. */
   private own(t: AgentTab, threadId: string): void {
+    if (t.threadId !== threadId && t.agent) {
+      // Another thread's actions and pictures do not carry over.
+      t.agent.input.cancel("Another thread took this tab.");
+      t.agent.pictures.clear();
+    }
     t.threadId = threadId;
     this.bridge.setOwner(t.pairing, t.tabId, threadId);
   }
@@ -872,8 +882,9 @@ export class TargetBrowserService {
   }
 
   private driver(conn: Connection, tab: AgentTab): TabDriver {
+    const send = (method: string, params?: Record<string, unknown>) => conn.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
     return {
-      send: (method, params) => conn.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} }),
+      send,
       state: () => this.wire(tab),
       diagnostics: () => tab.events,
       navigate: async url => {
@@ -886,6 +897,34 @@ export class TargetBrowserService {
           .catch(e => { if (step !== "reload") throw new RpcError("invalid_params", `There is no page to go ${step} to.`); throw e; });
       },
       waitLoad: since => this.waitLoad(tab, since),
+      // The agent's input outlives a reconnection of the profile: it sends through whichever
+      // connection the profile has now.
+      agent: () => tab.agent ??= agentSide((method, params) => {
+        const now = this.bridge.connections.get(tab.pairing);
+        if (!now?.open) return Promise.reject(new Error("the browser profile is not connected"));
+        return now.call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
+      }, () => tab.name),
+      frames: () => ({
+        casting: () => [...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped),
+        oneFrame: async (params, limitMs, accept) => {
+          const now = this.bridge.connections.get(tab.pairing);
+          if (!now?.open) return null;
+          const send = (method: string, p?: Record<string, unknown>) => now.call("debugger.send", { tabId: tab.tabId, method, params: p ?? {} });
+          let timer: NodeJS.Timeout | undefined;
+          const frame = new Promise<{ data: string; metadata: Record<string, number> } | null>(resolve => {
+            tab.frameWaiter = f => { if (f && accept && !accept(f)) return false; resolve(f); return true; };
+            timer = setTimeout(() => resolve(null), limitMs);
+          });
+          try {
+            await send("Page.startScreencast", params);
+            return await frame;
+          } finally {
+            clearTimeout(timer);
+            tab.frameWaiter = undefined;
+            await send("Page.stopScreencast").catch(() => { /* the tab may be gone */ });
+          }
+        },
+      }),
     };
   }
 
@@ -925,6 +964,7 @@ export class TargetBrowserService {
         tab.attached = false;
         tab.passkeyBlocked = false;
         tab.focusOn = false;
+        tab.agent?.input.cancel("The browser stopped HIRD from driving this tab (Cancel on its bar).");
         for (const [id, x] of this.casts) if (x.tab === tab) void this.endCast(id, "The browser stopped HIRD from showing this tab (Cancel on its bar).");
         break;
       case "debugger.passkeyBlocked":
@@ -933,6 +973,13 @@ export class TargetBrowserService {
         for (const [id, x] of this.casts) if (x.tab === tab) this.reportPasskeyBlock(id);
         break;
       case "debugger.event":
+        // A frame asked for by an agent's picture (no cast on the tab): taken and acknowledged here.
+        if (m.method === "Page.screencastFrame" && tab.frameWaiter && ![...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped)) {
+          void conn.call("debugger.send", { tabId: tab.tabId, method: "Page.screencastFrameAck", params: { sessionId: m.params?.sessionId } }).catch(() => {});
+          // A frame the picture cannot use (a placeholder) is passed over; the next one comes.
+          if (tab.frameWaiter({ data: String(m.params?.data ?? ""), metadata: m.params?.metadata ?? {} })) tab.frameWaiter = undefined;
+          break;
+        }
         for (const x of this.casts.values()) if (x.tab === tab) x.cast.onEvent(m.method, m.params ?? {});
         if (typeof m.method === "string" && (m.method.startsWith("Network.") || m.method === "Runtime.consoleAPICalled" || m.method === "Runtime.exceptionThrown")) {
           // A page decides how big its console lines are: keep a bounded copy, within a budget.
@@ -958,7 +1005,10 @@ function summarize(action: BrowserAction, tab: AgentTab): string {
     case "navigate": return action.url ? `Go to ${action.url} in ${page}` : `Go ${action.history ?? "back"} in ${page}`;
     case "snapshot": return `Read the page ${page}`;
     case "screenshot": return `Take a picture of ${page}`;
-    case "click": return `Click in ${page}`;
+    case "click": case "pointerClick": return `Click in ${page}`;
+    case "move": return `Move the pointer in ${page}`;
+    case "scroll": return `Scroll ${page}`;
+    case "drag": return `Drag in ${page}`;
     case "type": return `Type in ${page}`;
     case "press": return `Press keys in ${page}`;
     case "eval": return `Run a script in ${page}`;

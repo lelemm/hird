@@ -87,7 +87,7 @@ class DaemonLink {
   private onLine(s: net.Socket, line: string): void {
     try {
       const m = JSON.parse(line) as {
-        t?: string; id?: number; text?: string; isError?: boolean; image?: MeshToolResult["image"]; questionReceipt?: QuestionReceipt;
+        t?: string; id?: number; text?: string; isError?: boolean; image?: MeshToolResult["image"]; caption?: string; questionReceipt?: QuestionReceipt;
       };
       if (m.t === "result" && typeof m.id === "number") {
         const p = this.pending.get(m.id);
@@ -103,7 +103,7 @@ class DaemonLink {
             }
             if (!s.destroyed) s.write(`${JSON.stringify({ t: "questionAck", id })}\n`);
           } } : undefined;
-          p.finish({ text: String(m.text ?? ""), isError: !!m.isError, image: m.image, questionHandoff });
+          p.finish({ text: String(m.text ?? ""), isError: !!m.isError, image: m.image, ...(typeof m.caption === "string" ? { caption: m.caption } : {}), questionHandoff });
         }
       }
     } catch {
