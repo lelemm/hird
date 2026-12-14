@@ -134,3 +134,26 @@ test("an unanswered tabs.create is reported, never followed by a window; a refus
     await refused.done();
   }
 });
+
+test("a release sent while its press waits for the raise check still comes after it", async () => {
+  const windows = [{ id: 1, state: "normal", focused: false }];
+  const tabs = [{ tabId: 1, windowId: 1, url: "https://a.example/", title: "A", status: "complete", active: true }];
+  const f = setup(windows, tabs);
+  try {
+    await f.service.use("t1", f.id);
+    const opened = await f.service.userTab("t1", { kind: "open", url: "https://example.org/" } as any);
+    await f.service.cast({ cast: "c1", threadId: "t1", tab: opened.tabs[0].tab, viewport: { width: 400, height: 300, scale: 1, mobile: false, touch: false } } as any);
+    const mouse = (t: number, kind: string) => ({ kind: "mouse", mouse: { t, kind, x: 1, y: 1, button: "left", buttons: kind === "down" ? 1 : 0, clickCount: 1, deltaX: 0, deltaY: 0, modifiers: 0 } });
+    // A slow answer to the check (within its 100 ms bound).
+    const conn: any = f.service.bridge.connections.get(f.id);
+    const call = conn.call;
+    conn.call = async (op: string, args: any) => { if (op === "tabs.get") await sleep(80); return call(op, args); };
+    // Two batches at once, the press first.
+    await Promise.all([f.service.input({ cast: "c1", samples: [mouse(1, "down")] } as any), f.service.input({ cast: "c1", samples: [mouse(20, "up")] } as any)]);
+    await sleep(150);
+    const types = f.calls.filter(c => c.op === "debugger.send" && c.args.method === "Input.dispatchMouseEvent").map(c => c.args.params.type);
+    assert.deepEqual(types, ["mousePressed", "mouseReleased"]);
+  } finally {
+    await f.done();
+  }
+});

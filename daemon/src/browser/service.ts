@@ -115,7 +115,7 @@ export class TargetBrowserService {
   private readonly threadsFile: string;
   private readonly replacements = new Map<string, Promise<void>>();
   private readonly pendingCasts = new Set<TargetBrowserCastParams>();
-  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean; raiseChecked?: boolean }>();
+  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean; raiseChecked?: boolean; inputs?: Promise<void> }>();
   private readonly tabsTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly opts: TargetBrowserOptions) {
@@ -668,11 +668,18 @@ export class TargetBrowserService {
     const x = this.casts.get(p.cast);
     if (!x || x.cast.stopped) throw new RpcError("invalid_params", "That cast has ended.");
     const samples = Array.isArray(p.samples) ? p.samples.slice(0, 500) : [];
-    // Read the window's state before the press can change it; a slow answer is not waited for long.
-    if (!x.raiseChecked && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) {
-      await Promise.race([this.checkRaise(p.cast), new Promise(r => setTimeout(r, RAISE_CHECK_MS))]);
-    }
-    await x.cast.input(samples, p.viewport ?? undefined);
+    // Batches reach the cast one after another, so waiting below cannot let a later batch (a
+    // release) overtake an earlier one (its press).
+    const run = async () => {
+      // Read the window's state before the press can change it; a slow answer is not waited for long.
+      if (!x.raiseChecked && samples.some(s => s?.mouse?.kind === "down" || s?.touch?.kind === "down")) {
+        await Promise.race([this.checkRaise(p.cast), new Promise(r => setTimeout(r, RAISE_CHECK_MS))]);
+      }
+      await x.cast.input(samples, p.viewport ?? undefined);
+    };
+    const next = (x.inputs ?? Promise.resolve()).then(run, run);
+    x.inputs = next.catch(() => {});
+    await next;
   }
 
   /**
