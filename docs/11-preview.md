@@ -457,7 +457,8 @@ loss, Chromium removes the virtual environment, and the document shim expires wi
 seconds; a new document has the normal APIs immediately. Use the site's available in-page
 methods, or sign in on the target if the organisation requires a passkey or security key.
 This uses the existing debugger permission and needs a browser with flat child debugger
-sessions (Chromium 125 or newer).
+sessions (Chromium 125 or newer). An older paired extension still casts through its existing
+attach operation. HIRD shows a notice to update that extension to enable suppression.
 
 <a id="browsers-and-profiles-p623"></a>
 

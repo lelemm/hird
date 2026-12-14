@@ -178,6 +178,7 @@ async function handshake(socket, use, nonce, m, state) {
     const versions = ua ? (await ua.getHighEntropyValues(["fullVersionList"])).fullVersionList : [];
     socket.send(JSON.stringify({
       t: "auth",
+      features: ["passkeyGuard"],
       proof: await hmac(use.key, `ext|${m.nonce}|${nonce}`),
       instance: await instance(),
       session: await browserSession(),

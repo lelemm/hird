@@ -713,7 +713,8 @@ confirmed.
   a public-key request was blocked. Normal detach restores the page shim and Chromium removes
   virtual mode. Browser-side Cancel or debugger loss can leave the shim in existing documents
   for up to ten seconds pending lease expiry. HIRD changes no profile settings or policy.
-  Sites can fall back to methods with weaker phishing resistance. An organisation that
+  Older paired extensions keep their existing authentication behavior and the cast prompts
+  the user to update the extension. Sites can fall back to methods with weaker phishing resistance. An organisation that
   requires a passkey or security key can refuse sign-in; the user can sign in on the machine
   with its native prompt instead.
 - The first certificate of a discovered endpoint is trusted without asking (P695).

@@ -5,7 +5,7 @@
 // Needs a browser that still loads an unpacked extension from the command line (Microsoft Edge
 // or Chromium; branded Chrome stopped in version 137). Without one the browser tests skip.
 // HIRD_TEST_BROWSER names the program explicitly.
-import { PASSKEY_NOTICE } from "../src/browser/passkeys.js";
+import { PASSKEY_EXTENSION_UPDATE, PASSKEY_NOTICE } from "../src/browser/passkeys.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
@@ -252,6 +252,7 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   assert.equal(placed.extension, "installed");
   assert.deepEqual(placed.pairing!.grants, [], "no thread may use it yet");
   assert.match(placed.pairing!.browserVersion ?? "", /\d+\./);
+  assert.equal(service.bridge.connections.get(placed.pairing!.id)?.info.passkeyGuard, true);
 
   // The agents' tools. Listing needs no permission; the first tool beyond it asks the user (P680).
   const thread = "thread-1";
@@ -355,6 +356,13 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   const castConnection = service.bridge.connections.get(pairingId)!;
   await castConnection.call("debugger.detach", { tabId: castTabId });
   await until("the same document to regain native WebAuthn after detach", () => restored, 4000);
+  // An updated extension still understands an older hirdd's attach operation.
+  await castConnection.call("debugger.attach", { tabId: castTabId });
+  const legacy = await castConnection.call("debugger.send", {
+    tabId: castTabId, method: "Runtime.evaluate", params: { expression: "typeof PublicKeyCredential", returnByValue: true },
+  });
+  assert.equal(legacy.result.value, "function");
+  await castConnection.call("debugger.detach", { tabId: castTabId });
   await service.uncast("c1");
   // Stopping closes the thread's tabs there, as a host handoff does.
   assert.deepEqual((await service.use(thread2, undefined)).tabs, []);
@@ -415,7 +423,7 @@ test("a tab that cannot be driven leaves nothing behind, and a revoked thread is
   const pairing = { id: "p-test", secret: "s", pairedAt: 0, grants: [{ threadId: "th", grantedAt: 0 }] };
   (service.bridge as any).stored.pairings.push(pairing);
   const fake = Object.assign(new (await import("node:events")).EventEmitter(), {
-    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
+    pairing, info: { passkeyGuard: true, instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
     call: async (op: string) => {
       calls.push(op);
       if (op === "windows.create") return { windowId: 9, tabs: [{ tabId: 5, url: "about:blank", title: "" }] };
@@ -586,9 +594,11 @@ test("an agent tab can be stopped and cast before profile choice, with one winne
   (service.bridge as any).stored.pairings.push(pairing);
   const calls: string[] = [];
   const fake = Object.assign(new (await import("node:events")).EventEmitter(), {
-    pairing, open: true, close: () => {},
+    // A paired extension from an earlier release never advertised passkeyGuard.
+    pairing, info: { instance: "", extensionVersion: "", browser: "", platform: "" }, open: true, close: () => {},
     call: async (op: string, args: any) => {
       calls.push(args.method ?? op);
+      if (op === "debugger.attachWithPasskeyGuard") throw new Error("unknown operation " + op);
       if (op === "windows.create") return { windowId: 9, tabs: [{ tabId: 5 }] };
       if (op === "tabs.update") {
         for (const status of ["loading", "complete"]) (service as any).onEvent(fake, { name: "tabs.updated", tabId: 5, url: args.url, status });
@@ -610,6 +620,8 @@ test("an agent tab can be stopped and cast before profile choice, with one winne
   const stopped = await service.userTab("th", { kind: "navigate", tab, history: "stop" });
   assert.equal(stopped.tabs[0].loading, false);
   assert.ok(calls.includes("Page.stopLoading"));
+  assert.ok(calls.includes("debugger.attach"));
+  assert.ok(!calls.includes("debugger.attachWithPasskeyGuard"));
   assert.ok(!calls.includes("tabs.reload"));
 
   const cast = (id: string) => service.cast({ cast: id, threadId: "th", tab,
@@ -618,6 +630,7 @@ test("an agent tab can be stopped and cast before profile choice, with one winne
   assert.deepEqual(states.filter(s => s.ended), [{ cast: "first", ended: "The tab is shown on another device." }]);
   await assert.rejects(service.input({ cast: "first", samples: [] }), /ended/);
   await service.input({ cast: "second", samples: [] });
+  assert.deepEqual(states.filter(s => s.cast === "second" && s.notice).map(s => s.notice), [PASSKEY_EXTENSION_UPDATE]);
   await Promise.all([cast("queued"), service.uncast("queued")]);
   await service.input({ cast: "second", samples: [] });
   await service.uncast("second");

@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 // that already captured the native methods or bypasses this page-world shim.
 export const PASSKEY_NOTICE = "This page asked for a passkey or security key; HIRD cannot show that prompt here. Use another sign-in method, or sign in on the machine itself.";
 
+export const PASSKEY_EXTENSION_UPDATE = "Update the HIRD extension in this browser to keep passkey prompts from appearing (reload it from the new release)";
+
 export const PASSKEY_BINDING = "__hirdPasskeyBlocked";
 export const PASSKEY_CONTROL = "__hirdPasskeyControl";
 export const PASSKEY_LEASE_MS = 10_000;

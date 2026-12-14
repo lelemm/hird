@@ -5,7 +5,7 @@
 // permission for that thread and that profile, asked in the thread (P680).
 import fs from "node:fs";
 import path from "node:path";
-import { browserPasskeyScript, PASSKEY_BINDING, PASSKEY_CONTROL, PASSKEY_LEASE_MS, PASSKEY_NOTICE } from "./passkeys.js";
+import { browserPasskeyScript, PASSKEY_BINDING, PASSKEY_CONTROL, PASSKEY_EXTENSION_UPDATE, PASSKEY_LEASE_MS, PASSKEY_NOTICE } from "./passkeys.js";
 import type {
   BrowserAction, BrowserCallParams, BrowserCallResult, BrowserTab, TargetBrowser, TargetBrowserCastParams, TargetBrowserInputParams,
   TargetBrowserListResult, TargetBrowserProfile, TargetBrowserThreadState,
@@ -603,7 +603,10 @@ export class TargetBrowserService {
       throw new RpcError("internal_error", `The browser would not cast this tab: ${(e as Error).message}`);
     }
     if (cast.stopped) return;
-    this.opts.broadcast("targetBrowser/castState", { cast: id, url: tab.url, title: tab.title, loading: tab.loading });
+    this.opts.broadcast("targetBrowser/castState", {
+      cast: id, url: tab.url, title: tab.title, loading: tab.loading,
+      ...(conn.info?.passkeyGuard ? {} : { notice: PASSKEY_EXTENSION_UPDATE }),
+    });
     if (tab.passkeyBlocked) this.reportPasskeyBlock(id);
   }
 
@@ -640,22 +643,29 @@ export class TargetBrowserService {
 
   private async attachOnce(conn: Connection, tab: AgentTab): Promise<void> {
     tab.passkeyBlocked = false;
+    const guarded = conn.info?.passkeyGuard === true;
     try {
-      const result = await conn.call("debugger.attachWithPasskeyGuard", {
-        tabId: tab.tabId, source: browserPasskeyScript(), binding: PASSKEY_BINDING,
-        control: `globalThis[${JSON.stringify(PASSKEY_CONTROL)}]?.`, leaseMs: PASSKEY_LEASE_MS,
-      });
-      tab.passkeyBlocked ||= result?.passkeyBlocked === true;
+      if (guarded) {
+        const result = await conn.call("debugger.attachWithPasskeyGuard", {
+          tabId: tab.tabId, source: browserPasskeyScript(), binding: PASSKEY_BINDING,
+          control: `globalThis[${JSON.stringify(PASSKEY_CONTROL)}]?.`, leaseMs: PASSKEY_LEASE_MS,
+        });
+        tab.passkeyBlocked ||= result?.passkeyBlocked === true;
+      } else {
+        await conn.call("debugger.attach", { tabId: tab.tabId });
+      }
     } catch (e) {
       const message = (e as Error).message;
-      if (message === "unknown operation debugger.attachWithPasskeyGuard") {
-        throw new RpcError("internal_error", "Update the HIRD browser extension before driving this tab.");
+      if (guarded || !/already attached/i.test(message)) {
+        throw new RpcError("internal_error", `The browser would not let HIRD drive this tab: ${message}`);
       }
-      throw new RpcError("internal_error", `The browser would not let HIRD drive this tab: ${message}`);
     }
     if (!conn.open) throw new RpcError("internal_error", "The browser profile disconnected while attaching.");
     tab.attached = true;
-    await conn.call("debugger.send", { tabId: tab.tabId, method: "Network.enable" }).catch(() => { /* reported on use */ });
+    // Guarded attaches already enabled Page and Runtime before installing the shim.
+    for (const method of guarded ? ["Network.enable"] : ["Page.enable", "Runtime.enable", "Network.enable"]) {
+      await conn.call("debugger.send", { tabId: tab.tabId, method }).catch(() => { /* reported on use */ });
+    }
   }
 
   private reportPasskeyBlock(cast: string): void {
@@ -721,7 +731,7 @@ export class TargetBrowserService {
         for (const [id, x] of this.casts) if (x.tab === tab) void this.endCast(id, "The browser stopped HIRD from showing this tab (Cancel on its bar).");
         break;
       case "debugger.passkeyBlocked":
-        if (!tab.attached && !tab.attaching) break;
+        if (!conn.info?.passkeyGuard || (!tab.attached && !tab.attaching)) break;
         tab.passkeyBlocked = true;
         for (const [id, x] of this.casts) if (x.tab === tab) this.reportPasskeyBlock(id);
         break;
