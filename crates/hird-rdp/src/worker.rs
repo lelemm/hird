@@ -5,13 +5,14 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ironrdp_connector::connection_activation::{ConnectionActivationFactory, ConnectionActivationState};
 use ironrdp_connector::sspi::NetworkRequest;
 use ironrdp_connector::sspi::network_client::NetworkClient;
 use ironrdp_connector::{BitmapConfig, ClientConnector, Config, ConnectorError, ConnectorErrorKind, Credentials as RdpCredentials, DesktopSize, Sequence as _};
 use ironrdp_displaycontrol::client::DisplayControlClient;
-use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
+use ironrdp_displaycontrol::pdu::{DisplayControlCapabilities, DisplayControlMonitorLayout, MonitorLayoutEntry};
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::{Database, MousePosition, Operation, Scancode, WheelRotations};
@@ -42,11 +43,12 @@ pub(crate) struct Pipe {
     /// across the interruption. Off while a sequence (reactivation) must read whole PDUs.
     interruptible: bool,
     controls: ControlQueue,
+    resize_at: Option<Instant>,
 }
 
 impl Pipe {
     pub(crate) fn new(from_session: Receiver<ToWorker>, to_session: Sender<Vec<u8>>, shared: Arc<Shared>, wake: Wake) -> Self {
-        Self { from_session: Mutex::new(from_session), to_session, shared, wake, pending: Vec::new(), pos: 0, eof: false, interruptible: false, controls: ControlQueue::new() }
+        Self { from_session: Mutex::new(from_session), to_session, shared, wake, pending: Vec::new(), pos: 0, eof: false, interruptible: false, controls: ControlQueue::new(), resize_at: None }
     }
 }
 
@@ -71,15 +73,24 @@ impl Read for Pipe {
             if self.interruptible && !self.controls.is_empty() {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            let next = self.from_session.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).recv();
+            let rx = self.from_session.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A quiet desktop may send nothing at all after ignoring a layout.
+            let next = if self.interruptible && let Some(at) = self.resize_at {
+                match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(io::ErrorKind::WouldBlock.into()),
+                    other => other.ok(),
+                }
+            } else {
+                rx.recv().ok()
+            };
             match next {
-                Ok(ToWorker::Data(bytes)) => {
+                Some(ToWorker::Data(bytes)) => {
                     self.pending = bytes;
                     self.pos = 0;
                 }
-                Ok(ToWorker::Eof) | Err(_) => self.eof = true,
-                Ok(ToWorker::Close) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed")),
-                Ok(ToWorker::Control(c)) => self.controls.push_back(c),
+                Some(ToWorker::Eof) | None => self.eof = true,
+                Some(ToWorker::Close) => return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "closed")),
+                Some(ToWorker::Control(c)) => self.controls.push_back(c),
             }
         }
     }
@@ -190,7 +201,8 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
     let mut framed = ironrdp_blocking::Framed::new(pipe);
     let relay = relay.map(Arc::new);
     let mut channels = DrdynvcClient::new()
-        .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
+        // A reused processor retains the previous channel's capabilities across Close.
+        .with_dynamic_channel_factory(ironrdp_displaycontrol::CHANNEL_NAME, || DisplayControlClient::new(|_| Ok(Vec::new())))
         .with_dynamic_channel(Touch::client());
     if let Some(endpoint) = &relay {
         channels = endpoint.register(channels, wake.clone());
@@ -242,6 +254,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
     .build();
     let mut signed_in = false;
     let mut fingers = Touch::new();
+    let mut resize = Resize::default();
     let mut resizable = stage.display_control_ready().unwrap_or(false);
     let mut touch = fingers.available();
     let publish = |a: &Activation, signed_in, resizable, touch| {
@@ -283,7 +296,8 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
             Err(e) => return Err(Failure::Other(format!("The connection to the remote desktop failed: {e}"))),
         }
         // Dynamic channels can open after the first frames, or go away again.
-        let can_resize = stage.display_control_ready().unwrap_or(false);
+        let caps = stage.display_control_capabilities();
+        let can_resize = caps.is_some();
         let pending = fingers.channel(stage.rdpei_input_state());
         let can_touch = fingers.available();
         if changed || resizable != can_resize || touch != can_touch {
@@ -318,7 +332,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                         }
                     }
                 }
-                Control::Resize { width, height, scale } => resize(&mut framed, &mut stage, width, height, scale)?,
+                Control::Resize { width, height, scale } => resize.request(width, height, scale)?,
                 Control::Relay => {
                     if let Some(endpoint) = &relay {
                         send_relay(&mut framed, &mut stage, endpoint)?;
@@ -327,6 +341,14 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                 Control::Visible(visible) => show(&mut framed, &stage, &activation, visible)?,
             }
         }
+        let current = (u32::from(activation.width), u32::from(activation.height));
+        if let Some(layout) = resize.poll(Instant::now(), current, caps.as_ref())?
+            && let Some(frame) = stage.encode_monitor_layout(&layout)
+        {
+            let frame = frame.map_err(|e| Failure::Other(format!("The resize could not be sent: {e}")))?;
+            framed.write_all(&frame).map_err(|e| Failure::Other(format!("The connection to the remote desktop failed: {e}")))?;
+        }
+        framed.get_inner_mut().0.sock.resize_at = resize.deadline.filter(|_| resizable);
     }
 }
 
@@ -342,14 +364,44 @@ fn send_touch(framed: &mut TlsFramed, stage: &mut ActiveStage, event: ironrdp_rd
     Ok(())
 }
 
-/// Asks for a new size over Display Control; ignored until the channel is ready.
-fn resize(framed: &mut TlsFramed, stage: &mut ActiveStage, width: u16, height: u16, scale: Option<u32>) -> Result<(), Failure> {
-    let (w, h) = MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
-    if let Some(frame) = stage.encode_resize(w, h, scale.filter(|s| (100..=500).contains(s)), None) {
-        let frame = frame.map_err(|e| Failure::Other(format!("The resize could not be sent: {e}")))?;
-        framed.write_all(&frame).map_err(|e| Failure::Other(format!("The connection to the remote desktop failed: {e}")))?;
+/// Windows can advertise Display Control but ignore a layout during reconnect.
+/// This is idempotent desired display state (invariant 10). Only resend if the actual
+/// activation still disagrees at the deadline, and only for the latest request.
+#[derive(Default)]
+struct Resize {
+    requested: Option<DisplayControlMonitorLayout>,
+    deadline: Option<Instant>,
+    sent: usize,
+}
+
+impl Resize {
+    fn request(&mut self, width: u16, height: u16, scale: Option<u32>) -> Result<(), Failure> {
+        let (w, h) = MonitorLayoutEntry::adjust_display_size(u32::from(width), u32::from(height));
+        let layout = DisplayControlMonitorLayout::new_single_primary_monitor(w, h, scale.filter(|s| (100..=500).contains(s)), None)
+            .map_err(|e| Failure::Other(format!("The resize could not be sent: {e}")))?;
+        *self = Self { requested: Some(layout), ..Self::default() };
+        Ok(())
     }
-    Ok(())
+
+    fn poll(&mut self, now: Instant, current: (u32, u32), caps: Option<&DisplayControlCapabilities>) -> Result<Option<DisplayControlMonitorLayout>, Failure> {
+        let (Some(layout), Some(caps)) = (&self.requested, caps) else { return Ok(None) };
+        if self.deadline.is_some_and(|at| now < at) {
+            return Ok(None);
+        }
+        // Compare with the dimensions going on the wire, including the server's area limit.
+        let layout = layout.fit_to_capabilities(caps).map_err(|e| Failure::Other(format!("The resize could not be sent: {e}")))?;
+        // Always send once, even for a scale-only change.
+        if self.sent > 0 && layout.desktop_size() == current {
+            *self = Self::default();
+            return Ok(None);
+        }
+        self.deadline = [500, 1000, 2000].get(self.sent).map(|ms| now + Duration::from_millis(*ms));
+        self.sent += 1;
+        if self.deadline.is_none() {
+            self.requested = None;
+        }
+        Ok(Some(layout))
+    }
 }
 
 /// Suppress Output while nobody looks; on return, a full redraw.
@@ -602,6 +654,59 @@ fn chain(error: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_waits_for_caps_and_checks_the_reactivated_size() {
+        let mut resize = Resize::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let old = (1280, 800);
+        let caps = DisplayControlCapabilities::single_monitor();
+        let ready = Some(&caps);
+        resize.request(1025, 768, None).unwrap();
+        assert!(resize.poll(at(0), old, None).unwrap().is_none());
+        assert_eq!(resize.poll(at(10), old, ready).unwrap().unwrap().desktop_size(), (1024, 768));
+        // The server stays at the old size and closes the channel before the check.
+        assert!(resize.poll(at(509), old, ready).unwrap().is_none());
+        assert!(resize.poll(at(510), old, None).unwrap().is_none());
+        assert!(resize.poll(at(600), old, ready).unwrap().is_some());
+        assert!(resize.poll(at(1599), old, ready).unwrap().is_none());
+        assert!(resize.poll(at(1600), (1024, 768), ready).unwrap().is_none());
+        assert!(resize.deadline.is_none());
+        assert!(resize.poll(at(5000), old, ready).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_layout_fitted_to_the_server_area_is_already_applied() {
+        let caps = DisplayControlCapabilities::single_monitor();
+        let mut resize = Resize::default();
+        let now = Instant::now();
+        resize.request(7680, 4800, None).unwrap();
+        let actual = resize.poll(now, (1280, 800), Some(&caps)).unwrap().unwrap().desktop_size();
+        assert_ne!(actual, (7680, 4800));
+        assert!(resize.poll(now + Duration::from_secs(1), actual, Some(&caps)).unwrap().is_none());
+        assert!(resize.deadline.is_none());
+    }
+
+    #[test]
+    fn latest_resize_wins_and_a_silent_server_gets_a_bounded_number_of_layouts() {
+        let mut resize = Resize::default();
+        let start = Instant::now();
+        let caps = DisplayControlCapabilities::single_monitor();
+        let poll = |r: &mut Resize, ms| r.poll(start + Duration::from_millis(ms), (1280, 800), Some(&caps)).unwrap();
+        resize.request(1024, 768, None).unwrap();
+        assert!(poll(&mut resize, 0).is_some());
+        resize.request(1280, 800, Some(200)).unwrap();
+        let scale = poll(&mut resize, 10).unwrap();
+        assert_eq!(scale.monitors()[0].desktop_scale_factor(), Some(200));
+        assert!(poll(&mut resize, 510).is_none());
+        resize.request(1152, 864, None).unwrap();
+        for ms in [600, 1100, 2100, 4100] {
+            assert_eq!(poll(&mut resize, ms).unwrap().desktop_size(), (1152, 864));
+        }
+        assert!(resize.deadline.is_none());
+        assert!(poll(&mut resize, 10000).is_none());
+    }
 
     #[test]
     fn desktop_asks_for_separate_cursor_updates() {

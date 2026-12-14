@@ -477,14 +477,18 @@ thread and talks to it, without leaving the desktop.
 - **The desktop fits its area by resizing, not scaling.** When the area changes — the panel
   opens, closes or its divider is dragged, the window is resized, full screen toggles, a phone
   turns — the hub asks the server for the area's real size over the **Display Control** channel
-  (MS-RDPEDISP; IronRDP 0.13 exposes `encode_resize` once the channel is up), once the size has
-  stayed put for 300 ms (so a moving divider sends one request, not dozens), without
-  reconnecting; the server answers with a reactivation at the new size
-  ([The session](#the-session-p696)). Until it does, and on a server that refuses or lacks
+  (MS-RDPEDISP) once the size has stayed put for 300 ms. The worker waits for the
+  server's capabilities on the current channel, including after a reopen. Windows can
+  ignore a layout on reconnect even after sending those capabilities. The worker checks
+  the active size after 500 ms, then 1 s and 2 s after each resend. It resends only while
+  the size differs from the requested layout within the server's limits, at most three
+  times. A new request replaces the old one. A scale-only change still goes out once.
+  The hub reports the dimensions from activation and the picture changes size on
+  reactivation ([The session](#the-session-p696)). Until then, and on a server that refuses or lacks
   Display Control, the last picture is scaled to fit, letterboxed, and the toolbar's size menu
   says why ("This server does not resize; the picture is scaled"). The
   size requested follows the driving client ([Who owns a session](#who-owns-a-session-p698));
-  others scale. Whether Windows and xrdp grant it over this link is to be verified.
+  others scale. Resize over this link remains to be verified with xrdp.
 - **Full screen, in two forms** (the owner's request, 2026-12-12). **Full screen** in the
   toolbar gives the desktop the whole window, with the chat either **docked** or **over** the
   desktop, and the user switches between them from the chat's header (a dock and an undock
@@ -781,6 +785,7 @@ been verified by the automated tests.
 | NLA sign-in to the desktop; a wrong password is `SignInRefused` (the server's `STATUS_LOGON_FAILURE` inside `SEC_E_INVALID_TOKEN`); a wrong pin is refused before anything is sent, with the seen fingerprint and name | `hird-rdp` against the Windows 11 VM | 2026-12-12 |
 | Display Control comes up about 2.5 s after connecting; a resize from 1280×800 to 1024×768 shows its first frame at the new size **58 ms** after the request, through a Deactivate All and reactivation, without reconnecting | Same | 2026-12-12 |
 | TLS only: Windows' logon screen appears in the session; signing in there through the session's input reaches the user's desktop and the session continues | Same | 2026-12-12 |
+| Reconnecting to a signed-in Windows 11 Pro desktop with Edge open, an early layout could go unanswered even after logon and Display Control capabilities. The channel stayed open and no Deactivate All followed. At 1024×768 the original worker missed 0/20 initially and 1/20 in paired runs (first seven baseline runs in the pairs observed for 5 s, others for 7 s). The new worker missed 0/20 in 7 s. Fresh sign-in, 1366×768 and a later change to 1152×864 also worked. | Instrumented `hird-rdp` connect example against the Windows 11 VM | 2026-12-14 |
 | Through a real hub and the egui window against the Windows 11 VM: certificate and password steps, the connected desktop, and the dynamic resize following the area — 1320×922 alone, 928×922 with the chat docked, 1208×962 full screen docked, 1600×962 full screen with the bubble; opening the floating chat kept the size | egui offscreen capture, temporary hub and daemon | 2026-12-12 |
 | Android phone and tablet emulators, portrait and landscape, through a real hub against the Windows 11 VM: list, password, connected desktop, pointer mode opening Start, docked chat (below in portrait, right in landscape), bubble and overlay, keyboard with the key row; direct touch opened Start on the tablet; rotation resized the remote; the density scale factor was honoured (taskbar about 120 px at 263 % on the phone, 96 px at 200 % on the tablet) | `yaac-phone` and `yaac-tablet` emulators | 2026-12-12 |
 | Reaching a WSL host's RDP without a firewall rule on an ordinary Windows; the "another user is signed in" prompt (needs a second account); clients sharing a session; Android; MS-RDPEI and the scale factor | Not yet | — |
