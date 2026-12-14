@@ -48,6 +48,8 @@ struct Shared {
     pending: [AtomicCell<Option<Box<Change>>>; MAX_STREAMS],
     stopped: AtomicBool,
     sample: AtomicU64,
+    #[cfg(feature = "wgpu")]
+    projected_width: [std::sync::atomic::AtomicI32; MAX_STREAMS],
     #[cfg(all(test, feature = "wgpu", target_os = "linux"))]
     produced: AtomicU64,
     #[cfg(all(test, feature = "wgpu", target_os = "linux"))]
@@ -113,7 +115,11 @@ impl Shared {
                         #[cfg(feature = "wgpu")]
                         let change = if let Some(gpu) = &mut uploads {
                             Change::Native(
-                                gpu.upload(index, &frame),
+                                gpu.upload(
+                                    index,
+                                    &frame,
+                                    self.projected_width[index].load(Relaxed),
+                                ),
                                 (frame.sequence, frame.timestamp, frame.ready),
                             )
                         } else {
@@ -130,7 +136,7 @@ impl Shared {
             }
             #[cfg(feature = "wgpu")]
             if batch.iter().any(|c| matches!(c, Some(Change::Native(..))))
-                && uploads.as_ref().is_some_and(|gpu| !gpu.finish())
+                && uploads.as_mut().is_some_and(|gpu| !gpu.finish())
             {
                 for pending in &self.pending {
                     pending.store(Some(Box::new(Change::Clear)));
@@ -314,6 +320,20 @@ impl Video {
                 Placement::Floating(bounds(*tile))
             };
             if let Some(mapped) = placement.map(view, dimensions) {
+                #[cfg(feature = "wgpu")]
+                {
+                    let width = if mapped.turns % 2 == 0 {
+                        mapped.dest.w
+                    } else {
+                        mapped.dest.h
+                    };
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        reason = "Ceil to whole physical pixels; the saturating cast keeps oversized views at full resolution."
+                    )]
+                    let target = (width * ui.ctx().pixels_per_point()).ceil() as i32;
+                    self.shared.projected_width[index].store(target, Relaxed);
+                }
                 if let Some(id) = slot.id() {
                     draw(ui.painter(), id, mapped);
                 } else {
