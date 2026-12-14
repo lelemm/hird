@@ -248,8 +248,17 @@ The hub sends a browser call to the thread's selected host when a capable client
 registered (see [Host selection](#host-selection-confirmed-p444)). The legacy window fallback
 applies to clients that have not registered the browser-host capability.
 
+A window registers only after its browser engine's runtime check passed. A window whose
+engine cannot start (a CEF runtime file missing, a build without the browser host) never
+registers and **declines** every agent call it is offered with `method_not_found`, so the hub
+offers it to the next window or answers `no_window` (P746). The reason stays in the user's side
+pane; an agent never sees it.
+
 The daemon immediately reports `no_window` if no host is attached. The hub can return
-the same error when it has no window. Successful results use bulk priority and must fit
+the same error when it has no window. When no paired profile can serve either, the agent is
+told what to do, naming its machine: "No browser is available for this thread: pair a browser
+profile on ‹machine› (HIRD Settings → Browsers) and keep it open, or open a HIRD window whose
+browser works." (P746) Successful results use bulk priority and must fit
 one protocol message frame, including JSON and base64 overhead. Screenshots require confirmed
 effective image support and reach the harness as MCP `image` content with MIME type `image/png`
 or `image/jpeg`; a picture with an observation is preceded by a text block describing it.
@@ -528,10 +537,14 @@ browsers**, a Windows target Windows', a Linux target its own (owner). Built:
 
 ### Agents' browser tools through it
 
-- When no window serves a thread's browser (the hub answers `no_window`) and a paired profile is
-  connected, `hirdd` carries out `browser/call` there itself. A thread whose tabs are there
-  keeps using it. A window, when one is open, still serves the thread as before; slice 2 adds
-  the host choice.
+- **Which browser an agent's call reaches (P746, replacing "a window first").** `hirdd`
+  carries out `browser/call` in a paired profile on the agent's own machine when the thread
+  uses one or drives tabs there, or when a paired profile is connected — for a WSL target, a
+  profile on the Windows side, whose extension reaches `hirdd` through WSL's loopback relay. A
+  window serves the thread only when no paired profile is connected, or when the user chose
+  **Use this device's browser instead** for it (kept in `target-browser-threads.json` as
+  `null`, which older `hirdd`s skip); if the hub then answers `no_window`, a connected profile
+  serves it after all.
 - **Permission (P680, decided by the owner on 2026-12-12).** With no permission, an agent may
   list the tabs of the paired profiles on its own machine: their titles and addresses, and an
   id for each, nothing else. Anything more needs the user's permission for that thread and that

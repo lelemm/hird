@@ -273,6 +273,16 @@ mod engine {
             now: Instant,
         ) -> (Answers, Option<Duration>) {
             let mut answers = Vec::new();
+            // A window whose engine cannot start is no browser host: it never registers (P444)
+            // and declines, so the hub offers the call elsewhere or answers `no_window`, and the
+            // agent's machine can use a paired profile (P746). Its reason (a runtime file path)
+            // is for the user's pane, never for an agent.
+            if browsers.host_error.is_some() {
+                let declined = calls.into_iter()
+                    .map(|(rpc, _)| (rpc, Err(error(ErrorCode::MethodNotFound, "this window has no browser host"))))
+                    .collect();
+                return (declined, self.expire_marks(browsers, now, &[]));
+            }
             for (rpc, call) in calls {
                 let key = ThreadKey {
                     target: call.target,
@@ -1619,6 +1629,15 @@ mod tests {
             let key = self.key.clone();
             self.run(&key, vec![]).pop().map(|(_, o)| o)
         }
+    }
+
+    #[test]
+    fn a_window_whose_engine_cannot_start_declines_without_its_reason() {
+        let mut w = World::new();
+        w.browsers.host_error = Some("Missing CEF runtime file /x/cef/libhird_preview_native.so".into());
+        let err = w.one(json!({ "kind": "open", "url": "https://example.com/" })).unwrap().unwrap_err();
+        assert_eq!(err.code, ErrorCode::MethodNotFound, "the hub offers it elsewhere or answers no_window");
+        assert!(!err.message.contains("CEF"), "{}", err.message);
     }
 
     #[test]

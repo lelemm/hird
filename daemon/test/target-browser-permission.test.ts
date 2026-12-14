@@ -10,6 +10,8 @@ import { EventEmitter } from "node:events";
 import { FAKE, client, fakeOf, opId, sleep, text, startDaemon, startThread, tmpHome, until, type TestClient } from "./helpers.js";
 import { addressOf, itemsOf, stateOf } from "./mesh-helpers.js";
 import type { Daemon } from "../src/session/daemon.js";
+import { encodeMessage } from "../src/protocol/rpc.js";
+import { encodeMessageFrame } from "../src/protocol/frame.js";
 
 const OPTS = { mesh: { waitMaxMs: 3000, permissionWaitMs: 1500, remotePollMs: 200, tickMs: 0 }, env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRDD_TARGET_BROWSERS: "[]" } };
 
@@ -235,6 +237,55 @@ test("an answer after the tool call gave up is told to the agent", async () => {
     await c.request("request/respond", { opId: opId(), threadId, requestId: req.requestId, response: { requestKind: "browserPermission", allow: true } });
     await until(() => d.mesh.store.all().filter((r: any) => r.inbox && r.recipient === threadId).length > before ? true : null, "a notice to the agent");
     assert.ok(d.core.targetBrowser.granted("p-work", threadId));
+  } finally {
+    await done();
+  }
+});
+
+// P746: an agent's call reaches a paired profile on its machine (for a WSL target, a profile on
+// the Windows side, connected through WSL's loopback relay) before any window; the window serves
+// only threads whose user chose the device's browser, and an agent is never told why a window's
+// engine failed, only what to do.
+test("a connected profile serves agents before a window; the device's browser when chosen; no browser is said in words", async () => {
+  const { d, c, done } = await setup();
+  try {
+    await c.request("mesh/roster", { selfId: "target", selfName: "cloudpc-wsl", targets: [] });
+    const { threadId } = await startThread(c, "/fake sleep 20000");
+    const windowCall = () => until(() => c.messages.find(m => m.type === "request" && m.method === "browser/call" && !(m as any).answered), "browser/call");
+    const answerWindow = (m: any, error: { code: string; message: string }) => {
+      m.answered = true;
+      c.sendRaw(encodeMessageFrame(encodeMessage({ type: "error", id: m.id, error } as any)));
+    };
+
+    // No profile: the window is asked; its hub answers no_window and the agent hears what to do.
+    let pendingCall = call(d, threadId, "browser_open", { url: "https://example.com/" });
+    answerWindow(await windowCall(), { code: "no_window", message: "No HIRD window is open; the browser needs one" });
+    let out = await pendingCall;
+    assert.equal(out.isError, true);
+    assert.match(out.text, /^No browser is available for this thread: pair a browser profile on cloudpc-wsl/);
+    assert.doesNotMatch(out.text, /CEF|runtime file|\.so\b/);
+
+    // A profile is connected: it serves the agent, and the window is not asked.
+    pairFake(d);
+    const before = c.messages.filter(m => m.type === "request" && m.method === "browser/call").length;
+    out = await call(d, threadId, "browser_list");
+    assert.equal(out.isError, false, out.text);
+    assert.match(out.text, /Intranet/);
+    assert.equal(c.messages.filter(m => m.type === "request" && m.method === "browser/call").length, before);
+
+    // The user chose this device's browser for the thread: the window first, the profile when
+    // the hub has no window that can open one.
+    await c.request("targetBrowser/use", { threadId, opId: opId() });
+    assert.equal(d.core.targetBrowser.prefersDevice(threadId), true);
+    pendingCall = call(d, threadId, "browser_list");
+    answerWindow(await windowCall(), { code: "no_window", message: "No HIRD window is open; the browser needs one" });
+    out = await pendingCall;
+    assert.equal(out.isError, false, out.text);
+    assert.match(out.text, /Intranet/);
+
+    // Choosing a profile again clears the device choice; it is kept on disk as `null`.
+    await c.request("targetBrowser/use", { threadId, pairing: "p-work", opId: opId() });
+    assert.equal(d.core.targetBrowser.prefersDevice(threadId), false);
   } finally {
     await done();
   }

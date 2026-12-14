@@ -111,6 +111,9 @@ interface AgentTab {
   seen?: { at: number; visible: boolean };
 }
 
+/** Rewritten by the agent mesh into words naming the machine (`noBrowserText`). */
+export const NO_PROFILE = "No paired browser profile on this machine is connected.";
+
 export interface TargetBrowserOptions {
   home: string;
   env: NodeJS.ProcessEnv;
@@ -131,6 +134,9 @@ export class TargetBrowserService {
   private changeTimer: NodeJS.Timeout | null = null;
   /** The paired profile each thread's browser uses (`targetBrowser/use`), kept on disk. */
   private readonly threadPairing = new Map<string, string>();
+  /** Threads whose user chose this device's browser instead (stored as `null`, which older
+   *  `hirdd`s skip): agents' calls go to the window first there. */
+  private readonly deviceThreads = new Set<string>();
   private readonly threadsFile: string;
   private readonly replacements = new Map<string, Promise<void>>();
   private readonly pendingCasts = new Set<TargetBrowserCastParams>();
@@ -150,13 +156,18 @@ export class TargetBrowserService {
     this.bridge.on("forgotten", (id: string) => this.forgetPairing(id));
     this.threadsFile = path.join(opts.home, "target-browser-threads.json");
     try {
-      const saved = JSON.parse(fs.readFileSync(this.threadsFile, "utf8")) as Record<string, string>;
-      for (const [k, v] of Object.entries(saved)) if (typeof v === "string") this.threadPairing.set(k, v);
+      const saved = JSON.parse(fs.readFileSync(this.threadsFile, "utf8")) as Record<string, string | null>;
+      for (const [k, v] of Object.entries(saved)) {
+        if (typeof v === "string") this.threadPairing.set(k, v);
+        else if (v === null) this.deviceThreads.add(k);
+      }
     } catch { /* none yet */ }
   }
 
   private saveThreads(): void {
-    writeAtomic(this.threadsFile, JSON.stringify(Object.fromEntries(this.threadPairing), null, 2), 0o600);
+    const out: Record<string, string | null> = Object.fromEntries(this.threadPairing);
+    for (const t of this.deviceThreads) out[t] = null;
+    writeAtomic(this.threadsFile, JSON.stringify(out, null, 2), 0o600);
   }
 
   /** Start listening if anything is paired. */
@@ -391,6 +402,11 @@ export class TargetBrowserService {
     return this.bridge.pairings().some(p => Object.values(p.owners ?? {}).includes(threadId));
   }
 
+  /** The user chose this device's browser for the thread (**Use this device's browser instead**). */
+  prefersDevice(threadId: string): boolean {
+    return this.deviceThreads.has(threadId);
+  }
+
   /** A paired profile is connected: agents can at least list its tabs. */
   available(): boolean {
     return this.connected().length > 0;
@@ -457,7 +473,7 @@ export class TargetBrowserService {
       if (!conn) {
         throw new RpcError("no_window", this.threadPairing.has(p.threadId)
           ? "The browser profile this thread uses on its machine is not connected; open it there."
-          : "No paired browser profile on this machine is connected, and no HIRD window is open.");
+          : NO_PROFILE);
       }
       const url = address(action.url);
       await this.permit(p.threadId, conn.pairing.id, `Open ${url} in a new window`);
@@ -583,6 +599,11 @@ export class TargetBrowserService {
       throw new RpcError("invalid_params", "There is no such pairing.");
     }
     const before = this.threadPairing.get(threadId);
+    const device = pairing === undefined;
+    if (this.deviceThreads.has(threadId) !== device) {
+      if (device) this.deviceThreads.add(threadId); else this.deviceThreads.delete(threadId);
+      if (pairing === before) this.saveThreads();
+    }
     if (pairing === before) return this.threadState(threadId);
     // A handoff closes the tabs of the previous host (P444).
     for (const t of [...this.tabs.values()]) {
