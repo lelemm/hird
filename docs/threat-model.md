@@ -587,6 +587,18 @@ confirmed.
 
 ### Remote desktop (P690–P699)
 
+- **Teams DVC (P718–P720).** A hostile server reaches IronRDP in the hub and,
+  only after explicit opt-in, the controlling viewer's message parser.
+  Treat every byte as sensitive. Bound reassembly, queues and complete messages
+  (64 KiB). Cancel on overflow or driver loss. Discard stale replies and verify
+  client, stream, channel and generation before returning bytes to the server.
+  Control bytes never enter JSON, diagnostics, logs, telemetry or journals.
+  Show fixed text and numeric fields only. Opt-in diagnostics contain timings
+  and counts. A server can falsely signal an offer or delay ordinary fallback.
+  The observer has no device, engine, credential or sign-in access.
+  No external SlimCore code or proprietary binary enters the build. Reassess
+  the supply chain and parser before adding any pinned viewer dependency.
+
 - Paced pictures and realtime DATA (P717) stay on the authenticated attach link.
   Credits only advance the sending client’s own picture after a negotiated open.
   The reader bounds each reconstruction to one DATA payload. Unknown side streams

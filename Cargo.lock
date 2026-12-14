@@ -2644,6 +2644,7 @@ dependencies = [
  "ironrdp-pdu",
  "ironrdp-rdpei",
  "ironrdp-session",
+ "ironrdp-svc",
  "picky",
  "png 0.17.16",
  "rustls",

@@ -2,6 +2,8 @@ package dev.hird.android.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +22,20 @@ import dev.hird.android.core.*
 import kotlinx.serialization.json.JsonElement
 
 internal typealias SendDesktop = (String, Any?) -> Unit
+
+@Composable
+internal fun TeamsObservation(d: JsonElement, send: SendDesktop) {
+    val m = LocalMetrics.current
+    val on = d["entry"]["observeTeams"].flag()
+    Row(Modifier.fillMaxWidth().heightIn(min = m.touch).toggleable(on, role = Role.Switch) { enabled ->
+        send("desktop.observeTeams", mapOf("id" to d["selected"], "stream" to d["stream"], "enabled" to enabled))
+    }, verticalAlignment = Alignment.CenterVertically) {
+        T(d["teamsLabel"].str, modifier = Modifier.weight(1f).padding(end = m.s))
+        Switch(on, enabled = true)
+    }
+    T(d["teamsHelp"].str, color = LocalHird.current.muted)
+    d["teamsStatus"].text?.let { T(it) }
+}
 
 @Composable
 internal fun DesktopList(d: JsonElement, enabled: Boolean, send: SendDesktop, modifier: Modifier) {
@@ -176,6 +192,7 @@ internal fun DesktopSignIn(d: JsonElement, send: SendDesktop, answer: (Map<Strin
                         }
                     }
                 }
+                if (d["stream"].long != null) TeamsObservation(d, send)
                 if (state == "needsMethod" || d["methods"].objects.size > 1 && state != "needsCertificate") Methods(d, answer)
                 if (state in listOf("needsMethod","needsEntra","needsPassword","connecting")) {
                     TextAction("Cancel") { answer(mapOf("kind" to "cancel")) }

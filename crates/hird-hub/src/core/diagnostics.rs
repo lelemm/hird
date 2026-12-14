@@ -93,6 +93,17 @@ struct Pending {
 }
 
 impl Diagnostics {
+    #[cfg(test)]
+    pub(super) fn relay_test_events(&self) -> Vec<&ConnectionEvent> {
+        self.histories.iter().flat_map(|h| h.hub.iter().map(|(_, e)| e)).collect()
+    }
+
+    pub(super) fn desktop_relay(&mut self, c: &Client, sent: bool, size: usize, queued: Instant) {
+        if let Some(h) = self.history(c.link.id) {
+            h.record(now_ms(), if sent { "desktopRelaySent" } else { "desktopRelayReceived" }, i64::try_from(size).unwrap_or(i64::MAX), i64::try_from(queued.elapsed().as_micros()).unwrap_or(i64::MAX));
+        }
+    }
+
     pub(super) fn register(&mut self, client: ClientKey, c: &mut Client) {
         let lease = c.view_lease.as_ref().map(|lease| self.leases.hash_one(lease));
         let existing = self

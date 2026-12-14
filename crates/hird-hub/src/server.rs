@@ -242,7 +242,7 @@ async fn read_loop(
                         let Ok(slot) = side_slots.clone().try_acquire_owned() else { return Disconnect::Backpressure };
                         Some(slot)
                     };
-                    if core.send(CoreEvent::ClientData { client, stream, bytes: crate::core::ClientBytes(bytes), permit }).is_err() { return Disconnect::ListenerStopped; }
+                    if core.send(CoreEvent::ClientData { client, stream, bytes: crate::core::ClientBytes(bytes), queued_at: std::time::Instant::now(), permit }).is_err() { return Disconnect::ListenerStopped; }
                 }
                 Ok(None) => break,
                 Err(hird_protocol::frame::FrameError::Oversize { .. }) => return Disconnect::MemoryCap,

@@ -24,6 +24,7 @@ use ironrdp_pdu::rdp::suppress_output::SuppressOutputPdu;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 
+use crate::relay::{RelayEndpoint, ReassemblyGuard};
 use crate::touch::Touch;
 use crate::{Button, Control, ControlQueue, Failure, Input, Method, Options, Rect, Shared, Status, ToWorker, Wake, lock};
 
@@ -185,14 +186,18 @@ struct Activation {
 }
 
 /// Connects, then runs the session until it ends. `Ok(reason)`: it ended; `None` when closed.
-pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Arc<Shared>, wake: &Wake) -> Result<Option<Failure>, Failure> {
+pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Arc<Shared>, wake: &Wake, relay: Option<RelayEndpoint>) -> Result<Option<Failure>, Failure> {
     let mut framed = ironrdp_blocking::Framed::new(pipe);
+    let relay = relay.map(Arc::new);
+    let mut channels = DrdynvcClient::new()
+        .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
+        .with_dynamic_channel(Touch::client());
+    if let Some(endpoint) = &relay {
+        channels = endpoint.register(channels, wake.clone());
+    }
     // The connector only reports this address to the server; the stream is the tunnel's.
     let mut connector = ClientConnector::new(config(options, &mut method), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        // Display Control lets the desktop follow the client's area without reconnecting.
-        .with_static_channel(DrdynvcClient::new()
-            .with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())))
-            .with_dynamic_channel(Touch::client()));
+        .with_static_channel(channels);
     if matches!(method, Method::Entra(_)) {
         connector = connector.with_entra_auth();
     }
@@ -220,6 +225,10 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
     };
     let mut image = DecodedImage::new(PixelFormat::RgbA32, activation.width, activation.height);
     lock(&shared.screen).reset(activation.width, activation.height);
+    let mut guard = relay.as_ref().and_then(|endpoint| {
+        let id = connected.static_channels.get_channel_id_by_type::<DrdynvcClient>()?;
+        Some(ReassemblyGuard::new(id, endpoint.clone()))
+    });
     let mut stage = ActiveStageBuilder {
         static_channels: connected.static_channels,
         user_channel_id: connected.user_channel_id,
@@ -247,6 +256,9 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
         let mut changed = false;
         match framed.read_pdu() {
             Ok((action, payload)) => {
+                if let Some(guard) = &mut guard && guard.check(&stage, action, &payload)? {
+                    send_relay(&mut framed, &mut stage, &guard.endpoint)?;
+                }
                 let outputs = stage.process(&mut image, action, &payload, framed.last_read_at()).map_err(|e| Failure::Other(format!("The remote desktop sent something unreadable: {e}")))?;
                 match apply(&mut framed, &image, shared, wake, outputs)? {
                     Step::Continue { logon } => {
@@ -270,7 +282,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(Some(Failure::ConnectionLost)),
             Err(e) => return Err(Failure::Other(format!("The connection to the remote desktop failed: {e}"))),
         }
-        // Both dynamic channels can open after the first frames, or go away again.
+        // Dynamic channels can open after the first frames, or go away again.
         let can_resize = stage.display_control_ready().unwrap_or(false);
         let pending = fingers.channel(stage.rdpei_input_state());
         let can_touch = fingers.available();
@@ -307,10 +319,19 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                     }
                 }
                 Control::Resize { width, height, scale } => resize(&mut framed, &mut stage, width, height, scale)?,
+                Control::Relay => {
+                    if let Some(endpoint) = &relay {
+                        send_relay(&mut framed, &mut stage, endpoint)?;
+                    }
+                }
                 Control::Visible(visible) => show(&mut framed, &stage, &activation, visible)?,
             }
         }
     }
+}
+
+fn send_relay(framed: &mut TlsFramed, stage: &mut ActiveStage, endpoint: &RelayEndpoint) -> Result<(), Failure> {
+    endpoint.drain(stage, |frame| framed.write_all(frame).map_err(|_| Failure::ConnectionLost))
 }
 
 fn send_touch(framed: &mut TlsFramed, stage: &mut ActiveStage, event: ironrdp_rdpei::pdu::TouchEventPdu) -> Result<(), Failure> {

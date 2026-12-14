@@ -1494,6 +1494,36 @@ empty DATA. Each direction permits one outstanding piece including framing
 moving during a larger transfer. FIFO order within one stream still applies.
 See [desktop flow control](18-desktop.md#paced-pictures-p717-proposed).
 
+### Teams control stream (P718, Proposed)
+
+`hub/desktop/observeTeams` stores the default-off desktop setting. A viewer
+offers `teamsRelay` on `hub/desktop/open`. An optional `relayStream` in the
+result grants a private opaque DATA stream of class 8. Omission on either
+side means no relay. The hub sends only to the owner. The viewer sends
+Ready after installing the reader. Each frame has a kind byte followed by
+little-endian u32 DVC id, u64 opening generation and u32 length.
+
+| Kind | Direction | Content |
+|---|---|---|
+| 0 Ready | viewer → hub | All fields zero |
+| 1 Opened | hub → viewer | Length zero |
+| 2 Data | either | One unchanged message, 1–65,536 bytes |
+| 3 Closed | either | Length zero. From the viewer, request close |
+| 4 Oversized | hub → viewer | Rejected byte count, no payload |
+| 5 Ack | viewer → hub | Length zero. Echo the id and generation |
+
+The viewer acknowledges every hub frame in order after dispatch. The hub
+allows eight unacknowledged frames across generations, then revokes the
+route on overflow. The hub also revokes a grant after 15 seconds waiting
+for Ready or without ACK progress while frames are outstanding. The reader hands up to eight frames to a dedicated
+observer. Its priority sender has 16 slots for close and acknowledgment
+pairs. No relay message is replayed or journaled. With diagnostic telemetry
+enabled, desktopRelaySent and desktopRelayReceived record local timestamps,
+payload bytes and queue time in microseconds. DesktopRelayDispatch on a
+reporting viewer measures framed bytes and microseconds from reader handoff
+through observer dispatch. Independent host clocks cannot give one-way delay
+without calibration.
+
 ## Versioning and compatibility
 
 **Decided.** The protocol version is negotiated **once per connection, in the handshake**.

@@ -12,11 +12,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const OBSERVE_TEAMS: &str = "Observe Teams media offer (experimental)";
+pub const OBSERVE_TEAMS_HELP: &str = "Applies on the next connection. This won’t restart the session. HIRD has no media engine yet. Observing the offer may degrade Teams calls.";
+
 #[derive(Debug, Default)]
 pub struct Desktops {
     pub entries: BTreeMap<DesktopRef, DesktopEntry>,
     pub selected: Option<DesktopRef>,
     pub stream: Option<StreamId>,
+    pub(crate) relay_stream: Option<StreamId>,
+    pub(crate) relay_status: Option<String>,
     pub error: Option<String>,
     pub keyboard: bool,
     pub direct_touch: bool,
@@ -30,6 +35,10 @@ pub struct Desktops {
 }
 
 impl Desktops {
+    pub fn teams_status(&self) -> Option<&str> {
+        self.relay_status.as_deref()
+    }
+
     /// Coalesced independently of picture delivery and acknowledgements.
     pub fn take_pointer(&mut self) -> Option<DesktopPointerParams> {
         self.pointer.take()

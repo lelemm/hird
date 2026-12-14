@@ -810,6 +810,7 @@ impl Client {
 
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
     pub fn connection_lost(&mut self) {
+        self.stop_desktop_relay();
         self.state.hub.diagnostic_request = None;
         self.state.hub.diagnostic_telemetry = None;
         self.state.hub.link_checking = false;
@@ -936,6 +937,7 @@ impl Client {
             self.load.pump_us += elapsed;
             self.load.max_pump_us = self.load.max_pump_us.max(elapsed);
         }
+        any |= self.poll_desktop_relay();
         let plans = self.pump_planning();
         self.pump_history_prefetch(std::time::Instant::now()) || any || plans
     }
@@ -1139,6 +1141,10 @@ impl Client {
 
     fn sort_data(&mut self) {
         while let Some((stream, bytes)) = self.link.poll_data() {
+            // The attach reader owns this range, even before open and after hide.
+            if stream.0 & attach::RELAY_STREAM_BIT != 0 {
+                continue;
+            }
             if self.desktops.stream == Some(stream) {
                 self.desktops.frames.entry(stream).or_default().push_back(bytes);
             } else if self.tunnel_streams.contains(&stream) {

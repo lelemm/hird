@@ -11,6 +11,7 @@
 //! What the hub remembers (the method, the user name — never a password —, the pinned
 //! certificate, typed addresses) is in `<data>/desktop/servers.json`, user-only.
 
+mod relay;
 mod pacing;
 mod tiles;
 use std::collections::BTreeMap;
@@ -67,6 +68,8 @@ struct Remembered {
     /// Typed by the user (kept even when the target does not list it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     saved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    observe_teams: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
 }
@@ -80,6 +83,8 @@ struct Store {
 /// A client showing a desktop.
 #[derive(Debug)]
 struct Viewer {
+    /// Keep a final close alive after revoking the old driver's payload queue.
+    close_sender: Option<crate::client::RealtimeSender>,
     pacing: Option<pacing::Pictures>,
     client_pointer: bool,
     cursor: Option<hird_rdp::Cursor>,
@@ -168,6 +173,7 @@ struct Desk {
     /// The method chosen for the attempt in progress.
     method: Option<DesktopMethod>,
     driver: Option<StreamId>,
+    relay: Option<relay::Relay>,
     /// The key an Entra sign-in in progress binds its token to; held in memory only.
     entra_key: Option<Box<hird_rdp::entra::PopKey>>,
     /// Which Entra attempt is current: a key or a token from an older one (cancelled, or the
@@ -192,6 +198,9 @@ impl Desk {
         if state != DesktopState::NeedsCertificate {
             self.presented = None;
         }
+        if matches!(state, DesktopState::Idle | DesktopState::Failed | DesktopState::Unavailable) {
+            self.relay = None;
+        }
         self.state = state;
         self.failure = failure;
     }
@@ -214,7 +223,7 @@ impl Desk {
     }
 
     fn new(kind: DesktopEndpointKind, remembered: Remembered) -> Self {
-        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, machine_id: None, presented: None }
+        Self { kind, probe: None, remembered, state: DesktopState::Idle, failure: None, live: None, discovered: false, unwatched_since: None, method: None, driver: None, relay: None, entra_key: None, entra_attempt: 0, connect_attempt: 0, machine_id: None, presented: None }
     }
 }
 
@@ -440,10 +449,10 @@ impl Desktops {
     }
 
     /// Writes what is remembered (user-only). Small; written in place of the old file.
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
+    fn save(&self) -> bool {
+        let Some(path) = &self.path else { return false };
         let desktops: Vec<_> = self.desks.iter().filter(|(_, d)| d.remembered != Remembered::default()).map(|(r, d)| (r.clone(), d.remembered.clone())).collect();
-        let Ok(text) = serde_json::to_string_pretty(&Store { desktops }) else { return };
+        let Ok(text) = serde_json::to_string_pretty(&Store { desktops }) else { return false };
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
             #[cfg(unix)]
@@ -467,7 +476,9 @@ impl Desktops {
         };
         if written.and_then(|()| std::fs::rename(&tmp, path)).is_err() {
             let _ = std::fs::remove_file(&tmp);
+            return false;
         }
+        true
     }
 
     /// Another entry that is the same desktop and has a live session: both discovered, their
@@ -513,6 +524,7 @@ impl Desktops {
             same_as: if d.live.is_none() { self.alias_with_session(desktop) } else { None },
             entra_url: None,
             saved: d.remembered.saved,
+            observe_teams: d.remembered.observe_teams,
             viewers: u32::try_from(self.viewers.values().filter(|v| &v.desktop == desktop).count()).unwrap_or(u32::MAX),
         })
     }
@@ -562,7 +574,7 @@ impl Core {
             desk.machine_id = e.machine_id;
             if desk.live.is_none() {
                 desk.probe = Some(e.probe);
-                desk.state = DesktopState::Idle;
+                desk.set_state(DesktopState::Idle, None);
             }
             changed.push(key);
         }
@@ -659,6 +671,7 @@ impl Core {
         let adaptive = p.adaptive_tiles && p.atomic_pictures && p.client_pointer;
         let paced_pictures = p.paced_pictures && adaptive;
         self.desktops.viewers.insert(stream, Viewer {
+            close_sender: None,
             pacing: paced_pictures.then(|| pacing::Pictures::adaptive(stream)),
             tiles: adaptive.then(tiles::Sender::default),
             atomic_pictures: p.atomic_pictures,
@@ -677,8 +690,13 @@ impl Core {
         desk.unwatched_since = None;
         // A client joining a running session drives it from its first input on (P698); a session
         // it starts is sized to it.
-        if desk.live.is_none() || desk.driver.is_none() {
+        let starting = desk.live.is_none() && matches!(desk.state, DesktopState::Idle | DesktopState::Failed | DesktopState::Unavailable);
+        // A pending relay grant belongs to its initiating viewer throughout sign-in.
+        if desk.driver.is_none() || (desk.live.is_none() && desk.relay.is_none()) {
             desk.driver = Some(stream);
+        }
+        if starting {
+            desk.relay = (desk.remembered.observe_teams && p.teams_relay).then(|| relay::Relay::new(client, stream));
         }
         if let Some(live) = &desk.live {
             live.session.set_visible(true);
@@ -687,13 +705,15 @@ impl Core {
                 v.dirty = Some(hird_rdp::Rect { left: 0, top: 0, right: u16::MAX, bottom: u16::MAX });
             }
             let _ = self.tx.send(CoreEvent::Desktop(Event::Wake(p.desktop.clone())));
-        } else if matches!(desk.state, DesktopState::Idle | DesktopState::Failed | DesktopState::Unavailable) {
+        } else if starting {
             desk.method = None;
             self.desktop_advance(&p.desktop);
         }
         let entry = self.desktops.entry(&p.desktop).ok_or_else(|| err(ErrorCode::InvalidParams, "unknown desktop"))?;
         self.desktop_changed(&p.desktop);
-        Ok(to_value(&DesktopOpenResult { stream, desktop: entry, paced_pictures }))
+        let relay_stream = self.desktops.desks.get(&p.desktop).and_then(|d| d.relay.as_ref())
+            .filter(|r| r.owner == stream).map(relay::Relay::stream);
+        Ok(to_value(&DesktopOpenResult { stream, desktop: entry, relay_stream, paced_pictures }))
     }
 
     /// Moves a desktop to its next step.
@@ -832,8 +852,12 @@ impl Core {
             DesktopAnswer::Method { method } => {
                 d.method = Some(method.clone());
                 d.remembered.method = Some(method);
+                // Picking a sign-in method before connecting keeps this open's grant.
+                // A replacement session must never inherit a live endpoint.
+                let pending = if d.live.is_none() { d.relay.take() } else { None };
                 self.desktops.save();
                 self.desktop_end(&desktop, None);
+                if let Some(d) = self.desktops.desks.get_mut(&desktop) { d.relay = pending; }
                 self.desktop_advance(&desktop);
             }
             DesktopAnswer::Certificate { sha256, accept } => {
@@ -882,6 +906,7 @@ impl Core {
         // rather than start a second one, which would disconnect the first.
         if let Some(alias) = self.desktops.alias_with_session(desktop) {
             drop(method);
+            if let Some(d) = self.desktops.desks.get_mut(desktop) { d.relay = None; d.driver = None; }
             let moved: Vec<StreamId> = self.desktops.viewers.iter().filter(|(_, v)| &v.desktop == desktop).map(|(s, _)| *s).collect();
             for s in &moved {
                 if let Some(v) = self.desktops.viewers.get_mut(s) {
@@ -936,7 +961,8 @@ impl Core {
                 let _ = tx.send(CoreEvent::Desktop(Event::Wake(key.clone())));
             }
         });
-        let session = hird_rdp::Session::start(options, method, wake);
+        let relay = self.desktops.start_relay(desktop);
+        let session = hird_rdp::Session::start_with_relay(options, method, wake, relay);
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
             d.live = Some(Live { session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting });
         }
@@ -1022,6 +1048,7 @@ impl Core {
 
     /// Moves bytes, credit, status and pictures after the session woke.
     fn desktop_pump(&mut self, desktop: &DesktopRef) {
+        self.desktop_pump_relay(desktop);
         let Some(live) = self.desktops.desks.get_mut(desktop).and_then(|d| d.live.as_mut()) else { return };
         let outgoing = live.session.take_outgoing();
         let consumed = live.session.take_consumed();
@@ -1133,6 +1160,7 @@ impl Core {
         self.desktop_entra_forget(desktop);
         self.desktop_viewers_restart(desktop);
         let Some(d) = self.desktops.desks.get_mut(desktop) else { return };
+        d.relay = None;
         let Some(live) = d.live.take() else {
             // A sign-in step in progress (password, certificate, Entra) ends too.
             let state = if why.is_some() { DesktopState::Failed } else { DesktopState::Idle };
@@ -1178,7 +1206,7 @@ impl Core {
                 l.session.resize_scaled(size.0, size.1, size.2);
             }
         }
-        d.driver = Some(p.stream);
+        self.desktop_set_driver(&desktop, p.stream);
         Ok(Value::Object(serde_json::Map::new()))
     }
 
@@ -1191,11 +1219,9 @@ impl Core {
         }
         let scale = v.scale;
         let desktop = v.desktop.clone();
-        if let Some(d) = self.desktops.desks.get_mut(&desktop) {
-            d.driver = Some(p.stream);
-            if let Some(l) = &d.live {
-                l.session.resize_scaled(p.width, p.height, scale);
-            }
+        self.desktop_set_driver(&desktop, p.stream);
+        if let Some(l) = self.desktops.desks.get(&desktop).and_then(|d| d.live.as_ref()) {
+            l.session.resize_scaled(p.width, p.height, scale);
         }
         Ok(Value::Object(serde_json::Map::new()))
     }
@@ -1234,6 +1260,7 @@ impl Core {
         }
         let watched = self.desktops.viewers.values().any(|o| o.desktop == v.desktop);
         if let Some(d) = self.desktops.desks.get_mut(&v.desktop) {
+            if d.relay.as_ref().is_some_and(|r| r.owner == stream) { d.relay = None; }
             if d.driver == Some(stream) {
                 d.driver = self.desktops.viewers.iter().find(|(_, o)| o.desktop == v.desktop).map(|(s, _)| *s);
             }
@@ -1278,6 +1305,11 @@ impl Core {
 
     /// Start idle refinements and end sessions nobody has shown for [`IDLE_DISCONNECT`].
     pub(super) fn desktops_tick(&mut self, now: Instant) {
+        for desk in self.desktops.desks.values_mut() {
+            if desk.relay.as_ref().is_some_and(|r| r.stalled(now)) {
+                desk.relay = None;
+            }
+        }
         let mut refine = Vec::new();
         for v in self.desktops.viewers.values() {
             if v.in_flight == 0 && v.tiles.as_ref().is_some_and(|s| s.ready(now)) && !refine.contains(&v.desktop) {
@@ -1301,6 +1333,7 @@ impl Core {
                 Err(e) => Err(e),
             },
             attach::names::DESKTOP_REMOVE => parse::<DesktopRef>(params).and_then(|p| self.desktop_remove(&p)),
+            attach::names::DESKTOP_OBSERVE_TEAMS => parse::<attach::DesktopObserveTeamsParams>(params).and_then(|p| self.desktop_observe_teams(&p)),
             attach::names::DESKTOP_OPEN => parse::<DesktopOpenParams>(params).and_then(|p| self.desktop_open(client, &p)),
             attach::names::DESKTOP_ANSWER => parse::<DesktopAnswerParams>(params).and_then(|p| self.desktop_answer(p)),
             attach::names::DESKTOP_INPUT => parse::<DesktopInputParams>(params).and_then(|p| self.desktop_input(client, &p)),
@@ -1331,7 +1364,7 @@ mod tests {
     use super::*;
     use hird_protocol::DesktopMethodAnswer;
 
-    fn probe(accepted: &[DesktopMethod], sha: &str) -> DesktopProbeResult {
+    pub(super) fn probe(accepted: &[DesktopMethod], sha: &str) -> DesktopProbeResult {
         DesktopProbeResult {
             reach: DesktopReach::Rdp,
             methods: [DesktopMethod::Nla, DesktopMethod::Entra, DesktopMethod::Tls].into_iter().map(|m| DesktopMethodAnswer { accepted: accepted.contains(&m), method: m, failure_code: None }).collect(),
@@ -1430,7 +1463,7 @@ mod tests {
 
     #[test]
     fn pointer_updates_skip_picture_ack_and_the_originating_viewer() {
-        let mut v = Viewer { pacing: None, tiles: None, atomic_pictures: true,
+        let mut v = Viewer { close_sender: None, pacing: None, tiles: None, atomic_pictures: true,
             client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
             width: 640, height: 480, scale: None, in_flight: 3, dirty: None,
             client_pointer: true, cursor: None,
@@ -1470,7 +1503,7 @@ mod tests {
         };
         for client_pointer in [false, true] {
             cursor.position = Some([1, 0]);
-            let mut v = Viewer { pacing: None, tiles: None, atomic_pictures: true,
+            let mut v = Viewer { close_sender: None, pacing: None, tiles: None, atomic_pictures: true,
                 client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
                 width: 2, height: 1, scale: None, in_flight: 0, dirty: None,
                 client_pointer, cursor: None,

@@ -642,7 +642,8 @@ Attach protocol (client → hub), *Proposed*:
 | --- | --- |
 | `hub/desktop/list` | The desktops of every target and the saved typed ones, with their probe, remembered method and state; changes arrive as `hub/desktop/changed` |
 | `hub/desktop/add` / `remove` | Save or forget a typed address (and its pin) |
-| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures?, adaptiveTiles?, pacedPictures? }` → `{ stream, desktop, pacedPictures? }` joins or starts the session. Frames arrive on `stream`. |
+| `hub/desktop/observeTeams` | `{ target, host, port, enabled }` → `{}`. Save the choice for the next connection. |
+| `hub/desktop/open` | `{ target, host, port, width, height, scale?, clientPointer?, atomicPictures?, adaptiveTiles?, pacedPictures?, teamsRelay? }` → `{ stream, desktop, pacedPictures?, relayStream? }` joins or starts the session. Frames arrive on `stream`. |
 | `hub/desktop/pointer` | Hub → opted-in viewer, `{ stream, position?, shape? }`. Shape is `arrow`, `hidden` or `bitmap` with width, height, hotspot and base64 straight-alpha RGBA up to 384 × 384. |
 | `hub/desktop/answer` | A sign-in step: the method, a certificate decision, user name and password (a secret method), or the Entra code from the client's browser |
 | `hub/desktop/input` | Pointer, wheel, keys, Release All; interactive class |
@@ -694,6 +695,78 @@ work across Unix sockets, pipes and forwarded TCP where socket tuning alone
 cannot control the next queue. Neither traffic already on the wire nor a
 blocked write can be preempted. Run `cargo test -p hird-hub --lib realtime_picture_latency -- --ignored --nocapture`
 on Unix to compare 4, 8 and 16 KiB windows with adaptive and unpaced delivery.
+
+### Observe Teams media offer (P718–P720, Proposed)
+
+**Invariant.** The Teams relay carries complete DVC control messages only.
+Call media never crosses the hub or attach link. Any future engine, devices
+and peer network connections run on the controlling viewer. The hub owns RDP
+and Entra sign-in exactly as before.
+
+**Observe Teams media offer (experimental)** defaults off in the hub's
+per-desktop `servers.json`. Changing it is visible to all clients and never
+restarts a session. Registration requires both this choice and the initiating
+viewer's `teamsRelay` offer. The hub registers `com.microsoft.rdc.dvc.cpc.1`
+beside Display Control and touch before activation. Joining an existing session
+cannot claim the stream. The grant binds the initiating viewer and picture
+stream. A change of driver, hide, detach, session end or target loss cancels it.
+No other viewer inherits an opening. A new connection is needed for a new grant.
+
+The RDP worker accepts one opening at a time, tags events and commands with
+the channel id and a process-unique generation, and writes on its session
+thread. It rejects stale replies. A local close cancels pending writes and
+uses IronRDP's client-initiated close on the session's TCP route. A detached
+factory rejects later creates. The hub never decodes SCPie. Per direction,
+the worker allows eight queued events or commands and HIRD caps a complete
+message at 64 KiB (512 KiB of queued payload for control). This is a provisional
+memory budget. No live VMHello size distribution is known. On the 1 Mbit/s
+`Shape::mobile` rig with a 500 KiB picture in flight, a separate 64 KiB
+control message took about 3.7 s each way. Small 20 ms audio probes reached
+p95 of 113 ms up and 153 ms down in that trial. A maximum-size offer on
+such a path could outlast the observer's three-second deadline. The worker checks
+declared lengths before dynamic channel reassembly. An oversized declaration
+closes the opening with a count, malformed outer framing can end the session.
+See [the attach framing](03-protocol.md#teams-control-stream-p718-proposed)
+for credit and cancellation.
+
+The shared Rust observer runs off the UI thread. It recognizes a JSON SCPie
+VMHello with an unsigned request id and string version. It displays only
+fixed status text, a short dotted numeric version when available, or an
+oversize byte count. The port has no typed VM platform field. The observer
+requests close after VMHello, four unrecognized messages, or three seconds
+without a recognized hello. It sends no handshake or heartbeat response.
+There is no working engine and opening the channel may degrade Teams.
+Whether a normal close speeds fallback remains unknown.
+
+**Research, 2026-12-13.** Inspected the portable endpoint, transport,
+SCPie protocol, IronRDP adapter and upgrade guide in lelemm/slimcore-rs at
+`dce116fdf6360024f5d6ab43f404d7d55af7fb66`. Its owner reports a native
+Pong to a synthetic Ping, no live VMHello and no verified fallback response.
+Its MIT license was added at `65b40f8c584472cec080d26f7ad576603b5fd71f`.
+It is not a build input. The observation phase needs no new toolchain or
+engine. A future viewer dependency would require a reviewed full revision
+and a workspace Rust bump from 1.88 to at least 1.94. HIRD never loads the
+Windows plug-in. IronRDP synthetic tests drive the DVC client. The loopback
+test substitutes the RDP worker at its relay queue and uses a real core,
+attach connection and viewer.
+
+Run `cargo test -p hird-hub --lib relay_observer_latency -- --ignored --nocapture`
+for 200 synthetic VMHello openings over loopback. The provisional p95 budget
+is 5 ms per host for local queue and dispatch, 10 ms combined. Use monotonic
+timing on each host and round trips across hosts. Report sizes separately.
+Serialization alone takes 524 ms for 64 KiB at 1 Mbit/s. Large messages also
+wait for piece credits. Use the P717 rig for picture contention.
+
+**Manual check after release.** On the owner's Cloud PC, make two fresh
+connections with the same viewer and network. First leave observation off,
+open Teams and time how long ordinary media takes to work. Then enable
+observation, disconnect, reconnect and repeat. Check for the observed offer,
+a timeout or an oversize count. Compare time to ordinary media, including
+any failure. Change drivers or hide the owner and check that the second
+viewer sees no inherited offer. Turn observation off and reconnect. Report
+only builds, safe status, elapsed times, sizes and counts. Never collect
+raw frames, identities or sign-in content. No Cloud PC or call success has
+been verified by the automated tests.
 
 ### Session checks
 

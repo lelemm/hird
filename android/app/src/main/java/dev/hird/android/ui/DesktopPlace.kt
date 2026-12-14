@@ -180,6 +180,7 @@ internal fun DesktopPlace(
                     T("Sign-in options", LocalType.current.title)
                     T("Changing method disconnects everyone on this desktop.", color = c.muted)
                     Methods(d) { act { answer(it) } }
+                    TeamsObservation(d, send)
                     DesktopCertificate(e)
                 }
             }

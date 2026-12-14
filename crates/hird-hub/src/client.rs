@@ -35,6 +35,7 @@ use hird_protocol::frame::Frame;
 use hird_protocol::message_chunks;
 use hird_protocol::rpc::{ErrorCode, ErrorObject, Message, RpcId};
 
+mod desktop;
 mod realtime;
 pub use realtime::RealtimeListener;
 pub use crate::attach_writer::{RealtimeSender, RealtimeUnavailable};
@@ -46,6 +47,8 @@ pub struct Disconnected;
 
 /// A connection to a hub.
 pub struct HubClient {
+    observer: Mutex<Option<desktop::Route>>,
+    relay_wake: desktop::Wake,
     routes: realtime::Routes,
     outgoing: crate::attach_writer::Sender,
     incoming: mpsc::Receiver<Message>,
@@ -166,6 +169,9 @@ impl HubClient {
         let compression = Compression::default();
         let (reading, writing) = (compression.clone(), compression.clone());
         let close = Arc::new(tokio::sync::Notify::new());
+        let waker = Arc::new(Mutex::new(waker));
+        let relay_wake = Self::relay_waker(&waker);
+        let waker = move || if let Ok(w) = waker.lock() { w() };
         let (alive, closed) = (connected.clone(), close.clone());
         std::thread::Builder::new().name("hird-hub-client-pipe".into()).spawn(move || {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -208,6 +214,8 @@ impl HubClient {
         })?;
         Ok(Self {
             outgoing: out_tx,
+            observer: Mutex::default(),
+            relay_wake,
             routes,
             incoming: in_rx,
             data,
@@ -292,6 +300,11 @@ impl HubClient {
         Ok(client)
     }
 
+    fn relay_waker(waker: &Arc<Mutex<impl Fn() + Send + 'static>>) -> desktop::Wake {
+        let waker = waker.clone();
+        Arc::new(move || if let Ok(w) = waker.lock() { w() })
+    }
+
     fn start(
         reader: impl Read + Send + 'static,
         writer: impl Write + Send + 'static,
@@ -316,6 +329,7 @@ impl HubClient {
         let (reading, writing) = (compression.clone(), compression.clone());
         let alive = connected.clone();
         let writing_activity = liveness.clone();
+        let relay_wake = Self::relay_waker(&waker);
         let on_write_failure = waker.clone();
         let wake_writer = move || if let Ok(w) = on_write_failure.lock() { w() };
         let waker = move || if let Ok(w) = waker.lock() { w() };
@@ -365,6 +379,8 @@ impl HubClient {
         })?;
         Ok(Self {
             outgoing: out_tx,
+            observer: Mutex::default(),
+            relay_wake,
             routes,
             incoming: in_rx,
             data,

@@ -634,6 +634,18 @@ impl HubLink for HubAttach {
         }
     }
 
+    fn start_relay(&mut self, stream: hird_protocol::StreamId) -> bool {
+        self.slot.lock().is_ok_and(|g| g.client.as_ref().is_some_and(|c| c.start_relay(stream)))
+    }
+
+    fn stop_relay(&mut self, stream: hird_protocol::StreamId) {
+        if let Ok(g) = self.slot.lock() && let Some(c) = &g.client { c.stop_relay(stream); }
+    }
+
+    fn relay_status(&mut self, stream: hird_protocol::StreamId) -> Option<String> {
+        self.slot.lock().ok()?.client.as_ref()?.relay_status(stream)
+    }
+
     fn pace_pictures(&mut self, stream: Option<hird_protocol::StreamId>) -> bool {
         self.slot.lock().is_ok_and(|g| g.client.as_ref().is_some_and(|c| c.pace_pictures(stream)))
     }
@@ -664,6 +676,18 @@ impl HubLink for SharedAttach {
         if let Ok(mut a) = self.0.lock() {
             a.send_data(stream, bytes);
         }
+    }
+
+    fn start_relay(&mut self, stream: hird_protocol::StreamId) -> bool {
+        self.0.lock().is_ok_and(|mut a| a.start_relay(stream))
+    }
+
+    fn stop_relay(&mut self, stream: hird_protocol::StreamId) {
+        if let Ok(mut a) = self.0.lock() { a.stop_relay(stream); }
+    }
+
+    fn relay_status(&mut self, stream: hird_protocol::StreamId) -> Option<String> {
+        self.0.lock().ok()?.relay_status(stream)
     }
 
     fn pace_pictures(&mut self, stream: Option<hird_protocol::StreamId>) -> bool {

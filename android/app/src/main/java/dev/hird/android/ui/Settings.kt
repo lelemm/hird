@@ -498,7 +498,7 @@ private fun SettingsAction(a: JsonObject, fields: Map<String, String>?, send: (S
 
 /** A neutral switch: the track in primary text when on (no accent colour). */
 @Composable
-private fun Switch(on: Boolean, enabled: Boolean) {
+internal fun Switch(on: Boolean, enabled: Boolean) {
     val c = LocalHird.current
     val metrics = LocalMetrics.current
     val track = if (on) c.accent else c.rule

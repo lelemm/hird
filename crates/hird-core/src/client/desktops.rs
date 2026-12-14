@@ -35,7 +35,8 @@ impl Client {
         self.desktops.selected = Some(key);
     }
     pub fn desktop_open(&mut self, size: Size) {
-        self.desktop_open_with_pacing(size, false);
+        let observe = self.desktops.selected.as_ref().and_then(|key| self.desktops.entries.get(key)).is_some_and(|entry| entry.observe_teams);
+        self.desktop_open_with_pacing(size, observe);
     }
 
     /// Request a small picture window when this viewer needs low-latency DATA.
@@ -55,6 +56,7 @@ impl Client {
                 atomic_pictures: true,
                 adaptive_tiles: true,
                 client_pointer: true,
+                teams_relay: true,
                 desktop,
                 width: size.width,
                 height: size.height,
@@ -73,6 +75,34 @@ impl Client {
             update.shape = update.shape.or(previous.shape);
         }
         self.desktops.pointer = Some(update);
+    }
+
+    pub fn desktop_observe_teams(&mut self, enabled: bool) {
+        if let Some(desktop) = self.desktops.selected.clone() {
+            self.desktop_request(
+                n::DESKTOP_OBSERVE_TEAMS,
+                json!(DesktopObserveTeamsParams { desktop, enabled }),
+                Request::Command,
+            );
+        }
+    }
+
+    pub(super) fn stop_desktop_relay(&mut self) {
+        if let Some(stream) = self.desktops.relay_stream.take() {
+            self.link.stop_relay(stream);
+        }
+        self.desktops.relay_status = None;
+    }
+
+    pub(super) fn poll_desktop_relay(&mut self) -> bool {
+        if let Some(stream) = self.desktops.relay_stream
+            && let Some(status) = self.link.relay_status(stream)
+            && self.desktops.relay_status.as_ref() != Some(&status)
+        {
+            self.desktops.relay_status = Some(status);
+            return true;
+        }
+        false
     }
 
     pub fn desktop_answer(&mut self, answer: DesktopAnswer) {
@@ -137,6 +167,7 @@ impl Client {
         );
     }
     pub fn desktop_hide(&mut self) {
+        self.stop_desktop_relay();
         self.desktop_release();
         self.desktops.generation += 1;
         self.desktops.selected = None;
@@ -172,6 +203,7 @@ impl Client {
     /// `hub/desktop/moved`: the hub joined this window's stream to the same machine's session.
     pub(super) fn desktop_moved(&mut self, p: DesktopMovedParams) {
         if self.desktops.stream == Some(p.stream) {
+            self.stop_desktop_relay();
             self.desktop_adopt(p.desktop);
         }
     }
@@ -215,6 +247,17 @@ impl Client {
                     self.desktop_adopt(p.desktop);
                     self.desktops.stream = Some(p.stream);
                     self.desktops.frames.retain(|s, _| *s == p.stream);
+                    if let Some(stream) = p.relay_stream
+                        && p.stream.0 & RELAY_STREAM_BIT == 0
+                        && stream.0 == (p.stream.0 | RELAY_STREAM_BIT)
+                    {
+                        if self.link.start_relay(stream) {
+                            self.desktops.relay_stream = Some(stream);
+                        } else {
+                            self.desktops.relay_status =
+                                Some("Teams observation unavailable.".into());
+                        }
+                    }
                 }
                 Ok(p) => self.hide_stream(p.stream),
                 Err(_) if current => {
@@ -260,6 +303,113 @@ mod tests {
             None
         }
     }
+
+    #[derive(Default)]
+    struct RelayLink {
+        requests: Vec<(String, Value)>,
+        routes: Vec<(StreamId, bool)>,
+        input: Vec<(StreamId, Vec<u8>)>,
+    }
+
+    impl HubLink for Rc<RefCell<RelayLink>> {
+        fn send(&mut self, m: Message) {
+            if let Message::Request { method, params, .. } = m {
+                self.borrow_mut().requests.push((method, params));
+            }
+        }
+        fn poll(&mut self) -> Option<Message> {
+            None
+        }
+        fn start_relay(&mut self, stream: StreamId) -> bool {
+            self.borrow_mut().routes.push((stream, true));
+            true
+        }
+        fn stop_relay(&mut self, stream: StreamId) {
+            self.borrow_mut().routes.push((stream, false));
+        }
+        fn relay_status(&mut self, _: StreamId) -> Option<String> {
+            Some("Waiting".into())
+        }
+        fn poll_data(&mut self) -> Option<(StreamId, Vec<u8>)> {
+            self.borrow_mut().input.pop()
+        }
+    }
+
+    #[test]
+    fn relay_follows_only_a_granted_current_open_and_never_reaches_other_consumers() {
+        let link = Rc::new(RefCell::new(RelayLink::default()));
+        let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("observer"));
+        client.desktop_select(crate::desktops::address("lab".into(), "host").unwrap());
+        client.desktop_open(Size {
+            width: 1024,
+            height: 768,
+            scale: None,
+        });
+        assert_eq!(link.borrow().requests.last().unwrap().1["teamsRelay"], true);
+        let relay = StreamId(2 | RELAY_STREAM_BIT);
+        let generation = client.desktops.generation;
+        let reply = json!({"stream":2,"relayStream":relay,"desktop":{
+            "target":"lab","host":"host","port":3389,"kind":"typed","state":"connected",
+            "observeTeams":true
+        }});
+        let mut stale = reply.clone();
+        stale["stream"] = json!(1);
+        stale["relayStream"] = json!(1 | RELAY_STREAM_BIT);
+        client.desktop_reply(Request::Open, generation - 1, Ok(stale));
+        assert!(link.borrow().routes.is_empty());
+        let check_drop = |client: &mut Client| {
+            link.borrow_mut().input.push((relay, vec![1, 2, 3]));
+            assert!(client.take_terminal_data().is_empty());
+            assert!(client.take_tunnel_data().is_empty());
+            assert!(client.desktops.frames.is_empty());
+        };
+        check_drop(&mut client);
+        client.desktop_reply(Request::Open, generation, Ok(reply));
+        assert_eq!(link.borrow().routes, [(relay, true)]);
+        assert!(client.poll_desktop_relay());
+        assert!(!client.poll_desktop_relay());
+        assert_eq!(client.desktops.teams_status(), Some("Waiting"));
+        check_drop(&mut client);
+
+        link.borrow_mut().requests.clear();
+        client.desktop_observe_teams(false);
+        assert_eq!(
+            link.borrow().requests,
+            [(
+                n::DESKTOP_OBSERVE_TEAMS.into(),
+                json!({"target":"lab","host":"host","port":3389,"enabled":false})
+            )]
+        );
+        assert_eq!(client.desktops.stream, Some(StreamId(2)));
+        assert_eq!(link.borrow().routes, [(relay, true)]);
+        client.desktop_hide();
+        assert_eq!(link.borrow().routes, [(relay, true), (relay, false)]);
+        assert_eq!(client.desktops.teams_status(), None);
+        check_drop(&mut client);
+    }
+
+    #[test]
+    fn ignores_mismatched_relay_grants_and_stops_on_rebind() {
+        let link = Rc::new(RefCell::new(RelayLink::default()));
+        let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("observer"));
+        let key = crate::desktops::address("lab".into(), "host").unwrap();
+        for relay in [
+            StreamId(2),
+            StreamId(3 | RELAY_STREAM_BIT),
+            StreamId(2 | RELAY_STREAM_BIT),
+        ] {
+            client.desktop_select(key.clone());
+            let reply = json!({"stream":2,"relayStream":relay,"desktop":{
+                "target":"lab","host":"host","port":3389,"kind":"typed","state":"connected"
+            }});
+            client.desktop_reply(Request::Open, client.desktops.generation, Ok(reply));
+        }
+        client.connection_lost();
+        let relay = StreamId(2 | RELAY_STREAM_BIT);
+        assert_eq!(link.borrow().routes, [(relay, true), (relay, false)]);
+        assert_eq!(client.desktops.teams_status(), None);
+    }
+
     #[test]
     fn a_moved_stream_selects_the_session_it_joined() {
         let mut client = Client::new(Box::new(Capture(Default::default())), "test", ClientId::new("moved"));
