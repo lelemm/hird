@@ -139,6 +139,12 @@ The local hub then runs as the `systemd --user` unit `hird-hub.service` from a c
 ([17](17-updates.md#on-this-computer-on-linux)).
 For a per-user install, the window can [download and install updates](#updating-on-linux-p436).
 
+The workspace declares Rust 1.94 for SlimCore. The locked egui desktop stack
+requires Rust 1.95 or later. Desktop viewer builds also need CMake and Ninja
+for bundled Opus. On Debian or Ubuntu, install `libasound2-dev cmake ninja-build`.
+For Windows GNU cross-builds, also install the MinGW-w64 GCC and binutils.
+The headless hub can build without the viewer's native dependencies.
+
 For a test build from source, set the numeric id from the Windows hub's `hird.exe --version`
 when compiling. For example, to attach to `hird 0.1.0+1067`, use workspace version `0.1.0`:
 

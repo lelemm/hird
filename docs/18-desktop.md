@@ -747,10 +747,8 @@ SCPie protocol, IronRDP adapter and upgrade guide in lelemm/slimcore-rs at
 `dce116fdf6360024f5d6ab43f404d7d55af7fb66`. Its owner reports a native
 Pong to a synthetic Ping, no live VMHello and no verified fallback response.
 Its MIT license was added at `65b40f8c584472cec080d26f7ad576603b5fd71f`.
-It is not a build input. The observation phase needs no new toolchain or
-engine. A future viewer dependency would require a reviewed full revision
-and a workspace Rust bump from 1.88 to at least 1.94. HIRD never loads the
-Windows plug-in. IronRDP synthetic tests drive the DVC client. The loopback
+The observer needs only the relay and still sends no engine messages.
+IronRDP synthetic tests drive the DVC client. The loopback
 test substitutes the RDP worker at its relay queue and uses a real core,
 attach connection and viewer.
 
@@ -771,6 +769,18 @@ viewer sees no inherited offer. Turn observation off and reconnect. Report
 only builds, safe status, elapsed times, sizes and counts. Never collect
 raw frames, identities or sign-in content. No Cloud PC or call success has
 been verified by the automated tests.
+
+### Teams viewer build dependencies
+
+Desktop viewers and Android JNI builds resolve SlimCore at full revision
+`bfcdce1307ba5522ee993265cda42c1b8ced1459`. The workspace requires Rust 1.94
+or later. The existing egui desktop stack requires Rust 1.95. The viewer enables `slimcore-core` with defaults disabled and
+`keying` plus `platform-video`. Keying enables SRTP and Opus voice. The platform
+video API includes the viewer API and leaves codec implementation to the
+platform. The Android JNI build adds `slimcore-android`. The headless hub and
+hirdd do not use SlimCore.
+This dependency stage adds no media startup or device access. See the
+[third-party notices](third-party.md) and [build prerequisites](install.md#using-it).
 
 ### Session checks
 
