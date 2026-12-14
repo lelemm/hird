@@ -213,12 +213,13 @@ function integer(v: unknown, what: string): number {
 }
 
 /** A pointer action through the tab's agent input, with the picture asked for after it. */
-async function pointer(tab: TabDriver, o: { observation?: string | null; observe?: boolean | null }, points: Point[] | null,
+async function pointer(tab: TabDriver, o: { observation?: string | null; observe?: boolean | null }, points: Point[] | (() => Promise<Point[]>),
   act: (steps: Steps, at: Point[]) => Promise<void>): Promise<{ picture?: BrowserScreenshot }> {
   const side = tab.agent();
   await side.input.run(async steps => {
-    // Resolved inside the queue, so an earlier action's scroll counts against this one's picture.
-    const at = points ? await side.pictures.resolve(tab.send, o.observation, points) : [];
+    // Resolved inside the queue, so an earlier action's scroll counts against this one's picture,
+    // and an element is found (and scrolled into view) right before it is clicked.
+    const at = Array.isArray(points) ? await side.pictures.resolve(tab.send, o.observation, points) : await points();
     steps.check();
     await act(steps, at);
   });
@@ -258,10 +259,9 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
       return { kind, ...(await tab.agent().pictures.capture(tab.send, format, area)) };
     }
     case "click": {
-      // A click by ref or selector is located before it joins the queue; a point is used as given.
-      const at = action.x !== undefined && action.x !== null && action.y !== undefined && action.y !== null
-        ? { x: action.x, y: action.y } : await centre(tab, action.ref, action.selector);
-      await tab.agent().input.run(s => click(s, at, "left", 1, 0));
+      // A click by ref or selector finds its element in its turn in the queue; a point is used as given.
+      const point = action.x !== undefined && action.x !== null && action.y !== undefined && action.y !== null ? { x: action.x, y: action.y } : null;
+      await tab.agent().input.run(async s => click(s, point ?? await centre(tab, action.ref, action.selector), "left", 1, 0));
       return { kind };
     }
     case "pointerClick": {
@@ -271,9 +271,8 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
       const modifiers = modifierMask(action.modifiers);
       const atPoint = action.x !== undefined && action.x !== null && action.y !== undefined && action.y !== null;
       if (!atPoint && action.observation) throw pageError("observation goes with x and y, not with ref or selector.");
-      const target = atPoint ? null : await centre(tab, action.ref, action.selector);
-      const r = await pointer(tab, action, atPoint ? [{ x: action.x!, y: action.y! }] : null,
-        (s, at) => click(s, target ?? at[0], button, count, modifiers));
+      const r = await pointer(tab, action, atPoint ? [{ x: action.x!, y: action.y! }] : async () => [await centre(tab, action.ref, action.selector)],
+        (s, at) => click(s, at[0], button, count, modifiers));
       return { kind, ...r };
     }
     case "move": {

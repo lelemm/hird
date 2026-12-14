@@ -190,3 +190,24 @@ test("a picture taken while the page keeps moving gets no observation", async ()
   const send = async (method: string, params?: any) => { if (method === "Page.captureScreenshot") p.state.scrollY += 10; return p.send(method, params); };
   await assert.rejects(o.capture(send, "jpeg"), /kept changing while the picture was taken \(the page scrolled/);
 });
+
+test("an element click finds its element in its turn, after the action before it", async () => {
+  const { runOnTab, agentSide } = await import("../src/browser/actions.js");
+  const sent: string[] = [];
+  const send = async (method: string, params?: any) => {
+    sent.push(method === "Input.dispatchMouseEvent" ? params.type : method);
+    if (method === "Runtime.evaluate") return { result: { value: { x: 5, y: 5 } } };
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 800, clientHeight: 600, pageX: 0, pageY: 0, zoom: 1, scale: 1 } };
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: "L", url: "http://x/" } } };
+    return {};
+  };
+  const side = agentSide(send, () => "tb-1");
+  const tab = { send, state: () => ({ tab: "tb-1", url: "http://x/", title: "", loading: false }), diagnostics: () => [],
+    navigate: async () => {}, history: async () => {}, waitLoad: async () => ({ tab: "tb-1", url: "", title: "", loading: false }), agent: () => side } as any;
+  const dragging = runOnTab(tab, { kind: "drag", tab: "tb-1", path: [{ x: 0, y: 0 }, { x: 200, y: 0 }] } as any);
+  const clicking = runOnTab(tab, { kind: "click", tab: "tb-1", ref: "e1" } as any);
+  await Promise.all([dragging, clicking]);
+  const released = sent.indexOf("mouseReleased");
+  const located = sent.indexOf("Runtime.evaluate");
+  assert.ok(released >= 0 && located > released, sent.join(" "));
+});
