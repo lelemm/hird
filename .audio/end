@@ -1,0 +1,4 @@
+set -eu
+systemctl --user stop hird-audio-other || true
+.audio/vm 'shutdown /s /t 0 /f' || true
+bash .audio/cleanup-local

@@ -1,0 +1,11 @@
+set -eu
+systemd-run --user --unit=hird-audio-vm-lock --collect flock -n /tmp/hird-winvm.lock sleep infinity
+sleep .5
+systemctl --user is-active hird-audio-vm-lock
+v() { virsh -c qemu:///system "$@"; }
+v domstate windows11-pro
+v snapshot-list windows11-pro
+test "$(v domstate windows11-pro)" = 'shut off'
+test "$(v snapshot-list windows11-pro --name|grep -c .)" -eq 4
+v snapshot-create-as windows11-pro hird-audio-probe
+v start windows11-pro

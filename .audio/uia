@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+import subprocess as sp,xml.etree.ElementTree as ET,re,sys
+def adb(*args):
+ return sp.check_output(['.audio/adb','shell',*args])
+adb('uiautomator','dump','/data/local/tmp/hird-layout.xml')
+root=ET.fromstring(adb('cat','/data/local/tmp/hird-layout.xml'))
+for n in root.iter('node'):
+ a=n.attrib
+ t=a['text'] or a['content-desc']
+ if not t:continue
+ x,y,w,h=map(int,re.findall(r'\d+',a['bounds']))
+ if len(sys.argv)>1:
+  if re.search(sys.argv[1],t,re.I):
+   adb('input','tap',str((x+w)//2),str((y+h)//2));break
+ else:print((x+w)//2,(y+h)//2,t[:55])

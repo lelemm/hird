@@ -1,0 +1,8 @@
+set -eu
+source .audio/env
+export ANDROID_EMULATOR_HOME=$PWD/.audio/emu-home ANDROID_ADB_SERVER_PORT=5049
+export HOME=$PWD/.audio/emu-home
+mkdir -p "$HOME"
+unset DISPLAY WAYLAND_DISPLAY
+adb -P 5049 start-server
+exec nice -n5 "$ANDROID_HOME/emulator/emulator" -avd yaac-phone -port 5584 -no-snapshot -read-only -no-window -no-audio -no-boot-anim -no-metrics -gpu swiftshader_indirect -cores 2 -memory 2560 -camera-front none -camera-back none

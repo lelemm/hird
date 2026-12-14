@@ -1,0 +1,23 @@
+set -eu
+ln -f .audio/dual-test .audio/resize-test
+systemd-run --user --collect --unit=hird-audio-null --working-directory="$PWD" /bin/bash .audio/pwstart
+bash .audio/mkmarkers >.audio/mklog 2>&1 &
+pid=$!
+bash .audio/go >.audio/warm2 2>&1 &
+active=$!
+wait $pid
+.audio/task sizing >.audio/sizeinit 2>&1
+sleep 17
+if [[ /proc/$active/exe -ef .audio/resize-test ]];then kill "$active"; fi
+wait "$active" || true
+bash .audio/freestruct >.audio/structlog 2>&1 || true
+cp .audio/fmeta .audio/freeboth
+ONE=1 bash .audio/freestruct >.audio/onelog 2>&1 || true
+bash .audio/ackrun two DUAL=35
+bash .audio/ackrun high HIGH=1
+bash .audio/ackrun both HIGH=1 VOLUME=1 DUAL=35
+bash .audio/ackrun vol VOLUME=1
+bash .audio/ackrun pair PAIR=1
+bash .audio/ackrun flat FLAT=1
+bash .audio/ackrun fulldims FLAT=1 DIMS=1 PAIR=1
+bash .audio/ackrun buildno BUILD=2600

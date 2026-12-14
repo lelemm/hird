@@ -1,0 +1,32 @@
+from pathlib import Path
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('let mut resize = Resize::default();','''let mut resize = Resize::default();
+    let mut held=Vec::<Vec<u8>>::new();
+    let mut until=None;
+    let hold=std::env::var_os("HOLD").is_some();''',1).replace('let outputs = stage.process(&mut','let mut outputs = stage.process(&mut',1)
+s=s.replace('let step=apply(','''if let Some((kind,ty))=channel && (ty==13 || ty==255) && let Ok(ctx)=ironrdp_pdu::mcs::decode_send_data_indication(&payload){
+                    let offset=if kind=="svc"{8}else if ctx.user_data.get(8)==Some(&0x30){10}else{11};
+                    if let Some(w)=ctx.user_data.get(offset..) && w.first()==Some(&13) && w.len()>12{
+                        for o in &mut outputs{
+                            if let ActiveStageOutput::ResponseFrame(f)=o && f.len()>=8{
+                                let a=&f[f.len()-8..];
+                                if a[0]==5 {eprintln!("confirm {} block={} stamp={} match={} delay={} held={}",us(),w[8],u16::from_le_bytes([w[4],w[5]]),a[6]==w[8],u16::from_le_bytes([a[4],a[5]]).wrapping_sub(u16::from_le_bytes([w[4],w[5]])),until.is_some());
+                                if until.is_some(){held.push(std::mem::take(f));}}
+                            }
+                        }
+                    }
+                }
+                let step=apply(''',1)
+s=s.replace('reactivate(&mut framed, &mut stage, &mut activation)?;', '''reactivate(&mut framed, &mut stage, &mut activation)?;
+                        until=None;''',1)
+s=s.replace('let caps = stage.display_control_capabilities();','''if until.is_none_or(|d|Instant::now()>=d){
+            until=None;
+            for f in held.drain(..){framed.write_all(&f).unwrap();eprintln!("released {}",us());}
+        }
+        let caps = stage.display_control_capabilities();''',1)
+s=s.replace('let frame = frame.map_err(|e| Failure::Other(format!("The resize','if hold{until=Some(Instant::now()+std::time::Duration::from_millis(150));}\n            let frame = frame.map_err(|e| Failure::Other(format!("The resize',1)
+s=s.replace('let pdu = framed.read_by_hint(hint)','let _=hint; let (action,pdu) = framed.read_pdu()').replace('if let Ok(ctx)=ironrdp_pdu::mcs::decode_send_data_indication(&pdu)','eprintln!("during {} {action:?} {}",us(),pdu.len()); if action==ironrdp_pdu::Action::FastPath {continue;} if let Ok(ctx)=ironrdp_pdu::mcs::decode_send_data_indication(&pdu)')
+p.write_text(s)
+p=Path('crates/hird-rdp/tests/audio_resize.rs')
+s=p.read_text().replace('count >= 100','count >= 48').replace('changes == 4','changes == 24').replace('changes == 1','changes % 4 == 1').replace('changes == 2 {','changes % 4 == 2 {').replace('changes == 3','changes % 4 == 3')
+p.write_text(s)

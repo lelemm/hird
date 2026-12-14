@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+import subprocess,time,statistics
+clock=lambda:time.time_ns()//1000
+p=subprocess.Popen(['.audio/adb','shell','-T','while read x; do date +%s%N; done'],stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+samples=[]
+for _ in range(51):
+ t0=clock()
+ p.stdin.write(b'x\n');p.stdin.flush()
+ t=int(p.stdout.readline().strip())//1000
+ t1=clock()
+ samples.append((t1-t0,t-(t1+t0)//2))
+p.stdin.close();p.wait(timeout=2)
+print(t1,sorted(samples)[:3],'offset_us',statistics.median(t for _,t in sorted(samples)[:5]))

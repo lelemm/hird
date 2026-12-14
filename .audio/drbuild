@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+source .audio/env
+test -z "$(git diff --name-only)"
+git apply .audio/hooks5.patch
+python .audio/acktrace;python .audio/drain;python .audio/metacaps;python .audio/dual;python .audio/drmeta
+git diff --name-only > .audio/rig-files
+trap 'git restore --worktree $(cat .audio/rig-files)' EXIT
+ionice -c3 nice -n15 cargo --config 'profile.test.package.hird-rdp.opt-level=2' test -j1 --locked -p hird-rdp --test audio_resize --no-run >.audio/resize-build 2>&1
+f=$(grep 'Executable ' .audio/resize-build|sed -En 's/.*\((.*audio_resize-[0-9a-f]+)\).*/\1/p'|tail -1)
+ln -f "$f" .audio/resize-test

@@ -1,0 +1,10 @@
+set -eu
+name=$1
+readarray -t t <.audio/"$name".times
+for i in 0 1;do
+  a=${t[i]}
+  b=${t[i+1]}
+  python .audio/hops .audio/hub.log "$a" "$b"
+  python .audio/analyse .audio/"$name".log "$a" "$b"
+  python .audio/pictures .audio/hub.log .audio/"$name".log "$a" "$b" 1
+done

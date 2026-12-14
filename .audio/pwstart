@@ -1,0 +1,14 @@
+set -eu
+mkdir -p -m700 .audio/pw/config/pipewire/pipewire.conf.d
+cat >.audio/pw/config/pipewire/pipewire.conf.d/null.conf <<'PW'
+context.objects = [
+ { factory = adapter args = { factory.name = support.null-audio-sink node.name = hird-null media.class = Audio/Sink audio.position = [ FL FR ] } }
+]
+PW
+source .audio/pwenv
+pipewire >.audio/pwlog 2>&1 &
+pid=$!
+trap 'kill "$pid"' EXIT
+sleep .5
+wireplumber -p policy >.audio/wplog 2>&1 &
+wait

@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eu
+source .audio/env
+name=$1
+port=${2:-47392}
+seconds=${3:-180}
+systemd-run --user --unit=hird-audio-other --collect --working-directory="$PWD" --property=StandardOutput=file:$PWD/.audio/"$name".log --property=StandardError=inherit /bin/bash .audio/other "$port" "$seconds"

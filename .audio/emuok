@@ -1,0 +1,11 @@
+set -eu
+n=0
+while ((n<7));do
+ mem=$(awk '/MemAvailable/{print $2}' /proc/meminfo)
+ psi=$(awk -F'[= ]' 'NR==1{print $3}' /proc/pressure/memory)
+ io=$(awk -F'[= ]' 'NR==1{print $3}' /proc/pressure/io)
+ echo "$mem $psi $io"
+ if awk -v m="$mem" -v p="$psi" -v io="$io" 'BEGIN{exit !(m>6291456 && p<1 && io<5)}';then n=$((n+1));else n=0;fi
+ if ((n<7));then sleep 5;fi
+done
+bash .audio/emustart

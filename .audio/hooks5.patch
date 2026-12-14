@@ -1,0 +1,392 @@
+diff --git a/crates/hird-app/src/desktop_audio.rs b/crates/hird-app/src/desktop_audio.rs
+index 576cd4ab..d0cffb6b 100644
+--- a/crates/hird-app/src/desktop_audio.rs
++++ b/crates/hird-app/src/desktop_audio.rs
+@@ -33,6 +33,7 @@ pub struct Output {
+     rate: AtomicU32,
+     device_channels: AtomicU32,
+     device_path: AtomicU32,
++    marker_history: AtomicU64, // RIG
+     read: AtomicU64,
+     write: AtomicU64,
+     phase: AtomicU64,
+@@ -72,6 +73,7 @@ impl Default for Output {
+             rate: AtomicU32::new(48000),
+             device_channels: AtomicU32::new(0),
+             device_path: AtomicU32::new(0),
++            marker_history: AtomicU64::new(0), // RIG
+             read: AtomicU64::new(0),
+             write: AtomicU64::new(0),
+             phase: AtomicU64::new(0),
+@@ -305,6 +307,23 @@ impl Output {
+                 Relaxed,
+             );
+         }
++        // BEGIN RIG
++        if channels == 2 && trace {
++            let mut peak=[0u16,0u16];
++            for pair in samples.chunks_exact(2) {
++                for i in 0..2 { peak[i]=peak[i].max(pair[i].unsigned_abs()); }
++            }
++            let side=match peak {
++                [l,r] if l>10000 && r<1000 => 1,
++                [l,r] if r>10000 && l<1000 => 2,
++                _ => 0
++            };
++            let history=self.marker_history.load(Relaxed);
++            if side!=0 && history&3 != side {
++                self.marker_history.store(history.wrapping_shl(2)|side,Relaxed);
++            }
++        }
++        // END RIG
+         self.read.fetch_max(pos, Release);
+         if self.generation.load(Acquire) != generation || !self.active() {
+             samples.fill(0);
+@@ -401,3 +420,19 @@ impl crate::app::HirdApp {
+         let _ = native;
+     }
+ }
++
++pub(crate) fn rig_log(s: String) {
++    #[cfg(target_os = "android")]
++    {
++        use std::io::Write;
++        if let Ok(mut f) = std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open("/data/data/dev.hird.android/files/rig-metrics")
++        {
++            let _ = writeln!(f, "{s}");
++        }
++    }
++    #[cfg(not(target_os = "android"))]
++    eprintln!("{s}");
++}
+diff --git a/crates/hird-app/src/desktop_audio/decode.rs b/crates/hird-app/src/desktop_audio/decode.rs
+index e4a697c8..a4ae8733 100644
+--- a/crates/hird-app/src/desktop_audio/decode.rs
++++ b/crates/hird-app/src/desktop_audio/decode.rs
+@@ -239,6 +239,10 @@ struct Sample {
+     arrival: u64,
+     decoded: u64,
+     decode_us: u64,
++    marker: bool,
++    side: u8,
++    separation_db: u32,
++    adts: bool,
+     bytes: usize,
+     target: u32,
+     buffered: u64,
+@@ -282,6 +286,9 @@ impl Worker {
+                 decoder = None;
+                 pending.clear();
+                 errors += 1;
++                if errors % 50 == 1 {
++                    super::rig_log(format!("decode_errors={errors}"));
++                }
+                 continue;
+             };
+             if item.generation != out.generation.load(Acquire) || !out.active() {
+@@ -329,6 +336,9 @@ impl Worker {
+                 decoder = None;
+                 pending.clear();
+                 errors += 1;
++                if errors % 50 == 1 {
++                    super::rig_log(format!("decode_errors={errors}"));
++                }
+                 continue;
+             };
+             let rate = p.codec.sample_rate();
+@@ -345,7 +355,11 @@ impl Worker {
+             };
+             if self.diagnostics.load(Acquire) {
+                 let now = unix_us();
++                let energy = |side:usize| pcm[..n].chunks_exact(2).map(|f|f64::from(f[side]).powi(2)).sum::<f64>();
++                let (l,r)=(energy(0),energy(1));
+                 pending.push_back(Sample {
++                    side: if l > r {1} else {2},
++                    separation_db: (10.0*((l.max(r)+1.0)/(l.min(r)+1.0)).log10()) as u32,
+                     pos,
+                     sequence: p.sequence,
+                     received: p.received_us,
+@@ -354,6 +368,8 @@ impl Worker {
+                     sent: p.sent_us,
+                     arrival: now.saturating_sub(item.arrived.elapsed().as_micros() as u64),
+                     decoded: now,
++                    marker: pcm[..n].iter().any(|x| x.unsigned_abs() > 10000),
++                    adts: p.payload[0] == 255,
+                     decode_us: decode_start.elapsed().as_micros() as u64,
+                     bytes: item.data.len(),
+                     target: out.target_ms.load(Relaxed),
+@@ -381,8 +397,10 @@ impl Worker {
+             }
+             let write = unix_us()
+                 .saturating_sub((out.clock.elapsed().as_micros() as u64).saturating_sub(tick - 1));
+-            out.report(format!(
+-                "desktop_audio seq={} hub={} dispatched={} encoded={} sent={} arrival={} decoded={} decode_us={} write={} bytes={} target={} buffered={} missing={} late={} underruns={} dropped_samples={} corrected_samples={} channels={} device={} errors={}",
++            super::rig_log(format!(
++                "desktop_audio marker={} history={} side={} separation_db={} adts={} seq={} hub={} dispatched={} encoded={} sent={} arrival={} decoded={} decode_us={} write={} bytes={} target={} buffered={} missing={} late={} underruns={} dropped_samples={} corrected_samples={} channels={} device={} errors={}",
++                s.marker, out.marker_history.load(Relaxed),s.side,s.separation_db,
++                s.adts,
+                 s.sequence,
+                 s.received,
+                 s.dispatched,
+@@ -552,6 +570,32 @@ mod tests {
+         assert_eq!(out.target_ms.load(Relaxed), 30);
+     }
+ 
++    #[test]
++    fn measure_priming() {
++        let mut d = Decoder::new(Codec::Aac).unwrap();
++        let bytes = std::fs::read(std::env::var("HIRD_IMPULSE").unwrap()).unwrap();
++        let mut samples = Vec::new();
++        let mut src = &bytes[..];
++        while src.len() >= 7 {
++            let len =
++                ((src[3] as usize & 3) << 11) | ((src[4] as usize) << 3) | (src[5] as usize >> 5);
++            let mut pcm = [0; 2048];
++            d.decode(&packet(&src[..len]), &mut pcm).unwrap();
++            samples.extend(pcm.chunks_exact(2).map(|pair| pair[0]));
++            src = &src[len..];
++        }
++        let peak = samples
++            .iter()
++            .enumerate()
++            .max_by_key(|(_, x)| x.unsigned_abs())
++            .unwrap()
++            .0;
++        eprintln!(
++            "samples={} peak_index={peak} offset={}",
++            samples.len(),
++            peak as i64 - 2048
++        );
++    }
+     #[test]
+     fn left_and_right_survive_rate_and_clock_correction_until_the_device() {
+         for rate in [44100, 48000] {
+diff --git a/crates/hird-app/src/desktop_ui/picture.rs b/crates/hird-app/src/desktop_ui/picture.rs
+index 8f49473c..927317d5 100644
+--- a/crates/hird-app/src/desktop_ui/picture.rs
++++ b/crates/hird-app/src/desktop_ui/picture.rs
+@@ -68,7 +68,10 @@ pub(super) struct Picture {
+ }
+ impl Picture {
+     fn apply(&mut self, ctx: &egui::Context, p: Patch) -> bool {
+-        let h = p.header;
++        let h = p.header;eprintln!("pout {}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros());
++        if h.x==0 && h.y==0 && p.image.pixels[0].g()>180 && p.image.pixels[0].r()<70 {
++            eprintln!("flash={}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros());
++        }
+         let size = [usize::from(h.screen_width), usize::from(h.screen_height)];
+         let opts = egui::TextureOptions::LINEAR;
+         if let Some(texture) = self.texture.as_mut().filter(|t| t.size() == size) {
+diff --git a/crates/hird-app/src/view_protocol.rs b/crates/hird-app/src/view_protocol.rs
+index aa4fe6a6..29d7ea1b 100644
+--- a/crates/hird-app/src/view_protocol.rs
++++ b/crates/hird-app/src/view_protocol.rs
+@@ -95,7 +95,7 @@ fn theme(id: &str) -> ThemeChoice {
+     }
+ }
+ 
+-fn launch(options: Options) -> crate::Launch {
++pub(crate) fn launch(options: Options) -> crate::Launch {
+     let theme = theme(&options.theme);
+     match options.mode {
+         Mode::Demo(scenario) => crate::view_controller::demo_launch(scenario, theme),
+@@ -189,6 +189,7 @@ impl ViewController {
+             let _ = self.command(&json!({"command":"desktop.invalid","payload":{"stream":stream}}).to_string());
+             return None;
+         };
++        crate::desktop_audio::rig_log(format!("pout {}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros())); if rect.x==0 && rect.y==0 && pixels[1]>180 && pixels[0]<70 {crate::desktop_audio::rig_log(format!("flash={}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros()));}
+         let mut header = [0; 16];
+         header[..4].copy_from_slice(&stream.0.to_le_bytes());
+         let mut encoded = Vec::with_capacity(13);
+@@ -462,3 +463,40 @@ pub fn resolve_android_update(build: Option<&str>) -> Result<String, String> {
+     let a = crate::updater::android_artifact(build)?;
+     Ok(serde_json::json!({ "build": a.version, "name": a.name, "url": a.url, "size": a.size, "sha256": a.sha256 }).to_string())
+ }
++#[test]
++#[ignore]
++fn audio_rig_view() {
++    use crate::view_protocol::{Options,Mode,launch};
++    use std::{time::{Instant,Duration},env};
++    let ctx=egui::Context::default();
++    let opts=Options{mode:Mode::Hub{address:env::var("RIG_ADDR").unwrap(),data_dir:env::var("RIG_DIR").unwrap().into(),startup_dir:None,expected_hub_id:None,client_hostname:None},theme:"dark".into(),input:"pointer".into(),requests:false,platform:"desktop".into(),browser_host:false,custom_fonts:false};
++    let mut app=crate::app::HirdApp::from_ctx(&ctx,launch(opts));
++    let start=Instant::now();
++    let mut last=None;
++    let mut listed=Instant::now();
++    let mut report=Instant::now();
++    while start.elapsed().as_secs()<env::var("RIG_SECS").unwrap().parse().unwrap() {
++        let now=Instant::now();
++        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.,1000.));
++        let mut raw=egui::RawInput{max_texture_side:Some(8192),screen_rect:Some(screen),time:Some(start.elapsed().as_secs_f64()),focused:true,..Default::default()};
++        raw.viewports.entry(egui::ViewportId::ROOT).or_default().focused=Some(true);
++        let mut frame=ctx.run_ui(raw,|ui|{
++            app.upkeep(ui.ctx()); app.browsers.tick(&mut app.client,None,std::time::Instant::now());
++            if app.client.desktops.selected.is_none(){
++                if let Some(key)=app.client.desktops.entries.keys().find(|k| k.host!="127.0.0.1").cloned(){
++                    crate::desktop_ui::select(&mut app,Some(key));
++                } else if listed.elapsed().as_secs()>=1{
++                    app.client.desktop_list(); listed=Instant::now();
++                }
++            }
++            let state=app.client.desktops.current().map(|e|e.state.clone());
++            if last!=state {eprintln!("RIG {state:?}");last=state;}
++            app.ui.sidebar_tab=hird_core::schedules::SidebarTab::Desktops;
++            app.ui.settings=false;
++            if report.elapsed().as_secs()>=5{eprintln!("rig {:?} stream {:?} err {:?}",app.surface(),app.client.desktops.stream,app.client.desktops.error);report=Instant::now();}
++            app.paint_window(ui);
++        });
++        frame.textures_delta.clear();
++        std::thread::sleep(Duration::from_millis(16).saturating_sub(now.elapsed()));
++    }
++}
+diff --git a/crates/hird-app/tests/android_emulator.rs b/crates/hird-app/tests/android_emulator.rs
+index e862fdeb..f4c160b2 100644
+--- a/crates/hird-app/tests/android_emulator.rs
++++ b/crates/hird-app/tests/android_emulator.rs
+@@ -221,7 +221,8 @@ fn android_emulator_rig() {
+         std::thread::sleep(Duration::from_millis(200));
+     };
+     side.request_blocking("hub/notifications/subscribe", json!({}), Duration::from_secs(10)).unwrap();
+-    side.request_blocking("hub/settings/update", json!({ "agentCallPolicy": "always" }), Duration::from_secs(10)).unwrap();
++    side.request_blocking("hub/settings/update", json!({ "agentCallPolicy": "always", "diagnosticTelemetry":true }), Duration::from_secs(10)).unwrap();
++    std::fs::write(dir.join("target_id"),&target).unwrap();
+     let mut rig = Rig { side, target, instance, cwd: daemon_home.display().to_string(), ops: 0, names: HashMap::new(), states: HashMap::new(), requests: vec![] };
+ 
+     // A thread with a transcript of some size (120 turns), a few workers, idle threads.
+@@ -238,6 +239,7 @@ fn android_emulator_rig() {
+         rig.new_thread(&format!("/fake say idle thread {i}")).unwrap();
+     }
+ 
++    let _lan = Link::start_on("127.0.0.1:47392", socket.clone(), Shape {one_way: Duration::ZERO, jitter: Duration::ZERO, bytes_per_sec: 0., ..Shape::mobile()});
+     let link = Link::start_on(&format!("127.0.0.1:{port}"), socket.clone(), Shape::mobile());
+     let tap = link.tap.clone();
+     *tap.keep.lock().unwrap() = ["hub/notifications/activity", "hub/hello", "hub/compression", "voice", "op/settle", "visibility", "requestsPatch", "hub/ping", "notify hub/notifications/requests", "Call", "call", "hub/index/rows", "hub/view/get", "hub/subscribe", "thread/subscribe", "thread/sync"]
+diff --git a/crates/hird-hub/src/client/realtime.rs b/crates/hird-hub/src/client/realtime.rs
+index d5c47a56..62af868a 100644
+--- a/crates/hird-hub/src/client/realtime.rs
++++ b/crates/hird-hub/src/client/realtime.rs
+@@ -146,6 +146,10 @@ impl Reader {
+         if last == 0 {
+             return Ok(None);
+         }
++        let value=format!("picin {} {} {}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros(),data.len(),data[0]);
++        #[cfg(target_os="android")]
++        {use std::io::Write; if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true).open("/data/data/dev.hird.android/files/rig-picture"){let _=writeln!(f,"{value}");}}
++        #[cfg(not(target_os="android"))]eprintln!("{value}");
+         Ok(Some((
+             StreamId(stream.0 & STREAM_MASK),
+             std::mem::take(data),
+diff --git a/crates/hird-hub/src/core/desktop/tiles.rs b/crates/hird-hub/src/core/desktop/tiles.rs
+index eb98b35e..fbffb43f 100644
+--- a/crates/hird-hub/src/core/desktop/tiles.rs
++++ b/crates/hird-hub/src/core/desktop/tiles.rs
+@@ -65,7 +65,7 @@ impl Sender {
+                     let mut encoder = Encoder::default();
+                     let mut size = (0, 0);
+                     while let Ok(job) = recv.recv() {
+-                        let frames = encode(&mut encoder, &mut size, job);
++                        let before=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();let frames = encode(&mut encoder, &mut size, job);if let Ok(fs)=&frames && !fs.is_empty(){eprintln!("picture {} {} {} {}",stream.0,before,std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros(),fs.iter().map(Vec::len).sum::<usize>());}
+                         let output = Output {
+                             frames,
+                             approximate: encoder.refinement().is_some(),
+diff --git a/crates/hird-rdp/src/audio.rs b/crates/hird-rdp/src/audio.rs
+index aff8cc8a..f7df751b 100644
+--- a/crates/hird-rdp/src/audio.rs
++++ b/crates/hird-rdp/src/audio.rs
+@@ -85,6 +85,7 @@ impl Playback {
+         connector = connector
+             .with_static_channel(Rdpdr::new(Box::new(NoopRdpdrBackend), "hird".into()))
+             .with_static_channel(Rdpsnd::new(Box::new(sink.clone())).with_quality_mode(QualityMode::Dynamic));
++        if std::env::var_os("RIG_SVC").is_some(){return connector.with_static_channel(dynamic);}
+         let playback = RdpsndDvcState::new(Box::new(sink)).with_quality_mode(QualityMode::Dynamic);
+         dynamic = dynamic.with_dynamic_channel(playback.channel());
+         connector.with_static_channel(dynamic)
+@@ -143,6 +144,7 @@ impl RdpsndClientHandler for Sink {
+     }
+ 
+     fn choose_formats(&self, offered: &[AudioFormat]) -> Vec<AudioFormat> {
++        eprintln!("RIG choose {} offers for {} B/s",offered.len(),self.aac_bytes_per_sec);
+         // Offer exactly one. Otherwise the server can switch to long PCM
+         // blocks even when a low-latency compressed format is available.
+         offered
+@@ -180,7 +182,7 @@ impl RdpsndClientHandler for Sink {
+ 
+     fn set_volume(&mut self, _: VolumePdu) {}
+     fn set_pitch(&mut self, _: PitchPdu) {}
+-    fn close(&mut self) {}
++    fn close(&mut self) {eprintln!("RIG close");}
+ }
+ 
+ // ironrdp-connector 0.12 has only a playback boolean. Its blocking driver
+diff --git a/crates/hird-rdp/src/worker.rs b/crates/hird-rdp/src/worker.rs
+index 0b622f0b..a4d2a959 100644
+--- a/crates/hird-rdp/src/worker.rs
++++ b/crates/hird-rdp/src/worker.rs
+@@ -246,6 +246,8 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
+         let id = connected.static_channels.get_channel_id_by_type::<DrdynvcClient>()?;
+         Some(ReassemblyGuard::new(id, endpoint.clone()))
+     });
++    let snd=connected.static_channels.get_channel_id_by_type::<ironrdp_rdpsnd::client::Rdpsnd>();
++    let dynid=connected.static_channels.get_channel_id_by_type::<DrdynvcClient>();
+     let mut stage = ActiveStageBuilder {
+         static_channels: connected.static_channels,
+         user_channel_id: connected.user_channel_id,
+@@ -277,8 +279,21 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
+                 if let Some(guard) = &mut guard && guard.check(&stage, action, &payload)? {
+                     send_relay(&mut framed, &mut stage, &guard.endpoint)?;
+                 }
++                let rig_time=Instant::now();
++                let channel=if action==ironrdp_pdu::Action::X224 {
++                    ironrdp_pdu::mcs::decode_send_data_indication(&payload).ok().and_then(|ctx| {
++                        let b=ctx.user_data.get(8..)?;
++                        if snd==Some(ctx.channel_id){return Some(("svc",*b.first()?));}
++                        if dynid==Some(ctx.channel_id) && b.len()>1 && Some(u32::from(b[1]))==stage.get_dvc::<ironrdp_rdpsnd::client::RdpsndDvc>().map(|x| x.channel_id()){
++                            return Some(("dvc",if b[0]==0x30 {*b.get(2)?}else{0xff}));
++                        }None
++                    })
++                }else{None};
+                 let outputs = stage.process(&mut image, action, &payload, framed.last_read_at()).map_err(|e| Failure::Other(format!("The remote desktop sent something unreadable: {e}")))?;
+-                match apply(&mut framed, &image, shared, wake, outputs)? {
++                if let Some((kind,ty))=channel{let ack=outputs.iter().filter_map(|o|if let ActiveStageOutput::ResponseFrame(f)=o{Some(f.len())}else{None}).sum::<usize>();eprintln!("snd {} {} {} {} {} {}",us(),kind,ty,payload.len(),ack,TUNNEL_READ.get().unwrap().elapsed().as_micros());}
++                let step=apply(&mut framed,&image,shared,wake,outputs)?;
++                if rig_time.elapsed().as_millis()>=1{eprintln!("render {} {} {}",us(),payload.len(),rig_time.elapsed().as_micros());}
++                match step {
+                     Step::Continue { logon } => {
+                         if logon && !signed_in {
+                             signed_in = true;
+@@ -287,7 +302,9 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
+                     }
+                     Step::End(reason) => return Ok(Some(reason)),
+                     Step::Reactivate => {
++                        eprintln!("RIG deactivate {}x{} audio_dvc={}",activation.width,activation.height,stage.get_dvc::<ironrdp_rdpsnd::client::RdpsndDvc>().is_some());
+                         reactivate(&mut framed, &mut stage, &mut activation)?;
++                        eprintln!("RIG reactivate {}x{} audio_dvc={}",activation.width,activation.height,stage.get_dvc::<ironrdp_rdpsnd::client::RdpsndDvc>().is_some());
+                         if image.width() != activation.width || image.height() != activation.height {
+                             image = DecodedImage::new(PixelFormat::RgbA32, activation.width, activation.height);
+                             lock(&shared.screen).reset(activation.width, activation.height);
+@@ -337,7 +354,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
+                         }
+                     }
+                 }
+-                Control::Resize { width, height, scale } => resize.request(width, height, scale)?,
++                Control::Resize { width, height, scale } => {eprintln!("layout {} {width}x{height} {scale:?}",us());resize.request(width, height, scale)?},
+                 Control::Relay => {
+                     if let Some(endpoint) = &relay {
+                         send_relay(&mut framed, &mut stage, endpoint)?;
+@@ -444,6 +461,7 @@ fn reactivate(framed: &mut TlsFramed, stage: &mut ActiveStage, a: &mut Activatio
+         let written = match sequence.next_pdu_hint() {
+             Some(hint) => {
+                 let pdu = framed.read_by_hint(hint).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { Failure::ConnectionLost } else { Failure::Other(format!("Reactivating the remote desktop failed: {e}")) })?;
++                if let Ok(ctx)=ironrdp_pdu::mcs::decode_send_data_indication(&pdu){eprintln!("RIG activation io={} bytes={}",ctx.channel_id==a.io_channel_id,ctx.user_data.len());}
+                 sequence.step(&pdu, framed.last_read_at(), &mut buf).map_err(|e| failure(&e))?
+             }
+             None => sequence.step_no_input(&mut buf).map_err(|e| failure(&e))?,
+@@ -846,3 +864,5 @@ mod tests {
+ thread_local! {
+     pub(super) static TUNNEL_READ: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+ }
++
++fn us()->u128{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros()}

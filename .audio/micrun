@@ -1,0 +1,11 @@
+set -eu
+.audio/task input >.audio/micinit 2>&1
+bash .audio/micgo >.audio/mictrial 2>&1 &
+proc=$!
+trap 'if [[ /proc/$proc/exe -ef .audio/mic-test ]];then kill "$proc";fi;wait "$proc"||true' EXIT
+for n in {1..40};do if grep -q '^display ' .audio/mictrial;then break;fi;sleep 1;done
+sleep 4
+.audio/vm 'schtasks /run /tn Hirdinput'
+sleep 11
+.audio/vm 'if exist C:\Users\Public\hird-input-result.txt type C:\Users\Public\hird-input-result.txt'
+grep '^mic ' .audio/mictrial|head -30

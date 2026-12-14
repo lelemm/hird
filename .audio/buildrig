@@ -1,0 +1,8 @@
+set -e
+source .audio/env
+nice -n10 cargo test --locked -j2 -p hird-app --lib --test android_emulator --no-run >.audio/rigbuild 2>&1
+for name in hird_app android_emulator; do
+  f=$(sed -En "s|.*\\((.*debug/.*/${name}-[0-9a-f]+)\\).*|\\1|p" .audio/rigbuild|tail -1)
+  test -n "$f"
+  ln -f "$f" .audio/"$name"
+done

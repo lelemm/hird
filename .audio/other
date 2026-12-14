@@ -1,0 +1,9 @@
+set -eu
+source .audio/env
+export HOME=$HIRD_EMU_DIR/otherhome HIRD_HOME=$HIRD_EMU_DIR/otherhome/hird
+export RIG_DIR=$HOME/view RIG_ADDR=127.0.0.1:${1:-47392} RIG_SECS=${2:-180}
+export XDG_CONFIG_HOME=$HOME/config XDG_DATA_HOME=$HOME/data
+mkdir -p "$RIG_DIR"
+unset DISPLAY WAYLAND_DISPLAY
+export ALSA_CONFIG_PATH="$PWD/.audio/alsa.conf" PIPEWIRE_RUNTIME_DIR="$PWD/.audio/pw" XDG_RUNTIME_DIR="$PWD/.audio/pw"
+exec .audio/hird_app audio_rig_view --ignored --nocapture

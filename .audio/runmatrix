@@ -1,0 +1,20 @@
+#!/bin/bash
+set -eu
+source .audio/env
+case "$1" in
+  lan) port=47392;;
+  mobile) port=47391;;
+  *) exit 3;;
+esac
+name=$1$2
+bash .audio/startapp "$port"
+sleep 6
+.audio/uia "Don.t allow"
+sleep 3
+.audio/uia '^Desktops$'
+sleep 2
+.audio/uia '^WIN11-WORK$'
+sleep 7
+.audio/uia|head -10
+python .audio/sync
+date +%s%6N

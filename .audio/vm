@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+systemctl --user is-active --quiet hird-audio-vm-lock
+K=~/.local/share/archwindows/secrets/windows11-pro
+ip=$(virsh -c qemu:///system domifaddr windows11-pro |awk '/ipv4/{split($4,x,"/"); print x[1]}')
+ssh -T -F /dev/null -i $K/id_ed25519 -o HostKeyAlias=windows11-pro -o UserKnownHostsFile=$K/known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes leandro-menezes@$ip "$@"

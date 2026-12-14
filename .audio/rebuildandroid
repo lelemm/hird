@@ -1,0 +1,5 @@
+if [[ -e .audio/pause-android ]];then echo "holding Android for VM";exit 0;fi
+set -eu
+source .audio/env
+nice -n10 cargo ndk --platform 29 -t x86_64 build -j2 --locked -p hird-android >.audio/ndklog2 2>&1
+bash .audio/gradle

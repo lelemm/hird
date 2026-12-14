@@ -1,0 +1,3 @@
+#!/bin/bash
+set -eu
+.audio/vm "powershell -NoProfile -NonInteractive -EncodedCommand $(iconv -f UTF-8 -t UTF-16LE |base64 -w0)"

@@ -1,0 +1,51 @@
+from pathlib import Path
+p=Path('crates/hird-rdp/Cargo.toml')
+p.write_text(p.read_text().replace('ironrdp-rdpsnd =','ironrdp-rdpeai = "=0.3.0"\nironrdp-rdpsnd ='))
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('enable_audio_capture: false,','enable_audio_capture: true,').replace('    let remote = matches!(audio, Playback::Remote);','''    let (mic_tx,mic_rx)=std::sync::mpsc::sync_channel(5);
+    channels=channels.with_dynamic_channel_factory(ironrdp_rdpeai::CHANNEL_NAME,move||{
+        let tx=mic_tx.clone();
+        ironrdp_rdpeai::client::RdpeaiClient::new(Box::new(MicTest(None)),Box::new(move|id,msgs|{let _=tx.try_send((id,msgs));Ok(())}))
+    });
+    let remote = matches!(audio, Playback::Remote);''').replace('let caps = stage.display_control_capabilities();','''while let Ok((_id,chunk))=mic_rx.try_recv(){
+        let data=stage.encode_dvc_messages(chunk).unwrap();
+        framed.write_all(&data).unwrap();
+        eprintln!("mic sent {} {}",us(),data.len());
+    }
+    let caps = stage.display_control_capabilities();''')
+s+='''
+use ironrdp_rdpsnd::pdu::{AudioFormat,WaveFormat};
+struct MicTest(Option<std::sync::mpsc::Sender<()>>);
+impl Drop for MicTest{fn drop(&mut self){self.0.take();}}
+impl ironrdp_rdpeai::client::RdpeaiCaptureHandler for MicTest{
+ fn supported_formats(&self)->&[AudioFormat]{ &[] }
+ fn choose_formats(&self,f:&[AudioFormat])->Vec<AudioFormat>{
+    for a in f{eprintln!("mic offered {:?} {} {} {} {} {}",a.format,a.n_channels,a.n_samples_per_sec,a.bits_per_sample,a.n_block_align,a.n_avg_bytes_per_sec);}
+    f.iter().filter(|a|a.format==WaveFormat::PCM&&a.bits_per_sample==16&&(1..=2).contains(&a.n_channels)&&(8000..=48000).contains(&a.n_samples_per_sec)).max_by_key(|a|(a.n_channels,a.n_samples_per_sec)).cloned().into_iter().collect()
+ }
+ fn open(&mut self,c:&AudioFormat,e:&AudioFormat,s:usize,mut sink:ironrdp_rdpeai::client::AudioPacketSink)->i32{
+    eprintln!("mic open {:?} {} {} {:?} {} {} {}",c.format,c.n_channels,c.n_samples_per_sec,e.format,e.n_channels,e.n_samples_per_sec,s);
+    if s<2||s>32768||s%2!=0||e.format!=WaveFormat::PCM||e.n_channels==0{return -1;}
+    let (tx,rx)=std::sync::mpsc::channel::<()>(); self.0=Some(tx);
+    let channels=usize::from(e.n_channels);let rate=e.n_samples_per_sec as usize;
+    let step=std::time::Duration::from_secs_f64(s as f64/(2*channels*rate)as f64);
+    std::thread::spawn(move||{
+        let mut sample=0usize;let mut next=std::time::Instant::now()+step;
+        while matches!(rx.recv_timeout(next.saturating_duration_since(std::time::Instant::now())),Err(std::sync::mpsc::RecvTimeoutError::Timeout)){
+          let mut data=Vec::with_capacity(s);
+          for _ in 0..s/2{
+            let k=(sample/channels)%rate;
+            let v=if k<rate/20{(20000.0*((k as f64*997.0*std::f64::consts::TAU)/rate as f64).sin())as i16}else{0};
+            data.extend_from_slice(&v.to_le_bytes());sample+=1;
+          }
+          sink(data);
+          next+=step;
+        }
+    });
+    0
+ }
+ fn set_format(&mut self,_:&AudioFormat,_:usize)->bool{false}
+ fn close(&mut self){self.0.take();eprintln!("mic close");}
+}
+'''
+p.write_text(s)

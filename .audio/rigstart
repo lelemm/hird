@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+source .audio/env
+test ! -e "$HIRD_EMU_DIR"/hub
+systemd-run --user --unit=hird-audio-rig --collect --working-directory="$PWD" --property=StandardOutput=file:$PWD/.audio/hub.log --property=StandardError=inherit /usr/bin/python .audio/cap .audio/rig

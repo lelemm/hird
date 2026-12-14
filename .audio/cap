@@ -1,0 +1,6 @@
+import subprocess,signal,sys
+p=subprocess.Popen(['/bin/bash',*sys.argv[1:]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+signal.signal(signal.SIGTERM,lambda *_:p.terminate())
+for l in iter(lambda:p.stdout.read(4*1024*1024),b''):
+ sys.stdout.buffer.write(l);sys.stdout.buffer.flush()
+sys.exit(p.wait())

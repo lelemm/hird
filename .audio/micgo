@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+systemctl --user is-active --quiet hird-audio-vm-lock
+export HIRD_RDP_HOST=$(virsh -c qemu:///system domifaddr windows11-pro |awk '/ipv4/{split($4,x,"/"); print x[1]}')
+export HIRD_RDP_USER=HirdAudio
+export HIRD_RDP_PIN=$(echo '([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash((Get-ChildItem "Cert:\LocalMachine\Remote Desktop" | Select-Object -First 1).RawData))).Replace("-","")' | .audio/ps |tr -d '\r\n'|sed -E 's/(..)/\1:/g;s/:$//')
+test "${#HIRD_RDP_PIN}" = 95
+exec .audio/mic-test --ignored --nocapture

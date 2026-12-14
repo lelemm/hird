@@ -1,0 +1,91 @@
+from pathlib import Path
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('let snd=connected.static_channels','let drid=connected.static_channels.get_channel_id_by_type::<ironrdp_rdpdr::Rdpdr>();let snd=connected.static_channels')
+s=s.replace('let rig_time=Instant::now();','''let rig_time=Instant::now();
+                let dr=if action==ironrdp_pdu::Action::X224{ironrdp_pdu::mcs::decode_send_data_indication(&payload).ok().filter(|ctx|drid==Some(ctx.channel_id))}else{None};
+                if let Some(c)=&dr{rigdr("in",&c.user_data[8..]);}''')
+s=s.replace('if channel.is_some(){','''if dr.is_some(){
+                    for output in &outputs{
+                        if let ActiveStageOutput::ResponseFrame(f)=output && let Ok(ironrdp_pdu::x224::X224(req))=ironrdp_core::decode::<ironrdp_pdu::x224::X224<ironrdp_pdu::mcs::SendDataRequest<'_>>>(f){
+                           rigdr("out",&req.user_data[8..]);
+                        }
+                    }
+                    if std::env::var_os("NOLIST").is_some(){outputs.retain(|o|{
+                        if let ActiveStageOutput::ResponseFrame(f)=o && f.ends_with(&[0x72,0x44,0x41,0x44,0,0,0,0]){return false}true
+                    });}
+                }
+                if channel.is_some(){''')
+s+='''
+fn rigdr(dir:&str,b:&[u8]){
+    if b.len()<4{return}
+    let kind=u16::from_le_bytes([b[2],b[3]]);
+    let num=|i| u32::from_le_bytes(b[i..i+4].try_into().unwrap());
+    let details=match kind{
+        0x496e|0x4343 if b.len()==12=>format!("version {} {} id {}",b[4],b[6],num(8)),
+        0x4441 if b.len()>=8=>format!("count {}",num(4)),
+        0x4350|0x5350=>(4..b.len().min(80)-3).step_by(4).map(|i|format!("{:08x} ",num(i))).collect(),
+        _=>String::new(),
+    };
+    eprintln!("dr {} {dir} {kind:04x} {} {details}",us(),b.len());
+}
+'''
+p.write_text(s)
+p=Path('crates/hird-rdp/src/audio.rs')
+s=p.read_text().replace('if !self.pending_remote && let Some(alt)=rig_caps(bytes)', '''if let Some(alt)=rig_setup(bytes){self.stream.write_all(&alt)?;return Ok(bytes.len());}
+        if !self.pending_remote && let Some(alt)=rig_caps(bytes)''')
+s+='''
+fn rig_setup(bytes:&[u8])->Option<Vec<u8>>{
+    use ironrdp_pdu::{x224::X224Data,mcs::ConnectInitial};
+    if let Ok(X224(data))=decode::<X224<X224Data<'_>>>(bytes) && data.data.starts_with(&[0x7f,0x65]) {
+        let request=decode::<ConnectInitial>(&data.data).ok()?;
+        let mut gcc=request.conference_create_request.into_gcc_blocks();
+        let o=&mut gcc.core.optional_data;
+        let mut change=false;
+        if let Some(flags)=&mut o.early_capability_flags && let Ok(n)=std::env::var("EARLY"){*flags=ironrdp_pdu::gcc::ClientEarlyCapabilityFlags::from_bits_retain(n.parse().unwrap());change=true;}
+        if std::env::var_os("NOCLUSTER").is_some(){gcc.cluster=None;change=true;}
+        eprintln!("meta gcc {:?} {:?} {:?} {} cluster {:?} monitor {} message {} multi {}",o.early_capability_flags.map(|f|f.bits()),o.connection_type,gcc.core.version,gcc.core.client_build,gcc.cluster.as_ref().map(|x|(x.flags.bits(),x.redirection_version)),gcc.monitor.is_some(),gcc.message_channel.is_some(),gcc.multi_transport_channel.is_some());
+        if let Some(n)=&mut gcc.network{
+            for (idx,c) in n.channels.iter_mut().enumerate(){
+                if let Ok(v)=std::env::var(format!("SVC{idx}")){c.options=ironrdp_pdu::gcc::ChannelOptions::from_bits_retain(v.parse().unwrap());change=true;}
+                eprintln!("meta svc {idx} {:?} {}",c.name,c.options.bits());
+            }
+        }
+        if change{
+            let mut buf=WriteBuf::new();
+            ironrdp_connector::encode_x224_packet(&ConnectInitial::with_gcc_blocks(gcc).unwrap(),&mut buf).unwrap();
+            return Some(buf.filled().to_vec());
+        }
+    }
+    if let Ok(X224(req))=decode::<X224<SendDataRequest<'_>>>(bytes) && req.user_data.first()==Some(&64) && let Ok(mut info)=decode::<ClientInfoPdu>(&req.user_data){
+        let f=&mut info.client_info.flags;
+        let replacement=std::env::var("INFOFLAGS").ok();
+        if let Some(n)=&replacement{*f=ClientInfoFlags::from_bits_retain(n.parse().unwrap());}
+        eprintln!("meta info {} perf {:?}",f.bits(),info.client_info.extra_info.optional_data.performance_flags().map(|x|x.bits()));
+        if replacement.is_some(){
+            let mut buf=WriteBuf::new();
+            encode_send_data_request(req.initiator_id,req.channel_id,&info,&mut buf).unwrap();
+            return Some(buf.filled().to_vec());
+        }
+    }
+    None
+}
+'''
+p.write_text(s)
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('let drid=connected.', 'let msgid=connected.message_channel_id;let drid=connected.').replace('if dr.is_some(){','''if action==ironrdp_pdu::Action::X224 && let Ok(ctx)=ironrdp_pdu::mcs::decode_send_data_indication(&payload) && msgid==Some(ctx.channel_id){
+eprintln!("meta msg {} flags={} length={} responses={}",us(),u16::from_le_bytes(ctx.user_data[..2].try_into().unwrap()),ctx.user_data.len(),outputs.len());}
+if dr.is_some(){''')
+p.write_text(s)
+p=Path('crates/hird-rdp/src/audio.rs')
+s=p.read_text().replace('if let Ok(v)=std::env::var(format!("SVC{idx}"))','''if std::env::var_os("ROUTE").is_some(){c.options|=ironrdp_pdu::gcc::ChannelOptions::INITIALIZED|ironrdp_pdu::gcc::ChannelOptions::ENCRYPT_RDP;change=true;}
+                if let Ok(v)=std::env::var(format!("SVC{idx}"))''')
+s=s.replace('let mut changed=false;', '''let mut changed=false;
+    eprintln!("meta share {} originator {}",ctrl.share_id,c.originator_id);
+    if std::env::var_os("MORECAPS").is_some(){
+        c.pdu.capability_sets.extend_from_slice(&[
+           CapabilitySet::Share(vec![0xea,0x03,0,0]),CapabilitySet::Font(vec![1,0,0,0]),
+           CapabilitySet::Control(vec![0,0,0,0,2,0,2,0]),CapabilitySet::ColorCache(vec![6,0,0,0]),CapabilitySet::WindowActivation(vec![0;8]),
+        ]);changed=true;
+    }''').replace('CapabilitySet::General(g)=>','''CapabilitySet::FrameAcknowledge(f)=>{if let Ok(n)=std::env::var("ACK"){f.max_unacknowledged_frame_count=n.parse().unwrap();changed=true;}}
+          CapabilitySet::General(g)=>''')
+p.write_text(s)

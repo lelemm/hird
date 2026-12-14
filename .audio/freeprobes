@@ -1,0 +1,81 @@
+from pathlib import Path
+base=Path('.audio/FreeRDP-3.33.1')
+def patch(file,pairs):
+ p=base/file
+ orig=Path(str(p)+'.orig')
+ if not orig.exists():orig.write_bytes(p.read_bytes())
+ s=orig.read_text()
+ for a,b in pairs:
+  assert a in s,a
+  s=s.replace(a,b,1)
+ p.write_text(s)
+def insertions(xs):
+ return [(x,x+'\n\tfprintf(stderr,"META %llu '+msg+'\\n",(unsigned long long)GetTickCount64(),'+arg+');') for x,msg,arg in xs]
+patch('libfreerdp/core/capabilities.c',insertions([
+ ('Stream_Write_UINT16(s, extraFlags);','extra %u','extraFlags'),
+ ('Stream_Write_UINT16(s, soundFlags);','sound %u','soundFlags'),
+ ('Stream_Write_UINT32(s, settings->VCChunkSize);','vc %u %u','settings->VCFlags,settings->VCChunkSize'),
+ ('WLog_Print(log, WLOG_TRACE, "%s ", receiving ? "Receiving" : "Sending");','cap %d %u %u','receiving,type,length')]))
+patch('libfreerdp/core/rdp.c',insertions([
+ ('BOOL rdp_send_pdu(rdpRdp* rdp, wStream* s, UINT16 type, UINT16 channel_id, UINT16 sec_flags)\n{','send %u %u','type,channel_id'),
+ ('BOOL rdp_send_data_pdu(rdpRdp* rdp, wStream* s, BYTE type, UINT16 channel_id, UINT16 sec_flags)\n{','data %u %u','type,channel_id'),
+ ('BOOL rdp_send_channel_data(rdpRdp* rdp, UINT16 channelId, const BYTE* data, size_t size)\n{','channel %u %zu','channelId,size')]))
+patch('channels/rdpsnd/client/rdpsnd_main.c',insertions([
+ ('Stream_Write_UINT8(pdu, SNDC_WAVECONFIRM);','confirm %u %u','wTimeStamp,cConfirmedBlockNo')])+[('return rdpsnd_send_wave_confirm_pdu(rdpsnd, (UINT16)ts, rdpsnd->cBlockNo);','if(getenv("ONE"))return 0;return rdpsnd_send_wave_confirm_pdu(rdpsnd, (UINT16)ts, rdpsnd->cBlockNo);')])
+patch('libfreerdp/core/gcc.c',insertions([
+ ('Stream_Write_UINT8(s, connectionType);','gcc %u %u %u %u','earlyCapabilityFlags,connectionType,settings->RdpVersion,settings->ClientBuild'),
+ ('Stream_Write_UINT32(s, channel->options);','svc %.8s %u','channel->Name,channel->options'),
+ ('Stream_Write_UINT32(s, flags);                         /* flags */','cluster %u','flags'),
+ ('BOOL gcc_write_client_monitor_data(wStream* s, const rdpMcs* mcs)\n{','monitor %u','1')]))
+patch('libfreerdp/core/info.c',insertions([
+ ('Stream_Write_UINT32(s, flags);                      /* flags (4 bytes) */','clientinfo %u','flags'),
+ ('Stream_Write_UINT32(s, settings->PerformanceFlags);','perf %u','settings->PerformanceFlags')]))
+dr='''
+static void rigdr(const char* dir,const BYTE* b,size_t n){
+ if(n<4)return;
+ unsigned kind=b[2]|(b[3]<<8);
+ fprintf(stderr,"META %llu dr %s %04x %zu",(unsigned long long)GetTickCount64(),dir,kind,n);
+ if(n==12&&(kind==0x496e||kind==0x4343))fprintf(stderr," version %u %u id %u", b[4], b[6], (unsigned)(b[8]|(b[9]<<8)|(b[10]<<16)|((unsigned)b[11]<<24)));
+ if(kind==0x4441&&n>=8)fprintf(stderr," count %u",b[4]);
+ if(kind==0x4350||kind==0x5350){for(size_t i=4;i+3<n && i<80;i+=4)fprintf(stderr," %08x",(unsigned)(b[i]|(b[i+1]<<8)|(b[i+2]<<16)|((unsigned)b[i+3]<<24)));}
+ fprintf(stderr,"\\n");
+}
+'''
+a='static UINT rdpdr_process_receive(rdpdrPlugin* rdpdr, wStream* s)\n{'
+b='rdpdr_dump_received_packet(rdpdr->log, WLOG_TRACE, s, "[rdpdr-channel] receive");'
+c='rdpdr_dump_send_packet(rdpdr->log, WLOG_TRACE, s, "[rdpdr-channel] send");'
+patch('channels/rdpdr/client/rdpdr_main.c',[(a,dr+a),(b,b+'\n rigdr("in",Stream_Pointer(s),Stream_GetRemainingLength(s));'),(c,c+'\n rigdr("out",Stream_Buffer(s),pos);')])
+p=base/'libfreerdp/core/rdp.c'
+s=p.read_text()
+for x,y in insertions([('BOOL rdp_send_message_channel_pdu(rdpRdp* rdp, wStream* s, UINT16 sec_flags)\n{','msgout %u','sec_flags'),('state_run_t rdp_recv_message_channel_pdu(rdpRdp* rdp, wStream* s, UINT16 securityFlags)\n{','msgin %u','securityFlags')]):
+ assert x in s
+ s=s.replace(x,y)
+p.write_text(s)
+def alter(name,a,b):
+ p=base/'libfreerdp/core'/name
+ s=p.read_text()
+ assert a in s,a
+ p.write_text(b.join(s.rsplit(a,1)))
+alter('gcc.c','Stream_Write_UINT32(s, channel->options);','''if(getenv("NOROUTE"))channel->options&=~(CHANNEL_OPTION_INITIALIZED|CHANNEL_OPTION_ENCRYPT_RDP);
+            Stream_Write_UINT32(s, channel->options);''')
+alter('capabilities.c','numberCapabilities = 15;', 'numberCapabilities = getenv("NOCONTROL")?10:15;')
+alter('capabilities.c','!rdp_write_share_capability_set(log, s, settings) ||','(!getenv("NOCONTROL") && (!rdp_write_share_capability_set(log, s, settings) ||')
+alter('capabilities.c','!rdp_write_window_activation_capability_set(log, s, settings))','!rdp_write_window_activation_capability_set(log, s, settings))))')
+alter('capabilities.c','if (settings->RdpVersion >= RDP_VERSION_5_PLUS)\n\t\tret = rdp_write_bitmap_cache_v2_capability_set', 'if (!getenv("OLDCACHE") && settings->RdpVersion >= RDP_VERSION_5_PLUS)\n\t\tret = rdp_write_bitmap_cache_v2_capability_set')
+alter('capabilities.c','Stream_Write_UINT32(s, settings->ShareId);      /* shareId (4 bytes) */','''fprintf(stderr,"META %llu share %u\\n",(unsigned long long)GetTickCount64(),settings->ShareId);
+    if(getenv("ACK20"))settings->FrameAcknowledge=20;
+    Stream_Write_UINT32(s, settings->ShareId);      /* shareId (4 bytes) */''')
+for name in ['libfreerdp/core/gcc.c','libfreerdp/core/info.c','channels/rdpdr/client/rdpdr_main.c']:
+ p=base/name
+ s=p.read_text()
+ pos=s.index('#include')
+ p.write_text(s[:pos]+'#include <winpr/sysinfo.h>\n'+s[pos:])
+import re
+file='libfreerdp/core/fastpath.c'
+s=Path(str(base/file)+'.orig') if Path(str(base/file)+'.orig').exists() else base/file
+x=re.search(r'BOOL fastpath_send_multiple_input_pdu\([^)]*\)\n\{',s.read_text()).group()
+patch(file,insertions([(x,'input %zu','iNumEvents')]))
+p=base/file
+s=p.read_text()
+pos=s.index('#include')
+p.write_text(s[:pos]+'#include <winpr/sysinfo.h>\n'+s[pos:])

@@ -1,0 +1,12 @@
+#!/bin/bash
+set -e
+systemctl --user is-active --quiet hird-audio-vm-lock
+v() { virsh -c qemu:///system "$@"; }
+if [[ $(v domstate windows11-pro) == running ]]; then v shutdown windows11-pro; fi
+for i in {1..45}; do [[ $(v domstate windows11-pro) == 'shut off' ]] && break; sleep 2; done
+[[ $(v domstate windows11-pro) == 'shut off' ]] || v destroy windows11-pro
+v snapshot-revert windows11-pro hird-audio-probe
+v snapshot-delete windows11-pro hird-audio-probe
+v snapshot-list windows11-pro
+v domstate windows11-pro
+systemctl --user stop hird-audio-vm-lock

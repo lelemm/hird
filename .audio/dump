@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+.audio/adb exec-out run-as dev.hird.android cat files/rig-metrics >.audio/$1.raw
+python - "$1" <<'PY'
+import sys,re
+n='.audio/'+sys.argv[1]
+s=open(n+'.raw').read()
+s=re.sub(r'flash=(\d+)',r'\nflash=\1\n',s)
+s=re.sub(r'(arrival|decoded|write|flash)=(\d+)',lambda m:m[1]+'='+str(int(m[2])+509500),s)
+open(n+'.log','w').write(s)
+PY

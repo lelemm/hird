@@ -1,0 +1,11 @@
+set -eu
+source .audio/env
+for name in hird_app android_emulator; do
+ f=$(grep 'Executable ' .audio/rigbuild |sed -En "s|.*\\((.*${name}-[0-9a-f]+)\\).*|\\1|p" |tail -1)
+ if [[ -n "$f" ]]; then ln -f "$f" .audio/"$name"; fi
+done
+.audio/hird_app desktop_audio desktop_output --skip measure_priming --nocapture
+for rate in 48 96; do
+  ffmpeg -nostdin -threads 1 -v error -y -f lavfi -i "aevalsrc=if(eq(n\\,2048)\\,0.8\\,0):s=44100:d=0.16" -ac 2 -c:a aac -b:a ${rate}k -f adts .audio/impulse.aac
+  HIRD_IMPULSE=$PWD/.audio/impulse.aac .audio/hird_app measure_priming --nocapture
+done

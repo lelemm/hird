@@ -1,0 +1,8 @@
+set -eu
+source .audio/env
+mv .audio/hub.log .audio/hub-$(date +%s).log || true
+bash .audio/ready
+for i in {1..35}; do if [[ -S .audio/run/ctl && -s .audio/run/target_id ]];then break;fi;sleep 1;done
+ip=$(virsh -c qemu:///system domifaddr windows11-pro|awk '/ipv4/{split($4,x,"/");print x[1]}')
+.audio/ctl add "$ip" >/dev/null
+bash .audio/viewstart "$1" 47392 3900

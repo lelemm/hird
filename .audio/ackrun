@@ -1,0 +1,28 @@
+set -eu
+name="$1"
+shift
+env "$@" bash .audio/go >".audio/$name" 2>&1 &
+proc=$!
+for i in {1..60};do
+ if grep -q '^display ' ".audio/$name";then break;fi
+ if ! kill -0 $proc 2>/dev/null;then wait "$proc";exit 1;fi
+ sleep 1
+done
+sleep 2
+bash .audio/restart
+last=0
+for i in {1..85};do
+ if ! kill -0 $proc 2>/dev/null;then break;fi
+ n=$(grep -c '^a-confirm ' ".audio/$name" || true)
+ if [[ $n -gt 0 && $last -eq $n ]];then
+   sleep 3
+   if [[ $(grep -c '^a-confirm ' ".audio/$name") -eq $n ]]; then
+     if [[ /proc/$proc/exe -ef .audio/resize-test ]];then kill "$proc";fi
+     break
+   fi
+ fi
+ last=$n
+ sleep 1
+done
+wait "$proc" || true
+echo "$name $(grep -c '^layout' .audio/$name) $(grep -c '^a-confirm' .audio/$name) $(grep -c '^released' .audio/$name) $(grep -c 'match=false' .audio/$name)"

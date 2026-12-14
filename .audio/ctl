@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+import sys,socket,json,os,time
+d=os.environ["HIRD_EMU_DIR"]
+def ctl(line):
+ with socket.socket(socket.AF_UNIX) as s:
+  s.connect(d+"/ctl")
+  s.sendall((line+"\n").encode())
+  s.shutdown(socket.SHUT_WR)
+  return s.makefile().read()
+def rpc(m,p):
+ v=ctl("hub hub/desktop/"+m+" "+json.dumps(p))
+ if v.startswith("error "): raise Exception(v[:120])
+ return json.loads(v)
+if sys.argv[1]=='add':
+ print(rpc("add",dict(target=open(d+"/target_id").read(),host=sys.argv[2],port=3389)))
+elif sys.argv[1]=='answer':
+ for i in range(120):
+  e=next(v for v in rpc("list",{})["desktops"] if v["kind"]=="typed")
+  k={x:e[x] for x in ("target","host","port")}
+  st=e["state"];print(st,flush=True)
+  if st=="needsCertificate":
+   cert=e.get("presented") or e["probe"]["certificate"]
+   rpc("answer",dict(k,answer=dict(kind="certificate",sha256=cert["sha256"],accept=True)))
+  if st=="needsPassword":
+   rpc("answer",dict(k,answer=dict(kind="password",userName="HirdAudio",password=os.environ["HIRD_RDP_PASSWORD"])))
+  if st in ("connected","failed","unavailable"):break
+  time.sleep(.5)
+else:print(ctl(' '.join(sys.argv[1:])))

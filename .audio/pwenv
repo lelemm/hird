@@ -1,0 +1,3 @@
+export HOME=$PWD/.audio/pw PIPEWIRE_RUNTIME_DIR=$PWD/.audio/pw XDG_RUNTIME_DIR=$PWD/.audio/pw XDG_CONFIG_HOME=$PWD/.audio/pw/config XDG_STATE_HOME=$PWD/.audio/pw/state XDG_DATA_HOME=$PWD/.audio/pw/data
+unset DBUS_SESSION_BUS_ADDRESS DISPLAY WAYLAND_DISPLAY
+export ALSA_CONFIG_PATH=$PWD/.audio/alsa.conf

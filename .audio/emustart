@@ -1,0 +1,3 @@
+#!/bin/bash
+set -eu
+systemd-run --user --unit=hird-audio-emulator --collect --working-directory="$PWD" --property=StandardOutput=file:$PWD/.audio/emulog --property=StandardError=inherit /bin/bash .audio/emulate

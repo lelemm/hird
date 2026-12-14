@@ -1,0 +1,11 @@
+from pathlib import Path
+p=Path('crates/hird-rdp/src/worker.rs');s=p.read_text().replace('let hold=std::env::var_os("HOLD").is_some();','''let hold=std::env::var_os("HOLD").is_some();
+    let drain=std::env::var("DRAIN").ok().and_then(|s|s.parse::<u64>().ok()).unwrap_or(0);
+    let mut rig_pending:Option<Instant>=None;''')
+s=s.replace('resize.request(width, height, scale)?},','''resize.request(width, height, scale)?;
+                    if drain>0{let now=Instant::now();rig_pending=Some(now+std::time::Duration::from_millis(drain));until=Some(now+std::time::Duration::from_millis(drain+200));}
+                },''')
+s=s.replace('if let Some(layout) = resize.poll','if rig_pending.is_none_or(|t|t<=Instant::now()) && let Some(layout) = resize.poll')
+s=s.replace('if hold{until=Some','eprintln!("transmit {} held={}",us(),held.len()); rig_pending=None; if hold{until=Some')
+s=s.replace('resize.deadline.filter(|_| resizable)','rig_pending.or(until).or(resize.deadline.filter(|_| resizable))')
+p.write_text(s)

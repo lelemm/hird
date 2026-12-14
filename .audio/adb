@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+source .audio/env
+export ANDROID_EMULATOR_HOME=$PWD/.audio/emu-home ANDROID_ADB_SERVER_PORT=5049 HOME=$PWD/.audio/emu-home
+exec adb -P 5049 -s emulator-5584 "$@"

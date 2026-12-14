@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+import sys,statistics as st, re,bisect
+def q(v):
+ s=sorted(v)
+ return '/'.join(str(round(s[min(len(s)-1,int(len(s)*p))]/1000,2)) for p in (.5,.95,.99)) if s else 'NA'
+f=sys.argv[1]
+start=int(sys.argv[2]);end=int(sys.argv[3])
+clock=int(sys.argv[4]) if len(sys.argv)>4 else 0
+a=[];flashes=[]
+for l in open(f):
+ if l.startswith('flash='):
+  t=int(l.split('=')[1])+clock
+  if start<=t<end and (not flashes or t-flashes[-1]>300000):flashes.append(t)
+ if not l.startswith('desktop_audio marker='):continue
+ d={k:int(v) if v.isdigit() else v for k,v in (w.split('=') for w in l.split()[1:])}
+ if not start<=d['hub']<end:continue
+ for k in ['arrival','decoded','write']:d[k]+=clock
+ d.setdefault('dispatched',d['hub'])
+ a.append(d)
+if not a:sys.exit('no frames')
+first,last=a[0],a[-1]
+tones=[d['write'] for u,d in zip(a,a[1:]) if d['marker']=='true' and u['marker']=='false']
+skew=[]
+for t in tones:
+ i=bisect.bisect_left(flashes,t)
+ candidates=flashes[max(0,i-1):i+1]
+ if candidates:
+  x=min((t-b for b in candidates),key=abs)
+  if abs(x)<500000:skew.append(abs(x))
+print(f,len(a),round(sum(d['bytes'] for d in a)*8e3/(last['write']-first['write']),2),'kbps',len(tones),len(flashes),len(skew),q(skew),'median dB',st.median(d['separation_db'] for d in a),'channels',set(d['channels'] for d in a))
+print('  '.join(y+' '+q([d[y]-d[x] for d in a])for x,y in [('hub','dispatched'),('dispatched','encoded'),('encoded','sent'),('sent','arrival'),('arrival','decoded'),('decoded','write'),('hub','write')]))
+print(q([d['decode_us']for d in a]),*[q([d[k]*1000 for d in a])for k in ['target','buffered']],{k:last[k]-first[k] for k in ['late','missing','underruns','dropped_samples','corrected_samples','errors']})

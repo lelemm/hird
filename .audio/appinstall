@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+for t in {1..90}; do
+ if [[ $(.audio/adb shell getprop sys.boot_completed 2>/dev/null) == 1 ]];then break;fi
+ sleep 2
+done
+.audio/adb emu avd name |grep -q '^yaac-phone'
+.audio/adb uninstall dev.hird.android || true
+.audio/adb install android/app/build/outputs/apk/debug/app-debug.apk

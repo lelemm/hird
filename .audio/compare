@@ -1,0 +1,18 @@
+from pathlib import Path
+from collections import Counter
+import sys,re
+for name in sys.argv[1:]:
+ data=(Path('.audio')/name).read_text(errors='replace')
+ metas=re.findall('META (\\d+) ([a-z]+) ([0-9 ]+)',data)
+ if metas:
+  times=[int(t) for t,k,a in metas if k=='confirm']
+  print(name,'confirm',len(times),'waves',data.count('Wave2PDU:'),'maximum gap ms',max([0]+[b-a for a,b in zip(times,times[1:])]))
+  print('caps',Counter((k,a)for t,k,a in metas if k in ('sound','vc','extra')or k=='cap' and a.startswith('0 ')))
+  indexes=[i for i,(t,k,a) in enumerate(metas) if k=='send' and a.startswith('3 ')]
+  for i in indexes[:2]:
+   t=int(metas[i][0])
+   print('send',[(int(tt)-t,k,a)for tt,k,a in metas[max(0,i-30):i+75] if k in ('send','data','channel','confirm') and abs(int(tt)-t)<100])
+ else:
+  times=[int(t)for t in re.findall(r'^a-confirm (\d+)',data,re.M)]
+  print(name,'waves',len(times),'layouts',data.count('layout '),'worst interval ms',max([0]+[b-a for a,b in zip(times,times[1:])])/1000)
+  print('reactout',re.findall('reactout [0-9]+ (\\d+)',data)[:6], 'last',data.splitlines()[-1][:80] if data else '')

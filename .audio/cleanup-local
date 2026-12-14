@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eu
+source .audio/env
+if systemctl --user is-active --quiet hird-audio-emulator; then
+ .audio/adb emu kill || true
+ sleep 3
+ systemctl --user stop hird-audio-emulator || true
+fi
+if [[ -d .audio/emu-home ]]; then HOME=$PWD/.audio/emu-home adb -P 5049 kill-server || true; fi
+systemctl --user stop hird-audio-view || true
+if [[ -S .audio/run/ctl ]]; then .audio/ctl quit || true; fi
+sleep 1
+systemctl --user stop hird-audio-rig || true
+systemctl --user stop hird-audio-null || true
+if systemctl --user is-active --quiet hird-audio-vm-lock; then bash .audio/cleanup; fi

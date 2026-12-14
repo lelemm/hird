@@ -1,0 +1,7 @@
+set -eu
+source .audio/env
+if [[ -d .audio/run ]];then mv .audio/run .audio/run-$(date +%s);fi
+systemd-run --user --collect --unit=hird-audio-null --working-directory="$PWD" /bin/bash .audio/pwstart
+sleep 2
+(source .audio/pwenv; pw-link -l|head -8)
+bash .audio/rigstart

@@ -1,0 +1,10 @@
+from pathlib import Path
+import sys,re
+for label in sys.argv[1:]:
+ p=Path('.audio')/label
+ if not p.is_file():continue
+ ls=p.read_text().splitlines()
+ waves=[int(x.split()[1])for x in ls if x.startswith('confirm ')]
+ if not waves:print(label,'waiting');continue
+ print(label,'layouts',sum(x.startswith('layout ') for x in ls),'waves',len(waves),'mismatch',sum('match=false' in x for x in ls),'held',sum('held=true' in x for x in ls),'activating',sum(x.startswith('during ') for x in ls),'gap us',max([0]+[b-a for a,b in zip(waves,waves[1:])]))
+ print(*[x for x in ls if x.startswith(('confirm ','RIG close','during ','released ','layout ','snd '))][-5:],sep='\n')

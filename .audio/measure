@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eu
+n=$1
+date +%s%6N
+python .audio/sync
+sleep 62
+bash .audio/busytest
+sleep 6
+python .audio/sync
+bash .audio/dump "$n"
+tail -1 ".audio/$n".log
+date +%s%6N

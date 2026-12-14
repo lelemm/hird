@@ -1,0 +1,9 @@
+set -eu
+source .audio/env
+for rotation in 1 0 1 0;do
+ date +%s%6N
+ .audio/adb shell cmd window user-rotation lock "$rotation"
+ sleep 5
+ .audio/ctl hub hub/desktop/list|grep -oE '"(width|height)":[0-9]+'
+ tail -1 .audio/hub.log|cut -c1-100
+done

@@ -1,0 +1,7 @@
+set -eu
+source .audio/env
+lib=android/app/src/main/jniLibs/x86_64
+mkdir -p "$lib"
+"$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" -o "$lib/libhird_android.so" "$CARGO_TARGET_DIR/x86_64-linux-android/debug/libhird_android.so"
+cd android
+nice -n10 ./gradlew --offline -Pkotlin.compiler.execution.strategy=in-process --max-workers=1 --no-daemon -Dorg.gradle.jvmargs=-Xmx2g assembleDebug testDebugUnitTest --tests '*DesktopSoundTest*' >../.audio/gradlelog 2>&1

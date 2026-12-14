@@ -1,0 +1,8 @@
+set -eu
+# Avoid length limits for remote shell arguments.
+echo "Set-Content -NoNewline -Path 'C:\Users\Public\hird-mark.b64' -Value ''" | .audio/ps
+base64 -w1400 .audio/markers.ps1|while read -r data;do
+ echo "Add-Content -NoNewline -Path 'C:\Users\Public\hird-mark.b64' -Value '$data'" | .audio/ps </dev/stdin
+done
+echo "[IO.File]::WriteAllBytes('C:\Users\Public\hird-mark.ps1',[Convert]::FromBase64String([IO.File]::ReadAllText('C:\Users\Public\hird-mark.b64')))" | .audio/ps
+.audio/task mark2

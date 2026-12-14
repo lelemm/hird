@@ -1,0 +1,1 @@
+ionice -c3 nice -n15 cmake --build .audio/fbuild --target xfreerdp -j1 >.audio/finc2 2>&1; grep -m3 'error:' .audio/finc2; tail -2 .audio/finc2

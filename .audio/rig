@@ -1,0 +1,7 @@
+set -eu
+source .audio/env
+export HIRD_EMU_DIR=$PWD/.audio/run HIRD_EMU_PORT=47391
+mkdir -p "$HIRD_EMU_DIR"/home
+export HOME=$HIRD_EMU_DIR/home HIRD_HOME=$HIRD_EMU_DIR/home/hird
+export XDG_CONFIG_HOME=$HOME/config XDG_DATA_HOME=$HOME/data
+exec .audio/android_emulator --ignored --nocapture

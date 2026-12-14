@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+.audio/adb shell am force-stop dev.hird.android
+.audio/adb shell pm clear dev.hird.android
+.audio/adb shell am start -n dev.hird.android/.MainActivity --es hubAddress 10.0.2.2:$1

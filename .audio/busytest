@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+python .audio/sync
+date +%s%6N
+.audio/vm 'echo 1 > C:\Users\Public\busy'
+sleep 60
+.audio/vm 'del C:\Users\Public\busy'
+date +%s%6N
+python .audio/sync

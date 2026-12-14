@@ -1,0 +1,53 @@
+from pathlib import Path
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('if let Some((kind,ty))=channel{let ack=', '''if channel.is_some(){
+                    let mut second=None;
+                    for out in &outputs{
+                        if let ActiveStageOutput::ResponseFrame(f)=out && matches!(f.len(),30|32|33|34|35|36) && f[f.len()-8..].starts_with(&[5,0,4,0]){
+                            let b=&f[f.len()-8..];let stamp=u16::from_le_bytes([b[4],b[5]]);
+                            eprintln!("a-confirm {} {} {}",us(),stamp,b[6]);
+                            if let Ok(delay)=std::env::var("DUAL"){
+                                let mut copy=f.clone();let n=copy.len();
+                                copy[n-4..n-2].copy_from_slice(&stamp.wrapping_add(delay.parse::<u16>().unwrap()).to_le_bytes());
+                                second=Some(ActiveStageOutput::ResponseFrame(copy));
+                            }
+                        }
+                    }
+                    outputs.extend(second);
+                }
+                if let Some((kind,ty))=channel{let ack=''')
+s=s.replace('if let Some((kind,ty))=channel{let ack=', 'if let Some((kind,ty))=channel{let ack=')
+s=s.replace('if b[0]==0x30','if b[0]>>4==3')
+s=s.replace('if ctx.user_data.get(8)==Some(&0x30)','if ctx.user_data.get(8).is_some_and(|b|b>>4==3)')
+p.write_text(s)
+p=Path('crates/hird-rdp/src/audio.rs')
+s=p.read_text().replace('QualityMode::Dynamic','if std::env::var_os("HIGH").is_some(){QualityMode::High}else{QualityMode::Dynamic}').replace('    fn get_formats(&self)', '''    fn get_flags(&self)->ironrdp_rdpsnd::pdu::AudioFormatFlags{
+        if std::env::var_os("VOLUME").is_some(){ironrdp_rdpsnd::pdu::AudioFormatFlags::VOLUME}else{ironrdp_rdpsnd::pdu::AudioFormatFlags::empty()}
+    }
+    fn get_formats(&self)''').replace('SoundFlags::all()','SoundFlags::BEEPS')
+p.write_text(s)
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('        *self = Self { requested: Some(layout)', '''        let mut entry=layout.monitors()[0].clone();
+        if std::env::var_os("FLAT").is_some(){entry=entry.with_orientation(ironrdp_displaycontrol::pdu::MonitorOrientation::Landscape);}
+        if std::env::var_os("DIMS").is_some(){entry=entry.with_physical_dimensions(w*339/1000,h*339/1000).unwrap().with_desktop_scale_factor(100).unwrap().with_device_scale_factor(ironrdp_displaycontrol::pdu::DeviceScaleFactor::from_desktop_scale_factor(100));}
+        let layout=DisplayControlMonitorLayout::new(&[entry]).unwrap();
+        *self = Self { requested: Some(layout)''').replace('client_build: 0,','client_build: std::env::var("BUILD").ok().map(|s|s.parse().unwrap()).unwrap_or(0),')
+p.write_text(s)
+p=Path('crates/hird-rdp/tests/audio_resize.rs')
+s=p.read_text().replace('dimensions = if changes % 4 == 1 {','dimensions = if std::env::var_os("PAIR").is_some(){ if changes%2==1{(1080,2090)}else{(2268,1080)} }else if changes % 4 == 1 {')
+p.write_text(s)
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('let alt=crate::audio::rig_caps(&buf[..n]);', '''if n==36 && let Ok(ms)=std::env::var("SYNC_MS"){std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap()));}
+let alt=crate::audio::rig_caps(&buf[..n]);''')
+p.write_text(s)
+p=Path('crates/hird-rdp/src/audio.rs')
+s=p.read_text().replace('        // Offer exactly one.', '''        if std::env::var_os("MULTI").is_some(){return offered.iter().filter(|f|f.format==WaveFormat::AAC_MS && f.n_channels==2 && f.n_samples_per_sec==44100 && f.n_avg_bytes_per_sec>=12000).cloned().collect();}
+        // Offer exactly one.''')
+p.write_text(s)
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('let b=ctx.user_data.get(8..)?;', '''let b=ctx.user_data.get(8..)?;
+                        if dynid==Some(ctx.channel_id) && b.len()>1 && (b[0]>>4)!=3{eprintln!("dvc-meta {} cmd={} id={} len={} name={}",us(),b[0]>>4,b[1],b.len(),if b[0]>>4==1 && b.len()<128 {std::str::from_utf8(&b[2..]).unwrap_or("").trim_end_matches(char::from(0))}else{""});}''')
+p.write_text(s)
+p=Path('crates/hird-rdp/src/worker.rs')
+s=p.read_text().replace('.with_dynamic_channel(Touch::client());','; let mut channels=if std::env::var_os("NOEI").is_some(){channels}else{channels.with_dynamic_channel(Touch::client())};')
+p.write_text(s)

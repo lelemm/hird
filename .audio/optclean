@@ -1,0 +1,14 @@
+set -eu
+bash .audio/startall opt1
+sleep 2
+.audio/ctl answer
+bash .audio/restart
+sleep 6
+date +%s%6N >.audio/opt1.times
+sleep 62
+bash .audio/busyplain >>.audio/opt1.times
+sleep 3
+date +%s%6N >>.audio/opt1.times
+systemctl --user stop hird-audio-view
+.audio/ctl quit
+sleep 3

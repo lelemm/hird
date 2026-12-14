@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eu
+name=$1
+echo "\$ErrorActionPreference='Stop'
+\$a=New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -WindowStyle Hidden -EncodedCommand $(iconv -f UTF-8 -t UTF-16LE < .audio/$name.ps1 |base64 -w0)'
+\$p=New-ScheduledTaskPrincipal -UserId 'WIN11-WORK\HirdAudio' -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName Hird$name -Action \$a -Principal \$p -Force |Out-Null" | .audio/ps

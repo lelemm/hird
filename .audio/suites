@@ -1,0 +1,8 @@
+set -eu
+source .audio/env
+for p in hird-rdp hird-protocol hird-core hird-hub; do
+ f=desktop
+ if [[ $p = hird-rdp ]]; then f=; fi
+ nice -n10 cargo test -j2 --locked -p "$p" --lib "$f" >.audio/tests-"$p" 2>&1 || { grep -A6 '^error' .audio/tests-"$p"|head -35; tail -8 .audio/tests-"$p"; exit 1; }
+ tail -2 .audio/tests-"$p"
+done

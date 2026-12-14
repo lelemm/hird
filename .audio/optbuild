@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eu
+source .audio/env
+export CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_TEST_OPT_LEVEL=2
+test -z "$(git diff --name-only)"
+git apply .audio/hooks5.patch
+git diff --name-only > .audio/rig-files
+trap 'git restore --worktree $(cat .audio/rig-files)' EXIT
+nice -n10 cargo test -j2 --locked -p hird-rdp --test audio_resize --no-run >.audio/resize-build 2>&1
+f=$(grep 'Executable ' .audio/resize-build|sed -En 's/.*\((.*audio_resize-[0-9a-f]+)\).*/\1/p'|tail -1)
+ln -f "$f" .audio/opt-resize-test
+(cd daemon; npm run build) >.audio/rebundle 2>&1
+bash .audio/buildrig
+bash .audio/testpaths >.audio/markers-test 2>&1
+bash .audio/rebuildandroid

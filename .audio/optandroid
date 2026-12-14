@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+source .audio/env
+export CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_TEST_OPT_LEVEL=2
+test -z "$(git diff --name-only)"
+git apply .audio/hooks5.patch
+git diff --name-only > .audio/rig-files
+trap 'git restore --worktree $(cat .audio/rig-files)' EXIT
+rm -f .audio/pause-android
+bash .audio/rebuildandroid

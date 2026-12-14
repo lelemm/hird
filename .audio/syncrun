@@ -1,0 +1,5 @@
+set -e
+bash .audio/dualbuild
+bash .audio/ackrun sync30 SYNC_MS=30
+bash .audio/ackrun capsall EXTRA=1053 BEEP=1 CHUNK=1600
+bash .audio/ackrun sync80 SYNC_MS=80

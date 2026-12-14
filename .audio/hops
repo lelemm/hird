@@ -1,0 +1,18 @@
+import sys,statistics,collections
+def p(x):
+ if not x:return '-'
+ s=sorted(x)
+ return '/'.join(str(round(s[min(int(q*len(x)),len(x)-1)]/1000,2)) for q in (.5,.95,.99,1))
+a,b=map(int,sys.argv[2:4]) if len(sys.argv)>2 else (0,10**18)
+waves=[];render=[];pics=collections.defaultdict(list);types=collections.Counter()
+for line in open(sys.argv[1],errors="replace"):
+ x=line.split()
+ if not x:continue
+ if x[0]=='snd' and a<int(x[1])<b:
+  types[x[2],x[3],x[5]]+=1
+  if int(x[3])==13:waves.append([int(x[1])-int(x[6]),int(x[1]),int(x[6])])
+ elif x[0]=='render' and a<int(x[1])<b:render.append(int(x[3]))
+ elif x[0]=='picture' and a<int(x[2])<b:pics[x[1]].append(int(x[3])-int(x[2]))
+print(types)
+print(len(waves),'ingress intervals',p([y[0]-x[0] for x,y in zip(waves,waves[1:])]),'dispatch intervals',p([y[1]-x[1] for x,y in zip(waves,waves[1:])]),'gap',p([x[2] for x in waves]),'render',len(render),p(render))
+for k,v in pics.items():print('encode',k,len(v),p(v))

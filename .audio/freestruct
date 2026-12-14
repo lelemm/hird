@@ -1,0 +1,27 @@
+#!/bin/bash
+set -eu
+systemctl --user is-active --quiet hird-audio-vm-lock
+export HIRD_RDP_HOST=$(virsh -c qemu:///system domifaddr windows11-pro |awk '/ipv4/{split($4,x,"/"); print x[1]}')
+export HIRD_RDP_USER=HirdAudio
+export HIRD_RDP_PIN=$(echo '([BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash((Get-ChildItem "Cert:\LocalMachine\Remote Desktop" | Select-Object -First 1).RawData))).Replace("-","")' | .audio/ps |tr -d '\r\n'|sed -E 's/(..)/\1:/g;s/:$//')
+test "${#HIRD_RDP_PIN}" = 95
+oldhome=$HOME; oldruntime=$XDG_RUNTIME_DIR
+source .audio/pwenv
+export PATH="$PWD/.audio/x/usr/bin:$PATH" LD_LIBRARY_PATH="$PWD/.audio/x/usr/lib" XAUTHORITY="$PWD/.audio/x/auth" DISPLAY=:446
+test ! -e /tmp/.X11-unix/X446
+touch "$XAUTHORITY"
+xauth add :446 . "$(openssl rand -hex 16)"
+env -u HIRD_RDP_PASSWORD Xvfb :446 -auth "$XAUTHORITY" -screen 0 2600x2450x24 -nolisten tcp >.audio/xlog 2>&1 &
+x=$!
+trap 'kill $x || true' EXIT
+sleep 1
+kill -0 $x
+printf '%s\n' "$HIRD_RDP_PASSWORD" | env -u HIRD_RDP_PASSWORD KRB5_CONFIG=/dev/null "$PWD/.audio/fbuild/client/X11/xfreerdp" /auth-pkg-list:!kerberos /from-stdin:force /u:HirdAudio /v:$HIRD_RDP_HOST /cert:fingerprint:sha256:$HIRD_RDP_PIN /size:1080x2090 +dynamic-resolution -gfx -rfx /bpp:32 /tune:FreeRDP_SupportGraphicsPipeline:FALSE -clipboard /sound:sys:alsa,dev:default /log-level:WARN /log-filters:com.freerdp.channels.rdpsnd.client:DEBUG,com.freerdp.core.connection:DEBUG,com.freerdp.core.activation:TRACE,com.freerdp.core.capabilities:TRACE,com.freerdp.core.rdp:TRACE,com.freerdp.channels.disp.client:DEBUG 2>&1 | grep --line-buffered -E 'META |NumMonitors=|PhysicalWidth:|capability_sets\]|CapabilitySet \(length|soundFlags|extraFlags|VCChunkSize|VCFlags|Wave2PDU:|Training Request:|Wave Confirm:|Send .*PDU|send .*PDU|Sending .*PDU|recv .*PDU|Deactivated|Confirm Active|DEACTIVATE|ACTIVE|ERROR' >.audio/fmeta &
+sleep 7
+id=$(xdotool search --name FreeRDP|head -1)
+test -n "$id"
+HOME=$oldhome XDG_RUNTIME_DIR=$oldruntime bash .audio/restart
+HOME=$oldhome XDG_RUNTIME_DIR=$oldruntime .audio/vm "schtasks /run /tn Hirdsizing"
+sleep 6
+for j in {1..4}; do for size in "2268 1080" "1080 2090";do date +%s%6N; xdotool windowsize "$id" $size; sleep 1.2; done;done
+sleep 3

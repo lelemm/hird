@@ -1,0 +1,15 @@
+import sys,re
+def q(x):
+ if not x:return '-'
+ s=sorted(x);return '/'.join(str(round(s[min(int(i*len(x)),len(x)-1)]/1000,2))for i in [.5,.95,.99])
+a,b=map(int,sys.argv[3:5])
+ps=[tuple(map(int,l.split()[2:]))for l in open(sys.argv[1]) if l.startswith('picture '+sys.argv[5]+' ')]
+v=[];p=0
+for l in open(sys.argv[2]):
+ if l.startswith('picin '):
+  _,t,n,k=l.split();p+=int(n)
+  if k in ('4','2','0'): v.append([int(t),p,None]);p=0
+ if l.startswith('pout ') and v and v[-1][2] is None:v[-1][2]=int(l.split()[1])
+print('pictures',len(ps),len(v),'size match',sum(x[-1]==y[1]for x,y in zip(ps,v)))
+rows=[(t-s,r-t,u-r,u-s,n)for (s,t,n),(r,w,u)in zip(ps,v) if u and a<s<b and w==n and r>t and u>r]
+print(len(rows),'encode receive apply total kB',*[q(c) for c in zip(*rows)])

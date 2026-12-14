@@ -1,0 +1,6 @@
+set -eu
+name=$1
+shift
+env "$@" bash .audio/freestruct >".audio/$name-status" 2>&1
+cp .audio/fmeta ".audio/$name"
+python .audio/compare "$name"|head -1

@@ -1,0 +1,7 @@
+#!/bin/bash
+set -eu
+.audio/vm 'schtasks /end /tn Hirdmark2' || true
+sleep 1
+.audio/vm 'schtasks /run /tn Hirdmark2'
+sleep 4
+.audio/vm 'if exist C:\Users\Public\hird-mark-error.txt type C:\Users\Public\hird-mark-error.txt'
