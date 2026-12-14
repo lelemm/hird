@@ -198,3 +198,6 @@ impl MediaLayer {
             .map_or(0, |s| s.produced())
     }
 }
+
+#[cfg(test)]
+mod tests;

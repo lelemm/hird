@@ -659,6 +659,76 @@ The daemon advertises `remoteDesktop` and, where eligible, `entraSignIn` in `ini
 features; a daemon without them answers `method_not_found`, which the dialect folds into a
 missing feature, and Desktops lists that target's desktops as unavailable with the reason.
 
+## Media layer
+
+**Proposed (P723, P724).** This is a local rendering experiment with synthetic
+pixels. There is no call engine, new media connection, SlimCore dependency,
+Teams negotiation, camera capture or Settings entry. No change to **Observe
+Teams media offer**. A future engine would run on the controlling viewer.
+Decoded call frames never travel through the hub, attach link or JSON views.
+A busy desktop still owes one ACK for each ordered picture. Video can discard
+any number of intermediate frames independently of that ACK.
+
+### Handoff
+
+The [Rust media layer](../crates/hird-core/src/desktop_media.rs) belongs to one
+visible desktop. A slot and an increasing generation identify one source.
+The viewer adds a fresh `VideoSource` for that generation and drains every
+slot on a coalesced wake or a change of membership. `take` immediately moves
+out the latest change or returns nothing. The first frame adds the surface.
+Each subsequent frame carries its own dimensions. A pause releases pixels and
+leaves a placeholder. A new frame resumes it. Clear or removal retires the
+surface. A replacement cannot inherit a pending image or a returned buffer.
+The owner drops the layer and presentation resources when leaving the viewer.
+
+* The source does decoding, colour conversion and A/V scheduling off the UI
+  thread before publication. HIRD checks increasing stream-relative presentation
+  times (`Duration`) but never waits on them. A separate local monotonic
+  `Instant` dates publication before the wake. The renderers can correlate
+  a frame by sequence without comparing clocks on different hosts.
+* The adapter contract agreed with the port is one viewer per surface,
+  `take_timed` for generation, handoff instant and frame or clear, and
+  `recycle` for an optional spare moved buffer. An adapter must bind events to
+  the right generation, assign sequence numbers if needed and discard stale
+  clears. The pixels are tightly packed RGBA8, top left first, stride
+  `4 × width`, opaque alpha. The source guarantees opacity. No additional
+  colour transform runs here. The port uses codec defaults and has no negotiated
+  matrix or range yet. Local preview would be an independent source.
+* Four slots can hold, for example, two participants, a preview and a share.
+  These are engineering limits, with no confirmed remote stream count or
+  layout. Both dimensions must be at least 16 pixels, the shorter at most
+  1080 and the longer at most 1920. Check these before multiplication, exact
+  byte length before drawing and capacity before reuse
+  (up to 8,294,400 bytes). A single full-size buffer is 7.91 MiB, four are
+  31.64 MiB. Budget separately for the producer's working and spare buffers
+  and each frontend's display resources. The source must bound allocation
+  before decode and throttle publication and wakes upstream. The consumer
+  independently limits accepted frames to 60/s per slot with one spare
+  arrival for jitter, using its own clock. Malformed frames cannot extend
+  the life of the last picture.
+* A sleeping watchdog tracks the last accepted handoff per slot. It wakes the
+  viewer on two seconds of silence, once. There is no idle repaint loop.
+  Only the developer source generates a cadence. Its single worker publishes
+  through one replaceable slot per stream, reusing overwritten or returned
+  allocations. A late consumer sees the newest complete frame. No backlog
+  accumulates. `synthetic_sequence` can change size and rate, send bursts or
+  pause. Sample red at the centres of a 16 × 4 grid (threshold 128, row
+  major, low bit first). The first 32 bits encode sequence, the rest encode
+  milliseconds from stream start modulo 2³².
+
+### Placement
+
+A floating tile moves and resizes inside the visible desktop pane. It stays
+upright. A desktop placement takes a rectangle and optional clip in original
+desktop pixels. Normalize by the current picture dimensions, rotate by zero
+to three clockwise quarter turns and project into the full picture destination
+after pan, zoom, scaling and letterboxing. Fit the video at its aspect ratio
+inside this rectangle, then intersect with the transformed clip, picture and
+visible pane. Clipping crops the result without moving or stretching it.
+Use the picture still on screen while a new desktop size is pending. An
+orientation change that merely lays out an upright picture again needs zero
+turns. All remote rectangles here are synthetic.
+
 ## What is verified
 
 ### Graphics pipeline research (2026-12-13)

@@ -33,6 +33,8 @@ impl Default for Synthetic {
 #[derive(Default)]
 struct Mailbox {
     pending: AtomicCell<Option<Box<Frame>>>,
+    // Box keeps the atomic slot pointer-sized. A Vec would need a lock.
+    #[allow(clippy::box_collection)]
     spare: AtomicCell<Option<Box<Vec<u8>>>>,
     count: AtomicU64,
 }
@@ -182,8 +184,8 @@ fn paint(rgba: &mut Vec<u8>, c: Synthetic, slot: usize, sequence: u64, timestamp
                 [16, tint / 3, 64, 255]
             };
             let line = &mut rgba[start + (col * w / 16) * 4..start + ((col + 1) * w / 16) * 4];
-            for p in line.chunks_exact_mut(4) {
-                p.copy_from_slice(&pixel);
+            for p in line.as_chunks_mut::<4>().0 {
+                *p = pixel;
             }
         }
         let mut filled = w * 4;
@@ -192,5 +194,46 @@ fn paint(rgba: &mut Vec<u8>, c: Synthetic, slot: usize, sequence: u64, timestamp
             rgba.copy_within(start..start + amount, start + filled);
             filled += amount;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesces_bursts_and_encodes_stream_time_and_sequence() {
+        let mail = Arc::new(Mailbox::default());
+        let slots = [Arc::downgrade(&mail)];
+        let config = Synthetic {
+            width: 64,
+            height: 32,
+            burst: 3,
+            ..Synthetic::default()
+        };
+        let origin = Instant::now();
+        assert!(publish(&slots, config, origin));
+        assert!(!publish(&slots, config, origin));
+        let mut source = Receiver(mail);
+        let Some(Presentation::Frame(frame)) = source.take() else {
+            panic!()
+        };
+        assert!(source.take().is_none());
+        assert_eq!(frame.sequence, 6);
+        let mut code = 0_u64;
+        for bit in 0..64 {
+            let x = (bit % 16) * 4 + 2;
+            let y = (bit / 16) * 8 + 4;
+            code |= u64::from(frame.rgba[(y * 64 + x) * 4] >= 128) << bit;
+        }
+        assert_eq!(code & 0xffff_ffff, 6);
+        assert_eq!(u128::from(code >> 32), frame.timestamp.as_millis());
+        let ptr = frame.rgba.as_ptr();
+        source.recycle(frame.rgba);
+        assert!(publish(&slots, Synthetic { burst: 1, ..config }, origin));
+        let Some(Presentation::Frame(reused)) = source.take() else {
+            panic!()
+        };
+        assert_eq!(ptr, reused.rgba.as_ptr());
     }
 }
