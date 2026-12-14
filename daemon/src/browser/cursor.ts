@@ -50,7 +50,12 @@ export class AgentCursor implements CursorSink {
   /** Where the cursor is, for the cast's metadata. */
   onChange?: (at: Point | null, pressed: boolean) => void;
 
-  constructor(private readonly send: Send, private readonly visible: () => Promise<boolean> | boolean) {}
+  /**
+   * `toView` turns the agent's viewport CSS pixels into viewport pixels, where the overlay draws
+   * (they differ on a zoomed-out page, a phone's viewport).
+   */
+  constructor(private readonly send: Send, private readonly visible: () => Promise<boolean> | boolean,
+    private readonly toView: (p: Point) => Point = p => p) {}
 
   get position(): { at: Point | null; pressed: boolean } { return { at: this.at, pressed: this.pressed }; }
   /** The arrow is on the page now (so in a screencast's frames). */
@@ -162,7 +167,7 @@ export class AgentCursor implements CursorSink {
 
   private async draw(p: Point): Promise<void> {
     try {
-      await this.send("Overlay.highlightQuad", { quad: arrow(p), color: this.pressed ? PRESSED : FILL, outlineColor: OUTLINE });
+      await this.send("Overlay.highlightQuad", { quad: arrow(this.toView(p)), color: this.pressed ? PRESSED : FILL, outlineColor: OUTLINE });
     } catch {
       // A navigation drops the overlay agent's state: turn it on again for the next frame.
       this.enabled = false;

@@ -73,3 +73,13 @@ test("a cancelled action takes the cursor away at once", async () => {
   assert.equal(cursor.position.at, null);
   assert.ok(t.sent.some(s => s.method === "DOM.disable"));
 });
+
+test("on a zoomed-out page the arrow is drawn in viewport pixels", async () => {
+  const t = fake();
+  const scale = 360 / 980;
+  const cursor = new AgentCursor(t.send, () => true, p => ({ x: p.x * scale, y: p.y * scale }));
+  await cursor.travel({ x: 490, y: 980 });
+  const last = t.sent.filter(s => s.method === "Overlay.highlightQuad").at(-1);
+  assert.deepEqual(last!.params.quad.slice(0, 2), [180, 360]);
+  assert.deepEqual(cursor.position.at, { x: 490, y: 980 }, "the input's own point is kept in CSS pixels");
+});

@@ -13,6 +13,7 @@ import type {
 import { writeAtomic } from "../util/fsx.js";
 import { Cast } from "./cast.js";
 import { AgentCursor } from "./cursor.js";
+import { toViewportPixels } from "./observation.js";
 import { RpcError } from "../protocol/rpc.js";
 import { LOAD_GRACE_MS, LOAD_LIMIT_MS, address, agentSide, noTab, runOnTab, type AgentSide, type Diagnostic, type TabDriver } from "./actions.js";
 import { Bridge, BrowserRefusal, type Connection, type Pairing } from "./bridge.js";
@@ -758,7 +759,8 @@ export class TargetBrowserService {
     };
     const send = async (method: string, params?: Record<string, unknown>) => now().call("debugger.send", { tabId: tab.tabId, method, params: params ?? {} });
     const side = agentSide(send, () => tab.name);
-    const cursor = new AgentCursor(send, async () => { try { return await this.someoneSees(now(), tab); } catch { return false; } });
+    const cursor = new AgentCursor(send, async () => { try { return await this.someoneSees(now(), tab); } catch { return false; } },
+      p => toViewportPixels(side.pictures.last, p));
     cursor.onChange = () => this.agentChanged(tab);
     side.input.cursor = cursor;
     tab.agent = side;
@@ -794,7 +796,8 @@ export class TargetBrowserService {
     const drawn = !!tab.cursor?.drawing && !cast.stills;
     return {
       driving, userControl: !!input?.blockedReason,
-      ...(pos?.at && !drawn ? { cursor: { x: Math.round(pos.at.x), y: Math.round(pos.at.y), pressed: pos.pressed } } : {}),
+      // In the cast's viewport pixels, as its frames are.
+      ...(pos?.at && !drawn ? (() => { const v = toViewportPixels(tab.agent?.pictures.last, pos.at); return { cursor: { x: Math.round(v.x), y: Math.round(v.y), pressed: pos.pressed } }; })() : {}),
     };
   }
 
