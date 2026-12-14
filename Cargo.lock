@@ -2479,6 +2479,7 @@ version = "0.1.0"
 dependencies = [
  "hird-app",
  "hird-core",
+ "hird-desktop-codec",
  "jni 0.21.1",
  "serde",
  "serde_json",

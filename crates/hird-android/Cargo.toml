@@ -12,7 +12,11 @@ name = "hird_android"
 # `cdylib` is the app's `libhird_android.so`; `rlib` lets the host run this crate's tests.
 crate-type = ["cdylib", "rlib"]
 
+[features]
+media-scene = ["dep:hird-desktop-codec"]
+
 [dependencies]
+hird-desktop-codec = { path = "../hird-desktop-codec", optional = true }
 # The controller only: no eframe, winit, tray, file dialogs, system clipboard or updater.
 hird-app = { path = "../hird-app", default-features = false, features = ["hub"] }
 hird-core = { path = "../hird-core" }

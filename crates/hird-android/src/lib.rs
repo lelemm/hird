@@ -214,6 +214,8 @@ pub fn stop(handle: i64) {
 /// cross into the JVM), and turns an error into a Java exception.
 #[allow(unsafe_code, reason = "JNI entry points and the checked copy into a JVM-owned direct buffer")]
 pub mod exports {
+    #[cfg(feature = "media-scene")]
+    mod media;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use jni::JNIEnv;
@@ -257,21 +259,25 @@ pub mod exports {
             let Some((header, pixels)) = super::get(handle).and_then(|c| c.desktop_tile()) else {
                 return std::ptr::null_mut();
             };
-            let len = header.len() + pixels.len();
-            let buffer = env.call_static_method("java/nio/ByteBuffer", "allocateDirect",
-                "(I)Ljava/nio/ByteBuffer;", &[jni::objects::JValue::Int(i32::try_from(len).expect("bounded tile"))])
-                .and_then(|v| v.l()).expect("direct buffer");
-            let buffer = jni::objects::JByteBuffer::from(buffer);
-            let ptr = env.get_direct_buffer_address(&buffer).expect("direct address");
-            assert_eq!(env.get_direct_buffer_capacity(&buffer).ok(), Some(len));
-            // SAFETY: fresh direct buffer, exclusively held by this local reference,
-            // with capacity checked above. No pointer is retained across JNI calls.
-            unsafe {
-                std::ptr::copy_nonoverlapping(header.as_ptr(), ptr, header.len());
-                std::ptr::copy_nonoverlapping(pixels.as_ptr(), ptr.add(header.len()), pixels.len());
-            }
-            buffer.into_raw()
+            tile_buffer(env, &header, &pixels)
         })
+    }
+
+    fn tile_buffer(env: &mut JNIEnv<'_>, header: &[u8], pixels: &[u8]) -> jni::sys::jobject {
+        let len = header.len() + pixels.len();
+        let buffer = env.call_static_method("java/nio/ByteBuffer", "allocateDirect",
+            "(I)Ljava/nio/ByteBuffer;", &[jni::objects::JValue::Int(i32::try_from(len).expect("bounded tile"))])
+            .and_then(|v| v.l()).expect("direct buffer");
+        let buffer = jni::objects::JByteBuffer::from(buffer);
+        let ptr = env.get_direct_buffer_address(&buffer).expect("direct address");
+        assert_eq!(env.get_direct_buffer_capacity(&buffer).ok(), Some(len));
+        // SAFETY: fresh direct buffer, exclusively held by this local reference,
+        // with capacity checked above. No pointer is retained across JNI calls.
+        unsafe {
+            std::ptr::copy_nonoverlapping(header.as_ptr(), ptr, header.len());
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), ptr.add(header.len()), pixels.len());
+        }
+        buffer.into_raw()
     }
 
     #[unsafe(no_mangle)]
