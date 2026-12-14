@@ -312,7 +312,6 @@ object HirdRuntime {
         if (rt.hub != null && hubs.selected != key) save(context, hubs.select(key))
         if (previous != null && previous !== rt) {
             teamsPermissionEpoch++
-            previous.leaveTeamsDesktop()
             previous.controller.send("shell.visibleRequests", mapOf("cards" to emptyList<Any>()))
             previous.controller.send("shell.visible", mapOf("shown" to false, "hidden" to true))
         }
@@ -321,21 +320,10 @@ object HirdRuntime {
 
     /** The activity came to the front or left it: only the selected hub is ever shown. */
     fun visible(on: Boolean) {
-        if (!on && shown) {
-            teamsPermissionEpoch++
-            selected?.leaveTeamsDesktop()
-        }
+        if (!on && shown) teamsPermissionEpoch++
         if (shown != on) PhoneState.visible(on)
         shown = on
         selected?.controller?.send("shell.visible", mapOf("shown" to on, "hidden" to !on))
-    }
-
-    private fun HubRuntime.leaveTeamsDesktop() {
-        val desktop = store.view("sidebar")["desktops"]
-        val opening = desktop["stream"].long != null && desktop["teamsMode"].text == "calls" &&
-            desktop["teamsLocalConsent"].flag()
-        if (!opening && !desktop["teamsAudioActive"].flag()) return
-        controller.send("desktop.hide", mapOf("id" to desktop["selected"], "stream" to desktop["stream"]))
     }
 
     /** Sends to every running controller (the system theme, for one). */
