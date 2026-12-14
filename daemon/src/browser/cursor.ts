@@ -101,8 +101,16 @@ export class AgentCursor implements CursorSink {
     await this.enabling?.catch(() => {});
     this.enabled = false;
     this.enabling = undefined;
+    await this.send("Overlay.hideHighlight").catch(() => {});
+    // A page that is not in front (no focus emulation any more) may not paint the frame without
+    // the arrow, and its window would keep showing it (Edge on Windows): a one-pixel picture makes
+    // it paint one, bounded.
+    await Promise.race([
+      this.send("Page.captureScreenshot", { format: "jpeg", quality: 10, clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } }).catch(() => {}),
+      new Promise(r => setTimeout(r, 1000)),
+    ]);
     // The overlay and DOM agents are on only while the cursor is drawn.
-    for (const m of ["Overlay.hideHighlight", "Overlay.disable", "DOM.disable"]) await this.send(m).catch(() => {});
+    for (const m of ["Overlay.disable", "DOM.disable"]) await this.send(m).catch(() => {});
   }
 
   async without<T>(f: () => Promise<T>): Promise<T> {

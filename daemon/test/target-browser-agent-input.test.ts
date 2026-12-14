@@ -179,7 +179,7 @@ test("a refused input command stops the action, releases, and is reported", asyn
     if (method === "Input.dispatchMouseEvent" && params.type === "mouseMoved" && params.buttons) return Promise.reject(new Error("Debugger is not attached"));
     return Promise.resolve({});
   } };
-  await assert.rejects(new AgentInput(target, fast).run(s => drag(s, [{ x: 0, y: 0 }, { x: 100, y: 0 }], "left", 0, 0)), /The browser refused: Debugger is not attached/);
+  await assert.rejects(new AgentInput(target, fast).run(s => drag(s, [{ x: 0, y: 0 }, { x: 100, y: 0 }], "left", 0, 0)), /The browser refused the input event: Debugger is not attached/);
   const m = sent.filter(s => s.method === "Input.dispatchMouseEvent").map(s => s.params.type);
   assert.deepEqual(m, ["mouseMoved", "mousePressed", "mouseMoved", "mouseReleased"]);
 });

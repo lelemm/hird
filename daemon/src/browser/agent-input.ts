@@ -191,7 +191,7 @@ export class AgentInput {
       if (performance.now() - since >= this.timing.eventLimitMs) return false;
       void this.nudge();
     }
-    if (refused) throw new RpcError("internal_error", `The browser refused: ${(refused as Error).message}`);
+    if (refused) throw new RpcError("internal_error", `The browser refused the input event: ${(refused as Error).message}`);
     return true;
   }
 

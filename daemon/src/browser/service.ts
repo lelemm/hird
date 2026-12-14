@@ -162,6 +162,11 @@ export class TargetBrowserService {
   }
 
   async close(): Promise<void> {
+    // Take the agents' cursors away while the browser can still be told (bounded).
+    await Promise.race([
+      Promise.all([...this.tabs.values()].map(t => t.cursor?.hide())),
+      new Promise(r => setTimeout(r, 2000)),
+    ]);
     await this.bridge.close();
   }
 

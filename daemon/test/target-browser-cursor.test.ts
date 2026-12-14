@@ -56,7 +56,7 @@ test("a drag's held moves move the arrow without waiting; hiding turns the overl
   await input.run(s => drag(s, [{ x: 0, y: 0 }, { x: 100, y: 0 }], "left", 0, 0));
   assert.ok(cursor.drawing);
   await cursor.hide();
-  assert.deepEqual(t.sent.slice(-3).map(s => s.method), ["Overlay.hideHighlight", "Overlay.disable", "DOM.disable"]);
+  assert.deepEqual(t.sent.slice(-4).map(s => s.method), ["Overlay.hideHighlight", "Page.captureScreenshot", "Overlay.disable", "DOM.disable"], "a frame is painted without the arrow before the overlay goes off");
   assert.equal(cursor.drawing, false);
 });
 
