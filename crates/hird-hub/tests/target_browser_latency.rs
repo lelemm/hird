@@ -42,7 +42,10 @@ const PAGE: &str = r#"<!doctype html><title>mark</title><body style="margin:0;ba
 <div id=b style="position:absolute;left:0;top:250px;width:80px;height:80px;background:#36c;border-radius:40px"></div>
 <p style="margin-top:400px">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Integer nec odio. Praesent libero.</p>
 <script>
-addEventListener('mousemove',e=>{const i=Math.round((e.clientX-20)/4);document.getElementById('m').style.background=`rgb(${i&255},${(i*37)&255},0)`;document.getElementById('b').style.left=(e.clientX-40)+'px'});
+const at=x=>{const i=Math.round((x-20)/4);document.getElementById('m').style.background=`rgb(${i&255},${(i*37)&255},0)`;document.getElementById('b').style.left=(x-40)+'px'};
+addEventListener('mousemove',e=>at(e.clientX));
+addEventListener('touchmove',e=>{at(e.touches[0].clientX);e.preventDefault()},{passive:false});
+addEventListener('mousedown',e=>{window.__clicks=(window.__clicks||0)+1;window.__trusted=e.isTrusted});
 </script>"#;
 
 fn root() -> PathBuf {
@@ -269,6 +272,90 @@ fn cast_latency_through_the_real_hub() {
     eprintln!("frames {} → {}", frames.len(), out.display());
     v.send(names::TARGET_BROWSER_UNCAST, &t, json!({ "cast": "lat-1" }));
     drop(v);
+    drop(setup);
+    hub.shutdown();
+    kill_profile(&udd);
+}
+
+/// A private hub for a phone (an emulator) to attach to over this machine's Tailscale address, on
+/// port `HIRD_PHONE_PORT` (default 47390, beside a live hub's 47380), with the same real chain:
+/// a headed browser (on `DISPLAY`) with the extension → the real `hirdd` → this hub. A fake-agent
+/// thread "Cast check" uses the paired profile and has the marker page open. It runs for
+/// `HIRD_PHONE_MINUTES` (default 30) and prints the thread and tab, then stops everything.
+#[test]
+#[ignore = "a hub for a manual phone check"]
+fn private_hub_for_a_phone() {
+    let Some(browser) = std::env::var_os("HIRD_TEST_BROWSER") else {
+        eprintln!("SKIPPED: set HIRD_TEST_BROWSER");
+        return;
+    };
+    let build = std::env::var("HIRD_PHONE_BUILD").unwrap_or_else(|_| "0.1.0+9999".into());
+    let port: u16 = std::env::var("HIRD_PHONE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47390);
+    let minutes: u64 = std::env::var("HIRD_PHONE_MINUTES").ok().and_then(|p| p.parse().ok()).unwrap_or(30);
+    let bundle = LocalConfig::default_bundle(&root());
+    let home = Home::new();
+    let work = home.dir.path();
+    let daemon_home = work.join("target-home");
+    let udd = work.join("profile");
+    let ext = work.join("extension");
+    std::fs::create_dir_all(&daemon_home).unwrap();
+    let built = std::process::Command::new("node").current_dir(root())
+        .args(["-e", &format!(
+            "import('./scripts/build-extension.mjs').then(b => {{ const fs = require('fs'), path = require('path'); for (const [n, d] of b.extensionFiles().entries) {{ const p = path.join({:?}, n); fs.mkdirSync(path.dirname(p), {{ recursive: true }}); fs.writeFileSync(p, d); }} }})",
+            ext.display().to_string())]).status().unwrap();
+    assert!(built.success());
+    let mut args: Vec<String> = vec!["--no-first-run".into(), "--no-default-browser-check".into(),
+        format!("--user-data-dir={}", udd.display()), format!("--load-extension={}", ext.display()),
+        "--window-size=1000,700".into(), "--window-position=0,0".into()];
+    args.extend(std::env::var("HIRD_CAST_ARGS").unwrap_or_default().split_whitespace().map(str::to_owned));
+    let browsers = json!([{ "id": "edge", "name": "Test browser", "userDataDir": udd, "executable": browser.to_string_lossy(), "args": args }]);
+    let mut local = LocalConfig { runtime: "node".into(), bundle, env: vec![], inherit_stderr: false, build: None, install_files: vec![] }
+        .with_env("HIRD_FAKE_PROVIDER", "1").with_env("HIRD_CODEX_PROVIDER", "0").with_env("HIRD_CLAUDE_PROVIDER", "0")
+        .with_env("HIRD_HOME", daemon_home.join(".hird")).with_env("HIRD_SOCKET", work.join("d.sock"))
+        .with_env("HIRD_IDLE_TIMEOUT_MS", "3000").with_env("HOME", &daemon_home)
+        .with_env("HIRDD_TARGET_BROWSERS", browsers.to_string());
+    for k in ["DISPLAY", "LD_LIBRARY_PATH", "PATH", "HIRDD_CAST_WINDOW"] {
+        if let Ok(v) = std::env::var(k) { local = local.with_env(k, v); }
+    }
+    let mut config = HubConfig::new(&build, home.paths(), Arc::new(DefaultConnectors { local, wsl: Default::default() }));
+    config.seed_local_target = false;
+    config.handle_signals = false;
+    config.tailscale_port = port;
+    let hub = home.start_with(config);
+    let link = HubClient::connect(&hub.socket).unwrap();
+    link.request_blocking(attach::names::HELLO, json!({ "build": build }), Duration::from_secs(30)).expect("hello");
+    let setup = support::Client { link };
+    setup.call("hub/settings/update", json!({ "tailscaleAttach": true })).expect("allow attaching over Tailscale");
+    let target = setup.add_target("local").id;
+    setup.wait_status(&target, ConnectionStatus::Connected);
+    let code = setup.routed(&target, names::TARGET_BROWSER_PAIR, json!({ "opId": "pair-1" })).expect("pair")["code"].as_str().unwrap().to_owned();
+    std::fs::write(ext.join("test-pairing.json"), json!({ "code": code }).to_string()).unwrap();
+    setup.routed(&target, names::TARGET_BROWSER_OPEN, json!({ "opId": "open-1", "browser": "edge", "profileDir": "Default" })).expect("open");
+    let mut pairing = String::new();
+    wait_until("the profile to pair", || {
+        let l = setup.routed(&target, names::TARGET_BROWSER_LIST, json!({})).unwrap_or_default();
+        let found = l["browsers"].as_array().into_iter().flatten().flat_map(|b| b["profiles"].as_array().cloned().unwrap_or_default())
+            .find(|p| p["connected"] == true && p["pairing"].is_object());
+        if let Some(p) = found { pairing = p["pairing"]["id"].as_str().unwrap().to_owned(); }
+        !pairing.is_empty()
+    });
+    let providers = setup.routed(&target, "provider/list", json!({})).expect("provider/list");
+    let instance = providers["providers"][0]["instance"].as_str().unwrap().to_owned();
+    let started = setup.routed(&target, "thread/start", json!({ "opId": "t-1", "instance": instance,
+        "cwd": daemon_home.display().to_string(), "input": [{ "type": "text", "text": "Cast check" }] })).expect("thread/start");
+    let thread = started["threadId"].as_str().unwrap().to_owned();
+    setup.routed(&target, names::TARGET_BROWSER_USE, json!({ "opId": "use-1", "threadId": thread, "pairing": pairing })).expect("use");
+    let page = serve_page();
+    let opened = setup.routed(&target, names::TARGET_BROWSER_TAB, json!({ "opId": "tab-1", "threadId": thread,
+        "action": { "kind": "open", "url": format!("http://127.0.0.1:{page}/") } })).expect("tab");
+    eprintln!("READY hub build {build} on Tailscale port {port}; thread {thread}; tab {}", opened["tabs"][0]["tab"]);
+    std::fs::write(work.join("ready"), "1").ok();
+    if let Ok(f) = std::env::var("HIRD_PHONE_READY") { std::fs::write(f, format!("{thread}\n")).ok(); }
+    let end = Instant::now() + Duration::from_secs(minutes * 60);
+    let stop = std::env::var("HIRD_PHONE_STOP").ok();
+    while Instant::now() < end && !stop.as_ref().is_some_and(|f| Path::new(f).exists()) {
+        std::thread::sleep(Duration::from_secs(1));
+    }
     drop(setup);
     hub.shutdown();
     kill_profile(&udd);
