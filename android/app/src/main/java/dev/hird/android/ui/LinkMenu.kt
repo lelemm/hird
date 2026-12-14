@@ -2,7 +2,6 @@ package dev.hird.android.ui
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -82,8 +81,19 @@ internal fun LinkText(text: AnnotatedString, modifier: Modifier = Modifier, styl
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val url = layout?.let { linkAt(text, it, down.position) } ?: return@awaitEachGesture
-                val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation(PointerEventPass.Initial) }
-                if (up != null) return@awaitEachGesture
+                // Only a finger held still until the timeout is a long press: lifting it is a tap,
+                // and moving past the touch slop (or a scroll taking the change) is a scroll.
+                val slop = viewConfiguration.touchSlop
+                val ended = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
+                        if (!change.pressed || change.isConsumed) return@withTimeoutOrNull true
+                        if ((change.position - down.position).getDistance() > slop) return@withTimeoutOrNull true
+                    }
+                    @Suppress("UNREACHABLE_CODE") true
+                }
+                if (ended != null) return@awaitEachGesture
                 held = url to down.position
                 // The press is the menu's: not a selection, not a tap on the link.
                 do {
