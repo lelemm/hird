@@ -844,8 +844,10 @@ attach connection and viewer.
 Run `cargo test -p hird-hub --lib relay_observer_latency -- --ignored --nocapture`
 for 200 synthetic VMHello openings over loopback. `relay_calls_latency` does the
 same with the viewer's calls preflight (Ping to Pong, then VMHello to Close);
-on 2026-12-14 on the owner's Arch machine (unoptimized test build) its p95 was
-0.21 ms Ping to Pong, 0.18 ms VMHello to Close and 79 µs viewer dispatch.
+on 2026-12-14 on the owner's Arch machine, in an optimized build (`--release`
+with LTO off and 16 codegen units, the machine loaded by other builds), its p95
+was 87 µs Ping to Pong and 59 µs VMHello to Close (200 openings each) and 11 µs
+for viewer dispatch with the engine (the last 32 dispatches).
 `calls_preflight_through_real_attach` runs one such opening in CI. The provisional p95 budget
 is 5 ms per host for local queue and dispatch, 10 ms combined. Use monotonic
 timing on each host and round trips across hosts. Report sizes separately.
