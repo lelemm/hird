@@ -57,8 +57,9 @@ internal fun TeamsOptions(d: JsonElement, send: SendDesktop) {
         if (!consent && pending?.isCurrent(session) == true) {
             if (granted && context.checkSelfPermission(RECORD_AUDIO) == PERMISSION_GRANTED) {
                 send("desktop.teamsConsent", session.payload("granted" to true))
+            } else {
+                error = "Microphone permission is required to use this device for Teams calls."
             }
-            else error = "Microphone permission is required to use this device for Teams calls."
         }
         pending = null
     }
@@ -125,13 +126,13 @@ internal fun TeamsCallBar(d: JsonElement, send: SendDesktop, modifier: Modifier)
     var pending by remember { mutableStateOf<TeamsPermissionRequest?>(null) }
     var denied by remember(session) { mutableStateOf(false) }
     val requestCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (active && session != null && pending?.isCurrent(session) == true && !camera) {
+        if (active && pending?.isCurrent(session) == true && !camera) {
             if (granted && context.checkSelfPermission(CAMERA) == PERMISSION_GRANTED) send("desktop.teamsCamera", session.payload("generation" to generation, "enabled" to true))
             else denied = true
         }
         pending = null
     }
-    if (!active || session == null) return
+    if (!active) return
 
     Column(modifier.background(c.panel.copy(alpha = .94f)).padding(horizontal = m.s)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
