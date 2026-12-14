@@ -346,10 +346,10 @@ fn failure_of(f: &hird_rdp::Failure) -> DesktopFailure {
     }
 }
 
-fn rdp_input(input: &DesktopInput) -> Vec<hird_rdp::Input> {
+fn rdp_input(input: &DesktopInput) -> hird_rdp::Input {
     use hird_rdp::{Button, Input};
     match input {
-        DesktopInput::Move { x, y } => vec![Input::Move { x: *x, y: *y }],
+        DesktopInput::Move { x, y } => Input::Move { x: *x, y: *y },
         DesktopInput::Button { button, down } => {
             let button = match button {
                 DesktopButton::Left => Button::Left,
@@ -358,11 +358,11 @@ fn rdp_input(input: &DesktopInput) -> Vec<hird_rdp::Input> {
                 DesktopButton::Back => Button::Back,
                 DesktopButton::Forward => Button::Forward,
             };
-            vec![Input::Button { button, down: *down }]
+            Input::Button { button, down: *down }
         }
-        DesktopInput::Wheel { vertical, units } => vec![Input::Wheel { vertical: *vertical, units: *units }],
-        DesktopInput::Key { scancode, down } => vec![Input::Key { scancode: *scancode, down: *down }],
-        DesktopInput::Touch { contacts } => vec![Input::Touch {
+        DesktopInput::Wheel { vertical, units } => Input::Wheel { vertical: *vertical, units: *units },
+        DesktopInput::Key { scancode, down } => Input::Key { scancode: *scancode, down: *down },
+        DesktopInput::Touch { contacts } => Input::Touch {
             contacts: contacts
                 .iter()
                 .map(|c| hird_rdp::TouchContact {
@@ -377,9 +377,9 @@ fn rdp_input(input: &DesktopInput) -> Vec<hird_rdp::Input> {
                     },
                 })
                 .collect(),
-        }],
-        DesktopInput::Text { text } => text.chars().flat_map(|c| [Input::Unicode { character: c, down: true }, Input::Unicode { character: c, down: false }]).collect(),
-        DesktopInput::ReleaseAll => vec![Input::ReleaseAll],
+        },
+        DesktopInput::Text { text } => Input::Text(text.clone()),
+        DesktopInput::ReleaseAll => Input::ReleaseAll,
     }
 }
 
@@ -1284,7 +1284,7 @@ impl Core {
         let Some(d) = self.desktops.desks.get_mut(&desktop) else { return Err(err(ErrorCode::InvalidParams, "unknown desktop")) };
         let size = (v.width, v.height, v.scale);
         if let Some(l) = &d.live {
-            for input in p.inputs.iter().flat_map(rdp_input) {
+            for input in p.inputs.iter().map(rdp_input) {
                 l.session.input_from(input, Some(p.stream.0));
             }
             // The client that last interacted drives the size (P698).

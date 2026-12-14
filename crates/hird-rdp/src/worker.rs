@@ -16,8 +16,9 @@ use ironrdp_displaycontrol::pdu::{DisplayControlCapabilities, DisplayControlMoni
 use ironrdp_dvc::DrdynvcClient;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_input::{Database, MousePosition, Operation, Scancode, WheelRotations};
-use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, MultiTransportFlags};
+use ironrdp_pdu::geometry::InclusiveRectangle;
+use ironrdp_pdu::input::fast_path::FastPathInputEvent;
 use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel, client_codecs_capabilities};
 use ironrdp_pdu::rdp::client_info::PerformanceFlags;
 use ironrdp_pdu::rdp::headers::ShareDataPdu;
@@ -28,6 +29,11 @@ use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use crate::relay::{RelayEndpoint, ReassemblyGuard};
 use crate::touch::Touch;
 use crate::{Button, Control, ControlQueue, Failure, Input, Method, Options, Rect, Shared, Status, ToWorker, Wake, lock};
+
+// A text commit can arrive all at once, unlike physical typing. Bound the input bursts
+// delivered to the remote application. Each scalar, even a surrogate pair, fits within one PDU.
+const TEXT_BATCH_CHARS: usize = 12;
+const TEXT_BATCH_GAP: Duration = Duration::from_millis(16);
 
 /// The stream under TLS: tunnel bytes in through a channel, bytes out through another.
 pub(crate) struct Pipe {
@@ -44,11 +50,28 @@ pub(crate) struct Pipe {
     interruptible: bool,
     controls: ControlQueue,
     resize_at: Option<Instant>,
+    text_at: Instant,
 }
 
 impl Pipe {
     pub(crate) fn new(from_session: Receiver<ToWorker>, to_session: Sender<Vec<u8>>, shared: Arc<Shared>, wake: Wake) -> Self {
-        Self { from_session: Mutex::new(from_session), to_session, shared, wake, pending: Vec::new(), pos: 0, eof: false, interruptible: false, controls: ControlQueue::new(), resize_at: None }
+        Self { from_session: Mutex::new(from_session), to_session, shared, wake, pending: Vec::new(), pos: 0, eof: false, interruptible: false, controls: ControlQueue::new(), resize_at: None, text_at: Instant::now() }
+    }
+
+    fn text_deadline(&self) -> Option<Instant> {
+        matches!(self.controls.front(), Some(Control::Text { .. })).then_some(self.text_at)
+    }
+
+    fn control_ready(&self) -> bool {
+        !self.controls.is_empty() && self.text_deadline().is_none_or(|at| at <= Instant::now())
+    }
+
+    fn control(&mut self) -> Option<Control> {
+        if self.control_ready() {
+            self.controls.pop_front()
+        } else {
+            None
+        }
     }
 }
 
@@ -70,12 +93,13 @@ impl Read for Pipe {
             if self.eof {
                 return Ok(0);
             }
-            if self.interruptible && !self.controls.is_empty() {
+            if self.interruptible && self.control_ready() {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
+            // Wake for the next text batch or an unanswered layout even on a quiet desktop.
+            let wake_at = self.text_deadline().into_iter().chain(self.resize_at).min();
             let rx = self.from_session.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A quiet desktop may send nothing at all after ignoring a layout.
-            let next = if self.interruptible && let Some(at) = self.resize_at {
+            let next = if self.interruptible && let Some(at) = wake_at {
                 match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(io::ErrorKind::WouldBlock.into()),
                     other => other.ok(),
@@ -320,8 +344,9 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
             send_touch(&mut framed, &mut stage, event)?;
         }
         // Keep frames in order with keys, mouse events and Release All.
-        while let Some(control) = framed.get_inner_mut().0.sock.controls.pop_front() {
-            match control {
+        while let Some(control) = framed.get_inner_mut().0.sock.control() {
+            let text_batch = matches!(&control, Control::Text { .. });
+            let events = match control {
                 Control::Input(input, source) => {
                     let position = match &input {
                         Input::Move { x, y } => Some([*x, *y]),
@@ -335,21 +360,38 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
                     if let Some(event) = fingers.input(&input) {
                         send_touch(&mut framed, &mut stage, event)?;
                     }
-                    let events = encode(&mut keys, &[input]);
-                    if !events.is_empty() {
-                        let outputs = stage.process_fastpath_input(&mut image, &events).map_err(|e| Failure::Other(format!("Input could not be sent: {e}")))?;
-                        if let Step::End(reason) = apply(&mut framed, &image, shared, wake, outputs)? {
-                            return Ok(Some(reason));
-                        }
-                    }
+                    encode(&mut keys, &[input])
                 }
-                Control::Resize { width, height, scale } => resize.request(width, height, scale)?,
+                Control::Text { text, offset } => {
+                    let (size, events) = encode_text(&mut keys, &text[offset..]);
+                    let pipe = &mut framed.get_inner_mut().0.sock;
+                    let offset = offset + size;
+                    if offset < text.len() {
+                        pipe.controls.push_front(Control::Text { text, offset });
+                    }
+                    events
+                }
+                Control::Resize { width, height, scale } => {
+                    resize.request(width, height, scale)?;
+                    continue;
+                }
                 Control::Relay => {
                     if let Some(endpoint) = &relay {
                         send_relay(&mut framed, &mut stage, endpoint)?;
                     }
+                    continue;
                 }
-                Control::Visible(visible) => show(&mut framed, &stage, &activation, visible)?,
+                Control::Visible(visible) => {
+                    show(&mut framed, &stage, &activation, visible)?;
+                    continue;
+                }
+            };
+            let outputs = stage.process_fastpath_input(&mut image, &events).map_err(|e| Failure::Other(format!("Input could not be sent: {e}")))?;
+            if let Step::End(reason) = apply(&mut framed, &image, shared, wake, outputs)? {
+                return Ok(Some(reason));
+            }
+            if text_batch {
+                framed.get_inner_mut().0.sock.text_at = Instant::now() + TEXT_BATCH_GAP;
             }
         }
         let current = (u32::from(activation.width), u32::from(activation.height));
@@ -581,7 +623,15 @@ fn copy(image: &DecodedImage, region: &InclusiveRectangle, screen: &mut crate::S
     screen.mark(Rect { left: region.left, top: region.top, right: right + 1, bottom: bottom + 1 });
 }
 
-fn encode(keys: &mut Database, inputs: &[Input]) -> Vec<ironrdp_pdu::input::fast_path::FastPathInputEvent> {
+fn encode_text(keys: &mut Database, text: &str) -> (usize, Vec<FastPathInputEvent>) {
+    let end = text.char_indices().nth(TEXT_BATCH_CHARS).map_or(text.len(), |(i, _)| i);
+    let ops = text[..end].chars().flat_map(|c| {
+        [Operation::UnicodeKeyPressed(c), Operation::UnicodeKeyReleased(c)]
+    });
+    (end, keys.apply(ops).into_vec())
+}
+
+fn encode(keys: &mut Database, inputs: &[Input]) -> Vec<FastPathInputEvent> {
     let mut events = Vec::new();
     for input in inputs {
         let op = match *input {
@@ -604,7 +654,7 @@ fn encode(keys: &mut Database, inputs: &[Input]) -> Vec<ironrdp_pdu::input::fast
             Input::Unicode { character, down } => {
                 if down { Operation::UnicodeKeyPressed(character) } else { Operation::UnicodeKeyReleased(character) }
             }
-            Input::Touch { .. } => continue,
+            Input::Touch { .. } | Input::Text(_) => continue,
             Input::ReleaseAll => {
                 events.extend(keys.release_all());
                 continue;
@@ -907,6 +957,67 @@ mod tests {
         image = DecodedImage::new(PixelFormat::RgbA32, 8, 2);
         copy(&image, &InclusiveRectangle { left: 0, top: 0, right: 0, bottom: 0 }, &mut screen);
         assert_eq!((screen.width, screen.height, screen.rgba.len()), (8, 2, 64));
+    }
+
+    #[test]
+    fn text_wait_leaves_the_wire_readable_and_keeps_later_input_in_order() {
+        let (inbound, from_session) = std::sync::mpsc::channel();
+        let (to_session, _outbound) = std::sync::mpsc::channel();
+        let shared = Arc::new(Shared {
+            screen: Mutex::new(crate::Screen::default()),
+            status: Mutex::new(Status::Connecting),
+            consumed: 0.into(),
+            closing: false.into(),
+        });
+        let mut pipe = Pipe::new(from_session, to_session, shared, Arc::new(|| {}));
+        pipe.interruptible = true;
+        pipe.text_at = Instant::now() + Duration::from_secs(60);
+        let text = Control::Text { text: "続き".into(), offset: 0 };
+        let release = Control::Input(Input::ReleaseAll, None);
+        pipe.controls.push_back(text.clone());
+        pipe.controls.push_back(release.clone());
+        assert_eq!(pipe.control(), None);
+        inbound.send(ToWorker::Data(vec![42])).unwrap();
+        let mut byte = [0];
+        pipe.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [42]);
+
+        pipe.text_at = Instant::now();
+        assert_eq!(pipe.read(&mut byte).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(pipe.control(), Some(text));
+        assert_eq!(pipe.control(), Some(release));
+    }
+
+    #[test]
+    fn long_text_batches_keep_make_break_pairs_and_utf16_in_order() {
+        use ironrdp_pdu::input::fast_path::KeyboardFlags;
+
+        let text = format!("{}😀😀e\u{301}漢ç", "a".repeat(TEXT_BATCH_CHARS - 1));
+        let mut remaining = text.as_str();
+        let mut keys = Database::new();
+        let mut received = Vec::new();
+        let mut batch_lengths = Vec::new();
+        while !remaining.is_empty() {
+            let (end, events) = encode_text(&mut keys, remaining);
+            batch_lengths.push(remaining[..end].chars().count());
+            for event in events {
+                let FastPathInputEvent::UnicodeKeyboardEvent(flags, unit) = event else {
+                    panic!("expected a Unicode event");
+                };
+                received.push((flags, unit));
+            }
+            remaining = &remaining[end..];
+        }
+        let expected: Vec<_> = text.chars().flat_map(|c| {
+            let mut buffer = [0; 2];
+            let units = c.encode_utf16(&mut buffer);
+            units.iter().map(|&unit| (KeyboardFlags::empty(), unit))
+                .chain(units.iter().map(|&unit| (KeyboardFlags::RELEASE, unit)))
+                .collect::<Vec<_>>()
+        }).collect();
+        assert_eq!(batch_lengths, [TEXT_BATCH_CHARS, 5]);
+        assert_eq!(received, expected);
+        assert!(keys.release_all().is_empty());
     }
 
     #[test]
