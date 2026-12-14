@@ -799,26 +799,26 @@ building the frame through command submission. GPU readback waits are
 outside that interval. The four busy video tiles use the same 29.9 desktop
 pictures/s as the control. CPU deltas are percentage points of one core,
 including the synthetic source and measurement. RSS deltas are high-water
-marks relative to the matching baseline, 298.8 MiB and 0.0% CPU for still
-and 309.7 MiB and 21.6% CPU for busy. The texture column counts texel bytes
+marks relative to the matching baseline, 305.1 MiB and 0.1% CPU for still
+and 316.5 MiB and 20.8% CPU for busy. The texture column counts texel bytes
 in the worker's native pool, separately from process RSS.
 
 | Desktop | Video | Handoff → display ms | Skipped / produced | UI p95 ms | ΔCPU pp | Δpeak RSS MiB | Peak video texture MiB | Desktop fps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Still | Baseline | — | — | 0.42 | 0 | 0 | 0 | 0.0 |
-| Still | 1 × 720p30 | 11.59/19.34/20.76 | 0 / 601 | 0.43 | +6.3 | +13.9 | 3.5 | 0.0 |
-| Still | 4 × 720p30 | 12.71/21.58/25.55 | 0 / 2400 | 1.12 | +27.7 | +25.3 | 14.1 | 0.0 |
-| Still | 1 × 720p60 | 10.95/18.69/20.39 | 25 / 1201 | 0.64 | +11.6 | +14.2 | 3.5 | 0.0 |
-| Still | 4 × 720p60 | 11.68/18.80/21.47 | 75 / 4800 | 1.20 | +41.8 | +24.1 | 14.1 | 0.0 |
-| Still | 1 × 1080p30 | 13.62/20.93/23.10 | 0 / 601 | 0.44 | +12.7 | +18.3 | 7.9 | 0.0 |
-| Still | 4 × 1080p30 | 14.00/23.26/28.77 | 0 / 2400 | 1.66 | +52.4 | +44.2 | 31.6 | 0.0 |
-| Busy | Baseline | — | — | 5.40 | 0 | 0 | 0 | 29.9 |
-| Busy | 1 × 720p30 | 16.12/24.64/26.08 | 0 / 601 | 5.40 | +2.2 | +10.1 | 3.5 | 29.9 |
-| Busy | 4 × 720p30 | 11.35/19.61/29.86 | 0 / 2404 | 5.37 | +19.6 | +21.0 | 14.1 | 29.9 |
-| Busy | 1 × 720p60 | 12.70/25.39/29.24 | 15 / 1202 | 5.95 | +8.6 | +10.0 | 3.5 | 29.9 |
-| Busy | 4 × 720p60 | 12.30/21.47/25.49 | 127 / 4804 | 4.74 | +37.4 | +27.3 | 14.1 | 29.9 |
-| Busy | 1 × 1080p30 | 16.33/27.07/30.81 | 0 / 601 | 5.39 | +8.9 | +14.7 | 7.9 | 29.9 |
-| Busy | 4 × 1080p30 | 14.68/23.12/29.70 | 0 / 2402 | 5.02 | +50.3 | +42.8 | 31.6 | 29.9 |
+| Still | Baseline | — | — | 0.36 | 0 | 0 | 0 | 0.0 |
+| Still | 1 × 720p30 | 11.46/19.64/22.03 | 0 / 601 | 0.41 | +5.9 | +14.0 | 3.5 | 0.0 |
+| Still | 4 × 720p30 | 13.21/21.29/24.60 | 0 / 2400 | 0.83 | +27.9 | +25.0 | 14.1 | 0.0 |
+| Still | 1 × 720p60 | 11.94/20.62/23.54 | 16 / 1201 | 0.82 | +12.1 | +14.4 | 3.5 | 0.0 |
+| Still | 4 × 720p60 | 10.58/17.18/20.28 | 133 / 4796 | 0.74 | +42.0 | +26.0 | 14.1 | 0.0 |
+| Still | 1 × 1080p30 | 14.03/20.61/22.34 | 0 / 600 | 0.41 | +12.3 | +19.5 | 7.9 | 0.0 |
+| Still | 4 × 1080p30 | 13.48/23.50/30.85 | 0 / 2400 | 1.50 | +50.1 | +44.0 | 31.6 | 0.0 |
+| Busy | Baseline | — | — | 5.36 | 0 | 0 | 0 | 29.9 |
+| Busy | 1 × 720p30 | 17.12/27.21/30.42 | 0 / 601 | 5.45 | +7.4 | +9.9 | 3.5 | 29.9 |
+| Busy | 4 × 720p30 | 13.67/21.32/25.31 | 0 / 2404 | 6.21 | +24.6 | +21.3 | 14.1 | 29.9 |
+| Busy | 1 × 720p60 | 14.22/25.06/28.75 | 5 / 1199 | 6.23 | +11.4 | +10.4 | 3.5 | 29.9 |
+| Busy | 4 × 720p60 | 13.09/23.90/30.58 | 117 / 4804 | 5.46 | +40.9 | +24.8 | 14.1 | 29.9 |
+| Busy | 1 × 1080p30 | 18.18/27.50/30.91 | 0 / 601 | 5.43 | +13.8 | +15.6 | 7.9 | 29.9 |
+| Busy | 4 × 1080p30 | 15.86/25.62/31.94 | 0 / 2402 | 6.11 | +50.8 | +39.7 | 31.6 | 29.9 |
 
 All measured Vulkan cases met the 35 ms p95 target. Before reduction, the
 four-stream 1080p30 runs had 56.62 ms still and 37.36 ms busy handoff
@@ -827,9 +827,9 @@ cut the maximum pool from 94.9 to 31.6 MiB and brought the same cases to
 39.70 and 34.88 ms, with UI-submit p95 of 0.59 and 4.79 ms. wgpu copies
 texture data into staging memory while holding its pending-writes lock.
 Smaller uploads reduce work that can overlap the UI's queue submission.
-The final busy 1080p30 UI-submit p95 of 5.02 ms is within the variation of
-the 5.40 ms no-video busy control. The remaining still-desktop latency
-improved after the producer started waking each completed stream
+The final 4 × 1080p30 UI-submit p95 was 1.50 ms still and 6.11 ms busy,
+against 5.36 ms for the no-video busy control. The remaining still-desktop
+latency improved after the producer started waking each completed stream
 independently and the shared box filter switched to packed channel sums.
 In an isolated opt-level 2 probe at 1920 × 1080 the new filter produced
 the same bytes and averaged 0.66 ms per reduction, down from 1.72 ms.
@@ -843,46 +843,57 @@ OS presentation and the Glow fallback have no validated budget here.
 
 ### Android measurements on yaac-phone, Rust release opt-level 2, LTO off, 16 codegen units, non-debuggable APK
 
-The 60 Hz emulator used host graphics acceleration. This measures guest
-presentation, with no physical phone or screen scanout. See the
-[device instructions](14-android.md#viewer-local-video-test) for reproduction
-and timestamp matching. Each case ran for ten seconds after three seconds of
-warm-up. All committed draws matched SurfaceFlinger presentation times. PixelCopy
-verified the last stable sequence and timestamp in each surface.
+The 60 Hz emulator used host graphics acceleration on the RTX 2060. This
+measures guest presentation. A physical phone and panel scanout are outside
+the test. See the [device instructions](14-android.md#viewer-local-video-test)
+for reproduction and timestamp matching. Each case ran for ten seconds
+after three seconds of warm-up, with compilation active on the host CPU.
+Of 6,379 committed draws, 6,378 matched presentation timestamps. One video
+sequence had no presentation timestamp and is excluded from latency.
+PixelCopy verified the last stable sequence and timestamp in every surface.
 
-Handoff → display is p50/p95/p99. Skips count missing sequences between the
+Handoff to display is p50/p95/p99. Skips count missing sequences between the
 first and last committed sequence per stream, summed across streams. The
 span can differ from requested fps × time when production runs late or a
 boundary frame lands outside the interval. UI time is p95 for the window
-from DrawStart to SyncQueued. The video draw alone took at most 0.09 ms p95.
+from DrawStart to SyncQueued. The video draw alone took at most 0.08 ms p95.
 Deltas include generation and measurement, relative to a separate run with
-zero video streams. CPU is percentage points of one core. PSS is the median
-sampled process memory. The still baseline used 1.0% and 78.7 MiB. With a
+zero video streams. CPU is percentage points of one core. PSS is median
+sampled process memory. The still baseline used 1.0% and 72.6 MiB. With a
 changing 1280 × 720 desktop through the picture decoder and one ACK per draw,
-the baseline was 96.0%, 88.3 MiB and 59.5 pictures/s.
+the baseline was 87.6%, 90.3 MiB and 59.2 pictures/s.
 
-| Desktop | Video | Handoff → display ms | Skipped / span | UI ms | ΔCPU pp | ΔPSS MiB | Desktop fps |
+| Desktop | Video | Handoff → display ms | Skipped / span | UI p95 ms | ΔCPU pp | ΔPSS MiB | Desktop fps |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Still | 1 × 720p30 | 27.79/28.07/35.84 | 0 / 299 | 0.49 | 18.4 | 3.3 | — |
-| Still | 4 × 720p30 | 25.93/42.86/43.30 | 0 / 1196 | 0.56 | 29.7 | 26.5 | — |
-| Still | 1 × 720p60 | 35.29/36.65/37.47 | 6 / 600 | 0.48 | 40.1 | 12.4 | — |
-| Still | 4 × 720p60 | 35.20/38.22/40.26 | 33 / 2384 | 0.53 | 64.1 | 16.0 | — |
-| Still | 1 × 1080p30 | 27.07/27.76/41.16 | 0 / 300 | 0.61 | 35.6 | 40.2 | — |
-| Still | 4 × 1080p30 | 38.40/42.13/52.73 | 4 / 1196 | 0.62 | 63.9 | 48.4 | — |
-| Busy | 1 × 720p30 | 22.09/31.17/38.30 | 0 / 301 | 0.82 | 6.7 | 12.0 | 58.8 |
-| Busy | 4 × 720p30 | 26.86/43.20/44.59 | 1 / 1202 | 0.97 | 21.9 | 22.1 | 55.9 |
-| Busy | 1 × 720p60 | 24.07/25.59/30.98 | 40 / 599 | 0.71 | 20.4 | 43.0 | 56 |
-| Busy | 4 × 720p60 | 27.07/37.81/40.66 | 148 / 2389 | 1.42 | 33.3 | 56.0 | 56.4 |
-| Busy | 1 × 1080p30 | 29.37/31.35/43.83 | 0 / 300 | 0.78 | 13.8 | 58.2 | 58.6 |
-| Busy | 4 × 1080p30 | 40.06/49.19/62.26 | 15 / 1194 | 1.16 | 36.5 | 76.3 | 53.9 |
+| Still | Baseline | — | — | — | 0 | 0 | 0.0 |
+| Still | 1 × 720p30 | 29.26/31.42/35.76 | 0 / 299 | 0.86 | +20.5 | +4.2 | 0.0 |
+| Still | 4 × 720p30 | 28.61/30.82/38.93 | 0 / 1200 | 0.61 | +27.9 | +34.2 | 0.0 |
+| Still | 1 × 720p60 | 20.94/38.21/39.19 | 151 / 598 | 0.51 | +33.5 | +30.1 | 0.0 |
+| Still | 4 × 720p60 | 31.05/32.70/33.46 | 4 / 2400 | 0.49 | +52.9 | +41.2 | 0.0 |
+| Still | 1 × 1080p30 | 23.14/40.63/42.47 | 0 / 300 | 0.50 | +35.4 | +44.6 | 0.0 |
+| Still | 4 × 1080p30 | 38.39/42.48/44.29 | 0 / 1196 | 0.53 | +51.0 | +57.4 | 0.0 |
+| Busy | Baseline | — | — | 0.86 | 0 | 0 | 59.2 |
+| Busy | 1 × 720p30 | 23.47/25.91/39.62 | 0 / 300 | 0.84 | +5.5 | +29.4 | 58.7 |
+| Busy | 4 × 720p30 | 23.59/26.63/39.54 | 0 / 1200 | 0.96 | +14.4 | +24.3 | 58.6 |
+| Busy | 1 × 720p60 | 35.29/51.78/52.02 | 26 / 600 | 1.32 | +15.5 | +21.8 | 59.1 |
+| Busy | 4 × 720p60 | 21.87/32.15/38.07 | 180 / 2391 | 0.95 | +29.3 | +41.2 | 58.3 |
+| Busy | 1 × 1080p30 | 26.21/42.10/44.50 | 0 / 300 | 0.78 | +26.5 | +49.4 | 58.1 |
+| Busy | 4 × 1080p30 | 29.60/44.57/48.88 | 4 / 1201 | 1.38 | +35.7 | +64.3 | 53.4 |
 
-The existing AndroidView Canvas met 50 ms at p95 across this matrix. The
-four-stream 1080p30 case has little headroom and exceeds 50 ms at p99.
-At 720p60 the changing desktop and video both lose frames. Lower CPU deltas
-in busy cases also reflect fewer desktop pictures drawn. Sampling with a
-forced GC instead of `meminfo --local` raised the worst observed p95 to
-54.47 ms in a separate run. The emulator and its phase relative to the
-producer matter. Treat these as measurements of this setup.
+Eleven video cases met 50 ms at p95. One busy 720p60 stream reached
+51.78 ms, and the still 720p60 single-stream run skipped 151 of 598.
+With build processes paused on the host, two 20-second repeats of the
+busy case measured 27.78 and 28.58 ms p95, with 5 and 4 skips across
+1,199 sequences and 59.6 desktop pictures/s in each repeat. The still
+repeat reached 28.90 ms p95 with 5 skips across 1,200 sequences and one
+unmatched presentation. These runs show variation with the 60 Hz
+producer and guest presentation phase and host load. Only matched,
+presented frames contribute to the latency percentiles.
+
+Four busy 1080p30 streams reached 44.57 ms p95 and kept 53.4 desktop
+pictures/s. CPU and memory deltas include changes in desktop throughput.
+Sampling with a forced GC instead of `meminfo --local` raised the
+worst p95 to 54.47 ms in an earlier trial.
 
 The first full-size bitmap path took 83.67 ms p95 for four busy 1080p30
 streams (644 of 704 shown, 258 MiB PSS). Reducing each input by two on the
@@ -891,6 +902,19 @@ six-second probe to 46.08 ms (716 of 720, 175 MiB). Keep the Canvas path
 and redraw on the next animation frame. In a separate busy single-stream
 720p60 trial immediate invalidation skipped 79 of 600 and the desktop fell
 to 23.5 fps. Recheck on real hardware before committing to a phone budget.
+
+### Android 30-minute soak
+
+One 720p30 stream over a still desktop completed on the same 60 Hz
+emulator and APK profile. PixelCopy verified the final frame. All 53,991
+committed draws matched presentation timestamps. The sequence span was
+53,999, with eight skipped. Handoff to display was 35.44/37.66/40.39 ms,
+and UI time was 0.22 ms p95. The first and last five minutes presented
+30.00 and 29.98 unique frames/s at 37.36 and 38.52 ms p95, respectively.
+The process used 19.5% of one core. PSS ranged from 69.2 to 115.0 MiB
+at one sample per minute, with an 88.6 MiB median. It rose and fell
+throughout the run. These samples show no sustained memory growth or
+loss of presentation rate over the measured interval.
 
 ## What is verified
 

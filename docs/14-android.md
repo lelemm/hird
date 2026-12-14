@@ -735,7 +735,7 @@ the API 36 AVD used host graphics (NVIDIA RTX 2060), two cores and 2048 MiB RAM.
 Gradle built the non-debuggable scene offline with `-x :app:lintVitalDebug` because
 the lint plugin was absent from the local cache. This flag only applies to the
 measurement build. For the small filter correctness tests run
-`cargo test -p hird-android --features media-scene exports::media::tests`.
+`cargo test --locked -p hird-core --lib desktop_media::reduce::tests`.
 
 The [scene gestures](design/android-screens.md#desktop-video-test-scenes-developer-build-only)
 exercise both placements. Use `--ez script true` for two seconds of normal video,

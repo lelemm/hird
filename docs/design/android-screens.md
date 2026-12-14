@@ -695,6 +695,6 @@ in the docked scene each showed 364 × 273 px in portrait and 486 × 365 px in
 full-screen landscape. At 100% zoom in portrait without the dock, moving the
 virtual cursor to the right edge panned the desktop 200 px. The right video’s
 left edge moved from x = 672 to x = 472 with it. A floating tile moved from
-(540, 1525) to (116, 666), then grew from 508 × 285 to 760 × 428. The scripted
+(540, 1525) to (127, 688), then grew from 508 × 285 to 765 × 431. The scripted
 scene switched to portrait frames, paused in the last bounds, resumed in
 landscape and cleared back to the picture.
