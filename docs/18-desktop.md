@@ -777,8 +777,8 @@ Desktop viewers and Android JNI builds resolve SlimCore at full revision
 or later. The existing egui desktop stack requires Rust 1.95. The viewer enables `slimcore-core` with defaults disabled and
 `keying` plus `platform-video`. Keying enables SRTP and Opus voice. The platform
 video API includes the viewer API and leaves codec implementation to the
-platform. The Linux desktop adds `slimcore-arch` for PipeWire, and the Android
-JNI build adds `slimcore-android`. The headless hub and hirdd do not use SlimCore.
+platform. The Android JNI build adds `slimcore-android`. The headless hub and
+hirdd do not use SlimCore.
 This dependency stage adds no media startup or device access. See the
 [third-party notices](third-party.md) and [build prerequisites](install.md#using-it).
 

@@ -141,9 +141,7 @@ For a per-user install, the window can [download and install updates](#updating-
 
 The workspace declares Rust 1.94 for SlimCore. The locked egui desktop stack
 requires Rust 1.95 or later. Desktop viewer builds also need CMake and Ninja
-for bundled Opus. On Linux, install the ALSA and PipeWire/SPA development headers, pkg-config
-and libclang for the bindings. On Debian or Ubuntu, the packages are
-`libasound2-dev libpipewire-0.3-dev libspa-0.2-dev pkg-config libclang-dev cmake ninja-build`.
+for bundled Opus. On Debian or Ubuntu, install `libasound2-dev cmake ninja-build`.
 For Windows GNU cross-builds, also install the MinGW-w64 GCC and binutils.
 The headless hub can build without the viewer's native dependencies.
 

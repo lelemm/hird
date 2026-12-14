@@ -66,7 +66,7 @@ jobs:
         if: matrix.suite == 'rust'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config cmake ninja-build
+          sudo apt-get install -y --no-install-recommends libasound2-dev cmake ninja-build
 
       - name: Rust toolchain
         id: rust
@@ -307,7 +307,7 @@ jobs:
       - name: Linux desktop native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev pkg-config cmake ninja-build
+          sudo apt-get install -y --no-install-recommends libasound2-dev cmake ninja-build
 
       - name: Build and package the desktop window
         env:

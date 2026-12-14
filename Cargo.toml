@@ -19,7 +19,6 @@ proptest = "1.12.0"
 
 # Viewer only. The platform-video API does not enable a bundled codec.
 slimcore-core = { git = "https://github.com/lelemm/slimcore-rs", rev = "2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4", default-features = false, features = ["keying", "platform-video"] }
-slimcore-arch = { git = "https://github.com/lelemm/slimcore-rs", rev = "2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4", default-features = false }
 slimcore-android = { git = "https://github.com/lelemm/slimcore-rs", rev = "2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4", default-features = false }
 
 [workspace.lints.rust]
