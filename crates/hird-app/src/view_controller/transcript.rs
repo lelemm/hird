@@ -1443,6 +1443,16 @@ pub(super) fn command(app: &mut HirdApp, name: &str, p: &Value) -> Result<(), St
     {
         return unavailable(app);
     }
+    if name == "transcript.openLink" {
+        // "Open in …" on a link (P747); the default browser is the embedder's to open.
+        let url = string(p, "url");
+        let rows = crate::preview_ui::link_open_rows(app, &k, url, false);
+        let Some(row) = rows.into_iter().find(|r| r.id == string(p, "id")) else {
+            return Err("That place to open the link is no longer available.".into());
+        };
+        crate::preview_ui::open_link_in(app, &k, url, row.choice);
+        return Ok(());
+    }
     if name == "transcript.retryHistory" {
         app.apply(vec![Action::RetryHistory(k)]);
         return Ok(());

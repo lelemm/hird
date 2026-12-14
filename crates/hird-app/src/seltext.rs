@@ -67,6 +67,9 @@ pub(crate) struct TextSel {
     /// Semantic index of inline links in the currently drawn transcript.
     link_index: usize,
     opened_link: Option<String>,
+    /// "Open in …" rows for an `http(s)` link in this transcript, set each frame (P747).
+    pub(crate) link_open: Vec<hird_core::link_open::LinkOpenRow>,
+    link_choice: Option<(String, hird_core::link_open::LinkOpenChoice)>,
     pub(crate) worktree_links: Option<crate::file_pane::FileLinkContext>,
     /// The parts of every unit as last drawn.
     texts: Texts,
@@ -90,6 +93,7 @@ impl TextSel {
         self.frame_texts.clear();
         self.link_index = 0;
         self.opened_link = None;
+        self.link_choice = None;
         self.worktree_links = None;
         self.whole.clear();
     }
@@ -148,6 +152,11 @@ impl TextSel {
 
     pub(crate) fn take_opened_link(&mut self) -> Option<String> {
         self.opened_link.take()
+    }
+
+    /// The link and the place the user chose in its menu's "Open in …" rows (P747).
+    pub(crate) fn take_link_choice(&mut self) -> Option<(String, hird_core::link_open::LinkOpenChoice)> {
+        self.link_choice.take()
     }
 
     /// The text position nearest `p`, and the word or paragraph there when a drag goes by
@@ -425,6 +434,18 @@ impl SelCx<'_> {
                     if copy.clicked() {
                         ui.ctx().copy_text(url.to_owned());
                         ui.close();
+                    }
+                    if hird_core::link_open::openable(url) {
+                        for row in &self.ts.link_open {
+                            let item = ui.button(&row.label);
+                            anchors::record(ui.ctx(), format!("{anchor}.{}", row.id), Anchor {
+                                visual: item.rect, hit: Some(item.rect), text: None,
+                            });
+                            if item.clicked() {
+                                self.ts.link_choice = Some((url.to_owned(), row.choice.clone()));
+                                ui.close();
+                            }
+                        }
                     }
                 });
                 response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);

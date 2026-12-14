@@ -626,6 +626,79 @@ pub(crate) fn target_menu(client: &hird_core::client::Client, key: &ThreadKey) -
     })
 }
 
+/// The "Open in …" rows for a link in `key`'s transcript (P747). `default` when the device
+/// can hand a link to its default browser.
+pub(crate) fn link_open_rows(app: &mut HirdApp, key: &ThreadKey, url: &str, default: bool) -> Vec<hird_core::link_open::LinkOpenRow> {
+    if !hird_core::link_open::openable(url) {
+        return Vec::new();
+    }
+    let target = target_pane(app, key);
+    let here = app.browsers.reason(&app.client, Some(key)).is_none()
+        && app.client.browser_host(key).is_none_or(|h| h.here);
+    hird_core::link_open::link_open_rows(url, target.as_ref(), here, default)
+}
+
+/// Open a transcript link where the user chose (P747): the user's own action, so no agent grant
+/// (P680) is involved. A profile's tab opens as the thread's target tab, shown in its pane.
+pub(crate) fn open_link_in(app: &mut HirdApp, key: &ThreadKey, url: &str, choice: hird_core::link_open::LinkOpenChoice) {
+    use hird_core::link_open::LinkOpenChoice;
+    if !hird_core::link_open::openable(url) {
+        return;
+    }
+    app.client.browser_interaction(Some(key));
+    match choice {
+        LinkOpenChoice::Default => app.apply(vec![crate::app::Action::OpenUrl(url.to_owned())]),
+        LinkOpenChoice::Here => {
+            let opened = app.browsers.new_tab(&app.client, key).and_then(|id| {
+                app.browsers.navigate(&mut app.client, key, id, url).inspect_err(|_| app.browsers.close(key, id))
+            });
+            if let Err(e) = opened {
+                app.browsers.notice = Some(e);
+            }
+        }
+        LinkOpenChoice::Profile(pairing) => {
+            let Some(p) = app.client.state.target_browser.paired(&key.target).into_iter().find(|p| p.pairing == pairing) else {
+                app.browsers.notice = Some(target::NOT_CONNECTED.to_owned());
+                return;
+            };
+            if !p.connected && p.can_open {
+                app.client.target_browser_open_profile(&key.target, &p.browser, &p.dir);
+            }
+            if app.client.state.target_browser.threads.get(key).and_then(|s| s.pairing.as_deref()) != Some(pairing.as_str()) {
+                app.client.target_browser_use(key, Some(&pairing));
+            }
+            app.browsers.target_new_tab(key);
+            app.browsers.pending_links.retain(|l| &l.key != key);
+            app.browsers.pending_links.push(crate::preview_controller::PendingLink {
+                key: key.clone(), pairing, url: url.to_owned(), since: std::time::Instant::now(),
+            });
+            pump_links(app, std::time::Instant::now());
+        }
+    }
+}
+
+/// Send each waiting link once its thread uses the chosen profile and that profile is
+/// connected; drop it when the user chose another or after [`LINK_WAIT`](crate::preview_controller::LINK_WAIT).
+/// Returns when to look again.
+pub(crate) fn pump_links(app: &mut HirdApp, now: std::time::Instant) -> Option<std::time::Duration> {
+    let mut next = None;
+    for link in std::mem::take(&mut app.browsers.pending_links) {
+        let using = app.client.state.target_browser.threads.get(&link.key).and_then(|s| s.pairing.clone());
+        let connected = app.client.state.target_browser.paired(&link.key.target).iter().any(|p| p.pairing == link.pairing && p.connected);
+        if using.as_deref() == Some(link.pairing.as_str()) && connected {
+            app.client.target_tab_open(&link.key, &link.url);
+        } else if using.as_ref().is_some_and(|u| u != &link.pairing) {
+            // The user chose another profile meanwhile.
+        } else if now.duration_since(link.since) >= crate::preview_controller::LINK_WAIT {
+            app.browsers.notice = Some(target::NOT_CONNECTED.to_owned());
+        } else {
+            next = Some(std::time::Duration::from_millis(500));
+            app.browsers.pending_links.push(link);
+        }
+    }
+    next
+}
+
 /// Act on the + menu's choice for a thread.
 pub(crate) fn add_pane_tab(app: &mut HirdApp, key: &ThreadKey, choice: pane_view::PaneChoice) {
     use pane_view::PaneChoice;

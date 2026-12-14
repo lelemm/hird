@@ -742,6 +742,11 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
   neither connected nor openable reads "Not running on the machine". **Use this device's
   browser instead** stops using it and closes the thread's tabs there. **Pair a browser
   profile…** opens Settings → Browsers.
+- **A link in the transcript** can open straight into a profile here: its menu's **Open in
+  ‹machine›** rows (P747, [07](07-ui.md)) do what choosing the profile in the **+** menu does, and
+  then open the link in the new tab once the profile is connected. `targetBrowser/use` now
+  records the thread's new profile before it closes the old profile's tabs, so a tab opened
+  right after it lands in the new profile.
 - Opening **the Commander** requests the selected machine's profiles. **Browser on the
   machine…** (`browser-on-machine`) shows a loading message until they arrive, then lists
   the same profiles as the **+** menu.

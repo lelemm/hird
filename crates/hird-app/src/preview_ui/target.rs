@@ -125,6 +125,9 @@ pub(crate) fn upkeep(app: &mut HirdApp, visible: Option<&ThreadKey>) {
     for (key, tab) in std::mem::take(&mut app.browsers.closed_target) {
         app.client.target_tab_close(&key, &tab);
     }
+    if let Some(wait) = super::pump_links(app, std::time::Instant::now()) {
+        app.ctx.request_repaint_after(wait);
+    }
     app.client.target_flush_input();
     let drawn = std::mem::take(&mut app.preview_ui.target.drawn);
     let stale: Vec<String> = app.client.state.target_browser.casts.keys().filter(|c| !drawn.contains(*c)).cloned().collect();

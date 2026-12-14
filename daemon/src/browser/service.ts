@@ -618,16 +618,18 @@ export class TargetBrowserService {
       if (deviceChanged) { this.saveThreads(); this.tabsChanged(threadId); }
       return this.threadState(threadId);
     }
+    // The choice holds before the old tabs are closed, so a tab the user opens right after
+    // (a link's "Open in …", P747) opens in the new profile, not into an error.
+    const previous = [...this.tabs.values()].filter(t => t.threadId === threadId);
+    if (pairing === undefined) this.threadPairing.delete(threadId);
+    else this.threadPairing.set(threadId, pairing);
+    this.saveThreads();
     // A handoff closes the tabs of the previous host (P444).
-    for (const t of [...this.tabs.values()]) {
-      if (t.threadId !== threadId) continue;
+    for (const t of previous) {
       const conn = this.bridge.connections.get(t.pairing);
       this.forgetTab(t.name);
       await conn?.call("tabs.remove", { tabId: t.tabId }).catch(() => { /* gone */ });
     }
-    if (pairing === undefined) this.threadPairing.delete(threadId);
-    else this.threadPairing.set(threadId, pairing);
-    this.saveThreads();
     this.tabsChanged(threadId);
     return this.threadState(threadId);
   }

@@ -80,7 +80,7 @@ private fun SpanText(data: JsonElement?, style: TextStyle, color: Color, fallbac
     val submit = LocalTranscriptPill.current
     val entries = data.objects
     if (submit == null || entries.none { it["pill"] is JsonObject }) {
-        BasicText(spans(data, color).takeIf { it.isNotEmpty() } ?: AnnotatedString(fallback), style = style.copy(color = color))
+        LinkText(spans(data, color).takeIf { it.isNotEmpty() } ?: AnnotatedString(fallback), style = style.copy(color = color))
         return
     }
     FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
@@ -88,13 +88,13 @@ private fun SpanText(data: JsonElement?, style: TextStyle, color: Color, fallbac
         for ((index, entry) in entries.withIndex()) {
             val pill = entry["pill"] as? JsonObject ?: continue
             if (start < index) {
-                BasicText(spans(JsonArray(entries.subList(start, index)), color), style = style.copy(color = color))
+                LinkText(spans(JsonArray(entries.subList(start, index)), color), style = style.copy(color = color))
             }
             DisableSelection { Pill(pill, submit) }
             start = index + 1
         }
         if (start < entries.size) {
-            BasicText(spans(JsonArray(entries.subList(start, entries.size)), color), style = style.copy(color = color))
+            LinkText(spans(JsonArray(entries.subList(start, entries.size)), color), style = style.copy(color = color))
         }
     }
 }
