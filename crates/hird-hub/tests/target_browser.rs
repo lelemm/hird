@@ -98,3 +98,93 @@ fn an_older_hirdd_is_not_asked_for_address_suggestions() {
         .expect_err("refused");
     assert_eq!(error.code, ErrorCode::CapabilityMissing);
 }
+
+fn jpeg_b64(w: u32, h: u32, dot: Option<(u32, u32)>) -> String {
+    use base64::Engine;
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let on = dot.is_some_and(|(dx, dy)| x.abs_diff(dx) < 12 && y.abs_diff(dy) < 12);
+        image::Rgb(if on { [10, 10, 10] } else { [220, 220, 220] })
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+}
+
+/// The picture a stream carried, decoded as a viewer would: (screen size, changed area).
+fn take_picture(window: &Client, stream: hird_protocol::StreamId, decoder: &mut hird_desktop_codec::Decoder) -> ((u16, u16), (u16, u16, u16, u16)) {
+    let mut payload = Vec::new();
+    loop {
+        let (s, bytes) = window.link.recv_data_timeout(std::time::Duration::from_secs(10)).expect("a picture");
+        if s != stream {
+            continue;
+        }
+        let end = bytes[0] == hird_protocol::attach::DesktopFrame::TILES_END;
+        payload.extend_from_slice(&bytes[1..]);
+        if end {
+            break;
+        }
+    }
+    let patch = decoder.decode(&payload).expect("a desktop picture");
+    ((patch.width, patch.height), (patch.area.left, patch.area.top, patch.area.right, patch.area.bottom))
+}
+
+#[test]
+fn a_cast_can_take_its_pictures_on_the_desktop_picture_path() {
+    let home = Home::new();
+    let daemon = FakeDaemon::new("target");
+    daemon.set_features(vec![Capability::TargetBrowser]);
+    home.fakes.add(&daemon);
+    let hub = home.start();
+    let window = hub.client();
+    let target = window.add_target("target").id;
+    window.wait_status(&target, ConnectionStatus::Connected);
+    let viewport = json!({ "width": 320, "height": 200, "scale": 1.0, "mobile": false, "touch": false });
+    window.routed(&target, names::TARGET_BROWSER_CAST, json!({ "cast": "w1-c1", "threadId": "t1", "tab": "tb-1", "viewport": viewport })).expect("cast");
+    // Only the window that cast it may take its pictures.
+    let other = hub.client();
+    let refused = other.call(attach::names::TARGET_BROWSER_PICTURES, json!({ "target": target, "cast": "w1-c1" })).expect_err("not its cast");
+    assert_eq!(refused.code, ErrorCode::InvalidParams);
+    let opened = window.call(attach::names::TARGET_BROWSER_PICTURES, json!({ "target": target, "cast": "w1-c1" })).expect("pictures");
+    let stream: hird_protocol::StreamId = serde_json::from_value(opened["stream"].clone()).unwrap();
+    let mut decoder = hird_desktop_codec::Decoder::default();
+
+    // A first frame: the whole screen, as a desktop picture; the hub takes the frame itself.
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 1, "data": jpeg_b64(320, 200, None), "width": 320, "height": 200 }));
+    assert_eq!(take_picture(&window, stream, &mut decoder), ((320, 200), (0, 0, 320, 200)));
+    assert!(notes(&window, names::TARGET_BROWSER_FRAME).is_empty(), "no JPEG frame reaches this window");
+    wait_until("the hub acknowledged the frame to hirdd", || {
+        daemon.target_browser_requests().iter().any(|(m, p)| m == names::TARGET_BROWSER_FRAME_ACK && p["cast"] == "w1-c1" && p["seq"] == 1)
+    });
+
+    // A second picture goes while the first is drawn, and carries only what changed.
+    let acked = |seq: u64| daemon.target_browser_requests().iter().any(|(m, p)| m == names::TARGET_BROWSER_FRAME_ACK && p["cast"] == "w1-c1" && p["seq"] == seq);
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 2, "data": jpeg_b64(320, 200, Some((160, 100))), "width": 320, "height": 200 }));
+    let (size, (l, t, r, b)) = take_picture(&window, stream, &mut decoder);
+    assert_eq!(size, (320, 200));
+    assert!(l <= 148 && r >= 172 && t <= 88 && b >= 112 && (r - l) <= 192 && (b - t) <= 192, "only the tiles around the change: {l},{t}..{r},{b}");
+    wait_until("the hub acknowledged the second frame", || acked(2));
+
+    // Two undrawn: a third frame waits, and so does hirdd's acknowledgement of it, until one is drawn.
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 3, "data": jpeg_b64(320, 200, Some((40, 40))), "width": 320, "height": 200 }));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(window.link.try_recv_data().is_none(), "two pictures in flight");
+    assert!(!acked(3), "hirdd waits while the viewer cannot take more");
+    window.call(attach::names::DESKTOP_FRAME_ACK, json!({ "stream": stream })).expect("ack");
+    take_picture(&window, stream, &mut decoder);
+    wait_until("the hub acknowledged the third frame", || acked(3));
+
+    // A frame held when the stream goes is still acknowledged, so hirdd goes on.
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 4, "data": jpeg_b64(320, 200, Some((100, 150))), "width": 320, "height": 200 }));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!acked(4), "held while two are undrawn");
+
+    // Hiding the stream: the cast's frames go back to the window as JPEG frames, as before.
+    window.call(attach::names::DESKTOP_HIDE, json!({ "stream": stream })).expect("hide");
+    wait_until("the held frame acknowledged", || acked(4));
+    daemon.originate_notification(names::TARGET_BROWSER_FRAME, json!({ "cast": "w1-c1", "seq": 5, "data": "AAAA", "width": 320, "height": 200 }));
+    let mut got = Vec::new();
+    wait_until("the JPEG frame at the window again", || {
+        got.extend(notes(&window, names::TARGET_BROWSER_FRAME));
+        !got.is_empty()
+    });
+}

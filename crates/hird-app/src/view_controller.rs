@@ -122,6 +122,7 @@ pub(crate) struct Connection {
     sender: mpsc::SyncSender<Input>,
     receiver: mpsc::Receiver<Input>,
     pub(crate) picture: crate::view_protocol::Picture,
+    pub(crate) cast_picture: crate::view_protocol::Picture,
 }
 
 impl Connection {
@@ -129,7 +130,7 @@ impl Connection {
     /// loop) through [`Connection::sender`].
     pub(crate) fn channel() -> Self {
         let (sender, receiver) = mpsc::sync_channel(64);
-        Self { sender, receiver, picture: Default::default() }
+        Self { sender, receiver, picture: Default::default(), cast_picture: Default::default() }
     }
 
     pub(crate) fn sender(&self) -> mpsc::SyncSender<Input> {
@@ -151,14 +152,14 @@ impl Connection {
             }
             let _ = stdin_sender.send(Input::Closed);
         });
-        Self { sender, receiver, picture: Default::default() }
+        Self { sender, receiver, picture: Default::default(), cast_picture: Default::default() }
     }
 }
 
 /// Runs the window controller until the input closes or the window quits. Each view frame is
 /// written to `stdout` as one line of JSON and flushed.
 pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: impl Write, startup_cache: bool) -> io::Result<()> {
-    let Connection { sender, receiver, picture } = commands;
+    let Connection { sender, receiver, picture, cast_picture } = commands;
     let mut area = None;
     let mut drawing = None;
     let mut decoder: Option<(_, crate::desktop_frame::Decoder)> = None;
@@ -214,6 +215,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
     let mut markdown = markdown_view::MarkdownView::default();
     let mut preview_markdown = markdown_view::MarkdownView::default();
     let mut browser = browser::BrowserPipe::default();
+    browser.cast_slot(cast_picture);
     let mut refresh_browser = true;
     let mut browser_deadline = None;
     let result = (|| loop {
@@ -555,6 +557,12 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                         } else {
                             once |= desktops::command(&mut app, command, payload, &mut area);
                         }
+                    }
+                    continue;
+                }
+                if command == "browser.castInvalid" {
+                    if let Ok(stream) = serde_json::from_value(payload["stream"].clone()) {
+                        app.client.target_pictures_failed(stream);
                     }
                     continue;
                 }

@@ -14,6 +14,11 @@ pub(super) struct TargetPipe {
     selected: Option<ThreadKey>,
     mirrored: Option<TargetBrowserThreadState>,
     frame_cast: Option<String>,
+    /// The embedder's slot for the shown cast's tile pictures (P748); without one (tests) the
+    /// casts stay JPEG.
+    pub(super) slot: Option<crate::view_protocol::Picture>,
+    /// The decoder for the picture stream in the slot; a new stream starts a new one.
+    decoder: Option<(hird_protocol::StreamId, crate::desktop_frame::Decoder)>,
 }
 
 // A thread can have tabs on several profiles. Older daemons only report the
@@ -39,6 +44,7 @@ impl TargetPipe {
         out: &mut impl Write,
     ) -> io::Result<Option<std::time::Duration>> {
         let client = &mut app.client;
+        client.state.target_browser.tile_pictures = self.slot.is_some();
         // Suggestions belong to the visible thread's field (P737); ask once typing has paused.
         if client.state.target_browser.suggest.as_ref().is_some_and(|s| Some(&s.key) != visible) {
             client.target_suggest_close();
@@ -98,10 +104,28 @@ impl TargetPipe {
                 out,
                 &json!({"views":{"castFrame":{"cast":id,"seq":frame.seq,"jpeg":jpeg}}}),
             )?;
-            self.frame_cast = active;
+            self.frame_cast = active.clone();
         } else if self.frame_cast.is_some() && self.frame_cast != active {
             self.frame_cast = None;
             write_frame(out, &json!({"views":{"castFrame":null}}))?;
+        }
+        // Tile pictures: one at a time in the slot, decoded on the embedder's frame reader and
+        // acknowledged (browser.targetTileDrawn) once drawn.
+        let shown = active.as_ref().and_then(|id| client.state.target_browser.casts.get(id)?.pictures);
+        if let Some(slot) = &self.slot {
+            if let Some((old, _)) = self.decoder.take_if(|(s, _)| Some(*s) != shown) {
+                // A picture still in the slot is dropped with its decoder: a cast still on
+                // that stream could not decode the next one, so it returns to JPEG frames.
+                slot.lock().expect("cast tile").take();
+                client.target_pictures_failed(old);
+            }
+            if let Some(id) = active.as_ref()
+                && let Some((stream, pieces)) = client.target_take_picture(id)
+            {
+                let (_, decoder) = self.decoder.get_or_insert_with(|| (stream, Default::default()));
+                *slot.lock().expect("cast tile") = Some((stream, pieces, decoder.clone()));
+                write_frame(out, &json!({"castTile": true}))?;
+            }
         }
         Ok(suggest_wake)
     }
@@ -140,7 +164,7 @@ impl TargetPipe {
         // The address field's suggestions (P737), only while the user types in it.
         let suggestions: Vec<Value> = tb.suggest.as_ref().filter(|s| &s.key == key && s.tab == name)
             .map(|s| s.visible().into_iter().map(|x| json!({"url": x.url, "title": x.title})).collect()).unwrap_or_default();
-        json!({"cast":cast.map(|(id,_)|id), "notice":notice, "suggestions":suggestions, "agent":agent, "ready":connected && !name.is_empty() && ended.is_none(),
+        json!({"cast":cast.map(|(id,_)|id), "pictures":cast.and_then(|(_,c)|c.pictures), "notice":notice, "suggestions":suggestions, "agent":agent, "ready":connected && !name.is_empty() && ended.is_none(),
         "editable":connected && ended.is_none() && cast.is_some_and(|(_,c)|c.editable),
         "showAgain":connected && ended.is_some(),
         "waiting":crate::preview_ui::target::CONNECTING})
@@ -245,6 +269,11 @@ pub(super) fn command(
                 "browser.targetDrawn" => {
                     if let Some(seq) = p["seq"].as_u64() {
                         client.target_frame_drawn(&id, seq);
+                    }
+                }
+                "browser.targetTileDrawn" => {
+                    if p["stream"] == json!(c.pictures) {
+                        client.target_picture_drawn(&id);
                     }
                 }
                 "browser.targetHide" => {
@@ -463,6 +492,63 @@ mod tests {
             pipe.target.describe(&app.client, &key, &name)["ready"],
             true
         );
+    }
+
+    /// The phone's cast on the desktop picture path (P748): one whole picture at a time in the
+    /// native slot, acknowledged once drawn; leaving the path empties the slot.
+    #[test]
+    fn android_cast_tiles_go_through_the_slot_and_leave_it_off_the_path() {
+        use hird_protocol::attach::DesktopFrame;
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        crate::screenshot::setup(&mut app, "target-browser-settings");
+        app.ui.settings = false;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut pipe = BrowserPipe::default();
+        let slot: crate::view_protocol::Picture = Default::default();
+        pipe.cast_slot(slot.clone());
+        let update = |app: &mut HirdApp, pipe: &mut BrowserPipe| {
+            app.demo.as_ref().unwrap().drain();
+            app.pump_demo();
+            let mut out = Vec::new();
+            pipe.target.update(app, Some(&key), &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        update(&mut app, &mut pipe);
+        update(&mut app, &mut pipe);
+        let view = pipe.view(&app.browsers, &app.client, Some(&key), &Default::default());
+        let row = view["addMenu"].as_array().unwrap().iter().find(|r| r["choice"] == "targetBrowser").unwrap().clone();
+        let mut p = json!({"thread":key.address(),"pairing":row["pairing"]});
+        pipe.command(&mut app, true, "browser.targetBrowser", &p).unwrap();
+        update(&mut app, &mut pipe);
+        p["tab"] = json!(app.browsers.areas[&key].active);
+        p["data"] = json!({"url":"https://crm.contoso.example"});
+        pipe.command(&mut app, true, "browser.targetNavigate", &p).unwrap();
+        update(&mut app, &mut pipe);
+        p["viewport"] = json!({"width":1080,"height":1600,"scale":1,"mobile":true,"touch":true});
+        pipe.command(&mut app, true, "browser.targetViewport", &p).unwrap();
+        update(&mut app, &mut pipe);
+        assert!(app.client.state.target_browser.tile_pictures, "the phone draws tiles");
+        let id = app.client.state.target_browser.casts.keys().next().unwrap().clone();
+        p["cast"] = json!(id);
+        let stream = hird_protocol::StreamId(6);
+        let cast = app.client.state.target_browser.casts.get_mut(&id).unwrap();
+        cast.pictures = Some(stream);
+        cast.picture_pieces.push_back(vec![DesktopFrame::TILES_END, 1, 2]);
+        assert!(update(&mut app, &mut pipe).contains(r#"{"castTile":true}"#));
+        assert!(slot.lock().unwrap().as_ref().is_some_and(|(s, pieces, _)| *s == stream && pieces.len() == 1));
+        assert!(app.client.state.target_browser.casts[&id].picture_drawing);
+        p["stream"] = json!(stream);
+        pipe.command(&mut app, true, "browser.targetTileDrawn", &p).unwrap();
+        assert!(!app.client.state.target_browser.casts[&id].picture_drawing, "drawn: the next may come");
+
+        // The next picture waits in the slot when the cast leaves the path: it is dropped.
+        app.client.state.target_browser.casts.get_mut(&id).unwrap().picture_pieces.push_back(vec![DesktopFrame::TILES_END, 3]);
+        update(&mut app, &mut pipe);
+        assert!(slot.lock().unwrap().is_some());
+        app.client.state.target_browser.casts.get_mut(&id).unwrap().pictures = None;
+        update(&mut app, &mut pipe);
+        assert!(slot.lock().unwrap().is_none(), "nothing left for a stream no longer shown");
+        assert_eq!(pipe.target.describe(&app.client, &key, app.client.state.target_browser.casts[&id].tab.clone().as_str())["pictures"], Value::Null);
     }
 
     #[test]

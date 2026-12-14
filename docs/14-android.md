@@ -528,11 +528,16 @@ through HIRD and its open tabs. The rows lie over the cast, so the page keeps it
 show the title above the address. A tap opens one. Leaving the field drops them. An older
 `hirdd` gives none. See [Address suggestions](11-preview.md#address-suggestions-p737).
 
-Only the visible target tab casts. The controller sends one JPEG at a time in a separate
-`castFrame` view. Android decodes it off the UI thread and acknowledges it after drawing.
+Only the visible target tab casts, on the desktop picture path (P748): the controller puts
+one whole tile picture at a time in a second native slot beside the desktop's and wakes the
+frame reader (`castTile`), which decodes it there; the cast pane composites it and
+acknowledges it after drawing (`browser.targetTileDrawn`). A picture it cannot decode, or a
+hub without the path, returns the cast to one JPEG at a time in a separate `castFrame` view,
+decoded off the UI thread and acknowledged after drawing.
 A page the browser on the target cannot draw at all, or an ended cast, shows a message over the
 last picture; a covered or minimized window keeps casting (P732). The page gets the
-pane size in CSS pixels, the phone density and a mobile viewport. Each pointer event chooses
+pane's own pixels at scale 1, as a remote desktop does (owner, 2026-12-14): sharp, laid out as
+wide as the pane has pixels, so the page's text is small. The viewport is still mobile. Each pointer event chooses
 touch or mouse by tool type. Finger samples carry all remaining points, and scroll sends wheel
 deltas. Android batches input once per display frame with the original event times, including
 historical moves. The target replays the spacing. A band of the cast up to 200 dp tall (Android's limit per edge), around

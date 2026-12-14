@@ -34,6 +34,8 @@ pub trait HubLink {
     fn set_teams_consent(&mut self, _granted: bool) {}
     /// Enable picture fragmentation on a link that can return credit from its reader.
     fn pace_pictures(&mut self, _stream: Option<StreamId>) -> bool { false }
+    /// Pace another picture stream beside the desktop's (a browser cast, P748), or stop.
+    fn pace_stream(&mut self, _stream: StreamId, _on: bool) -> bool { false }
     /// The next raw data frame from the hub (terminal output), if one has arrived.
     fn poll_data(&mut self) -> Option<(StreamId, Vec<u8>)> {
         None

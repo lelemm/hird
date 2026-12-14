@@ -6,10 +6,15 @@ from PIL import Image
 d=sys.argv[1]; J=json.load(open(d+"/frames.json"))
 sends={s["i"]:s for s in J["sends"]}
 files=sorted(glob.glob(d+"/*.jpg")); lat=[]; lastI=None
-for f,meta in zip(files,J["frames"]):
-    im=Image.open(f).convert("RGB"); w,h=im.size
-    sx=w/J["viewport"]["width"]
-    r,g,b=im.getpixel((int(20*sx),int(20*sx)))
+# A tile-picture run (HIRD_CAST_PICTURES=1) records the marker's colour in each frame instead.
+tiles=J["state"]=="tiles"
+for f,meta in zip(J["frames"] if tiles else files,J["frames"]):
+    if tiles:
+        w,h=meta["w"],meta["h"]; r,g,b=meta["rgb"]
+    else:
+        im=Image.open(f).convert("RGB"); w,h=im.size
+        sx=w/J["viewport"]["width"]
+        r,g,b=im.getpixel((int(20*sx),int(20*sx)))
     # find i with i&255==r and (i*37)&255==g approx
     best=None
     for i in range(250):

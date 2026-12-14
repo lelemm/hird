@@ -3,6 +3,7 @@
 //! flight; timed input out, flushed once per drawn frame). The model is
 //! [`crate::target_browser::TargetBrowserModel`]; egui and Android draw from it.
 
+use hird_protocol::attach;
 use hird_protocol::methods::names as m;
 use hird_protocol::rpc::ErrorObject;
 use hird_protocol::{
@@ -30,6 +31,8 @@ pub(super) enum TbCall {
     Cast(String),
     /// `uncast`, `frameAck`, `input`: nothing to do with the answer.
     Quiet(String),
+    /// `hub/targetBrowser/pictures` for this cast (P748).
+    Pictures(String),
     /// `suggest`: for this field and text.
     Suggest(ThreadKey, String, String, u64),
 }
@@ -216,12 +219,23 @@ impl Client {
         self.state.target_browser.casts.insert(id.clone(), Cast::new(key.clone(), tab.to_owned(), viewport.clone()));
         self.routed(&key.target, m::TARGET_BROWSER_CAST, json!({ "cast": id, "threadId": key.thread, "tab": tab, "viewport": viewport }),
             Call::TargetBrowser(TbCall::Cast(id.clone())));
+        // Its pictures on the desktop picture path where the front end and the hub can (P748); a
+        // hub that cannot answers method_not_found and the JPEG frames go on.
+        if self.state.target_browser.tile_pictures {
+            self.request(attach::names::TARGET_BROWSER_PICTURES, json!(attach::TargetBrowserPicturesParams {
+            target: key.target.clone(), cast: id.clone(), paced_pictures: true,
+        }), Call::TargetBrowser(TbCall::Pictures(id.clone())));
+        }
         id
     }
 
     /// Stop showing a cast (the tab is hidden or closed here).
     pub fn target_uncast(&mut self, cast: &str) {
         let Some(c) = self.state.target_browser.casts.remove(cast) else { return };
+        if let Some(stream) = c.pictures {
+            self.link.pace_stream(stream, false);
+            self.request(attach::names::DESKTOP_HIDE, json!(attach::DesktopStreamParams { stream }), Call::TargetBrowser(TbCall::Quiet(cast.to_owned())));
+        }
         if c.ended.is_none() {
             self.routed(&c.key.target, m::TARGET_BROWSER_UNCAST, json!({ "cast": cast }), Call::TargetBrowser(TbCall::Quiet(cast.to_owned())));
         }
@@ -256,6 +270,50 @@ impl Client {
         }
         let target = c.key.target.clone();
         self.routed(&target, m::TARGET_BROWSER_AGENT_CONTROL, json!({ "cast": cast, "take": take }), Call::TargetBrowser(TbCall::Quiet(cast.to_owned())));
+    }
+
+    /// The pieces of the next whole desktop picture of a cast on the desktop picture path
+    /// (P748), for the front end to decode; call [`Self::target_picture_drawn`] once it is
+    /// on screen. `None` while one is being drawn or none is whole yet.
+    pub fn target_take_picture(&mut self, cast: &str) -> Option<(hird_protocol::StreamId, Vec<Vec<u8>>)> {
+        let c = self.state.target_browser.casts.get_mut(cast)?;
+        let stream = c.pictures?;
+        if c.picture_drawing {
+            return None;
+        }
+        let end = c.picture_pieces.iter().position(|p| p.first() == Some(&attach::DesktopFrame::TILES_END))?;
+        let pieces: Vec<Vec<u8>> = c.picture_pieces.drain(..=end).collect();
+        c.picture_drawing = true;
+        Some((stream, pieces))
+    }
+
+    /// The picture is on screen (or could not be decoded): the next may come.
+    pub fn target_picture_drawn(&mut self, cast: &str) {
+        let Some(c) = self.state.target_browser.casts.get_mut(cast) else { return };
+        let Some(stream) = c.pictures.filter(|_| c.picture_drawing) else { return };
+        c.picture_drawing = false;
+        self.request(attach::names::DESKTOP_FRAME_ACK, json!(attach::DesktopStreamParams { stream }), Call::TargetBrowser(TbCall::Quiet(cast.to_owned())));
+    }
+
+    /// The front end could not decode a cast's picture: its pictures stop and its JPEG frames
+    /// come again (the hub sends them once the stream is hidden).
+    pub fn target_pictures_failed(&mut self, stream: hird_protocol::StreamId) {
+        let Some((id, c)) = self.state.target_browser.casts.iter_mut().find(|(_, c)| c.pictures == Some(stream)) else { return };
+        let id = id.clone();
+        c.pictures = None;
+        c.picture_pieces.clear();
+        c.picture_drawing = false;
+        self.link.pace_stream(stream, false);
+        self.request(attach::names::DESKTOP_HIDE, json!(attach::DesktopStreamParams { stream }), Call::TargetBrowser(TbCall::Quiet(id)));
+    }
+
+    /// Data on a cast's picture stream.
+    pub(super) fn target_picture_data(&mut self, stream: hird_protocol::StreamId, bytes: Vec<u8>) {
+        let Some(c) = self.state.target_browser.casts.values_mut().find(|c| c.pictures == Some(stream)) else { return };
+        // Pieces past a few whole pictures mean the front end stopped drawing: keep it bounded.
+        if c.picture_pieces.len() < 4096 {
+            c.picture_pieces.push_back(bytes);
+        }
     }
 
     /// A sample the front end captured, with its capture time from [`Cast::clock_ms`].
@@ -306,6 +364,13 @@ impl Client {
             m::TARGET_BROWSER_FRAME => {
                 let Ok(f) = serde_json::from_value::<TargetBrowserFrame>(params) else { return true };
                 let Some(c) = tb.casts.get_mut(&f.cast) else { return true };
+                // A JPEG frame for a cast on the picture path: the hub left that path (it closed
+                // the stream, or this client hid it), so the front end draws JPEG frames again.
+                if let Some(stream) = c.pictures.take() {
+                    c.picture_pieces.clear();
+                    c.picture_drawing = false;
+                    self.link.pace_stream(stream, false);
+                }
                 if let Some(jpeg) = decode_base64(&f.data) {
                     c.frame = Some(CastFrame { seq: f.seq, jpeg, width: f.width, height: f.height });
                 }
@@ -354,12 +419,28 @@ impl Client {
                     }
                 }
             }
+            TbCall::Pictures(cast) => {
+                if let Ok(r) = serde_json::from_value::<attach::TargetBrowserPicturesResult>(result) {
+                    let installed = r.paced_pictures && self.link.pace_stream(r.stream, true);
+                    match self.state.target_browser.casts.get_mut(&cast) {
+                        Some(c) if installed => c.pictures = Some(r.stream),
+                        // Gone meanwhile, or this link cannot reassemble paced pictures: JPEG frames.
+                        _ => {
+                            self.link.pace_stream(r.stream, false);
+                            self.request(attach::names::DESKTOP_HIDE, json!(attach::DesktopStreamParams { stream: r.stream }), Call::TargetBrowser(TbCall::Quiet(cast)));
+                        }
+                    }
+                }
+            }
             TbCall::Act(_) | TbCall::Cast(_) | TbCall::Quiet(_) => {}
         }
     }
 
     pub(super) fn on_target_browser_error(&mut self, call: TbCall, error: &ErrorObject) {
         match call {
+            // An older hub: the frames stay JPEG, nothing to tell the user.
+            TbCall::Pictures(_) => {}
+
             // Not asked again until the target reconnects: a failing answer must not loop.
             TbCall::List(_) | TbCall::Thread(_) => {}
             // No suggestions, and no error: the field works as before.
@@ -434,5 +515,124 @@ mod tests {
         client.on_target_browser_result(TbCall::Suggest(key.clone(), String::new(), "dev.azure".into(), 6),
             answer("dev.azure", &["https://dev.azure.com/d"]));
         assert_eq!(client.state.target_browser.suggest.as_ref().unwrap().visible()[0].url, "https://dev.azure.com/d");
+    }
+
+    /// A link that paces streams and records requests and data routes.
+    #[derive(Default)]
+    struct Pictures {
+        requests: Vec<(String, Value)>,
+        paced: Vec<(hird_protocol::StreamId, bool)>,
+        data: std::collections::VecDeque<(hird_protocol::StreamId, Vec<u8>)>,
+    }
+    impl HubLink for std::rc::Rc<std::cell::RefCell<Pictures>> {
+        fn send(&mut self, m: Message) {
+            if let Message::Request { method, params, .. } = m {
+                self.borrow_mut().requests.push((method, params));
+            }
+        }
+        fn poll(&mut self) -> Option<Message> {
+            None
+        }
+        fn pace_stream(&mut self, stream: hird_protocol::StreamId, on: bool) -> bool {
+            self.borrow_mut().paced.push((stream, on));
+            true
+        }
+        fn poll_data(&mut self) -> Option<(hird_protocol::StreamId, Vec<u8>)> {
+            self.borrow_mut().data.pop_front()
+        }
+    }
+
+    /// Leaving the picture path: a picture the front end cannot decode hides the stream, and a
+    /// JPEG frame for a cast on the path (the hub closed it, or the hide took effect) returns
+    /// the cast to JPEG frames, so neither front end waits on tiles that no longer come.
+    #[test]
+    fn a_failed_picture_or_a_jpeg_frame_returns_the_cast_to_jpeg() {
+        let link = std::rc::Rc::new(std::cell::RefCell::new(Pictures::default()));
+        let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("pictures"));
+        let key = ThreadKey::new(TargetId::new("t"), ThreadId::new("th"));
+        let viewport = hird_protocol::TargetBrowserViewport { width: 400, height: 300, scale: 1., mobile: false, touch: false };
+        client.state.target_browser.casts.insert("c1".into(), Cast::new(key.clone(), "tb-1".into(), viewport.clone()));
+        client.on_target_browser_result(TbCall::Pictures("c1".into()), json!({ "stream": 6, "pacedPictures": true }));
+        let stream = hird_protocol::StreamId(6);
+
+        // A picture that could not be decoded: hidden, unpaced, its pieces gone.
+        client.state.target_browser.casts.get_mut("c1").unwrap().picture_pieces.push_back(vec![1]);
+        client.target_pictures_failed(stream);
+        let c = &client.state.target_browser.casts["c1"];
+        assert_eq!((c.pictures, c.picture_pieces.len(), c.picture_drawing), (None, 0, false));
+        assert_eq!(link.borrow().paced.last(), Some(&(stream, false)));
+        assert!(link.borrow().requests.iter().any(|(m, p)| m == attach::names::DESKTOP_HIDE && p["stream"] == 6));
+
+        // The hub closing the stream itself: its next JPEG frame takes the cast off the path.
+        client.on_target_browser_result(TbCall::Pictures("c1".into()), json!({ "stream": 8, "pacedPictures": true }));
+        client.state.target_browser.casts.get_mut("c1").unwrap().picture_drawing = true;
+        assert!(client.on_target_browser_note(&key.target, m::TARGET_BROWSER_FRAME, json!({ "cast": "c1", "seq": 4, "data": "AAAA", "width": 4, "height": 4 })));
+        let c = &client.state.target_browser.casts["c1"];
+        assert_eq!((c.pictures, c.picture_drawing), (None, false));
+        assert_eq!(c.frame.as_ref().map(|f| f.seq), Some(4), "the frame is drawn");
+        assert_eq!(link.borrow().paced.last(), Some(&(hird_protocol::StreamId(8), false)));
+    }
+
+    /// Only a front end that draws tile pictures asks for them; the phone's pane keeps JPEG.
+    #[test]
+    fn only_a_front_end_that_draws_tiles_asks_for_them() {
+        let asked = |tiles: bool| {
+            let link = std::rc::Rc::new(std::cell::RefCell::new(Pictures::default()));
+            let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("pictures"));
+            client.state.target_browser.tile_pictures = tiles;
+            let key = ThreadKey::new(TargetId::new("t"), ThreadId::new("th"));
+            client.target_cast(&key, "tb-1", hird_protocol::TargetBrowserViewport { width: 400, height: 300, scale: 1., mobile: false, touch: false });
+            let asked = link.borrow().requests.iter().any(|(m, _)| m == attach::names::TARGET_BROWSER_PICTURES);
+            asked
+        };
+        assert!(asked(true));
+        assert!(!asked(false));
+    }
+
+    /// A cast on the desktop picture path (P748): the stream is paced, its pieces are taken a
+    /// whole picture at a time, acknowledged once drawn, and hidden with the cast.
+    #[test]
+    fn a_casts_pictures_come_whole_on_its_stream_and_are_acknowledged_once_drawn() {
+        use hird_protocol::attach::DesktopFrame;
+        let link = std::rc::Rc::new(std::cell::RefCell::new(Pictures::default()));
+        let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("pictures"));
+        let key = ThreadKey::new(TargetId::new("t"), ThreadId::new("th"));
+        let viewport = hird_protocol::TargetBrowserViewport { width: 400, height: 300, scale: 1., mobile: false, touch: false };
+        client.state.target_browser.casts.insert("c1".into(), Cast::new(key, "tb-1".into(), viewport));
+        client.on_target_browser_result(TbCall::Pictures("c1".into()), json!({ "stream": 6, "pacedPictures": true }));
+        let stream = hird_protocol::StreamId(6);
+        assert_eq!(client.state.target_browser.casts["c1"].pictures, Some(stream));
+        assert_eq!(link.borrow().paced, vec![(stream, true)]);
+
+        // Two pieces of one picture, then the start of the next: one whole picture is taken.
+        for piece in [vec![DesktopFrame::TILES_MORE, 1], vec![DesktopFrame::TILES_END, 2], vec![DesktopFrame::TILES_MORE, 3]] {
+            link.borrow_mut().data.push_back((stream, piece));
+        }
+        client.sort_data();
+        assert!(client.take_terminal_data().is_empty(), "picture pieces are not terminal output");
+        let (s, pieces) = client.target_take_picture("c1").expect("a whole picture");
+        assert_eq!((s, pieces.len()), (stream, 2));
+        assert!(client.target_take_picture("c1").is_none(), "one at a time, and the next is not whole");
+        let acks = |l: &Pictures| l.requests.iter().filter(|(m, _)| m == attach::names::DESKTOP_FRAME_ACK).count();
+        assert_eq!(acks(&link.borrow()), 0);
+        client.target_picture_drawn("c1");
+        assert_eq!(acks(&link.borrow()), 1);
+        client.target_picture_drawn("c1");
+        assert_eq!(acks(&link.borrow()), 1, "acknowledged once per picture");
+
+        client.target_uncast("c1");
+        assert_eq!(link.borrow().paced.last(), Some(&(stream, false)));
+        assert!(link.borrow().requests.iter().any(|(m, p)| m == attach::names::DESKTOP_HIDE && p["stream"] == 6));
+    }
+
+    /// A link that cannot pace a stream keeps the JPEG frames, and the hub's stream is hidden.
+    #[test]
+    fn without_paced_pictures_the_frames_stay_jpeg() {
+        let mut client = Client::new(Box::new(Silent), "test", ClientId::new("pictures"));
+        let key = ThreadKey::new(TargetId::new("t"), ThreadId::new("th"));
+        let viewport = hird_protocol::TargetBrowserViewport { width: 400, height: 300, scale: 1., mobile: false, touch: false };
+        client.state.target_browser.casts.insert("c1".into(), Cast::new(key, "tb-1".into(), viewport));
+        client.on_target_browser_result(TbCall::Pictures("c1".into()), json!({ "stream": 6, "pacedPictures": true }));
+        assert_eq!(client.state.target_browser.casts["c1"].pictures, None);
     }
 }

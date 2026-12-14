@@ -12,7 +12,10 @@
 //! adds browser switches (default `--headless=new`). The viewer sends a mouse move every 16 ms
 //! for 4 s and acknowledges each frame as it arrives (plus `HIRD_CAST_DRAW_MS`, default 8). The
 //! page paints a marker whose colour encodes the newest move; every JPEG and `frames.json` go to
-//! `HIRD_CAST_OUT`, read by `docs/research/browser-cast-latency/analyze.py`.
+//! `HIRD_CAST_OUT`, read by `docs/research/browser-cast-latency/analyze.py`. With
+//! `HIRD_CAST_PICTURES=1` the viewer takes the cast on the desktop picture path (P748): it decodes
+//! each tile picture as a viewer does, saves the screen as a lossless PNG and records the bytes the
+//! link carried.
 
 mod support;
 
@@ -79,6 +82,34 @@ fn kill_profile(udd: &Path) {
     }
 }
 
+/// CPU seconds by thread of this process: thread id → (name, seconds).
+fn threads_cpu() -> std::collections::HashMap<u32, (String, f64)> {
+    let mut out = std::collections::HashMap::new();
+    for e in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { continue };
+        let Some((head, rest)) = stat.rsplit_once(") ") else { continue };
+        let name = head.split_once(" (").map_or("", |(_, n)| n).to_owned();
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        let ticks: f64 = f[11].parse::<f64>().unwrap_or(0.) + f[12].parse::<f64>().unwrap_or(0.);
+        let Ok(tid) = e.file_name().to_string_lossy().parse() else { continue };
+        out.insert(tid, (name, ticks / 100.));
+    }
+    out
+}
+
+/// Bytes written so far by the `hirdd` serving `work` (its socket is there).
+fn hirdd_written(work: &Path) -> Option<u64> {
+    let sock = work.join("d.sock").display().to_string();
+    for e in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Ok(env) = std::fs::read(e.path().join("environ")) else { continue };
+        let Ok(cmd) = std::fs::read_to_string(e.path().join("cmdline")) else { continue };
+        if !cmd.contains("hirdd") || !env.split(|b| *b == 0).any(|v| v == format!("HIRD_SOCKET={sock}").as_bytes()) { continue }
+        let io = std::fs::read_to_string(e.path().join("io")).ok()?;
+        return io.lines().find_map(|l| l.strip_prefix("wchar: ")).and_then(|v| v.trim().parse().ok());
+    }
+    None
+}
+
 struct Viewer {
     link: HubClient,
     next: i64,
@@ -106,6 +137,9 @@ fn cast_latency_through_the_real_hub() {
     assert!(bundle.is_file(), "build the daemon first (daemon/dist/hirdd.mjs)");
     let link_kind = std::env::var("HIRD_CAST_LINK").unwrap_or_else(|_| "lan".into());
     let phone = std::env::var("HIRD_CAST_VIEWPORT").is_ok_and(|v| v == "phone");
+    let pictures = std::env::var("HIRD_CAST_PICTURES").is_ok_and(|v| v == "1");
+    // `HIRD_CAST_PACED=0` takes the pictures without fragment credits, to compare.
+    let paced = !std::env::var("HIRD_CAST_PACED").is_ok_and(|v| v == "0");
     let draw_ms: u64 = std::env::var("HIRD_CAST_DRAW_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
     let out = PathBuf::from(std::env::var("HIRD_CAST_OUT").unwrap_or_else(|_| "/tmp/hird-cast-latency".into()));
     let _ = std::fs::remove_dir_all(&out);
@@ -202,12 +236,21 @@ fn cast_latency_through_the_real_hub() {
     // Control traffic beside the pictures: a hub/ping every 100 ms during the motion.
     let pings: std::cell::RefCell<std::collections::HashMap<i64, Instant>> = Default::default();
     let rtts: std::cell::RefCell<Vec<f64>> = Default::default();
+    // The picture path: its stream, the pieces of the picture coming in, the decoded screen.
+    let stream: std::cell::Cell<Option<hird_protocol::StreamId>> = Default::default();
+    let tiles: std::cell::RefCell<(Vec<u8>, hird_desktop_codec::Decoder, Vec<u8>, (u16, u16))> = Default::default();
     let take = |v: &mut Viewer, frames: &mut Vec<Value>, acks: &mut Vec<(Instant, u64)>, keep: bool| {
         while let Some(m) = v.link.try_recv() {
             if let Message::Response { id: RpcId::Number(n), .. } = &m
                 && let Some(at) = pings.borrow_mut().remove(n)
             {
                 rtts.borrow_mut().push(at.elapsed().as_secs_f64() * 1000.);
+                continue;
+            }
+            if let Message::Response { id: RpcId::Number(3_000_000), result, .. } = &m {
+                let s: hird_protocol::StreamId = serde_json::from_value(result["stream"].clone()).expect("a picture stream");
+                if paced { v.link.pace_stream(s, true); }
+                stream.set(Some(s));
                 continue;
             }
             let Message::Notification { method, params } = m else { continue };
@@ -223,19 +266,66 @@ fn cast_latency_through_the_real_hub() {
             }
             acks.push((now + Duration::from_millis(draw_ms), seq));
         }
+        while let Some((s, bytes)) = v.link.try_recv_data() {
+            if Some(s) != stream.get() || bytes.is_empty() { continue }
+            let mut g = tiles.borrow_mut();
+            let (payload, decoder, screen, size) = &mut *g;
+            payload.extend_from_slice(&bytes[1..]);
+            if bytes[0] != attach::DesktopFrame::TILES_END { continue }
+            let now = Instant::now();
+            let len = payload.len();
+            let patch = decoder.decode(payload).expect("a desktop picture");
+            payload.clear();
+            if (patch.width, patch.height) != *size {
+                *size = (patch.width, patch.height);
+                *screen = vec![0; usize::from(patch.width) * usize::from(patch.height) * 4];
+            }
+            let (w, a) = (usize::from(patch.width), patch.area);
+            let aw = usize::from(a.right - a.left) * 4;
+            for (row, y) in (a.top..a.bottom).enumerate() {
+                let at = (usize::from(y) * w + usize::from(a.left)) * 4;
+                screen[at..at + aw].copy_from_slice(&patch.rgba[row * aw..(row + 1) * aw]);
+            }
+            if keep {
+                // The marker's colour, read where analyze.py reads it in a JPEG; a picture now and then for the eye.
+                let m = (20. * f64::from(patch.width) / viewport["width"].as_f64().unwrap()) as usize;
+                let px = (m * w + m) * 4;
+                if frames.len() % 60 == 0 {
+                    let img = image::RgbaImage::from_raw(u32::from(patch.width), u32::from(patch.height), screen.clone()).unwrap();
+                    img.save(out.join(format!("{:05}.png", frames.len() + 1))).unwrap();
+                }
+                frames.push(json!({ "seq": 0, "arrive": ms(now), "bytes": len, "w": patch.width, "h": patch.height,
+                    "area": [a.left, a.top, a.right, a.bottom], "rgb": [screen[px], screen[px + 1], screen[px + 2]] }));
+            }
+            acks.push((now + Duration::from_millis(draw_ms), u64::MAX));
+        }
         let now = Instant::now();
         while let Some(&(at, seq)) = acks.first() {
             if at > now { break }
             acks.remove(0);
-            v.send(names::TARGET_BROWSER_FRAME_ACK, &t, json!({ "cast": "lat-1", "seq": seq }));
+            if seq == u64::MAX {
+                let _ = v.link.send(Message::Request { id: v.link.next_id(), method: attach::names::DESKTOP_FRAME_ACK.into(),
+                    params: json!({ "stream": stream.get() }) });
+            } else {
+                v.send(names::TARGET_BROWSER_FRAME_ACK, &t, json!({ "cast": "lat-1", "seq": seq }));
+            }
         }
     };
     // Warm up: let the first pictures come and go.
     let warm = Instant::now();
+    let mut asked = !pictures;
     while warm.elapsed() < Duration::from_secs(3) {
+        if !asked && warm.elapsed() > Duration::from_millis(800) {
+            asked = true;
+            let _ = v.link.send(Message::Request { id: RpcId::Number(3_000_000), method: attach::names::TARGET_BROWSER_PICTURES.into(),
+                params: json!({ "target": target, "cast": "lat-1", "pacedPictures": paced }) });
+        }
         take(&mut v, &mut frames, &mut acks, false);
         std::thread::sleep(Duration::from_millis(1));
     }
+    let cpu0 = threads_cpu();
+    let wchar0 = hirdd_written(work);
+    let motion = Instant::now();
     // 250 moves, 16 ms apart, one per message (as a client sends once per pass).
     let x = |i: usize| 20 + (i % 250) as u32 * 4;
     let mut next_move = Instant::now();
@@ -262,12 +352,29 @@ fn cast_latency_through_the_real_hub() {
         take(&mut v, &mut frames, &mut acks, true);
         std::thread::sleep(Duration::from_millis(1));
     }
+    // CPU by thread over the motion and its tail (the hub runs in this process), and what hirdd
+    // wrote (its pictures to the hub, mostly).
+    let secs = motion.elapsed().as_secs_f64();
+    let cpu1 = threads_cpu();
+    let mut used: std::collections::BTreeMap<String, f64> = Default::default();
+    for (tid, (name, t)) in &cpu1 {
+        let before = cpu0.get(tid).map_or(0., |(_, b)| *b);
+        *used.entry(name.clone()).or_default() += t - before;
+    }
+    let total: f64 = used.values().sum();
+    eprintln!("cpu over {secs:.1} s: whole process {:.0}% of a core", total / secs * 100.);
+    for (name, t) in used.iter().filter(|(_, t)| **t > 0.01) {
+        eprintln!("  {name:>16}: {:.0}% ({:.2} s)", t / secs * 100., t);
+    }
+    if let (Some(a), Some(b)) = (wchar0, hirdd_written(work)) {
+        eprintln!("hirdd wrote {:.1} KB/s", (b - a) as f64 / secs / 1024.);
+    }
     let mut r = rtts.borrow().clone();
     r.sort_by(|a, b| a.total_cmp(b));
     let q = |f: f64| r.get(((r.len() as f64 * f) as usize).min(r.len().saturating_sub(1))).copied().unwrap_or(f64::NAN);
     eprintln!("control ping during the cast: p50 {:.0} ms, p95 {:.0} ms, n {}", q(0.5), q(0.95), r.len());
     std::fs::write(out.join("frames.json"), json!({
-        "sends": sends, "frames": frames, "viewport": viewport, "link": link_kind, "state": "hub",
+        "sends": sends, "frames": frames, "viewport": viewport, "link": link_kind, "state": if pictures { "tiles" } else { "hub" },
     }).to_string()).unwrap();
     eprintln!("frames {} → {}", frames.len(), out.display());
     v.send(names::TARGET_BROWSER_UNCAST, &t, json!({ "cast": "lat-1" }));

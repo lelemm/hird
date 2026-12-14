@@ -1147,6 +1147,8 @@ impl Client {
             }
             if self.desktops.stream == Some(stream) {
                 self.desktops.frames.entry(stream).or_default().push_back(bytes);
+            } else if self.state.target_browser.casts.values().any(|c| c.pictures == Some(stream)) {
+                self.target_picture_data(stream, bytes);
             } else if self.tunnel_streams.contains(&stream) {
                 self.tunnel_data.push((stream, bytes));
             } else {

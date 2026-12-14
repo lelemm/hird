@@ -48,7 +48,7 @@ impl Sender {
         &mut self,
         stream: StreamId,
         dirty: &mut Option<hird_rdp::Rect>,
-        session: &hird_rdp::Session,
+        screen: hird_rdp::ScreenReader,
         tx: &tokio::sync::mpsc::UnboundedSender<CoreEvent>,
     ) -> bool {
         let now = Instant::now();
@@ -94,7 +94,7 @@ impl Sender {
         self.worker.as_ref().is_some_and(|worker| {
             worker
                 .send(Job {
-                    screen: session.screen_reader(),
+                    screen,
                     dirty: dirty.take(),
                 })
                 .is_ok()

@@ -32,6 +32,8 @@ struct Decoded {
 /// The front end's part of the casts.
 pub(crate) struct TargetUi {
     textures: HashMap<String, egui::TextureHandle>,
+    /// Casts on the desktop picture path (P748): their decoder and texture.
+    tiles: HashMap<String, crate::desktop_ui::Tiles>,
     /// The egui capture clock mapped once onto each cast's clock.
     clocks: HashMap<String, CaptureClock>,
     /// Fingers down, per cast: id → position in CSS pixels.
@@ -62,7 +64,7 @@ impl TargetUi {
 
 impl Default for TargetUi {
     fn default() -> Self {
-        Self { clocks: HashMap::new(), textures: HashMap::new(), touches: HashMap::new(), drawn: HashSet::new(), jobs: None, done: None, decoding: HashMap::new(),
+        Self { clocks: HashMap::new(), textures: HashMap::new(), tiles: HashMap::new(), touches: HashMap::new(), drawn: HashSet::new(), jobs: None, done: None, decoding: HashMap::new(),
             last_press: None, touch: false, edits: HashMap::new(), suggest_rect: None }
     }
 }
@@ -82,6 +84,7 @@ impl TargetUi {
     fn forget(&mut self, cast: &str) {
         self.clocks.remove(cast);
         self.textures.remove(cast);
+        self.tiles.remove(cast);
         self.touches.remove(cast);
         self.decoding.remove(cast);
     }
@@ -304,6 +307,8 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
         mobile: false,
         touch: app.preview_ui.target.touch,
     };
+    // This pane draws tile pictures (P748); the phone's native pane does not yet.
+    app.client.state.target_browser.tile_pictures = true;
     let cast_id = app.client.target_cast(key, name, viewport.clone());
     let tu = &mut app.preview_ui.target;
     tu.drawn.insert(cast_id.clone());
@@ -322,6 +327,25 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
             app.client.target_frame_drawn(&d.cast, d.seq);
         }
     }
+    // On the desktop picture path (P748): decoded on the desktop pane's worker, only the changed
+    // tiles; acknowledged once on screen.
+    // A picture it cannot decode or show (a texture too large, say) returns the cast to JPEG
+    // frames, as on Android; so does the hub leaving the path. The tiles go with it.
+    if let Some(stream) = app.client.state.target_browser.casts.get(&cast_id).and_then(|c| c.pictures) {
+        let picture = app.client.target_take_picture(&cast_id);
+        let tiles = app.preview_ui.target.tiles.entry(cast_id.clone()).or_default();
+        let fed = picture.is_none_or(|(_, pieces)| tiles.feed(ui.ctx(), pieces));
+        let (drawn, invalid) = tiles.poll(ui.ctx());
+        if drawn > 0 || invalid || !fed {
+            app.client.target_picture_drawn(&cast_id);
+        }
+        if invalid || !fed {
+            app.client.target_pictures_failed(stream);
+            app.preview_ui.target.tiles.remove(&cast_id);
+        }
+    } else {
+        app.preview_ui.target.tiles.remove(&cast_id);
+    }
     let tu = &mut app.preview_ui.target;
     if !tu.decoding.contains_key(&cast_id) && let Some(frame) = app.client.target_take_frame(&cast_id) {
         tu.decoding.insert(cast_id.clone(), frame.seq);
@@ -335,7 +359,8 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
     // The picture at the top left, at its CSS size (letterboxed when another client set it).
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0., p.bg);
-    let tex = app.preview_ui.target.textures.get(&cast_id);
+    let tex = app.preview_ui.target.tiles.get(&cast_id).and_then(crate::desktop_ui::Tiles::texture)
+        .or_else(|| app.preview_ui.target.textures.get(&cast_id));
     let shown = tex.map(|t| picture_rect(rect, t.size()));
     match (tex, shown) {
         (Some(t), Some(r)) => {
