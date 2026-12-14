@@ -912,8 +912,9 @@ This dependency stage adds no media startup or device access. See the
 ### Teams viewer build dependencies
 
 Desktop viewers and Android JNI builds resolve SlimCore at full revision
-`bfcdce1307ba5522ee993265cda42c1b8ced1459`. The workspace requires Rust 1.94
-or later. The existing egui desktop stack requires Rust 1.95. The viewer enables `slimcore-core` with defaults disabled and
+`bfcdce1307ba5522ee993265cda42c1b8ced1459`. The workspace declares Rust 1.94
+for SlimCore. The locked egui controller requires Rust 1.95 or later for
+the desktop binaries and Android JNI library. The viewer enables `slimcore-core` with defaults disabled and
 `keying` plus `platform-video`. Keying enables SRTP and Opus voice. The platform
 video API includes the viewer API and leaves codec implementation to the
 platform. The Android JNI build adds `slimcore-android`. The headless hub and

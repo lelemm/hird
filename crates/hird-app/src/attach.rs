@@ -170,16 +170,16 @@ mod tests {
         old.consent = Some(crate::teams_consent::Consent::open(dir.path()));
         old.set_teams_consent(true);
         let mut candidate = HubAttach::stuck();
-        assert!(!candidate.teams_consent());
+        assert_eq!(candidate.teams_consent(), Some(false));
         candidate.inherit_consent(&old);
-        assert!(candidate.teams_consent());
+        assert_eq!(candidate.teams_consent(), Some(true));
         candidate.set_teams_consent(false);
-        assert!(!old.teams_consent(), "one consent, shared");
+        assert_eq!(old.teams_consent(), Some(false), "one consent, shared");
         // A replacement from an attach that has none keeps its own.
         let none = HubAttach::stuck();
         candidate.inherit_consent(&none);
         candidate.set_teams_consent(true);
-        assert!(candidate.teams_consent());
+        assert_eq!(candidate.teams_consent(), Some(true));
     }
 
     #[test]
@@ -676,8 +676,11 @@ impl HubLink for HubAttach {
         self.slot.lock().ok()?.client.as_ref()?.relay_view(stream)
     }
 
-    fn teams_consent(&mut self) -> bool {
-        self.consent.as_ref().is_some_and(crate::teams_consent::Consent::granted)
+    fn teams_consent(&mut self) -> Option<bool> {
+        match &self.consent {
+            Some(c) => c.known(),
+            None => Some(false),
+        }
     }
 
     fn set_teams_consent(&mut self, granted: bool) {
@@ -730,8 +733,8 @@ impl HubLink for SharedAttach {
         self.0.lock().ok()?.relay_view(stream)
     }
 
-    fn teams_consent(&mut self) -> bool {
-        self.0.lock().is_ok_and(|mut a| a.teams_consent())
+    fn teams_consent(&mut self) -> Option<bool> {
+        self.0.lock().ok()?.teams_consent()
     }
 
     fn set_teams_consent(&mut self, granted: bool) {

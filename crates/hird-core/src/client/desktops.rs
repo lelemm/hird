@@ -107,9 +107,9 @@ impl Client {
 
     /// The user's consent on this device to answer Teams' media offer (P726).
     pub fn teams_consent(&mut self) -> bool {
-        let granted = self.link.teams_consent();
-        self.desktops.consent = Some(granted);
-        granted
+        let known = self.link.teams_consent();
+        self.desktops.consent = known;
+        known == Some(true)
     }
 
     /// Given or withdrawn on this device; offered at the next connection. Withdrawing ends a
@@ -148,10 +148,12 @@ impl Client {
     }
 
     pub(super) fn poll_desktop_relay(&mut self) -> bool {
-        // The device file is read off the UI thread; show its answer once it arrives.
-        if self.desktops.selected.is_some() && self.desktops.consent != Some(self.link.teams_consent()) {
+        // The device file is read off the UI thread; show its answer once it arrives. After
+        // that the value changes only through desktop_teams_consent, so the link is not asked
+        // again on every pump (two locks per frame for a value that does not change).
+        if self.desktops.selected.is_some() && self.desktops.consent.is_none() {
             self.teams_consent();
-            return true;
+            return self.desktops.consent.is_some();
         }
         if let Some(stream) = self.desktops.relay_stream
             && let Some(view) = self.link.relay_view(stream)
@@ -373,6 +375,9 @@ mod tests {
         routes: Vec<(StreamId, bool)>,
         calls: Vec<bool>,
         consent: bool,
+        /// The stored choice is still being read.
+        unread: bool,
+        consent_reads: usize,
         input: Vec<(StreamId, Vec<u8>)>,
     }
 
@@ -390,8 +395,10 @@ mod tests {
             self.borrow_mut().calls.push(calls);
             true
         }
-        fn teams_consent(&mut self) -> bool {
-            self.borrow().consent
+        fn teams_consent(&mut self) -> Option<bool> {
+            let mut l = self.borrow_mut();
+            l.consent_reads += 1;
+            (!l.unread).then_some(l.consent)
         }
         fn set_teams_consent(&mut self, granted: bool) {
             self.borrow_mut().consent = granted;
@@ -421,6 +428,30 @@ mod tests {
         client.desktop_reply(Request::Open, generation, Ok(json!({"stream":2,"relayStream":2 | RELAY_STREAM_BIT,
             "teamsCalls": true, "desktop":{"target":"lab","host":"host","port":3389,"kind":"typed",
             "state":"connected","observeTeams":true,"teamsCalls":calls_mode}})));
+    }
+
+    #[test]
+    fn consent_is_read_from_the_link_until_known_never_on_every_pump() {
+        let link = Rc::new(RefCell::new(RelayLink { unread: true, ..RelayLink::default() }));
+        let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("consent"));
+        client.desktop_select(crate::desktops::address("lab".into(), "host").unwrap());
+        // While the device file is being read, each pump asks once and shows nothing new.
+        assert!(!client.poll_desktop_relay());
+        assert!(!client.poll_desktop_relay());
+        assert_eq!(link.borrow().consent_reads, 2);
+        // The stored answer arrives: shown once, then the link is not asked again.
+        link.borrow_mut().unread = false;
+        link.borrow_mut().consent = true;
+        assert!(client.poll_desktop_relay());
+        assert!(client.desktops.teams_consent());
+        let reads = link.borrow().consent_reads;
+        for _ in 0..100 {
+            assert!(!client.poll_desktop_relay());
+        }
+        assert_eq!(link.borrow().consent_reads, reads, "no per-pump consent reads");
+        // A choice on this device still lands at once.
+        client.desktop_teams_consent(false);
+        assert!(!client.desktops.teams_consent());
     }
 
     #[test]

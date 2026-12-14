@@ -36,7 +36,12 @@ impl Consent {
     }
 
     pub(crate) fn granted(&self) -> bool {
-        self.granted.lock().is_ok_and(|g| *g == Some(true))
+        self.known() == Some(true)
+    }
+
+    /// `None` until the stored choice was read or the user chose.
+    pub(crate) fn known(&self) -> Option<bool> {
+        self.granted.lock().ok().and_then(|g| *g)
     }
 
     pub(crate) fn set(&mut self, granted: bool) {
