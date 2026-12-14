@@ -97,7 +97,7 @@ interface AgentTab {
   /** The agent's input and pictures on this tab (P734), made on first use. */
   agent?: AgentSide;
   /** Waits for one screencast frame for an agent's picture. */
-  frameWaiter?: (frame: { data: string; metadata: Record<string, number> } | null) => void;
+  frameWaiter?: (frame: { data: string; metadata: Record<string, number> } | null) => boolean;
 }
 
 export interface TargetBrowserOptions {
@@ -906,13 +906,13 @@ export class TargetBrowserService {
       }, () => tab.name),
       frames: () => ({
         casting: () => [...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped),
-        oneFrame: async (params, limitMs) => {
+        oneFrame: async (params, limitMs, accept) => {
           const now = this.bridge.connections.get(tab.pairing);
           if (!now?.open) return null;
           const send = (method: string, p?: Record<string, unknown>) => now.call("debugger.send", { tabId: tab.tabId, method, params: p ?? {} });
           let timer: NodeJS.Timeout | undefined;
           const frame = new Promise<{ data: string; metadata: Record<string, number> } | null>(resolve => {
-            tab.frameWaiter = resolve;
+            tab.frameWaiter = f => { if (f && accept && !accept(f)) return false; resolve(f); return true; };
             timer = setTimeout(() => resolve(null), limitMs);
           });
           try {
@@ -975,10 +975,9 @@ export class TargetBrowserService {
       case "debugger.event":
         // A frame asked for by an agent's picture (no cast on the tab): taken and acknowledged here.
         if (m.method === "Page.screencastFrame" && tab.frameWaiter && ![...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped)) {
-          const waiter = tab.frameWaiter;
-          tab.frameWaiter = undefined;
           void conn.call("debugger.send", { tabId: tab.tabId, method: "Page.screencastFrameAck", params: { sessionId: m.params?.sessionId } }).catch(() => {});
-          waiter({ data: String(m.params?.data ?? ""), metadata: m.params?.metadata ?? {} });
+          // A frame the picture cannot use (a placeholder) is passed over; the next one comes.
+          if (tab.frameWaiter({ data: String(m.params?.data ?? ""), metadata: m.params?.metadata ?? {} })) tab.frameWaiter = undefined;
           break;
         }
         for (const x of this.casts.values()) if (x.tab === tab) x.cast.onEvent(m.method, m.params ?? {});

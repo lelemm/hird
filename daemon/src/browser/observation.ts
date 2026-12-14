@@ -103,6 +103,8 @@ export function imageSize(b64: string): BrowserSize | null {
 
 interface Kept { observation: BrowserObservation; geometry: Geometry }
 
+export interface Frame { data: string; metadata: { deviceWidth?: number; deviceHeight?: number } }
+
 /** A picture that has not come in this long has failed. */
 export const PICTURE_LIMIT_MS = 5000;
 
@@ -113,8 +115,11 @@ export const PICTURE_LIMIT_MS = 5000;
 export interface FrameSource {
   /** A client's cast is streaming the tab: its frames are drawn, and a second screencast would break it. */
   casting(): boolean;
-  /** One fresh screencast frame (base64 and its metadata), then the screencast stops; null if none came in time. */
-  oneFrame(params: Record<string, unknown>, limitMs: number): Promise<{ data: string; metadata: { deviceWidth?: number; deviceHeight?: number } } | null>;
+  /**
+   * The first screencast frame `accept` takes (base64 and its metadata), then the screencast
+   * stops; frames it refuses are acknowledged and passed over. Null if none came in time.
+   */
+  oneFrame(params: Record<string, unknown>, limitMs: number, accept?: (frame: Frame) => boolean): Promise<Frame | null>;
 }
 
 const TIMED_OUT = Symbol("timed out");
@@ -154,18 +159,17 @@ export class Observations {
       // CSS pixels is the area. JPEG is asked for at that size; with a screen scale above 1 a
       // first frame tells the size.
       if (!area && frames && !frames.casting()) {
-        const ask = (max?: { w: number; h: number }) => frames.oneFrame({
-          format: jpeg ? "jpeg" : "png", ...(jpeg ? { quality: JPEG_QUALITY } : {}), ...(max ? { maxWidth: max.w, maxHeight: max.h } : {}), everyNthFrame: 1,
-        }, PICTURE_LIMIT_MS).catch(() => null);
-        const size = (f: Awaited<ReturnType<typeof ask>>) => f && f.metadata.deviceWidth && f.metadata.deviceHeight ? { w: Math.round(f.metadata.deviceWidth), h: Math.round(f.metadata.deviceHeight) } : null;
-        // A page that has just come back to drawing can first send a placeholder (1×1 on Edge
-        // on Windows): a frame must have the viewport's shape, else one more is taken.
-        const usable = (f: Awaited<ReturnType<typeof ask>>) => {
+        // A page that has just come back to drawing first sends placeholders (1×1 on Edge on
+        // Windows): only a frame with the viewport's shape is taken.
+        const size = (f: Frame | null) => f && f.metadata.deviceWidth && f.metadata.deviceHeight ? { w: Math.round(f.metadata.deviceWidth), h: Math.round(f.metadata.deviceHeight) } : null;
+        const usable = (f: Frame | null) => {
           const css = size(f), img = f ? imageSize(f.data) : null;
           return !!(css && img && img.width >= 16 && img.height >= 16 && Math.abs(img.width / img.height - css.w / css.h) < 0.03);
         };
+        const ask = (max?: { w: number; h: number }) => frames.oneFrame({
+          format: jpeg ? "jpeg" : "png", ...(jpeg ? { quality: JPEG_QUALITY } : {}), ...(max ? { maxWidth: max.w, maxHeight: max.h } : {}), everyNthFrame: 1,
+        }, PICTURE_LIMIT_MS, usable).catch(() => null);
         let frame = await ask();
-        if (frame && !usable(frame)) frame = await ask();
         const css = usable(frame) ? size(frame) : null;
         if (frame && css && jpeg && Math.abs(before.dpr - 1) > 0.01) frame = await ask(css);
         if (frame && css && usable(frame)) {
