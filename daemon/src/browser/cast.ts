@@ -206,6 +206,15 @@ export class Cast {
     if (this.ended) return;
     if (method === "Page.loadEventFired") this.changed();
     if (method === "Page.screencastFrame") {
+      // A frame a pixel or two across is not the page (seen once from Edge 159 on Windows with
+      // the window minimized, 1×1, cause unknown): the browser may go on, and a still shows the
+      // page instead.
+      const shape = jpegSize(String(params.data ?? ""));
+      if (shape && (shape.width <= 2 || shape.height <= 2) && this.viewport.width > 2 && this.viewport.height > 2) {
+        void this.t.send("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => { /* tab gone */ });
+        this.becomeSilent();
+        return;
+      }
       // A frame that may show an earlier state (captured before the last change, delivered
       // after it) does not cancel the pending catch-up: only one arriving after a quiet
       // settle time can be trusted to include the last change.

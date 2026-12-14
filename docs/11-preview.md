@@ -643,7 +643,9 @@ Leaving the tab or backgrounding the client stops the cast.
   the target is left alone** (never moved or resized: it is the user's own window; P732), and
   the picture has the pane's size whatever the window's (a 1600×1000 page from a 900×700
   window, measured). The window fits both CSS-pixel and device-pixel images to the pane. Each
-  frame reports its JPEG's own pixel size.
+  frame reports its JPEG's own pixel size. A frame two pixels or less across is not shown (once, from Edge 159 on
+  Windows with the window minimized, the screencast sent 1×1 frames for a while; cause
+  unknown): `hirdd` acknowledges it to the browser and shows a still instead.
 - **Covered, minimized or on another workspace (P732).** For the cast's life the tab has
   DevTools focus emulation on (`Emulation.setFocusEmulationEnabled`): the page believes itself
   focused and visible (`document.hasFocus()`, `visibilityState`), keeps running animation
