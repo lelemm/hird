@@ -157,11 +157,18 @@ export class Observations {
         const ask = (max?: { w: number; h: number }) => frames.oneFrame({
           format: jpeg ? "jpeg" : "png", ...(jpeg ? { quality: JPEG_QUALITY } : {}), ...(max ? { maxWidth: max.w, maxHeight: max.h } : {}), everyNthFrame: 1,
         }, PICTURE_LIMIT_MS).catch(() => null);
+        const size = (f: Awaited<ReturnType<typeof ask>>) => f && f.metadata.deviceWidth && f.metadata.deviceHeight ? { w: Math.round(f.metadata.deviceWidth), h: Math.round(f.metadata.deviceHeight) } : null;
+        // A page that has just come back to drawing can first send a placeholder (1×1 on Edge
+        // on Windows): a frame must have the viewport's shape, else one more is taken.
+        const usable = (f: Awaited<ReturnType<typeof ask>>) => {
+          const css = size(f), img = f ? imageSize(f.data) : null;
+          return !!(css && img && img.width >= 16 && img.height >= 16 && Math.abs(img.width / img.height - css.w / css.h) < 0.03);
+        };
         let frame = await ask();
-        const size = (f: typeof frame) => f && f.metadata.deviceWidth && f.metadata.deviceHeight ? { w: Math.round(f.metadata.deviceWidth), h: Math.round(f.metadata.deviceHeight) } : null;
-        const css = size(frame);
+        if (frame && !usable(frame)) frame = await ask();
+        const css = usable(frame) ? size(frame) : null;
         if (frame && css && jpeg && Math.abs(before.dpr - 1) > 0.01) frame = await ask(css);
-        if (frame && css && size(frame)) {
+        if (frame && css && usable(frame)) {
           data = frame.data;
           region.width = css.w;
           region.height = css.h;

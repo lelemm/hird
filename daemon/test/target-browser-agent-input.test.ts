@@ -250,12 +250,12 @@ test("the visible page's picture comes from a screencast frame unless a cast is 
   const p = page({});
   const o = new Observations(() => "tb-1");
   const asked: any[] = [];
-  const frames = (casting: boolean) => ({ casting: () => casting, oneFrame: async (params: any) => { asked.push(params); return { data: JPEG, metadata: { deviceWidth: 655, deviceHeight: 480 } }; } });
+  const frames = (casting: boolean) => ({ casting: () => casting, oneFrame: async (params: any) => { asked.push(params); return { data: JPEG, metadata: { deviceWidth: 640, deviceHeight: 480 } }; } });
   const a = await o.capture(p.send, "jpeg", undefined, frames(false));
   assert.equal(p.shots.length, 0, "no captureScreenshot");
-  // dpr 2: a first frame tells the size (655×480 CSS, scrollbar included), the second is asked at it.
-  assert.deepEqual(asked.map(x => [x.format, x.maxWidth, x.maxHeight]), [["jpeg", undefined, undefined], ["jpeg", 655, 480]]);
-  assert.deepEqual(a.observation!.area, { width: 655, height: 480 });
+  // dpr 2: a first frame tells the size (CSS, scrollbars included), the second is asked at it.
+  assert.deepEqual(asked.map(x => [x.format, x.maxWidth, x.maxHeight]), [["jpeg", undefined, undefined], ["jpeg", 640, 480]]);
+  assert.deepEqual(a.observation!.area, { width: 640, height: 480 });
   await o.capture(p.send, "jpeg", undefined, frames(true));
   assert.equal(p.shots.length, 1, "a cast is streaming: the ordinary picture");
   await o.capture(p.send, "png", undefined, { casting: () => false, oneFrame: async () => null });
@@ -281,4 +281,18 @@ test("scroll and size come from the page's main thread, not the last drawn frame
   const g = await geometry(send, world);
   assert.deepEqual([g.scroll.y, g.viewport.width], [1400, 625]);
   assert.equal(calls.filter(c => c === "Page.createIsolatedWorld").length, 1, "one world per document");
+});
+
+test("a placeholder frame is not a picture: another is taken, then the ordinary picture", async () => {
+  const p = page({ dpr: 1 } as any);
+  const o = new Observations(() => "tb-1");
+  const tiny = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]).toString("base64");
+  let n = 0;
+  const frames = { casting: () => false, oneFrame: async () => (++n, { data: n === 1 ? tiny : JPEG, metadata: { deviceWidth: 640, deviceHeight: 480 } }) };
+  const a = await o.capture(p.send, "jpeg", undefined, frames);
+  assert.equal(n, 2, "the 1×1 placeholder was followed by a real frame");
+  assert.deepEqual(a.observation!.image, { width: 640, height: 480 });
+  n = 0;
+  await o.capture(p.send, "jpeg", undefined, { casting: () => false, oneFrame: async () => (++n, { data: tiny, metadata: { deviceWidth: 640, deviceHeight: 480 } }) });
+  assert.equal(p.shots.length, 1, "two placeholders: the ordinary picture");
 });
