@@ -398,9 +398,22 @@ older viewers omit it. The target and daemon protocol are unaffected.
 [Time Zone Information](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/526ed635-d7a9-4d3c-bbe1-4e3fb17585f4),
 [System Time](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/41b1f581-53c9-4f75-b9c2-9afc3cb9d08f).
 
-IronRDP sends the legacy rules without the optional Dynamic DST key fields. Windows honors
-redirection when its **Allow time zone redirection** policy is enabled and otherwise uses the
-server's time zone. HIRD sends client data only. The Windows policy and system clock are
+CLDR maps `America/Sao_Paulo` to the Windows key `E. South America Standard Time`, which
+Microsoft lists for Brasília at UTC−03:00. Windows documents the time zone key separately
+from the localized standard and daylight names. The legacy RDP fields carry names for
+display and explicit bias and transition data. The optional Dynamic DST fields carry
+the key and use the client and server Dynamic DST capabilities. The pinned IronRDP
+connector emits the legacy fields only and supplies no Dynamic DST key. For São Paulo,
+HIRD sends bias +180, zero transition dates and the descriptive name `UTC-03:00`.
+Windows' reported zone identifier for that legacy data is unverified.
+[CLDR Windows zones](https://github.com/unicode-org/cldr/blob/main/common/supplemental/windowsZones.xml),
+[Microsoft default time zones](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/default-time-zones?view=windows-11),
+[Windows Dynamic Time Zone Information](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/ns-timezoneapi-dynamic_time_zone_information),
+[MS-RDPBCGR client capabilities](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/00f1da4a-ee9c-421a-852f-c19f92343d73),
+[MS-RDPBCGR product behavior](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/cbe1ed0a-d320-4ea5-be5a-f2eb6e032853).
+
+Windows honors redirection when its **Allow time zone redirection** policy is enabled and
+otherwise uses the server's time zone. HIRD sends client data only. The Windows policy and system clock are
 administered on the server.
 [Microsoft Windows policy documentation](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-terminalserver#ts_time_zone),
 [Windows 365 provisioning behavior](https://learn.microsoft.com/en-us/troubleshoot/windows-365/provisioning-errors#time-zone-redirection-error).
