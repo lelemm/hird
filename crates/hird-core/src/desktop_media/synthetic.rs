@@ -105,8 +105,8 @@ impl MediaLayer {
                         if senders.iter().all(|s| s.strong_count() == 0) {
                             return;
                         }
-                        if config.burst > 0 && publish(&senders, config, origin) {
-                            wake();
+                        if config.burst > 0 {
+                            publish(&senders, config, origin, &*wake);
                         }
                         next += period;
                         let now = Instant::now();
@@ -121,13 +121,13 @@ impl MediaLayer {
     }
 }
 
-fn publish(senders: &[Weak<Mailbox>], config: Synthetic, origin: Instant) -> bool {
-    let mut notify = false;
+fn publish(senders: &[Weak<Mailbox>], config: Synthetic, origin: Instant, wake: &dyn Fn()) {
     for (slot, sender) in senders.iter().enumerate() {
         let Some(mail) = sender.upgrade() else {
             continue;
         };
         let mut buffer = mail.spare.take().map(|v| *v).unwrap_or_default();
+        let mut notify = false;
         for _ in 0..config.burst {
             let sequence = mail.count.load(Relaxed) + 1;
             let timestamp = origin.elapsed();
@@ -153,8 +153,12 @@ fn publish(senders: &[Weak<Mailbox>], config: Synthetic, origin: Instant) -> boo
         if !buffer.is_empty() {
             mail.spare.store(Some(Box::new(buffer)));
         }
+        // A completed stream can wake the worker while the producer prepares
+        // the other slots. The wake target coalesces bursts of notifications.
+        if notify {
+            wake();
+        }
     }
-    notify
 }
 
 // Sample the red component at each cell centre, threshold 128. Row major,
@@ -202,6 +206,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wakes_after_each_stream_publishes() {
+        let mail = [Arc::new(Mailbox::default()), Arc::new(Mailbox::default())];
+        let senders = mail.each_ref().map(Arc::downgrade);
+        let config = Synthetic {
+            width: 16,
+            height: 16,
+            streams: 2,
+            ..Synthetic::default()
+        };
+        let published = std::cell::RefCell::new(Vec::new());
+        publish(&senders, config, Instant::now(), &|| {
+            published
+                .borrow_mut()
+                .push(mail.each_ref().map(|slot| slot.count.load(Relaxed)));
+        });
+        assert_eq!(*published.borrow(), [[1, 0], [1, 1]]);
+    }
+
+    #[test]
     fn coalesces_bursts_and_encodes_stream_time_and_sequence() {
         let mail = Arc::new(Mailbox::default());
         let slots = [Arc::downgrade(&mail)];
@@ -212,8 +235,11 @@ mod tests {
             ..Synthetic::default()
         };
         let origin = Instant::now();
-        assert!(publish(&slots, config, origin));
-        assert!(!publish(&slots, config, origin));
+        let wakes = std::cell::Cell::new(0);
+        let wake = || wakes.set(wakes.get() + 1);
+        publish(&slots, config, origin, &wake);
+        publish(&slots, config, origin, &wake);
+        assert_eq!(wakes.get(), 1);
         let mut source = Receiver(mail);
         let Some(Presentation::Frame(frame)) = source.take() else {
             panic!()
@@ -230,7 +256,8 @@ mod tests {
         assert_eq!(u128::from(code >> 32), frame.timestamp.as_millis());
         let ptr = frame.rgba.as_ptr();
         source.recycle(frame.rgba);
-        assert!(publish(&slots, Synthetic { burst: 1, ..config }, origin));
+        publish(&slots, Synthetic { burst: 1, ..config }, origin, &wake);
+        assert_eq!(wakes.get(), 2);
         let Some(Presentation::Frame(reused)) = source.take() else {
             panic!()
         };

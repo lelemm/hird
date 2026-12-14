@@ -710,8 +710,9 @@ The owner drops the layer and presentation resources when leaving the viewer.
   viewer on two seconds of silence, once. There is no idle repaint loop.
   Only the developer source generates a cadence. Its single worker publishes
   through one replaceable slot per stream, reusing overwritten or returned
-  allocations. A late consumer sees the newest complete frame. No backlog
-  accumulates. `synthetic_sequence` can change size and rate, send bursts or
+  allocations. It signals the consumer as each slot's burst completes so
+  an early frame can start uploading while the producer fills other slots.
+  A late consumer sees the newest complete frame. No backlog accumulates. `synthetic_sequence` can change size and rate, send bursts or
   pause. Sample red at the centres of a 16 × 4 grid (threshold 128, row
   major, low bit first). The first 32 bits encode sequence, the rest encode
   milliseconds from stream start modulo 2³².
@@ -746,6 +747,42 @@ Drive it from actual local capture state. Keep the indicator through a stop
 request until the device is released. A remote message cannot switch it off.
 Stop capture and retire the generation when the controlling viewer leaves.
 Neither capture nor the indicator is part of these synthetic scenes.
+
+### Linux egui measurement method
+
+The on-demand benchmark runs the egui wgpu renderer offscreen on Linux. It
+paces draws at 59.94 Hz to sweep the phase relative to the video producer.
+It reads back rows from the rendered target and checks the sequence and time
+encoded in every tile. Handoff to display ends at GPU completion and readback.
+Physical scanout, an OS window compositor and video decoding are outside that
+interval. The busy case sends alternating 1280 × 720 lossless pictures through
+the picture worker at up to 30 pictures/s and admits the next picture only
+after the previous one draws.
+
+For wgpu, a worker can box-filter a frame by two or four when the previous
+mapped width fits the smaller image and both dimensions divide evenly. It
+uploads the texture before passing it to egui. The renderer pins each bound
+texture and keeps the UI thread out of the upload fence wait. The worker
+allows at most two upload batches in flight.
+
+Run the benchmark and screenshot fixtures from the repository root with a
+Vulkan adapter. The test and development profiles use opt-level 2 and no
+debug info, with the workspace's opt-level 1 override for dependencies.
+
+```sh
+export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_TEST_OPT_LEVEL=2
+HIRD_VIDEO_SHOTS=target/egui-video-shots cargo test --locked -p hird-app --lib video_scenes -- --ignored --nocapture
+HIRD_VIDEO_CASE=1080,30,4,1,20 cargo test --locked -p hird-app --lib video_latency -- --ignored --nocapture
+```
+
+The case arguments are source height, fps, stream count, busy desktop (0 or 1)
+and run length in seconds. Use zero streams for the matching baseline. To
+exercise the synthetic source in a desktop viewer, set
+`HIRD_DESKTOP_MEDIA=1` through `4` for floating tiles, or `overlay` for a
+clipped rectangle. Select `HIRD_RENDERER=vulkan` for native texture uploads
+on Linux. The automatic Glow renderer uses egui texture deltas and requires
+its own performance validation.
 
 ### Android measurements on yaac-phone, Rust release opt-level 2, LTO off, 16 codegen units, non-debuggable APK
 

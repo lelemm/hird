@@ -22,21 +22,35 @@ pub fn half(src: &[u8], dest: &mut [u8], width: usize) {
     assert!((2..=1920).contains(&width) && width.is_multiple_of(2));
     let stride = width * 4;
     assert!(src.len().is_multiple_of(stride * 2) && dest.len() >= src.len() / 4);
+    // Use two 16-bit lanes per word. The sum of four channels fits
+    // in each lane, so rounding cannot carry into the neighbouring lane.
+    const CHANNELS: u32 = 0x00ff_00ff;
+    let average = |sum: u32| ((sum + 0x0002_0002) >> 2) & CHANNELS;
     for (pair, output) in src
         .chunks_exact(stride * 2)
         .zip(dest.chunks_exact_mut(stride / 2))
     {
         let (top, bottom) = pair.split_at(stride);
-        for ((a, b), pixel) in top
-            .chunks_exact(8)
-            .zip(bottom.chunks_exact(8))
-            .zip(output.chunks_exact_mut(4))
+        for ((top, bottom), pixel) in top
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(bottom.as_chunks::<8>().0)
+            .zip(output.as_chunks_mut::<4>().0)
         {
-            for i in 0..4 {
-                let sum =
-                    u16::from(a[i]) + u16::from(a[i + 4]) + u16::from(b[i]) + u16::from(b[i + 4]);
-                pixel[i] = ((sum + 2) >> 2).to_le_bytes()[0];
-            }
+            let top = top.as_chunks::<4>().0;
+            let bottom = bottom.as_chunks::<4>().0;
+            let [top_left, top_right, bottom_left, bottom_right] =
+                [top[0], top[1], bottom[0], bottom[1]].map(u32::from_le_bytes);
+            let red_blue = (top_left & CHANNELS)
+                + (top_right & CHANNELS)
+                + (bottom_left & CHANNELS)
+                + (bottom_right & CHANNELS);
+            let green_alpha = ((top_left >> 8) & CHANNELS)
+                + ((top_right >> 8) & CHANNELS)
+                + ((bottom_left >> 8) & CHANNELS)
+                + ((bottom_right >> 8) & CHANNELS);
+            *pixel = (average(red_blue) | (average(green_alpha) << 8)).to_le_bytes();
         }
     }
 }
