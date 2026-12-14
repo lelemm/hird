@@ -150,7 +150,9 @@ async function held(tabId, on) {
 
 async function releaseAll() {
   const { attached = [] } = await chrome.storage.session.get("attached");
-  for (const tabId of attached) await chrome.debugger.detach({ tabId }).catch(() => { /* already gone */ });
+  for (const tabId of new Set([...attached, ...passkeyGuards.keys()])) {
+    await detach(tabId).catch(() => { /* already gone */ });
+  }
   await chrome.storage.session.set({ attached: [] });
 }
 
@@ -176,6 +178,7 @@ async function handshake(socket, use, nonce, m, state) {
     const versions = ua ? (await ua.getHighEntropyValues(["fullVersionList"])).fullVersionList : [];
     socket.send(JSON.stringify({
       t: "auth",
+      features: ["passkeyGuard"],
       proof: await hmac(use.key, `ext|${m.nonce}|${nonce}`),
       instance: await instance(),
       session: await browserSession(),
@@ -205,6 +208,127 @@ function send(m) {
   if (ws && ws.readyState === 1 && ready) ws.send(JSON.stringify(m));
 }
 
+// Keep page-world changes tied to this debugger session. Chromium owns the
+// virtual authenticator environment and removes it even on browser-side Cancel.
+const passkeyGuards = new Map();
+const cdp = (target, method, params = {}) => chrome.debugger.sendCommand(target, method, params);
+const iframeAutoAttach = {
+  autoAttach: true, flatten: true, waitForDebuggerOnStart: true,
+  filter: [{ type: "iframe" }, { exclude: true }],
+};
+
+async function installPasskeyGuard(guard, target) {
+  const session = { target, contexts: new Set(), script: undefined };
+  guard.sessions.set(target.sessionId, session);
+  // Enable Page before preloading. On Edge 158 the first document in a
+  // paused cross-process child missed the preload when Page was disabled.
+  await cdp(target, "Page.enable");
+  await cdp(target, "Runtime.addBinding", { name: guard.binding });
+  const { identifier } = await cdp(target, "Page.addScriptToEvaluateOnNewDocument", {
+    source: guard.source, runImmediately: true,
+  });
+  session.script = identifier;
+  await cdp(target, "Runtime.enable");
+  await cdp(target, "Target.setAutoAttach", iframeAutoAttach);
+}
+
+async function setPasskeyLease(guard, session, active) {
+  // Evaluating the preload renews its lease or reinstalls it if the document
+  // was frozen long enough to expire (for instance in the back-forward cache).
+  const expression = active ? guard.source : guard.control + "(false)";
+  await Promise.all([...session.contexts].map(uniqueContextId =>
+    cdp(session.target, "Runtime.evaluate", { expression, uniqueContextId })
+      .catch(() => { /* document or frame gone */ })));
+}
+
+function renewPasskeyLeases(guard) {
+  if (guard.closing) return;
+  guard.timer = setTimeout(async () => {
+    await Promise.all([...guard.sessions.values()].map(session => setPasskeyLease(guard, session, true)));
+    renewPasskeyLeases(guard);
+  }, guard.leaseMs / 4);
+}
+
+async function attachWithPasskeyGuard(a) {
+  const target = { tabId: a.tabId };
+  if (passkeyGuards.has(a.tabId)) throw new Error("HIRD is already attaching or driving this tab.");
+  const guard = { ...a, sessions: new Map(), blocked: false, closing: false, installing: new Set() };
+  passkeyGuards.set(a.tabId, guard);
+  let attached = false;
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    attached = true;
+    await held(a.tabId, true);
+    // Chromium's virtual environment also covers descendants of this frame.
+    await cdp(target, "WebAuthn.enable", { enableUI: false });
+    await installPasskeyGuard(guard, target);
+    await Promise.all([...guard.installing]);
+    if (guard.closing) throw new Error("The browser tab detached while HIRD was attaching.");
+    renewPasskeyLeases(guard);
+    return { passkeyBlocked: guard.blocked };
+  } catch (error) {
+    if (attached) await detach(a.tabId).catch(() => {});
+    else if (passkeyGuards.get(a.tabId) === guard) passkeyGuards.delete(a.tabId);
+    throw error;
+  }
+}
+
+function stopPasskeyGuard(guard) {
+  if (!guard) return;
+  guard.closing = true;
+  clearTimeout(guard.timer);
+}
+
+async function detach(tabId) {
+  const guard = passkeyGuards.get(tabId);
+  stopPasskeyGuard(guard);
+  if (guard) {
+    const cleanup = Promise.all([...guard.sessions.values()].map(async session => {
+      if (session.script) {
+        await cdp(session.target, "Page.removeScriptToEvaluateOnNewDocument", { identifier: session.script }).catch(() => {});
+      }
+      if (passkeyGuards.get(tabId) === guard) await setPasskeyLease(guard, session, false);
+    }));
+    // A blocked renderer cannot keep the browser attached on disconnect.
+    // If restoration cannot run now, the shim's lease expires on its own.
+    let deadline;
+    await Promise.race([cleanup, new Promise(resolve => { deadline = setTimeout(resolve, 1000); })]);
+    clearTimeout(deadline);
+  }
+  try { await chrome.debugger.detach({ tabId }); }
+  finally {
+    if (passkeyGuards.get(tabId) === guard) passkeyGuards.delete(tabId);
+    await held(tabId, false);
+  }
+}
+
+function onPasskeyEvent(src, method, params) {
+  const guard = passkeyGuards.get(src.tabId);
+  if (!guard || guard.closing) return;
+  const session = guard.sessions.get(src.sessionId);
+  if (method === "Runtime.executionContextCreated" && params.context.auxData?.isDefault && params.context.uniqueId) {
+    session?.contexts.add(params.context.uniqueId);
+  } else if (method === "Runtime.executionContextDestroyed") {
+    session?.contexts.delete(params.executionContextUniqueId);
+  } else if (method === "Runtime.executionContextsCleared") {
+    session?.contexts.clear();
+  } else if (method === "Runtime.bindingCalled" && params.name === guard.binding && params.payload === "" && !guard.blocked) {
+    guard.blocked = true;
+    send({ t: "event", name: "debugger.passkeyBlocked", tabId: src.tabId });
+  } else if (method === "Target.detachedFromTarget") {
+    guard.sessions.delete(params.sessionId);
+  } else if (method === "Target.attachedToTarget") {
+    const child = { tabId: src.tabId, sessionId: params.sessionId };
+    const install = installPasskeyGuard(guard, child)
+      .catch(() => { guard.sessions.delete(child.sessionId); })
+      .finally(async () => {
+        if (params.waitingForDebugger) await cdp(child, "Runtime.runIfWaitingForDebugger").catch(() => {});
+        guard.installing.delete(install);
+      });
+    guard.installing.add(install);
+  }
+}
+
 // ── The operations hirdd may ask for ─────────────────────────────────────────────────────────
 const tabInfo = t => ({ tabId: t.id, windowId: t.windowId, url: t.url || t.pendingUrl || "", title: t.title || "", status: t.status || "", active: !!t.active });
 const OPS = {
@@ -224,7 +348,8 @@ const OPS = {
   "windows.get": async a => { const w = await chrome.windows.get(a.windowId); return { windowId: w.id, state: w.state, focused: w.focused, width: w.width, height: w.height }; },
   "windows.update": async a => { const w = await chrome.windows.update(a.windowId, a.props || {}); return { windowId: w.id, state: w.state }; },
   "debugger.attach": async a => { await chrome.debugger.attach({ tabId: a.tabId }, "1.3"); await held(a.tabId, true); return {}; },
-  "debugger.detach": async a => { await chrome.debugger.detach({ tabId: a.tabId }); await held(a.tabId, false); return {}; },
+  "debugger.attachWithPasskeyGuard": attachWithPasskeyGuard,
+  "debugger.detach": async a => { await detach(a.tabId); return {}; },
   "debugger.send": async a => (await chrome.debugger.sendCommand({ tabId: a.tabId }, a.method, a.params || {})) || {},
 };
 
@@ -239,8 +364,17 @@ async function call(socket, m) {
   }
 }
 
-chrome.debugger.onEvent.addListener((src, method, params) => send({ t: "event", name: "debugger.event", tabId: src.tabId, method, params }));
-chrome.debugger.onDetach.addListener((src, reason) => { void held(src.tabId, false); send({ t: "event", name: "debugger.detach", tabId: src.tabId, reason }); });
+chrome.debugger.onEvent.addListener((src, method, params) => {
+  onPasskeyEvent(src, method, params);
+  if (method === "Runtime.bindingCalled" && params.name === passkeyGuards.get(src.tabId)?.binding) return;
+  if (!src.sessionId) send({ t: "event", name: "debugger.event", tabId: src.tabId, method, params });
+});
+chrome.debugger.onDetach.addListener((src, reason) => {
+  stopPasskeyGuard(passkeyGuards.get(src.tabId));
+  passkeyGuards.delete(src.tabId);
+  void held(src.tabId, false);
+  send({ t: "event", name: "debugger.detach", tabId: src.tabId, reason });
+});
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.url !== undefined || change.title !== undefined || change.status !== undefined) send({ t: "event", name: "tabs.updated", ...tabInfo(tab) });
 });

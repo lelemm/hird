@@ -466,6 +466,9 @@ pub struct TargetBrowserCastState {
     /// (P634). `false` when frames come again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stalled: Option<bool>,
+    /// A nonterminal status message from HIRD for the person viewing the cast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     /// The cast ended, and why, in words (the tab closed, another device took it, the profile
     /// disconnected, the user pressed Cancel on the browser's bar).
     #[serde(default, skip_serializing_if = "Option::is_none")]

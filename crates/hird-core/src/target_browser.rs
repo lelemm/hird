@@ -91,6 +91,7 @@ pub struct Cast {
     /// The window on the target is covered or minimized (P634).
     pub stalled: bool,
     /// Why the cast ended, in words.
+    pub notice: Option<String>,
     pub ended: Option<String>,
     /// Samples waiting for this frame's flush.
     pub(crate) input: Vec<TargetBrowserInput>,
@@ -105,7 +106,7 @@ impl Cast {
     pub(crate) fn new(key: ThreadKey, tab: String, viewport: TargetBrowserViewport) -> Self {
         Self {
             key, tab, viewport, frame: None, url: String::new(), title: String::new(), loading: false, editable: false,
-            stalled: false, ended: None, input: Vec::new(), new_viewport: None, drawing: None, started: Instant::now(),
+            stalled: false, notice: None, ended: None, input: Vec::new(), new_viewport: None, drawing: None, started: Instant::now(),
         }
     }
 
@@ -115,6 +116,7 @@ impl Cast {
         if let Some(l) = s.loading { self.loading = l; }
         if let Some(e) = s.editable { self.editable = e; }
         if let Some(st) = s.stalled { self.stalled = st; }
+        if s.notice.is_some() { self.notice = s.notice; }
         if s.ended.is_some() { self.ended = s.ended; }
     }
 

@@ -115,7 +115,7 @@ impl TargetPipe {
             } else if cast.is_some_and(|(_, c)| c.stalled) {
                 Some(STALLED)
             } else {
-                None
+                cast.and_then(|(_, c)| c.notice.as_deref())
             }
         });
         json!({"cast":cast.map(|(id,_)|id), "notice":notice, "ready":connected && !name.is_empty() && ended.is_none(),

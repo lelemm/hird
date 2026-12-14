@@ -7365,6 +7365,10 @@ export interface TargetBrowserCastState {
    */
   loading?: boolean | null;
   /**
+   * A nonterminal status message from HIRD for the person viewing the cast.
+   */
+  notice?: string | null;
+  /**
    * The window on the target is covered or minimized: no frames come until it is shown
    * (P634). `false` when frames come again.
    */

@@ -248,10 +248,11 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
         }
         return;
     }
-    if stalled {
-        let band = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 28.));
+    if let Some(status) = if stalled { Some(STALLED) } else { c.notice.as_deref() } {
+        let galley = painter.layout(status.to_owned(), egui::FontId::proportional(12.), p.text, (rect.width() - 16.).max(1.));
+        let band = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), galley.size().y + 12.));
         painter.rect_filled(band, 0., p.bg.gamma_multiply(0.9));
-        painter.text(band.center(), egui::Align2::CENTER_CENTER, STALLED, egui::FontId::proportional(12.), p.text);
+        painter.galley(band.center() - galley.size() / 2., galley, p.text);
     }
     // Input: CSS pixels of the page from points on screen.
     let area = shown.unwrap_or(rect);
