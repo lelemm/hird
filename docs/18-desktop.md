@@ -784,6 +784,62 @@ clipped rectangle. Select `HIRD_RENDERER=vulkan` for native texture uploads
 on Linux. The automatic Glow renderer uses egui texture deltas and requires
 its own performance validation.
 
+### Linux egui measurements on RTX 2060, Rust test opt-level 2
+
+Each case ran for 20 seconds on Vulkan (NVIDIA driver 620.73.04, Ryzen 7
+3700X, Rust 1.100.1). Other builds ran on the host CPU during the matrix.
+The emulator was offline, and this was the only GPU benchmark running.
+
+Handoff to display is p50/p95/p99 in milliseconds. Skips are missing frame
+sequences before the last presentation. Zero to four frames were still
+pending at the measurement boundary, and the latency percentiles include
+only frames that drew. UI p95 is wall time from taking a desktop patch and
+building the frame through command submission. GPU readback waits are
+outside that interval. The four busy video tiles use the same 29.9 desktop
+pictures/s as the control. CPU deltas are percentage points of one core,
+including the synthetic source and measurement. RSS deltas are high-water
+marks relative to the matching baseline, 298.8 MiB and 0.0% CPU for still
+and 309.7 MiB and 21.6% CPU for busy. The texture column counts texel bytes
+in the worker's native pool, separately from process RSS.
+
+| Desktop | Video | Handoff → display ms | Skipped / produced | UI p95 ms | ΔCPU pp | Δpeak RSS MiB | Peak video texture MiB | Desktop fps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Still | Baseline | — | — | 0.42 | 0 | 0 | 0 | 0.0 |
+| Still | 1 × 720p30 | 11.59/19.34/20.76 | 0 / 601 | 0.43 | +6.3 | +13.9 | 3.5 | 0.0 |
+| Still | 4 × 720p30 | 12.71/21.58/25.55 | 0 / 2400 | 1.12 | +27.7 | +25.3 | 14.1 | 0.0 |
+| Still | 1 × 720p60 | 10.95/18.69/20.39 | 25 / 1201 | 0.64 | +11.6 | +14.2 | 3.5 | 0.0 |
+| Still | 4 × 720p60 | 11.68/18.80/21.47 | 75 / 4800 | 1.20 | +41.8 | +24.1 | 14.1 | 0.0 |
+| Still | 1 × 1080p30 | 13.62/20.93/23.10 | 0 / 601 | 0.44 | +12.7 | +18.3 | 7.9 | 0.0 |
+| Still | 4 × 1080p30 | 14.00/23.26/28.77 | 0 / 2400 | 1.66 | +52.4 | +44.2 | 31.6 | 0.0 |
+| Busy | Baseline | — | — | 5.40 | 0 | 0 | 0 | 29.9 |
+| Busy | 1 × 720p30 | 16.12/24.64/26.08 | 0 / 601 | 5.40 | +2.2 | +10.1 | 3.5 | 29.9 |
+| Busy | 4 × 720p30 | 11.35/19.61/29.86 | 0 / 2404 | 5.37 | +19.6 | +21.0 | 14.1 | 29.9 |
+| Busy | 1 × 720p60 | 12.70/25.39/29.24 | 15 / 1202 | 5.95 | +8.6 | +10.0 | 3.5 | 29.9 |
+| Busy | 4 × 720p60 | 12.30/21.47/25.49 | 127 / 4804 | 4.74 | +37.4 | +27.3 | 14.1 | 29.9 |
+| Busy | 1 × 1080p30 | 16.33/27.07/30.81 | 0 / 601 | 5.39 | +8.9 | +14.7 | 7.9 | 29.9 |
+| Busy | 4 × 1080p30 | 14.68/23.12/29.70 | 0 / 2402 | 5.02 | +50.3 | +42.8 | 31.6 | 29.9 |
+
+All measured Vulkan cases met the 35 ms p95 target. Before reduction, the
+four-stream 1080p30 runs had 56.62 ms still and 37.36 ms busy handoff
+p95, and 9.26 and 10.15 ms UI-submit p95. Reducing to the mapped tile size
+cut the maximum pool from 94.9 to 31.6 MiB and brought the same cases to
+39.70 and 34.88 ms, with UI-submit p95 of 0.59 and 4.79 ms. wgpu copies
+texture data into staging memory while holding its pending-writes lock.
+Smaller uploads reduce work that can overlap the UI's queue submission.
+The final busy 1080p30 UI-submit p95 of 5.02 ms is within the variation of
+the 5.40 ms no-video busy control. The remaining still-desktop latency
+improved after the producer started waking each completed stream
+independently and the shared box filter switched to packed channel sums.
+In an isolated opt-level 2 probe at 1920 × 1080 the new filter produced
+the same bytes and averaged 0.66 ms per reduction, down from 1.72 ms.
+
+The Vulkan screenshot fixtures checked four tiles, clipping against a
+letterboxed desktop and alignment while zoomed and panned. The rapid
+drop/reopen test and all matrix processes exited cleanly. The measurement
+covers tiles sized for the viewport, with full-size source buffers
+throughout. Simultaneous full-resolution uploads at larger display sizes,
+OS presentation and the Glow fallback have no validated budget here.
+
 ### Android measurements on yaac-phone, Rust release opt-level 2, LTO off, 16 codegen units, non-debuggable APK
 
 The 60 Hz emulator used host graphics acceleration. This measures guest
