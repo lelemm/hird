@@ -405,7 +405,6 @@ display and explicit bias and transition data. The optional Dynamic DST fields c
 the key and use the client and server Dynamic DST capabilities. The pinned IronRDP
 connector emits the legacy fields only and supplies no Dynamic DST key. For São Paulo,
 HIRD sends bias +180, zero transition dates and the descriptive name `UTC-03:00`.
-Windows' reported zone identifier for that legacy data is unverified.
 [CLDR Windows zones](https://github.com/unicode-org/cldr/blob/main/common/supplemental/windowsZones.xml),
 [Microsoft default time zones](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/default-time-zones?view=windows-11),
 [Windows Dynamic Time Zone Information](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/ns-timezoneapi-dynamic_time_zone_information),
@@ -417,6 +416,14 @@ otherwise uses the server's time zone. HIRD sends client data only. The Windows 
 administered on the server.
 [Microsoft Windows policy documentation](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-terminalserver#ts_time_zone),
 [Windows 365 provisioning behavior](https://learn.microsoft.com/en-us/troubleshoot/windows-365/provisioning-errors#time-zone-redirection-error).
+
+On 2026-12-14, a headless client tested a disposable Windows 11 VM snapshot with native UTC
+and the Terminal Services policy `fEnableTimeZoneRedirection=1`. The lab runner issued a
+logoff for the test user before each connection. The control run with no viewer data
+reported `+00:00` in `Get-Date -Format o` and `Local` in `Get-TimeZone`. With
+`America/Sao_Paulo` and offset −180, those commands reported `-03:00` and `UTC-03:00`,
+respectively. `Get-TimeZone` also reported `UTC-03:00` as the standard name and
+`-03:00:00` as the base UTC offset.
 
 ## Who owns a session (P698)
 
