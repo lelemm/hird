@@ -1110,9 +1110,11 @@ impl Core {
     fn desktop_pump(&mut self, desktop: &DesktopRef) {
         self.desktop_pump_relay(desktop);
         let Some(live) = self.desktops.desks.get_mut(desktop).and_then(|d| d.live.as_mut()) else { return };
+        // Read status first so a finished inspection's final TLS record is drained before
+        // closing its tunnel, even when the worker completed during this pump.
+        let status = live.session.status();
         let outgoing = live.session.take_outgoing();
         let consumed = live.session.take_consumed();
-        let status = live.session.status();
         let remote = live.remote;
         let changed = status != live.last;
         live.last = status.clone();
