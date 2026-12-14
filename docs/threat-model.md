@@ -727,7 +727,7 @@ confirmed.
   the user to update the extension. Sites can fall back to methods with weaker phishing resistance. An organisation that
   requires a passkey or security key can refuse sign-in; the user can sign in on the machine
   with its native prompt instead.
-- A first-use discovered endpoint can trust its inspected certificate silently when discovery reported the same fingerprint (P695, P733).
+- A first-use discovered endpoint can trust its inspected certificate silently when discovery reported the same fingerprint (P695, P740).
 - A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
   runs and see that target's threads; it must not be able to reach other targets or the host
   except through the mesh tools every agent has.
