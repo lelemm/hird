@@ -277,7 +277,7 @@ mod engine {
             // and declines, so the hub offers the call elsewhere or answers `no_window`, and the
             // agent's machine can use a paired profile (P746). Its reason (a runtime file path)
             // is for the user's pane, never for an agent.
-            if browsers.host_error.is_some() {
+            if browsers.engine_error.is_some() {
                 let declined = calls.into_iter()
                     .map(|(rpc, _)| (rpc, Err(error(ErrorCode::MethodNotFound, "this window has no browser host"))))
                     .collect();
@@ -1634,10 +1634,21 @@ mod tests {
     #[test]
     fn a_window_whose_engine_cannot_start_declines_without_its_reason() {
         let mut w = World::new();
-        w.browsers.host_error = Some("Missing CEF runtime file /x/cef/libhird_preview_native.so".into());
+        w.browsers.engine_error = Some("Missing CEF runtime file /x/cef/libhird_preview_native.so".into());
         let err = w.one(json!({ "kind": "open", "url": "https://example.com/" })).unwrap().unwrap_err();
         assert_eq!(err.code, ErrorCode::MethodNotFound, "the hub offers it elsewhere or answers no_window");
         assert!(!err.message.contains("CEF"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_tabs_own_error_does_not_make_the_window_decline() {
+        let mut w = World::new();
+        let id = w.tab(&w.key.clone(), "http://localhost:5173/");
+        // What a tab showing an unviewable document reports (`preview_ui` copies it here).
+        w.browsers.host_error = Some("Unsupported document type".into());
+        let out = w.one(json!({ "kind": "list" })).unwrap();
+        let tabs = match out.unwrap() { BrowserCallResult::List(l) => l.tabs, other => panic!("{other:?}") };
+        assert!(!tabs.is_empty(), "tab {id} listed, not declined");
     }
 
     #[test]

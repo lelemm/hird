@@ -252,7 +252,8 @@ A window registers only after its browser engine's runtime check passed. A windo
 engine cannot start (a CEF runtime file missing, a build without the browser host) never
 registers and **declines** every agent call it is offered with `method_not_found`, so the hub
 offers it to the next window or answers `no_window` (P746). The reason stays in the user's side
-pane; an agent never sees it.
+pane; an agent never sees it. A tab's own error (a document it cannot show) does not count: only the
+engine's startup check does.
 
 The daemon immediately reports `no_window` if no host is attached. The hub can return
 the same error when it has no window. When no paired profile can serve either, the agent is
