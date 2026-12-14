@@ -690,15 +690,25 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
   "An agent is using this tab" with **Take control**. Taking control stops the agent's action in
   flight (its button is released, bounded), takes the arrow away, and refuses the agent's input
   on that tab ("The user has taken control of this tab. Ask them in the thread to hand it back;
-  nothing was done") until the user presses **Hand back**. While an agent action is in flight and
-  the user has not taken control, the user's own input in the cast does not reach the page, so
-  the two never interleave; the viewport still follows the pane. The thread's own Stop ends the
-  turn as before. Nothing is taken over silently: moving the mouse over the cast does not stop
-  the agent.
+  nothing was done") until the user presses **Hand back**. While the user has control, the agent's
+  pointer input, keys, typing, navigation and `browser_eval` (a script can do what a click can)
+  are refused with those words; it may still read: `browser_snapshot` (sensitive fields masked,
+  P731), `browser_screenshot`, `browser_console`, `browser_network`, `browser_list`.
+- **The two never interleave.** While an agent action is in flight and the user has not taken
+  control, the user's input in the cast does not reach the page, except the release of a button,
+  finger or key the user already holds down there: that always goes through, so nothing of the
+  user's stays held. The viewport still follows the pane. An agent action does not start while
+  the user holds a press in a cast: it waits up to 2 s for them to let go, then is refused ("The
+  user is pressing in this tab … nothing was done"). The thread's own Stop ends the turn as
+  before. Nothing is taken over silently: moving the mouse over the cast does not stop the agent.
+- **Pictures never show the arrow.** While any agent picture is being taken (two may overlap: a
+  `browser_screenshot` and the picture after an action), nothing is drawn; the arrow is drawn
+  again only when the last picture is done.
 - An older `hirdd` sends no `agent` state, and the client shows no band; an older client ignores
   it, and the agent's input still stops while it acts.
-- Not verified: Windows, Android on a device (the Kotlin builds), the user's own DevTools open on
-  the same tab (both overlays would draw).
+- Verified on Windows (Edge 159, VM) and on the Android emulator (API 36, over Tailscale to a
+  private hub); not verified: a physical phone, the user's own DevTools open on the same tab
+  (both overlays would draw).
 
 <a id="with-a-window-or-headless-p624"></a><a id="frames"></a><a id="input-p625"></a>
 

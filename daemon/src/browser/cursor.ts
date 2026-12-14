@@ -57,6 +57,12 @@ export class AgentCursor implements CursorSink {
   constructor(private readonly send: Send, private readonly visible: () => Promise<boolean> | boolean,
     private readonly toView: (p: Point) => Point = p => p) {}
 
+  /** Agent pictures being taken: nothing is drawn meanwhile. */
+  private capturing = 0;
+  private redrawTimer?: NodeJS.Timeout;
+  /** Overlay commands sent and not yet answered. */
+  private readonly inFlight = new Set<Promise<void>>();
+
   get position(): { at: Point | null; pressed: boolean } { return { at: this.at, pressed: this.pressed }; }
   /** The arrow is on the page now (so in a screencast's frames). */
   get drawing(): boolean { return this.enabled && this.at !== null; }
@@ -98,6 +104,7 @@ export class AgentCursor implements CursorSink {
 
   async hide(): Promise<void> {
     clearTimeout(this.idleTimer);
+    clearTimeout(this.redrawTimer);
     const was = this.at !== null;
     this.at = null;
     this.pressed = false;
@@ -119,25 +126,35 @@ export class AgentCursor implements CursorSink {
   }
 
   async without<T>(f: () => Promise<T>): Promise<T> {
-    if (!this.enabled) return f();
+    // While any picture is being taken nothing is drawn (`draw` does nothing), and a redraw
+    // planned after an earlier picture is called off: the arrow never lands in an observation,
+    // also when the next action's glide or a second picture overlaps this one.
+    this.capturing++;
+    clearTimeout(this.redrawTimer);
     // A picture can take seconds (a headed page without a screencast): the idle countdown waits
     // for it, then starts again.
     const idle = this.idleTimer !== undefined;
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
-    await this.chain.catch(() => {});
-    await this.send("Overlay.hideHighlight").catch(() => {});
     try {
+      if (this.enabled) {
+        await Promise.race([Promise.all([this.chain.catch(() => {}), ...this.inFlight]), new Promise(r => setTimeout(r, 1000))]);
+        await this.send("Overlay.hideHighlight").catch(() => {});
+      }
       return await f();
     } finally {
+      this.capturing--;
       const at = this.at;
-      if (at && this.enabled) {
+      if (this.capturing === 0 && at && this.enabled) {
         await this.draw(at);
         // A redraw right after a capture is sometimes not painted (headed Edge on X11): once more
-        // a moment later, unless the arrow moved or went away meanwhile.
-        setTimeout(() => { if (this.at === at && this.enabled) this.chain = this.chain.then(() => this.draw(at)).catch(() => {}); }, 150).unref?.();
+        // a moment later, unless the arrow moved, went away, or another picture started.
+        this.redrawTimer = setTimeout(() => {
+          if (this.at === at && this.enabled && this.capturing === 0) this.chain = this.chain.then(() => this.draw(at)).catch(() => {});
+        }, 150);
+        this.redrawTimer.unref?.();
       }
-      if (idle && at) this.idle();
+      if (idle && at && this.capturing === 0) this.idle();
     }
   }
 
@@ -166,12 +183,17 @@ export class AgentCursor implements CursorSink {
   }
 
   private async draw(p: Point): Promise<void> {
+    if (this.capturing > 0) return;
+    const sent = this.send("Overlay.highlightQuad", { quad: arrow(this.toView(p)), color: this.pressed ? PRESSED : FILL, outlineColor: OUTLINE }).then(() => {});
+    this.inFlight.add(sent);
     try {
-      await this.send("Overlay.highlightQuad", { quad: arrow(this.toView(p)), color: this.pressed ? PRESSED : FILL, outlineColor: OUTLINE });
+      await sent;
     } catch {
       // A navigation drops the overlay agent's state: turn it on again for the next frame.
       this.enabled = false;
       this.enabling = undefined;
+    } finally {
+      this.inFlight.delete(sent);
     }
   }
 }

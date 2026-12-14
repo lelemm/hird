@@ -533,6 +533,14 @@ export class Cast {
     return undefined;
   }
 
+  /** A press of the user's (a button, a finger, a key) was delivered and not yet let go. */
+  get holding(): boolean { return this.held.size > 0; }
+
+  /** Of `samples`, those that let go of presses already delivered (P735: they always go through). */
+  releasesOf(samples: TargetBrowserInput[]): TargetBrowserInput[] {
+    return samples.filter(s => this.releases(s));
+  }
+
   /** Whether `s` ends a press already delivered. */
   private releases(s: TargetBrowserInput): boolean {
     const k = Cast.holdKey(s);

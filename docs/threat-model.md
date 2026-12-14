@@ -489,7 +489,10 @@ inspection executes catalog files, and neither alters a loaded revision.
   own pictures, so an agent never reasons about its own cursor. When `hirdd` goes away the
   extension detaches every tab and the browser drops the overlay with it.
 - **Take control** (`targetBrowser/agentControl`, P735) reaches only the tab of a cast the client
-  holds. It only stops and refuses the agent's input; it grants nothing. `castState.agent` tells
+  holds. It only stops and refuses the agent's input, keys, navigation and `browser_eval`; the
+  agent may still read the page (outline with sensitive fields masked, pictures, console,
+  network). It grants nothing. A release of the user's own held press always reaches the page,
+  even while an agent acts. `castState.agent` tells
   the client what the debugging bar already shows: that an agent is using the tab.
 - A page-to-`hirdd` channel for focus lives only in an isolated world, invisible to the page's
   own script; what arrives on it is a hint for the client's keyboard, never a command.

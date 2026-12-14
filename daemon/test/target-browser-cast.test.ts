@@ -526,3 +526,19 @@ test("a screencast cropped to the window gets its viewport set again, a few time
   assert.equal(overrides(), before + 1, "not again within a second");
   await c.stop();
 });
+
+test("the cast knows the user's held presses and lets their releases through (P735)", async () => {
+  const f = fake();
+  const cast = new Cast("c", "t", f.target, viewport);
+  await cast.start();
+  const down = { kind: "mouse", mouse: { t: 1, kind: "down", x: 5, y: 5, button: "left", buttons: 1, clickCount: 1, modifiers: 0 } } as TargetBrowserInput;
+  const up = { kind: "mouse", mouse: { t: 2, kind: "up", x: 5, y: 5, button: "left", buttons: 0, clickCount: 1, modifiers: 0 } } as TargetBrowserInput;
+  const move = { kind: "mouse", mouse: { t: 2, kind: "move", x: 6, y: 6, buttons: 1, modifiers: 0 } } as TargetBrowserInput;
+  assert.equal(cast.holding, false);
+  assert.deepEqual(cast.releasesOf([up, move]), [], "nothing held: nothing to let go");
+  await cast.input([down], undefined);
+  await new Promise(r => setTimeout(r, PLAYOUT_MS + 60));
+  assert.equal(cast.holding, true);
+  assert.deepEqual(cast.releasesOf([move, up]), [up]);
+  await cast.stop();
+});

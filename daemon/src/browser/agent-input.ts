@@ -95,7 +95,15 @@ export class AgentInput {
     nudgeMs: NUDGE_MS, eventLimitMs: EVENT_LIMIT_MS, releaseLimitMs: RELEASE_LIMIT_MS, stepMs: DRAG_STEP_MS,
   }) {}
 
-  get busy(): boolean { return this.current !== null; }
+  /** An action that sends input is in flight (a picture or another read is not). */
+  get busy(): boolean { return this.current !== null && this.acting; }
+  private acting = false;
+  /**
+   * Asked before an input action starts, once it is in flight (so the user's new input is held
+   * off): a reason to refuse it, or null. The service uses it to wait, bounded, for a press the
+   * user holds in a cast to be let go (P735).
+   */
+  gate: (() => Promise<string | null>) | null = null;
   get blockedReason(): string | null { return this.blocked; }
 
   /** Stops the action in flight, if any. */
@@ -106,14 +114,18 @@ export class AgentInput {
   unblock(): void { this.blocked = null; }
 
   /** Runs one action after the ones before it. */
-  run<T>(action: (s: Steps) => Promise<T>): Promise<T> {
-    const next = this.tail.then(() => this.runNow(action));
+  /**
+   * Runs one action after the ones before it. `read`: it only looks (a picture): it is allowed
+   * while the user has taken control, does not hold off the user's input, and waits for no gate.
+   */
+  run<T>(action: (s: Steps) => Promise<T>, o: { read?: boolean } = {}): Promise<T> {
+    const next = this.tail.then(() => this.runNow(action, !!o.read));
     this.tail = next.catch(() => { /* reported to its caller */ });
     return next;
   }
 
-  private async runNow<T>(action: (s: Steps) => Promise<T>): Promise<T> {
-    if (this.blocked) throw new RpcError("invalid_params", this.blocked);
+  private async runNow<T>(action: (s: Steps) => Promise<T>, read: boolean): Promise<T> {
+    if (this.blocked && !read) throw new RpcError("invalid_params", this.blocked);
     let cancelled: string | null = null;
     let wake: (() => void) | null = null;
     this.current = { cancel: reason => { cancelled ??= reason; wake?.(); } };
@@ -153,6 +165,11 @@ export class AgentInput {
       check,
     };
     try {
+      if (!read) {
+        this.acting = true;
+        const why = await this.gate?.();
+        if (why) throw new RpcError("invalid_params", why);
+      }
       return await action(steps);
     } catch (e) {
       await this.release();
@@ -160,7 +177,8 @@ export class AgentInput {
       throw e;
     } finally {
       this.current = null;
-      if (cancelled !== null) void this.cursor?.hide(); else this.cursor?.idle();
+      this.acting = false;
+      if (cancelled !== null) void this.cursor?.hide(); else if (!read) this.cursor?.idle();
     }
   }
 

@@ -275,7 +275,7 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
           area = { x: Number(r.x) - Number(scroll?.x ?? 0), y: Number(r.y) - Number(scroll?.y ?? 0), width: Number(r.width), height: Number(r.height) };
         }
         return shoot(side, () => side.pictures.capture(tab.send, format, area, tab.frames?.()));
-      })) };
+      }, { read: true })) };
     }
     case "click": {
       // A click by ref or selector finds its element in its turn in the queue; a point is used as given.
@@ -331,8 +331,13 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
       });
       return { kind };
     }
-    case "eval":
+    case "eval": {
+      // A script can do anything a click can: refused while the user has taken control (P735).
+      // Reading the outline (`snapshot`, sensitive fields masked, P731) and pictures stay allowed.
+      const blocked = tab.agent().input.blockedReason;
+      if (blocked) throw new RpcError("invalid_params", blocked);
       return { kind, value: await evaluated(tab, { expression: action.expression, returnByValue: true, awaitPromise: true, userGesture: true }) };
+    }
   }
   throw new RpcError("method_not_found", `this target does not know the browser action ${(action as { kind: string }).kind}`);
 }

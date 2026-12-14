@@ -25,6 +25,8 @@ const RAISE_CHECK_MS = 100;
 /** When the window is looked at again after such a press reached the browser. */
 const RAISE_SEEN_MS = 400;
 interface RaiseWatch { windowId: number; state: string; focused: boolean }
+/** How long an agent action waits for the user to let go of a press in a cast (P735). */
+const USER_PRESS_WAIT_MS = 2000;
 /** How long focus emulation outlasts an agent's last action on a tab. */
 const AGENT_FOCUS_MS = 3000;
 /** Why a click in the cast brought the browser window forward on the target (P733). */
@@ -763,6 +765,17 @@ export class TargetBrowserService {
       p => toViewportPixels(side.pictures.last, p));
     cursor.onChange = () => this.agentChanged(tab);
     side.input.cursor = cursor;
+    // An agent action does not start over a press the user holds in a cast: it waits for them to
+    // let go, bounded, and is refused in words if they do not.
+    side.input.gate = async () => {
+      const holding = () => [...this.casts.values()].some(x => x.tab === tab && !x.cast.stopped && x.cast.holding);
+      const until = Date.now() + USER_PRESS_WAIT_MS;
+      while (holding()) {
+        if (Date.now() > until) return "The user is pressing in this tab (a button, a finger or a key held down); nothing was done. Try again when they let go.";
+        await new Promise(r => setTimeout(r, 50));
+      }
+      return null;
+    };
     tab.agent = side;
     tab.cursor = cursor;
     return side;
@@ -843,9 +856,10 @@ export class TargetBrowserService {
     // release) overtake an earlier one (its press).
     const run = async () => {
       // While an agent action is in flight, the user's input does not reach the page (owner,
-      // P735): the two never interleave. Taking control stops the action first.
+      // P735): the two never interleave. Taking control stops the action first. Only the user's
+      // releases of presses already delivered go through, so nothing of theirs stays held.
       if (x.tab.agent?.input.busy && !x.tab.agent.input.blockedReason) {
-        await x.cast.input([], p.viewport ?? undefined);
+        await x.cast.input(x.cast.releasesOf(samples), p.viewport ?? undefined);
         return;
       }
       // Read the window's state before the press can change it; a slow answer is not waited for long.

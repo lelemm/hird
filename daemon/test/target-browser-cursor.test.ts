@@ -83,3 +83,28 @@ test("on a zoomed-out page the arrow is drawn in viewport pixels", async () => {
   assert.deepEqual(last!.params.quad.slice(0, 2), [180, 360]);
   assert.deepEqual(cursor.position.at, { x: 490, y: 980 }, "the input's own point is kept in CSS pixels");
 });
+
+test("nothing is drawn while any of the agent's pictures is being taken, even back to back", async () => {
+  const t = fake();
+  const cursor = new AgentCursor(t.send, () => true);
+  await cursor.travel({ x: 10, y: 10 });
+  let releaseA!: () => void, releaseB!: () => void;
+  const marks: string[] = [];
+  const quadsDuring = () => t.sent.filter(s => s.method === "Overlay.highlightQuad").length;
+  const a = cursor.without(async () => { marks.push("A"); await new Promise<void>(r => { releaseA = r; }); });
+  await new Promise(r => setTimeout(r, 10));
+  const before = quadsDuring();
+  // The next action's glide and moves while picture A is taken.
+  cursor.show({ x: 50, y: 50 }, false);
+  await cursor.travel({ x: 80, y: 80 });
+  // Picture B starts before A ends.
+  const b = cursor.without(async () => { marks.push("B"); await new Promise<void>(r => { releaseB = r; }); });
+  await new Promise(r => setTimeout(r, 10));
+  releaseA(); await a;
+  await new Promise(r => setTimeout(r, 200));   // A's late redraw would have fired by now
+  assert.equal(quadsDuring(), before, "no arrow drawn while a picture is being taken");
+  releaseB(); await b;
+  assert.equal(quadsDuring(), before + 1, "drawn again once the last picture is done");
+  assert.deepEqual(t.sent.filter(s => s.method === "Overlay.highlightQuad").at(-1)!.params.quad.slice(0, 2), [80, 80]);
+  assert.deepEqual(marks, ["A", "B"]);
+});
