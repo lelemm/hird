@@ -76,7 +76,12 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = false }
+        jniLibs {
+            useLegacyPackaging = false
+            // The SlimCore Android backend is linked into libhird_android via its Rust rlib.
+            // cargo-ndk also copies the upstream standalone cdylib, which the app never loads.
+            excludes += "**/libslimcore_android.so"
+        }
     }
 }
 
