@@ -1288,7 +1288,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
     if id == "target-browser-suggest" {
         // P737: the user typed "dev" in a new target tab's address field.
         setup(app, "03");
-        target_browser_fixture(app, false);
+        target_browser_fixture(app, false, "http://localhost:3000/customers");
         let key = app.client.state.selected_thread().expect("a thread").clone();
         let tab = app.browsers.target_new_tab(&key);
         app.preview_ui.focus_address = Some(tab);
