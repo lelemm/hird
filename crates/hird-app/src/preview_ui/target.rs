@@ -32,7 +32,7 @@ struct Decoded {
 /// The front end's part of the casts.
 pub(crate) struct TargetUi {
     textures: HashMap<String, egui::TextureHandle>,
-    /// Casts on the desktop picture path (P744): their decoder and texture.
+    /// Casts on the desktop picture path (P747): their decoder and texture.
     tiles: HashMap<String, crate::desktop_ui::Tiles>,
     /// The egui capture clock mapped once onto each cast's clock.
     clocks: HashMap<String, CaptureClock>,
@@ -307,6 +307,8 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
         mobile: false,
         touch: app.preview_ui.target.touch,
     };
+    // This pane draws tile pictures (P747); the phone's native pane does not yet.
+    app.client.state.target_browser.tile_pictures = true;
     let cast_id = app.client.target_cast(key, name, viewport.clone());
     let tu = &mut app.preview_ui.target;
     tu.drawn.insert(cast_id.clone());
@@ -325,7 +327,7 @@ fn cast(ui: &mut Ui, app: &mut HirdApp, key: &ThreadKey, name: &str, rect: egui:
             app.client.target_frame_drawn(&d.cast, d.seq);
         }
     }
-    // On the desktop picture path (P744): decoded on the desktop pane's worker, only the changed
+    // On the desktop picture path (P747): decoded on the desktop pane's worker, only the changed
     // tiles; acknowledged once on screen.
     if app.client.state.target_browser.casts.get(&cast_id).is_some_and(|c| c.pictures.is_some()) {
         let picture = app.client.target_take_picture(&cast_id);

@@ -30,7 +30,7 @@ impl std::fmt::Debug for RealtimeListener {
 pub(super) struct Routes {
     listeners: Arc<Mutex<Vec<Listener>>>,
     /// Paced picture streams: the desktop's (`true`, at most one) and others such as browser
-    /// casts (P744).
+    /// casts (P747).
     picture: Arc<Mutex<Vec<(StreamId, RealtimeSender, bool)>>>,
 }
 
@@ -81,7 +81,7 @@ impl HubClient {
         }
     }
 
-    /// Paces another picture stream beside the desktop's (a browser cast, P744), or stops.
+    /// Paces another picture stream beside the desktop's (a browser cast, P747), or stops.
     pub fn pace_stream(&self, stream: StreamId, on: bool) -> bool {
         let Ok(mut routes) = self.routes.picture.lock() else {
             return false;

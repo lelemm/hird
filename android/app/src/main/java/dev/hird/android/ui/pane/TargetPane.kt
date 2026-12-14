@@ -44,6 +44,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.hird.android.core.DesktopTile
 import dev.hird.android.core.HirdRuntime
 import dev.hird.android.core.flag
 import dev.hird.android.core.get
@@ -57,7 +58,6 @@ import dev.hird.android.ui.TextAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
-import kotlin.math.roundToInt
 
 /** A cast has one picture in flight. Decode completion makes it drawable, never acknowledged. */
 internal class CastPicture<T> {
@@ -82,7 +82,8 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
     val cast = target["cast"].text
     val ready = target["ready"].flag()
     val editable = target["editable"].flag()
-    val scale = LocalDensity.current.density
+    // The page gets the pane's own pixels at scale 1, as a remote desktop does: sharp, and
+    // laid out as wide as the pane has pixels (P747).
     val metrics = LocalMetrics.current
     val colors = LocalHird.current
     var size by remember { mutableStateOf(IntSize.Zero) }
@@ -91,10 +92,10 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
     fun emit(name: String, data: Map<String, Any?> = emptyMap()) =
         command("browser.target$name", data + mapOf("thread" to thread, "tab" to tab, "cast" to cast))
 
-    LaunchedEffect(size, scale, ready, cast == null) {
+    LaunchedEffect(size, ready, cast == null) {
         if (ready && size.width > 0 && size.height > 0) {
-            emit("Viewport", mapOf("viewport" to mapOf("width" to (size.width / scale).roundToInt(),
-                "height" to (size.height / scale).roundToInt(), "scale" to scale, "mobile" to true, "touch" to touch)))
+            emit("Viewport", mapOf("viewport" to mapOf("width" to size.width,
+                "height" to size.height, "scale" to 1.0, "mobile" to true, "touch" to touch)))
         }
     }
     Box(Modifier.fillMaxSize().navigationBarsPadding().onSizeChanged { size = it }, contentAlignment = Alignment.Center) {
@@ -103,6 +104,9 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
         if (cast != null) key(cast) {
             val frame = HirdRuntime.controller?.store?.view("castFrame")
             val seq = frame["seq"].long.takeIf { frame["cast"].text == cast }
+            // Tile pictures on the desktop picture path, when the hub sends them (P747).
+            val pictures = target["pictures"].long
+            val tile = HirdRuntime.controller?.store?.castTile?.takeIf { pictures != null && it.stream == pictures }
             var surface by remember { mutableStateOf<CastView?>(null) }
             AndroidView(factory = { context ->
                 CastView(context, { samples, finger ->
@@ -111,8 +115,14 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
                 }, { number ->
                     drawn = true
                     emit("Drawn", mapOf("seq" to number))
+                }, { stream ->
+                    drawn = true
+                    emit("TileDrawn", mapOf("stream" to stream))
                 }).also { it.finger = touch; surface = it }
-            }, modifier = Modifier.fillMaxSize(), update = { it.isEnabled = ready })
+            }, modifier = Modifier.fillMaxSize(), update = { v ->
+                v.isEnabled = ready
+                tile?.let(v::present)
+            })
             DisposableEffect(Unit) { onDispose { emit("Hide") } }
             LaunchedEffect(seq, surface) {
                 val view = surface ?: return@LaunchedEffect
@@ -151,7 +161,7 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
         val agent = target["agent"] as? JsonObject
         if (agent != null) {
             val cursor = agent["cursor"] as? JsonObject
-            if (cursor != null) AgentCursor(cursor["x"].long?.toFloat() ?: 0f, cursor["y"].long?.toFloat() ?: 0f, cursor["pressed"].flag(), scale)
+            if (cursor != null) AgentCursor(cursor["x"].long?.toFloat() ?: 0f, cursor["y"].long?.toFloat() ?: 0f, cursor["pressed"].flag(), LocalDensity.current.density)
             val user = agent["userControl"].flag()
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(colors.panel).padding(horizontal = metrics.m, vertical = metrics.s),
@@ -164,14 +174,15 @@ internal fun TargetPane(target: JsonObject, thread: String, tab: Long, keyboardR
     }
 }
 
-/** HIRD's agent cursor, as `hirdd` draws it in the tab; glides between positions (CSS pixels). */
+/** HIRD's agent cursor, as `hirdd` draws it in the tab; glides between positions (the page's
+ *  CSS pixels, which are the pane's pixels at scale 1, P747); drawn at the phone's density. */
 @Composable
 private fun AgentCursor(x: Float, y: Float, pressed: Boolean, density: Float) {
     val ax by animateFloatAsState(x, tween(120), label = "agentCursorX")
     val ay by animateFloatAsState(y, tween(120), label = "agentCursorY")
     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-        val tx = ax * density
-        val ty = ay * density
+        val tx = ax
+        val ty = ay
         val u = density
         val arrow = Path().apply {
             moveTo(tx, ty); lineTo(tx, ty + 20 * u); lineTo(tx + 5.5f * u, ty + 15.5f * u); lineTo(tx + 14.5f * u, ty + 16 * u); close()
@@ -202,13 +213,20 @@ internal fun isMouse(tool: Int, action: Int) =
 private typealias Sample = Map<String, Any?>
 
 /** Android event times and uptimeMillis share an origin. Anchor both to this cast, before batching. */
-private class CastView(context: Context, val flush: (List<Sample>, Boolean) -> Unit, val ack: (Long) -> Unit) : View(context) {
+private class CastView(
+    context: Context, val flush: (List<Sample>, Boolean) -> Unit, val ack: (Long) -> Unit, val tileAck: (Long) -> Unit,
+) : View(context) {
     val picture = CastPicture<Bitmap>()
+    /** The page composed from tile pictures, as a desktop's; drawn instead of the JPEG frames. */
+    private var screen: Bitmap? = null
+    private var tile: DesktopTile? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val start = SystemClock.uptimeMillis()
     private val samples = mutableListOf<Sample>()
     private val config = ViewConfiguration.get(context)
     private val density get() = resources.displayMetrics.density
+    // The page's pixels are the pane's (scale 1, P747): input goes in view pixels.
+    private val page = 1f
     var finger = true
 
     init {
@@ -227,8 +245,25 @@ private class CastView(context: Context, val flush: (List<Sample>, Boolean) -> U
         excludeEdges()
     }
 
+    fun present(t: DesktopTile) {
+        if (tile === t) return
+        tile = t
+        val old = screen
+        if (old?.width != t.width || old.height != t.height) {
+            screen = Bitmap.createBitmap(t.width, t.height, Bitmap.Config.ARGB_8888)
+        }
+        Canvas(screen!!).drawBitmap(t.bitmap, t.x.toFloat(), t.y.toFloat(), null)
+        invalidate()
+    }
+
     override fun onDraw(canvas: Canvas) {
-        picture.draw({ canvas.drawBitmap(it, null, Rect(0, 0, width, height), paint) }, ack)
+        val image = screen
+        if (image == null) {
+            picture.draw({ canvas.drawBitmap(it, null, Rect(0, 0, width, height), paint) }, ack)
+            return
+        }
+        canvas.drawBitmap(image, null, Rect(0, 0, width, height), paint)
+        tile?.takeIf { !it.drawn }?.let { it.drawn = true; tileAck(it.stream) }
     }
 
     private fun sample(kind: String, time: Long, vararg data: Pair<String, Any?>) {
@@ -274,8 +309,8 @@ private class CastView(context: Context, val flush: (List<Sample>, Boolean) -> U
         for (h in (if (kind == "move") 0 else e.historySize)..e.historySize) {
             val current = h == e.historySize
             val time = if (current) e.eventTime else e.getHistoricalEventTime(h)
-            fun x(i: Int) = (if (current) e.getX(i) else e.getHistoricalX(i, h)) / density
-            fun y(i: Int) = (if (current) e.getY(i) else e.getHistoricalY(i, h)) / density
+            fun x(i: Int) = (if (current) e.getX(i) else e.getHistoricalX(i, h)) / page
+            fun y(i: Int) = (if (current) e.getY(i) else e.getHistoricalY(i, h)) / page
             if (finger) {
                 val points = (0 until e.pointerCount).filter {
                     kind != "cancel" && !(kind == "up" && it == index) && e.getToolType(it) != MotionEvent.TOOL_TYPE_MOUSE
@@ -295,8 +330,8 @@ private class CastView(context: Context, val flush: (List<Sample>, Boolean) -> U
                 }
                 sample("mouse", time, "kind" to kind, "x" to x(index), "y" to y(index), "button" to button,
                     "buttons" to buttons, "clickCount" to clicks, "modifiers" to mods,
-                    "deltaX" to e.getAxisValue(MotionEvent.AXIS_HSCROLL) * config.scaledHorizontalScrollFactor / density,
-                    "deltaY" to -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * config.scaledVerticalScrollFactor / density)
+                    "deltaX" to e.getAxisValue(MotionEvent.AXIS_HSCROLL) * config.scaledHorizontalScrollFactor / page,
+                    "deltaY" to -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * config.scaledVerticalScrollFactor / page)
             }
         }
         return true

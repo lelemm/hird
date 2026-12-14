@@ -31,7 +31,7 @@ pub(super) enum TbCall {
     Cast(String),
     /// `uncast`, `frameAck`, `input`: nothing to do with the answer.
     Quiet(String),
-    /// `hub/targetBrowser/pictures` for this cast (P744).
+    /// `hub/targetBrowser/pictures` for this cast (P747).
     Pictures(String),
     /// `suggest`: for this field and text.
     Suggest(ThreadKey, String, String, u64),
@@ -219,11 +219,13 @@ impl Client {
         self.state.target_browser.casts.insert(id.clone(), Cast::new(key.clone(), tab.to_owned(), viewport.clone()));
         self.routed(&key.target, m::TARGET_BROWSER_CAST, json!({ "cast": id, "threadId": key.thread, "tab": tab, "viewport": viewport }),
             Call::TargetBrowser(TbCall::Cast(id.clone())));
-        // Its pictures on the desktop picture path where the hub can (P744); a hub that cannot
-        // answers method_not_found and the JPEG frames go on.
-        self.request(attach::names::TARGET_BROWSER_PICTURES, json!(attach::TargetBrowserPicturesParams {
+        // Its pictures on the desktop picture path where the front end and the hub can (P747); a
+        // hub that cannot answers method_not_found and the JPEG frames go on.
+        if self.state.target_browser.tile_pictures {
+            self.request(attach::names::TARGET_BROWSER_PICTURES, json!(attach::TargetBrowserPicturesParams {
             target: key.target.clone(), cast: id.clone(), paced_pictures: true,
         }), Call::TargetBrowser(TbCall::Pictures(id.clone())));
+        }
         id
     }
 
@@ -271,7 +273,7 @@ impl Client {
     }
 
     /// The pieces of the next whole desktop picture of a cast on the desktop picture path
-    /// (P744), for the front end to decode; call [`Self::target_picture_drawn`] once it is
+    /// (P747), for the front end to decode; call [`Self::target_picture_drawn`] once it is
     /// on screen. `None` while one is being drawn or none is whole yet.
     pub fn target_take_picture(&mut self, cast: &str) -> Option<(hird_protocol::StreamId, Vec<Vec<u8>>)> {
         let c = self.state.target_browser.casts.get_mut(cast)?;
@@ -291,6 +293,18 @@ impl Client {
         let Some(stream) = c.pictures.filter(|_| c.picture_drawing) else { return };
         c.picture_drawing = false;
         self.request(attach::names::DESKTOP_FRAME_ACK, json!(attach::DesktopStreamParams { stream }), Call::TargetBrowser(TbCall::Quiet(cast.to_owned())));
+    }
+
+    /// The front end could not decode a cast's picture: its pictures stop and its JPEG frames
+    /// come again (the hub sends them once the stream is hidden).
+    pub fn target_pictures_failed(&mut self, stream: hird_protocol::StreamId) {
+        let Some((id, c)) = self.state.target_browser.casts.iter_mut().find(|(_, c)| c.pictures == Some(stream)) else { return };
+        let id = id.clone();
+        c.pictures = None;
+        c.picture_pieces.clear();
+        c.picture_drawing = false;
+        self.link.pace_stream(stream, false);
+        self.request(attach::names::DESKTOP_HIDE, json!(attach::DesktopStreamParams { stream }), Call::TargetBrowser(TbCall::Quiet(id)));
     }
 
     /// Data on a cast's picture stream.
@@ -521,7 +535,23 @@ mod tests {
         }
     }
 
-    /// A cast on the desktop picture path (P744): the stream is paced, its pieces are taken a
+    /// Only a front end that draws tile pictures asks for them; the phone's pane keeps JPEG.
+    #[test]
+    fn only_a_front_end_that_draws_tiles_asks_for_them() {
+        let asked = |tiles: bool| {
+            let link = std::rc::Rc::new(std::cell::RefCell::new(Pictures::default()));
+            let mut client = Client::new(Box::new(link.clone()), "test", ClientId::new("pictures"));
+            client.state.target_browser.tile_pictures = tiles;
+            let key = ThreadKey::new(TargetId::new("t"), ThreadId::new("th"));
+            client.target_cast(&key, "tb-1", hird_protocol::TargetBrowserViewport { width: 400, height: 300, scale: 1., mobile: false, touch: false });
+            let asked = link.borrow().requests.iter().any(|(m, _)| m == attach::names::TARGET_BROWSER_PICTURES);
+            asked
+        };
+        assert!(asked(true));
+        assert!(!asked(false));
+    }
+
+    /// A cast on the desktop picture path (P747): the stream is paced, its pieces are taken a
     /// whole picture at a time, acknowledged once drawn, and hidden with the cast.
     #[test]
     fn a_casts_pictures_come_whole_on_its_stream_and_are_acknowledged_once_drawn() {

@@ -36,7 +36,7 @@ impl Core {
         let Some(cast) = params.get("cast").and_then(Value::as_str).map(str::to_owned) else { return true };
         let key = (target.clone(), cast.clone());
         let ended = params.get("ended").is_some_and(|e| !e.is_null());
-        // A cast shown as desktop pictures (P744): the hub takes the frame, the client its pictures.
+        // A cast shown as desktop pictures (P747): the hub takes the frame, the client its pictures.
         if method == names::TARGET_BROWSER_FRAME && self.target_casts.by_key.contains_key(&key) && self.browser_pictures_frame(target, &params) {
             return true;
         }

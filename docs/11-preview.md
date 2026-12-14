@@ -765,6 +765,17 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
 - **One cast per tab, in the client that shows it.** The window casts only the visible
   thread's active target tab; a tab no longer drawn is uncast at the end of that frame. The
   JPEG is decoded off the UI thread, and the frame is acknowledged once it is drawn.
+- **On the desktop picture path (P747).** A window that draws desktop pictures asks the hub
+  for the cast's pictures (`hub/targetBrowser/pictures`, [18](18-desktop.md)). The hub then
+  takes the cast's JPEG frames itself: it decodes each off its loop into a screen, marks the
+  64 × 64 tiles that changed, and the desktop encoder sends only those, with the desktop's
+  adaptive tiles (lossless where the page is still), paced fragments and acknowledgements.
+  The viewer may hold two pictures not yet drawn; while it holds two, the hub holds back its
+  acknowledgement to `hirdd`, so the browser paints no faster than the viewer draws. Input
+  stays on the cast's own path. Hiding the stream, an older hub (`method_not_found`), or a
+  picture the viewer cannot decode returns the cast to JPEG frames. The window draws them
+  with the desktop pane's decoder; Android composites them in its cast pane
+  ([14](14-android.md)).
 - The toolbar has back, forward, reload or stop, and the address. A cast that ended, or whose
   page the browser on the target cannot draw at all, says so over the last picture (a covered
   or minimized window keeps casting, P732). Losing the

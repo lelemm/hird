@@ -280,6 +280,19 @@ pub mod exports {
         })
     }
 
+    /// The browser cast's tile picture (P747), as `desktopTile`.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_hird_android_core_NativeController_castTile(
+        mut env: JNIEnv<'_>, _this: JObject<'_>, handle: jlong,
+    ) -> jni::sys::jobject {
+        guarded(&mut env, std::ptr::null_mut(), |env| {
+            let Some((header, pixels)) = super::get(handle).and_then(|c| c.cast_tile()) else {
+                return std::ptr::null_mut();
+            };
+            tile_buffer(env, &header, &pixels)
+        })
+    }
+
     fn tile_buffer(env: &mut JNIEnv<'_>, header: &[u8], pixels: &[u8]) -> jni::sys::jobject {
         let len = header.len() + pixels.len();
         let buffer = env.call_static_method("java/nio/ByteBuffer", "allocateDirect",

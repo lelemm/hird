@@ -1,4 +1,4 @@
-//! The browser on the target on the desktop picture path (P744): a cast's JPEG frames from
+//! The browser on the target on the desktop picture path (P747): a cast's JPEG frames from
 //! `hirdd` become a screen the desktop encoder reads, so its viewer gets the same adaptive tiles,
 //! atomic and paced pictures, acknowledgements and hiding as a desktop's. Only the tiles that
 //! changed go out. Input stays on the cast's own path (`targetBrowser/input`, P625).
@@ -17,6 +17,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Side of a tile compared between frames, as the encoder's grid.
 const TILE: usize = 64;
 
+/// Pictures sent and not yet drawn. Two keep a slow, long link busy while the viewer draws (as
+/// the JPEG frames' two in flight, P732); the link's own pace is the fragment credits.
+const IN_FLIGHT: u32 = 2;
+
 /// One window's cast shown as desktop pictures.
 #[derive(Debug)]
 pub(in crate::core) struct BrowserViewer {
@@ -27,6 +31,9 @@ pub(in crate::core) struct BrowserViewer {
     pub(super) tiles: tiles::Sender,
     pub(super) in_flight: u32,
     pub(super) dirty: Option<hird_rdp::Rect>,
+    /// `hirdd`'s frames taken but not yet acknowledged: held while the viewer cannot take more,
+    /// so `hirdd` paints no faster than the viewer draws.
+    held: Vec<u64>,
     source: hird_rdp::ScreenSource,
     decode: Arc<Decode>,
 }
@@ -99,9 +106,7 @@ impl Core {
         }
         // A second request for the same cast replaces the first stream.
         let previous: Vec<StreamId> = self.desktops.browser.iter().filter(|(_, v)| v.target == p.target && v.cast == p.cast).map(|(s, _)| *s).collect();
-        for s in previous {
-            self.desktops.browser.remove(&s);
-        }
+        self.browser_pictures_drop(|s, _| previous.contains(s));
         let stream = self.next_attach_stream();
         let source = hird_rdp::ScreenSource::default();
         let decode = Arc::new(Decode::default());
@@ -133,6 +138,7 @@ impl Core {
             pacing: p.paced_pictures.then(|| pacing::Pictures::adaptive(stream)),
             tiles: tiles::Sender::default(),
             in_flight: 0,
+            held: Vec::new(),
             dirty: None,
             source,
             decode,
@@ -140,35 +146,57 @@ impl Core {
         Ok(to_value(&TargetBrowserPicturesResult { stream, paced_pictures: p.paced_pictures }))
     }
 
-    /// A frame of a cast shown as pictures: the hub takes it (and tells `hirdd` so, as the client
-    /// would) and decodes it off this thread. Returns whether the cast is one.
+    /// A frame of a cast shown as pictures: the hub takes it and decodes it off this thread, and
+    /// acknowledges it to `hirdd` (as the client would) once the viewer can take more. Returns
+    /// whether the cast is one.
     pub(in crate::core) fn browser_pictures_frame(&mut self, target: &TargetId, params: &Value) -> bool {
         let Some(cast) = params.get("cast").and_then(Value::as_str) else { return false };
-        let Some(v) = self.desktops.browser.values().find(|v| &v.target == target && v.cast == cast) else { return false };
+        let Some((&stream, v)) = self.desktops.browser.iter_mut().find(|(_, v)| &v.target == target && v.cast == cast) else { return false };
         if let Ok(frame) = serde_json::from_value::<TargetBrowserFrame>(params.clone()) {
             if let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(frame.data.as_bytes()) {
                 *lock(&v.decode.next) = Some(jpeg);
                 v.decode.ready.notify_one();
             }
-            self.send::<m::TargetBrowserFrameAck>(target, &TargetBrowserFrameAckParams { cast: frame.cast, seq: frame.seq }, Pending::Ignore);
-            self.flush(target);
+            v.held.push(frame.seq);
+            self.browser_pictures_release(stream);
         }
         true
     }
 
-    /// Sends the viewer what changed since its last picture, unless one is still in flight.
+    /// Whether the viewer can take another picture: fewer than [IN_FLIGHT] undrawn and none
+    /// still queued for the link.
+    fn browser_viewer_ready(v: &BrowserViewer) -> bool {
+        v.in_flight < IN_FLIGHT && !v.pacing.as_ref().is_some_and(pacing::Pictures::queued)
+    }
+
+    /// Acknowledges `hirdd`'s held frames once the viewer can take more.
+    fn browser_pictures_release(&mut self, stream: StreamId) {
+        let Some(v) = self.desktops.browser.get_mut(&stream) else { return };
+        if v.held.is_empty() || !Self::browser_viewer_ready(v) {
+            return;
+        }
+        let (target, cast) = (v.target.clone(), v.cast.clone());
+        for seq in std::mem::take(&mut v.held) {
+            self.send::<m::TargetBrowserFrameAck>(&target, &TargetBrowserFrameAckParams { cast: cast.clone(), seq }, Pending::Ignore);
+        }
+        self.flush(&target);
+    }
+
+    /// Sends the viewer what changed since its last picture, unless it cannot take more.
     pub(in crate::core) fn browser_pictures(&mut self, stream: StreamId) {
         let Some(v) = self.desktops.browser.get_mut(&stream) else { return };
         if let Some(rect) = v.source.with_screen(hird_rdp::Screen::take_dirty) {
             v.dirty = Some(union(v.dirty, rect));
         }
-        if v.in_flight > 0 || v.pacing.as_ref().is_some_and(pacing::Pictures::pending) {
+        if !Self::browser_viewer_ready(v) {
             return;
         }
         let reader = v.source.reader();
         if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx) {
             self.browser_pictures_close(stream);
+            return;
         }
+        self.browser_pictures_release(stream);
     }
 
     /// A picture was encoded for a browser viewer. Returns whether `stream` is one.
@@ -179,7 +207,11 @@ impl Core {
         }
         let Some(c) = self.clients.get(&v.client) else { return true };
         match v.tiles.finish(output, |frame| match &mut v.pacing { Some(p) => p.send(&c.tx, frame), None => c.tx.opaque_data(stream, frame) }) {
-            Some(true) => v.in_flight = 1,
+            Some(true) => {
+                v.in_flight += 1;
+                // A second picture may go while the first is drawn.
+                self.browser_pictures(stream);
+            }
             Some(false) => self.browser_pictures(stream),
             // No partial picture went out: start over with a whole one.
             None => {
@@ -197,10 +229,8 @@ impl Core {
         if v.client != client {
             return true;
         }
-        if !v.pacing.as_ref().is_some_and(pacing::Pictures::pending) {
-            v.in_flight = v.in_flight.saturating_sub(1);
-            self.browser_pictures(stream);
-        }
+        v.in_flight = v.in_flight.saturating_sub(1);
+        self.browser_pictures(stream);
         true
     }
 
@@ -211,7 +241,7 @@ impl Core {
             && let Some(c) = self.clients.get(&client)
         {
             p.credit(&c.tx, bytes);
-            if !p.pending() && v.in_flight == 0 && v.dirty.is_some() {
+            if !p.queued() && v.in_flight < IN_FLIGHT {
                 self.browser_pictures(stream);
             }
         }
@@ -220,17 +250,31 @@ impl Core {
 
     /// `hub/desktop/hide` for a browser stream, the cast ended, or its client left.
     pub(in crate::core) fn browser_pictures_close(&mut self, stream: StreamId) {
-        self.desktops.browser.remove(&stream);
+        self.browser_pictures_drop(|s, _| *s == stream);
     }
 
     /// The cast ended or its window went: its picture stream goes too.
     pub(in crate::core) fn browser_pictures_cast_gone(&mut self, target: &TargetId, cast: &str) {
-        self.desktops.browser.retain(|_, v| !(&v.target == target && v.cast == cast));
+        self.browser_pictures_drop(|_, v| &v.target == target && v.cast == cast);
     }
 
     /// A window detached: its browser picture streams go.
     pub(in crate::core) fn browser_pictures_client_gone(&mut self, client: ClientKey) {
-        self.desktops.browser.retain(|_, v| v.client != client);
+        self.browser_pictures_drop(|_, v| v.client == client);
+    }
+
+    /// Removes the viewers `gone` picks, acknowledging the frames they held so `hirdd` goes on.
+    fn browser_pictures_drop(&mut self, gone: impl Fn(&StreamId, &BrowserViewer) -> bool) {
+        let streams: Vec<StreamId> = self.desktops.browser.iter().filter(|(s, v)| gone(s, v)).map(|(s, _)| *s).collect();
+        for stream in streams {
+            let Some(v) = self.desktops.browser.remove(&stream) else { continue };
+            for seq in &v.held {
+                self.send::<m::TargetBrowserFrameAck>(&v.target, &TargetBrowserFrameAckParams { cast: v.cast.clone(), seq: *seq }, Pending::Ignore);
+            }
+            if !v.held.is_empty() {
+                self.flush(&v.target);
+            }
+        }
     }
 
     /// Approximate tiles made exact once the page is quiet (the desktop's idle refinement).

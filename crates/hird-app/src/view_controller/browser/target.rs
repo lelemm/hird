@@ -14,6 +14,11 @@ pub(super) struct TargetPipe {
     selected: Option<ThreadKey>,
     mirrored: Option<TargetBrowserThreadState>,
     frame_cast: Option<String>,
+    /// The embedder's slot for the shown cast's tile pictures (P747); without one (tests) the
+    /// casts stay JPEG.
+    pub(super) slot: Option<crate::view_protocol::Picture>,
+    /// The decoder for the picture stream in the slot; a new stream starts a new one.
+    decoder: Option<(hird_protocol::StreamId, crate::desktop_frame::Decoder)>,
 }
 
 // A thread can have tabs on several profiles. Older daemons only report the
@@ -39,6 +44,7 @@ impl TargetPipe {
         out: &mut impl Write,
     ) -> io::Result<Option<std::time::Duration>> {
         let client = &mut app.client;
+        client.state.target_browser.tile_pictures = self.slot.is_some();
         // Suggestions belong to the visible thread's field (P737); ask once typing has paused.
         if client.state.target_browser.suggest.as_ref().is_some_and(|s| Some(&s.key) != visible) {
             client.target_suggest_close();
@@ -98,10 +104,26 @@ impl TargetPipe {
                 out,
                 &json!({"views":{"castFrame":{"cast":id,"seq":frame.seq,"jpeg":jpeg}}}),
             )?;
-            self.frame_cast = active;
+            self.frame_cast = active.clone();
         } else if self.frame_cast.is_some() && self.frame_cast != active {
             self.frame_cast = None;
             write_frame(out, &json!({"views":{"castFrame":null}}))?;
+        }
+        // Tile pictures: one at a time in the slot, decoded on the embedder's frame reader and
+        // acknowledged (browser.targetTileDrawn) once drawn.
+        let shown = active.as_ref().and_then(|id| client.state.target_browser.casts.get(id)?.pictures);
+        if let Some(slot) = &self.slot {
+            if self.decoder.as_ref().is_some_and(|(s, _)| Some(*s) != shown) {
+                self.decoder = None;
+                slot.lock().expect("cast tile").take();
+            }
+            if let Some(id) = active.as_ref()
+                && let Some((stream, pieces)) = client.target_take_picture(id)
+            {
+                let (_, decoder) = self.decoder.get_or_insert_with(|| (stream, Default::default()));
+                *slot.lock().expect("cast tile") = Some((stream, pieces, decoder.clone()));
+                write_frame(out, &json!({"castTile": true}))?;
+            }
         }
         Ok(suggest_wake)
     }
@@ -140,7 +162,7 @@ impl TargetPipe {
         // The address field's suggestions (P737), only while the user types in it.
         let suggestions: Vec<Value> = tb.suggest.as_ref().filter(|s| &s.key == key && s.tab == name)
             .map(|s| s.visible().into_iter().map(|x| json!({"url": x.url, "title": x.title})).collect()).unwrap_or_default();
-        json!({"cast":cast.map(|(id,_)|id), "notice":notice, "suggestions":suggestions, "agent":agent, "ready":connected && !name.is_empty() && ended.is_none(),
+        json!({"cast":cast.map(|(id,_)|id), "pictures":cast.and_then(|(_,c)|c.pictures), "notice":notice, "suggestions":suggestions, "agent":agent, "ready":connected && !name.is_empty() && ended.is_none(),
         "editable":connected && ended.is_none() && cast.is_some_and(|(_,c)|c.editable),
         "showAgain":connected && ended.is_some(),
         "waiting":crate::preview_ui::target::CONNECTING})
@@ -245,6 +267,11 @@ pub(super) fn command(
                 "browser.targetDrawn" => {
                     if let Some(seq) = p["seq"].as_u64() {
                         client.target_frame_drawn(&id, seq);
+                    }
+                }
+                "browser.targetTileDrawn" => {
+                    if p["stream"] == json!(c.pictures) {
+                        client.target_picture_drawn(&id);
                     }
                 }
                 "browser.targetHide" => {

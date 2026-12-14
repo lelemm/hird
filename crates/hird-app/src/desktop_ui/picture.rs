@@ -72,7 +72,7 @@ impl Worker {
 }
 
 /// One picture stream's decoder worker and texture, for a pane that shows desktop pictures
-/// other than the desktop's own (the browser on the target, P744).
+/// other than the desktop's own (the browser on the target, P747).
 #[derive(Default)]
 pub(crate) struct Tiles {
     worker: Option<Worker>,

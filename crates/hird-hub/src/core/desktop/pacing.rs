@@ -111,6 +111,11 @@ impl Pictures {
         !self.frames.is_empty() || !self.sent.is_empty()
     }
 
+    /// Fragments still waiting for credit to go out (not those out and awaiting it).
+    pub(super) fn queued(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
     pub(super) fn send(&mut self, tx: &Sender, bytes: Vec<u8>) -> Result<(), ()> {
         self.frames.push_back(bytes);
         self.flush(tx)
