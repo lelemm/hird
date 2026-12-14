@@ -2695,6 +2695,7 @@ dependencies = [
  "serde",
  "serde_json",
  "slimcore-android",
+ "slimcore-core",
 ]
 
 [[package]]
