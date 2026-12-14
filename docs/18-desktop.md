@@ -806,7 +806,7 @@ been verified by the automated tests.
 ### Teams viewer build dependencies
 
 Desktop viewers and Android JNI builds resolve SlimCore at full revision
-`2b2ae1421b18f6f87c2c8e26a7e4374ef4eafcd4`. The workspace requires Rust 1.94
+`bfcdce1307ba5522ee993265cda42c1b8ced1459`. The workspace requires Rust 1.94
 or later. The existing egui desktop stack requires Rust 1.95. The viewer enables `slimcore-core` with defaults disabled and
 `keying` plus `platform-video`. Keying enables SRTP and Opus voice. The platform
 video API includes the viewer API and leaves codec implementation to the
