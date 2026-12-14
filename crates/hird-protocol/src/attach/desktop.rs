@@ -172,7 +172,7 @@ pub struct DesktopMovedParams {
 pub const STREAM_MASK: u32 = 0x0fff_ffff;
 pub const PICTURE_FRAGMENT_BIT: u32 = 1 << 30;
 pub const REALTIME_BIT: u32 = 1 << 31;
-pub const PICTURE_FRAGMENT_BYTES: usize = 4096;
+pub const PICTURE_FRAGMENT_BYTES: usize = 2048;
 /// 64 KiB plus space for the negotiated stream's binary envelope.
 pub const MAX_REALTIME_FRAME: usize = 64 * 1024 + 64;
 

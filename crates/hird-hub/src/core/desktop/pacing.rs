@@ -8,14 +8,67 @@ use hird_protocol::{
 };
 use std::collections::VecDeque;
 
-pub(super) const WINDOW: usize = 4;
+use std::time::{Duration, Instant};
+
+/// Credit turnaround includes the real route, even over a command or
+/// a TCP proxy. Estimate queuing relative to the fastest recent response.
+/// Only adjust once per flight so one delayed burst cannot collapse the window.
+#[derive(Debug)]
+struct Feedback {
+    base: Duration,
+    total: Duration,
+    count: usize,
+    fast: bool,
+}
+
+impl Default for Feedback {
+    fn default() -> Self {
+        Self {
+            base: Duration::MAX,
+            total: Duration::ZERO,
+            count: 0,
+            fast: false,
+        }
+    }
+}
+
+impl Feedback {
+    fn sample(&mut self, elapsed: Duration, window: &mut usize) {
+        self.base = self.base.min(elapsed);
+        self.total += elapsed;
+        self.count += 1;
+        if self.count < *window {
+            return;
+        }
+        let mean = self.total / u32::try_from(self.count).unwrap_or(1);
+        self.count = 0;
+        self.total = Duration::ZERO;
+        if mean < Duration::from_millis(4) {
+            self.fast = true;
+            *window = 4;
+            return;
+        }
+        if self.fast {
+            self.fast = false;
+            *window = 8;
+            return;
+        }
+        let delay = mean.saturating_sub(self.base);
+        if delay < Duration::from_millis(32) {
+            *window = (*window + 1).min(32);
+        } else if delay > Duration::from_millis(45) {
+            *window = window.saturating_sub(1).max(1);
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Pictures {
     stream: StreamId,
     window: usize,
     ready: bool,
-    outstanding: usize,
+    sent: VecDeque<Instant>,
+    feedback: Option<Feedback>,
     frames: VecDeque<Vec<u8>>,
     offset: usize,
 }
@@ -26,14 +79,22 @@ impl Pictures {
             stream: StreamId(stream.0 | PICTURE_FRAGMENT_BIT),
             window,
             ready: false,
-            outstanding: 0,
+            sent: VecDeque::new(),
+            feedback: None,
             frames: VecDeque::new(),
             offset: 0,
         }
     }
 
+    pub(super) fn adaptive(stream: StreamId) -> Self {
+        Self {
+            feedback: Some(Feedback::default()),
+            ..Self::new(stream, 12)
+        }
+    }
+
     pub(super) fn pending(&self) -> bool {
-        !self.frames.is_empty() || self.outstanding > 0
+        !self.frames.is_empty() || !self.sent.is_empty()
     }
 
     pub(super) fn send(&mut self, tx: &Sender, bytes: Vec<u8>) -> Result<(), ()> {
@@ -44,24 +105,36 @@ impl Pictures {
     pub(super) fn credit(&mut self, tx: &Sender, bytes: &[u8]) {
         match bytes {
             [0] if !self.ready => self.ready = true,
-            [1] if self.outstanding != 0 => self.outstanding -= 1,
+            [1] => {
+                let Some(sent) = self.sent.pop_front() else {
+                    return;
+                };
+                if let Some(feedback) = &mut self.feedback {
+                    feedback.sample(sent.elapsed(), &mut self.window);
+                }
+            }
             _ => return,
         }
         let _ = self.flush(tx);
     }
 
     fn flush(&mut self, tx: &Sender) -> Result<(), ()> {
-        while self.ready && self.outstanding < self.window {
+        while self.ready && self.sent.len() < self.window {
             let Some(frame) = self.frames.front() else {
                 break;
             };
-            let end = (self.offset + PICTURE_FRAGMENT_BYTES).min(frame.len());
+            let size = if self.feedback.as_ref().is_some_and(|f| f.fast) {
+                32 * 1024
+            } else {
+                PICTURE_FRAGMENT_BYTES
+            };
+            let end = (self.offset + size).min(frame.len());
             let last = end == frame.len();
             let mut piece = Vec::with_capacity(1 + end - self.offset);
             piece.push(u8::from(last));
             piece.extend_from_slice(&frame[self.offset..end]);
             tx.opaque_data(self.stream, piece)?;
-            self.outstanding += 1;
+            self.sent.push_back(Instant::now());
             self.offset = end;
             if last {
                 self.frames.pop_front();
@@ -109,5 +182,5 @@ mod tests {
     }
 }
 
-#[cfg(all(test,unix))]
+#[cfg(all(test, unix))]
 mod bench;

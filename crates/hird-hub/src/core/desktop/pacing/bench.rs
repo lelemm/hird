@@ -20,7 +20,8 @@ mod link;
 
 const PICTURE: StreamId = StreamId(1);
 const CREDIT: StreamId = StreamId(0x4000_0001);
-const AUDIO: StreamId = StreamId(0x8000_0001);
+const AUDIO: StreamId = StreamId(0x9000_0001);
+const CONTROL: StreamId = StreamId(0x8000_0001);
 const SIZE: usize = 500 * 1024;
 
 #[derive(Clone, Copy, Debug)]
@@ -28,12 +29,28 @@ enum Load {
     Idle,
     Legacy,
     Paced(usize),
-    Paced16WithControl,
+    Adaptive,
+    AdaptiveWithControl,
 }
 
 #[tokio::test]
 #[ignore = "wall-clock benchmark with a shaped loopback link"]
 async fn realtime_picture_latency() {
+    if let Ok(sizes) = std::env::var("HIRD_TEST_WINDOWS") {
+        for size in sizes.split(',') {
+            let load = match size {
+                "adaptive" => Load::Adaptive,
+                "idle" => Load::Idle,
+                "legacy" => Load::Legacy,
+                "mixed" => Load::AdaptiveWithControl,
+                _ => Load::Paced(size.parse().unwrap()),
+            };
+            tokio::time::timeout(Duration::from_secs(90), measure(true, load))
+                .await
+                .unwrap();
+        }
+        return;
+    }
     for mobile in [false, true] {
         for load in [
             Load::Idle,
@@ -41,6 +58,7 @@ async fn realtime_picture_latency() {
             Load::Paced(4),
             Load::Paced(8),
             Load::Paced(16),
+            Load::Adaptive,
         ] {
             tokio::time::timeout(Duration::from_secs(90), measure(mobile, load))
                 .await
@@ -49,7 +67,7 @@ async fn realtime_picture_latency() {
     }
     tokio::time::timeout(
         Duration::from_secs(90),
-        measure(true, Load::Paced16WithControl),
+        measure(true, Load::AdaptiveWithControl),
     )
     .await
     .unwrap();
@@ -101,11 +119,15 @@ async fn measure(mobile: bool, load: Load) {
     };
     let window = match load {
         Load::Paced(kib) => Some(kib),
-        Load::Paced16WithControl => Some(16),
+        Load::Adaptive | Load::AdaptiveWithControl => Some(0),
         _ => None,
     };
     let mut pictures = if let Some(kib) = window {
-        let mut pictures = Pictures::new(PICTURE, kib / 4);
+        let mut pictures = if kib == 0 {
+            Pictures::adaptive(PICTURE)
+        } else {
+            Pictures::new(PICTURE, kib * 1024 / PICTURE_FRAGMENT_BYTES)
+        };
         assert!(client.pace_pictures(Some(PICTURE)));
         let Some(CoreEvent::ClientData {
             stream: CREDIT,
@@ -124,15 +146,23 @@ async fn measure(mobile: bool, load: Load) {
     let up = client.realtime(AUDIO, 128, None);
     let down = tx.realtime(AUDIO, 128, None);
     let (echo, mut echoes) = mpsc::unbounded_channel();
+    let control_up = client.realtime(CONTROL, 1, None);
+    let control_down = tx.realtime(CONTROL, 1, None);
+    let control_echo = echo.clone();
+    let _control_guard = client.listen_realtime(CONTROL, move |bytes| {
+        control_echo.send((Instant::now(), bytes)).unwrap();
+    });
     let _guard = client.listen_realtime(AUDIO, move |bytes| {
         echo.send((Instant::now(), bytes)).unwrap();
     });
 
     // Insert a single large control packet at 200 ms in the extra mobile trial.
-    let control = matches!(load, Load::Paced16WithControl).then_some(10);
-    let size = |i| if control == Some(i) { 64 * 1024 } else { 128 };
+    let control = matches!(load, Load::AdaptiveWithControl).then_some(10);
+    let mut control_start = None;
+    let mut control_turn = None;
+    let mut control_end = None;
     let probe = |sent: &mut Vec<Instant>| {
-        let mut bytes = vec![0; size(sent.len())];
+        let mut bytes = vec![0; 128];
         bytes[..8].copy_from_slice(&u64::try_from(sent.len()).unwrap().to_le_bytes());
         sent.push(Instant::now());
         assert!(up.send(bytes).is_ok());
@@ -159,7 +189,15 @@ async fn measure(mobile: bool, load: Load) {
         ticks.reset();
         probe(&mut sent);
         let mut probing = mobile;
-        while probing || waiting || received.len() < sent.len() {
+        while probing
+            || waiting
+            || received.len() < sent.len()
+            || control_start.is_some() && control_end.is_none()
+        {
+            if control == Some(sent.len()) && control_start.is_none() {
+                control_start = Some(Instant::now());
+                control_up.send(vec![3; 65536]).unwrap();
+            }
             tokio::select! {
                 _ = ticks.tick(), if probing => {
                     probe(&mut sent);
@@ -169,6 +207,11 @@ async fn measure(mobile: bool, load: Load) {
                     Some(CoreEvent::ClientData { stream: AUDIO, bytes: ClientBytes(bytes), .. }) => {
                         echoed.push(Instant::now());
                         assert!(down.send(bytes).is_ok());
+                    }
+                    Some(CoreEvent::ClientData { stream: CONTROL, bytes: ClientBytes(bytes), .. }) => {
+                        control_turn=Some(Instant::now());
+                        assert!(bytes == vec![3;65536]);
+                        control_down.send(bytes).unwrap();
                     }
                     Some(CoreEvent::ClientData { stream: CREDIT, bytes: ClientBytes(bytes), .. }) => {
                         pictures.as_mut().unwrap().credit(&tx, &bytes);
@@ -186,7 +229,12 @@ async fn measure(mobile: bool, load: Load) {
                     }
                 }
                 Some((at, bytes)) = echoes.recv() => {
-                    assert_eq!(bytes.len(), size(received.len()));
+                    if bytes.len()==65536 {
+                        assert!(bytes == vec![3;65536]);
+                        control_end=Some(at);
+                        continue;
+                    }
+                    assert_eq!(bytes.len(),128);
                     assert_eq!(u64::from_le_bytes(bytes[..8].try_into().unwrap()), received.len() as u64);
                     received.push(at);
                 }
@@ -199,8 +247,8 @@ async fn measure(mobile: bool, load: Load) {
     }
 
     assert_eq!(received.len(), echoed.len());
-    if let Some(i) = control {
-        let (a, b, c) = (sent.remove(i), echoed.remove(i), received.remove(i));
+    if let Some(a) = control_start {
+        let (b, c) = (control_turn.unwrap(), control_end.unwrap());
         eprintln!(
             "64 KiB control up {:.3?}, down {:.3?}, RTT {:.3?}",
             b - a,

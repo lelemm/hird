@@ -77,7 +77,7 @@ impl HubClient {
                 return false;
             }
             let id = StreamId(s.0 | PICTURE_FRAGMENT_BIT);
-            let tx = self.realtime(id, 8, None);
+            let tx = self.realtime(id, 64, None);
             if tx.send(vec![0]).is_err() {
                 return false;
             }
@@ -128,8 +128,8 @@ impl Reader {
         let (&last, part) = bytes.split_first().ok_or(())?;
         if last > 1
             || part.is_empty()
-            || part.len() > PICTURE_FRAGMENT_BYTES
-            || (last == 0 && part.len() != PICTURE_FRAGMENT_BYTES)
+            || part.len() > 32 * 1024
+            || (last == 0 && ![PICTURE_FRAGMENT_BYTES, 32 * 1024].contains(&part.len()))
             || data.len() + part.len() > hird_protocol::frame::MAX_DATA_PAYLOAD
         {
             return Err(());
@@ -178,7 +178,7 @@ mod tests {
             vec![1],
             vec![0, 1],
             vec![2, 1],
-            vec![1; PICTURE_FRAGMENT_BYTES + 2],
+            vec![1; 32 * 1024 + 2],
         ] {
             assert!(reader.receive(id, malformed).is_err());
         }

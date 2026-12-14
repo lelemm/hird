@@ -659,7 +659,7 @@ impl Core {
         let adaptive = p.adaptive_tiles && p.atomic_pictures && p.client_pointer;
         let paced_pictures = p.paced_pictures && adaptive;
         self.desktops.viewers.insert(stream, Viewer {
-            pacing: paced_pictures.then(|| pacing::Pictures::new(stream, pacing::WINDOW)),
+            pacing: paced_pictures.then(|| pacing::Pictures::adaptive(stream)),
             tiles: adaptive.then(tiles::Sender::default),
             atomic_pictures: p.atomic_pictures,
             client_pointer: p.client_pointer,
