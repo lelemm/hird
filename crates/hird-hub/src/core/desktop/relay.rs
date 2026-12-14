@@ -1,6 +1,11 @@
 //! One private attach route per opt-in desktop connection. Only the initiating
 //! viewer may reply. Dropping the route revokes both the RDP endpoint and any
-//! packets still waiting in the attach writer.
+//! packets still waiting in the attach writer. Revoking the endpoint closes an
+//! opening that is not already closing toward the server itself
+//! (`hird_rdp::RelayHandle`'s drop queues `RelayCommand::Close` and wakes the
+//! RDP worker), so every path that retires a route — client gone, driver change,
+//! hide, disconnect, target loss, stall, protocol error, overflow — ends the
+//! Teams channel without the viewer's own Closed.
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -29,6 +34,12 @@ pub(super) struct Relay {
     closing: bool,
     outstanding: VecDeque<Opening>,
     sender: Option<crate::client::RealtimeSender>,
+    /// Test hook: withhold every Renew echo, as a lost or revoked route would.
+    #[cfg(test)]
+    pub(super) mute_renewals: bool,
+    /// Test probe: Renew echoes sent so far.
+    #[cfg(test)]
+    pub(super) echoed: u32,
 }
 
 impl std::fmt::Debug for Relay {
@@ -61,6 +72,10 @@ impl Relay {
             closing: false,
             outstanding: VecDeque::new(),
             sender: None,
+            #[cfg(test)]
+            mute_renewals: false,
+            #[cfg(test)]
+            echoed: 0,
         }
     }
 
@@ -100,6 +115,10 @@ impl Relay {
             // Ownership is confirmed only for the opening in progress. Silence on a
             // stale or closing one makes the viewer end its call.
             Event::Renew(nonce) => {
+                #[cfg(test)]
+                if self.mute_renewals {
+                    return true;
+                }
                 if self.opening == Some(key) && !self.closing {
                     self.renewal = Some((key, nonce));
                 }
@@ -192,6 +211,10 @@ impl Relay {
                     event: Event::Renew(nonce),
                 };
                 send(frame.encode().ok_or(())?, 0, Instant::now())?;
+                #[cfg(test)]
+                {
+                    self.echoed += 1;
+                }
                 if self.outstanding.is_empty() {
                     self.progress = Instant::now();
                 }

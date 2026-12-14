@@ -205,6 +205,12 @@ fn route_is_exclusive_until_driver_change_hide_or_disconnect() {
             }
         }
         assert!(core.desktops.desks[&desk].relay.is_none());
+        // The hub itself closes the opening toward the server, whatever the viewer sends.
+        assert!(
+            matches!(peer.try_recv(), Some(RelayCommand::Close { channel_id: 9, generation: 1 })),
+            "retire path {reason} did not close the opening"
+        );
+        assert!(peer.try_recv().is_none());
         let mut bytes = Vec::new();
         rx.try_recv().unwrap().encode(&mut bytes).unwrap();
         assert!(bytes.is_empty(), "revoked queued payload reached the wire");
@@ -261,7 +267,73 @@ fn eight_unacked_frames_across_openings_revoke_only_the_relay_on_overflow() {
     core.desktop_pump_relay(&desk);
     assert!(rx.try_recv().is_none());
     assert!(core.desktops.desks[&desk].relay.is_none());
+    assert!(matches!(endpoint.try_recv(), Some(RelayCommand::Close { channel_id: 9, generation: 2 })));
+    assert!(endpoint.try_recv().is_none());
     assert!(core.desktops.viewers.contains_key(&owner.stream));
+    core.finish().0.finish().unwrap();
+}
+
+#[test]
+fn protocol_error_closes_the_opening_toward_the_server() {
+    let bad = [
+        None,
+        Some(Event::Opened),
+        Some(Event::Oversized(1)),
+        // Renew on an observe grant.
+        Some(Event::Renew(1)),
+    ];
+    for event in bad {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut core, desk, _events) = fixture(tmp.path());
+        let mut rx = viewer(&mut core, 1);
+        observe(&mut core, &desk, true);
+        let stream = open(&mut core, &desk, 1, true).relay_stream.unwrap();
+        let peer = core.desktops.start_relay(&desk).unwrap();
+        ready(&mut core, stream);
+        assert!(peer.try_send(RelayEvent::Opened { channel_id: 9, generation: 1 }));
+        core.desktop_pump_relay(&desk);
+        assert_eq!(packet(&mut rx, stream).event, Event::Opened);
+        core.desktop_relay_input(1, stream, event.map(|event| Frame { channel_id: 9, generation: 1, event }));
+        assert!(core.desktops.desks[&desk].relay.is_none());
+        assert!(matches!(peer.try_recv(), Some(RelayCommand::Close { channel_id: 9, generation: 1 })));
+        assert!(peer.try_recv().is_none());
+        core.finish().0.finish().unwrap();
+    }
+}
+
+#[test]
+fn retiring_a_route_never_closes_twice_or_without_an_opening() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut core, desk, _events) = fixture(tmp.path());
+    let mut rx = viewer(&mut core, 1);
+    observe(&mut core, &desk, true);
+    let owner = open(&mut core, &desk, 1, true);
+    let stream = owner.relay_stream.unwrap();
+    let peer = core.desktops.start_relay(&desk).unwrap();
+    ready(&mut core, stream);
+    assert!(peer.try_send(RelayEvent::Opened { channel_id: 9, generation: 1 }));
+    core.desktop_pump_relay(&desk);
+    assert_eq!(packet(&mut rx, stream).event, Event::Opened);
+    // The viewer's own Closed already started the close: retiring adds nothing.
+    reply(&mut core, stream, 1, Event::Closed);
+    assert!(matches!(peer.try_recv(), Some(RelayCommand::Close { channel_id: 9, generation: 1 })));
+    core.desktop_hide(owner.stream);
+    assert!(core.desktops.desks[&desk].relay.is_none());
+    assert!(peer.try_recv().is_none());
+    // A route retired after the server closed has nothing to close.
+    core.desktop_disconnect(&desk).unwrap();
+    let mut rx = viewer(&mut core, 1);
+    let owner = open(&mut core, &desk, 1, true);
+    let stream = owner.relay_stream.unwrap();
+    let peer = core.desktops.start_relay(&desk).unwrap();
+    ready(&mut core, stream);
+    assert!(peer.try_send(RelayEvent::Opened { channel_id: 9, generation: 2 }));
+    assert!(peer.try_send(RelayEvent::Closed { channel_id: 9, generation: 2 }));
+    core.desktop_pump_relay(&desk);
+    assert_eq!(packet(&mut rx, stream).event, Event::Opened);
+    assert_eq!(packet(&mut rx, stream).event, Event::Closed);
+    core.desktop_hide(owner.stream);
+    assert!(peer.try_recv().is_none());
     core.finish().0.finish().unwrap();
 }
 

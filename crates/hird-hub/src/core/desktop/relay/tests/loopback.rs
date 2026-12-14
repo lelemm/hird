@@ -265,14 +265,16 @@ async fn relay_calls_latency() {
         .unwrap();
 }
 
-async fn run_calls(samples: u64, stop_mid: bool) {
-    let tmp = tempfile::tempdir().unwrap();
-    let (mut core, desk, mut events) = fixture(tmp.path());
-    core.settings.hub.diagnostic_telemetry = true;
+/// A viewer behind the real attach with a confirmed calls grant: its relay stream.
+async fn calls_viewer(
+    core: &mut Core,
+    desk: &DesktopRef,
+    events: &mut mpsc::UnboundedReceiver<CoreEvent>,
+) -> (HubClient, Arc<Notify>, StreamId) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let wake = Arc::new(Notify::new());
     let signal = wake.clone();
-    let mut viewer =
+    let viewer =
         HubClient::connect_tcp(listener.local_addr().unwrap(), move || signal.notify_one())
             .unwrap();
     let (socket, _) = listener.accept().await.unwrap();
@@ -314,6 +316,15 @@ async fn run_calls(samples: u64, stop_mid: bool) {
     let opened: attach::DesktopOpenResult = serde_json::from_value(result).unwrap();
     assert!(opened.teams_calls, "the hub confirms the calls grant");
     let stream = opened.relay_stream.unwrap();
+    (viewer, wake, stream)
+}
+
+async fn run_calls(samples: u64, stop_mid: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut core, desk, mut events) = fixture(tmp.path());
+    core.settings.hub.diagnostic_telemetry = true;
+    let (mut viewer, wake, stream) = calls_viewer(&mut core, &desk, &mut events).await;
+    let mut dispatch = Vec::new();
     let peer = core.desktops.start_relay(&desk).unwrap();
     assert!(viewer.start_relay(stream, true));
     macro_rules! next {
@@ -391,4 +402,56 @@ async fn run_calls(samples: u64, stop_mid: bool) {
     viewer.stop_relay(stream);
     viewer.close();
     core.finish().0.finish().unwrap();
+}
+
+/// P725 through the real attach and hub relay: once the hub stops echoing Renew for an
+/// opening, the viewer's calls endpoint ends it within its renewal deadline and the
+/// server sees one Close for that opening.
+#[tokio::test]
+async fn calls_renewal_timeout_closes_through_real_attach() {
+    use hird_core::desktop_relay::calls::{RENEW_EVERY, RENEW_TIMEOUT};
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut core, desk, mut events) = fixture(tmp.path());
+        let (mut viewer, wake, stream) = calls_viewer(&mut core, &desk, &mut events).await;
+        let peer = core.desktops.start_relay(&desk).unwrap();
+        assert!(viewer.start_relay(stream, true));
+        assert!(peer.try_send(RelayEvent::Opened { channel_id: 42, generation: 1 }));
+        assert!(peer.try_send(RelayEvent::Message { channel_id: 42, generation: 1, data: PING.to_vec() }));
+        core.desktop_pump_relay(&desk);
+        let echoed = |core: &Core| core.desktops.desks[&desk].relay.as_ref().unwrap().echoed;
+        // Ownership is confirmed while the hub echoes: Pong, then at least one echoed Renew.
+        let mut pong = false;
+        while !pong || echoed(&core) == 0 {
+            if let Some(cmd) = peer.try_recv() {
+                assert!(matches!(&cmd, RelayCommand::Send { channel_id: 42, generation: 1, data } if std::str::from_utf8(data).unwrap().contains("\"Pong\"")));
+                pong = true;
+            }
+            tokio::select! {event=events.recv()=>core.handle(event.unwrap()), ()=tokio::time::sleep(Duration::from_millis(1))=>core.desktop_pump_relay(&desk)}
+        }
+        core.desktops.desks.get_mut(&desk).unwrap().relay.as_mut().unwrap().mute_renewals = true;
+        let muted = std::time::Instant::now();
+        let close = loop {
+            if let Some(cmd) = peer.try_recv() {
+                break cmd;
+            }
+            tokio::select! {event=events.recv()=>core.handle(event.unwrap()), ()=tokio::time::sleep(Duration::from_millis(1))=>core.desktop_pump_relay(&desk)}
+        };
+        let elapsed = muted.elapsed();
+        assert!(matches!(close, RelayCommand::Close { channel_id: 42, generation: 1 }));
+        // The newest unechoed renewal was sent at most one period before the mute.
+        assert!(elapsed >= RENEW_TIMEOUT - RENEW_EVERY, "closed after {elapsed:?}");
+        if std::env::var_os("CI").is_none() {
+            assert!(elapsed <= RENEW_EVERY + RENEW_TIMEOUT + Duration::from_millis(500), "closed after {elapsed:?}");
+        }
+        while !viewer.relay_view(stream).is_some_and(|v| v.status.contains("stopped confirming")) {
+            tokio::select! {event=events.recv()=>core.handle(event.unwrap()), ()=wake.notified()=>{}}
+        }
+        assert!(peer.try_recv().is_none());
+        viewer.stop_relay(stream);
+        viewer.close();
+        core.finish().0.finish().unwrap();
+    })
+    .await
+    .unwrap();
 }
