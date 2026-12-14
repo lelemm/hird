@@ -112,9 +112,22 @@ internal fun DesktopPlace(
             LaunchedEffect(id, stream, areaWidth, areaHeight, scale) {
                 if (id != null) send("desktop.area", session + mapOf("width" to areaWidth, "height" to areaHeight, "scale" to scale))
             }
-            if (!connected) {
+            if (!connected || stream == null) {
                 key(id,stream) { DesktopSignIn(d, send, ::answer) }
                 return@BoxWithConstraints
+            }
+            val sound = DesktopSound.from(d)
+            var retry by remember(stream) { mutableStateOf(0) }
+            val audioStatus = key(retry) { desktopSoundStatus(store, stream, sound, d["teamsAudioActive"].flag()) }
+            val stopped = d["audioStopped"].flag() || audioStatus == DesktopSound.STOPPED
+            fun toggleMute() {
+                if (sound != null) send("desktop.mute", session + ("muted" to !sound.muted))
+            }
+            @Composable fun soundControl() {
+                if (stopped) TextAction("Audio stopped · Retry") {
+                    retry++
+                    send("desktop.retryAudio", session)
+                } else DesktopMute(sound, ::toggleMute)
             }
             val keys = remember(stream) { DesktopKeys() }
             val touch = d["entry"]["touch"].flag()
@@ -148,11 +161,13 @@ internal fun DesktopPlace(
                 Row(Modifier.align(Alignment.TopEnd).padding(end = dockWidth + m.s, top = m.s)
                     .background(c.panel.copy(alpha = .9f), CircleShape), verticalAlignment = Alignment.CenterVertically) {
                     TextAction("Keys") { view[0]?.keyboard(true) }
+                    soundControl()
                     IconButton(YIcon.More, "Desktop menu") { menu = true }
                 }
             } else Row(bar.height(rowHeight).background(c.panel), verticalAlignment = Alignment.CenterVertically) {
                 TextAction("Keys") { view[0]?.keyboard(!keyboard) }
                 KeyRow(keys, Modifier.weight(1f))
+                soundControl()
                 IconButton(YIcon.More, "Desktop menu") { menu = true }
             }
             if (menu) HirdSheet({ menu = false }) {
@@ -179,6 +194,12 @@ internal fun DesktopPlace(
                     TextAction("Ctrl+Alt+Del") { act { keys.secureAttention() } }
                     TextAction("Fit") { act { view[0]?.zoom = 1f } }
                     TextAction("100%") { act { view[0]?.actualSize() } }
+                    if (sound != null) {
+                        if (sound.activeRemote) T("Audio stays on the remote desktop for this session.", color = c.muted)
+                        else TextAction(if (sound.muted) "Unmute on this device" else "Mute on this device") { toggleMute() }
+                        audioStatus?.let { T(it, color = c.muted) }
+                        DesktopAudioPreference(d, send)
+                    }
                     TextAction("Disconnect") { act { send("desktop.disconnect", session) } }
                     T("Sign-in options", LocalType.current.title)
                     T("Changing method disconnects everyone on this desktop.", color = c.muted)

@@ -33,12 +33,20 @@ pub(super) struct Link {
     id: u32,
     path: Option<PeerPath>,
     stalled: Option<Instant>,
+    last_stall: Option<Instant>,
     last_written: usize,
     bytes: (usize, usize),
     last_bytes: Instant,
 }
 
 impl Link {
+    /// Conservative fallback until the attach has a known direct path.
+    pub(super) fn constrained(&self, remote: bool) -> bool {
+        self.stalled.is_some()
+            || self.last_stall.is_some_and(|t| t.elapsed() <= Duration::from_secs(30))
+            || (remote && self.path.is_none_or(|p| p.kind != "direct"))
+    }
+
     pub(super) fn new(path: Option<PeerPath>) -> Self {
         Self {
             accepted: now_ms(),
@@ -46,6 +54,7 @@ impl Link {
             id: 0,
             path,
             stalled: None,
+            last_stall: None,
             last_written: 0,
             bytes: (0, 0),
             last_bytes: Instant::now(),
@@ -274,6 +283,7 @@ impl History {
             link.stalled = None;
         }
         if ms > 0 {
+            link.last_stall = Some(now);
             self.record(now_ms(), "stall", ms, i64::try_from(pending).unwrap_or(i64::MAX));
         }
         if final_sample || (bytes != link.bytes && now.duration_since(link.last_bytes) >= Duration::from_secs(30)) {

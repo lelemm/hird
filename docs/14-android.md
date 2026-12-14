@@ -702,6 +702,25 @@ on the phone, not on the hub. `desktop.teamsMute` and `desktop.teamsCamera` carr
 `stream` and `generation`; with no call running they only explain why. See
 [18](18-desktop.md#observe-teams-media-offer-p718p720-proposed).
 
+When the hub offers desktop audio, the speaker button mutes only this viewer. In the
+desktop menu and sign-in steps, **Audio on next connection** selects **Play here** or
+**Leave on remote**. A running session keeps its current route, including when another
+viewer joins. Playback uses Android’s media output, including wired headphones, speaker
+and Bluetooth. Android keeps control of the route and volume.
+
+Only a resumed, unlocked viewer requests media focus. Muting, hiding the desktop,
+pausing the activity, locking the device, losing focus or taking a call closes playback
+and discards queued sound. An agent call on any hub takes precedence. While a Teams call's audio runs on this device (`teamsAudioActive`), desktop playback
+stays closed and resumes by itself when the call ends. After a transient
+interruption playback can resume with fresh audio. After permanent focus loss or device
+failure, mute and unmute to retry. Playback never requests microphone access.
+
+The native driver requests low-latency stereo AAudio at the device rate with a two-burst
+buffer. Its callbacks render from Rust or flag an error. A dedicated device worker handles
+focus, opening and closing streams, and falls back to AudioTrack on refusal or disconnection.
+AudioTrack pulls 10 ms blocks of 48 kHz stereo PCM from Rust into a reusable array.
+Both paths opt out of Android playback capture. Device checks remain pending for this path.
+
 Pointer mode starts with a virtual arrow. Move a finger to move the arrow, tap to click,
 hold and drag to drag, tap with two fingers to right-click, drag two fingers to scroll
 and pinch for local zoom. A mouse uses absolute coordinates. A desktop offering real

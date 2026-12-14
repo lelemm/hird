@@ -12,6 +12,7 @@
 //! certificate, typed addresses) is in `<data>/desktop/servers.json`, user-only.
 
 mod relay;
+mod audio;
 mod pacing;
 mod tiles;
 use std::collections::BTreeMap;
@@ -55,6 +56,8 @@ pub(crate) enum Event {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Remembered {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    audio_remote: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     method: Option<DesktopMethod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +108,8 @@ struct Store {
 struct Viewer {
     /// Keep a final close alive after revoking the old driver's payload queue.
     close_sender: Option<crate::client::RealtimeSender>,
+    /// None for a viewer that did not negotiate playback.
+    audio_muted: Option<bool>,
     pacing: Option<pacing::Pictures>,
     client_pointer: bool,
     cursor: Option<hird_rdp::Cursor>,
@@ -162,6 +167,7 @@ impl Viewer {
 
 /// A session and its tunnel.
 struct Live {
+    audio: audio::Route,
     session: hird_rdp::Session,
     /// The tunnel on the target, once open.
     remote: Option<StreamId>,
@@ -527,6 +533,8 @@ impl Desktops {
             _ => (None, None, false, false),
         };
         Some(DesktopEntry {
+            audio_remote: d.remembered.audio_remote,
+            active_audio_remote: d.live.as_ref().is_some_and(|l| matches!(l.audio, audio::Route::Remote)),
             desktop: desktop.clone(),
             kind: d.kind.clone(),
             name: d.probe.as_ref().and_then(|p| p.certificate.as_ref()).and_then(|c| c.name.clone()).or_else(|| d.remembered.name.clone()),
@@ -691,8 +699,11 @@ impl Core {
         let stream = self.next_attach_stream();
         let adaptive = p.adaptive_tiles && p.atomic_pictures && p.client_pointer;
         let paced_pictures = p.paced_pictures && adaptive;
+        let desktop_audio = p.desktop_audio && paced_pictures
+            && !self.desktops.desks.get(&desktop).and_then(|d| d.live.as_ref()).is_some_and(|l| matches!(l.audio, audio::Route::Disabled));
         self.desktops.viewers.insert(stream, Viewer {
             close_sender: None,
+            audio_muted: desktop_audio.then_some(false),
             pacing: paced_pictures.then(|| pacing::Pictures::adaptive(stream)),
             tiles: adaptive.then(tiles::Sender::default),
             atomic_pictures: p.atomic_pictures,
@@ -739,7 +750,7 @@ impl Core {
         let relay = self.desktops.desks.get(&p.desktop).and_then(|d| d.relay.as_ref()).filter(|r| r.owner == stream);
         let relay_stream = relay.map(relay::Relay::stream);
         let teams_calls = relay.is_some_and(|r| r.calls);
-        Ok(to_value(&DesktopOpenResult { stream, desktop: entry, relay_stream, teams_calls, paced_pictures }))
+        Ok(to_value(&DesktopOpenResult { stream, desktop: entry, relay_stream, teams_calls, paced_pictures, desktop_audio }))
     }
 
     /// Moves a desktop to its next step.
@@ -951,6 +962,7 @@ impl Core {
                 }
             }
             self.desktop_set(desktop, DesktopState::Idle, None);
+            self.desktop_listen_all(&alias);
             self.desktop_changed(&alias);
             // Each window whose stream moved selects the session it now shows.
             if let Some(entry) = self.desktops.entry(&alias) {
@@ -987,12 +999,14 @@ impl Core {
                 let _ = tx.send(CoreEvent::Desktop(Event::Wake(key.clone())));
             }
         });
+        let (audio, playback) = self.desktop_playback(desktop, d.remembered.audio_remote);
         let relay = self.desktops.start_relay(desktop);
-        let session = hird_rdp::Session::start_with_relay(options, method, wake, relay);
+        let session = hird_rdp::Session::start_with_channels(options, method, wake, relay, playback);
         if let Some(d) = self.desktops.desks.get_mut(desktop) {
-            d.live = Some(Live { session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting });
+            d.live = Some(Live { audio, session, remote: None, early: Vec::new(), woken, last: hird_rdp::Status::Connecting });
         }
         self.desktop_viewers_restart(desktop);
+        self.desktop_listen_all(desktop);
         let params = TunnelOpenParams { host: Some(desktop.host.clone()), port: desktop.port, initial_credit: TUNNEL_CREDIT, opaque: true };
         let attempt = self.desktops.desks.get_mut(desktop).map_or(0, |d| {
             d.connect_attempt = d.connect_attempt.wrapping_add(1);
@@ -1265,6 +1279,9 @@ impl Core {
                 let desktop = v.desktop.clone();
                 self.desktop_pictures(&desktop);
             }
+            if bytes == [0] {
+                self.desktop_listen(picture);
+            }
         }
     }
 
@@ -1282,6 +1299,7 @@ impl Core {
         let Some(v) = self.desktops.viewers.remove(&stream) else { return };
         // A client that left (even abruptly) must not leave keys, buttons or fingers held.
         if let Some(l) = self.desktops.desks.get(&v.desktop).and_then(|d| d.live.as_ref()) {
+            l.audio.listen(stream, None);
             l.session.input(hird_rdp::Input::ReleaseAll);
         }
         let watched = self.desktops.viewers.values().any(|o| o.desktop == v.desktop);
@@ -1362,6 +1380,7 @@ impl Core {
             attach::names::DESKTOP_OBSERVE_TEAMS => parse::<attach::DesktopObserveTeamsParams>(params).and_then(|p| self.desktop_observe_teams(&p)),
             attach::names::DESKTOP_TEAMS_MODE => parse::<attach::DesktopTeamsModeParams>(params).and_then(|p| self.desktop_teams_mode(&p.desktop, p.mode)),
             attach::names::DESKTOP_OPEN => parse::<DesktopOpenParams>(params).and_then(|p| self.desktop_open(client, &p)),
+            attach::names::DESKTOP_AUDIO => parse::<attach::DesktopAudioParams>(params).and_then(|p| self.desktop_audio(client, &p)),
             attach::names::DESKTOP_ANSWER => parse::<DesktopAnswerParams>(params).and_then(|p| self.desktop_answer(p)),
             attach::names::DESKTOP_INPUT => parse::<DesktopInputParams>(params).and_then(|p| self.desktop_input(client, &p)),
             attach::names::DESKTOP_RESIZE => parse::<DesktopResizeParams>(params).and_then(|p| self.desktop_resize(client, &p)),
@@ -1490,7 +1509,7 @@ mod tests {
 
     #[test]
     fn pointer_updates_skip_picture_ack_and_the_originating_viewer() {
-        let mut v = Viewer { close_sender: None, pacing: None, tiles: None, atomic_pictures: true,
+        let mut v = Viewer { close_sender: None, audio_muted: None, pacing: None, tiles: None, atomic_pictures: true,
             client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
             width: 640, height: 480, scale: None, in_flight: 3, dirty: None,
             client_pointer: true, cursor: None,
@@ -1530,7 +1549,7 @@ mod tests {
         };
         for client_pointer in [false, true] {
             cursor.position = Some([1, 0]);
-            let mut v = Viewer { close_sender: None, pacing: None, tiles: None, atomic_pictures: true,
+            let mut v = Viewer { close_sender: None, audio_muted: None, pacing: None, tiles: None, atomic_pictures: true,
                 client: 1, desktop: DesktopRef { target: TargetId("a".into()), host: "host".into(), port: 3389 },
                 width: 2, height: 1, scale: None, in_flight: 0, dirty: None,
                 client_pointer, cursor: None,
@@ -1582,7 +1601,7 @@ mod tests {
             hird_rdp::Method::RemoteScreen,
             Arc::new(|| {}),
         );
-        desktops.desks.get_mut(&r("a")).unwrap().live = Some(Live { session: live, remote: None, early: Vec::new(), woken: Arc::new(AtomicBool::new(false)), last: hird_rdp::Status::Connecting });
+        desktops.desks.get_mut(&r("a")).unwrap().live = Some(Live { audio: audio::Route::Disabled, session: live, remote: None, early: Vec::new(), woken: Arc::new(AtomicBool::new(false)), last: hird_rdp::Status::Connecting });
         assert_eq!(desktops.alias_with_session(&r("b")), Some(r("a")), "same machine, same certificate");
         assert_eq!(desktops.alias_with_session(&r("c")), None, "the same certificate on another machine is another desktop");
         assert_eq!(desktops.alias_with_session(&r("d")), None, "no machine identity, no alias");

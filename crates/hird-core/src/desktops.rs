@@ -26,6 +26,14 @@ pub enum LayoutEvent {
 
 pub const OBSERVE_TEAMS: &str = "Observe Teams media offer (experimental)";
 pub const OBSERVE_TEAMS_HELP: &str = "Applies on the next connection. This won’t restart the session. HIRD has no media engine yet. Observing the offer may degrade Teams calls.";
+/// Local mute is scoped to a viewer. Routing belongs to the desktop.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopAudioState {
+    pub muted: bool,
+    pub remote: bool,
+    pub active_remote: bool,
+}
 
 /// The three-way Teams setting (P725). Wording approved by the owner.
 pub const TEAMS_OFF: &str = "Off";
@@ -72,6 +80,9 @@ pub struct Desktops {
     pub(crate) consent: Option<bool>,
     /// A refusal of a call control (mute, camera), shown in place of the relay status.
     pub teams_notice: Option<String>,
+    pub audio: Option<DesktopAudioState>,
+    pub(crate) awaiting_resume: bool,
+    pub(crate) muted: std::collections::BTreeSet<DesktopRef>,
     pub error: Option<String>,
     pub keyboard: bool,
     pub direct_touch: bool,
@@ -142,6 +153,16 @@ impl Desktops {
     /// The running relay is a confirmed calls grant.
     pub fn teams_calls_granted(&self) -> bool {
         self.relay_calls && self.relay_stream.is_some()
+    }
+
+    pub(crate) fn refresh_audio(&mut self) {
+        if let Some(e) = self.current() {
+            let (remote, active) = (e.audio_remote, e.active_audio_remote);
+            if let Some(a) = &mut self.audio {
+                a.remote = remote;
+                a.active_remote = active;
+            }
+        }
     }
 
     /// Coalesced independently of picture delivery and acknowledgements.
@@ -278,6 +299,7 @@ impl Desktops {
             refresh |= was_connected != (entry.state == DesktopState::Connected);
             self.entries.insert(entry.desktop.clone(), entry);
         }
+        self.refresh_audio();
         refresh
     }
 }

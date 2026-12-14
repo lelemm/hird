@@ -81,6 +81,7 @@ fn open(core: &mut Core, desk: &DesktopRef, client: u64, teams_relay: bool) -> a
         adaptive_tiles: false,
         teams_relay,
         teams_calls: false,
+        desktop_audio: false,
         paced_pictures: false,
     };
     serde_json::from_value(core.desktop_open(client, &params).unwrap()).unwrap()

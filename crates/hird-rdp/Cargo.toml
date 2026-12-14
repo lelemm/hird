@@ -22,6 +22,8 @@ ironrdp-dvc = "0.10.1"
 ironrdp-svc = "0.10"
 ironrdp-displaycontrol = "0.10"
 ironrdp-rdpei = "0.3"
+ironrdp-rdpsnd = { version = "0.11.1", features = ["std"] }
+ironrdp-rdpdr = "0.9.1"
 ironrdp-core = "0.3"
 # The TLS hop to the RDP server: rustls on ring, as the rest of the app (no OpenSSL, no aws-lc).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

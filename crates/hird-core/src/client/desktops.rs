@@ -36,8 +36,7 @@ impl Client {
         self.desktops.selected = Some(key);
     }
     pub fn desktop_open(&mut self, size: Size) {
-        let observe = self.desktops.selected.as_ref().and_then(|key| self.desktops.entries.get(key)).is_some_and(|entry| entry.observe_teams);
-        self.desktop_open_with_pacing(size, observe);
+        self.desktop_open_with_pacing(size, true);
     }
 
     /// Request a small picture window when this viewer needs low-latency DATA.
@@ -45,7 +44,7 @@ impl Client {
         let Some(desktop) = self.desktops.selected.clone() else {
             return;
         };
-        if self.desktops.opening || self.desktops.stream.is_some() || self.desktops.error.is_some()
+        if self.desktops.awaiting_resume || self.desktops.opening || self.desktops.stream.is_some() || self.desktops.error.is_some()
         {
             return;
         }
@@ -57,6 +56,7 @@ impl Client {
             n::DESKTOP_OPEN,
             json!(DesktopOpenParams {
                 paced_pictures,
+                desktop_audio: paced_pictures,
                 atomic_pictures: true,
                 adaptive_tiles: true,
                 client_pointer: true,
@@ -165,6 +165,37 @@ impl Client {
         false
     }
 
+    pub fn desktop_mute(&mut self, muted: bool) {
+        let Some(key) = self.desktops.selected.clone() else { return };
+        let Some(audio) = &mut self.desktops.audio else { return };
+        audio.muted = muted;
+        if muted {
+            self.desktops.muted.insert(key);
+        } else {
+            self.desktops.muted.remove(&key);
+        }
+        self.desktop_audio_setting(Some(muted), None);
+    }
+
+    /// Suspend a failed output only until Retry or the next session.
+    /// Do not change the viewer’s explicit mute preference.
+    pub fn desktop_pause_audio(&mut self) {
+        if let Some(audio) = &mut self.desktops.audio {
+            audio.muted = true;
+            self.desktop_audio_setting(Some(true), None);
+        }
+    }
+
+    pub fn desktop_audio_remote(&mut self, remote: bool) {
+        self.desktop_audio_setting(None, Some(remote));
+    }
+
+    fn desktop_audio_setting(&mut self, muted: Option<bool>, remote: Option<bool>) {
+        if self.desktops.audio.is_some() && let Some(stream) = self.desktops.stream {
+            self.desktop_request(n::DESKTOP_AUDIO, json!(DesktopAudioParams { stream, muted, remote }), Request::Command);
+        }
+    }
+
     pub fn desktop_answer(&mut self, answer: DesktopAnswer) {
         if let Some(desktop) = self.desktops.selected.clone() {
             self.desktop_request(
@@ -232,10 +263,12 @@ impl Client {
         self.desktop_release();
         self.desktops.generation += 1;
         self.desktops.selected = None;
+        self.desktops.awaiting_resume = false;
         self.desktops.direct_touch = false;
         self.desktops.opening = false;
         self.desktops.frames.clear();
         self.desktops.pointer = None;
+        self.desktops.audio = None;
         self.desktops.error = None;
         self.desktops.resize = Default::default();
         if let Some(stream) = self.desktops.stream.take() {
@@ -259,6 +292,7 @@ impl Client {
             }
         }
         self.desktops.entries.insert(key, entry);
+        self.desktops.refresh_audio();
     }
 
     /// `hub/desktop/moved`: the hub joined this window's stream to the same machine's session.
@@ -296,6 +330,12 @@ impl Client {
                         .into_iter()
                         .map(|e| (e.desktop.clone(), e))
                         .collect();
+                    if std::mem::take(&mut self.desktops.awaiting_resume)
+                        && !self.desktops.current().is_some_and(|e| e.state == DesktopState::Connected)
+                    {
+                        self.desktops.selected = None;
+                    }
+                    self.desktops.refresh_audio();
                 }
             }
             Request::Open => match serde_json::from_value::<DesktopOpenResult>(value) {
@@ -305,8 +345,16 @@ impl Client {
                         self.desktops.error = Some("Could not start the desktop picture stream.".into());
                         return;
                     }
+                    self.desktops.audio = (p.paced_pictures && p.desktop_audio).then(|| crate::desktops::DesktopAudioState {
+                        muted: self.desktops.muted.contains(&p.desktop.desktop),
+                        remote: p.desktop.audio_remote,
+                        active_remote: p.desktop.active_audio_remote,
+                    });
                     self.desktop_adopt(p.desktop);
                     self.desktops.stream = Some(p.stream);
+                    if self.desktops.audio.is_some_and(|a| a.muted) {
+                        self.desktop_audio_setting(Some(true), None);
+                    }
                     self.desktops.frames.retain(|s, _| *s == p.stream);
                     if let Some(stream) = p.relay_stream
                         && p.stream.0 & RELAY_STREAM_BIT == 0
@@ -360,6 +408,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
     struct Capture(Rc<RefCell<Vec<String>>>);
     impl HubLink for Capture {
+        fn pace_pictures(&mut self, _: Option<StreamId>) -> bool { true }
         fn send(&mut self, m: Message) {
             if let Message::Request { method, .. } = m {
                 self.0.borrow_mut().push(method);
@@ -562,6 +611,50 @@ mod tests {
         let relay = StreamId(2 | RELAY_STREAM_BIT);
         assert_eq!(link.borrow().routes, [(relay, true), (relay, false)]);
         assert_eq!(client.desktops.teams_status(), None);
+    }
+
+    #[test]
+    fn playback_requires_both_confirmations_and_mute_belongs_to_the_viewer() {
+        let messages = Rc::new(RefCell::new(Vec::new()));
+        let mut client = Client::new(Box::new(Capture(messages.clone())), "test", ClientId::new("sound"));
+        let key: DesktopRef = serde_json::from_value(json!({"target":"a","host":"h","port":3389})).unwrap();
+        let open = |client: &mut Client, paced, audio| {
+            client.desktop_select(key.clone());
+            let answer = json!({
+                "stream": 5, "pacedPictures":paced, "desktopAudio":audio,
+                "desktop":{"target":"a","host":"h","port":3389,"kind":"typed","state":"connected"}
+            });
+            client.desktop_reply(Request::Open, client.desktops.generation, Ok(answer));
+        };
+        for (paced, audio) in [(false,false), (true,false), (false,true)] {
+            open(&mut client, paced, audio);
+            assert!(client.desktops.audio.is_none());
+            client.desktop_mute(true);
+            assert!(!messages.borrow().iter().any(|m|m == n::DESKTOP_AUDIO));
+        }
+        open(&mut client,true,true);
+        assert!(!client.desktops.audio.unwrap().muted);
+        client.desktop_pause_audio();
+        assert!(client.desktops.audio.unwrap().muted);
+        open(&mut client,true,true);
+        assert!(!client.desktops.audio.unwrap().muted);
+        client.desktop_mute(true);
+        open(&mut client,true,true);
+        assert!(client.desktops.audio.unwrap().muted);
+        assert_eq!(messages.borrow().last().unwrap(), n::DESKTOP_AUDIO);
+        let selected = client.desktops.selected.clone();
+        client.connection_lost();
+        client.rebind(Box::new(Capture(messages.clone())));
+        assert_eq!(client.desktops.selected, selected);
+        assert!(client.desktops.audio.is_none());
+        assert!(client.desktops.stream.is_none());
+        assert!(client.desktops.awaiting_resume);
+        client.desktop_reply(Request::List, client.desktops.generation, Ok(json!({"desktops":[]})));
+        assert!(client.desktops.selected.is_none());
+        open(&mut client,true,true);
+        assert!(client.desktops.audio.unwrap().muted);
+        client.desktop_hide();
+        assert!(client.desktops.audio.is_none());
     }
 
     #[test]

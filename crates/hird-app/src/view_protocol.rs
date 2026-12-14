@@ -70,6 +70,7 @@ pub struct ViewController {
     /// bounded input (which its wakes share).
     commands: mpsc::Sender<Input>,
     picture: Picture,
+    audio: std::sync::Arc<crate::desktop_audio::Output>,
     frames: Mutex<mpsc::Receiver<String>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
@@ -126,11 +127,17 @@ fn launch(options: Options) -> crate::Launch {
 }
 
 impl ViewController {
+    /// Shared device endpoint. The callback never needs the controller lock.
+    pub fn desktop_audio(&self) -> std::sync::Arc<crate::desktop_audio::Output> {
+        self.audio.clone()
+    }
+
     /// Starts the controller. The first view frame follows at once.
     pub fn start(options: Options) -> io::Result<Self> {
         let connection = Connection::channel();
         let input = connection.sender();
         let picture = connection.picture.clone();
+        let audio = connection.audio.clone();
         if options.browser_host {
             let _ = input.send(Input::Command(json!({ "command": "shell.browserHost", "payload": {} })));
         }
@@ -171,7 +178,7 @@ impl ViewController {
             };
             let _ = sink.frames.send(json!({ "stopped": { "error": error } }).to_string());
         })?;
-        Ok(Self { commands, picture, frames: Mutex::new(frames), thread: Mutex::new(Some(thread)) })
+        Ok(Self { commands, picture, audio, frames: Mutex::new(frames), thread: Mutex::new(Some(thread)) })
     }
 
     /// Called on the Android frame reader, never the renderer. The stream id

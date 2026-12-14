@@ -47,7 +47,7 @@ pub(super) fn sidebar(app: &HirdApp, map: &AttentionMap, view: &mut Value) {
         "teamsCamera":false,
         "teamsGeneration":d.generation().to_string(),
         "teamsTrace":app.client.teams_trace(),
-        "methods":methods,"thread":thread,
+        "methods":methods,"thread":thread,"audio":d.audio,"audioStopped":app.desktop_audio.output.failed(),
     });
 }
 
@@ -196,6 +196,17 @@ pub(super) fn command(
         "desktop.teamsCamera" => {
             if p["enabled"].as_bool() == Some(true) {
                 app.client.desktops.teams_notice = Some(desktops::TEAMS_CAMERA_UNAVAILABLE.into());
+            }
+        }
+        "desktop.retryAudio" => app.retry_desktop_audio(),
+        "desktop.mute" => {
+            if let Some(muted) = p["muted"].as_bool() {
+                app.client.desktop_mute(muted);
+            }
+        }
+        "desktop.audioRemote" => {
+            if let Some(remote) = p["remote"].as_bool() {
+                app.client.desktop_audio_remote(remote);
             }
         }
         "desktop.disconnect" => app.client.desktop_disconnect(),

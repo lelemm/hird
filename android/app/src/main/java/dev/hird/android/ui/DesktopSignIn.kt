@@ -177,6 +177,7 @@ internal fun DesktopSignIn(d: JsonElement, send: SendDesktop, answer: (Map<Strin
                     }
                 }
                 TeamsOptions(d, send)
+                DesktopAudioPreference(d, send)
                 if (state == "needsMethod" || d["methods"].objects.size > 1 && state != "needsCertificate") Methods(d, answer)
                 if (state in listOf("needsMethod","needsEntra","needsPassword","connecting")) {
                     TextAction("Cancel") { answer(mapOf("kind" to "cancel")) }

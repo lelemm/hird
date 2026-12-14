@@ -62,10 +62,10 @@ object TelecomCalls {
     private data class Outgoing(val id: String, val hub: HubRuntime, val key: String, val title: String)
 
     var incoming by mutableStateOf<Incoming?>(null); private set
-    private var outgoing: Outgoing? = null
+    private var outgoing by mutableStateOf<Outgoing?>(null)
     private var connection: HirdConnection? = null
     private var context: Context? = null
-    private var answering: Incoming? = null
+    private var answering by mutableStateOf<Incoming?>(null)
     val activeId: String? get() = answering?.id ?: outgoing?.id
     val activeAgent: String? get() = answering?.agent
     val activeTarget: String? get() = answering?.target ?: outgoing?.key?.removePrefix("thread:")?.substringBefore('/')

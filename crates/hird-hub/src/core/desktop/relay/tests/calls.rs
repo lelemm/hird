@@ -27,6 +27,7 @@ fn open_calls(core: &mut Core, desk: &DesktopRef, client: u64, teams_calls: bool
         adaptive_tiles: false,
         teams_relay: true,
         teams_calls,
+        desktop_audio: false,
         paced_pictures: false,
     };
     serde_json::from_value(core.desktop_open(client, &params).unwrap()).unwrap()

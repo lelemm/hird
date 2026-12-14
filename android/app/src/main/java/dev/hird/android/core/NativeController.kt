@@ -36,6 +36,12 @@ object NativeController {
     external fun waitFrame(handle: Long, timeoutMs: Long): String?
     external fun desktopTile(handle: Long): java.nio.ByteBuffer?
 
+    // All four run on the same playback worker. The AAudio callback stays native.
+    external fun desktopAudioStart(handle: Long, tryNative: Boolean): Int
+    external fun desktopAudioStop()
+    external fun desktopAudioHealthy(): Boolean
+    external fun desktopAudioRead(block: ShortArray): Boolean
+
     /** Resolves the manifest entry on the update worker. A null build checks the latest release. */
     external fun resolveUpdate(build: String?): String
 

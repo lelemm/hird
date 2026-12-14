@@ -1494,6 +1494,11 @@ empty DATA. Each direction permits one outstanding piece including framing
 moving during a larger transfer. FIFO order within one stream still applies.
 See [desktop flow control](18-desktop.md#paced-pictures-p717-proposed).
 
+For [desktop sound](18-desktop.md#sound), `hub/desktop/open` negotiates
+`desktopAudio` alongside `pacedPictures`. The hub sends binary DATA on
+`0x90000000 | stream`. Only the control message `hub/desktop/audio` uses RPC.
+It takes the viewer's picture stream, optional `muted` and optional `remote`.
+
 ### Teams control stream (P718, Proposed)
 
 `hub/desktop/observeTeams` stores the default-off desktop setting. Hubs whose

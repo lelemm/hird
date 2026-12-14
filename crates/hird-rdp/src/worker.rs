@@ -26,6 +26,7 @@ use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 
 use crate::relay::{RelayEndpoint, ReassemblyGuard};
+use crate::audio::{Handshake, Playback};
 use crate::touch::Touch;
 use crate::{Button, Control, ControlQueue, Failure, Input, Method, Options, Rect, Shared, Status, ToWorker, Wake, lock};
 
@@ -84,7 +85,8 @@ impl Read for Pipe {
                 rx.recv().ok()
             };
             match next {
-                Some(ToWorker::Data(bytes)) => {
+                Some(ToWorker::Data(bytes, received)) => {
+                    TUNNEL_READ.set(Some(received));
                     self.pending = bytes;
                     self.pos = 0;
                 }
@@ -202,7 +204,7 @@ struct Activation {
 }
 
 /// Connects, then runs the session until it ends. `Ok(reason)`: it ended; `None` when closed.
-pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Arc<Shared>, wake: &Wake, relay: Option<RelayEndpoint>) -> Result<Option<Failure>, Failure> {
+pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Arc<Shared>, wake: &Wake, relay: Option<RelayEndpoint>, audio: Playback) -> Result<Option<Failure>, Failure> {
     let mut framed = ironrdp_blocking::Framed::new(pipe);
     let relay = relay.map(Arc::new);
     let mut channels = DrdynvcClient::new()
@@ -213,8 +215,9 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
         channels = endpoint.register(channels, wake.clone());
     }
     // The connector only reports this address to the server; the stream is the tunnel's.
-    let mut connector = ClientConnector::new(config(options, &mut method), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        .with_static_channel(channels);
+    let connector = ClientConnector::new(config(options, &mut method), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+    let remote = matches!(audio, Playback::Remote);
+    let mut connector = audio.configure(connector, channels);
     if matches!(method, Method::Entra(_)) {
         connector = connector.with_entra_auth();
     }
@@ -222,7 +225,7 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
     let pipe = framed.into_inner_no_leftover();
     let (tls, public_key, certificate) = crate::tls::upgrade(pipe, &options.server_name, options.certificate.as_deref())?;
     let upgraded = ironrdp_blocking::mark_as_upgraded(should_upgrade, &mut connector);
-    let mut framed = ironrdp_blocking::Framed::new(tls);
+    let mut framed = ironrdp_blocking::Framed::new(Handshake::new(tls, remote));
     let connected = match &method {
         Method::Entra(login) => finalize_entra(connector, &mut framed, login)?,
         Method::Password(_) | Method::RemoteScreen => ironrdp_blocking::connect_finalize(upgraded, connector, &mut framed, &mut NoNetwork, options.server_name.clone().into(), public_key, None)
@@ -230,6 +233,8 @@ pub(crate) fn run(options: &Options, mut method: Method, pipe: Pipe, shared: &Ar
             .map_err(|e| failure(&e))?,
     };
     drop(method);
+    let (handshake, leftover) = framed.into_inner();
+    let mut framed = ironrdp_blocking::Framed::new_with_leftover(handshake.finish()?, leftover);
 
     let mut activation = Activation {
         factory: connected.activation_factory.clone(),
@@ -466,7 +471,7 @@ fn reactivate(framed: &mut TlsFramed, stage: &mut ActiveStage, a: &mut Activatio
 
 /// The rest of the connection sequence for RDS AAD Auth: the connector asks for the assertion
 /// when the server's nonce arrives; everything else is the usual sequence.
-fn finalize_entra(mut connector: ClientConnector, framed: &mut TlsFramed, login: &crate::entra::EntraLogin) -> Result<ironrdp_connector::ConnectionResult, Failure> {
+fn finalize_entra<S: Read + Write>(mut connector: ClientConnector, framed: &mut ironrdp_blocking::Framed<S>, login: &crate::entra::EntraLogin) -> Result<ironrdp_connector::ConnectionResult, Failure> {
     let io = |e: io::Error| Failure::Other(format!("The connection to the remote desktop failed: {e}"));
     let mut buf = ironrdp_core::WriteBuf::new();
     loop {
@@ -782,6 +787,74 @@ mod tests {
     }
 
     #[test]
+    fn playback_uses_only_the_requested_channels_and_client_info_flags() {
+        use ironrdp_connector::ClientConnectorState;
+        use ironrdp_pdu::{mcs::SendDataRequest, rdp::ClientInfoPdu, rdp::client_info::ClientInfoFlags, x224::X224};
+        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+        for audio in [Playback::Disabled, Playback::Remote, Playback::Local(Box::new(|_| {})), Playback::LocalSlow(Box::new(|_| {}))] {
+            let local = matches!(audio, Playback::Local(_) | Playback::LocalSlow(_));
+            let remote = matches!(audio, Playback::Remote);
+            let cfg = config(&options, &mut Method::RemoteScreen);
+            let connector = ClientConnector::new(cfg, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+            let mut connector = audio.configure(connector, DrdynvcClient::new());
+            assert_eq!(connector.get_static_channel_processor::<ironrdp_rdpsnd::client::Rdpsnd>().is_some(), local);
+            let devices = connector.get_static_channel_processor::<ironrdp_rdpdr::Rdpdr>();
+            assert_eq!(devices.is_some(), local);
+            assert!(!devices.is_some_and(|d| d.drive_hotplug_available()));
+            connector.state = ClientConnectorState::SecureSettingsExchange { io_channel_id: 1003, user_channel_id: 1002 };
+            let mut buf = ironrdp_core::WriteBuf::new();
+            let mut stream = ironrdp_blocking::Framed::new(Handshake::new(io::Cursor::new(Vec::new()), remote));
+            ironrdp_blocking::single_sequence_step(&mut stream, &mut connector, &mut buf).unwrap();
+            let bytes = stream.into_inner_no_leftover().finish().unwrap().into_inner();
+            let X224(request) = ironrdp_core::decode::<X224<SendDataRequest<'_>>>(&bytes).unwrap();
+            let info = ironrdp_core::decode::<ClientInfoPdu>(&request.user_data).unwrap();
+            let flags = info.client_info.flags;
+            assert_eq!(flags.contains(ClientInfoFlags::NO_AUDIO_PLAYBACK), !local && !remote);
+            assert_eq!(flags.contains(ClientInfoFlags::REMOTE_CONSOLE_AUDIO), remote);
+            assert!(!flags.contains(ClientInfoFlags::AUDIO_CAPTURE));
+        }
+    }
+
+    #[test]
+    fn audio_device_channel_announces_nothing_and_ignores_unsolicited_io() {
+        use ironrdp_core::{decode, encode_vec};
+        use ironrdp_pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
+        use ironrdp_rdpdr::{NoopRdpdrBackend, Rdpdr, pdu::RdpdrPdu};
+        use ironrdp_rdpdr::pdu::efs::{DeviceIoRequest, MajorFunction, MinorFunction, VersionAndIdPdu, VersionAndIdPduKind, VERSION_MINOR_12};
+
+        let options = Options { server_name: "test".into(), width: 800, height: 600, client_name: "test".into(), certificate: None, scale: None };
+        let cfg = config(&options, &mut Method::RemoteScreen);
+        let connector = ClientConnector::new(cfg, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        let mut connector = Playback::Local(Box::new(|_| {})).configure(connector, DrdynvcClient::new());
+        let devices = connector.get_static_channel_processor::<Rdpdr>().unwrap();
+        assert!(devices.downcast_backend::<NoopRdpdrBackend>().is_some());
+        let channel = connector.static_channels.get_by_type_mut::<Rdpdr>().unwrap();
+        let mut process = |pdu: RdpdrPdu| {
+            let payload = encode_vec(&pdu).unwrap();
+            let mut frame = encode_vec(&ChannelPduHeader {
+                length: u32::try_from(payload.len()).unwrap(),
+                flags: ChannelControlFlags::FLAG_FIRST | ChannelControlFlags::FLAG_LAST,
+            }).unwrap();
+            frame.extend(payload);
+            channel.process(&frame).unwrap()
+        };
+        let id = |kind| RdpdrPdu::VersionAndIdPdu(VersionAndIdPdu {
+            version_major: 1, version_minor: VERSION_MINOR_12, client_id: 1234, kind,
+        });
+        assert_eq!(process(id(VersionAndIdPduKind::ServerAnnounceRequest)).len(), 2);
+        let replies = process(id(VersionAndIdPduKind::ServerClientIdConfirm));
+        assert_eq!(replies.len(), 1);
+        let bytes = replies[0].encode_unframed_pdu().unwrap();
+        assert!(matches!(decode::<RdpdrPdu>(&bytes).unwrap(), RdpdrPdu::ClientDeviceListAnnounce(msg) if msg.device_list.is_empty()));
+        assert!(process(RdpdrPdu::UserLoggedon).is_empty());
+        // MS-RDPEFS ignores unannounced device IDs before dispatching any operation.
+        for major_function in [MajorFunction::Create, MajorFunction::Read, MajorFunction::Write, MajorFunction::DeviceControl] {
+            let request = DeviceIoRequest { device_id: 1, file_id: 1, completion_id: 1, major_function, minor_function: MinorFunction::from(0) };
+            assert!(process(RdpdrPdu::DeviceIoRequest(request)).is_empty());
+        }
+    }
+
+    #[test]
     fn a_region_is_copied_opaque_and_marked() {
         let mut image = DecodedImage::new(PixelFormat::RgbA32, 4, 3);
         let mut screen = crate::Screen::default();
@@ -831,4 +904,10 @@ mod tests {
         assert_eq!(credssp_failure(&status(0xC000_0224)), Failure::PasswordExpired);
         assert_eq!(credssp_failure(&status(0xC000_015B)), Failure::AccountRestricted { nstatus: 0xC000_015B });
     }
+}
+
+// One session per worker thread. TLS can read ahead, so this is the arrival
+// time of the latest tunnel chunk read, not a per-byte TCP timestamp.
+thread_local! {
+    pub(super) static TUNNEL_READ: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
