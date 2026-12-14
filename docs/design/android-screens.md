@@ -669,3 +669,23 @@ touch. A second frame adds the side pane with a diff beside the chat.
   desktop reads them on the host.
 - **The renderer row** under Window: Android has one renderer, so the row shows only what is in
   use.
+
+## Desktop video test scenes (developer build only)
+
+The [offline scene](../14-android.md#viewer-local-video-test) uses the connected desktop
+layout with a synthetic picture and an optional offline thread panel. There is no launcher
+or control in the shipping UI. The same desktop View paints the picture, local video and
+then the pointer. The key row, chat and menus stay above the View. Covering the keyboard,
+opening the dock or turning the phone changes the available area.
+
+* With default placement the pattern fits a rectangle in remote pixels. Pinch to zoom
+  the desktop, then move its virtual cursor toward an edge to pan. The picture and video
+  move together. With `--ez clip true` the right quarter of the remote rectangle is
+  hidden. The remaining cells keep their original positions.
+* With `--ez floating true` drag anywhere inside the pattern to move it, or drag its
+  lower-right corner to resize it. These touches stay local. Touches outside the tile
+  still drive the desktop. The corner uses the shared phone touch metric. Positions
+  scale with the available pane and stay within its bounds.
+* Check `--ez dock true` in portrait (thread below) and landscape (thread at right),
+  then drag the divider. Float the thread and reopen it from the bubble. Repeat in
+  full screen. The test thread has static text and no connection.
