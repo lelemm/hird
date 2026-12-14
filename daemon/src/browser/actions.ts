@@ -251,14 +251,19 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
     case "screenshot": {
       const format = action.format ?? "png";
       if (format !== "png" && format !== "jpeg") throw pageError("format is png or jpeg.");
-      let area: { x: number; y: number; width: number; height: number } | undefined;
-      if (action.selector) {
-        // RECT_JS gives page coordinates; the picture's origin is in viewport coordinates.
-        const r = await evaluated(tab, callExpr(RECT_JS, { ref: null, selector: action.selector }));
-        const scroll = await evaluated(tab, { expression: "({ x: scrollX, y: scrollY })", returnByValue: true });
-        area = { x: Number(r.x) - Number(scroll?.x ?? 0), y: Number(r.y) - Number(scroll?.y ?? 0), width: Number(r.width), height: Number(r.height) };
-      }
-      return { kind, ...(await tab.agent().pictures.capture(tab.send, format, area, tab.frames?.())) };
+      // A picture takes its turn in the tab's input queue: finding an element scrolls the page,
+      // which must not happen under a drag, and a picture taken mid-drag would show it half done.
+      const side = tab.agent();
+      return { kind, ...(await side.input.run(async () => {
+        let area: { x: number; y: number; width: number; height: number } | undefined;
+        if (action.selector) {
+          // RECT_JS gives page coordinates; the picture's origin is in viewport coordinates.
+          const r = await evaluated(tab, callExpr(RECT_JS, { ref: null, selector: action.selector }));
+          const scroll = await evaluated(tab, { expression: "({ x: scrollX, y: scrollY })", returnByValue: true });
+          area = { x: Number(r.x) - Number(scroll?.x ?? 0), y: Number(r.y) - Number(scroll?.y ?? 0), width: Number(r.width), height: Number(r.height) };
+        }
+        return side.pictures.capture(tab.send, format, area, tab.frames?.());
+      })) };
     }
     case "click": {
       // A click by ref or selector finds its element in its turn in the queue; a point is used as given.

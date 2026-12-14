@@ -296,3 +296,23 @@ test("a placeholder frame is not a picture: the ordinary picture when no usable 
   await o.capture(p.send, "jpeg", undefined, source([offered[0]]));
   assert.equal(p.shots.length, 1, "only placeholders: the ordinary picture");
 });
+
+test("a selector picture waits for a drag in flight on the same tab", async () => {
+  const { runOnTab, agentSide } = await import("../src/browser/actions.js");
+  const sent: string[] = [];
+  const send = async (method: string, params?: any) => {
+    sent.push(method === "Input.dispatchMouseEvent" ? params.type : method);
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 640, clientHeight: 480, pageX: 0, pageY: 0, zoom: 1, scale: 1 }, visualViewport: { clientWidth: 640 } };
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: "L", url: "http://x/" } } };
+    if (method === "Runtime.evaluate") return { result: { value: { x: 10, y: 10, width: 50, height: 50 } } };
+    if (method === "Page.captureScreenshot") return { data: PNG_1x1 };
+    return {};
+  };
+  const side = agentSide(send, () => "tb-1");
+  const tab = { send, state: () => ({ tab: "tb-1", url: "http://x/", title: "", loading: false }), diagnostics: () => [],
+    navigate: async () => {}, history: async () => {}, waitLoad: async () => ({ tab: "tb-1", url: "", title: "", loading: false }), agent: () => side } as any;
+  const dragging = runOnTab(tab, { kind: "drag", tab: "tb-1", path: [{ x: 0, y: 0 }, { x: 200, y: 0 }] } as any);
+  const picture = runOnTab(tab, { kind: "screenshot", tab: "tb-1", selector: "#x" } as any);
+  await Promise.all([dragging, picture]);
+  assert.ok(sent.indexOf("Runtime.evaluate") > sent.indexOf("mouseReleased"), sent.join(" "));
+});
