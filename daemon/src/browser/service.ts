@@ -3,9 +3,9 @@
 // that is not running, and carries out agents' `browser_*` tools in a paired profile, with no
 // window or phone attached. Listing tabs needs nothing more; everything else needs the user's
 // permission for that thread and that profile, asked in the thread (P680).
-import { browserPasskeyScript, PASSKEY_BINDING, PASSKEY_CONTROL, PASSKEY_LEASE_MS, PASSKEY_NOTICE } from "./passkeys.js";
 import fs from "node:fs";
 import path from "node:path";
+import { browserPasskeyScript, PASSKEY_BINDING, PASSKEY_CONTROL, PASSKEY_LEASE_MS, PASSKEY_NOTICE } from "./passkeys.js";
 import type {
   BrowserAction, BrowserCallParams, BrowserCallResult, BrowserTab, TargetBrowser, TargetBrowserCastParams, TargetBrowserInputParams,
   TargetBrowserListResult, TargetBrowserProfile, TargetBrowserThreadState,
@@ -642,7 +642,7 @@ export class TargetBrowserService {
     tab.passkeyBlocked = false;
     try {
       const result = await conn.call("debugger.attachWithPasskeyGuard", {
-        tabId: tab.tabId, source: browserPasskeyScript, binding: PASSKEY_BINDING,
+        tabId: tab.tabId, source: browserPasskeyScript(), binding: PASSKEY_BINDING,
         control: `globalThis[${JSON.stringify(PASSKEY_CONTROL)}]?.`, leaseMs: PASSKEY_LEASE_MS,
       });
       tab.passkeyBlocked ||= result?.passkeyBlocked === true;

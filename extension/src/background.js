@@ -282,12 +282,17 @@ async function detach(tabId) {
   const guard = passkeyGuards.get(tabId);
   stopPasskeyGuard(guard);
   if (guard) {
-    await Promise.all([...guard.sessions.values()].map(async session => {
+    const cleanup = Promise.all([...guard.sessions.values()].map(async session => {
       if (session.script) {
         await cdp(session.target, "Page.removeScriptToEvaluateOnNewDocument", { identifier: session.script }).catch(() => {});
       }
-      await setPasskeyLease(guard, session, false);
+      if (passkeyGuards.get(tabId) === guard) await setPasskeyLease(guard, session, false);
     }));
+    // A blocked renderer cannot keep the browser attached on disconnect.
+    // If restoration cannot run now, the shim's lease expires on its own.
+    let deadline;
+    await Promise.race([cleanup, new Promise(resolve => { deadline = setTimeout(resolve, 1000); })]);
+    clearTimeout(deadline);
   }
   try { await chrome.debugger.detach({ tabId }); }
   finally {
@@ -360,6 +365,7 @@ async function call(socket, m) {
 
 chrome.debugger.onEvent.addListener((src, method, params) => {
   onPasskeyEvent(src, method, params);
+  if (method === "Runtime.bindingCalled" && params.name === passkeyGuards.get(src.tabId)?.binding) return;
   if (!src.sessionId) send({ t: "event", name: "debugger.event", tabId: src.tabId, method, params });
 });
 chrome.debugger.onDetach.addListener((src, reason) => {

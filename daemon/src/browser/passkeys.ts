@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 // The wrapper rejects public-key requests before Chromium waits for a device.
 // The virtual authenticator environment is the browser-side guard for code
 // that already captured the native methods or bypasses this page-world shim.
@@ -7,11 +9,16 @@ export const PASSKEY_BINDING = "__hirdPasskeyBlocked";
 export const PASSKEY_CONTROL = "__hirdPasskeyControl";
 export const PASSKEY_LEASE_MS = 10_000;
 
-export function passkeyScript(report: string, leaseMs: number): string {
+export function passkeyScript(report: string, leaseMs: number, attachment = randomUUID()): string {
   return `(() => {
   const key = ${JSON.stringify(PASSKEY_CONTROL)};
+  const attachment = ${JSON.stringify(attachment)};
   const previous = globalThis[key];
-  if (typeof previous === 'function') { previous(true); return; }
+  if (typeof previous === 'function') {
+    if (previous(true, attachment)) return;
+    // A new debugger session can arrive before the previous lease expires.
+    previous(false);
+  }
   const ctor = Object.getOwnPropertyDescriptor(globalThis, 'PublicKeyCredential');
   const proto = globalThis.CredentialsContainer?.prototype;
   if (!proto || !ctor) return;
@@ -37,12 +44,15 @@ export function passkeyScript(report: string, leaseMs: number): string {
     }
     if (globalThis[key] === control) delete globalThis[key];
   };
-  const control = active => {
-    if (!active) { restore(); return; }
-    if (!leaseMs) return;
-    expires = now() + leaseMs;
-    clearTimeout(timer);
-    timer = setTimeout(restore, leaseMs);
+  const control = (active, owner = attachment) => {
+    if (!active) { restore(); return true; }
+    if (owner !== attachment) return false;
+    if (leaseMs) {
+      expires = now() + leaseMs;
+      clearTimeout(timer);
+      timer = setTimeout(restore, leaseMs);
+    }
+    return true;
   };
   const active = () => now() < expires;
   const denied = DOMException;
@@ -70,7 +80,7 @@ export function passkeyScript(report: string, leaseMs: number): string {
 })()`;
 }
 
-export const browserPasskeyScript = passkeyScript(
+export const browserPasskeyScript = () => passkeyScript(
   `globalThis[${JSON.stringify(PASSKEY_BINDING)}]?.bind(globalThis, '') ?? (() => {})`,
   PASSKEY_LEASE_MS,
 );
