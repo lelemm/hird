@@ -19,6 +19,7 @@ struct Feedback {
     total: Duration,
     count: usize,
     fast: bool,
+    gap: Duration,
 }
 
 impl Default for Feedback {
@@ -28,6 +29,7 @@ impl Default for Feedback {
             total: Duration::ZERO,
             count: 0,
             fast: false,
+            gap: Duration::ZERO,
         }
     }
 }
@@ -45,20 +47,30 @@ impl Feedback {
         self.total = Duration::ZERO;
         if mean < Duration::from_millis(4) {
             self.fast = true;
+            self.gap = Duration::ZERO;
             *window = 4;
             return;
         }
         if self.fast {
+            self.base = Duration::MAX;
             self.fast = false;
             *window = 8;
             return;
         }
         let delay = mean.saturating_sub(self.base);
-        if delay < Duration::from_millis(32) {
+        if delay < Duration::from_millis(24) {
             *window = (*window + 1).min(32);
-        } else if delay > Duration::from_millis(45) {
+        } else if delay > Duration::from_millis(34) {
             *window = window.saturating_sub(1).max(1);
         }
+        // Relearn the path after a permanent RTT increase. At one
+        // outstanding piece no earlier picture fragment can be ahead.
+        if *window == 1 {
+            self.base = Duration::MAX;
+        }
+        // Space bulk writes to avoid echoing a burst of credits as a
+        // burst of picture data. The writer still selects priority traffic.
+        self.gap = (mean / u32::try_from(*window).unwrap_or(1)).min(Duration::from_millis(20));
     }
 }
 
@@ -67,6 +79,7 @@ pub(super) struct Pictures {
     stream: StreamId,
     window: usize,
     ready: bool,
+    next: Instant,
     sent: VecDeque<Instant>,
     feedback: Option<Feedback>,
     frames: VecDeque<Vec<u8>>,
@@ -79,6 +92,7 @@ impl Pictures {
             stream: StreamId(stream.0 | PICTURE_FRAGMENT_BIT),
             window,
             ready: false,
+            next: Instant::now(),
             sent: VecDeque::new(),
             feedback: None,
             frames: VecDeque::new(),
@@ -89,7 +103,7 @@ impl Pictures {
     pub(super) fn adaptive(stream: StreamId) -> Self {
         Self {
             feedback: Some(Feedback::default()),
-            ..Self::new(stream, 12)
+            ..Self::new(stream, 24)
         }
     }
 
@@ -104,7 +118,17 @@ impl Pictures {
 
     pub(super) fn credit(&mut self, tx: &Sender, bytes: &[u8]) {
         match bytes {
-            [0] if !self.ready => self.ready = true,
+            [0] if !self.ready => {
+                self.ready = true;
+                if let Some(f) = &mut self.feedback {
+                    let elapsed = self.next.elapsed();
+                    // Ready includes viewer scheduling. Use only a bounded
+                    // fraction for startup until piece credits take over.
+                    if elapsed > Duration::from_millis(10) {
+                        f.gap = (elapsed / 12).min(Duration::from_millis(8));
+                    }
+                }
+            }
             [1] => {
                 let Some(sent) = self.sent.pop_front() else {
                     return;
@@ -133,8 +157,10 @@ impl Pictures {
             let mut piece = Vec::with_capacity(1 + end - self.offset);
             piece.push(u8::from(last));
             piece.extend_from_slice(&frame[self.offset..end]);
-            tx.opaque_data(self.stream, piece)?;
-            self.sent.push_back(Instant::now());
+            let at = self.next.max(Instant::now());
+            tx.paced_data(self.stream, piece, at)?;
+            self.sent.push_back(at);
+            self.next = at + self.feedback.as_ref().map_or(Duration::ZERO, |f| f.gap);
             self.offset = end;
             if last {
                 self.frames.pop_front();
@@ -149,6 +175,28 @@ impl Pictures {
 mod tests {
     use super::*;
     use crate::attach_writer::{self, Packet};
+
+    #[test]
+    fn feedback_tracks_queue_delay_and_recovers_after_a_path_change() {
+        let mut f = Feedback::default();
+        let mut window = 3;
+        let mut flight = |delay, window: &mut usize| {
+            for _ in 0..*window {
+                f.sample(Duration::from_millis(delay), window);
+            }
+        };
+        flight(100, &mut window);
+        assert_eq!(window, 4);
+        for _ in 0..3 {
+            flight(200, &mut window);
+        }
+        assert_eq!(window, 1);
+        flight(200, &mut window);
+        assert_eq!(window, 2);
+        flight(1, &mut window);
+        assert_eq!(window, 4);
+        assert!(f.fast && f.gap.is_zero());
+    }
 
     #[test]
     fn ready_once_and_one_credit_per_fragment() {

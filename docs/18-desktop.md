@@ -674,20 +674,26 @@ result. Without confirmation the old picture transport applies. Ordinary opens
 continue to use that path.
 
 For a grant, the reader sends one byte `0` on the picture id ORed with
-`0x40000000` after installing the route. This grants four fragments. The hub
+`0x40000000` after installing the route. This starts a per-viewer window. The hub
 sends each original opaque picture DATA frame on that id as ordered pieces of
-4,096 bytes (the final piece may be shorter), each prefixed by 0 for more or 1
+1 KiB (32 KiB on fast links, shorter final pieces allowed), each prefixed by 0 for more or 1
 for final. A one-byte `1` from the reader returns one fragment credit. The
 reader reconstructs the original frame before waking the viewer. The picture
 decoder, reference and one ACK per complete picture stay the same, including
 the lossless fallback. Hiding retires the route.
 
 A full-size 512 KiB tile piece occupies about 4.2 seconds at 1 Mbit/s. The
-fragment window bounds the picture bytes already ahead of a priority message
-on that stream to 16 KiB plus headers. At 1 Mbit/s that is about 131 ms of
-serialization. Other traffic, link stalls and the underlying TCP path can add
-delay. Run `cargo test -p hird-hub --lib realtime_picture_latency -- --ignored --nocapture`
-on Unix to compare 4, 8 and 16 KiB windows with unpaced delivery.
+sender measures time to each fragment credit on its monotonic clock. Once
+per window it compares mean turnaround to the fastest response and adjusts
+between one and 32 fragments, starting at 24. The window grows when excess
+turnaround is below 24 ms and shrinks above 34 ms. Space fragments by mean
+turnaround divided by the new window, capped at 20 ms, so a burst of credits
+does not delay realtime traffic. The writer services priority queues during
+this wait. Below 4 ms it uses four large pieces. Credits
+work across Unix sockets, pipes and forwarded TCP where socket tuning alone
+cannot control the next queue. Neither traffic already on the wire nor a
+blocked write can be preempted. Run `cargo test -p hird-hub --lib realtime_picture_latency -- --ignored --nocapture`
+on Unix to compare 4, 8 and 16 KiB windows with adaptive and unpaced delivery.
 
 ### Session checks
 

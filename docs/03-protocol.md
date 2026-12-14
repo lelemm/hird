@@ -1476,13 +1476,23 @@ picture fragments and their reverse credit. Classes 8–15 are reserved for
 realtime DATA with stream-specific negotiation. A receiver without a handler
 discards these frames. No new frame kind or protocol version is involved.
 
-Both writers check a priority FIFO before selecting ordinary packets. A stream
+Both writers check per-stream priority FIFOs before selecting ordinary packets. A stream
 has a bounded quota, shared by its sender clones, and can set a queue deadline.
 The connection accepts up to 128 queued priority frames of at most 65,600 bytes
 each, including any stream header. Enqueue is nonblocking and reports saturation.
 Dropping the last sender cancels its queued packets. Realtime DATA skips stream
 compression and ends the batch. A write already handed to the socket cannot be
-preempted. See [desktop flow control](18-desktop.md#paced-pictures-p717-proposed).
+preempted. Picture credits have their own 64 slots.
+
+Messages up to 2,048 bytes go first among stream heads. For larger messages
+round-robin across streams after each piece. Class 5 uses the low 28 bits as
+a wrapping sequence and carries the original stream, byte offset and total
+(three little-endian u32 values) followed by up to 4,075 bytes. Zero total
+with no body cancels a matching prefix. Class 6 echoes the sequence with
+empty DATA. Each direction permits one outstanding piece including framing
+(4 KiB maximum), even for the last piece. This keeps short audio frames
+moving during a larger transfer. FIFO order within one stream still applies.
+See [desktop flow control](18-desktop.md#paced-pictures-p717-proposed).
 
 ## Versioning and compatibility
 

@@ -202,6 +202,12 @@ impl Sender {
         self.push(&self.bulk, Packet::OpaqueData(stream, bytes))
     }
 
+    // For paced bulk only, queue time is the earliest eligible instant.
+    pub(crate) fn paced_data(&self, stream: StreamId, bytes: Vec<u8>, at: Instant) -> Result<(), ()> {
+        self.load.queue.push();
+        self.bulk.send((at, Packet::OpaqueData(stream, bytes))).map_err(|_| self.load.queue.cancel())
+    }
+
     pub(crate) fn pieces(&self) -> Pieces {
         Pieces::new(&self.control)
     }
@@ -250,6 +256,7 @@ pub(crate) struct Receiver {
     bulk: mpsc::UnboundedReceiver<Queued>,
     terminal: mpsc::UnboundedReceiver<Queued>,
     reply: mpsc::UnboundedReceiver<Queued>,
+    delayed: Option<Queued>,
     burst: usize,
 }
 
@@ -277,6 +284,7 @@ pub(crate) fn channel() -> (Sender, Receiver) {
             bulk: b,
             terminal: t,
             reply: r,
+            delayed: None,
             burst: 0,
         },
     )
@@ -324,7 +332,12 @@ impl Receiver {
             return Some(packet);
         }
         self.burst = 0;
-        self.reply.try_recv().or_else(|_| self.ordinary.try_recv()).or_else(|_| self.bulk.try_recv()).ok()
+        self.reply.try_recv().or_else(|_| self.ordinary.try_recv()).ok().or_else(|| {
+            let packet = self.delayed.take().or_else(|| self.bulk.try_recv().ok())?;
+            if packet.0 <= Instant::now() { return Some(packet); }
+            self.delayed = Some(packet);
+            None
+        })
     }
 
     /// `first` and whatever else is ready, as runs of encoded frames in wire order. A packet
@@ -367,6 +380,7 @@ impl Receiver {
                     return Some(packet);
                 }
             }
+            let deadline = self.delayed.as_ref().map(|q| q.0);
             tokio::select! {
                 biased;
                 Some(event) = self.control.recv() => {
@@ -379,7 +393,15 @@ impl Receiver {
                 Some(packet) = self.terminal.recv() => { self.burst += 1; return Some(packet); }
                 Some(packet) = self.reply.recv() => { self.burst = 0; return Some(packet); }
                 Some(packet) = self.ordinary.recv() => { self.burst = 0; return Some(packet); }
-                Some(packet) = self.bulk.recv() => { self.burst = 0; return Some(packet); }
+                _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at.into()).await; } }, if deadline.is_some() => {
+                    self.burst = 0;
+                    return self.delayed.take();
+                }
+                Some(packet) = self.bulk.recv(), if deadline.is_none() => {
+                    self.burst = 0;
+                    if packet.0 <= Instant::now() { return Some(packet); }
+                    self.delayed = Some(packet);
+                }
                 else => return None,
             }
         }
