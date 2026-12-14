@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn one_profile_names_the_machine_several_name_the_profile_and_unusable_ones_are_hidden() {
-        let one = TargetPane { machine: "Cloud PC".into(), profiles: vec![profile("p1", "Microsoft Edge · Work", true, true)], using: None };
+        let one = TargetPane { machine: "Cloud PC".into(), profiles: vec![profile("p1", "Microsoft Edge · Work", true, true)], using: None, serves_agents: false };
         let rows = link_open_rows("https://example.com/a", Some(&one), true, true);
         let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, ["Open in Cloud PC", OPEN_HERE, OPEN_DEFAULT]);
@@ -81,7 +81,7 @@ mod tests {
             profile("p1", "Microsoft Edge · Work", true, false),
             profile("p2", "Google Chrome · Default", false, false),
             profile("p3", "Microsoft Edge · Personal", false, true),
-        ], using: None };
+        ], using: None, serves_agents: false };
         let rows = link_open_rows("http://intranet.local/", Some(&several), false, true);
         let labels: Vec<_> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, ["Open in Cloud PC · Microsoft Edge · Work", "Open in Cloud PC · Microsoft Edge · Personal", OPEN_DEFAULT]);
