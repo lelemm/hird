@@ -130,7 +130,7 @@ pub(super) fn serve(
                 }
                 send(Frame {
                     event: Event::Ack,
-                    ..frame.clone()
+                    ..frame
                 })?;
                 endpoint.acked(&frame, Instant::now());
                 if let Some(l) = activity {

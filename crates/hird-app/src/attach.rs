@@ -164,6 +164,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_promoted_wake_candidate_keeps_the_device_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut old = HubAttach::stuck();
+        old.consent = Some(crate::teams_consent::Consent::open(dir.path()));
+        old.set_teams_consent(true);
+        let mut candidate = HubAttach::stuck();
+        assert!(!candidate.teams_consent());
+        candidate.inherit_consent(&old);
+        assert!(candidate.teams_consent());
+        candidate.set_teams_consent(false);
+        assert!(!old.teams_consent(), "one consent, shared");
+        // A replacement from an attach that has none keeps its own.
+        let none = HubAttach::stuck();
+        candidate.inherit_consent(&none);
+        candidate.set_teams_consent(true);
+        assert!(candidate.teams_consent());
+    }
+
+    #[test]
     fn a_remote_hubs_build_mismatch_names_the_pc_and_never_suggests_replacing_it() {
         let paths = HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let remote = AttachConfig::remote("desk.tailnet.ts.net:47380".into(), paths.clone());
@@ -529,6 +548,14 @@ impl HubAttach {
         });
         if let Err(e) = spawned && let Ok(mut g) = slot.lock() { g.error = Some(e.to_string()); }
         Self { slot, outbox: VecDeque::new(), consent: None }
+    }
+
+    /// Keep this device's Teams consent across a replaced attach to the same hub (a wake
+    /// candidate is created without one).
+    pub(crate) fn inherit_consent(&mut self, from: &HubAttach) {
+        if from.consent.is_some() {
+            self.consent.clone_from(&from.consent);
+        }
     }
 
     pub(crate) fn screen_woke(&self) {
