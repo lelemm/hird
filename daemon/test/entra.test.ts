@@ -1,3 +1,4 @@
+import { PASSKEY_NOTICE } from "../src/browser/passkeys.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
@@ -50,7 +51,14 @@ test("Windows PowerShell uses absolute paths, URL input is inert stdin data", ()
   assert.ok(!/\$profile\b/i.test(script));
   assert.ok(!script.includes("INJECT") && !script.includes(redirect));
   const data = script.match(/FromBase64String\('([a-zA-Z0-9+/=]+)'\)/)![1];
-  assert.equal(JSON.parse(Buffer.from(data, "base64").toString()).authorize, url);
+  const config = JSON.parse(Buffer.from(data, "base64").toString());
+  assert.equal(config.authorize, url);
+  assert.equal(config.passkeyNotice, PASSKEY_NOTICE);
+  assert.ok(config.passkeyScript.includes(config.passkeyMessage));
+  assert.match(script, /Frame\.add_WebMessageReceived\(\$onPasskey\)/);
+  assert.match(script, /CallDevToolsProtocolMethodAsync\('WebAuthn.enable','\{"enableUI":false\}'\)/);
+  assert.ok(script.indexOf("AddScriptToExecuteOnDocumentCreatedAsync") < script.indexOf("$core.Navigate"));
+  assert.match(script, /\$eventArgs.WebMessageAsJson -ceq \$config.passkeyMessage/);
   assert.match(script, /CoreWebView2EnvironmentOptions\]::new\(\$null,\$null,\$null,\$true,\$null\)/);
   assert.ok(script.indexOf("Get-FileHash -InputStream") < script.indexOf("[IO.Compression.ZipArchive]"));
   assert.ok(script.endsWith("}\n\n"));

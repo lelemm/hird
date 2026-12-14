@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { release } from "node:os";
 import { win32 } from "node:path";
+import { passkeyScript, PASSKEY_NOTICE } from "../browser/passkeys.js";
 import { RpcError } from "../protocol/rpc.js";
 
 export function powershellPath(platform = process.platform, kernel = release(), root = process.env.SystemRoot): string | undefined {
@@ -212,18 +213,45 @@ $core.add_NavigationStarting({
         $outcome.value = $eventArgs.Uri
     }
 })
+$stage = 'passkeys'
+$notice = [Windows.Forms.Label]::new()
+$notice.Dock = 'Bottom'
+$notice.Height = 56
+$notice.Text = $config.passkeyNotice
+$notice.Visible = $false
+$form.Controls.Add($notice)
+$notice.BringToFront()
+$passkey = @{ blocked = $false }
+$onPasskey = {
+    param($sender,$eventArgs)
+    if (!$passkey.blocked -and $eventArgs.WebMessageAsJson -ceq $config.passkeyMessage) {
+        $passkey.blocked = $true
+        $notice.Visible = $true
+    }
+}
+# WebView-level messages are raised for the main document. Frames receive
+# their own event, including a FrameCreated event for their immediate children.
+$onFrame = {
+    param($sender,$eventArgs)
+    $eventArgs.Frame.add_WebMessageReceived($onPasskey)
+    $eventArgs.Frame.add_FrameCreated($onFrame)
+}
+$core.add_WebMessageReceived($onPasskey)
+$core.add_FrameCreated($onFrame)
+[void](Wait-WebView ($core.CallDevToolsProtocolMethodAsync('WebAuthn.enable','{"enableUI":false}')))
+[void](Wait-WebView ($core.AddScriptToExecuteOnDocumentCreatedAsync($config.passkeyScript)))
 $stage = 'navigation'
 $core.Navigate($config.authorize)
 $clock.Restart()
 while (!$outcome.value) {
     [Windows.Forms.Application]::DoEvents()
-    if ($form.IsDisposed) { $outcome.value = 'cancelled'; break }
-    if (!$form.Visible -and $clock.Elapsed.TotalSeconds -ge 6) {
+    if ($form.IsDisposed) { $outcome.value = if ($passkey.blocked) { 'passkeyBlocked' } else { 'cancelled' }; break }
+    if (!$form.Visible -and ($passkey.blocked -or $clock.Elapsed.TotalSeconds -ge 6)) {
         $form.Show()
         # P624/P625: start the in-process WebView cast here once framed
         # bidirectional stdio exists. Never open a remote debugging port.
     }
-    if ($clock.Elapsed.TotalSeconds -ge 120) { $outcome.value = 'needsUser'; break }
+    if ($clock.Elapsed.TotalSeconds -ge 120) { $outcome.value = if ($passkey.blocked) { 'passkeyBlocked' } else { 'needsUser' }; break }
     Start-Sleep -Milliseconds 20
 }
 $result = $outcome.value
@@ -245,7 +273,12 @@ export function signInScript(authorize: string, redirect: string) {
   // The daemon knows the unique directory too, so a child terminated on
   // disconnect or timeout gets a second cleanup after its handles close.
   const folder = paths + `$userData = Join-Path $profiles '${randomUUID()}'\n`;
-  const data = Buffer.from(JSON.stringify({ authorize, redirect, sdk: SDK })).toString("base64");
+  const marker = randomUUID();
+  const report = `globalThis.chrome.webview.postMessage.bind(globalThis.chrome.webview, ${JSON.stringify(marker)})`;
+  const data = Buffer.from(JSON.stringify({
+    authorize, redirect, sdk: SDK, passkeyScript: passkeyScript(report, 0),
+    passkeyMessage: JSON.stringify(marker), passkeyNotice: PASSKEY_NOTICE,
+  })).toString("base64");
   const script = block(folder + `
 $config = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${data}')) | ConvertFrom-Json
 $stage = 'download'
@@ -270,7 +303,9 @@ export async function openWebView(authorize: string, redirect: string, signal: A
     throw e;
   });
   if (result === "cancelled") throw cancelled();
-  if (result === "needsUser") throw new RpcError("entra_needs_user", "Sign in on the target once, then try again.");
+  if (result === "passkeyBlocked") throw new RpcError("entra_needs_user", PASSKEY_NOTICE);
+  if (result === "needsUser") throw new RpcError("entra_needs_user", "The sign-in on the target needs you: sign in there once, then try again.");
+  if (result === "passkeys") throw blocked("The WebView2 runtime could not suppress native passkey prompts.");
   if (result === "download" || result === "hash") throw new RpcError("internal_error", "Could not download and verify the WebView2 SDK.");
   if (result === "cleanup") throw new RpcError("internal_error", "Could not clear the WebView profile. Remove sign-in files in Settings.");
   if (!result.startsWith(redirect + "?")) throw blocked("Windows could not start the WebView2 sign-in window.");

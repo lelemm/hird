@@ -3,7 +3,7 @@
   "name": "HIRD browser bridge",
   "description": "Lets HIRD on this machine show and drive this browser profile's tabs, after you pair it.",
   "version": "0.0.0",
-  "minimum_chrome_version": "118",
+  "minimum_chrome_version": "125",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArcH+QkBUvbnf8sYl+bGqEWtQo6kdQSSN7YMLwF8mR7rwwjcNzFmazmjkWtlyLu5HiEYyfgrCDOhznwXFT/PYOt7nBM6m8Vi1RHajkuxqQOOns5iyVGT0PriU6Bx4pI8RcUlyCOp4H6DgCKvmQQJ2xpijj1Yf54+f2uizrYCAY8dxiMc674pi4aFxTbnsB1MSATGqBx7WLfBXmAsNAW7/5NbWjd9SpLe4oQG3fKbhCMEhCEWNEjFBfLgOT3kQh0hp8fxsKwB63cROvETQYjS0EfdofWQq+Awwp1K4LKItf1JV/JUdSA5QHvehqS88kZif8aNUwjKyU73ulizDXS/w4QIDAQAB",
   "permissions": [
     "debugger",

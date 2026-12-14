@@ -707,6 +707,15 @@ confirmed.
   declines the server's Initiate Multitransport Request. It opens no UDP socket and accepts
   no inbound connection. The decline is a short message on the existing TLS connection, so
   this adds no new boundary. A server that asks anyway gets `E_ABORT`.
+- Target passkey suppression (P730) uses an empty virtual authenticator environment and a
+  page-world shim for tabs while HIRD's debugger is attached and for the lifetime of an Entra
+  WebView on the target. It passes no credential data out of the page. It signals only that
+  a public-key request was blocked. Normal detach restores the page shim and Chromium removes
+  virtual mode. Browser-side Cancel or debugger loss can leave the shim in existing documents
+  for up to ten seconds pending lease expiry. HIRD changes no profile settings or policy.
+  Sites can fall back to methods with weaker phishing resistance. An organisation that
+  requires a passkey or security key can refuse sign-in; the user can sign in on the machine
+  with its native prompt instead.
 - The first certificate of a discovered endpoint is trusted without asking (P695).
 - A malicious or compromised SSH server the user added and confirmed can attack the `hirdd` it
   runs and see that target's threads; it must not be able to reach other targets or the host

@@ -441,8 +441,23 @@ the user's browser profile ── HIRD extension ── WebSocket, dialled ─�
 | Which browser | HIRD's own engine on the PC or phone | The user's own Chrome, Edge, Chromium or Brave on the target, in a profile they paired, with its sign-ins and its machine's policies |
 | An agent's `browser_*` tools with no client attached | "No HIRD window is open" | Carried out by `hirdd` in a paired profile: listing tabs unasked, anything else once the user allowed that thread (P680) |
 | Network | The PC's or the phone's (target-local addresses through HIRD's tunnel) | Everything leaves from the target, as that browser always does |
-| What a page sees | An ordinary browser | An ordinary browser: `navigator.webdriver` is false (spike). The user sees the browser's bar "… started debugging this browser · Cancel" while HIRD drives a tab |
+| What a page sees | An ordinary browser | `navigator.webdriver` is false (spike). HIRD suppresses native passkeys while attached (P730). The user sees the browser's bar "… started debugging this browser · Cancel" while HIRD drives a tab |
 | A tap or a scroll | Handled on the device | A round trip on the link (about 1 s on a 1 Mbit/s phone link; spike) |
+
+### Passkeys while HIRD drives a tab (P730)
+
+HIRD cannot display or operate an operating-system passkey or security-key prompt in a cast.
+While HIRD's debugger is attached, the tab uses an empty DevTools virtual authenticator
+environment and its pages see WebAuthn as unavailable. This applies to agent-driven and cast
+tabs, including child frames. Public-key credential requests reject with `NotAllowedError`
+so a site can offer another sign-in method. The cast shows one notice when a request is blocked.
+
+Releasing the debugger restores native authentication. On browser-side **Cancel** or debugger
+loss, Chromium removes the virtual environment, and the document shim expires within ten
+seconds; a new document has the normal APIs immediately. Use the site's available in-page
+methods, or sign in on the target if the organisation requires a passkey or security key.
+This uses the existing debugger permission and needs a browser with flat child debugger
+sessions (Chromium 125 or newer).
 
 <a id="browsers-and-profiles-p623"></a>
 

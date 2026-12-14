@@ -192,6 +192,11 @@ device itself can satisfy that. So the page runs in one of two places:
   (proven on a Cloud PC on 2026-12-10, even when started over a non-interactive SSH session), and
   the device satisfies Conditional Access; `hirdd` reports the join state (`dsregcmd /status`,
   no administrator) so the desktop can say why a sign-in asks for more.
+  Before navigating, the host disables native WebAuthn prompts for this WebView (P730)
+  and exposes WebAuthn as unavailable in the page and its frames. If the page requests
+  a passkey or security key anyway, the host shows the same notice as the target browser
+  cast. HIRD carries the notice to the desktop step if the sign-in ends without a redirect.
+  The site and administrator determine which in-page sign-in methods are available.
 - **In the client's own browser** when the target cannot host it: the browser host's off-screen
   tab in the egui window ([11](11-preview.md#the-browser-host)), the system WebView on Android,
   or, without either, the system browser, with the final `…/nativeclient?code=…` address pasted

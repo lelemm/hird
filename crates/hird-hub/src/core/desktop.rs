@@ -851,10 +851,7 @@ impl Core {
                 self.desktop_connect(desktop, hird_rdp::Method::Entra(Box::new(login)));
             }
             Err(e) => {
-                // `entra_needs_user`: the page did not finish by itself; showing it needs the cast.
-                let needs_user = e.code == ErrorCode::EntraNeedsUser;
-                let message = if needs_user { "The sign-in on the target needs you: sign in there once, then try again.".to_owned() } else { e.message };
-                self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, message)));
+                self.desktop_set(desktop, DesktopState::Failed, Some(failure(DesktopFailureKind::Entra, e.message)));
             }
         }
     }

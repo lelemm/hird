@@ -5,6 +5,7 @@
 // Needs a browser that still loads an unpacked extension from the command line (Microsoft Edge
 // or Chromium; branded Chrome stopped in version 137). Without one the browser tests skip.
 // HIRD_TEST_BROWSER names the program explicitly.
+import { PASSKEY_NOTICE } from "../src/browser/passkeys.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
@@ -175,10 +176,45 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
         // CI runners (Ubuntu 24.04) forbid the unprivileged user namespaces Chromium's sandbox needs.
         ...(process.env.CI ? ["--no-sandbox", `--enable-logging=stderr`, `--log-file=${path.join(work, "browser.log")}`] : [])] }]),
   };
+  // Run at document start in the top page and in a cross-site iframe.
+  const checkPasskeys = `async () => {
+    const auth = globalThis.PublicKeyCredential;
+    const get = { challenge: new Uint8Array(32), timeout: 60000 };
+    const create = { ...get, rp: { name: "HIRD test" }, user: { id: new Uint8Array([1]), name: "test", displayName: "Test" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }] };
+    const result = await Promise.race([
+      Promise.all([
+        navigator.credentials.get({ publicKey: get }).catch(e => e.name),
+        navigator.credentials.get({ publicKey: get, mediation: "conditional" }).catch(e => e.name),
+        navigator.credentials.create({ publicKey: create }).catch(e => e.name),
+        navigator.credentials.create({ password: { id: "test", password: "synthetic" } }).then(c => c?.type).catch(e => e.name),
+      ]),
+      new Promise(resolve => setTimeout(() => resolve("still waiting for browser"), 1000)),
+    ]);
+    return [typeof auth, (await auth?.isConditionalMediationAvailable()) ?? false, result];
+  }`;
+  const blocked = ["undefined", false, ["NotAllowedError", "NotAllowedError", "NotAllowedError", "password"]];
+  const checked = new Map<string, unknown>();
+  let restored = false;
   // A page for the tools.
   const page = http.createServer((q, r) => {
     if (q.url === "/ping") { r.end("pong"); return; }
+    const request = new URL(q.url!, "http://localhost");
+    if (request.pathname === "/checked") {
+      checked.set(request.searchParams.get("from")!, JSON.parse(request.searchParams.get("result")!));
+      r.end();
+      return;
+    }
+    if (request.pathname === "/restored") { restored = true; r.end(); return; }
     r.writeHead(200, { "content-type": "text/html" });
+    if (request.pathname === "/passkeys" || request.pathname === "/passkey-frame") {
+      const name = request.pathname;
+      const iframe = name === "/passkeys" ? `<iframe src="http://localhost:${(page.address() as { port: number }).port}/passkey-frame" allow="publickey-credentials-get *; publickey-credentials-create *"></iframe>` : "";
+      r.end(`<!doctype html><title>Passkeys</title><script>
+        (${checkPasskeys})().then(result => fetch('/checked?from=${name}&result=' + encodeURIComponent(JSON.stringify(result))));
+      </script>${iframe}`);
+      return;
+    }
     r.end(`<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Spike page</title><h1>Hello</h1><input id=name placeholder="Your name"><button onclick="document.title='clicked'">Go</button>
 <script>console.log('page says hi'); fetch('/ping');</script>`);
   });
@@ -303,6 +339,22 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   const before = notes.filter(n => n.method === "targetBrowser/frame" && n.params.cast === "c1").length;
   await until("a new frame after the client's acknowledgement", () => notes.filter(n => n.method === "targetBrowser/frame" && n.params.cast === "c1").length > before);
   assert.equal((await service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression: "navigator.webdriver" } } as any) as any).value, false);
+  const castEval = (expression: string) => service.call({ threadId: thread2, action: { kind: "eval", tab: castTab, expression } } as any) as Promise<any>;
+  await service.userTab(thread2, { kind: "navigate", tab: castTab, url: url + "passkeys" } as any);
+  await until("the passkey checks in both frames", () => checked.size === 2, 15_000);
+  assert.deepEqual(checked.get("/passkeys"), blocked);
+  assert.deepEqual(checked.get("/passkey-frame"), blocked);
+  const reports = () => notes.filter(n => n.method === "targetBrowser/castState" && n.params.cast === "c1" && n.params.notice);
+  await until("a notice on the cast", () => reports().length, 5000);
+  assert.deepEqual(reports().map(n => n.params.notice), [PASSKEY_NOTICE]);
+
+  await castEval(`void setInterval(async () => {
+    if (typeof PublicKeyCredential === 'function' && await PublicKeyCredential.isConditionalMediationAvailable()) fetch('/restored');
+  }, 100)`);
+  const castTabId = [...(service as any).tabs.values()].find((x: any) => x.name === castTab).tabId;
+  const castConnection = service.bridge.connections.get(pairingId)!;
+  await castConnection.call("debugger.detach", { tabId: castTabId });
+  await until("the same document to regain native WebAuthn after detach", () => restored, 4000);
   await service.uncast("c1");
   // Stopping closes the thread's tabs there, as a host handoff does.
   assert.deepEqual((await service.use(thread2, undefined)).tabs, []);
@@ -317,6 +369,9 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   assert.notEqual(heldTab, undefined, "a tab was held when hirdd stopped");
   const conn = [...service.bridge.connections.values()][0]!;
   await assert.rejects(conn.call("debugger.detach", { tabId: heldTab }), /not attached|No/i, "already released");
+  assert.equal((await service.call({
+    threadId: thread, action: { kind: "eval", tab, expression: "typeof PublicKeyCredential" },
+  } as any) as any).value, "undefined", "reattaching the same tab reinstalls suppression");
   // The grant outlives the restart: no request this time (the new service has no way to ask).
   const again = await service.call({ threadId: thread, action: { kind: "open", url } } as any) as any;
   assert.equal(again.title, "Spike page");
@@ -364,7 +419,7 @@ test("a tab that cannot be driven leaves nothing behind, and a revoked thread is
     call: async (op: string) => {
       calls.push(op);
       if (op === "windows.create") return { windowId: 9, tabs: [{ tabId: 5, url: "about:blank", title: "" }] };
-      if (op === "debugger.attach" && refuseAttach) throw new Error("Cannot attach to this target.");
+      if (op === "debugger.attachWithPasskeyGuard" && refuseAttach) throw new Error("Cannot attach to this target.");
       if (op === "tabs.update") setTimeout(() => (service as any).onEvent(fake, { name: "tabs.updated", tabId: 5, url: "http://x/", title: "X", status: "complete" }), 5);
       return {};
     },

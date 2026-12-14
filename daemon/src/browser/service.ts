@@ -3,6 +3,7 @@
 // that is not running, and carries out agents' `browser_*` tools in a paired profile, with no
 // window or phone attached. Listing tabs needs nothing more; everything else needs the user's
 // permission for that thread and that profile, asked in the thread (P680).
+import { browserPasskeyScript, PASSKEY_BINDING, PASSKEY_CONTROL, PASSKEY_LEASE_MS, PASSKEY_NOTICE } from "./passkeys.js";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -71,6 +72,8 @@ interface AgentTab {
   loadStarted?: number;
   busySeen: boolean;
   attached: boolean;
+  attaching?: Promise<void>;
+  passkeyBlocked?: boolean;
   events: Diagnostic[];
   /** The JSON size of `events`, and of each, for the byte budget. */
   eventBytes?: number;
@@ -101,7 +104,7 @@ export class TargetBrowserService {
   private readonly threadsFile: string;
   private readonly replacements = new Map<string, Promise<void>>();
   private readonly pendingCasts = new Set<TargetBrowserCastParams>();
-  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab }>();
+  private readonly casts = new Map<string, { cast: Cast; tab: AgentTab; passkeyReported?: boolean }>();
   private readonly tabsTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly opts: TargetBrowserOptions) {
@@ -157,7 +160,7 @@ export class TargetBrowserService {
   private async onConnected(c: Connection): Promise<void> {
     c.on("event", (m: any) => this.onEvent(c, m));
     c.on("close", () => {
-      for (const t of this.tabs.values()) if (t.pairing === c.pairing.id) t.attached = false;
+      for (const t of this.tabs.values()) if (t.pairing === c.pairing.id) { t.attached = false; t.passkeyBlocked = false; }
       for (const [id, x] of this.casts) if (x.tab.pairing === c.pairing.id) void this.endCast(id, "The browser profile disconnected.");
       this.profileChanged(c.pairing.id);
     });
@@ -601,6 +604,7 @@ export class TargetBrowserService {
     }
     if (cast.stopped) return;
     this.opts.broadcast("targetBrowser/castState", { cast: id, url: tab.url, title: tab.title, loading: tab.loading });
+    if (tab.passkeyBlocked) this.reportPasskeyBlock(id);
   }
 
   async uncast(id: string): Promise<void> {
@@ -630,18 +634,35 @@ export class TargetBrowserService {
     return { tab: t.name, url: t.url, title: t.title, loading: t.loading };
   }
 
-  private async attach(conn: Connection, tab: AgentTab): Promise<void> {
+  private attach(conn: Connection, tab: AgentTab): Promise<void> {
+    return tab.attaching ??= this.attachOnce(conn, tab).finally(() => { tab.attaching = undefined; });
+  }
+
+  private async attachOnce(conn: Connection, tab: AgentTab): Promise<void> {
+    tab.passkeyBlocked = false;
     try {
-      await conn.call("debugger.attach", { tabId: tab.tabId });
+      const result = await conn.call("debugger.attachWithPasskeyGuard", {
+        tabId: tab.tabId, source: browserPasskeyScript, binding: PASSKEY_BINDING,
+        control: `globalThis[${JSON.stringify(PASSKEY_CONTROL)}]?.`, leaseMs: PASSKEY_LEASE_MS,
+      });
+      tab.passkeyBlocked ||= result?.passkeyBlocked === true;
     } catch (e) {
-      if (!/already attached/i.test((e as Error).message)) {
-        throw new RpcError("internal_error", `The browser would not let HIRD drive this tab: ${(e as Error).message}`);
+      const message = (e as Error).message;
+      if (message === "unknown operation debugger.attachWithPasskeyGuard") {
+        throw new RpcError("internal_error", "Update the HIRD browser extension before driving this tab.");
       }
+      throw new RpcError("internal_error", `The browser would not let HIRD drive this tab: ${message}`);
     }
+    if (!conn.open) throw new RpcError("internal_error", "The browser profile disconnected while attaching.");
     tab.attached = true;
-    for (const m of ["Page.enable", "Runtime.enable", "Network.enable"]) {
-      await conn.call("debugger.send", { tabId: tab.tabId, method: m }).catch(() => { /* reported on use */ });
-    }
+    await conn.call("debugger.send", { tabId: tab.tabId, method: "Network.enable" }).catch(() => { /* reported on use */ });
+  }
+
+  private reportPasskeyBlock(cast: string): void {
+    const active = this.casts.get(cast);
+    if (!active || active.cast.stopped || active.passkeyReported) return;
+    active.passkeyReported = true;
+    this.opts.broadcast("targetBrowser/castState", { cast, notice: PASSKEY_NOTICE });
   }
 
   private driver(conn: Connection, tab: AgentTab): TabDriver {
@@ -696,7 +717,13 @@ export class TargetBrowserService {
       case "debugger.detach":
         // The user pressed Cancel on the browser's bar, or the tab went away.
         tab.attached = false;
+        tab.passkeyBlocked = false;
         for (const [id, x] of this.casts) if (x.tab === tab) void this.endCast(id, "The browser stopped HIRD from showing this tab (Cancel on its bar).");
+        break;
+      case "debugger.passkeyBlocked":
+        if (!tab.attached && !tab.attaching) break;
+        tab.passkeyBlocked = true;
+        for (const [id, x] of this.casts) if (x.tab === tab) this.reportPasskeyBlock(id);
         break;
       case "debugger.event":
         for (const x of this.casts.values()) if (x.tab === tab) x.cast.onEvent(m.method, m.params ?? {});
