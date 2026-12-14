@@ -139,8 +139,9 @@ The local hub then runs as the `systemd --user` unit `hird-hub.service` from a c
 ([17](17-updates.md#on-this-computer-on-linux)).
 For a per-user install, the window can [download and install updates](#updating-on-linux-p436).
 
-Desktop viewer builds require Rust 1.94 or later, CMake and Ninja for bundled
-Opus. On Linux, install the ALSA and PipeWire/SPA development headers, pkg-config
+The workspace declares Rust 1.94 for SlimCore. The locked egui desktop stack
+requires Rust 1.95 or later. Desktop viewer builds also need CMake and Ninja
+for bundled Opus. On Linux, install the ALSA and PipeWire/SPA development headers, pkg-config
 and libclang for the bindings. On Debian or Ubuntu, the packages are
 `libasound2-dev libpipewire-0.3-dev libspa-0.2-dev pkg-config libclang-dev cmake ninja-build`.
 For Windows GNU cross-builds, also install the MinGW-w64 GCC and binutils.
