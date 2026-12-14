@@ -8184,7 +8184,7 @@ export interface TargetBrowserThreadState {
    * has not chosen the device's browser. Clients offer **Use this device's browser instead**.
    * Absent from older daemons.
    */
-  servesAgents?: boolean;
+  servesAgents?: boolean | null;
   /**
    * The thread's tabs there, oldest first.
    */

@@ -1160,7 +1160,7 @@ mod tests {
         assert!(browsers.closed_target.is_empty());
 
         let state = hird_protocol::TargetBrowserThreadState {
-            thread_id: "thread".into(), pairing: None, connected: true, connected_tabs: None, serves_agents: false,
+            thread_id: "thread".into(), pairing: None, connected: true, connected_tabs: None, serves_agents: None,
             tabs: vec![hird_protocol::BrowserTab { tab: "second".into(), url: "http://x/".into(), title: "Back".into(), loading: false }],
         };
         browsers.sync_target(&key, Some(&state));
@@ -1182,7 +1182,7 @@ mod tests {
         browsers.sync_target(&key, None);
         assert_eq!(browsers.areas[&key].tabs.len(), 1);
         let state = |pairing: Option<&str>, tabs: Vec<Remote>| State {
-            thread_id: "th".into(), pairing: pairing.map(Into::into), connected: true, connected_tabs: None, tabs, serves_agents: false };
+            thread_id: "th".into(), pairing: pairing.map(Into::into), connected: true, connected_tabs: None, tabs, serves_agents: None };
         let tab = Remote { tab: "tb-1".into(), url: "http://x/".into(), title: "X".into(), loading: false };
         browsers.sync_target(&key, Some(&state(Some("p"), vec![tab])));
         let t = &browsers.areas[&key].tabs[0];

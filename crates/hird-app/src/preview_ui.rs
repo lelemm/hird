@@ -622,7 +622,7 @@ pub(crate) fn target_menu(client: &hird_core::client::Client, key: &ThreadKey) -
     Some(pane_view::TargetPane {
         machine, profiles: tb.paired(&key.target),
         using: thread.and_then(|s| s.pairing.clone()),
-        serves_agents: thread.is_some_and(|s| s.serves_agents),
+        serves_agents: thread.is_some_and(|s| s.serves_agents == Some(true)),
     })
 }
 
