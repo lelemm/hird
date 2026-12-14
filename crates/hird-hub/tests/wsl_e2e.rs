@@ -65,7 +65,7 @@ fn a_windows_hub_runs_a_turn_in_wsl_on_the_fake_provider() {
     std::fs::write(paths.settings_file(), r#"{"targets":[],"hub":{"always":false,"idleExitSecs":300}}"#).unwrap();
     let daemon_home = format!("/tmp/hird-e2e-{}", std::process::id());
     let target_env = format!(
-        "HIRD_HOME={daemon_home};HIRD_FAKE_PROVIDER=1;HIRD_CODEX_PROVIDER=0;HIRD_CLAUDE_PROVIDER=0;HIRD_IDLE_TIMEOUT_MS=5000"
+        "HIRD_HOME={daemon_home};HIRD_FAKE_PROVIDER=1;HIRD_CODEX_PROVIDER=0;HIRD_CLAUDE_PROVIDER=0;HIRD_AGY_PROVIDER=0;HIRD_IDLE_TIMEOUT_MS=5000"
     );
 
     let hub = match std::env::var_os("HIRD_TEST_EXE") {

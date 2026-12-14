@@ -88,6 +88,7 @@ impl Rig {
             // Never let this test probe or start the user's real harnesses.
             ("HIRD_CODEX_PROVIDER", "0".into()),
             ("HIRD_CLAUDE_PROVIDER", "0".into()),
+            ("HIRD_AGY_PROVIDER", "0".into()),
             ("HIRD_HOME", self.daemon_home.join(".hird").into()),
             ("HIRD_SOCKET", self.socket.clone().into()),
             ("HIRD_IDLE_TIMEOUT_MS", "3000".into()),

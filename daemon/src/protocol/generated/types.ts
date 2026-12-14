@@ -341,7 +341,7 @@ export interface AutomaticResolution {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type BackendKind = "daemon" | "sdk";
+export type BackendKind = "daemon" | "sdk" | "acp";
 
 /**
  * Whether `hirdd` found the harness's backend process (a daemon) already running or
@@ -356,7 +356,7 @@ export type BackendOrigin = "foundRunning" | "startedByHird";
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type BackendPreference = "auto" | "daemon" | "sdk";
+export type BackendPreference = "auto" | "daemon" | "sdk" | "acp";
 
 /**
  * One branch a new worktree can start from (`worktree/branches`, P613): a local branch

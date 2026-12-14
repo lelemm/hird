@@ -13,7 +13,7 @@ import type { Daemon } from "../src/session/daemon.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 
-const OPTS = { mesh: { waitMaxMs: 3000, permissionWaitMs: 1500, remotePollMs: 200, tickMs: 0 }, env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRDD_TARGET_BROWSERS: "[]" } };
+const OPTS = { mesh: { waitMaxMs: 3000, permissionWaitMs: 1500, remotePollMs: 200, tickMs: 0 }, env: { HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_AGY_PROVIDER: "0", HIRDD_TARGET_BROWSERS: "[]" } };
 
 interface FakeTab { tabId: number; windowId: number; url: string; title: string; status: string }
 

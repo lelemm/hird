@@ -1,6 +1,6 @@
 # 04 — Providers
 
-A **provider kind** is a harness HIRD can drive (`codex`, `claude`). A **provider instance** is
+A **provider kind** is a harness HIRD can drive (`codex`, `claude`, `agy`). A **provider instance** is
 one configured endpoint of that kind on a target. Providers run inside `hirdd`; the Rust side
 sees them only through the contract below.
 
@@ -114,6 +114,7 @@ separate directory.
 | --- | --- |
 | `codex` | The Codex daemon. **1.** use the one that is running → **2.** otherwise start it, then use it. |
 | `claude` | The Claude Agent SDK. (A daemon backend is a reserved slot; see [below](#daemon-backend-reserved).) |
+| `agy` | Antigravity CLI over ACP (`agy acp --process-per-session`, backend `acp`). |
 
 Rules:
 
@@ -419,6 +420,7 @@ providers declare it. How each harness is given the server is the provider's bus
 | --- | --- | --- |
 | Codex | An MCP server entry in that thread's configuration, launching the `hirdd mcp` bridge | `developerInstructions` on `thread/start` |
 | Claude Code | An in-process MCP server (`type: "sdk"`) on that thread's `query()` | an appended system prompt |
+| Antigravity (`agy`) | A stdio entry in `mcpServers` on `session/new`, `session/resume`, and `session/fork`, launching the `hirdd mcp` bridge | `_meta.antigravity.systemPrompt.append` on session open |
 
 A provider must also be able to **start a turn from a message that did not come from the
 user** — that is how an incoming agent message wakes an idle thread. Both can: it is an
@@ -509,6 +511,7 @@ harness's names as before.
 | --- | --- | --- |
 | Claude Code | `plan` "Plan only" → `readOnly`; `default` "Ask before acting", `dontAsk` "Don't ask" → `ask`; `acceptEdits` "Accept edits", `auto` "Auto" → `auto`; `bypassPermissions` "Bypass permissions" → `fullAccess` | `PermissionMode` in the Agent SDK's `sdk.d.ts` 0.3.329: "'default' - Standard behavior, prompts for dangerous operations. 'acceptEdits' - Auto-accept file edit operations. 'bypassPermissions' - Bypass all permission checks … 'plan' - Planning mode, no actual tool execution. 'dontAsk' - Don't prompt for permissions, deny if not pre-approved. 'auto' - Use a model classifier to approve/deny permission prompts." The bundled Claude Code 2.1.329 `--help` lists the same `--permission-mode` choices (`manual` is its alias for `default`). `dontAsk` never acts on anything the user has not allowed, so it is `ask`, not `fullAccess`. |
 | Codex | `codex:read-only` "Read only" → `ask`; `codex:auto` "Auto" → `auto`; `codex:full-access` "Full access" → `fullAccess` | codex-cli 0.172.0: `--sandbox` takes `read-only`, `workspace-write`, `danger-full-access`; `--ask-for-approval` `on-request`, `never`. Its preset texts: Read Only "Codex can read files in the current workspace. Approval is required to edit files or access the internet." (it asks: `ask`, not `readOnly`); Auto "Codex can read and edit files in the current workspace, and run commands. Approval is required to access the internet or edit other files."; Full Access "Codex can edit files outside this workspace and access the internet without asking for approval." Codex's *Approve for me* (auto-review) is not offered by `hirdd`. |
+| Antigravity (`agy`) | `plan` "Plan" → `readOnly`; `default` "Default" → `ask`; `accept-edits` "Accept edits" → `auto` (`edits`); `auto` "Auto" → `auto` (`judged`) | `agy acp` 1.5.30 `session/new` `modes.availableModes` / `configOptions[id="mode"]`: read at runtime; `auto` is offered only when OS sandbox and account allow it. `agy acp` has no per-session `fullAccess` mode. |
 | Fake | `fake-ask` → `ask`; `fake-auto` → `auto`; or whatever `FAKE_MODES` says | — |
 
 A project's default tier (P628, Proposed) uses the same declarations: a draft in the project

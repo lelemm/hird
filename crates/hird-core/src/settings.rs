@@ -804,6 +804,12 @@ pub fn providers_view(state: &AppState, target: &TargetId) -> Option<ProvidersVi
                     }
                     facts.push("SDK".to_owned());
                 }
+                BackendKind::Acp => {
+                    if !version.is_empty() {
+                        facts.push(version);
+                    }
+                    facts.push("ACP".to_owned());
+                }
                 BackendKind::Unknown(b) => facts.push(format!("{b} {version}").trim().to_owned()),
             }
             // SEAM (wire field missing): whether hirdd found the daemon running or started it

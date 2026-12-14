@@ -172,6 +172,7 @@ fn cast_latency_through_the_real_hub() {
         .with_env("HIRD_FAKE_PROVIDER", "1")
         .with_env("HIRD_CODEX_PROVIDER", "0")
         .with_env("HIRD_CLAUDE_PROVIDER", "0")
+        .with_env("HIRD_AGY_PROVIDER", "0")
         .with_env("HIRD_HOME", daemon_home.join(".hird"))
         .with_env("HIRD_SOCKET", work.join("d.sock"))
         .with_env("HIRD_IDLE_TIMEOUT_MS", "3000")
@@ -417,7 +418,7 @@ fn private_hub_for_a_phone() {
     args.extend(std::env::var("HIRD_CAST_ARGS").unwrap_or_default().split_whitespace().map(str::to_owned));
     let browsers = json!([{ "id": "edge", "name": "Test browser", "userDataDir": udd, "executable": browser.to_string_lossy(), "args": args }]);
     let mut local = LocalConfig { runtime: "node".into(), bundle, env: vec![], inherit_stderr: false, build: None, install_files: vec![] }
-        .with_env("HIRD_FAKE_PROVIDER", "1").with_env("HIRD_CODEX_PROVIDER", "0").with_env("HIRD_CLAUDE_PROVIDER", "0")
+        .with_env("HIRD_FAKE_PROVIDER", "1").with_env("HIRD_CODEX_PROVIDER", "0").with_env("HIRD_CLAUDE_PROVIDER", "0").with_env("HIRD_AGY_PROVIDER", "0")
         .with_env("HIRD_HOME", daemon_home.join(".hird")).with_env("HIRD_SOCKET", work.join("d.sock"))
         .with_env("HIRD_IDLE_TIMEOUT_MS", "3000").with_env("HOME", &daemon_home)
         .with_env("HIRDD_TARGET_BROWSERS", browsers.to_string());

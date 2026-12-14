@@ -182,6 +182,7 @@ fn android_emulator_rig() {
         .with_env("HIRD_FAKE_PROVIDER", "1")
         .with_env("HIRD_CODEX_PROVIDER", "0")
         .with_env("HIRD_CLAUDE_PROVIDER", "0")
+        .with_env("HIRD_AGY_PROVIDER", "0")
         .with_env("HIRD_HOME", daemon_home.join(".hird"))
         .with_env("HIRD_SOCKET", dir.join("d.sock"))
         .with_env("HIRD_IDLE_TIMEOUT_MS", "3000")

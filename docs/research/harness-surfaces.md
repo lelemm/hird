@@ -1496,3 +1496,47 @@ verified on Windows.
   is newer than the running app server, since a restart runs the package. It is not offered
   when only the CLI is newer than the daemon (a restart would start the same package again);
   The owner then decided that Update updates both the CLI and the package (P674, below).
+
+## Antigravity CLI (`agy acp`, verified 2026-12-14)
+
+Checked against installed `agy` **1.5.30** (`Antigravity ACP Server`), with scratch sessions
+under `/tmp` deleted afterwards via `agy conversations clean --yes <id>`:
+
+- **Transport & flags:** `agy acp --process-per-session --disable-telemetry` speaks ACP v1
+  (newline-delimited JSON-RPC 2.0) over `stdin`/`stdout`. Passing `--gemini-dir <parent>` and
+  `--app-data-dir <name>` isolates credentials and conversations to `<parent>/<name>` (default
+  `~/.gemini/antigravity-cli`).
+- **`initialize`:** returns `agentInfo.version` (`1.5.30`), `authMethods`, `agentCapabilities`
+  (`loadSession`, `promptCapabilities: { image, audio, embeddedContext }`,
+  `sessionCapabilities: { list, load, resume, fork, close, additionalDirectories }`,
+  `mcpCapabilities: { http }`, and `_meta.antigravity: { tier, systemPrompt: { append },
+  autoReview, turnUsage }`).
+- **Authentication:** `initialize` succeeds when signed out; `session/list` and `session/new`
+  fail with JSON-RPC error `-32000` (`Authentication required`).
+- **Models, thinking levels, and modes:** `session/new` returns `models.availableModels`,
+  `modes.availableModes` (`default`, `accept-edits`, `auto`, `plan`), `configOptions`
+  (`model`, `thought_level`, `mode`), and `_meta.antigravity.tier`. Calling
+  `session/set_config_option` for `model` returns the selected model's `thought_level` options
+  immediately without LLM calls; `probe()` closes and cleans its throwaway session via
+  `agy conversations clean --yes <id>`.
+- **Turns & streaming:** `session/prompt` accepts `text` and base64 `image` blocks, returns
+  `{ stopReason, usage }`, and streams `session/update` notifications (`agent_thought_chunk`,
+  `agent_message_chunk`, `tool_call`, `tool_call_update` with `diff` / `content`, `plan`,
+  `session_info_update`, `usage_update` with `used`, `size`, and `_meta.antigravity.turnUsage`,
+  `config_option_update`, `available_commands_update`). Sending `session/prompt` during an
+  active turn steers it; `session/cancel` cancels it.
+- **Permissions & questions:** `session/request_permission` arrives with `toolCall` and
+  `options` (`allow_once`, `reject_once`, …), answered with `{ outcome: { outcome: "selected",
+  optionId } }`. `ask_question` arrives via ACP `elicitation/create` (`mode: "form"`) with
+  `requestedSchema.properties` containing `q1`, `q1_other`, … and `oneOf` choices, answered
+  with `{ action: "accept", content }` or `{ action: "decline" }`.
+- **Mesh MCP & system prompt:** `mcpServers` stdio entries on `session/new` / `session/resume`
+  / `session/fork` launch the `hirdd mcp` bridge (which handles `server/discover` → `-32601`,
+  then `initialize`, `tools/list`, `tools/call`). MCP calls arrive as `call_mcp_tool` with
+  `args: { ServerName, ToolName, Arguments }` and trigger `session/request_permission`.
+  `_meta.antigravity.systemPrompt.append` appends the mesh identity block cleanly.
+- **History, fork, delete, usage:** `session/load` replays history via `session/update`
+  (`user_message_chunk`, `agent_thought_chunk`, `tool_call`, `agent_message_chunk`);
+  `session/resume` resumes without replay; `session/fork` creates a native fork;
+  `agy conversations clean --yes <id>` deletes a conversation; `agy usage --json` reports
+  `5h` and `weekly` quota buckets per model group.

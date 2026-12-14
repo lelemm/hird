@@ -27,6 +27,8 @@ open_enum! {
         Daemon = "daemon",
         /// An SDK running the harness as a child of `hirdd` (Claude Agent SDK).
         Sdk = "sdk",
+        /// An Agent Client Protocol (ACP) server running over stdio (`agy acp`).
+        Acp = "acp",
     }
 }
 
@@ -50,6 +52,8 @@ open_enum! {
         Daemon = "daemon",
         /// The SDK only.
         Sdk = "sdk",
+        /// The ACP stdio server only.
+        Acp = "acp",
     }
 }
 
