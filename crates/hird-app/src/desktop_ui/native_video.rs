@@ -2,7 +2,7 @@
 //! worker and register the completed texture on the renderer's UI thread.
 use eframe::{egui_wgpu::Renderer, wgpu};
 use egui::{Context, Id, TextureId, epaint::mutex::RwLock};
-use hird_core::desktop_media::{Frame, MAX_STREAMS};
+use hird_core::desktop_media::{Frame, MAX_STREAMS, half, reduction};
 use std::sync::{Arc, Weak};
 
 pub(crate) struct Gpu {
@@ -41,6 +41,8 @@ pub(super) struct Uploads {
     gpu: Arc<Gpu>,
     pool: [Vec<Arc<wgpu::Texture>>; MAX_STREAMS],
     generations: [Option<u64>; MAX_STREAMS],
+    previous: Option<wgpu::SubmissionIndex>,
+    scratch: Vec<u8>,
 }
 
 impl Uploads {
@@ -49,6 +51,8 @@ impl Uploads {
             gpu: ctx.data(|d| d.get_temp::<Weak<Gpu>>(key()))?.upgrade()?,
             pool: Default::default(),
             generations: Default::default(),
+            previous: None,
+            scratch: Vec::new(),
         })
     }
 
@@ -63,12 +67,31 @@ impl Uploads {
 
     pub(super) fn clear(&mut self, index: usize) {
         self.pool[index].clear();
+        self.scratch = Vec::new();
     }
 
-    pub(super) fn upload(&mut self, index: usize, f: &Frame) -> NativeImage {
+    pub(super) fn upload(&mut self, index: usize, f: &Frame, projected_width: i32) -> NativeImage {
+        // Only reduce when the destination cannot use the finer samples.
+        // The first frame and actual-size views upload at source resolution.
+        let factor = reduction(f.width, f.height, projected_width);
+        let rgba = if factor == 1 {
+            &f.rgba[..]
+        } else {
+            let len = f.rgba.len() / 4;
+            let extra = if factor == 4 { len / 4 } else { 0 };
+            self.scratch.resize(len + extra, 0);
+            let (first, second) = self.scratch.split_at_mut(len);
+            half(&f.rgba, first, f.width as usize);
+            if factor == 4 {
+                half(first, second, f.width as usize / 2);
+                &*second
+            } else {
+                &*first
+            }
+        };
         let size = wgpu::Extent3d {
-            width: f.width,
-            height: f.height,
+            width: f.width / factor,
+            height: f.height / factor,
             depth_or_array_layers: 1,
         };
         let pool = &mut self.pool[index];
@@ -99,10 +122,10 @@ impl Uploads {
         };
         self.gpu.queue.write_texture(
             texture.as_image_copy(),
-            &f.rgba,
+            rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(f.width * 4),
+                bytes_per_row: Some(size.width * 4),
                 rows_per_image: None,
             },
             size,
@@ -113,10 +136,13 @@ impl Uploads {
         }
     }
 
-    // Flush even if the UI stops presenting. Bound outstanding staging
-    // allocations to this batch. This fence is never waited on by the UI.
-    pub(super) fn finish(&self) -> bool {
-        let submission = self.gpu.queue.submit([]);
+    // Submit before publication. Queue order protects reads on the UI
+    // submission. Wait only for the previous batch to bound staging memory
+    // even if presentation stops. The UI never waits for this fence.
+    pub(super) fn finish(&mut self) -> bool {
+        let Some(submission) = self.previous.replace(self.gpu.queue.submit([])) else {
+            return true;
+        };
         self.gpu
             .device
             .poll(wgpu::PollType::Wait {
