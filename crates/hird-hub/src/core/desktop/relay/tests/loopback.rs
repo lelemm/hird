@@ -263,7 +263,7 @@ async fn run_calls(samples: u64) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let wake = Arc::new(Notify::new());
     let signal = wake.clone();
-    let viewer =
+    let mut viewer =
         HubClient::connect_tcp(listener.local_addr().unwrap(), move || signal.notify_one())
             .unwrap();
     let (socket, _) = listener.accept().await.unwrap();
