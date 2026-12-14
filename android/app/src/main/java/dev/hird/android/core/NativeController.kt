@@ -45,7 +45,7 @@ object NativeController {
     /** Formats the ongoing notification across this phone's saved hub controllers. */
     external fun ongoing(hubsJson: String): String
 
-    /** On-demand synthetic codec and disabled device gate check for instrumentation. */
+    /** On-demand synthetic codec and disabled device gate check. Available in debug JNI builds. */
     external fun teamsMediaSynthetic(host: org.slimcore.media.MediaHost, codec: Class<*>)
 
     external fun stop(handle: Long)

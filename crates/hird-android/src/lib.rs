@@ -44,7 +44,7 @@
 //! thread is safe: it finishes on the controller it already holds.
 
 mod bridge;
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", debug_assertions))]
 mod teams_media;
 
 use std::collections::BTreeMap;
@@ -250,7 +250,7 @@ pub mod exports {
         env.new_string(frame).map_or(std::ptr::null_mut(), jni::objects::JString::into_raw)
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(all(target_os = "android", debug_assertions))]
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_hird_android_core_NativeController_teamsMediaSynthetic(
         mut env: JNIEnv<'_>,
