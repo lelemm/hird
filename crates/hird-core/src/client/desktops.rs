@@ -198,6 +198,7 @@ impl Client {
     }
     pub fn desktop_resize(&mut self, size: Size) {
         if let Some(stream) = self.desktops.stream {
+            self.desktops.layout(crate::desktops::LayoutEvent::Requested, std::time::Instant::now());
             self.desktop_request(
                 n::DESKTOP_RESIZE,
                 json!(DesktopResizeParams {

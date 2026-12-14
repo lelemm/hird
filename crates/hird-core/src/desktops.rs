@@ -12,6 +12,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Display Control layout changes kept for the Teams trace: Windows has been measured closing a
+/// dynamic channel it writes to during a reactivation, so a Teams close is read against them.
+pub const LAYOUT_EVENTS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutEvent {
+    /// This viewer asked the hub for another desktop size.
+    Requested,
+    /// The connected desktop's size changed (the reactivation finished on the hub).
+    Applied,
+}
+
 pub const OBSERVE_TEAMS: &str = "Observe Teams media offer (experimental)";
 pub const OBSERVE_TEAMS_HELP: &str = "Applies on the next connection. This won’t restart the session. HIRD has no media engine yet. Observing the offer may degrade Teams calls.";
 
@@ -68,6 +80,8 @@ pub struct Desktops {
     pub(crate) pointer: Option<DesktopPointerParams>,
     pub(crate) generation: u64,
     pub(crate) opening: bool,
+    /// The most recent layout changes, for the Teams trace.
+    pub(crate) layouts: VecDeque<(Instant, LayoutEvent)>,
     // A legacy hub sends each band as an independent picture.
     pub(crate) frames: BTreeMap<StreamId, VecDeque<Vec<u8>>>,
 }
@@ -78,9 +92,30 @@ impl Desktops {
     }
 
     /// The sanitized structural trace; counts and timings only with `diagnostics`.
+    pub(crate) fn layout(&mut self, event: LayoutEvent, at: Instant) {
+        if self.layouts.len() == LAYOUT_EVENTS {
+            self.layouts.pop_front();
+        }
+        self.layouts.push_back((at, event));
+    }
+
     pub fn teams_trace(&self, diagnostics: bool) -> Option<String> {
         let v = self.relay_view.as_ref()?;
         let mut trace = v.trace.clone()?;
+        if let Some(opened) = v.opened
+            && !self.layouts.is_empty()
+        {
+            trace.push_str("layout changes (ms from the opening; negative = before it)\n");
+            for (at, event) in &self.layouts {
+                let ms = |d: Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
+                let rel = if *at >= opened { ms(*at - opened) } else { -ms(opened - *at) };
+                let kind = match event {
+                    LayoutEvent::Requested => "requested",
+                    LayoutEvent::Applied => "applied",
+                };
+                trace.push_str(&format!("layout\t{rel}\t{kind}\n"));
+            }
+        }
         if diagnostics && let Some(d) = &v.diagnostics {
             trace.push_str("diagnostics: ");
             trace.push_str(d);
@@ -231,6 +266,15 @@ impl Desktops {
                 .entries
                 .get(&entry.desktop)
                 .is_some_and(|e| e.state == DesktopState::Connected);
+            let resized = self.entries.get(&entry.desktop).is_some_and(|e| {
+                e.state == DesktopState::Connected
+                    && entry.state == DesktopState::Connected
+                    && e.width.is_some()
+                    && (e.width, e.height) != (entry.width, entry.height)
+            });
+            if resized && self.selected.as_ref() == Some(&entry.desktop) {
+                self.layout(LayoutEvent::Applied, Instant::now());
+            }
             refresh |= was_connected != (entry.state == DesktopState::Connected);
             self.entries.insert(entry.desktop.clone(), entry);
         }
@@ -437,6 +481,42 @@ mod tests {
         assert_eq!(d.rows(&state, "").len(), 1);
         assert_eq!(d.rows(&state, "beta")[0].0, first.desktop);
         assert_eq!(d.routes(&first.desktop, &state), ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn teams_trace_places_layout_changes_against_the_opening() {
+        let mut d = Desktops::default();
+        let entry = |w: u16| -> DesktopEntry {
+            serde_json::from_value(serde_json::json!({
+                "target":"lab","host":"h","port":3389,"kind":"typed","state":"connected",
+                "width":w,"height":600
+            }))
+            .unwrap()
+        };
+        let first = entry(800);
+        d.selected = Some(first.desktop.clone());
+        d.changed(DesktopChangedParams { desktop: Some(first), removed: None });
+        assert!(d.layouts.is_empty(), "the first size is not a change");
+        let opened = Instant::now();
+        d.relay_view = Some(crate::desktop_relay::RelayView {
+            trace: Some("HIRD Teams trace\n".into()),
+            opened: Some(opened),
+            ..Default::default()
+        });
+        d.layout(LayoutEvent::Requested, opened - Duration::from_millis(40));
+        d.changed(DesktopChangedParams { desktop: Some(entry(1024)), removed: None });
+        assert_eq!(d.layouts.back().map(|(_, e)| *e), Some(LayoutEvent::Applied));
+        let trace = d.teams_trace(false).unwrap();
+        assert!(trace.contains("layout\t-40\trequested"), "{trace}");
+        assert!(trace.lines().any(|l| l.starts_with("layout\t") && l.ends_with("\tapplied")), "{trace}");
+        // Bounded.
+        for _ in 0..LAYOUT_EVENTS * 2 {
+            d.layout(LayoutEvent::Requested, opened);
+        }
+        assert_eq!(d.layouts.len(), LAYOUT_EVENTS);
+        // No opening traced: no layout section.
+        d.relay_view = Some(crate::desktop_relay::RelayView { trace: Some("t\n".into()), ..Default::default() });
+        assert!(!d.teams_trace(false).unwrap().contains("layout"));
     }
 
     #[test]

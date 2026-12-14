@@ -1160,6 +1160,29 @@ peer addresses, versions or keys; no field can. **Copy trace** (egui) and
 `teamsTrace` (Android) export it as plain text. Counts and timings are
 appended only while diagnostic telemetry is on. A negotiated codec name will
 be added only when the port reports one; it reports none.
+The export also lists the last 16 Display Control layout changes this viewer
+saw, each placed in milliseconds against the traced opening (negative before
+it): `requested` when the viewer asked for another size, `applied` when the
+connected desktop's size changed. A `Closed` from the hub with no viewer close
+before it, shortly after an `applied` line, is the reactivation close below.
+
+**Known issue: a Display Control reactivation can close the Teams channel.**
+Measured on 2026-12-14 against the Windows 11 VM with a plain test DVC that the
+server writes every 20–30 ms through HIRD's generic relay channel: on HIRD's
+connection Windows closed the channel in 3 of 3 forced reactivations (the
+server-side writer gets `ERROR_PIPE_NOT_CONNECTED` right at Deactivate All); on
+FreeRDP's connection it survived 48 of 48, queued and delivered after
+finalization. So any server-to-client dynamic channel that Windows writes to
+during one of HIRD's reactivations is torn down, the Teams channel included,
+and only the server can create it again. The window is about 3 ms on a LAN and
+at least one round trip over a WAN, so a busy channel almost always loses. The
+cause is not known yet (every connect-time difference has been tried on
+FreeRDP without breaking it). Until it is fixed, a rotation or other layout
+change between connecting and a call can end the Teams channel before HIRD
+sees it, and for a real call this is a blocker. A fallback being considered,
+not built: hold Display Control layout changes while a calls opening is live,
+showing the remote at its current size (letterboxed or scaled after a
+rotation) and applying the new layout when the opening ends.
 
 The RDP worker accepts one opening at a time, tags events and commands with
 the channel id and a process-unique generation, and writes on its session
@@ -1211,7 +1234,11 @@ Serialization alone takes 524 ms for 64 KiB at 1 Mbit/s. Large messages also
 wait for piece credits. Use the P717 rig for picture contention.
 
 **Manual check after release.** On the owner's Cloud PC, with the same
-viewer and network each time:
+viewer and network each time. Keep the phone in one orientation and do not
+change the desktop's layout (rotation, split screen, folding)
+from connecting until the end of the call: a reactivation can close the Teams
+channel (the known issue above). If it does change, say so with the trace;
+its `layout` lines show when.
 
 1. Baseline: Teams setting **Off**, connect, open Teams, start a 1:1 call and
    time how long ordinary media takes to work.
