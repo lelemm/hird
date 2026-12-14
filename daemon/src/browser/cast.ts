@@ -15,6 +15,9 @@ export const STALE_MS = 17;
  * `HIRDD_CAST_WINDOW` overrides it, for measuring.
  */
 export const FRAMES_IN_FLIGHT = 2;
+/** At most this many viewport repairs of a cropped screencast per viewport, this far apart. */
+const MAX_REPAIRS = 3;
+const REPAIR_GAP_MS = 1000;
 /** After this long without a frame, the page is asked for one animation frame. */
 export const QUIET_MS = 2500;
 /** A requested animation frame that does not run in this long means the window is not drawn. */
@@ -94,6 +97,9 @@ export class Cast {
   private catchUps = 0;
   /** Counts viewport changes: a still taken across one is not shown. */
   private viewGen = 0;
+  /** Viewport repairs of a cropped screencast, per viewport. */
+  private repairs = 0;
+  private repairedAt = 0;
   private lastStill = -Infinity;
   /** The last picture sent, so an unchanged still is not sent again. */
   private lastData?: string;
@@ -196,6 +202,20 @@ export class Cast {
     await this.t.send("Emulation.setTouchEmulationEnabled", { enabled: !!v.touch, ...(v.touch ? { maxTouchPoints: 5 } : {}) });
   }
 
+  /**
+   * A tab that becomes the selected tab of its window after its viewport was set casts only the
+   * part its window shows (measured on Edge 158, X11: 984×565 of a 1280×800 page), though the
+   * page keeps its size. Setting the viewport again repairs it. Tried a few times per viewport,
+   * a second apart, so a browser that sends other sizes on purpose is not pushed for ever.
+   */
+  private checkCropped(size: { width: number; height: number }): void {
+    const { width, height } = metrics(this.viewport);
+    if ((size.width >= width && size.height >= height) || this.repairs >= MAX_REPAIRS || Date.now() - this.repairedAt < REPAIR_GAP_MS) return;
+    this.repairs++;
+    this.repairedAt = Date.now();
+    void this.applyViewport(this.viewport).catch(() => { /* the next frame tells */ });
+  }
+
   private async focusWatch(): Promise<void> {
     await this.t.send("Runtime.addBinding", { name: FOCUS_BINDING, executionContextName: FOCUS_WORLD });
     this.binding = true;
@@ -238,6 +258,7 @@ export class Cast {
       this.picture();
       const data = String(params.data ?? "");
       const size = jpegSize(data) ?? { width: this.viewport.width, height: this.viewport.height };
+      this.checkCropped(size);
       this.waiting = { session: params.sessionId, data, ...size };
       this.deliver();
       return;
@@ -431,6 +452,7 @@ export class Cast {
     if (viewport && JSON.stringify(viewport) !== JSON.stringify(this.viewport)) {
       this.viewport = viewport;
       this.viewGen++;
+      this.repairs = 0;
       await this.applyViewport(viewport).catch(() => { /* reported by the next frame */ });
       this.changed();
     }

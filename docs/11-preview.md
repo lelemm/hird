@@ -683,7 +683,10 @@ Leaving the tab or backgrounding the client stops the cast.
   the target is left alone** (never moved or resized: it is the user's own window; P732), and
   the picture has the pane's size whatever the window's (a 1600×1000 page from a 900×700
   window, measured). The window fits both CSS-pixel and device-pixel images to the pane. Each
-  frame reports its JPEG's own pixel size. A frame two pixels or less across is not shown (once, from Edge 159 on
+  frame reports its JPEG's own pixel size. When HIRD's tab becomes the selected tab of its window after the cast set
+  its viewport, Chromium casts only what the window shows (measured on Edge 158, X11: 984×565 of
+  a 1280×800 page, which also put clicks in the wrong place); a frame smaller than the viewport
+  makes `hirdd` set the viewport again, at most three times per viewport, a second apart. A frame two pixels or less across is not shown (once, from Edge 159 on
   Windows with the window minimized, the screencast sent 1×1 frames for a while; cause
   unknown): `hirdd` acknowledges it to the browser and shows a still instead.
 - **Covered, minimized or on another workspace (P732).** For the cast's life the tab has

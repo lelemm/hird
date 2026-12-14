@@ -509,3 +509,20 @@ test("two pictures in flight: the browser makes the next while one crosses, neve
   assert.deepEqual(browserAcks(), [1, 2, 3]);
   await c.stop();
 });
+
+test("a screencast cropped to the window gets its viewport set again, a few times at most", async () => {
+  const f = fake();
+  const c = new Cast("c1", "tb-1", f.target, { width: 1280, height: 800, scale: 1, mobile: false, touch: false });
+  await c.start();
+  const overrides = () => f.sent.filter(s => s.method === "Emulation.setDeviceMetricsOverride").length;
+  const before = overrides();
+  c.onEvent("Page.screencastFrame", { sessionId: 1, data: jpegHead(1280, 800) });
+  assert.equal(overrides(), before, "the right size: nothing to do");
+  await c.ack(1);
+  c.onEvent("Page.screencastFrame", { sessionId: 2, data: jpegHead(984, 565) });
+  assert.equal(overrides(), before + 1, "cropped: the viewport is set again");
+  await c.ack(2);
+  c.onEvent("Page.screencastFrame", { sessionId: 3, data: jpegHead(984, 565) });
+  assert.equal(overrides(), before + 1, "not again within a second");
+  await c.stop();
+});
