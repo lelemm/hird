@@ -65,6 +65,23 @@ android {
         }
     }
 
+    // The on-demand offline scene has its own app ID, manifest and native
+    // build. Its manifest exposes no launcher and requests no hub access.
+    if (providers.gradleProperty("mediaScene").isPresent) {
+        buildTypes.getByName("debug") {
+            applicationIdSuffix = ".media"
+            isDebuggable = false
+        }
+        sourceSets.getByName("debug") {
+            kotlin.srcDir("src/media/java")
+            jniLibs.srcDir("build/media-jni")
+        }
+        sourceSets.getByName("main") {
+            manifest.srcFile("src/media/AndroidManifest.xml")
+            jniLibs.setSrcDirs(emptyList<String>())
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -85,6 +102,14 @@ android {
     }
 }
 
+
+// The scene replaces the main manifest for this invocation. Never package
+// that manifest under the production app ID.
+if (providers.gradleProperty("mediaScene").isPresent) {
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
+        it.enable = false
+    }
+}
 
 composeCompiler {
     stabilityConfigurationFiles.add(project.layout.projectDirectory.file("compose-stability.conf"))

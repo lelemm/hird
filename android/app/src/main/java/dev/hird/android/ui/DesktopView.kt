@@ -93,9 +93,16 @@ internal class DesktopKeys {
     }
 }
 
+/** Viewer-local content shares the desktop clipping and input surface. */
+internal interface DesktopOverlay {
+    fun draw(view: DesktopView, canvas: Canvas, left: Float, top: Float, scale: Float, image: Bitmap)
+    fun touch(event: MotionEvent): Boolean
+}
+
 /** AndroidView supplies native tool types, key events and an IME input connection.
  * No text editor, undo buffer or local copy of what the user typed. */
 internal class DesktopView(context: Context, val keys: DesktopKeys) : View(context) {
+    var media: DesktopOverlay? = null
     var acknowledge: () -> Unit = {}
     var release: () -> Unit = {}
     var fullScreen: () -> Unit = {}
@@ -255,6 +262,7 @@ internal class DesktopView(context: Context, val keys: DesktopKeys) : View(conte
         canvas.scale(scale, scale)
         canvas.drawBitmap(image, 0f, 0f, paint)
         canvas.restore()
+        media?.draw(this, canvas, left, top, scale, image)
         val shape = pointer?.shape
         if (shape?.hidden == true && localTouch) {
             // Windows hides its mouse after an RDPEI contact. Mark the contact
@@ -353,6 +361,7 @@ internal class DesktopView(context: Context, val keys: DesktopKeys) : View(conte
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (media?.touch(event) == true) return true
         if (event.actionMasked == MotionEvent.ACTION_DOWN) requestFocus()
         if (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return mouse(event)
         if (direct) {

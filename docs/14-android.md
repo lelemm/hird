@@ -738,3 +738,89 @@ cutout inset. The tablet reported 1600 × 2360 in portrait and 1880 × 1400 besi
 in landscape. Windows drew a taskbar about 120 physical pixels tall on the phone and
 96 on the tablet, consistent with scaling for the two screen densities. The virtual
 pointer opened Start in all four layouts. A direct touch also opened Start on the tablet.
+
+### Viewer-local video test
+
+This developer build opens a synthetic scene in the real Compose desktop pane.
+Its separate app ID and manifest have no launcher and no connection to a hub.
+Use a test device with USB debugging, or `yaac-phone` on the Android emulator.
+Set `ANDROID_HOME`, `ANDROID_NDK_HOME` and `ANDROID_SERIAL` to the SDK, NDK
+and chosen adb device. Install the matching Rust Android target and cargo-ndk.
+From the repository root run the following for an x86-64 emulator.
+For a phone replace `x86_64` with `arm64-v8a` and use the aarch64-linux-android target.
+
+```sh
+export CARGO_BUILD_JOBS=2 CARGO_PROFILE_RELEASE_LTO=false
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+cargo ndk -t x86_64 -P 29 -o android/app/build/media-jni build --release --locked -p hird-android --features media-scene
+(cd android && ./gradlew --max-workers=2 -PmediaScene :app:assembleDebug)
+adb -s "$ANDROID_SERIAL" install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" shell am start -S -n dev.hird.android.media/dev.hird.android.ui.MediaScene --ei seconds 60 --ei streams 4 --ez dock true
+```
+
+For the [emulator measurements](18-desktop.md#android-measurements-on-yaac-phone-rust-release-opt-level-2-lto-off-16-codegen-units-non-debuggable-apk),
+the API 36 AVD used host graphics (NVIDIA RTX 2060), two cores and 2048 MiB RAM.
+Gradle built the non-debuggable scene offline with `-x :app:lintVitalDebug` because
+the lint plugin was absent from the local cache. This flag only applies to the
+measurement build. For the small filter correctness tests run
+`cargo test --locked -p hird-core --lib desktop_media::reduce::tests`.
+
+The [scene gestures](design/android-screens.md#desktop-video-test-scenes-developer-build-only)
+exercise both placements. Use `--ez script true` for two seconds of normal video,
+two seconds of transposed frames in bursts of four, four seconds of silence
+(“Paused” after two), two seconds of resumed video, then removal. Add
+`--ez busy true` to keep changing the desktop. Two pre-encoded lossless 1280 × 720
+pictures alternate through the adaptive decoder, the same JNI tile buffer and
+`DesktopTile`, the view store and `DesktopView`. The worker waits for each real draw
+acknowledgement. No RDP server or network timing is involved.
+
+The benchmark passes `--ez diagnosticTelemetry true` for this isolated scene.
+By default there is no media telemetry. Only elapsed times, sizes and counts are
+reported, never pixels. Run on demand with the screen unlocked and the app in front.
+
+```sh
+python3 android/media-bench.py
+python3 android/media-bench.py --case 720 30 1 0 --seconds 1800
+adb -s "$ANDROID_SERIAL" uninstall dev.hird.android.media
+```
+
+Read the output on the host. The default matrix runs three seconds of warm-up
+and ten seconds of measurement per case. The four case arguments are video
+height, requested fps, stream count and busy desktop (0/1). A zero-stream
+case is the baseline for that desktop. All durations are p50/p95/p99 in ms.
+
+* `latency` measures Rust publication to display. The worker calibrates
+  `Instant` against `System.nanoTime` before starting, using the midpoint
+  of the shortest of eight calls. Match the draw inside the frame’s
+  `DrawStart..SyncQueued` interval in `dumpsys gfxinfo … framestats`.
+  Match its `GpuCompleted` timestamp exactly to the frame-ready fence in
+  `dumpsys SurfaceFlinger --latency` and use that row’s actual present time.
+  If absent, use a valid `DisplayPresentTime` from gfxinfo. A dash means
+  no matching timestamp. The emulator result ends at guest composition.
+  Screen scanout, source generation and decoding before publication are excluded.
+* `match` counts matched draws over committed draws. `n` spans first to last
+  committed sequence per slot. Gaps are `skipped`. `displayed` counts unique
+  sequences with matched timestamps, and `unknown` counts committed sequences
+  without a match. Compare with requested fps × streams × seconds to see
+  source pacing shortfalls too. After timing, PixelCopy checks the last stable
+  frame’s sequence and millisecond timestamp in every slot. A mismatch fails the run.
+* `frameCommitCallback` ends when Android delivers the frame-commit callback, which
+  can run late. `overlay` times placement and draw recording on the main thread.
+  `main` covers the whole window’s DrawStart to SyncQueued interval.
+  `desktop` is the rate of full pictures acknowledged after drawing.
+* `CPU` is process CPU as a percentage of one core, including the synthetic
+  generator and diagnostics. `PSS` gives median and maximum sampled proportional
+  memory in MiB (`dumpsys meminfo --local`, every two seconds, once a minute
+  for long runs). Subtract the matching zero-stream baseline. `GC` gives total
+  and blocking collections. Compare the first and last five minutes of the
+  soak as well as its memory series. Android versions and vendors vary in
+  which display timestamps are accessible to adb. Record the refresh rate,
+  display size, battery and thermal state when comparing phones.
+
+The desktop’s own Canvas keeps the video under the cursor. A worker copies
+each newest RGBA buffer to an Android bitmap and invalidates only on change.
+It can box-filter by two or four if both dimensions divide evenly and the
+previous mapped width fits that resolution. A zoom or resize changes the
+hint for the next frame. Rendering and clipping always use current geometry.
+A view holds at most one pending bitmap and one drawn bitmap per slot.
+RenderThread and the garbage collector can retain older allocations.

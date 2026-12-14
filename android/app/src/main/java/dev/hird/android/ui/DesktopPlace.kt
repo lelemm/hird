@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
 internal fun DesktopPlace(
     form: FormFactor, store: ViewStore, d: JsonElement, send: SendDesktop,
     chatVisible: (Boolean) -> Unit, list: @Composable ((() -> Unit)?) -> Unit, chat: @Composable () -> Unit,
+    media: DesktopOverlay? = null, initiallyDocked: Boolean = false,
 ) {
     val c = LocalHird.current
     val m = LocalMetrics.current
@@ -42,7 +43,7 @@ internal fun DesktopPlace(
     var full by rememberSaveable(short) { mutableStateOf(short) }
     val immersive = full && connected
     var drawer by remember(id, d["new"], stream) { mutableStateOf(false) }
-    var panel by rememberSaveable(id) { mutableStateOf(false) }
+    var panel by rememberSaveable(id) { mutableStateOf(initiallyDocked) }
     var over by rememberSaveable { mutableStateOf(false) }
     var open by remember(connected, id) { mutableStateOf(false) }
     var height by rememberSaveable { mutableFloatStateOf(.4f) }
@@ -130,6 +131,7 @@ internal fun DesktopPlace(
                     }
                 }, modifier = Modifier.width(maxWidth - dockWidth).height(with(density) { areaHeight.toDp() }),
                     onRelease = { it.releaseAll() }, update = { v ->
+                        v.media = media
                         v.focusChanged = { focused = it }
                         v.release = { send("desktop.release", session) }
                         v.acknowledge = { send("desktop.ack", session) }

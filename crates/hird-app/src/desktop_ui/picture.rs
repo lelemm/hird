@@ -4,11 +4,22 @@ use super::*;
 use hird_protocol::StreamId;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+#[cfg(all(test, feature = "wgpu", target_os = "linux"))]
+mod bench;
+#[cfg(feature = "desktop")]
+mod media;
+#[cfg(feature = "desktop")]
+pub(crate) use media::finish_video_workers;
+
 struct Patch {
     header: DesktopFrame,
     image: egui::ColorImage,
 }
-fn decode(decoder: &mut hird_desktop_codec::Decoder, bytes: &[Vec<u8>], previous: Option<[usize; 2]>) -> Option<Patch> {
+fn decode(
+    decoder: &mut hird_desktop_codec::Decoder,
+    bytes: &[Vec<u8>],
+    previous: Option<[usize; 2]>,
+) -> Option<Patch> {
     let (header, rgba) = crate::desktop_frame::picture(decoder, bytes)?;
     let [w, h] = [header.width as usize, header.height as usize];
     let size = [header.screen_width as usize, header.screen_height as usize];
@@ -65,6 +76,8 @@ pub(super) struct Picture {
     stream: Option<StreamId>,
     texture: Option<egui::TextureHandle>,
     worker: Option<Worker>,
+    #[cfg(feature = "desktop")]
+    media: Option<Box<media::Video>>,
 }
 impl Picture {
     fn apply(&mut self, ctx: &egui::Context, p: Patch) -> bool {
@@ -105,6 +118,10 @@ pub(super) fn draw(
     if !connected {
         pic.texture = None;
         pic.worker = None;
+        #[cfg(feature = "desktop")]
+        {
+            pic.media = None;
+        }
         return false;
     }
     while let Some((_, bytes)) = app.client.desktops.take_frame() {
@@ -120,6 +137,8 @@ pub(super) fn draw(
             return false;
         }
     }
+    #[cfg(feature = "desktop")]
+    let first = pic.texture.is_none();
     let mut drawn = 0;
     while let Some(patch) = pic.worker.as_ref().and_then(|w| w.recv.try_recv().ok()) {
         if !patch.is_some_and(|p| pic.apply(ui.ctx(), p)) {
@@ -134,14 +153,53 @@ pub(super) fn draw(
         return false;
     };
     let screen = texture.size_vec2();
+    let rect = paint(
+        ui,
+        texture,
+        area,
+        app.ui.desktop.layout.actual,
+        &app.ui.desktop.input,
+    );
+    #[cfg(feature = "desktop")]
+    {
+        if first {
+            pic.media = media::Video::developer(ui.ctx()).map(Box::new);
+        }
+        if let Some(media) = &mut pic.media {
+            app.ui.desktop.input.tiles = media.paint(
+                ui,
+                area,
+                rect,
+                texture.size(),
+                app.client.state.hub.diagnostic_telemetry == Some(true),
+            );
+        } else {
+            app.ui.desktop.input.tiles = Default::default();
+        }
+    }
+    input::pointer(ui, app, rect, area, screen, block);
+    for _ in 0..drawn {
+        app.client.desktop_ack(stream);
+    }
+    true
+}
+
+fn paint(
+    ui: &Ui,
+    texture: &egui::TextureHandle,
+    area: Rect,
+    actual: bool,
+    input: &input::Input,
+) -> Rect {
+    let screen = texture.size_vec2();
     let fit = (area.size() / screen).min_elem();
-    let scale = if app.ui.desktop.layout.actual {
+    let scale = if actual {
         1. / ui.ctx().pixels_per_point()
     } else {
         fit
     };
-    let size = screen * scale * app.ui.desktop.input.zoom.max(1.);
-    let pan = (size - area.size()).max(egui::Vec2::ZERO) * app.ui.desktop.input.pan;
+    let size = screen * scale * input.zoom.max(1.);
+    let pan = (size - area.size()).max(egui::Vec2::ZERO) * input.pan;
     let rect = Rect::from_center_size(area.center() - pan, size);
     let painter = ui.painter().with_clip_rect(area);
     painter.rect_filled(area, 0., egui::Color32::BLACK);
@@ -151,11 +209,7 @@ pub(super) fn draw(
         Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
         egui::Color32::WHITE,
     );
-    input::pointer(ui, app, rect, area, screen, block);
-    for _ in 0..drawn {
-        app.client.desktop_ack(stream);
-    }
-    true
+    rect
 }
 
 #[cfg(test)]
@@ -176,7 +230,13 @@ mod tests {
         .encode_header(&mut bytes);
         bytes.extend(zstd::bulk::compress(&[255; 16], 1).unwrap());
         for previous in [None, Some([8, 8])] {
-            let image = decode(&mut Default::default(), std::slice::from_ref(&bytes), previous).unwrap().image;
+            let image = decode(
+                &mut Default::default(),
+                std::slice::from_ref(&bytes),
+                previous,
+            )
+            .unwrap()
+            .image;
             assert_eq!(image.size, [4, 3]);
             for (at, pixel) in image.pixels.iter().enumerate() {
                 let expected = if [5, 6, 9, 10].contains(&at) {

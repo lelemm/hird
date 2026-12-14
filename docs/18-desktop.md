@@ -659,6 +659,343 @@ The daemon advertises `remoteDesktop` and, where eligible, `entraSignIn` in `ini
 features; a daemon without them answers `method_not_found`, which the dialect folds into a
 missing feature, and Desktops lists that target's desktops as unavailable with the reason.
 
+## Media layer
+
+**Proposed (P723, P724).** This is a local rendering experiment with synthetic
+pixels. It adds a rendering surface without a call engine, new media connection,
+Teams negotiation, camera capture or Settings entry. It leaves the existing
+Teams relay and observer independent. A future engine would run on the
+controlling viewer.
+Decoded call frames never travel through the hub, attach link or JSON views.
+A busy desktop still owes one ACK for each ordered picture. Video can discard
+any number of intermediate frames independently of that ACK.
+
+### Handoff
+
+The [Rust media layer](../crates/hird-core/src/desktop_media.rs) belongs to one
+visible desktop. A slot and an increasing generation identify one source.
+The viewer adds a fresh `VideoSource` for that generation and drains every
+slot on a coalesced wake or a change of membership. `take` immediately moves
+out the latest change or returns nothing. The first frame adds the surface.
+Each subsequent frame carries its own dimensions. A pause releases pixels and
+leaves a placeholder. A new frame resumes it. Clear or removal retires the
+surface. A replacement cannot inherit a pending image or a returned buffer.
+The owner drops the layer and presentation resources when leaving the viewer.
+
+* The source does decoding, colour conversion and A/V scheduling off the UI
+  thread before publication. HIRD checks increasing stream-relative presentation
+  times (`Duration`) but never waits on them. A separate local monotonic
+  `Instant` dates publication before the wake. The renderers can correlate
+  a frame by sequence without comparing clocks on different hosts.
+* The adapter contract agreed with the port is one viewer per surface,
+  `take_timed` for generation, handoff instant and frame or clear, and
+  `recycle` for an optional spare moved buffer. An adapter must bind events to
+  the right generation, assign sequence numbers if needed and discard stale
+  clears. The pixels are tightly packed RGBA8, top left first, stride
+  `4 × width`, opaque alpha. The source guarantees opacity. No additional
+  colour transform runs here. The port uses codec defaults and has no negotiated
+  matrix or range yet. Local preview would be an independent source.
+* Four slots can hold, for example, two participants, a preview and a share.
+  These are engineering limits, with no confirmed remote stream count or
+  layout. Both dimensions must be at least 16 pixels, the shorter at most
+  1080 and the longer at most 1920. Check these before multiplication, exact
+  byte length before drawing and capacity before reuse
+  (up to 8,294,400 bytes). A single full-size buffer is 7.91 MiB, four are
+  31.64 MiB. Budget separately for the producer's working and spare buffers
+  and each frontend's display resources. The source must bound allocation
+  before decode and throttle publication and wakes upstream. The consumer
+  independently limits accepted frames to 60/s per slot with one spare
+  arrival for jitter, using its own clock. Malformed frames cannot extend
+  the life of the last picture.
+* A sleeping watchdog tracks the last accepted handoff per slot. It wakes the
+  viewer on two seconds of silence, once. There is no idle repaint loop.
+  Only the developer source generates a cadence. Its single worker publishes
+  through one replaceable slot per stream, reusing overwritten or returned
+  allocations. It signals the consumer as each slot's burst completes so
+  an early frame can start uploading while the producer fills other slots.
+  A late consumer sees the newest complete frame. No backlog accumulates. `synthetic_sequence` can change size and rate, send bursts or
+  pause. Sample red at the centres of a 16 × 4 grid (threshold 128, row
+  major, low bit first). The first 32 bits encode sequence, the rest encode
+  milliseconds from stream start modulo 2³².
+
+### Placement
+
+A floating tile moves and resizes inside the visible desktop pane. It stays
+upright. A desktop placement takes a rectangle and optional clip in original
+desktop pixels. Normalize by the current picture dimensions, rotate by zero
+to three clockwise quarter turns and project into the full picture destination
+after pan, zoom, scaling and letterboxing. Fit the video at its aspect ratio
+inside this rectangle, then intersect with the transformed clip, picture and
+visible pane. Clipping crops the result without moving or stretching it.
+Use the picture still on screen while a new desktop size is pending. An
+orientation change that merely lays out an upright picture again needs zero
+turns. All remote rectangles here are synthetic.
+
+### Future camera preview and indicator
+
+The call integration would reserve one of the four slots for self-view
+when the user grants camera access. A local preview source would use the
+same contract and its own generation. It would take frames from the existing
+camera worker, so showing a preview never opens a second camera. Distinguish
+the preview by its local source binding, never by remote labels or pixels.
+Default to a movable floating tile. Hiding or pausing a preview does not
+prove the camera stopped.
+
+The viewer should display a camera icon and **Camera on** beside the tiles
+in HIRD's own controls, above the remote pixels, including full screen
+and docked layouts. Keep it visible if self-view is hidden or stalls.
+Drive it from actual local capture state. Keep the indicator through a stop
+request until the device is released. A remote message cannot switch it off.
+Stop capture and retire the generation when the controlling viewer leaves.
+Neither capture nor the indicator is part of these synthetic scenes.
+
+### Linux egui measurement method
+
+The on-demand benchmark runs the egui wgpu renderer offscreen on Linux. It
+paces draws at 59.94 Hz to sweep the phase relative to the video producer.
+It reads back rows from the rendered target and checks the sequence and time
+encoded in every tile. Handoff to display ends at GPU completion and readback.
+Physical scanout, an OS window compositor and video decoding are outside that
+interval. The busy case sends alternating 1280 × 720 lossless pictures through
+the picture worker at up to 30 pictures/s and admits the next picture only
+after the previous one draws.
+
+For wgpu, a worker can box-filter a frame by two or four when the previous
+mapped width fits the smaller image and both dimensions divide evenly. It
+uploads the texture before passing it to egui. The renderer pins each bound
+texture and keeps the UI thread out of the upload fence wait. The worker
+allows at most two upload batches in flight.
+
+Run the benchmark and screenshot fixtures from the repository root with a
+Vulkan adapter. The test and development profiles use opt-level 2 and no
+debug info, with the workspace's opt-level 1 override for dependencies.
+
+```sh
+export CARGO_BUILD_JOBS=2 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export CARGO_PROFILE_DEV_OPT_LEVEL=2 CARGO_PROFILE_TEST_OPT_LEVEL=2
+HIRD_VIDEO_SHOTS=target/egui-video-shots cargo test --locked -p hird-app --lib video_scenes -- --ignored --nocapture
+HIRD_VIDEO_CASE=1080,30,4,1,20 cargo test --locked -p hird-app --lib video_latency -- --ignored --nocapture
+```
+
+The case arguments are source height, fps, stream count, busy desktop (0 or 1)
+and run length in seconds. Use zero streams for the matching baseline. To
+exercise the synthetic source in a desktop viewer, set
+`HIRD_DESKTOP_MEDIA=1` through `4` for floating tiles, or `overlay` for a
+clipped rectangle. Select `HIRD_RENDERER=vulkan` for native texture uploads
+on Linux. The automatic Glow renderer uses egui texture deltas and requires
+its own performance validation.
+
+### Linux egui measurements on RTX 2060, Rust test opt-level 2
+
+The complete matrices and 30-minute soaks below used `d87f07f5`. The shared
+handoff and box filter, egui video texture and picture workers, and Android
+video receiver and overlay renderer are unchanged in the later integration
+of Teams preflight and controls.
+
+Each case ran for 20 seconds on Vulkan (NVIDIA driver 620.73.04, Ryzen 7
+3700X, Rust 1.100.1). Other builds ran on the host CPU during the matrix.
+The emulator was offline, and this was the only GPU benchmark running.
+
+Handoff to display is p50/p95/p99 in milliseconds. Skips are missing frame
+sequences before the last presentation. Zero to four frames were still
+pending at the measurement boundary, and the latency percentiles include
+only frames that drew. UI p95 is wall time from taking a desktop patch and
+building the frame through command submission. GPU readback waits are
+outside that interval. The four busy video tiles use the same 29.9 desktop
+pictures/s as the control. CPU deltas are percentage points of one core,
+including the synthetic source and measurement. RSS deltas are high-water
+marks relative to the matching baseline, 305.1 MiB and 0.1% CPU for still
+and 316.5 MiB and 20.8% CPU for busy. The texture column counts texel bytes
+in the worker's native pool, separately from process RSS.
+
+| Desktop | Video | Handoff → display ms | Skipped / produced | UI p95 ms | ΔCPU pp | Δpeak RSS MiB | Peak video texture MiB | Desktop fps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Still | Baseline | — | — | 0.36 | 0 | 0 | 0 | 0.0 |
+| Still | 1 × 720p30 | 11.46/19.64/22.03 | 0 / 601 | 0.41 | +5.9 | +14.0 | 3.5 | 0.0 |
+| Still | 4 × 720p30 | 13.21/21.29/24.60 | 0 / 2400 | 0.83 | +27.9 | +25.0 | 14.1 | 0.0 |
+| Still | 1 × 720p60 | 11.94/20.62/23.54 | 16 / 1201 | 0.82 | +12.1 | +14.4 | 3.5 | 0.0 |
+| Still | 4 × 720p60 | 10.58/17.18/20.28 | 133 / 4796 | 0.74 | +42.0 | +26.0 | 14.1 | 0.0 |
+| Still | 1 × 1080p30 | 14.03/20.61/22.34 | 0 / 600 | 0.41 | +12.3 | +19.5 | 7.9 | 0.0 |
+| Still | 4 × 1080p30 | 13.48/23.50/30.85 | 0 / 2400 | 1.50 | +50.1 | +44.0 | 31.6 | 0.0 |
+| Busy | Baseline | — | — | 5.36 | 0 | 0 | 0 | 29.9 |
+| Busy | 1 × 720p30 | 17.12/27.21/30.42 | 0 / 601 | 5.45 | +7.4 | +9.9 | 3.5 | 29.9 |
+| Busy | 4 × 720p30 | 13.67/21.32/25.31 | 0 / 2404 | 6.21 | +24.6 | +21.3 | 14.1 | 29.9 |
+| Busy | 1 × 720p60 | 14.22/25.06/28.75 | 5 / 1199 | 6.23 | +11.4 | +10.4 | 3.5 | 29.9 |
+| Busy | 4 × 720p60 | 13.09/23.90/30.58 | 117 / 4804 | 5.46 | +40.9 | +24.8 | 14.1 | 29.9 |
+| Busy | 1 × 1080p30 | 18.18/27.50/30.91 | 0 / 601 | 5.43 | +13.8 | +15.6 | 7.9 | 29.9 |
+| Busy | 4 × 1080p30 | 15.86/25.62/31.94 | 0 / 2402 | 6.11 | +50.8 | +39.7 | 31.6 | 29.9 |
+
+All measured Vulkan cases met the 35 ms p95 target. Before reduction, the
+four-stream 1080p30 runs had 56.62 ms still and 37.36 ms busy handoff
+p95, and 9.26 and 10.15 ms UI-submit p95. Reducing to the mapped tile size
+cut the maximum pool from 94.9 to 31.6 MiB and brought the same cases to
+39.70 and 34.88 ms, with UI-submit p95 of 0.59 and 4.79 ms. wgpu copies
+texture data into staging memory while holding its pending-writes lock.
+Smaller uploads reduce work that can overlap the UI's queue submission.
+The final 4 × 1080p30 UI-submit p95 was 1.50 ms still and 6.11 ms busy,
+against 5.36 ms for the no-video busy control. The remaining still-desktop
+latency improved after the producer started waking each completed stream
+independently and the shared box filter switched to packed channel sums.
+In an isolated opt-level 2 probe at 1920 × 1080 the new filter produced
+the same bytes and averaged 0.66 ms per reduction, down from 1.72 ms.
+
+The Vulkan screenshot fixtures checked four tiles, clipping against a
+letterboxed desktop and alignment while zoomed and panned. The rapid
+drop/reopen test and all matrix processes exited cleanly. The measurement
+covers tiles sized for the viewport, with full-size source buffers
+throughout. Simultaneous full-resolution uploads at larger display sizes,
+OS presentation and the Glow fallback have no validated budget here.
+
+### Linux 30-minute soak
+
+One 720p30 stream over a still desktop completed in the same optimized
+test profile and exited cleanly. Pixel checks verified 53,996 frames
+with five skipped. Handoff to readback was 12.27/19.81/22.12 ms
+and UI-submit time was 0.46 ms p95. The one-minute latency p95 samples
+ranged from 19.20 to 20.36 ms throughout, with no upward trend. The
+process used 6.8% of one core and the video texture pool peaked at 3.5 MiB.
+Minute RSS ranged from 310.8 to 321.6 MiB. The median moved from 317.3
+MiB in the first five minutes to 321.4 MiB in the last five, a 4.1 MiB
+increase. RSS includes driver and allocator memory and does not isolate
+retained allocations. Host builds and a software-rendered VM probe ran
+during parts of the soak. Neither used the measurement GPU.
+
+### Android measurements on yaac-phone, Rust release opt-level 2, LTO off, 16 codegen units, non-debuggable APK
+
+The 60 Hz emulator used host graphics acceleration on the RTX 2060. This
+measures guest presentation. A physical phone and panel scanout are outside
+the test. See the [device instructions](14-android.md#viewer-local-video-test)
+for reproduction and timestamp matching. Each case ran for ten seconds
+after three seconds of warm-up, with compilation active on the host CPU.
+Of 6,379 committed draws, 6,378 matched presentation timestamps. One video
+sequence had no presentation timestamp and is excluded from latency.
+PixelCopy verified the last stable sequence and timestamp in every surface.
+
+Handoff to display is p50/p95/p99. Skips count missing sequences between the
+first and last committed sequence per stream, summed across streams. The
+span can differ from requested fps × time when production runs late or a
+boundary frame lands outside the interval. UI time is p95 for the window
+from DrawStart to SyncQueued. The video draw alone took at most 0.08 ms p95.
+Deltas include generation and measurement, relative to a separate run with
+zero video streams. CPU is percentage points of one core. PSS is median
+sampled process memory. The still baseline used 1.0% and 72.6 MiB. With a
+changing 1280 × 720 desktop through the picture decoder and one ACK per draw,
+the baseline was 87.6%, 90.3 MiB and 59.2 pictures/s.
+
+| Desktop | Video | Handoff → display ms | Skipped / span | UI p95 ms | ΔCPU pp | ΔPSS MiB | Desktop fps |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Still | Baseline | — | — | — | 0 | 0 | 0.0 |
+| Still | 1 × 720p30 | 29.26/31.42/35.76 | 0 / 299 | 0.86 | +20.5 | +4.2 | 0.0 |
+| Still | 4 × 720p30 | 28.61/30.82/38.93 | 0 / 1200 | 0.61 | +27.9 | +34.2 | 0.0 |
+| Still | 1 × 720p60 | 20.94/38.21/39.19 | 151 / 598 | 0.51 | +33.5 | +30.1 | 0.0 |
+| Still | 4 × 720p60 | 31.05/32.70/33.46 | 4 / 2400 | 0.49 | +52.9 | +41.2 | 0.0 |
+| Still | 1 × 1080p30 | 23.14/40.63/42.47 | 0 / 300 | 0.50 | +35.4 | +44.6 | 0.0 |
+| Still | 4 × 1080p30 | 38.39/42.48/44.29 | 0 / 1196 | 0.53 | +51.0 | +57.4 | 0.0 |
+| Busy | Baseline | — | — | 0.86 | 0 | 0 | 59.2 |
+| Busy | 1 × 720p30 | 23.47/25.91/39.62 | 0 / 300 | 0.84 | +5.5 | +29.4 | 58.7 |
+| Busy | 4 × 720p30 | 23.59/26.63/39.54 | 0 / 1200 | 0.96 | +14.4 | +24.3 | 58.6 |
+| Busy | 1 × 720p60 | 35.29/51.78/52.02 | 26 / 600 | 1.32 | +15.5 | +21.8 | 59.1 |
+| Busy | 4 × 720p60 | 21.87/32.15/38.07 | 180 / 2391 | 0.95 | +29.3 | +41.2 | 58.3 |
+| Busy | 1 × 1080p30 | 26.21/42.10/44.50 | 0 / 300 | 0.78 | +26.5 | +49.4 | 58.1 |
+| Busy | 4 × 1080p30 | 29.60/44.57/48.88 | 4 / 1201 | 1.38 | +35.7 | +64.3 | 53.4 |
+
+Eleven video cases met 50 ms at p95. One busy 720p60 stream reached
+51.78 ms, and the still 720p60 single-stream run skipped 151 of 598.
+With build processes paused on the host, two 20-second repeats of the
+busy case measured 27.78 and 28.58 ms p95, with 5 and 4 skips across
+1,199 sequences and 59.6 desktop pictures/s in each repeat. The still
+repeat reached 28.90 ms p95 with 5 skips across 1,200 sequences and one
+unmatched presentation. These runs show variation with the 60 Hz
+producer and guest presentation phase and host load. Only matched,
+presented frames contribute to the latency percentiles.
+
+Four busy 1080p30 streams reached 44.57 ms p95 and kept 53.4 desktop
+pictures/s. CPU and memory deltas include changes in desktop throughput.
+Sampling with a forced GC instead of `meminfo --local` raised the
+worst p95 to 54.47 ms in an earlier trial.
+
+The first full-size bitmap path took 83.67 ms p95 for four busy 1080p30
+streams (644 of 704 shown, 258 MiB PSS). Reducing each input by two on the
+worker when the mapped tile could use that resolution brought the same
+six-second probe to 46.08 ms (716 of 720, 175 MiB). Keep the Canvas path
+and redraw on the next animation frame. In a separate busy single-stream
+720p60 trial immediate invalidation skipped 79 of 600 and the desktop fell
+to 23.5 fps. Recheck on real hardware before committing to a phone budget.
+
+### Android 30-minute soak
+
+One 720p30 stream over a still desktop completed on the same 60 Hz
+emulator and APK profile. PixelCopy verified the final frame. All 53,991
+committed draws matched presentation timestamps. The sequence span was
+53,999, with eight skipped. Handoff to display was 35.44/37.66/40.39 ms,
+and UI time was 0.22 ms p95. The first and last five minutes presented
+30.00 and 29.98 unique frames/s at 37.36 and 38.52 ms p95, respectively.
+The process used 19.5% of one core. PSS ranged from 69.2 to 115.0 MiB
+at one sample per minute, with an 88.6 MiB median. It rose and fell
+throughout the run. These samples show no sustained memory growth or
+loss of presentation rate over the measured interval.
+
+### Android comparison across Teams preflight changes
+
+A cold regression run after merging `2b073c40` showed 149.71 ms p95 for
+four still 1080p30 inputs, with only 659 sequences in ten seconds.
+The host was compiling, and the emulator logged invalid graphics-buffer
+bindings. To check the released desktop path, we built the same media
+fixture on `c34426e1` and `2b073c40` and alternated four 20-second tests
+on one warmed AVD with compilation paused. Both APKs used the Android
+profile above. The fixture sent changing pictures with zero video
+streams, allowing one outstanding picture per draw acknowledgement.
+
+| Pair | Main base | Desktop fps | Picture ACKs | Unfilled 60 Hz opportunities | UI p50/p95/p99 ms | Matched draws |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| 1 | Before #81 | 59.55 | 1191 | 9 | 0.23/0.56/1.46 | 1190/1190 |
+| 1 | With #81 | 59.45 | 1189 | 11 | 0.25/0.60/1.54 | 1188/1188 |
+| 2 | Before #81 | 59.40 | 1188 | 12 | 0.25/0.42/1.20 | 1187/1187 |
+| 2 | With #81 | 59.91 | 1199 | 2 | 0.24/0.42/1.06 | 1198/1198 |
+
+Unfilled opportunities subtract ACKs from the nearest whole number of
+refresh intervals in the wall-clock window. The fixture waits for each
+ACK, so these are unused refresh opportunities rather than discarded
+source pictures. The comparisons showed no material slowdown in the
+ordinary desktop picture path on this emulator.
+
+The warmed short comparison below used ten-second samples. A single
+busy 4 × 1080p30 run with #81 exceeded 50 ms. Desktop throughput rose
+slightly and UI time fell in that pair.
+
+| Main base | Desktop | Video | Handoff to display p50/p95/p99 ms | Skipped / span | UI p95 ms | Desktop fps |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| Before #81 | Still | 4 × 1080p30 | 25.66/34.36/42.90 | 0 / 1200 | 0.89 | — |
+| With #81 | Still | 4 × 1080p30 | 24.37/41.61/46.68 | 2 / 1196 | 0.41 | — |
+| Before #81 | Busy | 4 × 1080p30 | 30.75/35.28/45.29 | 5 / 1200 | 1.15 | 58.0 |
+| With #81 | Busy | 4 × 1080p30 | 23.73/51.78/55.25 | 3 / 1204 | 1.02 | 58.7 |
+| With #81 | Still | 4 × 720p60 | 21.53/23.08/29.65 | 77 / 2396 | 0.41 | — |
+| With #81 | Busy | 4 × 720p60 | 25.33/26.62/28.23 | 48 / 2401 | 1.07 | 58.5 |
+
+Two additional alternating 20-second comparisons of busy 4 × 1080p30
+measured 37.95 and 36.28 ms p95 before #81 and 31.55 and 38.08 ms with #81.
+DrawStart to guest present p95 was 18.79 and 19.38 ms before, and 18.33
+and 18.53 ms with #81. The latest runs kept 58.4 and 59.1 desktop
+pictures/s and skipped three and two of 2,400 video sequences. The
+large cold-run slowdown and the single warm p95 over 50 ms did not
+persist in these paired runs. The fixture exercises local picture
+decoding, draw and ACK pacing with Teams inactive. Measurements on a
+physical phone or with a live session are still outstanding.
+
+### Linux timing on the later main base
+
+The Vulkan scenes and rapid teardown check passed again at `0da7405a`,
+which includes main `2b073c40`. Four 20-second cases used the same
+optimized test profile and viewport as the complete matrix. The host
+ran compilation during these tests, and the emulator was offline.
+
+| Desktop | Video | Handoff to readback p50/p95/p99 ms | Skipped / produced | UI p95 ms |
+| --- | --- | --- | --- | ---: |
+| Still | 4 × 1080p30 | 13.45/20.72/27.79 | 0 / 2400 | 1.81 |
+| Busy | 4 × 1080p30 | 12.43/23.44/33.89 | 2 / 2403 | 5.43 |
+| Still | 4 × 720p60 | 10.87/19.47/23.71 | 98 / 4804 | 1.47 |
+| Busy | 4 × 720p60 | 10.12/21.80/27.97 | 123 / 4792 | 5.40 |
+
 ## What is verified
 
 ### Graphics pipeline research (2026-12-13)

@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Media scene" android:theme="@style/Theme.Hird">
+        <activity android:name=".ui.MediaScene" android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density" />
+    </application>
+</manifest>
