@@ -847,7 +847,7 @@ export interface BtwStartParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "dialogFiles" | "imageGeneration" | "projectIconGenerate" | "projectIconRead" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "remoteDesktop" | "entraSignIn" | "fileView" | "fileBytes" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "harnessSignIn" | "harnessUpdate" | "harnessDaemonRestart" | "voiceCallPresence" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "projectChangeFolder" | "projectClone" | "textSearch" | "worktrees" | "worktreeBase" | "targetBrowser" | "targetBrowserSuggest" | "projectDefaultTier" | "threadWake" | "schedules" | "scheduleForgeEvents" | "threadFamilyRetention" | "threadFamilyDelete" | "requestDismiss" | "indexPatches" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "limitReached" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "planMode" | "planModeOnStart" | "sideChat" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -7733,6 +7733,53 @@ export interface TargetBrowserRevokeParams {
    * The thread.
    */
   threadId: ThreadId;
+}
+
+/**
+ * The address field of a thread's target tab asks for suggestions while the user types
+ * (`targetBrowser/suggest`, P737). Answered to the asking client only; never journaled.
+ */
+export interface TargetBrowserSuggestParams {
+  /**
+   * The tab whose address is edited; absent for a new tab (the thread's chosen profile).
+   */
+  tab?: string | null;
+  /**
+   * What the user has typed so far.
+   */
+  text: string;
+  /**
+   * The thread.
+   */
+  threadId: ThreadId;
+}
+
+/**
+ * Suggestions for an address field, best first, at most a handful.
+ */
+export interface TargetBrowserSuggestResult {
+  /**
+   * Best first.
+   */
+  suggestions: TargetBrowserSuggestion[];
+  /**
+   * The text they answer.
+   */
+  text: string;
+}
+
+/**
+ * One suggested address.
+ */
+export interface TargetBrowserSuggestion {
+  /**
+   * The page's title, when known.
+   */
+  title?: string;
+  /**
+   * The address.
+   */
+  url: string;
 }
 
 /**

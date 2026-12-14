@@ -35,6 +35,7 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-strip@2x", "project-icons-strip-2x"),
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
+    ("target-browser-suggest", "target-browser-suggest"),
     ("schedules-list", "schedules-list"),
     ("schedules-draft", "schedules-draft"),
     ("schedule-proposal", "schedule-proposal"),
@@ -1270,6 +1271,23 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
         target_browser_fixture(app, id == "target-browser-settings");
         return;
     }
+    if id == "target-browser-suggest" {
+        // P737: the user typed "dev" in a new target tab's address field.
+        setup(app, "03");
+        target_browser_fixture(app, false);
+        let key = app.client.state.selected_thread().expect("a thread").clone();
+        let tab = app.browsers.target_new_tab(&key);
+        app.preview_ui.focus_address = Some(tab);
+        app.preview_ui.target.type_address(tab, "dev");
+        let now = std::time::Instant::now();
+        app.client.target_suggest_edit(&key, "", "dev", now);
+        app.client.target_suggest_poll(now + std::time::Duration::from_secs(1));
+        for _ in 0..3 {
+            if let Some(h) = &app.demo { h.drain(); }
+            app.pump_demo();
+        }
+        return;
+    }
     if id == "browser-permission" {
         setup(app, "03");
         browser_permission_fixture(app);
@@ -1296,7 +1314,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
                 terminal: false,
                 budget_time_limit: false,
                 project_clone: false,
-                worktrees: false, target_browser: false,
+                worktrees: false, target_browser: false, target_browser_suggest: false,
                 worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
                 terminal_unavailable_reason: None,
@@ -1715,7 +1733,7 @@ pub(crate) fn setup(app: &mut HirdApp, id: &str) {
             if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == local) {
                 let d = t.entry.state.daemon.get_or_insert_with(|| hird_protocol::attach::DaemonSummary {
                     build: "demo".into(), older: false, schema_hash_matches: true, can_update: false, port_forward: false, file_view: false,
-                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
+                    file_bytes: false, terminal: false, budget_time_limit: false, project_clone: false, worktrees: true, target_browser: false, target_browser_suggest: false, worktree_base: true, schedules: false, schedule_forge_events: false, remote_desktop: false, terminal_unavailable_reason: None,
                 });
                 d.worktrees = true;
                 d.worktree_base = true;
@@ -3648,7 +3666,7 @@ pub(crate) fn pane(app: &mut HirdApp, scene: &str) {
             terminal: false,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false, target_browser: false,
+            worktrees: false, target_browser: false, target_browser_suggest: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
             terminal_unavailable_reason: None,
@@ -3777,7 +3795,7 @@ pub(crate) fn terminal(app: &mut HirdApp, scene: &str) {
             terminal: true,
             budget_time_limit: false,
             project_clone: false,
-            worktrees: false, target_browser: false,
+            worktrees: false, target_browser: false, target_browser_suggest: false,
             worktree_base: false, schedules: false, schedule_forge_events: false,
             remote_desktop: false,
             terminal_unavailable_reason: None,
@@ -3978,6 +3996,7 @@ fn target_browser_fixture(app: &mut HirdApp, settings: bool) {
         let mut d = t.entry.state.daemon.clone().unwrap_or_else(|| serde_json::from_value(serde_json::json!({
             "build": "demo", "older": false, "schemaHashMatches": true })).expect("summary"));
         d.target_browser = true;
+        d.target_browser_suggest = true;
         t.entry.state.daemon = Some(d);
     }
     app.client.target_browser_refresh(&key.target);

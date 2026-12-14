@@ -123,7 +123,8 @@ Review any change that touches one of these with the matching rules below.
     loopback and lets it drive tabs through `chrome.debugger`. New with it: **a loopback
     listener** in `hirdd`; **an artefact HIRD ships that runs inside the user's browser** with
     the `debugger` permission; a per-profile pairing secret on disk; agents driving a signed-in
-    browser profile with no client attached.
+    browser profile with no client attached; read-only history search for the user's own
+    address field (P737).
 16. **Schedules** (*Proposed*, P627, built in slices — days and an hour, `propose_schedule`, and forge events on GitHub; [07](07-ui.md#schedules-tab)): a prompt the
     user saved starts a turn on a target with nobody present, at a time or on a forge event
     that `hirdd` reads with the target's `gh` / `az` login. An agent can propose one through a
@@ -376,7 +377,7 @@ inspection executes catalog files, and neither alters a loaded revision.
 
 - **The extension is a trust boundary.** It runs in the user's browser with `debugger`, `tabs`,
   `tabGroups` (P736: it gathers HIRD's own tabs in a group named "HIRD"; it reads and changes
-  no other group), `storage` and `alarms`, and can drive any tab of its profile. It acts only for a `hirdd` that
+  no other group), `storage`, `alarms` and `history` (read-only use, P737), and can drive any tab of its profile. It acts only for a `hirdd` that
   proved it holds the profile's pairing secret, dials only `ws://127.0.0.1:<the paired port>`,
   never listens, and carries out only its fixed list of tab, window and debugger operations.
   The GitHub release builds the zip reproducibly from `extension/` with
@@ -429,8 +430,23 @@ inspection executes catalog files, and neither alters a loaded revision.
   at most 2,000 events or 4 MiB per tab, the oldest dropped first.
 - **What HIRD reads.** The browser's `Local State` (profile names), each profile's preferences
   (whether the extension is installed) and the extension's own storage folder (to place a
-  profile). Never cookies, passwords, history or another extension's data. It never copies a
-  profile.
+  profile). Never cookies, passwords or another extension's data, and never the profile's
+  history files. It never copies a profile.
+- **History leaves the target for the user's own address field** (P737, the permission decided
+  by the owner on 2026-12-14). `targetBrowser/suggest` is a request of an attached client (the
+  user's window or phone) about one thread's target tab or new tab; only the profile that tab
+  uses is asked. The extension calls `chrome.history.search` only, with the typed text (cut to
+  200 characters), at most 20 results and only visits of the last 90 days; it has no
+  operation that writes, adds or deletes history. `hirdd` merges what it returns with the
+  addresses the user opened through HIRD in that profile (memory only, at most 100) and the
+  profile's open tabs, and answers at most 8 addresses with their titles, only to the client
+  that asked, as the routed response. It is not an operation (`ops.run`): nothing is journaled,
+  logged, cached or written to disk by `hirdd` or the hub, and the hub's capability check is the
+  only thing it does with the request. The client keeps the rows in memory for the field and
+  drops them when the field is left. No agent tool reaches it, and nothing of it enters a
+  thread or a transcript. An extension without the permission, or a policy that withholds it,
+  gives no `historySuggest` feature and `hirdd` never asks it. A page cannot reach it: the
+  extension serves only `hirdd`'s proven connection, and the text comes from the user's field.
 - **Opening a profile** runs the browser program HIRD found at a known location, with
   `--profile-directory=<dir>` only; the folder name is checked to be one path segment. No path,
   switch or profile comes from a page, an agent or a message.

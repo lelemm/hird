@@ -2,10 +2,11 @@
 //! profiles, each thread's profile and tabs there, and the casts this window shows. egui and
 //! Android draw from this model; the requests are in `client/target_browser.rs`.
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hird_protocol::{
-    TargetBrowserCastState, TargetBrowserInput, TargetBrowserListResult, TargetBrowserThreadState, TargetBrowserViewport, TargetId,
+    TargetBrowserCastState, TargetBrowserInput, TargetBrowserListResult, TargetBrowserSuggestion, TargetBrowserThreadState,
+    TargetBrowserViewport, TargetId,
 };
 
 use crate::key::ThreadKey;
@@ -26,6 +27,77 @@ pub struct TargetBrowserModel {
     /// Thread snapshots requested on this hub attachment, including completed queries.
     pub(crate) asked_threads: Vec<ThreadKey>,
     pub(crate) next_cast: u64,
+    /// The address field being edited and its suggestions (P737), in memory only.
+    pub suggest: Option<AddressSuggest>,
+    /// Suggestion questions are numbered by this counter, which never goes back, so an answer
+    /// from a field the user left is never taken for one of the field's new questions.
+    pub(crate) suggest_seq: u64,
+}
+
+/// How long typing must pause before the target is asked for suggestions.
+pub const SUGGEST_DEBOUNCE: Duration = Duration::from_millis(130);
+
+/// The address field of one target tab while the user types in it (P737). Suggestions come
+/// from `targetBrowser/suggest` and live here only, for the field; they are dropped when the
+/// field is left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddressSuggest {
+    pub key: ThreadKey,
+    /// The tab, or empty for a new tab.
+    pub tab: String,
+    /// What the field holds now.
+    pub text: String,
+    /// The text the suggestions answer.
+    pub answered: String,
+    pub items: Vec<TargetBrowserSuggestion>,
+    /// The row chosen with the arrow keys, among [`Self::visible`].
+    pub highlight: Option<usize>,
+    /// When to ask, once typing has paused.
+    pub(crate) due: Option<Instant>,
+    /// The counter when this editing began: answers to questions asked before it are ignored.
+    pub(crate) since: u64,
+    /// The number of the answer shown: an answer older than it is ignored, however it arrives.
+    pub(crate) shown: u64,
+}
+
+impl AddressSuggest {
+    /// The rows to show: the answer for this text, or, while a newer answer is on its way, the
+    /// previous rows that still match what was typed since.
+    pub fn visible(&self) -> Vec<&TargetBrowserSuggestion> {
+        let text = self.text.trim();
+        if text.is_empty() {
+            return Vec::new();
+        }
+        if self.text == self.answered {
+            return self.items.iter().collect();
+        }
+        let needle = text.to_lowercase();
+        if !self.text.starts_with(self.answered.as_str()) || self.answered.trim().is_empty() {
+            return Vec::new();
+        }
+        self.items.iter().filter(|s| s.url.to_lowercase().contains(&needle) || s.title.to_lowercase().contains(&needle)).collect()
+    }
+
+    /// The highlighted row's address.
+    pub fn chosen(&self) -> Option<&str> {
+        self.highlight.and_then(|i| self.visible().get(i).map(|s| s.url.as_str()))
+    }
+
+    /// Move the highlight down (`1`) or up (`-1`); past either end, back to the text.
+    pub fn step(&mut self, delta: i32) {
+        let n = self.visible().len();
+        if n == 0 {
+            self.highlight = None;
+            return;
+        }
+        self.highlight = match (self.highlight, delta.signum()) {
+            (None, 1) => Some(0),
+            (None, _) => Some(n - 1),
+            (Some(i), 1) if i + 1 < n => Some(i + 1),
+            (Some(i), -1) if i > 0 => Some(i - 1),
+            _ => None,
+        };
+    }
 }
 
 impl TargetBrowserModel {

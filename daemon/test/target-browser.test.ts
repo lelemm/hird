@@ -385,6 +385,13 @@ test("a paired profile serves agents' browser tools, and comes back after hirdd 
   assert.equal(legacy.result.value, "function");
   assert.equal(await focusOf(), "hidden false", "a lost debugger took focus emulation with it");
   await castConnection.call("debugger.detach", { tabId: castTabId });
+  // Address suggestions (P737): the extension offers the profile's history, read-only.
+  assert.equal(castConnection.info.historySuggest, true);
+  const suggested = await service.suggest({ threadId: thread2, tab: castTab, text: "127.0" });
+  assert.ok(suggested.suggestions.some(s => s.url === url), "the agent's first page is known only to history");
+  assert.ok(suggested.suggestions.some(s => s.url === url + "passkeys"));
+  assert.equal(new Set(suggested.suggestions.map(s => s.url)).size, suggested.suggestions.length, "one row per address");
+  assert.deepEqual((await service.suggest({ threadId: thread2, tab: castTab, text: "no-such-host-zz" })).suggestions, []);
   await service.uncast("c1");
   // Stopping closes the thread's tabs there, as a host handoff does.
   assert.deepEqual((await service.use(thread2, undefined)).tabs, []);

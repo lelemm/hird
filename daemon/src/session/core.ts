@@ -81,6 +81,8 @@ import type {
   TargetBrowserPairResult,
   TargetBrowserThreadState,
   TargetBrowserCastParams,
+  TargetBrowserSuggestParams,
+  TargetBrowserSuggestResult,
   TargetBrowserInputParams,
   BrowserAction,
   ThreadForkOnlyParams,
@@ -1786,6 +1788,11 @@ export class Core {
     return this.ops.run("targetBrowser/tab", p.opId, async () => {
       try { return await this.targetBrowser.userTab(String(p.threadId), p.action); } catch (e) { throw e instanceof RpcError ? new NotActed(e) : e; }
     });
+  }
+
+  /** Not an operation: suggestions are answered to the asking client only and never kept (P737). */
+  targetBrowserSuggest(p: TargetBrowserSuggestParams): Promise<TargetBrowserSuggestResult> {
+    return this.targetBrowser.suggest(p);
   }
 
   async targetBrowserCast(p: TargetBrowserCastParams): Promise<Record<string, never>> {

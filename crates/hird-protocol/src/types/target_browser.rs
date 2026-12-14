@@ -221,6 +221,41 @@ pub struct TargetBrowserTabParams {
     pub action: super::BrowserAction,
 }
 
+/// The address field of a thread's target tab asks for suggestions while the user types
+/// (`targetBrowser/suggest`, P737). Answered to the asking client only; never journaled.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserSuggestParams {
+    /// The thread.
+    pub thread_id: super::ThreadId,
+    /// The tab whose address is edited; absent for a new tab (the thread's chosen profile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    /// What the user has typed so far.
+    pub text: String,
+}
+
+/// One suggested address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserSuggestion {
+    /// The address.
+    pub url: String,
+    /// The page's title, when known.
+    #[serde(default)]
+    pub title: String,
+}
+
+/// Suggestions for an address field, best first, at most a handful.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserSuggestResult {
+    /// The text they answer.
+    pub text: String,
+    /// Best first.
+    pub suggestions: Vec<TargetBrowserSuggestion>,
+}
+
 /// The client's view of a cast tab, in CSS pixels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

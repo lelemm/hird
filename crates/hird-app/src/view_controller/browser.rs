@@ -39,7 +39,7 @@ impl BrowserPipe {
             _ => None,
         };
         let visible = thread.as_ref().filter(|_| shown);
-        self.target.update(app, visible, stdout)?;
+        let suggest_wake = self.target.update(app, visible, stdout)?;
         app.browsers.retain_tab_switch(visible);
         if let Some(key) = visible.filter(|key| crate::terminal::unavailable(&app.client,key).is_none()) {
             app.browsers.terms.shells(&mut app.client, &key.target);
@@ -53,10 +53,7 @@ impl BrowserPipe {
         }
         // Agent browser calls (docs/11-preview.md#agents), on the calling thread's tabs.
         let agent = app.browser_agent.step_view(&mut app.client, &mut app.browsers, Instant::now());
-        let mut next = match (next, agent) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let mut next = [next, agent, suggest_wake].into_iter().flatten().min();
 
         self.files.prepare(
             thread

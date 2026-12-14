@@ -37,8 +37,14 @@ impl TargetPipe {
         app: &mut HirdApp,
         visible: Option<&ThreadKey>,
         out: &mut impl Write,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<std::time::Duration>> {
         let client = &mut app.client;
+        // Suggestions belong to the visible thread's field (P737); ask once typing has paused.
+        if client.state.target_browser.suggest.as_ref().is_some_and(|s| Some(&s.key) != visible) {
+            client.target_suggest_close();
+        }
+        let now = std::time::Instant::now();
+        let suggest_wake = client.target_suggest_poll(now).map(|at| at.saturating_duration_since(now));
         for (key, name) in std::mem::take(&mut app.browsers.closed_target) {
             client.target_tab_close(&key, &name);
         }
@@ -97,7 +103,7 @@ impl TargetPipe {
             self.frame_cast = None;
             write_frame(out, &json!({"views":{"castFrame":null}}))?;
         }
-        Ok(())
+        Ok(suggest_wake)
     }
 }
 
@@ -118,7 +124,10 @@ impl TargetPipe {
                 cast.and_then(|(_, c)| c.notice.as_deref())
             }
         });
-        json!({"cast":cast.map(|(id,_)|id), "notice":notice, "ready":connected && !name.is_empty() && ended.is_none(),
+        // The address field's suggestions (P737), only while the user types in it.
+        let suggestions: Vec<Value> = tb.suggest.as_ref().filter(|s| &s.key == key && s.tab == name)
+            .map(|s| s.visible().into_iter().map(|x| json!({"url": x.url, "title": x.title})).collect()).unwrap_or_default();
+        json!({"cast":cast.map(|(id,_)|id), "notice":notice, "suggestions":suggestions, "ready":connected && !name.is_empty() && ended.is_none(),
         "editable":connected && ended.is_none() && cast.is_some_and(|(_,c)|c.editable),
         "showAgain":connected && ended.is_some(),
         "waiting":crate::preview_ui::target::CONNECTING})
@@ -170,7 +179,12 @@ pub(super) fn command(
     let client = &mut app.client;
     let cast = client.state.target_browser.cast_of(key, name);
     match cmd {
+        "browser.targetAddressEdit" => {
+            client.target_suggest_edit(key, name, string(&p["data"], "text"), std::time::Instant::now());
+        }
+        "browser.targetAddressDone" => client.target_suggest_close(),
         "browser.targetNavigate" => {
+            client.target_suggest_close();
             let url = string(&p["data"], "url").trim();
             if url.is_empty() {
                 return Ok(false);
@@ -384,5 +398,43 @@ mod tests {
             pipe.target.describe(&app.client, &key, &name)["ready"],
             true
         );
+    }
+
+    #[test]
+    fn android_address_field_suggests_from_the_profile_and_drops_them_on_go() {
+        let mut app = crate::app::tests::demo_app(&egui::Context::default());
+        crate::screenshot::setup(&mut app, "target-browser-settings");
+        app.ui.settings = false;
+        let key = selected_thread(&app).unwrap().clone();
+        let mut pipe = BrowserPipe::default();
+        let update = |app: &mut HirdApp, pipe: &mut BrowserPipe| {
+            app.demo.as_ref().unwrap().drain();
+            app.pump_demo();
+            pipe.target.update(app, Some(&key), &mut Vec::new()).unwrap()
+        };
+        update(&mut app, &mut pipe);
+        update(&mut app, &mut pipe);
+        let pairing = app.client.state.target_browser.paired(&key.target)[0].pairing.clone();
+        let mut p = json!({"thread":key.address(),"pairing":pairing});
+        pipe.command(&mut app, true, "browser.targetBrowser", &p).unwrap();
+        update(&mut app, &mut pipe);
+        p["tab"] = json!(app.browsers.areas[&key].active);
+        p["data"] = json!({"text":"dev"});
+        pipe.command(&mut app, true, "browser.targetAddressEdit", &p).unwrap();
+        // The pipe asks to be woken after the pause; nothing is asked before it.
+        let wake = update(&mut app, &mut pipe).expect("a wake for the pause");
+        assert!(wake <= hird_core::target_browser::SUGGEST_DEBOUNCE);
+        let asked = |a: &HirdApp| a.demo.as_ref().unwrap().target_browser_seen().into_iter().filter(|(m, _)| m == m::TARGET_BROWSER_SUGGEST).count();
+        assert_eq!(asked(&app), 0);
+        std::thread::sleep(wake);
+        update(&mut app, &mut pipe);
+        update(&mut app, &mut pipe);
+        assert_eq!(asked(&app), 1);
+        let state = pipe.target.describe(&app.client, &key, "");
+        assert_eq!(state["suggestions"][0]["url"], "https://dev.azure.com/contoso/crm");
+        p["data"] = json!({"url": state["suggestions"][0]["url"]});
+        pipe.command(&mut app, true, "browser.targetNavigate", &p).unwrap();
+        assert!(app.client.state.target_browser.suggest.is_none(), "Go drops the rows");
+        assert_eq!(pipe.target.describe(&app.client, &key, "")["suggestions"], json!([]));
     }
 }

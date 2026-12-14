@@ -167,6 +167,8 @@ import type {
   TargetBrowserPairParams,
   TargetBrowserPairResult,
   TargetBrowserRevokeParams,
+  TargetBrowserSuggestParams,
+  TargetBrowserSuggestResult,
   TargetBrowserTabParams,
   TargetBrowserThreadParams,
   TargetBrowserThreadState,
@@ -460,6 +462,7 @@ export const METHODS = {
   TARGET_BROWSER_TABS: "targetBrowser/tabs",
   TARGET_BROWSER_USE: "targetBrowser/use",
   TARGET_BROWSER_TAB: "targetBrowser/tab",
+  TARGET_BROWSER_SUGGEST: "targetBrowser/suggest",
   TARGET_BROWSER_CAST: "targetBrowser/cast",
   TARGET_BROWSER_UNCAST: "targetBrowser/uncast",
   TARGET_BROWSER_FRAME_ACK: "targetBrowser/frameAck",
@@ -888,6 +891,8 @@ export interface RequestMap {
   /** The user opens, closes or navigates one of the thread's target tabs. */
   "targetBrowser/tab": { params: TargetBrowserTabParams; result: TargetBrowserThreadState };
   /** Start casting a tab to the calling client (the hub routes its frames to that client only). */
+  "targetBrowser/suggest": { params: TargetBrowserSuggestParams; result: TargetBrowserSuggestResult };
+  /**  */
   "targetBrowser/cast": { params: TargetBrowserCastParams; result: Empty };
   /** Stop a cast. */
   "targetBrowser/uncast": { params: TargetBrowserCastRef; result: Empty };
@@ -1174,6 +1179,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "targetBrowser/tabs": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/use": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "targetBrowser/tab": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "targetBrowser/suggest": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/cast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/uncast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/frameAck": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

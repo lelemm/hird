@@ -622,6 +622,37 @@ Intune-managed Cloud PC**, as is everything about that machine.
   when switching to a different hub.
 
 
+### Address suggestions (P737)
+
+While the user types in the address field of a target tab (or a new one), HIRD suggests
+addresses below it, from the profile that tab uses: the window as a dropdown (arrow keys,
+**Enter**, **Esc**, a click), Android as a list over the cast (a tap). The shared controller
+asks `hirdd` (`targetBrowser/suggest`, under the `targetBrowserSuggest` feature) once typing
+pauses for 130 ms, and only for the newest text; while the answer is on its way, the earlier
+rows that still match stay.
+
+- **Sources.** The profile's history, through the extension's `chrome.history.search` (the
+  `history` permission, decided by the owner on 2026-12-14; *not* `topSites`, which in Edge gave
+  only its built-in default): the typed text, at most 20 results, the last 90 days, read-only.
+  With it, and in its place for an extension without the `historySuggest` feature: the
+  addresses the user opened through HIRD in that profile (memory only) and the profile's open
+  tabs. A source that fails or is missing is left out without an error.
+- **Ranking** (*Proposed details*), as a browser does where cheap: the host starts with the
+  text ("dev" → dev.azure.com), then the address without its scheme, then a word of it, then
+  anywhere in it, then the title; within that, times typed, visits, then the newest visit. One
+  row per address; at most 8. Only `http` and `https` addresses without a user name.
+- **Private to the field.** The answer goes only to the client that asked; it is not an
+  operation, so nothing is journaled, logged or written to disk on the target or the hub, and
+  the client drops the rows when the field is left. Agents never see it ([threat
+  model](threat-model.md#browser-on-the-target-p622-p638)).
+- **Older parts.** An older extension gives HIRD's own sources only; an older `hirdd` or hub
+  gives no suggestions, and the field works as before. The extension change needs the user to
+  **Reload** HIRD's extension in each profile ([update](install.md#update-the-extension)); the
+  browser grants the new permission on reload.
+- Measured on Edge 158 (headless, a throwaway profile, 2026-12-14): a search answers in about
+  1 ms in the extension, newest visit first; `typedCount` is filled (an address opened by
+  CDP with `transitionType: typed` counts as typed).
+
 ### On Android (slice 3)
 
 The phone shows the profile rows under **Browsers on ‹machine›** in the side pane’s **+**

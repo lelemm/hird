@@ -80,3 +80,21 @@ fn an_older_hirdd_is_not_asked_to_cast() {
         .expect_err("refused");
     assert_eq!(error.code, ErrorCode::CapabilityMissing);
 }
+
+#[test]
+fn an_older_hirdd_is_not_asked_for_address_suggestions() {
+    // It reaches its browsers but predates `targetBrowserSuggest` (P737): refused at the hub,
+    // so the window simply has no suggestions.
+    let home = Home::new();
+    let daemon = FakeDaemon::new("target");
+    daemon.set_features(vec![Capability::TargetBrowser]);
+    home.fakes.add(&daemon);
+    let hub = home.start();
+    let window = hub.client();
+    let target = window.add_target("target").id;
+    window.wait_status(&target, ConnectionStatus::Connected);
+    let error = window
+        .routed(&target, names::TARGET_BROWSER_SUGGEST, json!({ "threadId": "t1", "text": "dev" }))
+        .expect_err("refused");
+    assert_eq!(error.code, ErrorCode::CapabilityMissing);
+}

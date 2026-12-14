@@ -2,7 +2,9 @@
 
 HIRD's Chrome/Edge extension for the browser on the target (P638,
 [docs/11-preview.md](../docs/11-preview.md#browser-on-the-target)). In a profile the user pairs,
-it dials `hirdd` on `127.0.0.1` and lets it drive tabs through `chrome.debugger`.
+it dials `hirdd` on `127.0.0.1` and lets it drive tabs through `chrome.debugger`. While the
+user types in HIRD's address field for that profile, it also searches the profile's history
+(`chrome.history.search`, read-only, P737) to suggest addresses.
 
 ## Install or update without administrator rights
 
