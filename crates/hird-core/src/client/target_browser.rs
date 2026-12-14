@@ -31,7 +31,7 @@ pub(super) enum TbCall {
     /// `uncast`, `frameAck`, `input`: nothing to do with the answer.
     Quiet(String),
     /// `suggest`: for this field and text.
-    Suggest(ThreadKey, String, String),
+    Suggest(ThreadKey, String, String, u64),
 }
 
 impl Client {
@@ -60,7 +60,7 @@ impl Client {
         }
         if !same_field {
             tb.suggest = Some(AddressSuggest {
-                key: key.clone(), tab: tab.to_owned(), text: String::new(), answered: String::new(), items: Vec::new(), highlight: None, due: None,
+                key: key.clone(), tab: tab.to_owned(), text: String::new(), answered: String::new(), items: Vec::new(), highlight: None, due: None, asked: 0, shown: 0,
             });
         }
         let Some(s) = tb.suggest.as_mut() else { return };
@@ -78,12 +78,13 @@ impl Client {
             return Some(due);
         }
         s.due = None;
-        let (key, tab, text) = (s.key.clone(), s.tab.clone(), s.text.clone());
+        s.asked += 1;
+        let (key, tab, text, seq) = (s.key.clone(), s.tab.clone(), s.text.clone(), s.asked);
         let mut params = json!({ "threadId": key.thread, "text": text });
         if !tab.is_empty() {
             params["tab"] = json!(tab);
         }
-        self.routed(&key.target, m::TARGET_BROWSER_SUGGEST, params, Call::TargetBrowser(TbCall::Suggest(key.clone(), tab, text)));
+        self.routed(&key.target, m::TARGET_BROWSER_SUGGEST, params, Call::TargetBrowser(TbCall::Suggest(key.clone(), tab, text, seq)));
         None
     }
 
@@ -321,11 +322,13 @@ impl Client {
                     tb.codes.insert(target, (r.code, r.expires_at));
                 }
             }
-            TbCall::Suggest(key, tab, text) => {
-                let Some(s) = tb.suggest.as_mut().filter(|s| s.key == key && s.tab == tab) else { return };
+            TbCall::Suggest(key, tab, text, seq) => {
+                // Answers can arrive out of order: one older than the answer shown is stale.
+                let Some(s) = tb.suggest.as_mut().filter(|s| s.key == key && s.tab == tab && seq > s.shown) else { return };
                 // An answer for text the user has since changed is kept only until the next.
                 let Ok(r) = serde_json::from_value::<hird_protocol::TargetBrowserSuggestResult>(result) else { return };
                 if s.text.starts_with(text.as_str()) || s.text == text {
+                    s.shown = seq;
                     s.answered = text;
                     if s.items != r.suggestions {
                         s.items = r.suggestions;
@@ -356,5 +359,48 @@ impl Client {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::HubLink;
+    use hird_protocol::{ClientId, ThreadId, rpc::Message};
+
+    struct Silent;
+    impl HubLink for Silent {
+        fn send(&mut self, _: Message) {}
+        fn poll(&mut self) -> Option<Message> {
+            None
+        }
+    }
+
+    fn answer(text: &str, urls: &[&str]) -> Value {
+        json!({ "text": text, "suggestions": urls.iter().map(|u| json!({ "url": u, "title": "" })).collect::<Vec<_>>() })
+    }
+
+    /// An answer that arrives after a newer one never replaces it (P737).
+    #[test]
+    fn an_older_suggestion_answer_never_replaces_a_newer_one() {
+        let mut client = Client::new(Box::new(Silent), "test", ClientId::new("suggest"));
+        let key = ThreadKey::new(TargetId::new("t"), ThreadId::new("th"));
+        client.state.target_browser.suggest = Some(AddressSuggest {
+            key: key.clone(), tab: String::new(), text: "dev.azure".into(), answered: String::new(), items: Vec::new(),
+            highlight: None, due: None, asked: 2, shown: 0,
+        });
+        // Asked "dev" (1), then "dev.azure" (2); the answer to 2 comes first.
+        client.on_target_browser_result(TbCall::Suggest(key.clone(), String::new(), "dev.azure".into(), 2),
+            answer("dev.azure", &["https://dev.azure.com/a", "https://dev.azure.com/b"]));
+        client.on_target_browser_result(TbCall::Suggest(key.clone(), String::new(), "dev".into(), 1),
+            answer("dev", &["https://dev.example/"]));
+        let s = client.state.target_browser.suggest.as_ref().unwrap();
+        assert_eq!(s.answered, "dev.azure");
+        assert_eq!(s.visible().len(), 2, "the newer rows stay");
+        // In order, an earlier answer is shown until the next arrives.
+        client.state.target_browser.suggest.as_mut().unwrap().asked = 4;
+        client.on_target_browser_result(TbCall::Suggest(key.clone(), String::new(), "dev.azure".into(), 3),
+            answer("dev.azure", &["https://dev.azure.com/c"]));
+        assert_eq!(client.state.target_browser.suggest.as_ref().unwrap().visible()[0].url, "https://dev.azure.com/c");
     }
 }

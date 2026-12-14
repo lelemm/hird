@@ -51,6 +51,10 @@ pub struct AddressSuggest {
     pub highlight: Option<usize>,
     /// When to ask, once typing has paused.
     pub(crate) due: Option<Instant>,
+    /// The number of the last question asked for this field, and of the answer shown: an
+    /// answer older than the one shown is ignored, however it arrives.
+    pub(crate) asked: u64,
+    pub(crate) shown: u64,
 }
 
 impl AddressSuggest {
