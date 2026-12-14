@@ -599,6 +599,19 @@ confirmed.
   No external SlimCore code or proprietary binary enters the build. Reassess
   the supply chain and parser before adding any pinned viewer dependency.
 
+- **Local video scenes (P723–P724).** Only the separate Android developer
+  APK exports the synthetic scene activity. It requires the caller to hold
+  `android.permission.DUMP` and accepts bounded test parameters, never a
+  buffer address, media URL or hub credentials. The release variant is
+  disabled for a scene build. Rust validates dimensions before sizing the
+  JVM buffer and checks capacity before copying. The viewer accepts at most
+  four streams of packed RGBA, 1920 × 1080 or portrait, up to 60 fps each
+  with one extra arrival for jitter. It rejects stale generations, mismatched
+  byte lengths and oversized allocations. Diagnostics contain timings, sizes
+  and counts only. No service feeds these scenes. Before connecting an engine,
+  enforce limits before decoding untrusted input and review the decoder,
+  service connection and device grants separately.
+
 - Paced pictures and realtime DATA (P717) stay on the authenticated attach link.
   Credits only advance the sending client’s own picture after a negotiated open.
   The reader bounds each reconstruction to one DATA payload. Unknown side streams
