@@ -84,7 +84,7 @@ impl Scratch {
             format!("HIRD_RUNTIME_DIR={}", paths.runtime_dir.display()),
             format!("HIRD_HOME={}/daemon", root.display()),
             format!("HIRD_SOCKET={}/daemon.sock", root.display()),
-            "HIRD_FAKE_PROVIDER=1".into(), "HIRD_CODEX_PROVIDER=0".into(), "HIRD_CLAUDE_PROVIDER=0".into(),
+            "HIRD_FAKE_PROVIDER=1".into(), "HIRD_CODEX_PROVIDER=0".into(), "HIRD_CLAUDE_PROVIDER=0".into(), "HIRD_AGY_PROVIDER=0".into(),
             "HIRD_GUARD_WAIT=4".into(),
             format!("PATH={}", std::env::var("PATH").unwrap_or_default()),
         ];

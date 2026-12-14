@@ -142,7 +142,7 @@ fn rig(name: &str, opts: &Opts) -> Option<Rig> {
     let mut env = vec![("HIRD_HOME".to_owned(), hird_home.display().to_string())];
     if opts.bundle {
         env.extend(
-            [("HIRD_FAKE_PROVIDER", "1"), ("HIRD_CODEX_PROVIDER", "0"), ("HIRD_CLAUDE_PROVIDER", "0"), ("HIRD_IDLE_TIMEOUT_MS", "4000")]
+            [("HIRD_FAKE_PROVIDER", "1"), ("HIRD_CODEX_PROVIDER", "0"), ("HIRD_CLAUDE_PROVIDER", "0"), ("HIRD_AGY_PROVIDER", "0"), ("HIRD_IDLE_TIMEOUT_MS", "4000")]
                 .map(|(k, v)| (k.to_owned(), v.to_owned())),
         );
     }

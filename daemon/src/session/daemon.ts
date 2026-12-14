@@ -19,6 +19,7 @@ import type { ProviderFactory } from "../providers/types.js";
 import { fakeProviderFactory } from "../providers/fake/index.js";
 import { codexProviderFactory } from "../providers/codex/index.js";
 import { claudeProviderFactory } from "../providers/claude/index.js";
+import { agyProviderFactory } from "../providers/agy/index.js";
 import { ensureDir, syncDirectory, writeAtomic, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoveryBytes, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 import { Persistence } from "../util/persist.js";
@@ -396,7 +397,7 @@ export class Daemon implements FrozenCoreHost {
       persistence,
       home: config.home,
       env: config.env,
-      factories: [fakeProviderFactory, codexProviderFactory, claudeProviderFactory, ...(config.factories ?? [])],
+      factories: [fakeProviderFactory, codexProviderFactory, claudeProviderFactory, agyProviderFactory, ...(config.factories ?? [])],
       log: (l) => this.log(l),
       coalesceMs: config.coalesceMs ?? 25,
       coalesceBytes: config.coalesceBytes ?? 8 * 1024,

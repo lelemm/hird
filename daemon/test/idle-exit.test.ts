@@ -68,6 +68,7 @@ class Served {
         HIRD_FAKE_PROVIDER: "1",
         HIRD_CODEX_PROVIDER: "0",
         HIRD_CLAUDE_PROVIDER: "0",
+        HIRD_AGY_PROVIDER: "0",
         HIRD_IDLE_TIMEOUT_MS: String(idleMs),
         TMPDIR: path.join(home, "tmp"),
         ...extraEnv,

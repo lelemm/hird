@@ -61,6 +61,7 @@ fn a_turn_is_searchable_from_the_window_and_the_agents_tool() {
         .env("HIRD_FAKE_PROVIDER", "1")
         .env("HIRD_CODEX_PROVIDER", "0")
         .env("HIRD_CLAUDE_PROVIDER", "0")
+        .env("HIRD_AGY_PROVIDER", "0")
         .env("HIRD_HOME", var("home").join(".hird"))
         .env("HIRD_SOCKET", var("d.sock"))
         .env("HIRD_IDLE_TIMEOUT_MS", "1000")

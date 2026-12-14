@@ -29,7 +29,7 @@ class StdioClient {
   }
   static spawn(home: string): StdioClient {
     const child = spawn(process.execPath, ["--no-turbofan", BUNDLE, "connect"], {
-      env: { ...process.env, HIRD_HOME: home, HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", TMPDIR: path.join(home, "tmp"), HIRD_IDLE_TIMEOUT_MS: "0" },
+      env: { ...process.env, HIRD_HOME: home, HIRD_FAKE_PROVIDER: "1", HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_AGY_PROVIDER: "0", TMPDIR: path.join(home, "tmp"), HIRD_IDLE_TIMEOUT_MS: "0" },
       stdio: ["pipe", "pipe", "inherit"],
     });
     return new StdioClient(child);
@@ -65,7 +65,7 @@ test("the stdio bridge waits beyond its ordinary deadline for a legacy handover"
   fs.writeFileSync(pidFile, `${process.pid}\n`);
   const child = spawn(process.execPath, ["--no-turbofan", BUNDLE, "connect"], {
     env: { ...process.env, HIRD_HOME: home, HIRD_SOCKET: "", HIRD_FAKE_PROVIDER: "1",
-      HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_IDLE_TIMEOUT_MS: "1000" },
+      HIRD_CODEX_PROVIDER: "0", HIRD_CLAUDE_PROVIDER: "0", HIRD_AGY_PROVIDER: "0", HIRD_IDLE_TIMEOUT_MS: "1000" },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const c = new StdioClient(child);

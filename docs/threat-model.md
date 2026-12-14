@@ -12,7 +12,7 @@ Accepted risks are listed at the end and are not findings.
 
 ## What HIRD is, for security purposes
 
-HIRD drives coding agents (Codex, Claude Code) that already run with the user's own privileges
+HIRD drives coding agents (Codex, Claude Code, Antigravity) that already run with the user's own privileges
 on the user's own machines. Agents can run shell commands, read and write files, and reach the
 network as that user. **HIRD does not sandbox agents and does not try to.** What HIRD adds, and
 must not weaken, is:
@@ -28,7 +28,7 @@ Processes ([02 Architecture](02-architecture.md#processes)):
 | --- | --- | --- |
 | `hird` (window) | the host | the hub, over the attach protocol only |
 | `hird hub` | the host (or a Linux / WSL machine after a [move](15-hub-transfer.md)) | every target over one stream each; windows and phones over the attach protocol |
-| `hirdd` | each target (a user on a machine) | the hub over that one stream; the Codex daemon and Claude Agent SDK; MCP bridges and external dialog clients over local sockets |
+| `hirdd` | each target (a user on a machine) | the hub over that one stream; the Codex daemon, Claude Agent SDK, and `agy acp` stdio subprocess; MCP bridges and external dialog clients over local sockets |
 | `hirdd search-indexer` | each search-capable target | parent `hirdd` over inherited IPC, Claude SDK for local history reads |
 | `hirdd mcp` bridge | each target, started by a harness per thread | `hirdd`, over its local socket, with the thread's attachment ticket |
 | Android app | the user's phone | one or more hubs, over Tailscale |
@@ -89,6 +89,11 @@ Review any change that touches one of these with the matching rules below.
    external-dialog channel (`~/.hird/run/channel.sock`, `0600`; on Windows the per-user pipe).
 4. **MCP tools** (`daemon/` mesh and tool handlers): every call is authenticated by the
    thread's attachment ticket, and for Codex also by the thread id in the call metadata.
+   For Antigravity (`agy acp`), `hirdd` auto-approves ACP `session/request_permission`
+   strictly for `call_mcp_tool` targeting HIRD's own `hird` server when the mesh is attached
+   to that session (parity with Codex `default_tools_approval_mode: "approve"` and Claude
+   `allowedTools: ["mcp__hird"]`), because HIRD's Agents policy and `meshPermission` gate
+   those calls inside `hirdd`. All other AGY tool permissions always reach the user.
 5. **Stage 0 and bootstrap** (`hird-transport`): a shell loader passed through the target
    user's login shell, then `GET`/`PUT runtime` with a pinned SHA-256.
 6. **SSH setup and Revoke** (`hird-transport/src/ssh.rs`, hub setup flow): `SSH_ASKPASS` through
