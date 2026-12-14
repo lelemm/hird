@@ -1234,7 +1234,11 @@ Serialization alone takes 524 ms for 64 KiB at 1 Mbit/s. Large messages also
 wait for piece credits. Use the P717 rig for picture contention.
 
 **Manual check after release.** On the owner's Cloud PC, with the same
-viewer and network each time:
+viewer and network each time. Keep the phone in one orientation and do not
+change the desktop's layout (rotation, split screen, keyboard-resized area)
+from connecting until the end of the call: a reactivation can close the Teams
+channel (the known issue above). If it does change, say so with the trace;
+its `layout` lines show when.
 
 1. Baseline: Teams setting **Off**, connect, open Teams, start a 1:1 call and
    time how long ordinary media takes to work.
