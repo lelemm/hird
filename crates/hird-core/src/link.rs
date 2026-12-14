@@ -26,9 +26,10 @@ pub trait HubLink {
         None
     }
     /// The user's consent, on this device, to use it for Teams calls (P726). Stored by the
-    /// window beside its device-local files, never on the hub.
-    fn teams_consent(&mut self) -> bool {
-        false
+    /// window beside its device-local files, never on the hub. `None` while the stored
+    /// choice is still being read (off the UI thread); a link with no store answers `Some(false)`.
+    fn teams_consent(&mut self) -> Option<bool> {
+        Some(false)
     }
     fn set_teams_consent(&mut self, _granted: bool) {}
     /// Enable picture fragmentation on a link that can return credit from its reader.
