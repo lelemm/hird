@@ -294,16 +294,22 @@ export async function runOnTab(tab: TabDriver, action: BrowserAction): Promise<B
       const path = action.path.map((p, i) => ({ x: integer(p?.x, `path[${i}].x`), y: integer(p?.y, `path[${i}].y`) }));
       return { kind, ...(await pointer(tab, action, path, (s, at) => drag(s, at, button, modifiers))) };
     }
+    // Keyboard input, its focusing and scrolling included, takes its turn in the tab's input
+    // queue too, so it never lands in the middle of a drag.
     case "type":
-      await evaluated(tab, callExpr(FOCUS_JS, { ref: action.ref ?? null, selector: action.selector ?? null, clear: action.clear ?? false, empty: action.text === "" }));
-      if (action.text) await cdp(tab, "Input.insertText", { text: action.text });
+      await tab.agent().input.run(async () => {
+        await evaluated(tab, callExpr(FOCUS_JS, { ref: action.ref ?? null, selector: action.selector ?? null, clear: action.clear ?? false, empty: action.text === "" }));
+        if (action.text) await cdp(tab, "Input.insertText", { text: action.text });
+      });
       return { kind };
     case "press": {
       const events = keyEvents(action.key);
-      if (action.ref || action.selector) {
-        await evaluated(tab, callExpr(FOCUS_JS, { ref: action.ref ?? null, selector: action.selector ?? null, clear: false, empty: true }));
-      }
-      for (const e of events) await cdp(tab, "Input.dispatchKeyEvent", e);
+      await tab.agent().input.run(async () => {
+        if (action.ref || action.selector) {
+          await evaluated(tab, callExpr(FOCUS_JS, { ref: action.ref ?? null, selector: action.selector ?? null, clear: false, empty: true }));
+        }
+        for (const e of events) await cdp(tab, "Input.dispatchKeyEvent", e);
+      });
       return { kind };
     }
     case "eval":

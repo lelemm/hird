@@ -225,3 +225,23 @@ test("a drag longer than the move budget keeps every point it was given, in orde
   // The first held move starts near the first point, not somewhere down the path.
   assert.ok(Math.hypot(moves[0].x - path[0].x, moves[0].y - path[0].y) <= 160);
 });
+
+test("keys wait for a drag in flight on the same tab", async () => {
+  const { runOnTab, agentSide } = await import("../src/browser/actions.js");
+  const sent: string[] = [];
+  const send = async (method: string, params?: any) => {
+    sent.push(method === "Input.dispatchMouseEvent" ? params.type : method === "Input.dispatchKeyEvent" ? `key:${params.type}` : method);
+    if (method === "Page.getLayoutMetrics") return { cssVisualViewport: { clientWidth: 800, clientHeight: 600, pageX: 0, pageY: 0, zoom: 1, scale: 1 } };
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { loaderId: "L", url: "http://x/" } } };
+    return { result: { value: true } };
+  };
+  const side = agentSide(send, () => "tb-1");
+  const tab = { send, state: () => ({ tab: "tb-1", url: "http://x/", title: "", loading: false }), diagnostics: () => [],
+    navigate: async () => {}, history: async () => {}, waitLoad: async () => ({ tab: "tb-1", url: "", title: "", loading: false }), agent: () => side } as any;
+  const dragging = runOnTab(tab, { kind: "drag", tab: "tb-1", path: [{ x: 0, y: 0 }, { x: 200, y: 0 }] } as any);
+  const pressing = runOnTab(tab, { kind: "press", tab: "tb-1", key: "PageDown" } as any);
+  const typing = runOnTab(tab, { kind: "type", tab: "tb-1", text: "hi" } as any);
+  await Promise.all([dragging, pressing, typing]);
+  const released = sent.indexOf("mouseReleased");
+  assert.ok(sent.indexOf("key:rawKeyDown") > released && sent.indexOf("Input.insertText") > released, sent.join(" "));
+});
