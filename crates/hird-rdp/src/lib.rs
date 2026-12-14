@@ -67,12 +67,22 @@ impl Credentials {
 /// How to sign in: one method the server accepts (docs/18-desktop.md, P692).
 #[derive(Debug)]
 pub enum Method {
+    /// Read this protocol’s TLS certificate and stop before authentication.
+    Inspect(SecurityProtocol),
     /// NLA (CredSSP) with a user name and password; offers `PROTOCOL_HYBRID_EX | PROTOCOL_HYBRID`.
     Password(Credentials),
     /// Microsoft Entra ID (RDS AAD Auth): no password; offers `PROTOCOL_RDSAAD`.
     Entra(Box<entra::EntraLogin>),
     /// TLS only, no credentials: the server shows its own logon screen in the session.
     RemoteScreen,
+}
+
+/// The security protocol to negotiate for a certificate inspection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecurityProtocol {
+    Nla,
+    Entra,
+    Tls,
 }
 
 /// Device time at desktop open, from the viewer rather than the machine running RDP.
@@ -93,9 +103,9 @@ pub struct Options {
     pub height: u16,
     /// This client's name as the server shows it.
     pub client_name: String,
-    /// The SHA-256 the server's certificate must have (`AB:CD:…`), from the hub's pin or the
-    /// user's decision on the probe's certificate. Another certificate ends the session with
-    /// [`Failure::CertificateChanged`] before anything is sent. `None` accepts any (tests only).
+    /// The SHA-256 the server's certificate must have (`AB:CD:…`). Another certificate ends
+    /// the session with [`Failure::CertificateChanged`] before authentication. The hub only
+    /// uses `None` with [`Method::Inspect`], which never starts authentication.
     pub certificate: Option<String>,
     /// The desktop scale factor to ask for, in percent (100–500), if any.
     pub scale: Option<u32>,
@@ -183,6 +193,8 @@ impl Screen {
 pub enum Status {
     /// Negotiating, signing in, activating.
     Connecting,
+    /// Inspection completed without sending credentials or opening a desktop.
+    Inspected { sha256: String, name: Option<String> },
     /// Showing the desktop. `certificate` is the SHA-256 of the server's TLS certificate.
     /// `resizable`: the server's Display Control channel is up, so [`Session::resize`] asks it
     /// for a new size; otherwise the caller scales. `signed_in`: the server reported a completed
@@ -326,7 +338,11 @@ impl Session {
                 Err(_) if thread_shared.closing.load(Ordering::Acquire) => None,
                 Err(e) => Some(e),
             };
-            *lock(&thread_shared.status) = Status::Closed(reason);
+            let mut status = lock(&thread_shared.status);
+            if !matches!(*status, Status::Inspected { .. }) {
+                *status = Status::Closed(reason);
+            }
+            drop(status);
             wake();
         });
         if let Err(e) = spawned {

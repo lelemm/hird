@@ -293,35 +293,27 @@ kept, never flattened to text and searched for words. The hub reports them to cl
 
 ## Certificates and what is remembered (P695)
 
-The server certificate is **pinned on first use**, as HIRD does for SSH host keys (P40):
+The hub stores the certificate's SHA-256 in the user-only `<data>/desktop/servers.json`,
+keyed by target, host, port and sign-in method. It also remembers the user's chosen method, the
+user name and typed addresses. All viewers see the same trust decision.
 
-- The pin is the certificate's SHA-256, kept by the **hub** in `<data>/desktop/servers.json`
-  (user-only), keyed by target, host and port, with the user's chosen method, the user name
-  (never a password), the Entra options and, for a typed address, the address itself. Every
-  client sees the same list through `hub/desktop/list`.
-- First contact with a **discovered** endpoint (`windowsHost`, `thisMachine`), whose last hop
-  never leaves the target's machine, pins silently and shows the fingerprint in the desktop's
-  information. First contact with a **typed** address shows the certificate's name and
-  fingerprint and asks the user to accept it before any credential or token is sent, whatever
-  the method.
-- A **changed** certificate stops the connection before any credential is sent, shows the old
-  and the new fingerprint and asks. Windows renews its self-signed RDP certificate from time to
-  time, so a change is not always an attack; the user decides.
-- The session checks the pin itself, in its TLS verifier: the probe's answer is a hint, not the
-  check.
-- **When the session is shown another certificate than the pinned one, the user decides about
-  that one.** The hub stops before any credential is sent, goes to `needsCertificate` and gives
-  the entry the certificate the session saw (`presented`: its fingerprint and name); the step
-  shows it with the pinned one and offers **Accept** and **Reject**, as for a changed
-  certificate. This is not only an attack or a renewal: the probe reads the certificate with
-  `hirdd`'s TLS on the first accepted method, the session uses its own on the chosen one, and a
-  server may answer each with a different certificate (seen on 2026-12-13 on the owner's Windows
-  365 machine from a target on that Windows: the probe's certificate was pinned silently and
-  every session was refused, with only **Reconnect** to press).
-- Accepting a presented certificate pins it for the session and remembers the probe's own
-  beside it (`probed` in `servers.json`), so the next probe does not ask again about a
-  certificate no session will see. A third certificate, from the probe or from a session, is a
-  change and asks again. Accepting a certificate the probe read forgets the pair.
+- When a method has no pin, the hub negotiates that method and completes TLS to inspect its
+  certificate. It closes the inspection before sending credentials, tokens or desktop input.
+  A **typed** address requires the user's decision. For a **discovered** endpoint
+  (`windowsHost`, `thisMachine`) with no trust history, the certificate can be pinned silently
+  if it matches the discovery certificate. A different certificate or a new method on an
+  already trusted endpoint requires a decision.
+- During upgrade, an exact match between the legacy endpoint pin and the certificate inspected
+  for the selected method migrates that pin to the method. The old `probed` value is discovery
+  data. A different certificate requires a decision. The store also writes the latest trusted
+  fingerprint in the legacy `pinned` field for an older hub reading the file.
+- Every real session verifies its method's pin in its own TLS handshake. A mismatch stops
+  before authentication, displays the previous and presented fingerprints (`pinned` and
+  `presented`), and waits for the user to accept or reject the presented certificate. The
+  decision updates only the selected method. Windows may present different certificates for
+  NLA, Entra and TLS-only, and may renew them independently.
+- Discovery's certificate can still supply the computer name for Entra's resource. A change to
+  that discovery certificate alone leaves existing method pins and certificate decisions intact.
 
 CredSSP also binds the password to the certificate's public key, so a relay cannot reuse it; the
 pin protects the TLS-only and Entra methods, which have no such binding, and the user's view of
@@ -335,10 +327,14 @@ screen with its dirty rectangle, and a wake when there is something new.
 
 - **Asks, does not guess.** The hub's desktop goes through states that say what it needs —
   `NeedsCertificateDecision`, `NeedsPassword { user? }`, `NeedsEntraToken { resource, reqCnf }`,
-  `Connecting`, `Connected`, `Closed(failure)` — built from the probe's answer (which already
-  carries the certificate's name and fingerprint), so an Entra desktop makes its key and gets its
-  token before contacting the server again. The `hird-rdp` session itself then takes one method
-  the server accepts and the certificate it must present, and offers only that protocol.
+  `Connecting`, `Connected`, `Closed(failure)` — based on the methods the probe found and the
+  certificate that the selected method presented. An Entra desktop with a pin makes its key and
+  gets its token before opening the authenticated session. If a new certificate is accepted
+  after a mismatch, Entra makes a fresh key and gets a fresh token and nonce.
+- **Reconnect** after a reachability failure starts a fresh probe and shows `Connecting` while
+  it waits. A failed sign-in can reuse a successful probe. When the WSL route fails and
+  discovery knows a reachable native route to the same machine, the failure names that route
+  for the user to select. Retries require a user action.
 - **Kerberos-free NTLM, for now.** NLA uses NTLM; Kerberos waits for P699.
 - **Deactivation–reactivation.** A Server Deactivate All PDU (sent when the server goes from the
   logon screen to the user's desktop, after "sign in anyway", and on a resolution change) runs
