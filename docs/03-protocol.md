@@ -1496,8 +1496,12 @@ See [desktop flow control](18-desktop.md#paced-pictures-p717-proposed).
 
 ### Teams control stream (P718, Proposed)
 
-`hub/desktop/observeTeams` stores the default-off desktop setting. A viewer
-offers `teamsRelay` on `hub/desktop/open`. An optional `relayStream` in the
+`hub/desktop/observeTeams` stores the default-off desktop setting. Hubs whose
+desktop entries carry `teamsCalls` (even `false`) also take
+`hub/desktop/teamsMode` with `mode` `off`, `observe` or `calls` (P725); there,
+`observeTeams` in an entry is true in both observe and calls mode. A viewer
+offers `teamsRelay` on `hub/desktop/open`, and `teamsCalls` beside it only
+after local consent; `teamsCalls` in the result confirms a calls grant. An optional `relayStream` in the
 result grants a private opaque DATA stream of class 8. Omission on either
 side means no relay. The hub sends only to the owner. The viewer sends
 Ready after installing the reader. Each frame has a kind byte followed by
@@ -1511,6 +1515,7 @@ little-endian u32 DVC id, u64 opening generation and u32 length.
 | 3 Closed | either | Length zero. From the viewer, request close |
 | 4 Oversized | hub → viewer | Rejected byte count, no payload |
 | 5 Ack | viewer → hub | Length zero. Echo the id and generation |
+| 6 Renew | either | Calls grants only (P725). The length field carries a nonce, no payload. The hub echoes it for the current opening only |
 
 The viewer acknowledges every hub frame in order after dispatch. The hub
 allows eight unacknowledged frames across generations, then revokes the

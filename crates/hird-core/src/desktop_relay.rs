@@ -76,7 +76,7 @@ impl Observer {
                     None => "No recognized Teams VMHello.".into(),
                 }
             }
-            Event::Ready | Event::Ack | Event::Opened => return None,
+            Event::Ready | Event::Ack | Event::Opened | Event::Renew(_) => return None,
         };
         self.status = Some(status);
         self.waiting = None;

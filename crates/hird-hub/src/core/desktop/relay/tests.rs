@@ -80,6 +80,7 @@ fn open(core: &mut Core, desk: &DesktopRef, client: u64, teams_relay: bool) -> a
         atomic_pictures: false,
         adaptive_tiles: false,
         teams_relay,
+        teams_calls: false,
         paced_pictures: false,
     };
     serde_json::from_value(core.desktop_open(client, &params).unwrap()).unwrap()
@@ -378,6 +379,7 @@ fn stale_command_during_server_reopen_does_not_cancel_the_next_generation() {
 }
 
 mod loopback;
+mod calls;
 
 #[test]
 fn missing_ready_or_stalled_dispatch_ends_only_the_relay() {
