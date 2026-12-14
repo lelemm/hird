@@ -29,6 +29,9 @@ pub struct TargetBrowserModel {
     pub(crate) next_cast: u64,
     /// The address field being edited and its suggestions (P737), in memory only.
     pub suggest: Option<AddressSuggest>,
+    /// Suggestion questions are numbered by this counter, which never goes back, so an answer
+    /// from a field the user left is never taken for one of the field's new questions.
+    pub(crate) suggest_seq: u64,
 }
 
 /// How long typing must pause before the target is asked for suggestions.
@@ -51,9 +54,9 @@ pub struct AddressSuggest {
     pub highlight: Option<usize>,
     /// When to ask, once typing has paused.
     pub(crate) due: Option<Instant>,
-    /// The number of the last question asked for this field, and of the answer shown: an
-    /// answer older than the one shown is ignored, however it arrives.
-    pub(crate) asked: u64,
+    /// The counter when this editing began: answers to questions asked before it are ignored.
+    pub(crate) since: u64,
+    /// The number of the answer shown: an answer older than it is ignored, however it arrives.
     pub(crate) shown: u64,
 }
 
