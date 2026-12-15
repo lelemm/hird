@@ -5,7 +5,7 @@
 //! The encoder remembers source pixels, the decoder remembers displayed pixels.
 //! These agree only for exact tiles. Even an apparently perfect JPEG cannot be
 //! used as a delta base. At idle, take a fresh crop of [Encoder::refinement]
-//! and encode with `refine = true` to bring one tile back to exact.
+//! and encode with `refine = true` to bring a run of up to eight tiles in a row back to exact.
 //!
 //! # Picture format
 //!
@@ -115,6 +115,8 @@ struct Tile {
     // Empty until first cover.
     pixels: Vec<u8>,
     exact: bool,
+    /// When the encoder last sent it changed (encoder only): refinement waits for it to be quiet.
+    changed: Option<std::time::Instant>,
 }
 
 #[derive(Default, Debug)]

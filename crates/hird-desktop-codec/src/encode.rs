@@ -1,28 +1,67 @@
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+use std::time::{Duration, Instant};
 use zstd::bulk::Compressor;
 
 use super::{Error, FULL, GROUP, Grid, JPEG, MAX_DATA, MAX_PAYLOAD, Rect, SIDE, TILE_BYTES, XOR};
 
-/// Sender state for one viewer. The second field: lean pictures (a slow link, P749).
+/// Sender state for one viewer. The second field: lean pictures (a slow link, decision
+/// `cast-slow-link`); the third: the bytes a refinement may take.
 #[derive(Default, Debug)]
-pub struct Encoder(Grid, bool);
+pub struct Encoder(Grid, bool, Option<usize>);
 
 /// JPEG quality of a tile: the usual, and lean (a slow link, where pictures in motion should be
 /// cheap; refinement makes them exact once the screen is still).
 const QUALITY: u8 = 70;
+/// Tiles one refinement may cover.
+const REFINE_TILES: usize = 8;
 const LEAN_QUALITY: u8 = 45;
 
 impl Encoder {
     /// On a slow link, any tile that is not a tiny change goes as a lower-quality JPEG while the
-    /// screen moves; refinement still makes it exact once it is still (P749).
+    /// screen moves; refinement still makes it exact once it is still (decision `cast-slow-link`).
     pub fn set_lean(&mut self, lean: bool) {
         self.1 = lean;
     }
 
-    /// One approximate tile to refresh losslessly (at most 16 KiB of input).
+    /// A refinement stops adding tiles once their estimated size would pass `bytes` (it always
+    /// takes one): text tiles are small, image tiles are not (decision `cast-slow-link`).
+    pub fn set_refine_budget(&mut self, bytes: Option<usize>) {
+        self.2 = bytes;
+    }
+
+    /// Approximate tiles to refresh losslessly: the first, and those right of it in its row
+    /// up to [REFINE_TILES] in all (at most 128 KiB of input). A row of text comes back exact
+    /// in one picture rather than a tile at a time.
     pub fn refinement(&self) -> Option<Rect> {
-        let id = self.0.tiles.iter().position(|t| !t.exact)?;
-        Some(self.0.rect(u16::try_from(id).ok()?))
+        self.quiet_refinement(None, REFINE_TILES)
+    }
+
+    /// As [Encoder::refinement], but only tiles unchanged since `quiet_since` (a video or a
+    /// spinner keeps changing; the text beside it does not), and at most `max` of them.
+    pub fn quiet_refinement(&self, quiet_since: Option<Instant>, max: usize) -> Option<Rect> {
+        let grid = &self.0;
+        let quiet = |t: &super::Tile| !t.exact && quiet_since.is_none_or(|q| t.changed.is_none_or(|c| c <= q));
+        let first = grid.tiles.iter().position(quiet)?;
+        let cols = usize::from(grid.screen.right.div_ceil(SIDE)).max(1);
+        let row_end = (first / cols + 1) * cols;
+        let mut last = first;
+        for id in first..row_end.min(grid.tiles.len()).min(first + max.clamp(1, REFINE_TILES)) {
+            let tile = &grid.tiles[id];
+            if quiet(tile) {
+                last = id;
+            } else if !tile.exact {
+                // A changing tile is not refined: the run ends before it.
+                break;
+            }
+        }
+        let (a, b) = (grid.rect(u16::try_from(first).ok()?), grid.rect(u16::try_from(last).ok()?));
+        Some(Rect { left: a.left, top: a.top, right: b.right, bottom: a.bottom })
+    }
+
+    /// When the next approximate tile will have been unchanged for `quiet`, if any is left.
+    pub fn refine_at(&self, quiet: Duration) -> Option<Instant> {
+        self.0.tiles.iter().filter(|t| !t.exact && !t.pixels.is_empty())
+            .map(|t| t.changed.map_or_else(Instant::now, |c| c + quiet)).min()
     }
 
     /// Supply the whole screen on start and resize, otherwise an aligned crop
@@ -36,7 +75,8 @@ impl Encoder {
         rgba: &[u8],
         refine: bool,
     ) -> Result<Option<Vec<u8>>, Error> {
-        let lean = self.1;
+        let (lean, budget) = (self.1, self.2);
+        let mut spent = 0usize;
         let grid = &mut self.0;
         let reset = grid.reset(width, height)?;
         if (reset && area != grid.screen)
@@ -105,8 +145,9 @@ impl Encoder {
             } else {
                 usize::MAX
             };
-            let mode = if xor < 128 {
-                XOR
+            // The probes compress a quarter of the tile: four times that is its estimated size.
+            let (mode, cost) = if xor < 128 {
+                (XOR, xor.saturating_mul(4))
             } else {
                 let plain = estimate(&source)?;
                 if !refine
@@ -114,13 +155,18 @@ impl Encoder {
                     && source.len() >= TILE_BYTES / 4
                     && source.as_chunks::<4>().0.iter().all(|p| p[3] == 255)
                 {
-                    JPEG
+                    (JPEG, 0)
                 } else if xor <= plain {
-                    XOR
+                    (XOR, xor.saturating_mul(4))
                 } else {
-                    FULL
+                    (FULL, plain.saturating_mul(4))
                 }
             };
+            if refine && count > 0 && budget.is_some_and(|b| spent.saturating_add(cost) > b) {
+                // The rest stays approximate for the next refinement.
+                break;
+            }
+            spent = spent.saturating_add(cost);
             let batch = &mut batches[usize::from(mode)];
             match batch.mode {
                 XOR => batch.data.extend_from_slice(&delta),
@@ -128,6 +174,9 @@ impl Encoder {
                 _ => batch.data.extend_from_slice(&source),
             }
             tile.exact = batch.mode != JPEG;
+            if source != tile.pixels {
+                tile.changed = Some(Instant::now());
+            }
             tile.pixels.clear();
             tile.pixels.extend_from_slice(&source);
             count += 1;

@@ -13,6 +13,25 @@ pub struct Decoder(Grid);
 impl Decoder {
     /// Decode a complete picture. An error invalidates the reference and the
     /// stream must restart with a full cover.
+    /// Tiles shown approximately (from a JPEG) and not yet refined.
+    pub fn approximate(&self) -> usize {
+        self.0.tiles.iter().filter(|t| !t.pixels.is_empty() && !t.exact).count()
+    }
+
+    /// As [Decoder::approximate], leaving out the tiles that meet `area` (one that keeps
+    /// changing, say).
+    pub fn approximate_outside(&self, area: Rect) -> usize {
+        let grid = &self.0;
+        (0..grid.tiles.len())
+            .filter(|&id| {
+                let t = &grid.tiles[id];
+                let r = grid.rect(u16::try_from(id).unwrap_or(u16::MAX));
+                let meets = r.left < area.right && area.left < r.right && r.top < area.bottom && area.top < r.bottom;
+                !t.pixels.is_empty() && !t.exact && !meets
+            })
+            .count()
+    }
+
     pub fn decode(&mut self, payload: &[u8]) -> Result<Patch, Error> {
         let result = self.picture(payload);
         if result.is_err() {

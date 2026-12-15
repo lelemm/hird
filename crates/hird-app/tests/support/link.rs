@@ -417,6 +417,9 @@ impl Rng {
     }
 }
 
+/// The largest piece a link delivers at once (a TCP segment over Ethernet).
+const PACKET: usize = 1448;
+
 /// How a link behaves, each way.
 #[derive(Clone, Debug)]
 pub struct Shape {
@@ -445,6 +448,17 @@ impl Shape {
             window: 64 * 1024,
             stalls: None,
             seed: 7,
+        }
+    }
+
+    /// A long but fast route (another continent, a VPN): 80 ms each way, 50 Mbit/s.
+    pub fn wan() -> Self {
+        Self {
+            one_way: Duration::from_millis(80),
+            jitter: Duration::from_millis(10),
+            bytes_per_sec: 6_250_000.0,
+            window: 1024 * 1024,
+            ..Self::mobile()
         }
     }
 
@@ -631,22 +645,27 @@ fn pipe(
         let mut rng = Rng::new(shape.seed ^ seed.wrapping_mul(0x9e37_79b9));
         let mut free = Instant::now();
         for (at, bytes) in rx {
-            let start = (at + shape.one_way + rng.between(Duration::ZERO, shape.jitter)).max(free);
-            free = start
-                + if shape.bytes_per_sec > 0.0 { Duration::from_secs_f64(bytes.len() as f64 / shape.bytes_per_sec) } else { Duration::ZERO };
-            loop {
-                let until = (*gate.stalled_until.lock().unwrap()).max(free);
-                let now = Instant::now();
-                if until <= now {
-                    break;
+            let mut start = (at + shape.one_way + rng.between(Duration::ZERO, shape.jitter)).max(free);
+            // Delivered a packet at a time, as a real link does: what was read in one chunk does
+            // not arrive at once after its last byte (a receiver sees the first packet early).
+            for packet in bytes.chunks(PACKET) {
+                free = start
+                    + if shape.bytes_per_sec > 0.0 { Duration::from_secs_f64(packet.len() as f64 / shape.bytes_per_sec) } else { Duration::ZERO };
+                loop {
+                    let until = (*gate.stalled_until.lock().unwrap()).max(free);
+                    let now = Instant::now();
+                    if until <= now {
+                        break;
+                    }
+                    std::thread::sleep((until - now).min(Duration::from_millis(20)));
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
                 }
-                std::thread::sleep((until - now).min(Duration::from_millis(20)));
-                if stop.load(Ordering::Relaxed) {
+                if stop.load(Ordering::Relaxed) || to.write_all(packet).is_err() {
                     return;
                 }
-            }
-            if stop.load(Ordering::Relaxed) || to.write_all(&bytes).is_err() {
-                return;
+                start = free;
             }
             window.give(bytes.len());
         }
