@@ -213,8 +213,8 @@ private fun TodoList(list: JsonObject?, key: String, type: HirdType) {
     val current = steps.firstOrNull { it["state"].str == "active" } ?: steps.firstOrNull { it["state"].str != "done" }
     Column(
         Modifier.fillMaxWidth().padding(vertical = metrics.xs)
-            .clip(RoundedCornerShape(8.dp)).background(c.raised)
-            .border(1.dp, c.rule, RoundedCornerShape(8.dp)),
+            .clip(RoundedCornerShape(metrics.cardRadius)).background(c.raised)
+            .border(metrics.hairline, c.rule, RoundedCornerShape(metrics.cardRadius)),
     ) {
         Column(
             Modifier.fillMaxWidth().clickable { open = !open }
@@ -225,8 +225,8 @@ private fun TodoList(list: JsonObject?, key: String, type: HirdType) {
                 T("Todo list", type.composerAction, weight = FontWeight.SemiBold)
                 T("$done of $total done", type.small, c.muted, modifier = Modifier.padding(start = metrics.s).weight(1f), maxLines = 1)
             }
-            Box(Modifier.fillMaxWidth().padding(top = metrics.xs).height(2.dp).clip(RoundedCornerShape(1.dp)).background(c.input)) {
-                Box(Modifier.fillMaxWidth(done.toFloat() / total).height(2.dp).background(c.accent))
+            Box(Modifier.fillMaxWidth().padding(top = metrics.xs).height(metrics.hair).clip(RoundedCornerShape(metrics.hair / 2)).background(c.input)) {
+                Box(Modifier.fillMaxWidth(done.toFloat() / total).height(metrics.hair).background(c.accent))
             }
             if (!open) current?.let { TodoStep(it, type, maxLines = 1, modifier = Modifier.padding(top = metrics.xs)) }
         }
