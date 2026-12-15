@@ -157,6 +157,7 @@ import type {
   SkillsListResult,
   StreamCreditParams,
   TargetBrowserAgentControlParams,
+  TargetBrowserCastLosslessParams,
   TargetBrowserCastParams,
   TargetBrowserCastRef,
   TargetBrowserCastState,
@@ -466,6 +467,7 @@ export const METHODS = {
   TARGET_BROWSER_SUGGEST: "targetBrowser/suggest",
   TARGET_BROWSER_CAST: "targetBrowser/cast",
   TARGET_BROWSER_UNCAST: "targetBrowser/uncast",
+  TARGET_BROWSER_CAST_LOSSLESS: "targetBrowser/castLossless",
   TARGET_BROWSER_FRAME_ACK: "targetBrowser/frameAck",
   TARGET_BROWSER_INPUT: "targetBrowser/input",
   TARGET_BROWSER_AGENT_CONTROL: "targetBrowser/agentControl",
@@ -898,6 +900,8 @@ export interface RequestMap {
   "targetBrowser/cast": { params: TargetBrowserCastParams; result: Empty };
   /** Stop a cast. */
   "targetBrowser/uncast": { params: TargetBrowserCastRef; result: Empty };
+  /** Hub → target: once the cast's page settles, send one lossless picture (`cast-lossless-at-rest`, */
+  "targetBrowser/castLossless": { params: TargetBrowserCastLosslessParams; result: Empty };
   /** The client drew a frame; the next may come. */
   "targetBrowser/frameAck": { params: TargetBrowserFrameAckParams; result: Empty };
   /** Timed input for a cast tab. */
@@ -1186,6 +1190,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "targetBrowser/suggest": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/cast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/uncast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "targetBrowser/castLossless": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/frameAck": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/input": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "targetBrowser/agentControl": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

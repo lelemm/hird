@@ -95,7 +95,13 @@ impl TargetUi {
             let (done_tx, done_rx) = mpsc::channel();
             let _ = std::thread::Builder::new().name("target-cast-decode".into()).spawn(move || {
                 for (cast, seq, jpeg, ctx) in rx {
-                    let Ok(img) = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg) else { continue };
+                    // A JPEG, or the PNG of a settled page the hub forwards when the cast leaves
+                    // the picture path (decision `cast-lossless-at-rest`).
+                    let format = match image::guess_format(&jpeg) {
+                        Ok(f @ (image::ImageFormat::Jpeg | image::ImageFormat::Png)) => f,
+                        _ => continue,
+                    };
+                    let Ok(img) = image::load_from_memory_with_format(&jpeg, format) else { continue };
                     let rgba = img.to_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
                     let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());

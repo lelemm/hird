@@ -562,3 +562,63 @@ test("a user press still queued when an agent starts acting is not delivered; a 
   assert.ok(!f.sent.some(s => s.method === "Input.dispatchMouseEvent" && s.params.type === "mouseReleased"), "no lone release");
   await cast.stop();
 });
+
+/** A fake tab whose PNG screenshots answer (decision `cast-lossless-at-rest`). */
+function losslessTab() {
+  const f = fake();
+  const target = {
+    ...f.target,
+    send: async (method: string, params?: any): Promise<any> => {
+      const r = await f.target.send(method, params);
+      return method === "Page.captureScreenshot" && params?.format === "png" ? { data: "PNG" } : r;
+    },
+  };
+  const pngs = () => f.sent.filter(s => s.method === "Page.captureScreenshot" && s.params?.format === "png").length;
+  return { ...f, target, pngs };
+}
+const frameOf = (c: Cast, sessionId: number, data: string) =>
+  c.onEvent("Page.screencastFrame", { sessionId, data, metadata: { deviceWidth: 400, deviceHeight: 800, pageScaleFactor: 1 } });
+
+test("a settled page gets one lossless picture; a repaint of the same page keeps it, a change waits longer for the next (decision `cast-lossless-at-rest`)", async () => {
+  const f = losslessTab();
+  const c = new Cast("c1", "tb-1", f.target, viewport);
+  await c.start();
+  c.setLossless(true);
+  frameOf(c, 1, "AAA");
+  await c.ack(1);
+  const settled = Date.now();
+  await until(() => f.frames.length === 2, 3000);
+  assert.ok(Date.now() - settled >= 400, "only once the page is quiet");
+  assert.equal(f.pngs(), 1);
+  await c.ack(2);
+  // The browser paints the same page again (a screenshot can make it): nothing goes out.
+  frameOf(c, 2, "AAA");
+  assert.deepEqual(f.frames, [1, 2]);
+  assert.ok(f.sent.some(s => s.method === "Page.screencastFrameAck" && s.params.sessionId === 2));
+  await new Promise(r => setTimeout(r, 700));
+  assert.equal(f.pngs(), 1, "one per settle");
+  // The page changes soon after: a frame, then the next lossless picture waits twice as long.
+  frameOf(c, 3, "BBB");
+  await c.ack(3);
+  const changed = Date.now();
+  await until(() => f.pngs() === 2, 3000);
+  assert.ok(Date.now() - changed >= 900, `waited ${Date.now() - changed} ms`);
+  await c.stop();
+});
+
+test("an animated page never settles and never gets a lossless picture; without the hub's ask none either (decision `cast-lossless-at-rest`)", async () => {
+  const f = losslessTab();
+  const c = new Cast("c1", "tb-1", f.target, viewport);
+  await c.start();
+  c.setLossless(true);
+  for (let i = 1; i <= 15; i++) {
+    frameOf(c, i, `F${i}`);
+    await c.ack(f.frames.at(-1)!);
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.equal(f.pngs(), 0, "an animation is never quiet");
+  c.setLossless(false);
+  await new Promise(r => setTimeout(r, 800));
+  assert.equal(f.pngs(), 0, "not asked for");
+  await c.stop();
+});

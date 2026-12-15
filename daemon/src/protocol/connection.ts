@@ -442,7 +442,7 @@ export class ServerConnection implements ConnectionView {
     }
     this.clientInfo = client;
     const terminal = this.host.terminalSupport?.();
-    const capabilities: Capability[] = ["portForward", "fileView", "fileBytes", "projectChangeFolder", "projectClone", "projectIconGenerate", "projectIconRead", "worktrees", "worktreeBase", "remoteDesktop", "projectDefaultTier", "targetBrowser", "targetBrowserSuggest"];
+    const capabilities: Capability[] = ["portForward", "fileView", "fileBytes", "projectChangeFolder", "projectClone", "projectIconGenerate", "projectIconRead", "worktrees", "worktreeBase", "remoteDesktop", "projectDefaultTier", "targetBrowser", "targetBrowserSuggest", "targetBrowserLossless"];
     if (this.host.entraSignInSupported?.()) capabilities.push("entraSignIn");
     if (terminal && !terminal.unavailableReason) capabilities.push("terminal");
     capabilities.push("budgetTimeLimit", "transcription", "voiceCall", "voiceCallLanguage", "voiceCallPresence");

@@ -57,6 +57,14 @@ export interface CastTarget {
 /** Chrome can lose the last change made while a frame awaited acknowledgement. */
 export const SETTLE_MS = 250;
 const JPEG = { format: "jpeg", quality: 70 };
+/**
+ * A page this long without a new picture gets one lossless picture (decision `cast-lossless-at-rest`), when asked for. A
+ * page that changes again soon after one waits twice as long for the next, up to the cap, so
+ * a slow animation or a blinking caret does not keep producing them; one that then stays still
+ * a while starts over. An animation or a video never goes quiet and never gets one.
+ */
+export const LOSSLESS_QUIET_MS = 500;
+export const LOSSLESS_QUIET_MAX_MS = 8000;
 
 function metrics(v: TargetBrowserViewport) {
   const width = Math.max(1, Math.min(4096, Math.round(v.width)));
@@ -109,6 +117,17 @@ export class Cast {
   /** The last picture sent, so an unchanged still is not sent again. */
   private lastData?: string;
   private nudging = false;
+  /** A settled page gets one lossless (PNG) picture (decision `cast-lossless-at-rest`). */
+  private lossless = false;
+  /** The lossless picture of the page as it is now went out. */
+  private exact = false;
+  private exactAt = 0;
+  private losslessQuiet = LOSSLESS_QUIET_MS;
+  private losslessTimer?: NodeJS.Timeout;
+  /** The lossless picture is being taken. */
+  private losslessCapture = false;
+  /** When the last picture (a frame or a still) went out. */
+  private lastPicture = 0;
   /** Stills failed in a row (one alone may be a navigation). */
   private failures = 0;
   /** Presses delivered to the page and not yet released, so a release is never dropped. */
@@ -185,6 +204,7 @@ export class Cast {
     this.ended = true;
     if (this.watch) clearInterval(this.watch);
     clearTimeout(this.settling);
+    clearTimeout(this.losslessTimer);
     if (this.timer) clearTimeout(this.timer);
     this.queue.length = 0;
     if (reason) this.t.state({ ended: reason });
@@ -264,6 +284,13 @@ export class Cast {
       this.catchUps = 0;
       this.picture();
       const data = String(params.data ?? "");
+      // The page as the last picture showed it, with the lossless picture out or being taken (a
+      // screenshot makes the browser paint a frame of the unchanged page): nothing to send.
+      if ((this.exact || this.losslessCapture) && data === this.lastData) {
+        void this.t.send("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => { /* tab gone */ });
+        this.settle();
+        return;
+      }
       const size = jpegSize(data) ?? { width: this.viewport.width, height: this.viewport.height };
       this.checkCropped(size);
       this.waiting = { session: params.sessionId, data, ...size };
@@ -294,8 +321,69 @@ export class Cast {
     const entry = { seq: ++this.seq, session: frame.session, chromeAcked: false };
     this.sent.push(entry);
     this.lastData = frame.data;
+    this.shown();
     this.t.frame(this.seq, frame.data, frame.width, frame.height);
     this.releaseChrome();
+  }
+
+  /** A picture of a changed page went out: the next settle gets a lossless picture again. */
+  private shown(): void {
+    this.lastPicture = Date.now();
+    if (this.exact) {
+      this.exact = false;
+      // Changed again soon after the last one: wait longer for the next.
+      this.losslessQuiet = Date.now() - this.exactAt < this.losslessQuiet * 4
+        ? Math.min(this.losslessQuiet * 2, LOSSLESS_QUIET_MAX_MS) : LOSSLESS_QUIET_MS;
+    }
+    this.armLossless();
+  }
+
+  /** Asked for by the hub while it draws this cast as desktop pictures (decision `cast-lossless-at-rest`). */
+  setLossless(on: boolean): void {
+    this.lossless = on;
+    if (on) this.armLossless();
+    else { clearTimeout(this.losslessTimer); this.losslessTimer = undefined; }
+  }
+
+  /** The lossless picture is due once nothing has gone out for the quiet time. */
+  private armLossless(): void {
+    clearTimeout(this.losslessTimer);
+    this.losslessTimer = undefined;
+    if (!this.lossless || this.exact || this.ended || !this.lastPicture) return;
+    const wait = Math.max(0, this.lastPicture + this.losslessQuiet - Date.now());
+    this.losslessTimer = setTimeout(() => { this.losslessTimer = undefined; void this.captureLossless(); }, wait);
+    this.losslessTimer.unref?.();
+  }
+
+  /** One lossless (PNG) picture of the settled page; the hub sends only the tiles it changes. */
+  private async captureLossless(): Promise<void> {
+    if (!this.lossless || this.exact || this.ended) return;
+    // A picture undrawn, a still being taken or one due: their own end arms this again.
+    if (this.inFlight || this.capturing || this.dirty || this.settling) return;
+    if (Date.now() - this.lastPicture < this.losslessQuiet) { this.armLossless(); return; }
+    this.capturing = true;
+    this.losslessCapture = true;
+    const seq = this.seq, view = this.viewGen;
+    const obsolete = () => this.ended || this.seq !== seq || this.viewGen !== view || !this.lossless;
+    try {
+      const { width, height, scale } = metrics(this.viewport);
+      const { cssVisualViewport: v } = await this.t.send("Page.getLayoutMetrics");
+      if (obsolete()) return;
+      const zoom = v?.scale || 1;
+      const clip = { x: v?.pageX ?? 0, y: v?.pageY ?? 0, width: width / zoom, height: height / zoom, scale: zoom / scale };
+      const { data } = await within(this.t.send("Page.captureScreenshot", { format: "png", clip }), STILL_TIMEOUT_MS);
+      if (!data || obsolete()) return;
+      this.sent.push({ seq: ++this.seq, session: null, chromeAcked: true });
+      this.exact = true;
+      this.exactAt = Date.now();
+      this.t.frame(this.seq, data, Math.round(width * scale), Math.round(height * scale));
+    } catch {
+      // Navigating or gone: the next picture arms another.
+    } finally {
+      this.capturing = false;
+      this.losslessCapture = false;
+      this.settle();
+    }
   }
 
   /** While there is room at the client, the browser may make the next frame. */
@@ -344,6 +432,7 @@ export class Cast {
     this.deliver();
     this.clearSettle();
     this.settle();
+    this.armLossless();
   }
 
   private changed(): void {
@@ -394,6 +483,7 @@ export class Cast {
       if (obsolete() || data === this.lastData) return;
       this.sent.push({ seq: ++this.seq, session: null, chromeAcked: true });
       this.lastData = data;
+      this.shown();
       const size = jpegSize(data) ?? { width: Math.round(width * scale), height: Math.round(height * scale) };
       this.t.frame(this.seq, data, size.width, size.height);
     } catch {
@@ -408,6 +498,7 @@ export class Cast {
         this.t.state({ stalled: true });
       }
       this.settle();
+      this.armLossless();
     }
   }
 

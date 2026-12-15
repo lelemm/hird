@@ -363,6 +363,7 @@ fn a_refinement_keeps_to_its_byte_budget() {
     assert_eq!(u16::from_le_bytes([refined[4], refined[5]]), 1, "one noisy tile (~16 KB) fills 4 KB");
     let left = enc.refinement().unwrap();
     assert_eq!(left.left, 64, "the rest waits for the next refinement");
+    assert_eq!(enc.rest(), Some(Rect { left: 0, top: 0, right: 256, bottom: 64 }), "its rows are what was left out");
     enc.set_refine_budget(None);
     let all = enc.encode(256, 64, left, &crop(area, &image, left), true).unwrap().unwrap();
     assert_eq!(u16::from_le_bytes([all[4], all[5]]), 3);

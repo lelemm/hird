@@ -1809,6 +1809,11 @@ export class Core {
     return {};
   }
 
+  targetBrowserCastLossless(p: { cast: string; lossless: boolean }): Record<string, never> {
+    this.targetBrowser.castLossless(String(p.cast), p.lossless === true);
+    return {};
+  }
+
   async targetBrowserFrameAck(p: { cast: string; seq: number }): Promise<Record<string, never>> {
     await this.targetBrowser.frameAck(String(p.cast), Number(p.seq));
     return {};

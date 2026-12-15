@@ -7,7 +7,7 @@ use super::{Error, FULL, GROUP, Grid, JPEG, MAX_DATA, MAX_PAYLOAD, Rect, SIDE, T
 /// Sender state for one viewer. The second field: lean pictures (a slow link, decision
 /// `cast-slow-link`); the third: the bytes a refinement may take.
 #[derive(Default, Debug)]
-pub struct Encoder(Grid, bool, Option<usize>);
+pub struct Encoder(Grid, bool, Option<usize>, Option<Rect>);
 
 /// JPEG quality of a tile: the usual, and lean (a slow link, where pictures in motion should be
 /// cheap; refinement makes them exact once the screen is still).
@@ -27,6 +27,12 @@ impl Encoder {
     /// takes one): text tiles are small, image tiles are not (decision `cast-slow-link`).
     pub fn set_refine_budget(&mut self, bytes: Option<usize>) {
         self.2 = bytes;
+    }
+
+    /// What the last refinement left out for its budget: the rows of its area from the first
+    /// tile it did not take (those it took come back unchanged and are skipped).
+    pub fn rest(&self) -> Option<Rect> {
+        self.3
     }
 
     /// Approximate tiles to refresh losslessly: the first, and those right of it in its row
@@ -76,6 +82,7 @@ impl Encoder {
         refine: bool,
     ) -> Result<Option<Vec<u8>>, Error> {
         let (lean, budget) = (self.1, self.2);
+        self.3 = None;
         let mut spent = 0usize;
         let grid = &mut self.0;
         let reset = grid.reset(width, height)?;
@@ -164,6 +171,7 @@ impl Encoder {
             };
             if refine && count > 0 && budget.is_some_and(|b| spent.saturating_add(cost) > b) {
                 // The rest stays approximate for the next refinement.
+                self.3 = Some(Rect { left: area.left, top: rect.top, right: area.right, bottom: area.bottom });
                 break;
             }
             spent = spent.saturating_add(cost);

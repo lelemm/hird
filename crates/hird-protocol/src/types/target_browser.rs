@@ -312,6 +312,16 @@ pub struct TargetBrowserFrameAckParams {
     pub seq: u64,
 }
 
+/// `targetBrowser/castLossless` (decision `cast-lossless-at-rest`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetBrowserCastLosslessParams {
+    /// The cast.
+    pub cast: String,
+    /// Whether a settled page gets one lossless (PNG) picture.
+    pub lossless: bool,
+}
+
 /// One frame of a cast tab (bulk class; never journaled or cached).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -320,7 +330,8 @@ pub struct TargetBrowserFrame {
     pub cast: String,
     /// Increasing per cast.
     pub seq: u64,
-    /// Base64 JPEG of the whole visible page.
+    /// Base64 JPEG of the whole visible page; PNG for the lossless picture of a settled page,
+    /// which only a cast with `targetBrowser/castLossless` on gets (decision `cast-lossless-at-rest`).
     pub data: String,
     /// The frame's size in pixels.
     pub width: u32,

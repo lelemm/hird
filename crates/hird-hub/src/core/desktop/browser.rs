@@ -49,6 +49,9 @@ struct Decode {
     next: Mutex<Option<Vec<u8>>>,
     ready: Condvar,
     closed: AtomicBool,
+    /// The newest change applied was the lossless picture of a settled page (decision
+    /// `cast-lossless-at-rest`).
+    lossless: AtomicBool,
 }
 
 impl Drop for BrowserViewer {
@@ -58,50 +61,87 @@ impl Drop for BrowserViewer {
     }
 }
 
-/// Decodes `jpeg` into `source`'s screen and marks the tiles that differ from what it held.
-/// Returns whether anything changed.
-pub(in crate::core) fn apply_jpeg(source: &hird_rdp::ScreenSource, jpeg: &[u8]) -> bool {
-    let Ok(image) = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg) else { return false };
+/// What the decoder keeps between pictures: the last JPEG's pixels (decision
+/// `cast-lossless-at-rest`). A new JPEG is compared with it, not with the screen: after a
+/// lossless picture the screen is exact, and a JPEG of the same page differs from it by its
+/// noise in every textured tile, though only what the page changed between the two JPEGs is new.
+#[derive(Debug, Default)]
+pub(in crate::core) struct Applied {
+    jpeg: Option<(u16, u16, Vec<u8>)>,
+}
+
+/// Decodes `picture` (a JPEG, or the PNG of a settled page) into `source`'s screen and marks the
+/// tiles it changes. Returns whether anything changed.
+pub(in crate::core) fn apply_picture(source: &hird_rdp::ScreenSource, applied: &mut Applied, picture: &[u8]) -> bool {
+    let format = match image::guess_format(picture) {
+        Ok(f @ (image::ImageFormat::Jpeg | image::ImageFormat::Png)) => f,
+        _ => return false,
+    };
+    let Ok(image) = image::load_from_memory_with_format(picture, format) else { return false };
     let rgba = image.to_rgba8();
     let (Ok(w), Ok(h)) = (u16::try_from(rgba.width()), u16::try_from(rgba.height())) else { return false };
     if w == 0 || h == 0 || w > 8192 || h > 8192 {
         return false;
     }
     let pixels = rgba.into_raw();
-    source.with_screen(|screen| {
+    let jpeg = format == image::ImageFormat::Jpeg;
+    let previous = applied.jpeg.take().filter(|(pw, ph, _)| (*pw, *ph) == (w, h));
+    let changed = source.with_screen(|screen| {
         if (screen.width, screen.height) != (w, h) || screen.rgba.len() != pixels.len() {
             screen.reset(w, h);
             screen.rgba.copy_from_slice(&pixels);
             return true;
         }
-        let Some(changed) = changed(&screen.rgba, &pixels, usize::from(w), usize::from(h)) else { return false };
-        screen.rgba.copy_from_slice(&pixels);
-        screen.mark(changed);
+        // A JPEG after another: only the tiles the page changed between them. Otherwise (the
+        // first, or a lossless picture): every tile that differs from the screen.
+        let base = match (&previous, jpeg) {
+            (Some((_, _, old)), true) => old.as_slice(),
+            _ => screen.rgba.as_slice(),
+        };
+        let tiles = changed_tiles(base, &pixels, usize::from(w), usize::from(h));
+        let Some(area) = bounds(&tiles, usize::from(w), usize::from(h)) else { return false };
+        for &(tx, ty) in &tiles {
+            for y in ty..(ty + TILE).min(usize::from(h)) {
+                let row = (y * usize::from(w) + tx) * 4;
+                let end = (y * usize::from(w) + (tx + TILE).min(usize::from(w))) * 4;
+                screen.rgba[row..end].copy_from_slice(&pixels[row..end]);
+            }
+        }
+        screen.mark(area);
         true
-    })
+    });
+    applied.jpeg = if jpeg { Some((w, h, pixels)) } else { previous };
+    changed
 }
 
-/// The smallest rectangle of whole tiles holding every pixel that differs, if any.
-fn changed(old: &[u8], new: &[u8], w: usize, h: usize) -> Option<hird_rdp::Rect> {
-    let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+/// The tiles (their top left corners) where `new` differs from `old`.
+fn changed_tiles(old: &[u8], new: &[u8], w: usize, h: usize) -> Vec<(usize, usize)> {
+    let mut tiles = Vec::new();
     for ty in (0..h).step_by(TILE) {
         let rows = ty..(ty + TILE).min(h);
         for tx in (0..w).step_by(TILE) {
             let cols = tx * 4..(tx + TILE).min(w) * 4;
-            let differs = rows.clone().any(|y| {
+            if rows.clone().any(|y| {
                 let row = y * w * 4;
                 old[row + cols.start..row + cols.end] != new[row + cols.start..row + cols.end]
-            });
-            if differs {
-                left = left.min(tx);
-                top = top.min(ty);
-                right = right.max((tx + TILE).min(w));
-                bottom = bottom.max(rows.end);
+            }) {
+                tiles.push((tx, ty));
             }
         }
     }
-    (left != usize::MAX).then(|| hird_rdp::Rect { left: left as u16, top: top as u16, right: right as u16, bottom: bottom as u16 })
+    tiles
 }
+
+/// The smallest rectangle of whole tiles holding `tiles`.
+fn bounds(tiles: &[(usize, usize)], w: usize, h: usize) -> Option<hird_rdp::Rect> {
+    let left = tiles.iter().map(|t| t.0).min()?;
+    let top = tiles.iter().map(|t| t.1).min()?;
+    let right = tiles.iter().map(|t| (t.0 + TILE).min(w)).max()?;
+    let bottom = tiles.iter().map(|t| (t.1 + TILE).min(h)).max()?;
+    let px = |v: usize| u16::try_from(v).unwrap_or(u16::MAX);
+    Some(hird_rdp::Rect { left: px(left), top: px(top), right: px(right), bottom: px(bottom) })
+}
+
 
 impl Core {
     /// `hub/targetBrowser/pictures`: this client's cast takes its pictures on a desktop stream.
@@ -116,7 +156,9 @@ impl Core {
         let source = hird_rdp::ScreenSource::default();
         let decode = Arc::new(Decode::default());
         let (worker_source, worker_decode, tx) = (source.clone(), decode.clone(), self.tx.clone());
-        let started = std::thread::Builder::new().name("browser-decode".into()).spawn(move || loop {
+        let started = std::thread::Builder::new().name("browser-decode".into()).spawn(move || {
+            let mut applied = Applied::default();
+            loop {
             let jpeg = {
                 let mut next = lock(&worker_decode.next);
                 loop {
@@ -129,13 +171,16 @@ impl Core {
                     next = worker_decode.ready.wait(next).unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             };
-            apply_jpeg(&worker_source, &jpeg);
+            if apply_picture(&worker_source, &mut applied, &jpeg) {
+                let png = image::guess_format(&jpeg).is_ok_and(|f| f == image::ImageFormat::Png);
+                worker_decode.lossless.store(png, Ordering::Release);
+            }
             // Decoded, changed or not: the frames taken so far are acknowledged, so `hirdd`
             // captures the next while this one is sent.
             if tx.send(CoreEvent::Desktop(Event::BrowserWake(stream))).is_err() {
                 return;
             }
-        });
+        }});
         if started.is_err() {
             return Err(err(ErrorCode::InternalError, "could not start the picture decoder"));
         }
@@ -152,6 +197,9 @@ impl Core {
             source,
             decode,
         });
+        // A settled page then comes lossless once, where `hirdd` can (decision
+        // `cast-lossless-at-rest`).
+        self.browser_cast_lossless(&p.target, &p.cast, true);
         Ok(to_value(&TargetBrowserPicturesResult { stream, paced_pictures: p.paced_pictures }))
     }
 
@@ -164,10 +212,14 @@ impl Core {
         let Some((&stream, v)) = self.desktops.browser.iter_mut().find(|(_, v)| &v.target == target && v.cast == cast) else { return false };
         if let Ok(frame) = serde_json::from_value::<TargetBrowserFrame>(params.clone()) {
             v.held.push(frame.seq);
-            v.last = Some(params.clone());
             match base64::engine::general_purpose::STANDARD.decode(frame.data.as_bytes()) {
                 // Acknowledged once decoded (or replaced by a newer frame before it was).
                 Ok(jpeg) => {
+                    // Kept for the window when the cast leaves this path: a JPEG, which any
+                    // window draws, never the lossless PNG.
+                    if image::guess_format(&jpeg).is_ok_and(|f| f == image::ImageFormat::Jpeg) {
+                        v.last = Some(params.clone());
+                    }
                     *lock(&v.decode.next) = Some(jpeg);
                     v.decode.ready.notify_one();
                 }
@@ -175,6 +227,17 @@ impl Core {
             }
         }
         true
+    }
+
+    /// Asks `hirdd` for (or no longer for) a lossless picture once the cast's page settles,
+    /// where its `hirdd` can (decision `cast-lossless-at-rest`).
+    fn browser_cast_lossless(&mut self, target: &TargetId, cast: &str, lossless: bool) {
+        let able = self.targets.get(target).and_then(|t| t.conn.as_ref())
+            .is_some_and(|c| c.session.features().is_some_and(|f| f.allows(&hird_protocol::Capability::TargetBrowserLossless)));
+        if able {
+            self.send::<m::TargetBrowserCastLossless>(target, &hird_protocol::TargetBrowserCastLosslessParams { cast: cast.to_owned(), lossless }, Pending::Ignore);
+            self.flush(target);
+        }
     }
 
     /// Whether the viewer can take another picture: fewer than [IN_FLIGHT] undrawn and none
@@ -208,7 +271,8 @@ impl Core {
         let reader = v.source.reader();
         let lean = v.pacing.as_ref().is_some_and(pacing::Pictures::lean);
         let refine_budget = v.pacing.as_ref().and_then(pacing::Pictures::refine_budget);
-        if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx, lean, refine_budget) {
+        let lossless = v.decode.lossless.swap(false, Ordering::AcqRel);
+        if !v.tiles.schedule(stream, &mut v.dirty, reader, &self.tx, lean, refine_budget, lossless) {
             self.browser_pictures_close(stream);
             return;
         }
@@ -303,6 +367,7 @@ impl Core {
             for seq in &v.held {
                 self.send::<m::TargetBrowserFrameAck>(&v.target, &TargetBrowserFrameAckParams { cast: v.cast.clone(), seq: *seq }, Pending::Ignore);
             }
+            self.browser_cast_lossless(&v.target, &v.cast, false);
             if !v.held.is_empty() {
                 self.flush(&v.target);
             }
@@ -329,29 +394,64 @@ mod tests {
         out.into_inner()
     }
 
+    fn png(w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+        let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb(f(x, y)));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// The caret cycle (decision `cast-lossless-at-rest`): a page of text, its lossless picture,
+    /// then a JPEG where only a caret blinked. Only the caret's tile changes on the screen; the
+    /// rest stays as the lossless picture had it, though the JPEG's noise differs everywhere.
+    #[test]
+    fn after_a_lossless_picture_a_jpeg_changes_only_what_the_page_changed() {
+        let source = hird_rdp::ScreenSource::default();
+        let mut applied = Applied::default();
+        // Text-like stripes in every tile: a JPEG rings around them.
+        let text = |x: u32, y: u32| if (x / 3 + y / 5) % 4 == 0 { [20, 20, 20] } else { [250, 250, 250] };
+        let caret = |x: u32, y: u32| if (300..302).contains(&x) && (150..170).contains(&y) { [0, 0, 0] } else { text(x, y) };
+        assert!(apply_picture(&source, &mut applied, &jpeg(320, 200, text)));
+        source.with_screen(|s| s.take_dirty());
+        assert!(apply_picture(&source, &mut applied, &png(320, 200, text)), "the lossless picture fixes the noise");
+        let exact = source.with_screen(|s| s.rgba.clone());
+        source.with_screen(|s| s.take_dirty());
+        assert!(apply_picture(&source, &mut applied, &jpeg(320, 200, caret)));
+        let dirty = source.with_screen(|s| s.take_dirty()).unwrap();
+        assert_eq!(dirty, hird_rdp::Rect { left: 256, top: 128, right: 320, bottom: 192 }, "the caret's tile only");
+        let now = source.with_screen(|s| s.rgba.clone());
+        let tile = |x: usize, y: usize| (y * 320 + x) * 4;
+        assert_eq!(now[tile(10, 10)..tile(10, 10) + 4], exact[tile(10, 10)..tile(10, 10) + 4], "the rest stays lossless");
+        assert_ne!(now[tile(300, 160)..tile(300, 160) + 4], exact[tile(300, 160)..tile(300, 160) + 4], "the caret shows");
+        // The caret blinks back: again only its tile, from the JPEG before.
+        assert!(apply_picture(&source, &mut applied, &jpeg(320, 200, text)));
+        assert_eq!(source.with_screen(|s| s.take_dirty()), Some(dirty));
+    }
+
     #[test]
     fn a_frame_marks_only_the_tiles_that_changed() {
         let source = hird_rdp::ScreenSource::default();
+        let mut applied = Applied::default();
         let plain = |_, _| [200, 200, 200];
-        assert!(apply_jpeg(&source, &jpeg(320, 200, plain)));
+        assert!(apply_picture(&source, &mut applied, &jpeg(320, 200, plain)));
         assert_eq!(source.with_screen(|s| s.take_dirty()), Some(hird_rdp::Rect { left: 0, top: 0, right: 320, bottom: 200 }), "a first frame is all of it");
-        assert!(!apply_jpeg(&source, &jpeg(320, 200, plain)), "the same picture again changes nothing");
+        assert!(!apply_picture(&source, &mut applied, &jpeg(320, 200, plain)), "the same picture again changes nothing");
         assert_eq!(source.with_screen(|s| s.take_dirty()), None);
         // A dark square in the third tile of the second row.
         let dot = |x: u32, y: u32| if (140..170).contains(&x) && (70..100).contains(&y) { [0, 0, 0] } else { [200, 200, 200] };
-        assert!(apply_jpeg(&source, &jpeg(320, 200, dot)));
+        assert!(apply_picture(&source, &mut applied, &jpeg(320, 200, dot)));
         let r = source.with_screen(|s| s.take_dirty()).unwrap();
         assert!(r.left >= 64 && r.right <= 256 && r.top <= 64 && r.bottom <= 192, "only the tiles around the change: {r:?}");
         assert_eq!((r.left % 64, r.top % 64), (0, 0), "whole tiles");
         // A new size starts over.
-        assert!(apply_jpeg(&source, &jpeg(100, 80, plain)));
+        assert!(apply_picture(&source, &mut applied, &jpeg(100, 80, plain)));
         assert_eq!(source.with_screen(|s| (s.width, s.height, s.take_dirty())), (100, 80, Some(hird_rdp::Rect { left: 0, top: 0, right: 100, bottom: 80 })));
     }
 
     #[test]
     fn something_that_is_not_a_jpeg_changes_nothing() {
         let source = hird_rdp::ScreenSource::default();
-        assert!(!apply_jpeg(&source, b"not a picture"));
+        assert!(!apply_picture(&source, &mut Applied::default(), b"not a picture"));
         assert_eq!(source.with_screen(|s| (s.width, s.take_dirty())), (0, None));
     }
 }
