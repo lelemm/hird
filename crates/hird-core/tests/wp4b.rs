@@ -602,7 +602,7 @@ fn the_hub_search_pages_its_results() {
 }
 
 #[test]
-fn thought_has_a_duration_from_the_item_times() {
+fn a_thought_reads_as_its_words_without_a_duration_title() {
     let (mut c, hub) = boot();
     let fix = threads::fix();
     c.open(&fix);
@@ -615,7 +615,7 @@ fn thought_has_a_duration_from_the_item_times() {
             _ => None,
         })
         .collect();
-    assert!(lines.iter().any(|l| l.contains("Thought for 4s")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("Thought for")), "no thought title: {lines:?}");
 }
 
 #[test]
