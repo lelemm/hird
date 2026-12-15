@@ -347,7 +347,7 @@ mod tests {
         app.client.state.hub.hub_kind = Some(hird_protocol::attach::HubKind::Wsl);
         app.client.state.hub.build = Some("0.1.0+1063".into());
         app.install_update().unwrap();
-        let update = app.client.state.hub.host_update.unwrap();
+        let update = app.client.state.hub.host_update.clone().unwrap();
         assert_eq!(update.build, OURS);
         assert_eq!(update.phase, hird_core::state::HostUpdatePhase::Requesting);
         assert!(ops.argvs().is_empty(), "the request goes through the existing hub attachment");

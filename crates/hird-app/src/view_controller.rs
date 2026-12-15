@@ -633,7 +633,7 @@ fn notification_digest(app: &HirdApp) -> Option<Value> {
         return None;
     }
     let call = crate::voice_call::shell_view(app);
-    let attention = AttentionMap::compute(state);
+    let attention = crate::sidebar_cache::attention(app);
     Some(json!([
         call, feed.revision, app.needs_count(&attention, app.now()), app.client.incoming_agent_call, app.ui.tray_on_close,
         state.hub.attached, state.hub.build, state.hub.hub_id, state.hub.host_name, state.hub.last_error,
@@ -691,7 +691,7 @@ fn view(
     agent_ages_ctx: Option<&egui::Context>,
 ) -> Map<String, Value> {
     let state = &app.client.state;
-    let attention = AttentionMap::compute(state);
+    let attention = crate::sidebar_cache::attention(app);
     let footer = sidebar::hub_footer(state);
     let fresh =
         hird_core::first_run::is_first_run(state) && matches!(state.selection, Selection::None);

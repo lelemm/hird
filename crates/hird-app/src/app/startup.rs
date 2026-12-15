@@ -379,7 +379,7 @@ impl HirdApp {
         }
         if let Some(snapshot) = startup.take_loaded() {
             let mut display = Client::new(Box::new(hird_core::link::DetachedLink), crate::BUILD, ClientId::new("startup-preview"));
-            display.state = snapshot.display();
+            *display.state = snapshot.display();
             let mut prefs = self.ui.prefs();
             for (key, value) in &snapshot.prefs { prefs.load(key, value); }
             startup.selected = snapshot.selected();
@@ -611,6 +611,18 @@ impl HirdApp {
             }
         }
         let _ = sections;
+    }
+
+    /// Whether [`HirdApp::apply_startup_order`] may still change the sidebar or its own state:
+    /// while it does, the sidebar is projected afresh every frame ([`crate::sidebar_cache`]).
+    pub(crate) fn startup_order_active(&self) -> bool {
+        #[cfg(feature = "hub")]
+        if let Some(hub) = &self.hub
+            && hub.startup.order_prefs == Some((self.ui.grouping, self.ui.ordering))
+        {
+            return hub.startup.order.borrow().as_ref().is_some_and(HandoffOrder::active);
+        }
+        false
     }
 
     pub(crate) fn needs_count(&self, map: &AttentionMap, now: i64) -> usize {

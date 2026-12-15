@@ -429,7 +429,7 @@ pub struct Client {
     /// Asked of the hub in `hub/hello`: how long it may hold streamed text (P617).
     stream_coalesce_ms: Option<u32>,
     /// The state everything is drawn from.
-    pub state: AppState,
+    pub state: crate::tracked::Tracked<AppState>,
     host_update_op: Option<OpId>,
     link: Box<dyn HubLink>,
     next_id: i64,
@@ -613,7 +613,7 @@ impl Client {
             load: WindowLoad::default(),
             message_device,
             stream_coalesce_ms,
-            state: AppState::new(),
+            state: crate::tracked::Tracked::new(AppState::new()),
             host_update_op: None,
             link,
             next_id: 1,
@@ -2090,7 +2090,8 @@ impl Client {
                     return;
                 };
                 self.clear_condition(&NoticeCondition::LiveView(key.clone()));
-                let Some(t) = self.state.transcripts.get_mut(&key) else { return };
+                let state = &mut *self.state;
+                let Some(t) = state.transcripts.get_mut(&key) else { return };
                 t.control = Some(r.control);
                 t.control_holder = r.control_holder;
                 t.take_over_blocked = r.take_over_blocked;
@@ -2104,7 +2105,7 @@ impl Client {
                 }
                 let reset = match &r.mode {
                     SubscribeMode::Replay(rp) => {
-                        let hints = self.state.hints.entry(key.clone()).or_default();
+                        let hints = state.hints.entry(key.clone()).or_default();
                         hints.replay_until = Some(rp.head_seq);
                         t.position.is_none()
                     }
@@ -2430,13 +2431,14 @@ impl Client {
                     _ => unreachable!(),
                 };
                 let rev = self.state.next_stamp();
-                let Some(t) = self.state.transcripts.get_mut(&key) else { return };
+                let state = &mut *self.state;
+                let Some(t) = state.transcripts.get_mut(&key) else { return };
                 if let Some(id) = &around
                     && !r.items.iter().any(|item| &item.id == id)
                 {
                     t.cancel_reset(rev);
-                    if self.state.focus_item.as_ref() == Some(&(key.clone(), id.clone())) {
-                        self.state.focus_item = None;
+                    if state.focus_item.as_ref() == Some(&(key.clone(), id.clone())) {
+                        state.focus_item = None;
                     }
                     self.error(Some(key), "The selected message is unavailable.".to_owned());
                     return;
@@ -2466,7 +2468,7 @@ impl Client {
                 }
                 let buffered = load.buffered.clone();
                 t.finish_reset(r.position, rev);
-                self.state.copies.dirty = true;
+                state.copies.dirty = true;
                 let items = t.items().to_vec();
                 let stamp = self.state.next_stamp();
                 let hints = self.state.hints.entry(key.clone()).or_default();
@@ -2486,7 +2488,8 @@ impl Client {
                 };
                 let newer = cursor.strip_prefix("history-newer:");
                 let rev = self.state.next_stamp();
-                let Some(t) = self.state.transcripts.get_mut(&key) else { return };
+                let state = &mut *self.state;
+                let Some(t) = state.transcripts.get_mut(&key) else { return };
                 let (edge, loading) = if newer.is_some() { (&t.newer_cursor, &mut t.loading_newer) } else { (&t.older_cursor, &mut t.loading_older) };
                 if edge.as_deref() != Some(cursor.as_str()) || !std::mem::take(loading) {
                     return;
@@ -2512,7 +2515,7 @@ impl Client {
                         t.prepend_history(r.items, r.position.seq, rev);
                     }
                     if let Some(ids) = ids
-                        && let Some(hints) = self.state.hints.get_mut(&key)
+                        && let Some(hints) = state.hints.get_mut(&key)
                         && hints.position.is_none_or(|position| position.epoch == r.position.epoch)
                     {
                         for id in ids {
@@ -2824,9 +2827,10 @@ impl Client {
             }
             Call::UploadStart { draft, id, attempt } => self.upload_failed(&draft, id, attempt, error),
             Call::DialogFileStart(key, attempt) | Call::DialogFileBlobBegin(key, attempt, _) | Call::DialogFileBlobAppend(key, attempt) | Call::DialogFileBlobEnd(key, attempt, _) => {
-                if let Some(file) = self.state.dialog_files.get_mut(&key).filter(|f| f.attempt == attempt) {
+                let state = &mut *self.state;
+                if let Some(file) = state.dialog_files.get_mut(&key).filter(|f| f.attempt == attempt) {
                     file.error = Some(error.message.clone());
-                    if !self.state.hub.reconnecting && let Some(blob) = file.blob_id.take() {
+                    if !state.hub.reconnecting && let Some(blob) = file.blob_id.take() {
                         self.request(crate::attachments::names::BLOB_DELETE, json!({"blobId":blob}), Call::Ignore);
                     }
                 }
@@ -2861,7 +2865,8 @@ impl Client {
                     Call::ReadNewer(key, cursor) => (key, cursor, false),
                     _ => unreachable!(),
                 };
-                let Some(t) = self.state.transcripts.get_mut(&key) else { return };
+                let state = &mut *self.state;
+                let Some(t) = state.transcripts.get_mut(&key) else { return };
                 let (edge, loading) = if cursor.starts_with("history-newer:") {
                     (&mut t.newer_cursor, &mut t.loading_newer)
                 } else {
@@ -2885,7 +2890,7 @@ impl Client {
                     t.finish_opening_if_ready();
                     return;
                 }
-                if !self.state.hub.reconnecting {
+                if !state.hub.reconnecting {
                     *edge = None;
                 }
                 if stale_anchor {
@@ -3581,8 +3586,9 @@ impl Client {
 
     /// Seek directly to a prompt or linked message, keeping paging for older targets.
     pub fn load_history_focus(&mut self, key: &ThreadKey) {
-        let Some((_, item)) = self.state.focus_item.as_ref().filter(|(k, _)| k == key) else { return };
-        let Some(t) = self.state.transcripts.get_mut(key) else { return };
+        let state = &mut *self.state;
+        let Some((_, item)) = state.focus_item.as_ref().filter(|(k, _)| k == key) else { return };
+        let Some(t) = state.transcripts.get_mut(key) else { return };
         if !t.is_loaded() || t.item(item).is_some() { return; }
         if t.prompts.is_some() {
             let item = item.clone();
@@ -3722,9 +3728,10 @@ impl Client {
                 self.state.copies.following.insert(worker);
             }
         }
-        for worker in &self.state.copies.sources {
-            if let Some(hints) = self.state.hints.get(worker) {
-                self.state.copies.shown.extend(hints.requests.iter().filter(|(_, r)| crate::hints::request_is_open(&r.state))
+        let state = &mut *self.state;
+        for worker in &state.copies.sources {
+            if let Some(hints) = state.hints.get(worker) {
+                state.copies.shown.extend(hints.requests.iter().filter(|(_, r)| crate::hints::request_is_open(&r.state))
                     .map(|(id, _)| (worker.clone(), id.clone())));
             }
         }
@@ -5187,11 +5194,12 @@ impl Client {
     /// Create the dialog's worktree (`worktree/create`, with a fresh operation id). Once the
     /// target answers, the draft starts in it; an error stays in the dialog, in words.
     pub fn create_worktree(&mut self) {
-        let Some(d) = self.state.new_worktree.as_mut() else { return };
+        let state = &mut *self.state;
+        let Some(d) = state.new_worktree.as_mut() else { return };
         if d.blocked().is_some() {
             return;
         }
-        let Some(p) = self.state.projects.iter().find(|p| p.id == d.project) else { return };
+        let Some(p) = state.projects.iter().find(|p| p.id == d.project) else { return };
         let (target, wire) = (p.target.clone(), p.wire_id.clone());
         d.name = d.name.trim().to_owned();
         d.status = crate::worktrees::Status::Creating;
