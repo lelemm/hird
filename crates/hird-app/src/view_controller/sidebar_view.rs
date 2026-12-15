@@ -142,7 +142,8 @@ pub(crate) fn upkeep_search(app: &mut HirdApp) {
         if app.client.state.find.is_some() {
             app.ui.list_sel.clear();
         }
-    } else {
+    } else if app.client.state.find.is_some() || app.client.state.text_find.is_some() {
+        // Every frame comes here: the state is borrowed mutably only to change it (`Tracked`).
         app.client.state.find = None;
         app.client.state.text_find = None;
     }
