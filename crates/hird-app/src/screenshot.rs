@@ -36,6 +36,8 @@ const OPT_IN_SCREENS: &[(&str, &str)] = &[
     ("project-icons-settings@2x", "project-icons-settings-2x"),
     ("project-icons-settings-narrow@2x", "project-icons-settings-narrow-2x"),
     ("script-group", "script-group"),
+    ("todo-list", "todo-list"),
+    ("todo-list-full", "todo-list-full"),
     ("target-browser-suggest", "target-browser-suggest"),
     ("schedules-list", "schedules-list"),
     ("schedules-draft", "schedules-draft"),
@@ -2433,6 +2435,32 @@ git diff --check
             }
             app.ui.scroll_to = Some(id);
             app.ui.scroll_end = false;
+        }
+        "todo-list" | "todo-list-full" => {
+            // todo-beside-composer: the Todo list beside the composer; a full-width composer narrows for it, and
+            // three columns of steps scroll sideways.
+            use hird_protocol::{Item, ItemBody, ItemStatus, PlanItem, PlanStep, PlanStepState::*};
+            let k = threads::parser();
+            app.open(&k, None);
+            let full = id == "todo-list-full";
+            let texts = ["Create worktree from origin/main", "Add group span helper in hird-core", "Implement sticky headers in the egui thread view",
+                "Implement sticky headers in the Android transcript", "Add tests and update docs", "Run test suites and verify",
+                "Check the narrow window", "Record the decision", "Open the pull request", "Answer the review", "Merge and clean up the worktree"];
+            let n = if full { 11 } else { 6 };
+            let steps = texts[..n].iter().enumerate().map(|(i, t)| PlanStep {
+                text: (*t).into(),
+                state: if i < 2 { Completed } else if i == 2 { InProgress } else { Pending },
+            }).collect();
+            if let Some(t) = app.client.state.transcripts.get_mut(&k) {
+                let mut items = t.items().to_vec();
+                let turn = items.last().map(|i| i.turn_id.clone()).unwrap_or_else(|| "p-t1".into());
+                items.push(Item { id: "todo-plan".into(), turn_id: turn, status: ItemStatus::Completed,
+                    body: ItemBody::Plan(PlanItem { steps, explanation: None }), started_at: None, completed_at: None });
+                t.replace_all(items, 99);
+            }
+            if full {
+                app.ui.chat_width = hird_core::shell_layout::ChatWidth::Full;
+            }
         }
         "script-group" => {
             // P752: the turn's shell commands folded into one line, one of them failed.

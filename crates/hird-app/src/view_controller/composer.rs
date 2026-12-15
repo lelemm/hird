@@ -658,15 +658,17 @@ fn shell_view(state: &hird_core::state::AppState, key: &ThreadKey, mode: &header
     json!({ "prompt": mode.prompt, "cwd": mode.cwd, "history": history })
 }
 
-/// The **Todo list** above the composer: `{ title, steps: [{ text, state }] }`, `state`
-/// `done` | `active` | `pending`; null when the thread has no open plan. Android keeps the
-/// collapsed state itself.
+/// The **Todo list** over the phone's composer: `{ title, done, total, steps: [{ text, state }] }`,
+/// `state` `done` | `active` | `pending`; null when the thread has no open plan. Android keeps
+/// the folded state itself.
 fn todo_strip(app: &HirdApp, key: &ThreadKey) -> Value {
     let Some(list) = app.client.state.transcripts.get(key).and_then(hird_core::todo_list::latest) else {
         return Value::Null;
     };
     json!({
         "title": list.heading(),
+        "done": list.done,
+        "total": list.steps.len(),
         "steps": list.steps.iter().map(|s| json!({ "text": s.text, "state": hird_core::todo_list::mark(s) })).collect::<Vec<_>>(),
     })
 }
