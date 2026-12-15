@@ -107,3 +107,23 @@ node experiments/scale-canonical.mjs dist/test-build 20000              # canoni
 journal on disk while the daemon is stopped, so nothing is compacted before the client
 subscribes (the hub was away during a long turn). `scale-canonical` prints a digest of its
 encoded messages: equal digests mean byte-identical output.
+
+### Scale results (2026-12-15)
+
+Node 22.23.5, Linux x86-64, 4 reserved cores. Before is `ae60eccf`, after is the change that
+added these notes. Five alternating runs per side, median wall ms.
+
+| Probe | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `scale-compact` 2,000 × 20 (44k entries) | 399.5 | 54.1 | −86.5 % |
+| `scale-replay` subscribe from seq 0 | 1,162.7 | 156.5 | −86.5 % |
+| `scale-replay` read | 75.1 | 71.6 | −4.7 % |
+| `scale-index` 5,000 threads | 84.2 | 40.5 | −51.9 % |
+| `scale-index` 20,000 threads | 964.7 | 158.0 | −83.6 % |
+| `scale-startup` 5,000 threads / 40 projects: start | 3,981.3 | 1,798.5 | −54.8 % |
+| `scale-startup` full sync | 196.1 | 131.2 | −33.1 % |
+| `scale-canonical` 20,000 rounds | 6,131.0 | 4,852.7 | −20.8 % |
+
+The canonical digests and the replayed event counts were equal on both sides. The streaming
+`load` probe (300 threads, ~8,500 events/s) did not change: daemon CPU 75.7 % before and 75.9 %
+after, median of three alternating runs.
