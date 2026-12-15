@@ -10,7 +10,7 @@ letting those agents **work together**: message each other, start each other, an
 each other, across harnesses and across machines.
 
 > **Status: design phase.** No code yet. The design lives in [`docs/`](README.md).
-> Unresolved choices are tracked in [`docs/decisions.md`](decisions.md).
+> Unresolved choices are tracked in [`docs/decisions/`](decisions/README.md).
 
 ## The idea in one diagram
 
@@ -56,7 +56,7 @@ each other, across harnesses and across machines.
 | [10 Agent mesh](10-agent-mesh.md) | **The main purpose:** agents messaging, spawning, and waiting for each other across harnesses and machines |
 | [Screens](design/screens.md) | Every screen, with mockups and the design review |
 | [Pending definitions](pending.md) | Choices made without the owner, awaiting review |
-| [Decisions](decisions.md) | What is decided, what is proposed, what is still open |
+| [Decisions](decisions/README.md) | What is decided, what is proposed, what is still open |
 | [Harness surfaces](research/harness-surfaces.md) | Verified facts about the Codex and Claude interfaces |
 | [Codex design review](research/codex-review-2026-11-20.md) | An independent review of the first draft, kept as a record |
 

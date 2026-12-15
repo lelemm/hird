@@ -1021,7 +1021,7 @@ with the target's own tools:
   HTTPS: the token `gh auth token --hostname <host>` prints.
 - **Azure DevOps** (`dev.azure.com`, `*.visualstudio.com`), over HTTPS: a temporary Microsoft
   Entra token from the target's `az`, for the tenant that reaches the organisation — the same
-  discovery the pull-request support uses ([D119](decisions.md)).
+  discovery the pull-request support uses ([D119](decisions/D119.md)).
 - **Anything else**, an SSH URL, or no `gh`/`az` sign-in: a plain `git clone`, with whatever
   credentials the target's git already has.
 

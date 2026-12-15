@@ -6,7 +6,7 @@ reasoning effort) at the project owner's request. It is kept verbatim as a recor
 **Read it with two things in mind:**
 
 - It reviewed the **first draft**. Most of what it found has since been folded into the docs;
-  [`decisions.md`](../decisions.md#design-review) says what was adopted and what is still open.
+  [`decisions/`](../decisions/README.md#design-review) says what was adopted and what is still open.
   Where this file and the docs disagree, the docs are current.
 - Its factual claims about Codex were re-tested before being adopted. Confirmed independently:
   the control socket speaks WebSocket; `Thread.id` versus `sessionId`; `turnId` on interrupt and

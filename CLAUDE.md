@@ -8,7 +8,7 @@ Egui is the only desktop frontend. The Rust view controller also serves the Andr
 there is no second desktop frontend to keep in parity.
 
 **The project is in the design phase. `docs/` is the specification.** Read
-`docs/README.md` first, and `docs/decisions.md` before changing any design choice.
+`docs/README.md` first, and `docs/decisions/` before changing any design choice.
 
 The point of the product is the **agent mesh** (`docs/10-agent-mesh.md`): agents in different
 harnesses and on different machines messaging, spawning, and waiting for each other.
@@ -71,7 +71,7 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
 - Keep the docs true. A change to behaviour updates the matching doc in the same change.
 - A change that adds or moves a trust boundary (a listener, a socket, an MCP tool, a remote
   command, an update path) updates `docs/threat-model.md`; PR security review reads it.
-- New design choices go in `docs/decisions.md` as *Proposed* until the owner confirms them.
+- New design choices go in `docs/decisions/` as *Proposed* (one file per decision, named by its number or alias) until the owner confirms them.
 - Facts about Codex or Claude Code interfaces must be verified against the installed tools, not
   recalled — see `docs/research/harness-surfaces.md` for how. Both change often.
 - Rust types in `hird-protocol` are the source of truth for the wire protocol; TypeScript

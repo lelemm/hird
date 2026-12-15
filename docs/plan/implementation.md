@@ -10,7 +10,7 @@ package that does not meet it is reported as not done.
 
 ## Ground rules for every package
 
-- **The docs are the specification.** `docs/decisions.md` and the invariants in `CLAUDE.md` win
+- **The docs are the specification.** `docs/decisions/` and the invariants in `CLAUDE.md` win
   over anything a package brief says. If the brief and a doc disagree, stop and report it.
 - **Own only your paths.** Do not edit files outside the paths the package owns. If another
   package's interface is wrong or missing something, report it; do not patch it.

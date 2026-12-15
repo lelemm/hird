@@ -242,7 +242,7 @@ Claude Code has an on-demand local daemon that supervises background sessions.
 Conclusion: there is a daemon, and its sessions can be listed, but we found no supported way for
 a third-party program to converse through it. This is why the Claude daemon backend is an empty
 slot in the [provider design](../04-providers.md#daemon-backend-reserved) and an
-[open decision](../decisions.md).
+[open decision](../decisions/README.md).
 
 ### Claude Code Task tools (verified 2026-12-15)
 
@@ -1446,7 +1446,7 @@ and nine successive Stop blocks with the same reason and distinct invocation UUI
   existing per-request reject paths without terminating the query.
 - HIRD's own live mesh question returns a cancelled tool result. When the daemon
   has positive evidence that the asking request is gone, there is no provider
-  handoff. In either case the decision is recorded under [P600](../decisions.md).
+  handoff. In either case the decision is recorded under [P600](../decisions/P600.md).
 
 ## Harness maintenance: sign-in, update, daemon restart (verified 2026-12-12, P633)
 

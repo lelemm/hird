@@ -3,7 +3,7 @@
 Choices made **without the project owner** so that work could continue, each with the option
 taken and why. Review these first; any of them can be reversed.
 
-Nothing here overrides [decisions.md](decisions.md). When an item is confirmed it moves there
+Nothing here overrides [decisions](decisions/README.md). When an item is confirmed it moves there
 as *Decided*; when it is rejected, the work that depended on it is listed so it can be redone.
 
 The mesh design was also reviewed by Codex
@@ -112,4 +112,4 @@ The owner put both proposals on hold on 2026-12-14 after the
 - **P745.** Test the FreeRDP 3 AVD/ARM route with the owner signing in. Resume work on an
   embedded gateway connection only if that test joins the session the owner already uses.
 
-The design and estimates are in the [decision log](decisions.md).
+The design and estimates are in the [decision log](decisions/README.md).
