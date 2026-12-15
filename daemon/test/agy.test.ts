@@ -918,6 +918,41 @@ describe("AgyProvider (agy acp)", () => {
     await provider.dispose();
   });
 
+  it("reads `agy usage` again on a later refresh, not only at probe", async () => {
+    let remaining = 1;
+    let reads = 0;
+    const exec: Exec = async (_file, args) => {
+      if (args[0] !== "usage") return { code: 0, stdout: "", stderr: "" };
+      reads++;
+      const bucket = { id: "gemini-5h", window: "5h", remaining_fraction: remaining };
+      return { code: 0, stderr: "", stdout: JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [bucket] }] } } }) };
+    };
+    let now = Date.parse("2026-12-15T11:43:00Z");
+    const provider = new AgyProvider({
+      executable: "/usr/local/bin/agy",
+      env: { HOME: "/tmp" },
+      homeDir: path.join("/tmp", ".gemini", "antigravity-cli"),
+      connect: async () => new FakeAcpClient(),
+      exec,
+      now: () => now,
+      idleMs: 0,
+      log: () => {},
+    });
+    const events: ProviderEvent[] = [];
+    provider.events.on((e) => events.push(e));
+    await provider.probe();
+    assert.equal((await provider.rateLimits({ refresh: true }))?.windows[0]?.usedPercent, 0);
+    assert.equal(reads, 1, "the probe's read, shared");
+
+    remaining = 0;
+    now += 5 * 60_000;
+    const later = await provider.rateLimits({ refresh: true });
+    assert.equal(reads, 2, "a due refresh runs `agy usage` again");
+    assert.equal(later?.windows[0]?.usedPercent, 100);
+    assert.ok(events.some((e) => e.type === "rateLimitsChanged" && e.report.windows[0]?.usedPercent === 100));
+    await provider.dispose();
+  });
+
   it("gates rateLimits and threadDelete to the default AGY home", async () => {
     const fake = new FakeAcpClient();
     const provider = makeProvider(fake, { customHome: true });

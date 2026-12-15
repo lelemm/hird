@@ -1258,10 +1258,13 @@ export class AgyProvider implements HarnessProvider {
       if (changed) this.events.emit({ type: "rateLimitsChanged", report });
       return report;
     })();
-    this.inFlightRateLimits = run.finally(() => {
-      if (this.inFlightRateLimits === run) this.inFlightRateLimits = null;
+    // Compare with the promise actually stored (`finally` returns a new one): comparing with
+    // `run` never matched, so the first read stayed in flight and every refresh returned it.
+    const inFlight: Promise<RateLimitReport | null> = run.finally(() => {
+      if (this.inFlightRateLimits === inFlight) this.inFlightRateLimits = null;
     });
-    return this.inFlightRateLimits;
+    this.inFlightRateLimits = inFlight;
+    return inFlight;
   }
 
   // ── Dispose ───────────────────────────────────────────────────────────────────────────────
