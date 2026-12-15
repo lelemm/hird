@@ -59,12 +59,12 @@ fn text(rng: &mut Lcg, words: &[&str], bytes: usize) -> String {
     let mut out = String::with_capacity(bytes + 16);
     while out.len() < bytes {
         out.push_str(rng.pick(words));
-        out.push(if rng.next() % 11 == 0 { '\n' } else { ' ' });
+        out.push(if rng.next().is_multiple_of(11) { '\n' } else { ' ' });
     }
     out
 }
 
-fn item(id: &str, turn: &str, status: &str, body: Value) -> Value {
+fn item(id: &str, turn: &str, status: &str, body: &Value) -> Value {
     let mut item = json!({ "id": id, "turnId": turn, "status": status, "startedAt": "2026-12-15T10:00:00.000Z" });
     if status == "completed" {
         item["completedAt"] = json!("2026-12-15T10:00:07.250Z");
@@ -99,17 +99,17 @@ fn turn_events(thread: &str, steps: usize) -> Vec<ThreadEventParams> {
     let turn = "turn-0001";
     for step in 0..steps {
         let id = format!("item-{step}-msg");
-        push(json!({ "type": "itemStarted", "item": item(&id, turn, "inProgress", agent_body("")) }));
+        push(json!({ "type": "itemStarted", "item": item(&id, turn, "inProgress", &agent_body("")) }));
         let mut full = String::new();
         for _ in 0..30 {
             let delta = text(&mut rng, PROSE, 40);
             full.push_str(&delta);
             push(json!({ "type": "itemDelta", "itemId": id, "field": "text", "delta": delta }));
         }
-        push(json!({ "type": "itemCompleted", "item": item(&id, turn, "completed", agent_body(&full)) }));
+        push(json!({ "type": "itemCompleted", "item": item(&id, turn, "completed", &agent_body(&full)) }));
 
         let id = format!("item-{step}-cmd");
-        push(json!({ "type": "itemStarted", "item": item(&id, turn, "inProgress", tool_body(&mut rng, "")) }));
+        push(json!({ "type": "itemStarted", "item": item(&id, turn, "inProgress", &tool_body(&mut rng, "")) }));
         let size = if step % 8 == 7 { 64 * 1024 } else { 4 * 1024 };
         let mut full = String::new();
         while full.len() < size {
@@ -117,7 +117,7 @@ fn turn_events(thread: &str, steps: usize) -> Vec<ThreadEventParams> {
             full.push_str(&delta);
             push(json!({ "type": "itemDelta", "itemId": id, "field": "output", "delta": delta }));
         }
-        push(json!({ "type": "itemCompleted", "item": item(&id, turn, "completed", tool_body(&mut rng, &full)) }));
+        push(json!({ "type": "itemCompleted", "item": item(&id, turn, "completed", &tool_body(&mut rng, &full)) }));
     }
     wire.into_iter().map(|w| serde_json::from_value(w).unwrap()).collect()
 }
@@ -131,9 +131,9 @@ fn page(items: usize) -> ThreadReadResult {
             let wire = if i % 3 == 2 {
                 let size = if i % 24 == 23 { 64 * 1024 } else { 3 * 1024 };
                 let output = text(&mut rng, LOG, size);
-                item(&id, &format!("turn-{}", i / 6), "completed", tool_body(&mut rng, &output))
+                item(&id, &format!("turn-{}", i / 6), "completed", &tool_body(&mut rng, &output))
             } else {
-                item(&id, &format!("turn-{}", i / 6), "completed", agent_body(&text(&mut rng, PROSE, 900)))
+                item(&id, &format!("turn-{}", i / 6), "completed", &agent_body(&text(&mut rng, PROSE, 900)))
             };
             serde_json::from_value(wire).unwrap()
         })
