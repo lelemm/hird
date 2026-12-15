@@ -1247,7 +1247,7 @@ Measure the worker's peak live raster and encoder-buffer copies. Cached assets a
 ## Security and privacy
 
 - `hirdd` listens on TCP only for the browser extension of
-  [P638](decisions.md) (owner's decision, 2026-12-12; details *Proposed*): on 127.0.0.1 and ::1
+  [P638](decisions/P638.md) (owner's decision, 2026-12-12; details *Proposed*): on 127.0.0.1 and ::1
   only, while a browser profile is paired, authenticated by the pairing secret and the
   extension's origin ([threat model](threat-model.md#network-exposure)). The hub listens on TCP only when the user turns on
   [attaching over Tailscale](#attaching-over-tailscale): then only on this host's Tailscale

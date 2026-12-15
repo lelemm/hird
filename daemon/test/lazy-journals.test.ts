@@ -1,4 +1,4 @@
-// Journals on demand (lazy-journals, docs/decisions.md): a cleanly sealed journal opens without
+// Journals on demand (lazy-journals, docs/decisions/lazy-journals.md): a cleanly sealed journal opens without
 // its records, an idle one drops them, and either reads them again on use. Every state a caller
 // can observe must be the same as with the journal kept in memory, and crashes around unloading,
 // reloading and compaction must recover like any other crash.

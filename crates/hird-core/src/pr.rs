@@ -104,7 +104,7 @@ pub fn due(state: &AppState, visible: &[ThreadKey], now: i64) -> Vec<ThreadKey> 
     out
 }
 
-/// A small, monochrome hint inside the badge (P48 in decisions.md).
+/// A small, monochrome hint inside the badge (P48 in docs/decisions/P48.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadgeHint {
     /// A draft: the outline is dashed.

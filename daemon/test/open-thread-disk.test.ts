@@ -1,4 +1,4 @@
-// Opening a thread on a slow disk (`open-thread-slow-disk`, docs/decisions.md): the first read
+// Opening a thread on a slow disk (`open-thread-slow-disk`, docs/decisions/open-thread-slow-disk.md): the first read
 // waits only for the journal entries reserved when it arrived, not for a streaming turn's later
 // syncs, and a cold journal's records are read off the event loop.
 

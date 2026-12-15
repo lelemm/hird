@@ -5,7 +5,7 @@ the proposed browser on the target (P622–P625), run as throwaway experiments o
 machine, then (the same day, as a follow-up) on an Android emulator and a Windows 11 VM on that
 machine. Nothing here is product code. Every decision stays *Proposed*. Where a result
 contradicts the proposal, it says so and proposes a change (P634–P637 in
-[decisions](../decisions.md)).
+[decisions](../decisions/README.md)).
 
 **Where and with what.** Arch Linux, kernel 7.3.6, 16 cores, 31 GiB, NVIDIA RTX 2060. Desktop:
 Hyprland 0.57.2 (Wayland) with Xwayland. Browsers installed: **Google Chrome 158.0.8127.88**

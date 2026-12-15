@@ -158,7 +158,7 @@ At 960×600, idle consumed 17.22 CPU-seconds in five elapsed seconds. That is an
 
 The matrix sampled one textured quad and the clear-only floor. Other shader, blending, atlas and swap-chain variants are staged in the experiment source but have no measured rows. A 720×600 start reduces pixels by 25% and lowers idle CPU from 344% to 277% of one vCPU at the same 6 fps. Frame acquisition costs and CPU are still high. At 960×600, using a short conversation instead of the long parser history kept idle CPU around 343% and typing around 363%, with the same frame rate. The short fixture stayed at the transcript end when wheeled, so it supplies no meaningful long-scroll comparison. The spaced stream was verified at roughly 20 timer ticks per five seconds on WARP, with app frame attempts around 6 fps.
 
-D132 records a prior Windows Auto result of about 3.5% of one core while animating and about 59 MB private memory. The decision log entry does not identify a software-only render adapter or establish that load for Windows 365. [Renderer decision log](docs/decisions.md)
+D132 records a prior Windows Auto result of about 3.5% of one core while animating and about 59 MB private memory. The decision log entry does not identify a software-only render adapter or establish that load for Windows 365. [Renderer decision log](docs/decisions/D132.md)
 
 ## Where to look for CPU
 
