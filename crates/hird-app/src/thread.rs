@@ -1005,6 +1005,49 @@ pub(crate) struct Geom {
     pub guessed: Vec<(f32, f32)>,
 }
 
+/// The chat pane's opening state (`docs/07-ui.md` § Opening a conversation): a block
+/// centred in the pane and the chat column — the status line (with the spinner once it is
+/// due), the explanation beneath it, and **Try again** after a failure. Same as Android.
+#[allow(clippy::too_many_arguments)]
+fn opening_status(
+    ui: &mut egui::Ui, app: &HirdApp, p: &Palette, title: &str, detail: Option<&str>, failed: bool, spinner: bool,
+    retry: impl FnOnce(&mut egui::Ui, &mut Vec<Action>), actions: &mut Vec<Action>,
+) {
+    use hird_core::design::{space, text};
+    const SPINNER: f32 = 16.0;
+    let room = ui.available_rect_before_wrap();
+    let column = column_with(room, app.ui.chat_width, app.ui.chat_alignment, column_margin(ui.ctx()));
+    let wrap = (column.width() - 2.0 * space::L).max(SPINNER);
+    let title_text = egui::RichText::new(title).font(theme::ui(text::UI.size)).color(if failed { p.failed } else { p.text });
+    let title_galley = egui::WidgetText::from(title_text.clone())
+        .into_galley(ui, Some(egui::TextWrapMode::Wrap), wrap - if spinner { SPINNER + space::S } else { 0.0 }, egui::FontSelection::Default);
+    let detail_galley = detail.filter(|d| !d.is_empty()).map(|d| {
+        egui::WidgetText::from(widgets::secondary(d, p)).into_galley(ui, Some(egui::TextWrapMode::Wrap), wrap, egui::FontSelection::Default)
+    });
+    let row_height = title_galley.size().y.max(text::UI.line).max(if spinner { SPINNER } else { 0.0 });
+    let height = row_height
+        + detail_galley.as_ref().map_or(0.0, |g| space::XS + g.size().y)
+        + if failed { space::XS + text::UI.line } else { 0.0 };
+    // Optical centre: a little above the middle of the pane, like a dialog.
+    let top = (room.center().y - height / 2.0 - space::XL).max(room.top());
+    let block = Rect::from_min_size(pos2(column.left(), top), vec2(column.width(), height));
+    ui.scope_builder(UiBuilder::new().max_rect(block).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.y = space::XS;
+        let row_width = title_galley.size().x + if spinner { SPINNER + space::S } else { 0.0 };
+        ui.allocate_ui_with_layout(vec2(row_width, row_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            if spinner {
+                ui.add(egui::Spinner::new().size(SPINNER).color(p.text2));
+            }
+            ui.add(egui::Label::new(title_galley).selectable(false));
+        });
+        if let Some(g) = detail_galley {
+            ui.add(egui::Label::new(g).selectable(false));
+        }
+        if failed { retry(ui, actions); }
+    });
+}
+
 pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) {
     let p = app.p;
     // "Open in …" for this transcript's links (P747), before the state is borrowed.
@@ -1047,21 +1090,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMa
                 }
                 remaining == 0.0
             } else { false };
-            ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
-            ui.vertical_centered(|ui| {
-                if show_spinner {
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::Center), |ui| {
-                        ui.add(egui::Spinner::new().size(14.0));
-                        ui.label(widgets::secondary(title, &p));
-                    });
-                } else {
-                    ui.label(widgets::secondary(title, &p));
-                }
-                if let Some(detail) = detail {
-                    ui.label(widgets::secondary(detail, &p));
-                }
-                if can_retry { retry(ui, actions); }
-            });
+            opening_status(ui, app, &p, title, detail, can_retry, show_spinner, |ui, actions| retry(ui, actions), actions);
             return;
         }
     } else {
@@ -3586,6 +3615,25 @@ mod tests {
         };
         let opening = draw(&mut app);
         assert!(opening.iter().any(|s| s == "Loading conversation…"));
+        assert!(opening.iter().any(|s| s == "Fetching the latest messages."));
+        // Centred in the pane, the explanation beneath the status line (docs/07-ui.md).
+        let mut placed = |text: &str| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(680.0, 480.0))), ..Default::default() };
+            let map = AttentionMap::compute(&app.client.state);
+            let mut output = ctx.run_ui(input, |ui| transcript(ui, &mut app, &map, &key, 0, &mut Vec::new()));
+            output.textures_delta.clear();
+            output.shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            }).expect("drawn")
+        };
+        let (status, detail) = (placed("Loading conversation…"), placed("Fetching the latest messages."));
+        let mid = 340.0;
+        // Both lines share the chat column's centre (no spinner yet: it waits 200 ms).
+        assert!((status.center().x - detail.center().x).abs() < 1.0, "{status:?} {detail:?}");
+        assert!((detail.center().x - mid).abs() < 12.0, "detail centred: {detail:?}");
+        assert!(detail.top() >= status.bottom() && detail.top() - status.bottom() < 12.0, "{status:?} {detail:?}");
+        assert!(status.top() > 120.0 && detail.bottom() < 300.0, "middle of the pane: {status:?} {detail:?}");
         assert!(!opening.iter().any(|s| s == "No messages yet"));
         app.client.state.transcripts.get_mut(&key).unwrap().history_error = Some("Target did not answer.".into());
         let failed = draw(&mut app);
