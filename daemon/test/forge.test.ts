@@ -508,3 +508,36 @@ test("PR tools select another worktree without changing the caller's checkout", 
     await daemon.stop("test");
   }
 });
+
+test("pr_create from another checkout lists the thread there, so the row's badge is the new pull request (pr-create-places-thread)", async () => {
+  const gh = new FakeGh();
+  const { daemon, c, threadId, work } = await setup(gh);
+  try {
+    const root = fs.realpathSync(work);
+    await c.request("project/create", { opId: opId(), folder: root, name: "Widgets" });
+    const rt = daemon.core.thread(threadId)!;
+    const originalCwd = rt.record.cwd;
+    const picked = path.join(root, ".wt", "picked");
+    git(root, "worktree", "add", "-q", "-b", "feature/picked", picked, "main");
+    fs.writeFileSync(path.join(picked, "p.txt"), "p");
+    git(picked, "add", ".");
+    git(picked, "commit", "-q", "-m", "Picked");
+    const call = (tool: string, args: Record<string, unknown> = {}) => daemon.mesh.callTool(rt, { tool, args, meta: null });
+
+    // Before: the row asks about the checkout the thread started in.
+    assert.equal(((await c.request("forge/prs", { threadId })) as any).branch, "feature/pr-badge");
+    const r = await call("pr_create", { cwd: picked, title: "Picked PR" });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /Created #100[\s\S]*HIRD now lists your thread in this checkout/);
+    assert.equal(rt.record.cwd, originalCwd, "the working directory is the agent's own");
+    assert.equal(daemon.core.summaryOf(rt).placement?.worktree, picked);
+    // After: the row's checkout is the one the pull request came from.
+    const ui: any = await c.request("forge/prs", { threadId, refresh: true });
+    assert.equal(ui.branch, "feature/picked");
+    assert.deepEqual(ui.prs.map((p: any) => p.number), [100]);
+    assert.match((await call("pr_get")).text, /#100 .*Picked PR/);
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+  }
+});

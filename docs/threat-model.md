@@ -112,8 +112,9 @@ Review any change that touches one of these with the matching rules below.
     `cwd` must resolve by Git to a worktree with the same canonical Git common directory as
     the authenticated caller's repository; missing and unrelated paths fail before forge
     operations, without fallback. Paths are arguments to Git, not shell commands. The selected
-    context is used throughout the call, including push and PR creation; it does not change
-    the calling thread or grant access to other repositories.
+    context is used throughout the call, including push and PR creation; it grants no access
+    to other repositories. Only a successful `pr_create` changes the calling thread — where it
+    is listed, as `set_worktree` would — and never its working directory or any other thread.
 13. **CI and release workflows** (`.github/workflows/`): build the release artefacts and sign the Android APK.
 14. **Project clone** (`project/clone`, `daemon/src/forge/clone.ts`, P615): clones a URL the
     user typed into a folder on the target, then makes it a project. For a GitHub or Azure

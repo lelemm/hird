@@ -118,7 +118,8 @@ export class PrTools {
     const opId = `tool-${randomBytes(8).toString("hex")}`;
     try {
       const r = await this.forge.create({ opId, threadId: t.rt.id, base, title, body: typeof a.body === "string" ? a.body : "", draft: a.draft === true }, t);
-      return `${r.pushed ? `Pushed ${t.branch} first. ` : ""}Created ${line(r.pr)}`;
+      const placed = await this.forge.placeAfterCreate(t);
+      return `${r.pushed ? `Pushed ${t.branch} first. ` : ""}Created ${line(r.pr)}${placed ? `\nHIRD now lists your thread in this checkout, so its pull request shows on your row.` : ""}`;
     } catch (e) {
       if (e instanceof RpcError && e.code === "outcome_unknown") throw new PrToolError(`${e.message} Do not call pr_create again before checking pr_list with the same cwd.`);
       throw e;
