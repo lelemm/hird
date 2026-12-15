@@ -68,6 +68,7 @@ pub enum Cmd {
     ContinueBudget,
     ArchiveSelected,
     MuteSelected,
+    MarkAllRead,
     ClearSelection,
     // Composer and turns
     FocusComposer,
@@ -319,6 +320,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(Cmd::ContinueBudget, "continue-budget", "Continue (budget)", "Resume an orchestration paused on its budget.", &["resume", "allowance"], G::Threads, &[]),
     def(Cmd::ArchiveSelected, "archive-selected", "Archive selected…", "Archive the rows selected in the sidebar, with one confirmation.", &["bulk", "many", "multiple", "hide"], G::Threads, &[]),
     def(Cmd::MuteSelected, "mute-selected", "Mute selected…", "Mute the rows selected in the sidebar, with one choice of how long.", &["bulk", "many", "multiple", "silence", "snooze"], G::Threads, &[]),
+    def(Cmd::MarkAllRead, "mark-all-read", "Mark all as read", "Clear the unread mark on every thread.", &["unread", "unseen", "read", "clear"], G::Threads, &[]),
     local(def(Cmd::ClearSelection, "clear-selection", "Clear selection", "Unselect the rows selected in the sidebar.", &["deselect", "unselect", "bulk"], G::Threads, &["Escape"]), "in the sidebar list"),
     // ── Composer and turns
     def(Cmd::FocusComposer, "focus-composer", "Focus the composer", "Put the caret in the message box.", &["type", "message", "input"], G::Composer, &["Ctrl+L"]),
@@ -627,6 +629,7 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
             when(!crate::sidebar::needs_you(st, &map, ctx.now).is_empty(), "Nothing needs you")
         }
         Cmd::NextUnseen => when(st.threads.keys().any(|k| st.is_unseen(k) && Some(k) != thread), "No unseen finished thread"),
+        Cmd::MarkAllRead => when(crate::sidebar::unseen_count(st) > 0, "No unread threads"),
         Cmd::NextThread | Cmd::PrevThread => when(!st.threads.is_empty(), "No threads yet"),
         Cmd::Back => when(ctx.can_back, "Nowhere to go back to"),
         Cmd::Forward => when(ctx.can_forward, "Nowhere to go forward to"),

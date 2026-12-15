@@ -356,3 +356,65 @@ fn a_user_project_whose_record_is_missing_keeps_its_name() {
     assert!(rows.iter().any(|r| r == "# docs"), "{rows:#?}");
     assert!(!rows.iter().any(|r| r.starts_with("# _")  && r.contains("docs")), "{rows:#?}");
 }
+
+#[test]
+fn section_and_global_unseen_keys_cover_groups_machines_offline_and_workers() {
+    use hird_core::sidebar::{OFFLINE_ID, all_unseen_keys, desktop_sections, machine_fold_key, offline_sections};
+    use std::collections::BTreeSet;
+
+    let (mut c, _) = boot();
+    let fix = threads::fix();
+    let notes = threads::notes(); // on offline staging target
+    let worker = threads::users(); // spawned worker of pinned orchestrator (same target)
+    let remote_worker = threads::billing(); // spawned worker of pinned orchestrator (cross-machine on devbox)
+    let parser = threads::parser();
+    for key in [&fix, &notes, &worker, &remote_worker, &parser] {
+        c.state.view.entry(key.clone()).or_default().unseen = true;
+    }
+    c.state.view.entry(parser.clone()).or_default().muted = true;
+
+    let all = all_unseen_keys(&c.state);
+    for key in [&fix, &notes, &worker, &remote_worker, &parser] {
+        assert!(all.contains(key), "global unseen includes {key}");
+    }
+
+    let map = AttentionMap::compute(&c.state);
+    let base = sections(&c.state, &map, Grouping::default(), Ordering::default(), "", Open::default(), NOW, Zone::UTC);
+    // Pinned holds orchestrator (itself read), whose local and cross-machine workers are unread.
+    let pinned = base.iter().find(|s| s.kind == SectionKind::Pinned).expect("pinned section");
+    assert!(pinned.unseen_keys.contains(&worker), "section includes local unread worker of its thread");
+    assert!(pinned.unseen_keys.contains(&remote_worker), "section includes cross-machine unread worker of its thread");
+    assert!(!pinned.unseen_keys.contains(&fix), "unrelated thread stays out");
+
+    let muted = base.iter().find(|s| s.kind == SectionKind::Muted).expect("muted section");
+    assert!(muted.collapsed);
+    assert_eq!(muted.unseen_keys, vec![parser], "collapsed Muted keeps unseen_keys");
+
+    let mut folded = BTreeSet::new();
+    let fix_machine = machine_fold_key(&fix.target);
+    folded.insert(fix_machine.clone());
+    let desktop = desktop_sections(&c.state, Grouping::default(), base, Some(&folded));
+    let machine = desktop.iter().find(|s| s.id == fix_machine).expect("collapsed machine header");
+    assert!(machine.collapsed);
+    assert!(machine.unseen_keys.contains(&fix), "collapsed machine header aggregates child group unseen keys");
+    assert!(!machine.unseen_keys.contains(&notes), "other target stays out");
+
+    // Unpinning orchestrator moves it into its normal project/machine group, which then inherits its unread workers.
+    let orch = threads::orchestrator();
+    c.state.view.entry(orch.clone()).or_default().pinned = false;
+    let unpinned_base = sections(&c.state, &map, Grouping::default(), Ordering::default(), "", Open::default(), NOW, Zone::UTC);
+    let orch_machine = machine_fold_key(&orch.target);
+    let mut orch_folded = BTreeSet::new();
+    orch_folded.insert(orch_machine.clone());
+    let unpinned_desktop = desktop_sections(&c.state, Grouping::default(), unpinned_base, Some(&orch_folded));
+    let local_head = unpinned_desktop.iter().find(|s| s.id == orch_machine).expect("local machine header");
+    assert!(local_head.unseen_keys.contains(&worker), "machine header includes unread worker of its child group's thread");
+    assert!(local_head.unseen_keys.contains(&remote_worker), "machine header includes cross-machine unread worker of its child group's thread");
+
+    let no_machine = g(false, true, false);
+    let base_no_machine = sections(&c.state, &map, no_machine, Ordering::default(), "", Open::default(), NOW, Zone::UTC);
+    let offline = offline_sections(&c.state, no_machine, base_no_machine, true);
+    let offline_head = offline.iter().find(|s| s.id == OFFLINE_ID).expect("collapsed Offline header");
+    assert!(offline_head.collapsed);
+    assert_eq!(offline_head.unseen_keys, vec![notes], "collapsed Offline header aggregates offline unseen keys");
+}

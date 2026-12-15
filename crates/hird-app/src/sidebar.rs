@@ -470,8 +470,10 @@ fn show_contents(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: 
 }
 
 /// The bar (40, in the title-bar row): wordmark at 20 · back, forward, needs-you · flexible ·
-/// New · collapse (its hit area ending at width − 8). Measured: when back, forward and
-/// needs-you do not fit, they move together into one `⋯` that lists them with their keys.
+/// Mark all as read (open envelope, while anything is unread) · New · collapse (its hit area
+/// ending at width − 8). Measured: when back, forward and needs-you do not fit, they move
+/// together into one `⋯` that lists them with their keys; when the envelope does not fit
+/// beside that `⋯`, Mark all as read moves into it too.
 #[allow(clippy::too_many_arguments, reason = "the bar needs the window's state")]
 fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, bar: Rect, fresh: bool, actions: &mut Vec<Action>) {
     let p = app.p;
@@ -501,9 +503,20 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
     let size = ux_side::quiet_size(ui, "New");
     let new = Rect::from_min_size(pos2(collapse.left() - size.x, cy - size.y / 2.0), size);
     new_menu(ui, app, new, actions);
+    let unread = if app.startup_stale() { 0 } else { hird_core::sidebar::unseen_count(&app.client.state) };
+    // The envelope sits left of New only while it leaves room for the `⋯` (or back) at `x`;
+    // in a narrower bar it moves into the `⋯` menu instead of overlapping it.
+    let mark_rect = Rect::from_min_size(pos2(new.left() - row::ICON_HIT, cy - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
+    let mark_inline = unread > 0 && x + row::ICON_HIT + space::S <= mark_rect.left();
+    let right_edge = if mark_inline {
+        mark_all_read_button(ui, app, mark_rect, unread, "sidebar.bar.markRead", actions);
+        mark_rect.left()
+    } else {
+        new.left()
+    };
     let needs = app.needs_count(map, now);
     let needs_w = if needs > 0 { ux_side::needs_width(ui, needs) } else { 0.0 };
-    if x + row::ICON_HIT * 2.0 + needs_w + space::S <= new.left() {
+    if x + row::ICON_HIT * 2.0 + needs_w + space::S <= right_edge {
         crate::nav::button(ui, app, ux_side::icon_hit(x, cy), false, actions);
         crate::nav::button(ui, app, ux_side::icon_hit(x + row::ICON_HIT, cy), true, actions);
         if needs > 0 {
@@ -511,7 +524,22 @@ fn top_bar(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now: i64, b
             needs_button(ui, app, r, needs, "sidebar.bar.needs", actions);
         }
     } else {
-        overflow(ui, app, ux_side::icon_hit(x, cy), needs, actions);
+        let folded_unread = if mark_inline { 0 } else { unread };
+        overflow(ui, app, ux_side::icon_hit(x, cy), needs, folded_unread, actions);
+    }
+}
+
+/// The global Mark all as read icon button (open envelope) beside New in the top bar and strip.
+/// `unread` is only the count for the tooltip; the keys are collected when it is clicked.
+pub(crate) fn mark_all_read_button(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, unread: usize, anchor: &str, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let tip = hird_core::sidebar::mark_all_read_tooltip(unread);
+    let resp = ui.interact(rect, egui::Id::unique(anchor), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+    let painted = ux_side::icon_action(ui.painter(), &p, rect, ux_side::state(&resp, anchor), icon::MAIL_READ);
+    crate::anchors::record(ui.ctx(), anchor, painted);
+    if resp.on_hover_text(crate::commander::tip(app, &tip, Cmd::MarkAllRead)).clicked() {
+        actions.push(Action::MarkRead(hird_core::sidebar::all_unseen_keys(&app.client.state)));
     }
 }
 
@@ -583,7 +611,7 @@ pub(crate) fn needs_button(ui: &mut egui::Ui, app: &HirdApp, rect: Rect, n: usiz
 
 /// The bar's `⋯` when back, forward and needs-you do not fit: one menu listing them with
 /// their keys.
-fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, actions: &mut Vec<Action>) {
+fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, unread: usize, actions: &mut Vec<Action>) {
     let p = app.p;
     let resp = ui.interact(rect, egui::Id::unique("sidebar-overflow"), Sense::click()).on_hover_text("Back, forward and threads that need you");
     let popup_id = egui::Popup::default_response_id(&resp);
@@ -597,11 +625,16 @@ fn overflow(ui: &mut egui::Ui, app: &mut HirdApp, rect: Rect, needs: usize, acti
         .map(|entry| Entry::Item(MenuRow { disabled: !entry.enabled, ..MenuRow::new(entry.label)
             .trailing(app.ui.bindings.label(entry.command)).id(entry.id) }))
         .collect();
+    // In a bar too narrow for the envelope, Mark all as read is listed here.
+    if unread > 0 {
+        entries.push(Entry::Item(MenuRow::new(hird_core::sidebar::MARK_ALL_READ).trailing(app.ui.bindings.label(Cmd::MarkAllRead)).id("nav.markAllRead")));
+    }
     entries.push(Entry::Scope("sidebar.overflow".into()));
     ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),
         Some(2) => actions.push(Action::NeedsNext),
+        Some(3) if unread > 0 => actions.push(Action::MarkRead(hird_core::sidebar::all_unseen_keys(&app.client.state))),
         _ => {}
     });
 }
@@ -1473,6 +1506,7 @@ fn header(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, rect: Rect, actions
     let discovery = app.client.state.header_discovery(h);
     let has_disclosure = s.discovery.as_ref().is_some_and(|d| d.count > 0);
     let has_menu = h.temporary || h.project.is_some() || discovery.is_some() || orphan_section_actions(app, s)
+        || !s.unseen_keys.is_empty()
         || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned)
             && (has_rows || has_disclosure || !s.action_keys().is_empty()));
     let anchor = format!("sidebar.group.{}", s.id);
@@ -1600,6 +1634,7 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
     // (entry, what it does)
     enum Do {
         New,
+        MarkRead,
         Create,
         Dismiss,
         Archive,
@@ -1620,20 +1655,23 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
     if new_thread.is_some() {
         push(Entry::Item(MenuRow::new("New Thread").id("section.newThread")), Some(Do::New));
     }
-    if !compact {
-        if h.temporary {
-            push(Entry::Item(MenuRow::new("Create project…").id("section.createProject")), Some(Do::Create));
-            // Hide every thread of this folder in the window ("Show dismissed" lists them again).
-            push(Entry::Item(MenuRow::new("Dismiss all").id("section.dismissAll")), Some(Do::Dismiss));
-            if !keys.is_empty() {
-                push(Entry::Gap, None);
-            }
+    if !compact && h.temporary {
+        push(Entry::Item(MenuRow::new("Create project…").id("section.createProject")), Some(Do::Create));
+        // Hide every thread of this folder in the window ("Show dismissed" lists them again).
+        push(Entry::Item(MenuRow::new("Dismiss all").id("section.dismissAll")), Some(Do::Dismiss));
+        if !s.unseen_keys.is_empty() || !keys.is_empty() {
+            push(Entry::Gap, None);
         }
+    }
+    if !s.unseen_keys.is_empty() {
+        push(Entry::Item(MenuRow::new(hird_core::sidebar::MARK_ALL_READ).id("section.markAllRead")), Some(Do::MarkRead));
+    }
+    if !compact {
         if !keys.is_empty() && orphan_section_actions(app, s) {
             let delete = MenuRow { danger: true, ..MenuRow::new(format!("Delete all ({})…", keys.len())).id("section.deleteAll") };
             push(Entry::Item(delete), Some(Do::Delete));
             push(Entry::Item(MenuRow::new("Keep all as threads").id("section.keepAll")), Some(Do::Keep));
-        } else if !keys.is_empty() {
+        } else if matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !keys.is_empty() {
             push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len())).id("section.archiveAll")), Some(Do::Archive));
             push(Entry::Item(MenuRow::new("Mute all…").id("section.muteAll")), Some(Do::Mute));
         }
@@ -1686,7 +1724,7 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
     }
     // A user project's thread discovery (P428), last.
     if !compact && let Some((label, resumes, _)) = &discovery {
-        if !keys.is_empty() || new_thread.is_some() {
+        if !keys.is_empty() || new_thread.is_some() || !s.unseen_keys.is_empty() {
             push(Entry::Gap, None);
         }
         if *resumes {
@@ -1711,6 +1749,7 @@ pub(crate) fn header_menu(app: &mut HirdApp, s: &Section, h: &hird_core::sidebar
     let mut create = None;
     match picked.and_then(|i| does[i].as_ref()) {
         Some(Do::New) => actions.extend(new_thread),
+        Some(Do::MarkRead) => actions.push(Action::MarkRead(s.unseen_keys.clone())),
         Some(Do::Create) => create = h.folder.clone(),
         Some(Do::Dismiss) => actions.extend(keys.iter().map(|k| Action::Dismiss(k.clone(), true))),
         Some(Do::Archive) => actions.push(Action::OpenBulkArchive(keys.clone())),

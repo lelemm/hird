@@ -77,6 +77,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut HirdApp, map: &AttentionMap, now
     let new = button(ui, cell(y), "new", hird_core::sidebar::NEW_TIP, icon::ADD);
     crate::sidebar::new_menu_popup(app, &new, actions);
     y += CELL;
+    let unread = if app.startup_stale() { 0 } else { hird_core::sidebar::unseen_count(&app.client.state) };
+    if unread > 0 {
+        crate::sidebar::mark_all_read_button(ui, app, cell(y), unread, "strip.markRead", actions);
+        y += CELL;
+    }
     crate::nav::button(ui, app, cell(y), false, actions);
     y += CELL;
     crate::nav::button(ui, app, cell(y), true, actions);
@@ -283,9 +288,10 @@ fn label(ui: &mut egui::Ui, app: &mut HirdApp, s: &Section, width: f32, actions:
         crate::sidebar::toggle_section(app, s);
         ui.ctx().request_repaint();
     }
-    if aggregate { return; }
+    let has_unseen = !s.unseen_keys.is_empty();
+    if aggregate && !has_unseen { return; }
     let section_actions = crate::sidebar::strip_has_section_actions(app, s, h);
-    if !section_actions && h.project.is_none() && crate::sidebar::new_thread_in_section(app, s).is_none() {
+    if !has_unseen && !section_actions && h.project.is_none() && crate::sidebar::new_thread_in_section(app, s).is_none() {
         return;
     }
     let menu = Menu::Header(format!("strip:{}", s.id));

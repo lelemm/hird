@@ -88,6 +88,7 @@ const CATALOGUE: &[(&str, &[&str])] = &[
     ("Check for the latest", &["check-latest"]),
     ("Continue (budget)", &["continue-budget"]),
     ("Archive selected… / Mute selected… / Clear selection", &["archive-selected", "mute-selected", "clear-selection"]),
+    ("Mark all as read", &["mark-all-read"]),
     ("Focus the composer", &["focus-composer"]),
     ("Send / Queue message", &["send"]),
     ("Send now", &["send-now"]),

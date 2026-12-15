@@ -223,6 +223,55 @@ fn machine_headers_pin_above_projects_and_can_collapse() {
 
 #[cfg(test)]
 #[test]
+fn mark_all_read_works_globally_and_per_section_header() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let fix = hird_core::demo::threads::fix();
+    let notes = hird_core::demo::threads::notes();
+    let worker = hird_core::demo::threads::users();
+    let remote_worker = hird_core::demo::threads::billing();
+    let snapshot = |app: &HirdApp| view(app, &AttentionMap::compute(&app.client.state), 0);
+
+    // Nothing unread initially.
+    assert_eq!(snapshot(&app)["markAllRead"]["enabled"], false);
+    assert_eq!(snapshot(&app)["markAllRead"]["count"], 0);
+
+    for key in [&fix, &notes, &worker, &remote_worker] {
+        app.client.state.view.entry(key.clone()).or_default().unseen = true;
+    }
+    let before = snapshot(&app);
+    assert_eq!(before["markAllRead"]["enabled"], true);
+    assert_eq!(before["markAllRead"]["count"], 4);
+
+    // Pinned holds orchestrator (itself read), whose workers are unread: Pinned's header marks those workers read too.
+    let pinned = before["sections"].as_array().unwrap().iter().find(|s| s["id"] == "pinned").unwrap();
+    assert!(pinned["header"]["actions"].as_array().unwrap().iter().any(|a| a["id"] == "section.markAllRead"));
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.markAllRead", "sectionId": "pinned" })).unwrap();
+    assert!(!app.client.state.is_unseen(&worker), "Pinned header cleared its thread's local unread worker");
+    assert!(!app.client.state.is_unseen(&remote_worker), "Pinned header cleared its thread's cross-machine unread worker");
+    assert!(app.client.state.is_unseen(&fix), "other sections stay unread");
+    assert!(app.client.state.is_unseen(&notes), "other sections stay unread");
+
+    // Collapsed machine header offers Mark all as read and clears only that machine's threads.
+    let machine_id = hird_core::sidebar::machine_fold_key(&fix.target);
+    app.ui.collapsed_groups.insert(machine_id.clone());
+    let folded = snapshot(&app);
+    let machine = folded["sections"].as_array().unwrap().iter().find(|s| s["id"] == machine_id).unwrap();
+    assert!(machine["header"]["actions"].as_array().unwrap().iter().any(|a| a["id"] == "section.markAllRead"));
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.markAllRead", "sectionId": machine_id })).unwrap();
+    assert!(!app.client.state.is_unseen(&fix));
+    assert!(app.client.state.is_unseen(&notes), "other machine stays unread");
+
+    // Re-mark a worker and clear everything remaining via global Mark all as read.
+    app.client.state.view.entry(worker.clone()).or_default().unseen = true;
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "markAllRead" })).unwrap();
+    assert!(!app.client.state.is_unseen(&notes));
+    assert!(!app.client.state.is_unseen(&worker));
+    assert_eq!(snapshot(&app)["markAllRead"]["enabled"], false);
+}
+
+#[cfg(test)]
+#[test]
 fn a_blocked_review_whose_history_is_lost_opens_remove_from_hird() {
     use hird_core::family_archive::{FamilyArchiveReview, FORGET_ACTION, HISTORY_MISSING};
     let ctx = egui::Context::default();
@@ -705,9 +754,12 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
             if h.temporary {
                 actions.push(action("section.createProject", "Create project…", h.folder.is_some()));
                 actions.push(action("section.dismissAll", "Dismiss all", !s.rows.is_empty()));
-                if !s.rows.is_empty() {
+                if !s.unseen_keys.is_empty() || !s.rows.is_empty() {
                     actions.push(action("", "", false));
                 }
+            }
+            if !s.unseen_keys.is_empty() {
+                actions.push(action("section.markAllRead", hird_core::sidebar::MARK_ALL_READ, true));
             }
             if s.kind == SectionKind::UnplacedWorkers && state.hub.thread_family_delete && !s.rows.is_empty() {
                 actions.push(action("section.deleteAll", &format!("Delete all ({})…", s.rows.len()), true));
@@ -884,6 +936,9 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
     }
     let mut new_button = action("new", "New", !stale && !state.targets.is_empty());
     new_button["detail"] = json!(hird_core::sidebar::NEW_TIP);
+    let unread = hird_core::sidebar::unseen_count(state);
+    let mut mark_all_read = action("markAllRead", hird_core::sidebar::MARK_ALL_READ, !stale && unread > 0);
+    mark_all_read["count"] = json!(unread);
     json!({
         "search": app.ui.search, "searchEnabled": search_enabled(app), "sections": groups, "selectionReset": selection_epoch.to_string(),
         "railSections": rail_groups,
@@ -897,6 +952,7 @@ pub(super) fn view(app: &HirdApp, map: &AttentionMap, selection_epoch: u64) -> V
         "searchEmpty": find.is_some_and(|f| f.results.is_empty() && !f.loading && f.error.is_none()),
         "searchMore": find.filter(|f| f.cursor.is_some() && !f.loading).map(|_| action("search.more", "More results", true)),
         "newThread": new_button,
+        "markAllRead": mark_all_read,
         "newMenu": new_menu(app, stale),
         "grouping": [
             check("group.machine", "Group by machine", grouping.machine),
@@ -1050,6 +1106,10 @@ pub(super) fn command(
         "bulk.unmute" => Some(Action::UnmuteMany(selection(app, p))),
         "move.undo" => Some(Action::UndoMove),
         "move.dismiss" => Some(Action::DismissMoveNotice),
+        "markAllRead" => {
+            let unread = hird_core::sidebar::all_unseen_keys(&app.client.state);
+            (!unread.is_empty()).then_some(Action::MarkRead(unread))
+        }
         hird_core::sidebar::NEW_THREAD_ID => Some(Action::NewThread),
         s if s.starts_with(hird_core::sidebar::NEW_PROJECT_ID) => {
             hird_core::sidebar::new_project_choice(&app.client.state, s).map(Action::NewProject)
@@ -1064,6 +1124,7 @@ pub(super) fn command(
         | "section.olderFetch" | "section.showOlder"
         | "section.drop"
         | "section.newThread"
+        | "section.markAllRead"
         | "section.createProject"
         | "section.dismissAll"
         | "section.archiveAll"
@@ -1156,6 +1217,9 @@ fn section_action(app: &mut HirdApp, id: &str, p: &Value) -> Option<Action> {
             }
         }
         "section.newThread" => return crate::sidebar::new_thread_in_section(app, &section),
+        "section.markAllRead" if !section.unseen_keys.is_empty() => {
+            return Some(Action::MarkRead(section.unseen_keys));
+        }
         "section.createProject" => {
             let (target, folder) = section.header?.folder?;
             app.ui.create_project = Some(crate::sidebar::create_project_for(app, &target, &folder));

@@ -49,6 +49,7 @@ icons! {
     UNMUTE = '\u{EAA2}', "unmute", "codicon";
     FORK = '\u{EA63}', "fork", "codicon";
     CLEAR = '\u{EABF}', "clear", "codicon";
+    MAIL_READ = '\u{EB1B}', "mail-read", "codicon";
     STOP_FILLED = '\u{F04D}', "stop-filled", "font awesome";
     STOP = '\u{EAD7}', "stop", "codicon";
     LOADING = '\u{EB19}', "loading", "codicon";

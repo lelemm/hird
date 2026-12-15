@@ -80,7 +80,7 @@ fn enabled_fixture(app: &mut HirdApp, cmd: Cmd) -> ThreadKey {
             app.ui.focus_card = None;
             app.ui.scroll_to = None;
         }
-        Cmd::NextUnseen => {
+        Cmd::NextUnseen | Cmd::MarkAllRead => {
             app.client.state.view.insert(threads::notes(), ViewPref { unseen: true, ..Default::default() });
         }
         Cmd::Back | Cmd::Forward | Cmd::History => {
@@ -182,6 +182,7 @@ fn has_effect(app: &HirdApp, cmd: Cmd, key: &ThreadKey, actions: &[Action], out:
         Cmd::ContinueBudget => matches!(actions, [Action::ContinueBudget(k)] if k == &key.address()),
         Cmd::ArchiveSelected => matches!(actions, [Action::OpenBulkArchive(keys)] if keys == std::slice::from_ref(key)),
         Cmd::MuteSelected => matches!(actions, [Action::OpenBulkMute(keys)] if keys == std::slice::from_ref(key)),
+        Cmd::MarkAllRead => matches!(actions, [Action::MarkRead(keys)] if keys == &[threads::notes()]),
         Cmd::ClearSelection => matches!(actions, [Action::ClearSelection]),
         Cmd::FocusComposer => app.ui.focus_composer,
         Cmd::Send => matches!(actions, [Action::Send(k)] if k == key),
