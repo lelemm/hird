@@ -19,9 +19,32 @@ struct Meter {
 
 impl Meter {
     fn new() -> Self {
+        Self::with_threads(0)
+    }
+
+    /// The demo window with `extra` more ordinary threads in the sidebar (the footprint
+    /// budget's "5 000 cached threads").
+    fn with_threads(extra: usize) -> Self {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         app.apply(vec![Action::Open(threads::fix())]);
+        let template = app.client.state.summary(&threads::fix()).expect("the demo thread").clone();
+        let target = threads::fix().target;
+        let now = app.now();
+        for index in 0..extra {
+            let mut thread = template.clone();
+            thread.id = hird_core::ThreadKey::new(target.clone(), format!("probe-thread-{index:04}").as_str()).thread;
+            thread.title = format!("Probe thread {index}: refactor the session reducer");
+            thread.preview = "Looked at the reducer and the journal; the replay is fine now.".into();
+            thread.spawned_by = None;
+            thread.root = None;
+            thread.state = hird_protocol::ThreadState::Idle;
+            thread.archived = false;
+            thread.turn_active = None;
+            thread.children = 0;
+            thread.updated_at = hird_core::time::timestamp(now - 3_600 - ((index as i64 * 7_919) % 900_000));
+            app.client.state.upsert_summary(&target, thread);
+        }
         let mut m = Self { ctx, app, t: 10.0, frames: 0, passes: 0, busy: std::time::Duration::ZERO, worst: std::time::Duration::ZERO };
         for _ in 0..60 {
             m.frame(vec![]);
@@ -140,4 +163,21 @@ fn perf_probe() {
         m.batch(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE }]);
     }
     m.report("wheel over the transcript (a notch a frame)", 100);
+
+    // The same window with 5 000 more threads in the sidebar.
+    let mut m = Meter::with_threads(5_000);
+    for _ in 0..100 {
+        m.frame(vec![]);
+    }
+    m.report("5 000 threads: a frame (repaint, no input)", 0);
+
+    let mut m = Meter::with_threads(5_000);
+    let at = composer_at(&m);
+    m.batch(vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+    m.batch(vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+    m.reset();
+    for _ in 0..100 {
+        m.batch(vec![key(true), egui::Event::Text("a".into()), key(false)]);
+    }
+    m.report("5 000 threads: typing (a letter a frame)", 100);
 }

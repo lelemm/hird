@@ -79,3 +79,69 @@ fn linked_workers_sidebar() {
         );
     }
 }
+
+/// The main list with many ordinary threads in one group, the shape of the footprint budget's
+/// "5 000 cached threads": every row is sorted, laid out and (with a filter) matched.
+/// `cargo test --release -p hird-core --test sidebar_bench -- --ignored --nocapture`
+#[test]
+#[ignore = "on-demand release sidebar projection benchmark"]
+fn ordinary_threads_sidebar() {
+    for count in [300, 2_000, 5_000] {
+        let (mut client, _) = common::boot();
+        let root = threads::orchestrator();
+        let template = client.state.summary(&root).unwrap().clone();
+        client.state.threads.clear();
+        client.state.hints.clear();
+        for index in 0..count {
+            let id = format!("bench-thread-{index:04}");
+            let target = root.target.clone();
+            let key = ThreadKey::new(target.clone(), id.as_str());
+            let mut thread = template.clone();
+            thread.id = key.thread;
+            thread.title = format!("Bench thread {index}: refactor the session reducer");
+            thread.preview = "Looked at the reducer and the journal; the replay is fine now.".into();
+            thread.spawned_by = None;
+            thread.root = None;
+            thread.state = hird_protocol::ThreadState::Idle;
+            thread.archived = false;
+            thread.turn_active = None;
+            thread.children = 0;
+            // Scattered update times, so the sort does real work.
+            thread.updated_at = hird_core::time::timestamp(common::NOW - ((index as i64 * 7_919) % 900_000));
+            client.state.upsert_summary(&target, thread);
+        }
+        let map = AttentionMap::compute(&client.state);
+        for (label, filter) in [("no filter", ""), ("filter", "thread 4")] {
+            let project = || {
+                sections(
+                    black_box(&client.state),
+                    &map,
+                    Grouping::default(),
+                    Ordering::default(),
+                    filter,
+                    Open::default(),
+                    common::NOW,
+                    Zone::UTC,
+                )
+            };
+            let rows: usize = project().iter().map(|section| section.visible_rows().len()).sum();
+            assert!(rows > 0, "the threads are listed");
+            for _ in 0..3 {
+                black_box(project());
+            }
+            let mut samples: Vec<_> = (0..21)
+                .map(|_| {
+                    let start = Instant::now();
+                    black_box(project());
+                    start.elapsed()
+                })
+                .collect();
+            samples.sort_unstable();
+            println!(
+                "{count:>5} ordinary threads, {label:<9} ({rows:>5} rows)  median {:>8.1} µs  p95 {:>8.1} µs",
+                samples[samples.len() / 2].as_secs_f64() * 1e6,
+                samples[(samples.len() * 95).div_ceil(100) - 1].as_secs_f64() * 1e6
+            );
+        }
+    }
+}
