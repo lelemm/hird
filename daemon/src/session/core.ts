@@ -1227,7 +1227,7 @@ export class Core {
   /** Whether the project a folder belongs to (the matching rule) has its discovery off (P428). */
   private folderDiscoveryOff(folder: string, repo: RepoLocation | null): boolean {
     if (!folder) return false;
-    return matchProject(this.projects.list(), { folder, repo })?.discovery === "disabled";
+    return matchProject(this.projects.byName(), { folder, repo })?.discovery === "disabled";
   }
 
   // ── Discovery caps, lookup by id, older threads ────────────────────────────────────────
@@ -2124,7 +2124,7 @@ export class Core {
     if (subagents > 0) s.children = (s.children ?? 0) + subagents;
     // Where the user moved it (D144) wins over the folder rule, while its project exists.
     const placed = r.placement ? this.projects.get(r.placement.projectId) : undefined;
-    s.project = placed ? userProjectRef(placed) : projectRefFor(this.projects.list(), { folder: r.cwd, repo: r.repo ?? null });
+    s.project = placed ? userProjectRef(placed) : projectRefFor(this.projects.byName(), { folder: r.cwd, repo: r.repo ?? null });
     if (placed && r.placement) {
       const pl: ThreadPlacement = { project: placed.id };
       const root = r.placement.worktree;
@@ -4496,7 +4496,7 @@ ${plan.markdown}` : p.feedback!;
     if (!FolderTrust.applies(instance)) return null;
     try {
       const folder = path.resolve(cwd);
-      if (!matchProject(this.projects.list(), { folder, repo: await this.repoOf(folder, true) })) return null;
+      if (!matchProject(this.projects.byName(), { folder, repo: await this.repoOf(folder, true) })) return null;
       return await this.folderTrust.ensure(instance, folder);
     } catch (e) {
       this.opts.log(`folder trust skipped: ${(e as Error).message}`);
