@@ -579,7 +579,7 @@ describe("AgyProvider (agy acp)", () => {
     assert.ok(running[0]?.type === "runningCommands");
     assert.equal(running[0].thread, thread);
     assert.deepEqual(running[0].commands.map((c) => [c.id, c.command, c.canStop]), [["bg", "npm run dev", false]]);
-    assert.ok(events.some((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text === "Started background command: npm run dev"));
+    assert.ok(events.some((e) => e.type === "itemCompleted" && e.item.kind === "notice" && e.item.text === "Started background command"));
     assert.equal(events.some((e) => e.type === "itemCompleted" && e.item.id === "bg"), false);
 
     // `agy acp` reports the exit outside any turn.

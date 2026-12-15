@@ -548,7 +548,8 @@ mod tests {
         let expanded = shown(&t, &opened);
         let separator = expanded.iter().position(|b| matches!(b, Block::Compaction { index: 2, .. })).unwrap();
         assert!(matches!(&expanded[separator - 1], Block::Run { lines } if lines.last().unwrap().index == 1));
-        assert!(matches!(&expanded[separator + 1], Block::Run { lines } if lines.first().unwrap().index == 3));
+        // (the command after it is its script group of one)
+        assert!(matches!(&expanded[separator + 1], Block::Folded { first, .. } if first == &t.items()[3].id));
     }
 
     #[test]
@@ -661,7 +662,7 @@ mod tests {
     fn a_running_turn_stays_expanded() {
         let mut t = transcript(worked_turn());
         t.active_turn = Some(TurnId::new("t1"));
-        assert_eq!(kinds(&shown(&t, &Opened::default())), ["user", "run1", "run1", "prose", "run1", "prose"]);
+        assert_eq!(kinds(&shown(&t, &Opened::default())), ["user", "run1", "folded", "prose", "folded", "prose"]);
         // Something still under way keeps it open even without a live turn.
         let mut items = worked_turn();
         items.push(command("c3", "t1", ItemStatus::InProgress));
@@ -696,7 +697,7 @@ mod tests {
         let t = transcript(worked_turn());
         let mut o = Opened::default();
         o.toggle(&key(), &TurnId::new("t1"));
-        assert_eq!(kinds(&shown(&t, &o)), ["user", "Worked for 26s (open)", "run1", "run1", "prose", "run1", "prose"]);
+        assert_eq!(kinds(&shown(&t, &o)), ["user", "Worked for 26s (open)", "run1", "folded", "prose", "folded", "prose"]);
         o.toggle(&key(), &TurnId::new("t1"));
         assert_eq!(kinds(&shown(&t, &o)), ["user", "Worked for 26s", "prose"]);
         o.open_all(&key(), &t);

@@ -428,7 +428,7 @@ pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usi
         }
         ItemBody::Notice(n) if n.notice_kind == NoticeKind::Interrupted => (LineMark::Interrupted, crate::message::one_line(&n.text), false),
         ItemBody::Notice(n) if n.notice_kind != NoticeKind::BudgetExhausted => {
-            (LineMark::Notice, crate::message::one_line(&n.text), n.notice_kind == NoticeKind::Error)
+            (LineMark::Notice, crate::message::one_line(notice_text(n)), n.notice_kind == NoticeKind::Error)
         }
         ItemBody::ProposedPlan(p) => (LineMark::Plan, format!("Plan v{} ready", p.revision), false),
         ItemBody::Plan(p) => {
@@ -550,8 +550,9 @@ pub fn file_stats(item: &Item) -> Option<Vec<FileStat>> {
     }
 }
 
-/// Consecutive scripts of one language fold into one line from this many on (P752).
-pub const SCRIPT_GROUP_MIN: usize = 2;
+/// Consecutive scripts of one language fold into one line from this many on (P752; a lone
+/// script too, thoughts-split-groups).
+pub const SCRIPT_GROUP_MIN: usize = 1;
 
 /// A folded run of one language's scripts (P752): "Ran 5 python scripts · 2 failed".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -739,7 +740,14 @@ fn build_blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion
         let Some(first) = lines.first().map(|l| l.id.clone()) else { return };
         let opened = expansion.runs.contains(&(key.clone(), first.clone()))
             || lines.iter().any(|l| l.highlighted || l.expanded && l.mark != LineMark::Thought);
-        if fold && lines.len() > 1 && !opened {
+        // A script group folds even with one script (thoughts-split-groups), unless that one
+        // must stay in view (a failure is never muted) or was declined (a group cannot say so);
+        // other runs fold from two.
+        let lone_script = script.is_some() && lines.len() == 1 && {
+            let item = &t.items()[lines[0].index];
+            !lines[0].stays_visible(item) && item.status != ItemStatus::Declined
+        };
+        if fold && (lines.len() > 1 || lone_script) && !opened {
             let script = script.map(|language| {
                 ScriptGroup {
                     language,
@@ -1084,6 +1092,18 @@ pub fn command_detail(tool: &hird_protocol::ToolCallItem) -> Option<&str> {
     (!bare.is_empty() && bare != title && !title.contains(&bare)).then_some(unwrapped)
 }
 
+/// A notice's words. A background command's start says only that: the command, cut short on
+/// one line, could not be read anyway, and the running commands list shows it. Older `hirdd`
+/// journaled the command after a colon.
+fn notice_text(n: &hird_protocol::NoticeItem) -> &str {
+    const STARTED: &str = "Started background command";
+    if n.notice_kind == NoticeKind::Info && n.text.starts_with(STARTED) && n.text[STARTED.len()..].starts_with(':') {
+        STARTED
+    } else {
+        &n.text
+    }
+}
+
 /// A file line's words with the thread's own folder dropped from its paths: a harness that
 /// writes absolute paths in its diff headers reads like one that writes relative ones.
 fn relative_to(title: &str, thread_cwd: Option<&str>) -> String {
@@ -1291,6 +1311,14 @@ mod tests {
         let it = wire_tool("i", "completed", serde_json::json!({ "tool": "other", "title": "Checked CI on #25", "output": "# CI\n\n- a\n- b\n", "outputFormat": "markdown" }));
         let row = ActivityLine { index: 0, id: "i".into(), mark: LineMark::Tool, text: String::new(), failed: false, in_progress: false, expanded: false, highlighted: false, diff: None, call: None };
         assert_eq!(holds(&it, &row).as_deref(), Some(GENERIC_HOLDS));
+    }
+
+    #[test]
+    fn a_background_start_does_not_name_its_command() {
+        let notice = |text: &str| hird_protocol::NoticeItem { notice_kind: NoticeKind::Info, text: text.into(), ..serde_json::from_value(serde_json::json!({ "noticeKind": "info", "text": "" })).unwrap() };
+        assert_eq!(notice_text(&notice("Started background command: CARGO_TARGET_DIR=$PWD/t cargo build")), "Started background command");
+        assert_eq!(notice_text(&notice("Started background command")), "Started background command");
+        assert_eq!(notice_text(&notice("Started something else: x")), "Started something else: x");
     }
 
     #[test]
@@ -1589,9 +1617,9 @@ mod tests {
         items.push(thought_item("th"));
         items.extend((1..=4).map(|n| bash(&format!("b{n}"))));
         assert_eq!(shape_of(items), ["folded[Ran 4 bash scripts]", "run[Thought]", "folded[Ran 4 bash scripts]"]);
-        // A script left alone by the thought is a line, never a group of one.
+        // A script left alone by the thought is a group of one, too.
         let items = vec![bash("p1"), thought_item("th"), bash("p2"), bash("p3")];
-        assert_eq!(shape_of(items), ["run[echo p1]", "run[Thought]", "folded[Ran 2 bash scripts]"]);
+        assert_eq!(shape_of(items), ["folded[Ran 1 bash script]", "run[Thought]", "folded[Ran 2 bash scripts]"]);
     }
 
     #[test]
@@ -1616,7 +1644,8 @@ mod tests {
         assert_eq!(shape_of(vec![quiet("failed")]), ["run[Loaded tools · failed]"]);
         // A non-zero exit that `hirdd` did not call a failure is not one.
         let exit = |status: &str| wire_tool("e", status, serde_json::json!({ "tool": "command", "title": "Ran grep x", "exitCode": 1 }));
-        assert_eq!(shape_of(vec![exit("completed")]), ["run[Ran grep x]"]);
+        // (a lone script folds into its group of one; not failed, it has no failed mark)
+        assert_eq!(shape_of(vec![exit("completed")]), ["folded[Ran 1 bash script]"]);
         assert_eq!(shape_of(vec![exit("failed")]), ["run[Ran grep x · failed (exit 1)]"]);
         assert_eq!(shape_of(vec![exit("declined")]), ["run[Ran grep x · declined]"]);
     }
@@ -1624,10 +1653,15 @@ mod tests {
     #[test]
     fn a_running_call_reads_in_the_running_tense() {
         let call = |status: &str| wire_tool("c", status, serde_json::json!({
+            "tool": "other", "title": "Read src/a.rs", "activeTitle": "Reading src/a.rs"
+        }));
+        assert_eq!(shape_of(vec![call("inProgress")]), ["run[Reading src/a.rs]"]);
+        assert_eq!(shape_of(vec![call("completed")]), ["run[Read src/a.rs]"]);
+        // A lone command is its script group's one script, which says it runs.
+        let command = |status: &str| wire_tool("c", status, serde_json::json!({
             "tool": "command", "title": "Ran cargo check", "activeTitle": "Running cargo check"
         }));
-        assert_eq!(shape_of(vec![call("inProgress")]), ["run[Running cargo check]"]);
-        assert_eq!(shape_of(vec![call("completed")]), ["run[Ran cargo check]"]);
+        assert_eq!(shape_of(vec![command("inProgress")]), ["folded[Running 1 bash script]"]);
     }
 
     #[test]

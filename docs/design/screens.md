@@ -358,9 +358,11 @@ and activity is quiet.**
   markdown output (a PR's checks, a fetched page) renders as markdown and holds **Details**.
   File lines are relative to the thread's folder, and while the turn's changes are open with
   **show all**, a file's own **Hide** closes that file alone.
-- **Consecutive scripts of one language fold into one line** (P752): two or more shell
-  commands in a row that run the same interpreter — `Ran 5 python scripts`, `Running 3 bash
-  scripts` while one is under way — after the shell prompt mark. A visible thought splits the
+- **Consecutive scripts of one language fold into one line** (P752): shell commands in a row
+  that run the same interpreter — `Ran 5 python scripts`, `Running 3 bash scripts` while one is
+  under way — after the shell prompt mark. A lone script is a group of one too (`Ran 1 bash
+  script`, thoughts-split-groups), unless it failed or was declined: that one stays a line of
+  its own, so its outcome shows. A visible thought splits the
   group and sits outside it, as it does outside any folded run (thoughts-split-groups); a silent one does
   neither. Their failures follow in the failed colour — `Ran 4 bash scripts · 2 failed`
   — and the failed commands stay inside the group. The language is read from the command (past

@@ -64,7 +64,9 @@ fn a_spawned_thread_shows_its_task_in_full_and_cards_are_never_collapsed() {
         [
             "task",
             "run[+Thought for 9s]",
-            "run[Edited services/billing/src/client.rs +4 −9 | Edited services/billing/Cargo.toml +1 −1 | Deleted services/billing/src/session.rs +0 −6 | Created services/billing/tests/auth.rs +9 −0 | Ran cargo test -p billing · 14 passed]",
+            "run[Edited services/billing/src/client.rs +4 −9 | Edited services/billing/Cargo.toml +1 −1 | Deleted services/billing/src/session.rs +0 −6 | Created services/billing/tests/auth.rs +9 −0]",
+            // A lone script is its group of one.
+            "folded[Ran 1 bash script]",
             "prose",
             "run[Migrate auth module · orchestrator · delivered]",
             "changes[Changed 4 files +14 −16]",
@@ -124,7 +126,9 @@ fn a_failed_command_splits_two_independently_folded_runs() {
     assert_eq!(s[1], "run[+Thought for 9s]", "a thought is a run of its own: {s:#?}");
     assert_eq!(s[2], "folded[8 steps · 8 tools]", "{s:#?}");
     assert_eq!(s[3], "run[!Ran cargo clippy · failed (exit 1)]");
-    assert_eq!(s[4], "folded[5 steps · 5 tools]");
+    // The turn's last command is a script group of one after the other four steps.
+    assert_eq!(s[4], "folded[4 steps · 4 tools]");
+    assert_eq!(s[5], "folded[Ran 1 bash script]");
     let map = AttentionMap::compute(&c.state);
     let transcript = c.state.transcripts.get(&key).unwrap();
     let blocks = blocks(&c.state, &map, &key, &e);
@@ -212,13 +216,13 @@ fn a_codex_turn_shows_no_line_for_hidden_reasoning() {
     // Codex sends a reasoning item with an empty summary between almost every command
     // (D148): none is a line, except the one that took 6 s and the one with text.
     // Every visible thought splits the groups of shell scripts (P752): the 6 s pause ends
-    // the first group, and the script after it is a line of its own.
+    // the first group, and the script after it is a group of its own.
     let (c, _) = boot();
     let key = threads::parser();
     let mut e = Expansion::default();
     assert_eq!(
         shape(&c, &key, &e),
-        ["user", "folded[Ran 4 bash scripts]", "run[Thought for 6s]", "run[Ran ./target/debug/parser samples/c.frm]", "run[+Thought for 3s]", "prose"]
+        ["user", "folded[Ran 4 bash scripts]", "run[Thought for 6s]", "folded[Ran 1 bash script]", "run[+Thought for 3s]", "prose"]
     );
     e.toggle_run(&key, &"parser-3".into());
     assert_eq!(
@@ -227,7 +231,7 @@ fn a_codex_turn_shows_no_line_for_hidden_reasoning() {
             "user",
             "run[Ran ls samples/ | Ran cargo build -p parser | Ran ./target/debug/parser samples/a.frm | Ran ./target/debug/parser samples/b.frm]",
             "run[Thought for 6s]",
-            "run[Ran ./target/debug/parser samples/c.frm]",
+            "folded[Ran 1 bash script]",
             "run[+Thought for 3s]",
             "prose",
         ]
@@ -284,14 +288,16 @@ fn consecutive_scripts_of_one_language_fold_into_one_line() {
         Block::Folded { script: Some(s), count, .. } => Some((s.plain(), *count, s.running)),
         _ => None,
     }).collect();
+    // A lone script is a group of one; the thought splits the python scripts.
     assert_eq!(groups, [
+        ("Ran 1 python script".to_owned(), 1, false),
         ("Ran 2 python scripts · 1 failed".to_owned(), 2, false),
+        ("Ran 1 bash script".to_owned(), 1, false),
         ("Running 2 node scripts".to_owned(), 2, true),
+        ("Ran 1 bash script".to_owned(), 1, false),
     ], "{:#?}", shape(&c, &key, &e));
-    let s = shape(&c, &key, &e);
-    assert!(s.iter().any(|l| l.contains("ls | head")), "a lone bash script stays a line: {s:#?}");
     // Opened, the group shows its lines (the failed one too) under its header.
-    let Some(Block::Folded { first, .. }) = all.iter().find(|b| matches!(b, Block::Folded { script: Some(_), .. })) else { unreachable!() };
+    let Some(Block::Folded { first, .. }) = all.iter().find(|b| matches!(b, Block::Folded { script: Some(s), .. } if s.scripts == 2 && s.failed == 1)) else { unreachable!() };
     let mut e = e;
     e.toggle_run(&key, first);
     let opened = hird_core::activity::open_runs(&c.state, &map, &key, &e);
