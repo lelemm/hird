@@ -813,7 +813,10 @@ watching, in a HIRD cast or at the tab itself, sees where an agent points.
   budget beside any change (so on a slow link it does not hold input-driven pictures back), so
   text and icons are exact. The hub compares each JPEG with the JPEG before it, not with its
   screen: after the lossless picture only what the page changed since (a caret's tile) is
-  applied, and the rest stays lossless though every JPEG's noise differs from it. A window that
+  applied, and the rest stays lossless though every JPEG's noise differs from it. What only
+  the lossless picture showed (a toast that came and went while the screencast was quiet:
+  tiles differing from the last JPEG by more than its noise) counts as changed with the next
+  JPEG, so it does not stay on the screen once gone. A window that
   leaves the picture path gets the last JPEG, never the PNG.
   One per settle: a repaint of the same page (a screenshot makes the browser paint one) sends
   nothing, and a page that changes again soon after waits twice as long for the next, up to
